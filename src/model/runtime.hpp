@@ -455,6 +455,8 @@ struct ExecContext {
 inline constexpr int kDefaultUbatch = 512;
 // The chunk a placement with a device expert cache prefers: a pass copies each layer's picked experts to the device once, so a wider pass copies fewer a token (docs/src/model-runtime.md).
 inline constexpr int kCachedUbatch = 2048;
+// How many times the busiest device's layers a split must hold before passes in flight gain more than they pull again, where slots miss experts (docs/MOE-OFFLOAD.md, Expert homes).
+inline constexpr double kCachedOverlap = 1.5;
 // The prompt tokens a pass takes: `ubatch` where given, else the default.
 inline int pass_ubatch(int ubatch) { return ubatch > 0 ? ubatch : kDefaultUbatch; }
 
@@ -1256,6 +1258,15 @@ public:
     size_t stage_devices() const { return stage_devices_; }
     // Whether passes may be in flight together: several stages, the embedding on the first stage's device, the head on the last's and every feed-forward block beside its mixer.
     bool pipelined() const { return pipelined_; }
+    // The passes a server keeps in flight where none is asked for: one more than the stages' devices on a pipelined split, so a prompt's next chunk continues beside replies (docs/SERVER.md, The service rule), else one.
+    // Where slots miss experts, passes in flight evict each other's, which only devices with near even layers win back (kCachedOverlap).
+    size_t default_passes() const {
+        if (!pipelined_) return 1;
+        std::vector<int> layers(devices_.size());
+        for (const Stage& st : stages_) layers[st.device] += st.end - st.first;
+        const int busiest = *std::max_element(layers.begin(), layers.end());
+        return partial_cache_ && stages_.back().end < kCachedOverlap * busiest ? 1 : stage_devices_ + 1;
+    }
     // Whether stage s runs on the host, whose backend computes as its work is recorded, so recording it holds the calling thread for the stage's whole time.
     bool stage_on_host(size_t s) const { return devices_[stages_.at(s).device]->b->is_cpu(); }
     // Whether stage s is a tensor group's, whose members wait on each other at every sum on the devices, not on the host.

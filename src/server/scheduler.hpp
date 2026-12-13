@@ -358,7 +358,7 @@ namespace server {
 class Scheduler {
 public:
     using Moved = Cache::Moved;
-    // The model's context is reserved here for `passes` passes in flight (one more than the stages on a pipelined layer split and one elsewhere when none is given; passes that do not fit run fewer, and stderr says so).
+    // The model's context is reserved here for `passes` passes in flight (Model::default_passes when none is given; passes that do not fit run fewer, and stderr says so).
     Scheduler(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs, size_t max_queue, size_t passes = 0, bool timed = false,
               size_t host_bytes = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = true, const DiskOptions& disk = {},
               size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {})
@@ -369,8 +369,7 @@ public:
         if (model_.keeps_state() && max_seqs_ > model_.state_slots())
             throw std::logic_error("server: " + std::to_string(max_seqs_) + " requests at once need as many recurrent state slots, and the model holds " +
                                    std::to_string(model_.state_slots()));
-        // One pass more than the devices the stages run on, so a prompt's next chunk continues while a pass of replies and its chunk before are in flight (docs/SERVER.md, The service rule).
-        size_t p = passes ? passes : model_.pipelined() && model_.stage_count() > 1 ? model_.stage_devices() + 1 : 1;
+        size_t p = passes ? passes : model_.default_passes();
         if (p > 1 && !model_.pipelined())
             throw std::runtime_error("server: " + std::to_string(p) + " passes in flight need a layer split over several devices, each running its layers whole; this placement runs one at a time");
         passes_ = p;

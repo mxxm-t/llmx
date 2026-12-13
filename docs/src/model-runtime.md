@@ -195,7 +195,11 @@ delegated to a `backend::Backend`.
     every expert or that a routing profile filled (`layer_cached`,
     [expert homes](../MOE-OFFLOAD.md#expert-homes)). Where such slots are
     fewer than the experts, `prefill` cuts slices of the whole ubatch, since
-    a slice more pulls evicted experts again. `stage_on_host(s)` says whether stage s runs
+    a slice more pulls evicted experts again. `default_passes()` is how many
+    passes such a scheduler keeps when none is asked for: one more than the
+    stages' devices on a pipelined split and one elsewhere, and one too where
+    such slots are fewer than the experts and the layers are fewer than
+    `kCachedOverlap` times the busiest device's. `stage_on_host(s)` says whether stage s runs
     on the CPU, which computes as it is recorded, so a caller records it
     after its device stages, `stage_waits(s)` whether recording it waits on
     its devices, as a tensor group's stage and each device stage of a

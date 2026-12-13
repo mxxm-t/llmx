@@ -1743,7 +1743,7 @@ server::Auth serve_auth(const server::Config& cfg) {
 }
 
 int cmd_serve(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images) {
-    // Without --passes a pipelined split keeps a pass in flight per stage and one more (Scheduler), and its stages are at most the devices listed.
+    // Without --passes a pipelined split keeps at most a pass in flight per stage and one more (Model::default_passes), and its stages are at most the devices listed.
     const size_t devices = backend::device_specs(exec.device).size();
     const size_t slots = cfg.passes ? cfg.passes : devices > 1 ? devices + 1 : 1;
     // The flags' own refusals and a model path with nothing there, as the load would refuse it, come before the server listens, so a mistyped line fails at once.
@@ -2062,7 +2062,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          connections not yet admitted past the seats, the queue and " << server::kConnectionReserve << " more (default: " << cfg.max_queue << ")\n"
             << "  --passes N              Batches the devices work on at once. Above 1 needs the model\n"
             << "                          split over several devices (default: one more than the stages of a layer\n"
-            << "                          split, else 1)\n"
+            << "                          split, else 1, and 1 where an uneven split's expert cache misses experts)\n"
             << "\nPrefix cache (keeps conversations so a follow-up skips re-reading its prompt).\n"
             << "A SIZE is a number of bytes, or a number followed by b, k, m, g or t (also kb, kib and so on),\n"
             << "powers of 1024 in any case: 4g, 4GiB and 4096mb are 4294967296 bytes. A fraction needs a suffix, as in 1.5g.\n"

@@ -1,4 +1,4 @@
-// The disk tier's index alone (server::DiskIndex, docs/DISK-TIER.md, Entries written as what changed): histories as paths of segments and states, with no model, no store and no file.
+// The disk tier's index alone (server::DiskIndex, docs/design/DISK-TIER.md, Entries written as what changed): histories as paths of segments and states, with no model, no store and no file.
 #include <array>
 #include <chrono>
 #include <cstdint>

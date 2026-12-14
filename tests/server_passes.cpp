@@ -92,7 +92,7 @@ struct Sim {
         uint64_t since = 0, cancelled = 0;                    // the round it last got a token or could not, and the round its cancel was first seen in
         uint64_t landed = 0;                                  // the formation order of the last pass it left flight from
         bool beside_prompts = false;                          // prompt work waited in some round since it last got a token, which the service rule packs its pass beside
-        // A read of its history from disk (docs/DISK-TIER.md, Restore): whether it has one, the round the read ends, failed or not, and the round its bound passes; it waits while both are ahead.
+        // A read of its history from disk (docs/design/DISK-TIER.md, Restore): whether it has one, the round the read ends, failed or not, and the round its bound passes; it waits while both are ahead.
         bool reads = false, read_fails = false;
         uint64_t read_end = 0, bound = 0;
         std::vector<size_t> need;

@@ -1038,7 +1038,7 @@ void host_round_trip() {
     fresh.reset(ref);
 }
 
-// What a history copied to host memory holds and how (Model::host_identity, docs/DISK-TIER.md, The entry file): two models of one file on CPU backends give one identity, and another cache type, dtype, backend, row classes or split another.
+// What a history copied to host memory holds (Model::host_identity, docs/design/DISK-TIER.md, The entry file): two models of one file on CPU backends give one identity, another cache type, dtype, backend, row classes or split another.
 // A copy's runs (HostHistory::device_bytes) add up to its bytes, one a device.
 struct OtherCpu : backend::CpuBackend {
     std::string identity() const override { return "another cpu"; }

@@ -1,13 +1,15 @@
 # Running a server
 
+The user page for this is [SERVING](../SERVING.md); this page keeps the longer notes it grew from.
+
 This page is for the person who starts `llmx serve` and keeps it running: setups to copy, what `/v1/health` tells you and what to do when something looks wrong.
-[CLI](CLI.md) lists every flag, [API](API.md) every health field, and [SERVER](SERVER.md) explains the scheduler behind them.
-Nothing here is a speed claim; the figures belong to the measurement records in [STATUS](STATUS.md).
+[CLI](../CLI.md) lists every flag, [API](../API.md) every health field, and [SERVER](../SERVER.md) explains the scheduler behind them.
+Nothing here is a speed claim; the figures belong to the measurement records in [STATUS](../STATUS.md).
 
 ## Setups
 
 Each command serves one model on `127.0.0.1:8080`, which only the machine itself can reach.
-Each also needs `--api-key-file PATH` or `--no-auth`, left out below ([CLI](CLI.md), `serve`).
+Each also needs `--api-key-file PATH` or `--no-auth`, left out below ([CLI](../CLI.md), `serve`).
 `--host 0.0.0.0` listens on every interface; there is no TLS, so put a reverse proxy in front of a server that faces a network.
 
 **One GPU**
@@ -17,8 +19,8 @@ llmx serve model.gguf --device vulkan:0 --port 8080
 ```
 
 **In containers, with the chat companion.**
-On Linux, [docker/compose.yaml](../docker/compose.yaml) runs this server from the release image beside the [chat companion](../tools/chat_ui/README.md#in-containers), both on `127.0.0.1` of the host, with one key in `docker/api-key` that the server requires and the companion sends.
-[README](../README.md#server-and-chat-companion-in-containers) gives the commands; the companion is then at `http://127.0.0.1:8183`.
+On Linux, [docker/compose.yaml](../../docker/compose.yaml) runs this server from the release image beside the [chat companion](../../tools/chat_ui/README.md#in-containers), both on `127.0.0.1` of the host, with one key in `docker/api-key` that the server requires and the companion sends.
+[README](../../README.md#server-and-chat-companion-in-containers) gives the commands; the companion is then at `http://127.0.0.1:8183`.
 
 **Two GPUs as a layer split.**
 The model is split into a first and a second half of its layers, fitted to each device's free memory, and `--passes` defaults to one more than the split's stages so both devices work at once.
@@ -45,7 +47,7 @@ An upgrade usually changes the build's numerics, so by default the first server 
 `--disk-cache-adopt proved` keeps the conversations across an upgrade: the new build takes the old build's entries of the same model and placement and proves each conversation as it comes back, by computing its first block and its last stretch and comparing them with the files.
 Conversations of two turns and more come back in about the time of their last turn, and one-turn conversations on a model with recurrent layers are read again.
 Where the new build does compute other bits, the first conversation to come back pays about twice its prompt, once, and the old build's entries are deleted.
-The comparison does not cover the rows between the two stretches, as `--disk-cache-adopt` in [CLI](CLI.md) spells out; leave the default, `exact`, where every served bit must be the running build's own.
+The comparison does not cover the rows between the two stretches, as `--disk-cache-adopt` in [CLI](../CLI.md) spells out; leave the default, `exact`, where every served bit must be the running build's own.
 
 **Drafting.**
 The server proposes several tokens and checks them in one pass, which gives the same reply and can be faster where the passes have room.
@@ -62,7 +64,7 @@ There is no setting; `service` in `/v1/health` shows each stage's measured and p
 With nothing writing, a prompt is read at full speed.
 
 **Two GPUs as a tensor group.**
-`--tensor-width 2` splits every layer over both devices, so one request decodes faster than on a layer split ([MULTI-DEVICE](MULTI-DEVICE.md)).
+`--tensor-width 2` splits every layer over both devices, so one request decodes faster than on a layer split ([MULTI-DEVICE](../MULTI-DEVICE.md)).
 `passes.since_start` in health shows it at work (Reading health, below).
 
 ```
@@ -81,7 +83,7 @@ llmx serve model.gguf --device vulkan:0,vulkan:1 --max-seqs 32 --max-queue 128 -
 ## Reading health
 
 `GET /v1/health` returns groups of numbers; every group that counts things has `now`, what is true at this moment, and `since_start`, counters that only rise from zero when the server starts.
-[API](API.md) (The health reply in full) lists every field with its unit and meaning.
+[API](../API.md) (The health reply in full) lists every field with its unit and meaning.
 Look at these five first:
 
 1. `requests.now.queued` against `requests.limits.queued`, and `requests.now.active` against `requests.limits.active`.
@@ -120,7 +122,7 @@ A server that answers `/v1/live` and not `/v1/health` within a long timeout has 
 
 **Generation slows while another request's long prompt is read.**
 A decoding request's row rides the same pass as the prompt slice, and its token comes when that pass has left the last stage, so the longest gap between its tokens is about one pass of `--ubatch` prompt rows.
-A smaller `--ubatch` shortens the gap and reads prompts slower; [CLI](CLI.md) (Physical batch) gives the flag.
+A smaller `--ubatch` shortens the gap and reads prompts slower; [CLI](../CLI.md) (Physical batch) gives the flag.
 Check `requests.now.active` to see how many are sharing the pass.
 If `pressure.since_start.stalls` or `pauses` rise too, requests are also waiting for KV room, and the cure is `--kv-tokens`.
 
@@ -137,8 +139,8 @@ A server without `--disk-cache-keep` removes its directory when it exits and the
 - 503: the queue is full, or more connections wait with their request not yet with the scheduler than the seats, the queue and 16 more; the body says which.
   A full queue shows as `requests.now.queued` equal to `requests.limits.queued`.
   Raise `--max-queue`, raise `--max-seqs` if the devices have the room, or send fewer requests.
-- 408: the request did not arrive within its deadline, 15 s for the head and 30 s plus 4 s a MiB for the body ([SERVER](SERVER.md), Protocol).
-- 401: the request sent no key the server holds; send `Authorization: Bearer KEY` with a key of `--api-key-file`, or start the server with `--no-auth` ([SERVER](SERVER.md), Authentication).
+- 408: the request did not arrive within its deadline, 15 s for the head and 30 s plus 4 s a MiB for the body ([SERVER](../SERVER.md), Protocol).
+- 401: the request sent no key the server holds; send `Authorization: Bearer KEY` with a key of `--api-key-file`, or start the server with `--no-auth` ([SERVER](../SERVER.md), Authentication).
 - 415: under `--no-auth` a request body was not sent as `Content-Type: application/json`; send that header.
 - 413: the prompt plus `max_tokens` is more than what a request may hold (`server.request_tokens`: the smallest of `--ctx-size`, the model's context and the pool), or a prompt sent without `max_tokens` leaves its reply less than an eighth of that; the message gives the prompt's tokens and the limit. For a chat front end that sends the whole conversation every turn and does not trim it, start the server with `--context-overflow shift`: it drops the oldest turns in steps of half the limit, before a reply would run out of room and not only when the prompt overflows, says so in each reply's `context` object and counts it in health (`requests.since_start.shifts`), and the turn that drops them waits for the kept window to be read again.
   Shorten the prompt, lower `max_tokens`, or raise `--ctx-size` up to the model's context.

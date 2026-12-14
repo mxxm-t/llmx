@@ -99,7 +99,7 @@ curl -N -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","con
 Routes and fields: [API](API.md).
 Flags: [CLI](CLI.md), `llmx serve`.
 How the server schedules requests: [SERVER](SERVER.md).
-Running it for others: [OPERATING](OPERATING.md).
+Running it for others: [SERVING](SERVING.md).
 
 ## Keep conversations between requests
 
@@ -109,7 +109,7 @@ Running it for others: [OPERATING](OPERATING.md).
 
 A finished request's history stays on the device, then in host memory, then on disk, so a follow-up turn skips what it already read.
 `--disk-cache-keep` keeps the disk entries for the next server.
-Details: [DISK-TIER](DISK-TIER.md) and [CLI](CLI.md), `llmx serve`.
+Details: [CONVERSATION-CACHE](CONVERSATION-CACHE.md) and [CLI](CLI.md), `llmx serve`.
 
 ## Several devices
 

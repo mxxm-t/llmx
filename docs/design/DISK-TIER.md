@@ -1,14 +1,14 @@
 # Disk tier
 
-To use the disk cache, see [OPERATING](OPERATING.md) (The disk cache, kept across restarts) and the `--disk-cache-*` flags in [CLI](CLI.md); this page is the design record.
+To use the disk cache, see [CONVERSATION-CACHE](../CONVERSATION-CACHE.md); this page is the design record.
 
-A third tier for the server's saved histories, below the device tier and the host tier ([SPECULATIVE](SPECULATIVE.md), section 2, Host tier; [SERVER](SERVER.md)).
+A third tier for the server's saved histories, below the device tier and the host tier ([SPECULATIVE](../SPECULATIVE.md), section 2, Host tier; [SERVER](../SERVER.md)).
 What host memory can no longer hold goes to a local disk instead of being dropped, so a conversation that comes back after the host tier has filled reads its history from disk in about half a second rather than recomputing it for tens of seconds.
 This page is the plan the tier was built from, kept as agreed; where building changed the design it says so in place (Demotion; Keeping entries across a restart; Entries written as what changed, which replaced the whole copy as the unit on disk), and `docs/STATUS.md` records each step and the figures it was measured with.
 
 ## Why
 
-On a long multi-user chat workload on a 27B model a conversation's copy holds hundreds of MiB and a message boundary 150 MiB, so the default host tier, half of what the host has free, holds a few conversations and a few boundaries each ([STATUS](STATUS.md), the edited-turn gap after message boundaries, has the workload and its figures).
+On a long multi-user chat workload on a 27B model a conversation's copy holds hundreds of MiB and a message boundary 150 MiB, so the default host tier, half of what the host has free, holds a few conversations and a few boundaries each ([STATUS](../STATUS.md), the edited-turn gap after message boundaries, has the workload and its figures).
 Whatever falls out of host memory is recomputed, and the edited-turn gap is mostly boundaries the host tier had no room for.
 A disk read of an 800 MiB copy takes about 0.5 s on the MI50 machine (Hardware, below), and the disks hold hundreds of times what host memory does.
 
@@ -55,7 +55,7 @@ One file per entry, written once; its payload is never changed, and its header o
     - the C library's version where it names itself (glibc), since the math functions in the position tables and norms come from it; on Windows and macOS it is unrecorded;
     - each device's line of the layout: a Vulkan device's vendor and device ids, its driver's name, info and version and its pipeline cache id, which changes with every build of the driver, also one that keeps its version strings; a ROCm or CUDA device's backend, name, architecture and runtime or driver version, without the index or PCI address, so a restart whose timed tensor group pick puts a member on another card of the same device still adopts the directory; the CPU's is the word `cpu`, its model unrecorded, the kernels' AVX2 and FMA baseline being one on every machine they run on and a cache directory not moving between machines;
     A server leaves these components as text in its directory (`identity`), prints the fingerprint's first 16 digits in its start line, and where it adopts nothing from a kept directory says which components differ and what turns will compute again (`server: a kept directory was not adopted, its numerics differing from this server's; its N entries, M MiB, computed again where a turn needs them`), or that the directory was written by a build that kept no identity beside its entries. `llmx --version` prints the fingerprint too.
-  - the row-class signature: a hash of `Model::row_class` over every extent from 1 to the token limit, computed once at startup, since the classes are what make a fork exact ([SPECULATIVE](SPECULATIVE.md), section 1, row classes).
+  - the row-class signature: a hash of `Model::row_class` over every extent from 1 to the token limit, computed once at startup, since the classes are what make a fork exact ([SPECULATIVE](../SPECULATIVE.md), section 1, row classes).
 - **Checksum.** CRC32C, with the SSE4.2 instruction the AVX2 baseline includes and a table fallback, at many GB/s, so verifying an entry costs far less than reading it; SHA-256 at about 1 GB/s a core would be slower than the disk. The header's CRC is checked by the startup sweep and the index rebuild, the payload's chunk by chunk as an entry is read, before anything reaches host slabs that a request can see.
 
 ## Demotion: host to disk
@@ -251,7 +251,7 @@ The index (tokens, row classes, ranking state) stays in the scheduler beside `ho
 ## Surface
 
 **Flags** (`serve`):
-- `--disk-cache-bytes SIZE`: the disk tier's size, a number of bytes or one with a unit such as `100gib` ([CLI](CLI.md)); 0, the default, turns it off.
+- `--disk-cache-bytes SIZE`: the disk tier's size, a number of bytes or one with a unit such as `100gib` ([CLI](../CLI.md)); 0, the default, turns it off.
 - `--disk-cache-dir PATH`: where it lives, by default `<home>/.cache/llmx/kv`.
 - `--disk-cache-floor SIZE`: the free space the file system keeps after every write, by default the larger of 16 GiB and a twentieth of the file system.
 - At startup the server prints the directory, the file system's free space and the floor, and refuses to start when the cap plus the floor exceed the free space, naming the three numbers.

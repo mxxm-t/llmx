@@ -567,7 +567,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
     out = std::move(h);
 }
 
-// The blocks of the history's tokens from `first` to `length` copied to host memory alone, with no state: what a turn added to a history whose earlier blocks are kept elsewhere (docs/DISK-TIER.md, Entries written as what changed).
+// The blocks of the history's tokens from `first` to `length` copied to host memory alone, with no state: what a turn added to a history whose earlier blocks are kept elsewhere (docs/design/DISK-TIER.md, Entries written as what changed).
 // Enqueued and limited as save_host's copies are; `out` is whole or, on a throw, released.
 inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, HostHistory& out, size_t limit, const Defer& defer) {
     settle(s, "a copy to host memory");
@@ -964,7 +964,7 @@ inline Sequence Model::fork(const Sequence& src, size_t length, HostHistory& sta
 }
 
 // What a history copied to host memory holds and how, beyond the model file and the build: a scaled rope, each device's identity, effective dtype and runs, the cache types, the placement and the row classes up to the most a history holds.
-// Two models of one file and one build with equal identities hold the same bytes for the same history, so a copy written by one is restored by the other (docs/DISK-TIER.md, The entry file).
+// Two models of one file and one build with equal identities hold the same bytes for the same history, so a copy written by one is restored by the other (docs/design/DISK-TIER.md, The entry file).
 inline std::string Model::host_identity() const {
     std::string s = token_width_ ? "llmx-host-history 2\n" : "llmx-host-history 1\n";
     if (token_width_) s += "token history " + std::to_string(token_stage_) + " " + std::to_string(token_width_) + " " + std::to_string(token_padding_) + "\n";

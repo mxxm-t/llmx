@@ -3006,7 +3006,7 @@ void hybrid(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t 
 
 namespace fs = std::filesystem;
 
-// Demotion to disk (docs/DISK-TIER.md): eight conversations in turn evict each donor to a host tier of four copies, the oldest being written to disk while it stays in host memory and released at once when room is needed.
+// Demotion to disk (docs/design/DISK-TIER.md): eight conversations in turn evict each donor to a host tier of four copies, the oldest being written to disk while it stays in host memory and released at once when room is needed.
 // So after turn k the disk holds the k - 3 oldest, and with a disk tier of two entries the two newest; every reply is its reply alone, the files in the directory are the entries counted, and a clean exit leaves no directory.
 void disk_demotion(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t devices) {
     uint64_t entry_bytes = 0;
@@ -3066,7 +3066,7 @@ void disk_demotion(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, 
     }
 }
 
-// A history a later turn supersedes stays on disk as that turn's base (docs/DISK-TIER.md, Entries written as what changed): A's first job donor, evicted to a host tier of two copies, is written to disk.
+// A history a later turn supersedes stays on disk as that turn's base (docs/design/DISK-TIER.md, Entries written as what changed): A's first job donor, evicted to a host tier of two copies, is written to disk.
 // A's second turn promotes it and forks its 384 tokens, its read-again reply supersedes the first job's donor in host memory while the file stays, nothing else is written, and the reply is its reply on a fresh model.
 void disk_superseded(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "a superseded history on disk";
@@ -3127,7 +3127,7 @@ void disk_superseded(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     same(serve(*fresh, tok, 1, {{a2}})[0], a2_reply, what + ", A's second turn");
 }
 
-// Writes never hold up a request (docs/DISK-TIER.md, Demotion): with every write held for a minute a chunk, the turn after the host tier of `copies` copies fills ends in far less than the write would take.
+// Writes never hold up a request (docs/design/DISK-TIER.md, Demotion): with every write held for a minute a chunk, the turn after the host tier of `copies` copies fills ends in far less than the write would take.
 // With four copies the next oldest copy gives the room and the write stays in flight, with one the copy being written is the only one to take, so its write is cancelled and its entry not kept; every reply is its reply alone.
 void disk_never_blocks(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t copies) {
     const std::string what = copies > 1 ? "a held write left in flight" : "a held write giving way";
@@ -3179,7 +3179,7 @@ void disk_never_blocks(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     }
 }
 
-// Six conversations in turn through a host tier of four copies, each turn's writes waited for, so the first conversation's copy is on disk alone (docs/DISK-TIER.md, Restore).
+// Six conversations in turn through a host tier of four copies, each turn's writes waited for, so the first conversation's copy is on disk alone (docs/design/DISK-TIER.md, Restore).
 // Then that conversation's follow-up, its prompt, reply and 30 tokens more, is asked for.
 struct Demoted {
     std::vector<Req> turns;
@@ -3535,7 +3535,7 @@ void recorder_rule(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, ui
     std::cout << "server-resume: " << what << ": a donor's copy to host memory and a promotion from it on the stage's thread, a conversation read back from disk and one streamed back to the devices, each waited for a parked recording\n";
 }
 
-// A request waiting for its read keeps its place (docs/DISK-TIER.md, Restore): with every read held two seconds a chunk, a follow-up on disk has had no pass when a later unrelated request ends, then forks the copy read back.
+// A request waiting for its read keeps its place (docs/design/DISK-TIER.md, Restore): with every read held two seconds a chunk, a follow-up on disk has had no pass when a later unrelated request ends, then forks the copy read back.
 // A follow-up whose read fails its checksum, a byte flipped, computes its history, the entry gone and the failure counted; every reply is its reply alone.
 void disk_read_waits(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     for (const bool corrupt : {false, true}) {
@@ -3617,7 +3617,7 @@ void disk_read_waits(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab
     }
 }
 
-// A read past its bound (docs/DISK-TIER.md, Restore): the read's bound is 100 ms (DiskOptions::read_wait), far less than a read held two seconds a chunk, whatever the runner computes a row in.
+// A read past its bound (docs/design/DISK-TIER.md, Restore): the read's bound is 100 ms (DiskOptions::read_wait), far less than a read held two seconds a chunk, whatever the runner computes a row in.
 // So the follow-up is admitted without the read, computes its history and ends before the read could, with its reply alone; the read is seen still in flight at the follow-up's last sampled pass, from the scheduler's thread.
 void disk_read_bound(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "a read past its bound";
@@ -4504,7 +4504,7 @@ void restart_without_host_memory(const gguf::GGUFModel& weights, const bpe::Toke
     std::cout << "server-resume: " << what << ": the next turn reused " << reused << " tokens" << std::endl;
 }
 
-// Entries kept across a restart (docs/DISK-TIER.md, Keeping entries across a restart): under --disk-cache-keep three conversations leave three entry files at the stop, which a second scheduler on a fresh model adopts and forks from.
+// Entries kept across a restart (docs/design/DISK-TIER.md, Keeping entries across a restart): under --disk-cache-keep three conversations leave three entry files at the stop, which a second scheduler on a fresh model adopts and forks from.
 // Variants: `restart_host` bytes for the second scheduler's host tier, `first_host` for the first's, a stop before the idle moment, a flush held to its 20 second bound, an entry past the age limit, and repeated idle periods.
 void disk_flush(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     for (const int form : {0, 1, 2}) {
@@ -4591,7 +4591,7 @@ void disk_stop_digest(const Make& make, const bpe::Tokenizer& tok) {
 #endif
 }
 
-// Disk writes write what changed (docs/DISK-TIER.md, Entries written as what changed): one conversation with replies read again, on `make`'s model, under --disk-cache-keep, writes after each of four turns what it added and nothing twice.
+// Disk writes write what changed (docs/design/DISK-TIER.md, Entries written as what changed): one conversation with replies read again on `make`'s model, under --disk-cache-keep, writes after each of 4 turns what it added, nothing twice.
 // The bytes written are the bytes on disk and the stop writes nothing more, and a second server adopts the files, so a follow-up forks the whole conversation and an edit of its third message forks below it.
 void disk_increment(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what) {
     DiskRoot disk("increment");
@@ -4719,7 +4719,7 @@ std::vector<OnDisk> described(const DiskRoot& disk) {
     return out;
 }
 
-// Files lost or damaged between two servers (docs/DISK-TIER.md, Crash safety, case by case), on `make`'s model: a three-turn conversation's directory is copied with one fault in it for each case.
+// Files lost or damaged between two servers (docs/design/DISK-TIER.md, Crash safety, case by case), on `make`'s model: a three-turn conversation's directory is copied with one fault in it for each case.
 // The start must keep exactly the files a whole path from an empty history still reaches, and the next turn must fork what they give with the reply of a fresh model, for a lost or damaged segment or state or a leftover temporary file.
 void disk_faults(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what) {
     DiskRoot kept("faults");
@@ -4865,7 +4865,7 @@ void disk_faults(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, co
     });
 }
 
-// The cap never takes a file another stands on (docs/DISK-TIER.md, Room, the cap and the age limit): with room for two segments only, a second turn's segment finds only files it would stand on, so it is not written and nothing is deleted.
+// The cap never takes a file another stands on (docs/design/DISK-TIER.md, Room, the cap and the age limit): with room for two segments, a second turn's segment finds only files it would stand on, so is not written and nothing is deleted.
 // The two files stay through four seconds, the idle writes and the stop, and a second scheduler forks their 1152 tokens for the next turn with the reply of a fresh model.
 void disk_cap_base(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "the cap and a conversation's base";
@@ -5048,7 +5048,7 @@ void disk_kept(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size
     }
 }
 
-// The age limit on a running server (docs/DISK-TIER.md, Age): with entries unused for five seconds deleted, the copies six turns leave on disk are gone within a few seconds, their files with them, and the server writes on.
+// The age limit on a running server (docs/design/DISK-TIER.md, Age): with entries unused for five seconds deleted, the copies six turns leave on disk are gone within a few seconds, their files with them, and the server writes on.
 // A copy whose entry the limit deleted is unwritten again, so the check follows the files the turns left, taken as they are when the turns end, and the limit of five seconds leaves the first copy written standing on a slow runner.
 void disk_age(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "the age limit";
@@ -5081,7 +5081,7 @@ void disk_age(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     require(files == 0 && stats.disk_writing && stats.disk_bytes_written > 0, what + ": " + std::to_string(files) + " entry files left");
 }
 
-// The age limit at a restart follows a conversation, not a file (docs/DISK-TIER.md, Age): a first turn's files made two days old below a second turn's left fresh.
+// The age limit at a restart follows a conversation, not a file (docs/design/DISK-TIER.md, Age): a first turn's files made two days old below a second turn's left fresh.
 // A second scheduler under a limit of a day adopts them all, and the third turn forks the whole of the second.
 void disk_age_restart(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "the age limit at a restart below a file used since";
@@ -5160,7 +5160,7 @@ void disk_age_restart(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
     std::cout << "server-resume: " << what << ": " << adopted << " files adopted, " << aged << " of them two days old, and the third turn reused " << reused << " tokens\n";
 }
 
-// An idle server's writes start although the idle moment has passed by the time the loop waits (docs/DISK-TIER.md, Keeping entries across a restart): with an idle time of nothing the moment is past as it is set.
+// An idle server's writes start although the idle moment has passed by the time the loop waits (docs/design/DISK-TIER.md, Keeping entries across a restart): with an idle time of nothing the moment is past as it is set.
 // The turn's entry must be written with nothing else to wake the loop, and the loop must not spin once it is.
 void disk_idle_past(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "an idle write whose moment has passed";
@@ -5238,7 +5238,7 @@ server::DiskIndex::File described(const fs::path& file) {
     return f;
 }
 
-// Another build's entries, adopted and proved (docs/DISK-TIER.md, Adopting another build's entries): `turns` turns kept under one build's fingerprint, the next served by a scheduler of another that is asked to adopt them.
+// Another build's entries, adopted and proved (docs/design/DISK-TIER.md, Adopting another build's entries): `turns` turns kept under one build's fingerprint, the next served by a scheduler of another that is asked to adopt them.
 // The request proves its path and reuses it below the fork; a byte planted in the first block, the last block or the state fails the proof, and that build's files go.
 enum class Plant { none, first, last, state, cancel };
 void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t turns, Plant plant, const std::string& what, size_t first = 600, size_t more = 200, size_t path_end = 0, const Make* proving = nullptr) {
@@ -5887,7 +5887,7 @@ void host_pool_shortest_copy() {
     std::cout << "server-resume: " << what << ": none of its six slabs taken with twelve free, six with fourteen and no more\n";
 }
 
-// A conversation larger than the host tier, on disk, behind its message boundary in host memory (docs/DISK-TIER.md, Restore): a turn and its job on the hybrid model over four CPUs, then another conversation's request that takes its room.
+// A conversation larger than the host tier, on disk, behind its message boundary in host memory (docs/design/DISK-TIER.md, Restore): a turn and its job on the hybrid model over four CPUs, then another's request takes its room.
 // The follow-up turn must read the history back from disk, streamed also with no host memory free (A20), and a request taking the room before any file holds it waits for its write.
 enum class Behind { read, no_memory, at_once, views };  // views: CPUs that say they are devices, and each view a stream makes must be dropped on the thread that made it, as a GPU backend records as it drops one
 

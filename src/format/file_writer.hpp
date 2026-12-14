@@ -10,7 +10,7 @@
 #include "core/host_memory.hpp"
 #include "format/file_reader.hpp"
 
-// A new file written at offsets, through the file cache or around it, flushed before it is published; the disk tier's entries are written through it (docs/DISK-TIER.md).
+// A new file written at offsets, through the file cache or around it, flushed before it is published; the disk tier's entries are written through it (docs/design/DISK-TIER.md).
 
 namespace format {
 

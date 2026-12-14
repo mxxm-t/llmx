@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #endif
 
-// A file's SHA-256, and a cache of it keyed by the file's path, size, modification time and inode, so a large model file is read for its digest once (docs/DISK-TIER.md, The entry file, identity).
+// A file's SHA-256, and a cache of it keyed by the file's path, size, modification time and inode, so a large model file is read for its digest once (docs/design/DISK-TIER.md, The entry file, identity).
 
 namespace format {
 

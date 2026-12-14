@@ -1356,7 +1356,7 @@ private:
     }
     // Whether a history of `n` tokens is one the host tier cannot keep, its copy larger than the whole tier, so the disk is its only save (write_back, disk_round).
     bool beyond_host(size_t n) const { return model_.host_bytes(n) > host_cap_; }
-    // The most reads from disk in flight (docs/DISK-TIER.md, Restore).
+    // The most reads from disk in flight (docs/design/DISK-TIER.md, Restore).
     static constexpr size_t kDiskReads = 2;
     // A first admission of this many prompt tokens or more that forks under half of them says why (note_miss); shorter prompts cost little to read again.
     static constexpr size_t kMissTokens = 4096;
@@ -1690,7 +1690,7 @@ private:
     size_t prefix_hits_ = 0, prefix_tokens_ = 0;   // under the lock
     uint64_t donor_ids_ = 0;    // under the lock
     std::vector<size_t> reserved_now_, donor_blocks_now_;            // under the lock: Stats::reserved and donor_blocks as note_room last found them
-    // The disk tier (docs/DISK-TIER.md), under the lock: the slabs of a host entry dropped while written, and the tier's figures as stats gives them, kept past the tier itself.
+    // The disk tier (docs/design/DISK-TIER.md), under the lock: the slabs of a host entry dropped while written, and the tier's figures as stats gives them, kept past the tier itself.
     std::vector<infer::HostHistory> disk_parked_;
     DiskTier::Figures disk_now_;
     bool disk_measured_ = false;
@@ -2420,7 +2420,7 @@ inline void Cache::restore_later(const std::vector<uint32_t>& tokens, size_t n) 
     restores_.push_back(std::move(j));
 }
 
-// Whether the entry `id` is the one whose write to disk is in flight or owed, waiting for its copy: room takes it last among those it may take, since dropping it cancels the write (docs/DISK-TIER.md, Demotion).
+// Whether the entry `id` is the one whose write to disk is in flight or owed, waiting for its copy: room takes it last among those it may take, since dropping it cancels the write (docs/design/DISK-TIER.md, Demotion).
 inline bool Cache::written_soon(bool boundary, uint64_t id) const { return disk_ && (disk_->writing_from(id, boundary) || owed_ == std::make_pair(boundary, id)) && !disk_->write_stopped(); }
 
 
@@ -2585,9 +2585,9 @@ inline void Cache::disk_round(const std::vector<std::shared_ptr<Request>>& activ
     prefetch(active, lines);
     if (disk_->copying()) landed_write();
     if (!write_owed()) write_ahead();
-    // A donor the host tier cannot keep is written from its turn's end on, with or without --disk-cache-keep and while requests run, a piece at a time (docs/DISK-TIER.md, Demotion).
+    // A donor the host tier cannot keep is written from its turn's end on, with or without --disk-cache-keep and while requests run, a piece at a time (docs/design/DISK-TIER.md, Demotion).
     if (disk_->can_write() && !owed_) flush_one(turn_tried_, true);
-    // Under --disk-cache-keep a server idle for kDiskIdle (`idle`, from run) writes what a stop would have to, one file at a time, so a stop finds little left (docs/DISK-TIER.md, Keeping entries across a restart).
+    // Under --disk-cache-keep a server idle for kDiskIdle (`idle`, from run) writes what a stop would have to, one file at a time, so a stop finds little left (docs/design/DISK-TIER.md, Keeping entries across a restart).
     if (idle && lines.queue.empty() && lines.paused.empty() && disk_->can_write() && !owed_ && !flush_one(idle_tried_)) disk_->say_written();
     sync_disk();
 }
@@ -2722,7 +2722,7 @@ inline void Cache::landed_write(bool wait) {
 }
 
 // The next write of what memory holds, for flush_disk and for an idle server under --disk-cache-keep: true once one is in flight, false when nothing is left to write.
-// Most valuable first (docs/DISK-TIER.md), a device donor's missing blocks and state copied off the devices for it and no more; a donor refused room is in `tried`, not asked again that flush or idle period; under the lock.
+// Most valuable first (docs/design/DISK-TIER.md), a device donor's missing blocks and state copied off the devices for it and no more; a donor refused room is in `tried`, not asked again that flush or idle period; under the lock.
 inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
     copy_asked_ = false;
     tried.erase(std::remove_if(tried.begin(), tried.end(), [&](uint64_t id) { return std::none_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return d.id == id; }); }), tried.end());
@@ -2925,7 +2925,7 @@ inline void Cache::end_proof(const Lines& lines, uint64_t id) {
     sync_disk();
 }
 
-// Proves another build's files on r's path in the tier's order: r's first block compared, the path restored at its fork, its last block and state at the end compared (docs/DISK-TIER.md, Adopting another build's entries).
+// Proves another build's files on r's path in the tier's order: r's first block compared, the path restored at its fork, its last block and state at the end compared (docs/design/DISK-TIER.md, Adopting another build's entries).
 // The tier decides each comparison and the files' fate; r computes the rows and copies the block, and a proof that does not end equal leaves it computing its history from the start (unprove).
 inline void Cache::prove(const Lines& lines, Request& r) {
     if (!disk_) return;
@@ -3132,7 +3132,7 @@ inline Cache::Clock::time_point Cache::read_until(size_t rows, Clock::time_point
     return now + wait_bound_;
 }
 
-// Starts the read of a path larger than the host tier straight into a history on the devices, with no whole copy in host memory (A20, docs/DISK-TIER.md, Restore): its room taken as a promotion's is, a job's from free blocks alone.
+// Starts the read of a path larger than the host tier straight into a history on the devices, with no whole copy in host memory (A20, docs/design/DISK-TIER.md, Restore): its room taken as a promotion's is, a job's from free blocks alone.
 // Its id, 0 where the room, a checkpoint slot or the history is not to be had, which is counted and said as a refused read; under the lock.
 inline uint64_t Cache::start_stream(const std::vector<std::shared_ptr<Request>>& active, const DiskIndex::Path& path, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, const Request& r) {
     const size_t length = path.length;
@@ -3304,7 +3304,7 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
 }
 
 // Once host entries not on disk hold more than three quarters of the host tier, the one the ranking would drop next is written while it stays a host entry.
-// Room taken later releases entries on disk first (rank's class 0), so a demotion never waits for a write and writes nothing the host tier keeps (docs/DISK-TIER.md, Demotion); under the lock, one file at a time.
+// Room taken later releases entries on disk first (rank's class 0), so a demotion never waits for a write and writes nothing the host tier keeps (docs/design/DISK-TIER.md, Demotion); under the lock, one file at a time.
 inline void Cache::write_ahead() {
     if (!disk_->can_write()) return;
     size_t unwritten = 0;

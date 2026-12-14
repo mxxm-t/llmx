@@ -39,7 +39,7 @@ configure_file(
     @ONLY
 )
 
-# What the build identifier carries beyond the revision, for the disk tier's identity (docs/DISK-TIER.md, The entry file): the compiler, the flags of the configuration built and the shader compiler.
+# What the build identifier carries beyond the revision, for the disk tier's identity (docs/design/DISK-TIER.md, The entry file): the compiler, the flags of the configuration built and the shader compiler.
 set(LLMX_GLSLC_VERSION "")
 if(LLMX_HAS_BACKEND_VULKAN)
     find_program(LLMX_GLSLC glslc HINTS $ENV{VULKAN_SDK}/Bin $ENV{VULKAN_SDK}/bin)

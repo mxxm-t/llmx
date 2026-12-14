@@ -122,7 +122,7 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   `save_host_blocks(sequence, first, length, out, limit)` copies the blocks
   of a token range alone, with no state and needing no checkpoint
   (`HostHistory::first`, `HostHistory::state` false): what a turn added to a
-  history whose earlier blocks are kept elsewhere ([DISK-TIER](../DISK-TIER.md),
+  history whose earlier blocks are kept elsewhere ([DISK-TIER](../design/DISK-TIER.md),
   Entries written as what changed). `host_ranges(host, first, length)` gives
   where a range's blocks lie in a host history that holds them, a layer's K,
   V and enabled auxiliary plane on each device, in that order, and in the
@@ -131,7 +131,7 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   `host_state_ranges(host)` gives where the state lies, after the blocks.
   `restore_host` takes a whole history only.
   A copy records its bytes per device (`HostHistory::device_bytes`), the run of each device's slabs.
-- `host_identity()`: what a copy to host memory holds and how, beyond the model file and the build, as text: a scaled rope (`rope::Policy::identity`, nothing for the unscaled one), every device's identity (`Backend::identity`) and effective dtype, the cache types, each device's runs (its KV storage's layers, block tokens and block bytes, its state layers and core slot bytes, the carried row), the placement and the layers whose experts run in device slots, then the row classes from extent 1 to the most a history holds (the model context or the KV pool), given where they change. When any auxiliary width is nonzero, identity appends the per-layer F32 widths; with all widths zero, the previous identity text is unchanged. If any state layer has a tail, the identity appends the full per-layer slot strides; if token history is declared, identity version 2 also records its owner stage, width and padding ID. Two models of one file and build restore each other's copies only when these identity strings match (`docs/DISK-TIER.md`, The entry file).
+- `host_identity()`: what a copy to host memory holds and how, beyond the model file and the build, as text: a scaled rope (`rope::Policy::identity`, nothing for the unscaled one), every device's identity (`Backend::identity`) and effective dtype, the cache types, each device's runs (its KV storage's layers, block tokens and block bytes, its state layers and core slot bytes, the carried row), the placement and the layers whose experts run in device slots, then the row classes from extent 1 to the most a history holds (the model context or the KV pool), given where they change. When any auxiliary width is nonzero, identity appends the per-layer F32 widths; with all widths zero, the previous identity text is unchanged. If any state layer has a tail, the identity appends the full per-layer slot strides; if token history is declared, identity version 2 also records its owner stage, width and padding ID. Two models of one file and build restore each other's copies only when these identity strings match (`docs/design/DISK-TIER.md`, The entry file).
 - `can_draft(sequence)`: whether a draft of it may be asked for: it holds a history and, on a model that keeps a state, a pass has fed it since its fork, a forked sequence reading its checkpoint in place until then.
 - `mark(sequence)`: the history kept at its length while one pass runs
   past it, so a retract into that pass reaches any of its rows exactly, as

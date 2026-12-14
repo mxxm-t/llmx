@@ -11,7 +11,7 @@
 #include <vector>
 #include "core/sha.hpp"
 
-// What the disk tier holds, as a tree of segments and states: which files make a history, what of one is missing, and which file room, the cap or the age limit may take next (docs/DISK-TIER.md, Entries written as what changed).
+// What the disk tier holds, as a tree of segments and states: which files make a history, what of one is missing, and which file room, the cap or the age limit may take next (docs/design/DISK-TIER.md, Entries written as what changed).
 // It holds no model and no store: it is given tokens, row classes, sizes and times, and answers with keys and ranges.
 
 namespace server {
@@ -265,7 +265,7 @@ public:
         return out;
     }
 
-    // The file room, the cap or the age limit takes next, only ever one nothing on disk stands on, in the order of docs/DISK-TIER.md (Room, the cap and the age limit).
+    // The file room, the cap or the age limit takes next, only ever one nothing on disk stands on, in the order of docs/design/DISK-TIER.md (Room, the cap and the age limit).
     // With `before`, only a file with nothing beyond it used since; never one of `pinned`, the files being read or written on; none where nothing may go.
     struct Victim {
         uint64_t key = 0;

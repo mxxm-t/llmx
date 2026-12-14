@@ -11,6 +11,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Added
 
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
+- User pages for running a server and keeping conversations ([SERVING](docs/SERVING.md), [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
 - `--expert-cache` without a profile fills its slots at load: 20% faster long prompts on four MI50s ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
@@ -103,7 +104,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--expert-profile` with `--load-mode direct` loads instead of crashing ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - One card keeps as many experts as it holds beside a lookup table in host memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - A routing profile or `--expert-cache` takes a smaller prompt chunk where 2048 tokens do not fit, instead of refusing the model ([usage](docs/CLI.md)).
-- A kept disk cache no longer passes between servers of other `--numerics` or with and without an expert cache ([disk tier](docs/DISK-TIER.md)).
+- A kept disk cache no longer passes between servers of other `--numerics` or with and without an expert cache ([disk tier](docs/design/DISK-TIER.md)).
 - On a PC short of RAM, a lookup table no longer takes the card's room from the experts ([usage](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - A lookup table kept in host memory leaves a tenth of it free for the system ([usage](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - `generate` on two tensor groups of NVIDIA cards no longer stops with `CUDA_ERROR_INVALID_VALUE` on driver 615 ([CUDA](docs/CUDA.md#stream-words)).

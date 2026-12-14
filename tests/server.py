@@ -602,7 +602,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
         assert set(dtype) == {"requested", "declared", "effective", "devices"} and dtype["requested"] == srv.requested_dtype, dtype
         assert dtype["declared"] in ("f32", "f16", "bf16") and dtype["effective"] in ("f32", "f16", "bf16", "int8"), dtype
         assert dtype["devices"], dtype
-        # The groups and the units in their names (docs/OPERATING.md), and the route a load balancer polls without waiting on the scheduler.
+        # The groups and the units in their names (docs/design/OPERATING.md), and the route a load balancer polls without waiting on the scheduler.
         assert set(health) >= {"status", "server", "precision", "topology", "requests", "reuse", "pressure", "reread", "drafting", "passes", "service"} and "pacing" not in health and "timing" not in health, health
         topology = health["topology"]
         assert topology["mode"] in ("single", "layer", "tensor", "staged_tensor") and isinstance(topology["mixed_roles"], bool), topology
@@ -2940,7 +2940,7 @@ def check_rope(model, directory):
 
 
 def check_disk_identity(directory):
-    """The disk tier's identity covers every file of a sharded model (docs/DISK-TIER.md, The entry file): two models of three shards whose first shard, metadata alone, is the same bytes and whose tensors differ must not share an identity, or the entries one kept would be adopted for the other.
+    """The disk tier's identity covers every file of a sharded model (docs/design/DISK-TIER.md, The entry file): two models of three shards whose first shard, metadata alone, is the same bytes and whose tensors differ must not share an identity, or the entries one kept would be adopted for the other.
     Each is served with a disk tier of its own, and the identity text its server writes beside its entries is read: the two differ, and each names the digest of every one of its files."""
     import hashlib
     texts, digests = [], []
@@ -3052,7 +3052,7 @@ def check_startup(model, directory):
 
 
 def check_disk_exit(model):
-    """The disk tier's directory over a server's life (docs/DISK-TIER.md, Crash safety and cleanup) on the synthetic model: a server stopped by SIGTERM exits with status 0 and leaves no directory; one killed leaves its directory, which the next server's sweep removes; under --disk-cache-keep SIGTERM leaves the directory marked kept, which the next server under keep adopts and removes; a cap and floor past the free space and a disk tier without a host tier are refused as the server starts."""
+    """The disk tier's directory over a server's life (docs/design/DISK-TIER.md, Crash safety and cleanup) on the synthetic model: a server stopped by SIGTERM exits with status 0 and leaves no directory; one killed leaves its directory, which the next server's sweep removes; under --disk-cache-keep SIGTERM leaves the directory marked kept, which the next server under keep adopts and removes; a cap and floor past the free space and a disk tier without a host tier are refused as the server starts."""
     if sys.platform == "win32":
         return False
     with tempfile.TemporaryDirectory(prefix="llmx_disk_") as root:
@@ -3091,7 +3091,7 @@ def check_disk_exit(model):
 
 
 def check_disk_keep(model):
-    """Entries kept across a restart on the real model (docs/DISK-TIER.md, Keeping entries across a restart): three conversations of about 500 tokens take turns on a 1024-token pool with one slot under --disk-cache-keep, and SIGTERM writes what memory holds; the next server adopts the entries, and each conversation's follow-up reads its history back, reusing it, with the CLI's greedy text; a server killed right after SIGTERM leaves only whole entries, which the next adopts without an error. Returns the tokens the follow-ups reused."""
+    """Entries kept across a restart on the real model (docs/design/DISK-TIER.md, Keeping entries across a restart): three conversations of about 500 tokens take turns on a 1024-token pool with one slot under --disk-cache-keep, and SIGTERM writes what memory holds; the next server adopts the entries, and each conversation's follow-up reads its history back, reusing it, with the CLI's greedy text; a server killed right after SIGTERM leaves only whole entries, which the next adopts without an error. Returns the tokens the follow-ups reused."""
     if sys.platform == "win32":
         return None
     with open(os.path.join(os.path.dirname(__file__), "data", "wiki.test.raw"), encoding="utf-8") as f:

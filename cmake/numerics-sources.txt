@@ -1,4 +1,4 @@
-# The sources whose bytes decide the bits of a history kept on disk (docs/DISK-TIER.md, The entry file): the numerics fingerprint is taken over them.
+# The sources whose bytes decide the bits of a history kept on disk (docs/design/DISK-TIER.md, The entry file): the numerics fingerprint is taken over them.
 # A file under an `in` root is in unless an `out` line names it or a directory above it, so a new file is in until a line here argues it out.
 # `allow` names an out file that files inside may include, with the reason it cannot change a history's bits through them.
 # One entry a line: in PATH, out PATH | reason, allow PATH | reason. cmake/build-info.cmake, cmake/numerics-fingerprint.ps1 and tests/version.py read this file, and nothing repeats it.

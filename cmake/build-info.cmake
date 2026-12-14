@@ -38,7 +38,7 @@ if(NIGHTLY AND NOT revision MATCHES "^nightly\\.")
     message(FATAL_ERROR "LLMX_NIGHTLY needs a git checkout whose commit git can read")
 endif()
 
-# The numerics fingerprint (cmake/numerics-sources.txt, docs/DISK-TIER.md, The entry file): each file in, in path order, as "path sha256\n" with CRLF read as LF, and the SHA-256 of those lines.
+# The numerics fingerprint (cmake/numerics-sources.txt, docs/design/DISK-TIER.md, The entry file): each file in, in path order, as "path sha256\n" with CRLF read as LF, and the SHA-256 of those lines.
 # cmake/numerics-fingerprint.ps1 and tests/version.py compute the same value.
 file(STRINGS "${SOURCE_ROOT}/cmake/numerics-sources.txt" lines)
 set(ins)

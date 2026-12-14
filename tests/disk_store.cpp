@@ -1,4 +1,4 @@
-// The disk tier's store alone (server::DiskStore, docs/DISK-TIER.md): entries written and read back bit for bit, checked, swept, adopted and refused.
+// The disk tier's store alone (server::DiskStore, docs/design/DISK-TIER.md): entries written and read back bit for bit, checked, swept, adopted and refused.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -366,7 +366,7 @@ int main(int argc, char** argv) {
                 require((fs::file_time_type::clock::now() - a.used > std::chrono::hours(24)) == (a.blob == "old"), "an adopted entry's last use is not its file's");
         }
 
-        // Another build's entries (docs/DISK-TIER.md, Adopting another build's entries): adopted unproved only where asked and only where the build alone differs.
+        // Another build's entries (docs/design/DISK-TIER.md, Adopting another build's entries): adopted unproved only where asked and only where the build alone differs.
         // An unproved entry reads as the bytes written, stays unproved across a restart, and once claimed is this build's own.
         fs::remove_all(root);
         {

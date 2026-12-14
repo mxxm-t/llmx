@@ -29,12 +29,12 @@
 #include "server/disk_index.hpp"
 #include "server/disk_store.hpp"
 
-// The disk tier's moving parts below the scheduler (docs/DISK-TIER.md): the store, made once the model file's digest is known, and the one write in flight.
+// The disk tier's moving parts below the scheduler (docs/design/DISK-TIER.md): the store, made once the model file's digest is known, and the one write in flight.
 // What is written, what room drops and the index of what is on disk are the scheduler's.
 
 namespace server {
 
-// What the build and the host give an entry's identity (docs/DISK-TIER.md, The entry file).
+// What the build and the host give an entry's identity (docs/design/DISK-TIER.md, The entry file).
 struct BuildFacts {
     std::string revision;   // the Git revision built from, which the identity leaves out
     std::string numerics;   // the fingerprint of the sources that decide a history's bits (cmake/numerics-sources.txt)
@@ -119,10 +119,10 @@ inline void check_disk_cache(DiskOptions& o, size_t host_cap) {
                                  std::to_string(space.available) + " bytes free in " + root.u8string());
 }
 
-// How long a clean exit under --disk-cache-keep spends writing what memory holds to disk (docs/DISK-TIER.md, Keeping entries across a restart).
+// How long a clean exit under --disk-cache-keep spends writing what memory holds to disk (docs/design/DISK-TIER.md, Keeping entries across a restart).
 constexpr std::chrono::seconds kDiskFlush{20};
 
-// A history read from disk straight into its device storage through the read ring, with no whole copy in host memory, stepped by the scheduler (docs/DISK-TIER.md, Restore).
+// A history read from disk straight into its device storage through the read ring, with no whole copy in host memory, stepped by the scheduler (docs/design/DISK-TIER.md, Restore).
 // The store owns the files' format and checks, the model where each byte goes (Model::restore_into); a failure leaves the copies made charged until they retire.
 class StreamedRead {
 public:
@@ -477,7 +477,7 @@ private:
 
 class DiskTier {
 public:
-    // The tier's start, which /v1/health gives: the digest of the model's files and then the adoption of a kept directory, each with its state (docs/DISK-TIER.md, Surface).
+    // The tier's start, which /v1/health gives: the digest of the model's files and then the adoption of a kept directory, each with its state (docs/design/DISK-TIER.md, Surface).
     struct Start {
         std::string digest = "pending", file, adopt = "pending";
         uint64_t done = 0, total = 0;
@@ -662,7 +662,7 @@ public:
         if (store_) store_->touch(key, used);
     }
 
-    // The calls finished since the last call; a write that failed for any reason but a cancel stops writing, as a full or failing disk does (docs/DISK-TIER.md, Disk eviction and room).
+    // The calls finished since the last call; a write that failed for any reason but a cancel stops writing, as a full or failing disk does (docs/design/DISK-TIER.md, Disk eviction and room).
     std::vector<Finished> finished() {
         std::lock_guard<std::mutex> lk(m_);
         std::vector<Finished> out;
@@ -693,7 +693,7 @@ public:
     }
 
 
-    // ---- What is on disk, and the one write and the reads in flight: the scheduler's thread only, under its lock (docs/DISK-TIER.md, Entries written as what changed). ----
+    // ---- What is on disk, and the one write and the reads in flight: the scheduler's thread only, under its lock (docs/design/DISK-TIER.md, Entries written as what changed). ----
 
     const DiskIndex& index() const { return index_; }
     // Whether the index gained or lost a file since this was last asked, so the scheduler looks again at which of its entries are on disk.
@@ -834,7 +834,7 @@ public:
     }
 
     // Enters the files a server left under --disk-cache-keep in the index and drops those nothing reaches, those past the age limit and those over the cap, saying how many of each.
-    // True once, when there were any (docs/DISK-TIER.md, Keeping entries across a restart).
+    // True once, when there were any (docs/design/DISK-TIER.md, Keeping entries across a restart).
     bool adopt() {
         const std::vector<DiskStore::Adopted> adopted = take_adopted();
         if (adopted.empty()) return false;
@@ -1120,7 +1120,7 @@ public:
         store_->drop_entry(failed);
     }
 
-    // ---- Another build's entries, adopted unproved and proved at their first use (docs/DISK-TIER.md, Adopting another build's entries). ----
+    // ---- Another build's entries, adopted unproved and proved at their first use (docs/design/DISK-TIER.md, Adopting another build's entries). ----
 
     // What a history has in unproved files beyond the `held` tokens its request can have without them: its path through them to `end`, and the path to `fork`, where its request starts the rows it computes to compare.
     // `first` says its first block is another build's too and is compared before anything of the path is used, and `busy` names the proof already on one of its files.
@@ -1219,7 +1219,7 @@ public:
     }
 
     // The next comparison of proof `id`, byte for byte against what the files hold: its request's first block, then its last with the state at the path's end; whether it was equal.
-    // An equal last one makes the files this build's and gives the path the proof read to `proved`; an unequal one deletes them with their builds' other unproved files (docs/DISK-TIER.md, Adopting another build's entries).
+    // An equal last one makes the files this build's and gives the path the proof read to `proved`; an unequal one deletes them with their builds' other unproved files (docs/design/DISK-TIER.md, Adopting another build's entries).
     bool compare(uint64_t id, infer::Model& model, const infer::HostHistory& blocks, const infer::HostHistory& state, infer::HostHistory& proved) {
         const auto it = std::find_if(proofs_.begin(), proofs_.end(), [&](const Proof& p) { return p.id == id; });
         if (it == proofs_.end() || !it->read || it->dead) return false;

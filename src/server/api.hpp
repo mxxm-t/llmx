@@ -64,7 +64,7 @@ struct Config {
     int state_checkpoints = -1;   // on a model that keeps a state, the states kept for prefix reuse; -1 for the most the fit gives up to max_seqs
     bool timing = false;     // time the rounds and the stages for /v1/health, over backends made to time their work
     std::optional<size_t> host_cache_bytes;   // host memory for donors the devices evict (Scheduler); none given takes default_host_cache
-    DiskOptions disk;                         // the disk tier under the host tier (docs/DISK-TIER.md); its bytes 0 keeps none
+    DiskOptions disk;                         // the disk tier under the host tier (docs/design/DISK-TIER.md); its bytes 0 keeps none
     std::string model_name;
     infer::DtypePlan dtype;
     std::string load_mode;   // the load mode asked for (--load-mode), which /v1/health names

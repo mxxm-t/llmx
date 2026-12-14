@@ -298,7 +298,7 @@ private:
     Clock::time_point rows_at_{};  // when a pass last took or gave back its prompt rows, from which the share rule counts its wait for rows
     bool finished_ = false;        // it has left the active set for good
     uint64_t parked_ = 0;          // the donor it left as it finished
-    // The disk entry whose read it waits for before admission, which requests behind it that fit may pass (docs/DISK-TIER.md, Restore).
+    // The disk entry whose read it waits for before admission, which requests behind it that fit may pass (docs/design/DISK-TIER.md, Restore).
     // Also when the wait began, the most it lasts (the shared tokens recomputed at the measured prompt rate), and whether its match on disk was looked for.
     uint64_t disk_wait_ = 0;
     std::chrono::steady_clock::time_point disk_since_, disk_until_;
@@ -786,7 +786,7 @@ public:
                     // Room goes by first admission: nothing resumes or is admitted while a request that could not grow sits out the pass, paused requests resume oldest first, and new requests come in queue order once none is paused.
                     // A client can leave after the sweep, while the requests before its own are admitted; its request ends here, before any donor gives blocks up for it or it forks one.
                     const bool stalled = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
-                    // A request whose history is being read from disk keeps its place, and those behind it that fit pass it (docs/DISK-TIER.md, Restore); one submitted since the round began is looked for first.
+                    // A request whose history is being read from disk keeps its place, and those behind it that fit pass it (docs/design/DISK-TIER.md, Restore); one submitted since the round began is looked for first.
                     cache_.prefetch(active, lines());
                     using Waiting = std::deque<std::shared_ptr<Request>>;
                     if (!stalled)

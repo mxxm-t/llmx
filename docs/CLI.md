@@ -704,10 +704,10 @@ A request holds at most the smallest of `--ctx-size`, the model's context and th
 The line the server prints as it starts gives the budget it took and what a request may hold: with 16 sequences over a 40k-token budget that is 2.5k tokens each on average, and a request whose prompt plus `max_tokens` exceeds what a request may hold is refused with 413, or cut under `--context-overflow shift` (below).
 
 Every serve flag's default and range is in the Option reference (above), and `llmx serve --help` prints them in the same groups.
-[OPERATING](OPERATING.md) has setups to copy and what to do when a server misbehaves.
+[SERVING](SERVING.md) has setups to copy and what to do when a server misbehaves.
 
 `--host-cache-bytes` and `--disk-cache-*` configure the two prefix-cache tiers.
-The disk tier holds entries the host tier drops; it requires a host cache, so it is unavailable when all caches are on the CPU or the host cache is set to 0 ([DISK-TIER](DISK-TIER.md)).
+The disk tier holds entries the host tier drops; it requires a host cache, so it is unavailable when all caches are on the CPU or the host cache is set to 0 ([CONVERSATION-CACHE](CONVERSATION-CACHE.md)).
 
 `--port` is 0 to 65535, 0 asking the system for a free port, which the server prints as it starts, and `--max-seqs`, `--max-queue`, `--passes`, `--ctx-size` and `--kv-tokens` are at least 1.
 Every route but `/v1/live` needs a key ([SERVER](SERVER.md), Authentication): `--api-key-file PATH` gives the keys, and `--no-auth` serves every client with a warning, which development uses; `serve` does not start without one of the two, and refuses both together, a key shorter than 16 characters or one with a space, a control character or a character beyond ASCII.
@@ -722,7 +722,7 @@ On redirected stderr these appear as `server: KV cache f16/f16, 8 CPU threads, l
 `shift` drops the oldest turns and serves it, and lets a reply without `max_tokens` go on past the limit: use it for chat front ends that do not manage their own context.
 What is cut, and what a reply's `context` object says about it, is in [SERVER](SERVER.md) (Context overflow).
 
-Placement, passes in flight, the host and disk cache tiers, drafting, sampling threads and admission are explained in [SERVER](SERVER.md) (Serving flags in depth) and [DISK-TIER](DISK-TIER.md) (The disk flags in detail).
+Placement, passes in flight, the host and disk cache tiers, drafting, sampling threads and admission are explained in [SERVER](SERVER.md) (Serving flags in depth) and [DISK-TIER](design/DISK-TIER.md) (The disk flags in detail).
 The routes, their fields, `/v1/health` and its fields are in [API](API.md).
 
 Flags ([Option reference](#option-reference)): `--chat-template-file`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--mmproj`, `--image-max-tokens`, `--host`, `--port`, `--api-key-file`, `--no-auth`, `--ctx-size`, `--timing`, `--max-seqs`, `--max-queue`, `--passes`, `--host-cache-bytes`, `--disk-cache-bytes`, `--disk-cache-dir`, `--disk-cache-floor`, `--disk-cache-keep`, `--disk-cache-max-age`, `--disk-cache-adopt`, `--context-overflow`, `--state-checkpoints`.

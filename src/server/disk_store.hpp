@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-// The disk tier's store (docs/DISK-TIER.md): entry files in a directory of the server's own under a root, held by a lock while the server runs, written and read on a thread of its own.
+// The disk tier's store (docs/design/DISK-TIER.md): entry files in a directory of the server's own under a root, held by a lock while the server runs, written and read on a thread of its own.
 // It only moves bytes: what is kept, renewed, demoted or dropped is the scheduler's.
 
 namespace server {
@@ -166,7 +166,7 @@ public:
         return bytes;
     }
 
-    // Makes an unproved entry this store's own, its header rewritten under this identity, once its bytes are proved to be what this build computes (docs/DISK-TIER.md, Adopting another build's entries).
+    // Makes an unproved entry this store's own, its header rewritten under this identity, once its bytes are proved to be what this build computes (docs/design/DISK-TIER.md, Adopting another build's entries).
     // Queued like a read; a claim that did not reach the disk keeps the entry and says so in `done`'s error, and only a header left whole under neither build fails it, the entry deleted.
     void claim(uint64_t key, Done done) {
         auto j = std::make_shared<Job>();
@@ -485,7 +485,7 @@ private:
         return h;
     }
 
-    // At start under keep: directory `other`'s entries that are this store's moved into its own under new keys, their last use kept, another build's unproved where `Options::proved` asks (docs/DISK-TIER.md, Adopting another build's entries).
+    // At start under keep: directory `other`'s entries that are this store's moved into its own under new keys, last use kept, another build's unproved if `Options::proved` asks (docs/design/DISK-TIER.md, Adopting another build's entries).
     // True where an entry could not be settled or moved now, a failed read or write and not a bad entry, so the directory is left for a later start.
     bool adopt_from(const std::filesystem::path& other) {
         std::error_code ec;

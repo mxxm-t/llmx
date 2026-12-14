@@ -1050,7 +1050,7 @@ public:
     // The widest pass of prompt rows that still reads a prompt faster here, which the fit tries first and halves down to prompt_rows (plan_placement); 0 names none above prompt_rows.
     virtual size_t prompt_rows_most(size_t /*width*/, size_t /*stages*/) const { return 0; }
 
-    // What makes this backend's arithmetic its own, as text: with the same build, two backends of one identity give the same bits for the same work at the same row classes (docs/DISK-TIER.md, The entry file).
+    // What makes this backend's arithmetic its own, as text: with the same build, two backends of one identity give the same bits for the same work at the same row classes (docs/design/DISK-TIER.md, The entry file).
     // A backend that cannot say gives an identity no other backend shares.
     virtual std::string identity() const { return "unknown " + std::to_string((uintptr_t)this); }
 

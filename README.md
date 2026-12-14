@@ -142,7 +142,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
   -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":512}'
 ```
 
-- The server speaks the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), streamed or whole, with tool calls, so editors and agents that take an OpenAI endpoint work with it ([OPERATING](docs/OPERATING.md)).
+- The server speaks the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), streamed or whole, with tool calls, so editors and agents that take an OpenAI endpoint work with it ([SERVING](docs/SERVING.md)).
   It needs a key file, `--api-key-file`, whose keys requests send as `Authorization: Bearer KEY`, or `--no-auth` to serve every client; it has no TLS, so put a reverse proxy in front of one that faces a network.
 - The [chat companion](tools/chat_ui/README.md) is a browser interface for a running server, with conversations, file workspaces and live request metrics: `python tools/chat_ui/server.py --upstream http://127.0.0.1:8080`, then open `http://127.0.0.1:8183`.
   It needs only Python 3 and comes in the release archives, so the command runs from the extracted directory as from a checkout; add `--api-key-file FILE` with one of the server's keys.
@@ -158,7 +158,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
 The server keeps finished conversations, so a follow-up message processes only its new text instead of the whole history again.
 On a GPU this pays off once a conversation passes about 512 tokens: a shorter prompt is computed again whole, which keeps the results the same however the prompt arrives.
 They stay in GPU memory first, then in system RAM (`--host-cache-bytes`, half the free RAM by default), and on disk if you give it room (`--disk-cache-bytes`, `--disk-cache-dir`).
-`--disk-cache-keep` keeps the disk cache across server restarts ([DISK-TIER](docs/DISK-TIER.md)).
+`--disk-cache-keep` keeps the disk cache across server restarts ([CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
 `--context-overflow shift` drops the oldest turns when a conversation outgrows the context instead of refusing it.
 
 ### Fastest setup on four MI50s
@@ -243,12 +243,13 @@ For users:
 - [CHANGELOG](CHANGELOG.md): what each release changed.
 - [USAGE](docs/USAGE.md): the common tasks, one command each.
 - [CLI](docs/CLI.md): every command and flag.
-- [OPERATING](docs/OPERATING.md): running a server, reading its health, fixing problems.
+- [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
+- [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.
 - [API](docs/API.md): the server's HTTP routes, fields, replies and errors.
 - [BUILD](docs/BUILD.md): building on each platform; [RELEASE](docs/RELEASE.md): what the downloads and images hold.
 
 How each feature works and why it was built that way, the design records:
-- [SERVER](docs/SERVER.md): how the server schedules users, and its cache.
+- [SERVER](docs/SERVER.md): how the server schedules users, and its cache; [OPERATING](docs/design/OPERATING.md): the longer server notes SERVING grew from.
 - [MULTI-DEVICE](docs/MULTI-DEVICE.md) and [TENSOR-SPLIT](docs/TENSOR-SPLIT.md): running one model on several devices.
 - [PRECISION](docs/PRECISION.md): what each part computes in, and `--dtype`.
 - [SPECULATIVE](docs/SPECULATIVE.md): drafting and checkpoints.
@@ -259,7 +260,7 @@ How each feature works and why it was built that way, the design records:
 - [ASSETS](docs/ASSETS.md): the models llmx is checked with.
 - [ROADMAP](docs/ROADMAP.md): what is planned.
 
-For contributors: [CONTRIBUTING](CONTRIBUTING.md) first, then [AGENTS](AGENTS.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [ADDING-AN-ARCHITECTURE](docs/ADDING-AN-ARCHITECTURE.md), [EXECUTION](docs/EXECUTION.md), [DEVICE-EXECUTION](docs/DEVICE-EXECUTION.md), [DEVICE-TUNING](docs/DEVICE-TUNING.md), [KV-CACHE](docs/KV-CACHE.md), [CACHE-PLAN](docs/CACHE-PLAN.md), [TESTS](docs/TESTS.md), [CI](docs/CI.md) and [STATUS](docs/STATUS.md); the design plans [DEEPSEEK4](docs/DEEPSEEK4.md), [INKLING2](docs/INKLING2.md), [MINIMAX](docs/MINIMAX.md), [SENSENOVA](docs/SENSENOVA.md), [CUDA](docs/CUDA.md) and [DISK-TIER](docs/DISK-TIER.md).
+For contributors: [CONTRIBUTING](CONTRIBUTING.md) first, then [AGENTS](AGENTS.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [ADDING-AN-ARCHITECTURE](docs/ADDING-AN-ARCHITECTURE.md), [EXECUTION](docs/EXECUTION.md), [DEVICE-EXECUTION](docs/DEVICE-EXECUTION.md), [DEVICE-TUNING](docs/DEVICE-TUNING.md), [KV-CACHE](docs/KV-CACHE.md), [CACHE-PLAN](docs/CACHE-PLAN.md), [TESTS](docs/TESTS.md), [CI](docs/CI.md) and [STATUS](docs/STATUS.md); the design plans [DEEPSEEK4](docs/DEEPSEEK4.md), [INKLING2](docs/INKLING2.md), [MINIMAX](docs/MINIMAX.md), [SENSENOVA](docs/SENSENOVA.md), [CUDA](docs/CUDA.md) and [DISK-TIER](docs/design/DISK-TIER.md).
 
 ## License
 

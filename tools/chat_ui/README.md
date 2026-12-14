@@ -217,6 +217,11 @@ connected upstream does not report, that choice is marked unavailable and
 sending stays disabled until you select an available model. Conversation
 Settings describes the selector alongside the reported context capacities.
 
+If Chat opens before the model is ready, you can start typing. While the
+page is visible, Chat checks again after about two seconds and then every
+five seconds until it connects. Your draft stays in the composer. Chat
+does not send it automatically or switch a saved model choice.
+
 Before starting a run with an explicit model choice, the companion fetches the
 upstream catalogue again. A missing choice is refused before any message or run
 is stored. The browser updates its choices and keeps the unsent prompt,

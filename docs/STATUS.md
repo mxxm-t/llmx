@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Chat reconnects during model startup (2026-12-14, fix/xdev-chat-reconnect-dec14)
+
+- **Goal:** Let a signed-in user prepare a draft before the model is ready and send it without reloading.
+- **Done:** Confirmed the live stack returns HTTP 503 for models while llmx fits the model.
+- **Checked:** The focused browser test failed before the change and passed on both the branch and the combined preview after it. Chrome also kept a draft through a real Qwen3-0.6B CPU startup with a password and an API key.
+- **Left:** Review the combined changes and run landing checks.
+- **Gotchas:** Keep the draft and saved model choice. Do not retry sending a prompt or replace an unrelated error.
+
 ## Chat request context meter (2026-12-14, branch feat/xdev-chat-context-dec14 on bd8fc268e)
 
 - **Goal.** Put the active branch's live and final context counts beside the Chat composer, with accessible details for the usage and any server-reported shift.

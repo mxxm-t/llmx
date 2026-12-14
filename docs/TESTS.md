@@ -35,7 +35,8 @@ information that is pending, a failed startup and a ready server that omits a fi
 Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views. Expert cache browser fixtures exercise cache and homes modes, counter resets and idle intervals, decode and prompt copy ratios, per-card coverage and low-estimate warnings at desktop and mobile widths.
 
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with
-`python -X utf8 -m unittest discover -s tools/chat_ui -v`. The Workspace checks
+`python -X utf8 -m unittest discover -s tools/chat_ui -v`. A browser test opens Chat before a model is available, types a draft and checks that Chat recovers without a reload, stops retrying and never submits the draft.
+The Workspace checks
 cover named project persistence, version conflicts, missing files and coherent
 file snapshots. Chrome creates a project and applies it to saved and temporary
 chats. The test inspects the instructions and attachments received by its model

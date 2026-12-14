@@ -140,7 +140,7 @@
   function timestamp(value) { return new Date(typeof value === 'number' && value < 100000000000 ? value * 1000 : value); }
   function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4200); }
   function banner(message) { $('banner').textContent = message || ''; $('banner').hidden = !message; }
-  function configurationWarning() { return [S.config.upstream_available === false ? S.config.upstream_error || 'The model server is unavailable. Check the companion connection and reload to reconnect.' : '', S.config.tools_error ? 'Tool connection issue: ' + S.config.tools_error : ''].filter(Boolean).join(' '); }
+  function configurationWarning() { return [S.config.upstream_available === false ? 'Waiting for the model server. Chat will reconnect automatically.' : '', S.config.tools_error ? 'Tool connection issue: ' + S.config.tools_error : ''].filter(Boolean).join(' '); }
   function runError(run) {
     const error = run.error || (run.status === 'interrupted' ? 'The response was interrupted.' : 'The response failed.');
     if (!error.includes('chat template refused the messages')) return error;
@@ -227,13 +227,32 @@
     else if (selected && !models.some(m => m.id === selected)) { const option = node('option', '', selected + ' (unavailable)'); option.value = selected; option.disabled = true; $('model').append(option); }
     if (selected) $('model').value = selected;
   }
+  let retryModelsAt = 0, checkingModels = false;
+  function checkModelStartup() {
+    if (!navigationReady || document.hidden || S.config.upstream_available !== false ||
+        checkingModels || performance.now() < retryModelsAt) return;
+    const previous = S.config;
+    checkingModels = true;
+    api('/config').then(value => {
+      if (!navigationReady || previous !== S.config || !value.upstream_available) return;
+      const showingWarning = $('banner').textContent === configurationWarning();
+      updateModelState(value);
+      if (showingWarning) snapshotBanner();
+    }).catch(() => {
+      // A server restart can also interrupt the check. Keep the draft and try again.
+    }).finally(() => {
+      checkingModels = false;
+      retryModelsAt = performance.now() + 5000;
+    });
+  }
   function updateModelState(value) {
-    if (!Array.isArray(value.models) || typeof value.upstream_available !== 'boolean') return;
+    if (typeof value.upstream_available !== 'boolean') return;
     S.config = {...S.config, upstream_available: value.upstream_available, upstream_error: value.upstream_error};
-    if (value.upstream_available) { S.config.models = value.models; modelChoices($('model').value); }
+    if (value.upstream_available) { S.config.models = Array.isArray(value.models) ? value.models : []; modelChoices($('model').value); }
     document.dispatchEvent(new CustomEvent('companion:config', {detail: S.config}));
     connection(value.upstream_available ? 'Connected' : 'Unavailable', !value.upstream_available);
-    scheduleRender();
+    if (!value.upstream_available) retryModelsAt = performance.now() + 2000;
+    if (navigationReady) scheduleRender();
   }
   function loadSettings() {
     const defaults = S.config.settings_defaults; if (!defaults) return;
@@ -1921,6 +1940,7 @@
   }
   async function syncSnapshot(chatId) { const generation = S.generation; const data = await chatSnapshot(chatId); if (S.chat?.id !== chatId || S.generation !== generation) return; S.chat = data.chat; S.messages = data.messages || []; S.runs = data.runs || []; snapshotBanner(); scheduleRender(); }
   function tick() {
+    checkModelStartup();
     renderLiveMetrics(); renderContextLimits();
     const run = currentRun(); if (!run) { $('run-caption').textContent = 'Enter to send / Shift + Enter for a new line'; return; }
     const seconds = Math.max(0, Math.floor((Date.now() - timestamp(run.created).getTime()) / 1000));
@@ -2345,10 +2365,10 @@
       if (!session.authenticated && session.password_required) { pendingView = null; $('login-dialog').showModal(); $('password').focus(); return; }
       sessionReady = true;
       if (pendingView) { const view = pendingView; pendingView = null; selectView(view); }
-      S.config = await api('/config'); document.dispatchEvent(new CustomEvent('companion:config', {detail: S.config})); connection(S.config.upstream_available ? 'Connected' : 'Unavailable', !S.config.upstream_available);
+      S.config = await api('/config');
+      updateModelState(S.config);
       configurePdfPicker(Boolean(S.config.pdf_reader));
-      if (!S.config.upstream_available) banner(S.config.upstream_error || 'The model server is unavailable. Check the companion connection and try again.');
-      if (S.config.tools_error) banner([S.config.upstream_error, 'Tool connection issue: ' + S.config.tools_error].filter(Boolean).join(' '));
+      banner(configurationWarning());
       await refreshChats(); loadSettings();
       sidebarRuns.ready = true; syncSidebarRuns();
       try { for (const key of Object.keys(sessionStorage)) if (key.startsWith(draftPrefix) && key !== draftPrefix + 'new' && !S.chats.some(chat => draftPrefix + chat.id === key)) forgetDraft(key.slice(draftPrefix.length)); } catch (_) { /* Browser storage may be disabled. */ }

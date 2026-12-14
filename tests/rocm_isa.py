@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+import common
+import kernel_tables
+
 TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The kernels that prefetch their own code into L2, beside the fast paths' (fast_path_kernels("prefetch"), below).
 KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
@@ -1001,12 +1004,232 @@ def seen_findings(text):
     return found
 
 
+# The kernel plan's rows each target defines, their kernels' instruction counts and the int16 module each kernel is read from (docs/TESTS.md, rocm-isa).
+ROWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rocm_rows.tsv")
+# How far a row kernel's instruction count may move from the recorded one before the record is written again.
+BAND = 0.25
+# The loader's modules (backend_core.hpp, the module load) by the bundles that hold them.
+MODULES = {"module": "f32.hipfb", "int16_module": "int16.hipfb", "dot_module": "int16dot.hipfb", "tile_module": "tile256.hipfb", "set_module": "gfx906set.hipfb"}
+LOADER = re.compile(r"const bool plain = ([^;]*);\s*const typename Api::Module m = k < (k\w+) \? (\w+)_ : !plain && (\w+)_ \? \4_ : (\w+)_;")
+FUNCTION = re.compile(r"Api::module_function\(&kernels_\[k\], ([^;]*?), kKernelNames\[k\]\)")
+RECORD_KINDS = ("row", "dot", "plain")
+
+
+def loader_rule(code):
+    """The module the loader reads each kernel id from, as read from backend_core.hpp's code, or None when it is not written as this reads it."""
+    m, f = LOADER.search(code), FUNCTION.search(code)
+    if not m or not f or not f.group(1).endswith(": m"):
+        return None
+    special = {}
+    for ids, module in re.findall(r"((?:k == k\w+(?: \|\| )?)+) \? (\w+)_ :", f.group(1)):
+        for k in re.findall(r"k == (k\w+)", ids):
+            special[k] = MODULES.get(module)
+    names = [m.group(3), m.group(4), m.group(5)]
+    if any(n not in MODULES for n in names) or None in special.values():
+        return None
+    return {"first": m.group(2), "low": MODULES[names[0]], "dot": MODULES[names[1]], "int16": MODULES[names[2]],
+            "plain": set(re.findall(r"k == (k\w+)", m.group(1))), "special": special}
+
+
+def module_of(rule, pos, k, dot_targets, t):
+    if k in rule["special"]:
+        return rule["special"][k]
+    if pos[k] < pos[rule["first"]]:
+        return rule["low"]
+    return rule["dot"] if k not in rule["plain"] and t in dot_targets else rule["int16"]
+
+
+def rows_record(tables, rule, funcs, present, targets, count):
+    """(record, unseen) of a build: funcs {(bundle, target): its functions}, present the bundles built, count(bundle, target, names) {name: instructions}."""
+    rec = {"row": {}, "dot": {}, "plain": {}, "size": {}}
+    unseen = {t: set() for t in targets}
+    dot_targets = {t for t in targets if (rule["dot"], t) in funcs}
+    for t in targets:
+        where = {}
+        for r in tables.rows:
+            for k in r["needs"] + r["built"]:
+                where[k] = module_of(rule, tables.pos, k, dot_targets, t)
+        defined = {k for k, b in where.items() if tables.name[k] in funcs.get((b, t), ())}
+        unseen[t] |= {tables.name[k] for k, b in where.items() if b not in present}
+        for b in sorted(set(where.values())):
+            names = sorted(tables.name[k] for k in defined if where[k] == b)
+            for n, c in (count(b, t, names).items() if names else []):
+                rec["size"].setdefault(n, {})[t] = c
+        for r in tables.rows:
+            row = "%s:%d" % (r["op"], r["at"])
+            rec["row"].setdefault(row, set())
+            if any(where[k] not in present for k in r["needs"]):
+                unseen[t].add(row)
+            elif all(k in defined for k in r["needs"]):
+                rec["row"][row].add(t)
+        if t in dot_targets:
+            both = funcs[(rule["int16"], t)] & funcs[(rule["dot"], t)]
+            for k, n in tables.name.items():
+                if n in both and k not in rule["special"] and tables.pos[k] >= tables.pos[rule["first"]]:
+                    rec["plain" if k in rule["plain"] else "dot"].setdefault(n, set()).add(t)
+    return rec, unseen
+
+
+def render_rows(rec, compiler, targets, row_order):
+    out = ["# The kernel plan's rows each ROCm target defines, their kernels' instruction counts and the int16 module the loader reads each kernel from (docs/TESTS.md, rocm-isa); written by tests/rocm_isa.py --write.",
+           "# compiler: " + compiler, "# targets: " + " ".join(targets), "# kind, name, targets or target=instructions"]
+    out += ["row\t%s\t%s" % (r, " ".join(t for t in targets if t in rec["row"][r]) or "-") for r in row_order]
+    out += ["size\t%s\t%s" % (n, " ".join("%s=%d" % (t, rec["size"][n][t]) for t in targets if t in rec["size"][n])) for n in sorted(rec["size"])]
+    out += ["%s\t%s\t%s" % (kind, n, " ".join(t for t in targets if t in rec[kind][n])) for kind in ("dot", "plain") for n in sorted(rec[kind])]
+    return "\n".join(out) + "\n"
+
+
+def parse_rows(text):
+    """(record, compiler, targets) of the table's text."""
+    rec, compiler, targets = {"row": {}, "dot": {}, "plain": {}, "size": {}}, "", []
+    for line in text.splitlines():
+        if line.startswith("# compiler: "):
+            compiler = line[len("# compiler: "):]
+        elif line.startswith("# targets: "):
+            targets = line[len("# targets: "):].split()
+        elif line and not line.startswith("#"):
+            kind, name, values = line.split("\t")
+            if kind == "size":
+                rec["size"][name] = {t: int(c) for t, c in (v.split("=") for v in values.split())}
+            else:
+                rec[kind][name] = set(values.split()) - {"-"}
+    return rec, compiler, targets
+
+
+def rows_findings(want, got, unseen, targets, sizes_held):
+    """What differs between the record and the build on the targets both hold, beyond the band for instruction counts."""
+    out = []
+    for kind in RECORD_KINDS:
+        for name in sorted(set(want[kind]) | set(got[kind])):
+            for t in targets:
+                w, g = t in want[kind].get(name, ()), t in got[kind].get(name, ())
+                if w != g and name not in unseen[t]:
+                    out.append("%s %s %s: %s in the build, %s in the record" % (t, kind, name, "present" if g else "absent", "present" if w else "absent"))
+    for name in sorted(set(want["size"]) | set(got["size"])) if sizes_held else []:
+        for t in targets:
+            w, g = want["size"].get(name, {}).get(t), got["size"].get(name, {}).get(t)
+            if name in unseen[t] or (w is None and g is None):
+                continue
+            if w is None or g is None:
+                have = lambda n: "not" if n is None else "%d instructions" % n
+                out.append("%s size %s: %s in the build, %s in the record" % (t, name, have(g), have(w)))
+            elif abs(g - w) > BAND * w:
+                out.append("%s size %s: %d instructions in the build, %d in the record, more than %d percent apart" % (t, name, g, w, BAND * 100))
+    return out
+
+
+def rows_planted():
+    """The record's faults must be reported, and the good build must pass."""
+    class Fake:
+        pos = {"kA": 0, "kB": 1, "kC": 2, "kD": 3}
+        name = {"kA": "llmx_a", "kB": "llmx_b", "kC": "llmx_c", "kD": "llmx_d"}
+        rows = [{"op": "rows_place", "at": 0, "needs": ["kA", "kB"], "built": []}, {"op": "repack", "at": 1, "needs": ["kC", "kD"], "built": []}]
+    targets, every = ["gfx906", "gfx942"], {"f32.hipfb", "int16.hipfb", "int16dot.hipfb", "tile256.hipfb"}
+    rule = {"first": "kB", "low": "f32.hipfb", "dot": "int16dot.hipfb", "int16": "int16.hipfb", "plain": {"kC"}, "special": {}}
+    int16 = {"llmx_b", "llmx_c", "llmx_d"}
+    funcs = {("f32.hipfb", t): {"llmx_a"} for t in targets}
+    funcs.update({("int16.hipfb", t): set(int16) for t in targets})
+    funcs[("int16dot.hipfb", "gfx906")] = set(int16)
+    flat = lambda b, t, names: {n: 100 for n in names}
+
+    good, _ = rows_record(Fake, rule, funcs, every, targets, flat)
+
+    def found(funcs=funcs, rule=rule, count=flat, present=every, held=True):
+        got, unseen = rows_record(Fake, rule, funcs, present, targets, count)
+        return rows_findings(good, got, unseen, targets, held)
+    dropped = {**funcs, ("int16.hipfb", "gfx942"): {"llmx_b", "llmx_c"}}
+    twice = lambda b, t, names: {n: 200 if (n, t) == ("llmx_d", "gfx942") else 100 for n in names}
+    near = lambda b, t, names: {n: 120 if (n, t) == ("llmx_d", "gfx942") else 100 for n in names}
+    cases = {
+        "good": (found(), False),
+        "a kernel 2x larger on one target": (found(count=twice), True),
+        "a kernel 1.2x larger": (found(count=near), False),
+        "a row kernel dropped from gfx942": (found(funcs=dropped), True),
+        "the dot module's choice moved": (found(rule=dict(rule, plain={"kB", "kC"})), True),
+        "another compiler, a kernel 2x larger": (found(count=twice, held=False), False),
+        "another compiler, a row kernel dropped": (found(funcs=dropped, held=False), True),
+        "a row kernel's module not built": (found(funcs=dropped, rule=dict(rule, special={"kD": "tile256.hipfb"}), present=every - {"tile256.hipfb"}), False),
+        "the table read back": (parse_rows(render_rows(good, "clang A", targets, ["rows_place:0", "repack:1"]))[0] != good, False),
+    }
+    rule_text = "const bool plain = k == kB || k == kC;\n  const typename Api::Module m = k < kB ? module_ : !plain && dot_module_ ? dot_module_ : int16_module_;\n" \
+                "Api::module_function(&kernels_[k], k == kD ? tile_module_ : m, kKernelNames[k]);"
+    read = loader_rule(rule_text)
+    cases["the loader's rule read"] = (read != dict(rule, plain={"kB", "kC"}, special={"kD": "tile256.hipfb"}), False)
+    cases["the loader's rule changed"] = (loader_rule(rule_text.replace("!plain && ", "")) is not None, False)
+    return [name for name, (got, want) in cases.items() if bool(got) != want]
+
+
+def code_object(bin_dir, gen, bundle, t, tmp):
+    """The bundle's code object for the target, the assembled ones' xnack- build included, or None."""
+    path = os.path.join(gen, bundle)
+    for triple in [t, t + ":xnack-"]:
+        out = os.path.join(tmp, "rows-%s-%s.co" % (bundle, triple.replace(":", "")))
+        if os.path.exists(path) and unbundle(bin_dir, path, triple, out):
+            return out
+    return None
+
+
+def rows_check(gen, bin_dir, tmp, built, write):
+    """Holds the build to tests/data/rocm_rows.tsv, or writes it; the number of faults."""
+    tool = lambda n: os.path.join(bin_dir, n)
+    texts = {p: open(os.path.join(common.ROOT, p), encoding="utf-8").read() for p in (kernel_tables.CORE, kernel_tables.PLAN)}
+    tables = kernel_tables.Tables(texts)
+    rule = loader_rule(common.cpp_code(texts[kernel_tables.CORE]))
+    if rule is None:
+        print("FAIL %s: the module load is not written as this test reads it" % kernel_tables.CORE)
+        return 1
+    present = {b for b in MODULES.values() if os.path.exists(os.path.join(gen, b))}
+    cos, funcs = {}, {}
+    for t in built:
+        for b in present:
+            co = code_object(bin_dir, gen, b, t, tmp)
+            if co:
+                cos[(b, t)] = co
+                sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
+                funcs[(b, t)] = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
+
+    def count(b, t, names):
+        out = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + ",".join(names), cos[(b, t)]], capture_output=True, text=True, check=True).stdout
+        parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", out, flags=re.M)
+        return {n: sum(1 for l in body.splitlines() if INS.match(l)) for n, body in zip(parts[1::2], parts[2::2])}
+    got, unseen = rows_record(tables, rule, funcs, present, built, count)
+    comment = subprocess.run([tool("llvm-readelf"), "-p", ".comment", cos[("f32.hipfb", built[0])]], capture_output=True, text=True, check=True).stdout
+    compiler = re.search(r"clang version [^\n]*", comment)
+    compiler = compiler.group().strip() if compiler else "unknown"
+    if write:
+        if built != TARGETS or present != set(MODULES.values()):
+            print("FAIL --write needs a build of every target and module: %s, %s" % (" ".join(built), " ".join(sorted(present))))
+            return 1
+        with open(ROWS_FILE, "w", encoding="utf-8", newline="\n") as f:
+            f.write(render_rows(got, compiler, built, ["%s:%d" % (r["op"], r["at"]) for r in tables.rows]))
+        print("WROTE %s: %d rows, %d row kernels, %d int16 kernels by module" % (ROWS_FILE, len(got["row"]), len(got["size"]), len(got["dot"]) + len(got["plain"])))
+        return 0
+    want, held_compiler, recorded = parse_rows(open(ROWS_FILE, encoding="utf-8").read())
+    for t in built:
+        if t not in recorded:
+            print("SKIP %s: not in %s" % (t, ROWS_FILE))
+    targets = [t for t in built if t in recorded]
+    sizes_held = compiler == held_compiler
+    if not sizes_held:
+        print("SKIP instruction counts not held: compiler expected %s, found %s" % (held_compiler, compiler))
+    found = rows_findings(want, got, unseen, targets, sizes_held)
+    for why in found:
+        print("FAIL " + why)
+    for t in targets:
+        n = lambda kind: sum(t in v for v in got[kind].values())
+        print("%s %s %d plan rows defined, %d row kernels' instruction counts%s, %d int16 kernels read from the dot module and %d from the plain one, against %s" % (
+            "FAIL" if any(w.startswith(t + " ") for w in found) else "PASS", t, n("row"), sum(t in v for v in got["size"].values()),
+            " within %d percent" % (BAND * 100) if sizes_held else " not held", n("dot"), n("plain"), os.path.basename(ROWS_FILE)))
+    return len(found)
+
+
 def main():
-    if len(sys.argv) != 3:
-        print("usage: rocm_isa.py <build>/generated/rocm <ROCm llvm bin dir>")
+    write = sys.argv[3:] == ["--write"]
+    if len(sys.argv) != 3 + write:
+        print("usage: rocm_isa.py <build>/generated/rocm <ROCm llvm bin dir> [--write]")
         return 2
     gen, bin_dir = sys.argv[1], sys.argv[2]
-    bad = planted()
+    bad = planted() + rows_planted()
     if bad:
         print("FAIL planted cases not reported right: %s" % ", ".join(bad))
         return 1
@@ -1030,6 +1253,8 @@ def main():
             print("SKIP %s: not built in %s" % (t, bundle))
     if not built:
         return 77
+    if write:
+        return rows_check(gen, bin_dir, tmp.name, built, True)
     fails = 0
     if "gfx906" in built and os.name != "nt":
         for file, name, held, counts in ASSEMBLED:
@@ -1151,6 +1376,7 @@ def main():
     if missing:
         print("FAIL %s: no step module holds %s" % (STEP_TARGET, ", ".join(missing)))
         fails += 1
+    fails += rows_check(gen, bin_dir, tmp.name, built, False)
     return 1 if fails else 0
 
 

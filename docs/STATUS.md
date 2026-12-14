@@ -322,6 +322,20 @@
 - **Checked:** on one MI50 (gfx906), at the test commit 15a003c4a backend-rocm-test `types` fails on 9 lines, each `dense_columns:0` leaving its 24-column call in its box, and `plan` passes; at the change 52bd6d178, which differs from this commit in this block alone, `plan`, `types` and gpu-core pass, each added call taking its row with the generic path's bits (64 of 70 rows ran, as on the base; `prompt_tile:3` runs 3 of its 4 calls, the one at 2049 inputs having no real form). The PC's `docs` and `dead-code` components pass but for the speed matrix's age.
 - **Left:** CTest, the Radeon VII and R9700 checks and a timing round against main are the landing's.
 
+## Kernel plan F9: rows, module choice and code size by ROCm target (2026-12-14, branch test/isa-row-code-size on test/plan-twin-edges da80b07ec)
+
+- **Goal:** `rocm-isa` holds, on every built ROCm target, which kernel plan rows the code objects define, each row kernel's instruction count and which int16 module serves each kernel on gfx906, so a row kernel dropping out of one target (review of the kernel plan, the gfx942 row), a kernel growing 2x (L4) and the dot module's choice (section 1d) are each a diff the review signs.
+- **Done:** layer tests, owner `tests/rocm_isa.py`; test only, no product behaviour changes.
+  The rows and their kernels come from the plan's tables through `tests/kernel_tables.py` and the module of each kernel from the loader's rule in `backend_core.hpp`, both read from the source, and `tests/data/rocm_rows.tsv` records them, written by `--write` (`docs/TESTS.md`, rocm-isa).
+  Rows defined and module choices must equal the table's, counts must lie within 25 percent, and nine planted records and two planted module loads are self-tests.
+- **Checked:** a ROCm build of every target (`LLMX_ROCM_ARCHS` all, ROCm 7.2.1 image, build host) of 2fe7a3b80, whose code objects this branch does not change; `--write` wrote the table from it (72 rows, 106 row kernels, 777 int16 kernels read from the dot module on gfx906 and 11 from the plain one).
+  `rocm-isa` passes on it, with 70 rows defined on gfx906, 50 on the other wave64 targets, 48 on gfx1030, gfx1100 and gfx1151 and 49 on gfx1201.
+  The two planted faults fail on that build: the table with `llmx_attention_rel_lanes_g3_wide`'s gfx942 count halved fails on that count, and the build with `llmx_q4_kt_rows8_1` renamed in `int16.hipfb`'s gfx942 code object fails on `repack:0` and the kernel, where every other check of the test passes.
+  Rebased on test/plan-twin-edges, whose bound change moves no kernel, the table is unchanged, and `rocm-isa` passes (480 checks) on an all-targets build of a923fc872, which differs from this commit in this block and the F8 block alone.
+  On the PC, `docs` and `dead-code` pass.
+- **Left:** the module choice is witnessed in the build alone: a launch's record (`take_kernel_paths`) still names the kernel and not its module, which a runtime witness would add.
+  Live rows by target (wave, module and profile needs, the loader's skips) are not held here; F2's live mask holds them on the devices in the pool.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

@@ -2150,7 +2150,8 @@ def check_experts(directory):
         return e
 
     def served(mode, flags, host, slots=0, pulled=None, on_cpu=(0, 0), covered=None, warned=False):
-        """One server under `flags`: a prompt of two tokens alone, whose picks the profile lists, then six greedy tokens after seven, then four requests at once; `on_cpu` is the layers whose picks of prompt and decode rows the CPU computes."""
+        """One server under `flags`: a prompt of two tokens alone, whose picks the profile lists, then six greedy tokens after seven, then four requests at once; `on_cpu` is the layers whose picks of prompt and decode rows the CPU computes.
+        The start's warm-up leaves the slots as the load filled them, so the first prompt pulls exactly `pulled`."""
         srv = Server(model, *flags)
         try:
             srv.log.seek(0)
@@ -2162,6 +2163,7 @@ def check_experts(directory):
             if covered is not None:
                 assert e["profile"]["file"] == os.path.basename(profile) and abs(e["profile"]["picks_covered"] - covered) < 1e-5, (covered, e)
             assert all(s[key] == 0 for s in (e["since_start"]["prompt"], e["since_start"]["decode"]) for key in s), e
+            assert_fresh(srv.get("/v1/health"))
 
             def ask(prompt, tokens):
                 status, reply = srv.post("/v1/generate", {"prompt": prompt, "max_tokens": tokens, "temperature": 0, "ignore_eos": True})
@@ -2194,6 +2196,7 @@ def check_experts(directory):
     srv = Server(dense)
     try:
         assert srv.get("/v1/health")["experts"] is None
+        assert_fresh(srv.get("/v1/health"))
     finally:
         srv.close()
     served("device", [], 0, pulled=0)
@@ -2219,7 +2222,7 @@ def check_experts(directory):
     cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
     # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot a layer fewer, one device's last layer goes without its last two experts, or each device's one layer without its last.
     served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=0)
-    # The first prompt pulls each of those it picks once.
+    # The first prompt pulls each of those it picks once, whatever the warm-up pulled.
     assert k * 2 < n - 1, "the two-token prompt may pick more experts than the slots hold"
     missed = sum(counts[l][e] > 0 for l, e in (((0, n - 1), (1, n - 1)) if "," in device else ((1, n - 2), (1, n - 1))))
     assert missed, "the two-token prompt picks no expert without a slot"
@@ -2969,6 +2972,36 @@ def starting_health(port):
         return None
 
 
+def assert_fresh(health):
+    """A server that has served nothing yet: every number under a `since_start` key of /v1/health is 0, no request is live or was sampled live, and no stage has a recent pass or a price (docs/SERVER.md, Warm-up)."""
+    def zero(v):
+        if isinstance(v, dict):
+            return all(zero(x) for x in v.values())
+        if isinstance(v, list):
+            return all(zero(x) for x in v)
+        return isinstance(v, str) or v is None or v == 0
+
+    def counted(v, path):
+        if isinstance(v, dict):
+            for key, x in v.items():
+                if key == "since_start" and not zero(x):
+                    yield "%s.since_start %s" % (path, json.dumps(x))
+                else:
+                    yield from counted(x, "%s.%s" % (path, key))
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                yield from counted(x, "%s[%d]" % (path, i))
+
+    found = list(counted(health, "health"))
+    assert not found, found
+    live = health["requests"]["live"]
+    assert live["total"] == 0 and live["items"] == [] and live["sample_elapsed_ms"] == 0 and zero(live["work"]), live
+    service = health["service"]
+    for stage in service["stages"]:
+        assert stage["recent"] == [] and stage["prices"] == {"decode": [], "chunks": []}, stage
+    assert all(q["count"] == 0 for q in service["requests"].values()), service["requests"]
+
+
 def check_startup(model, directory):
     """The server listens before it loads (docs/SERVER.md, Startup): with a model whose path is a pipe nothing writes yet, its load waits in reading the metadata, and /v1/health answers 503 with the start's record, the devices done and the metadata running, the server's and the requests' objects in their shapes, /v1/live answers 200, and every other route answers 503 in its clients' shape.
     SIGTERM then ends it within seconds and nothing listens on its port; a pipe given bytes that are no model ends the load, and the server exits nonzero with the error.
@@ -3035,9 +3068,9 @@ def check_startup(model, directory):
         names = [p["name"] for p in startup["phases"]]
         # A mapped load warms its weights before the fit, since the model adopts each weight as it resolves it; the other modes read them once every weight has storage.
         if os.environ.get("LLMX_LOAD_MODE") == "mapped":
-            order = ["devices", "metadata", "weights", "fit", "allocate", "ready"]
+            order = ["devices", "metadata", "weights", "fit", "allocate", "warm", "ready"]
         else:
-            order = ["devices", "metadata", "fit", "allocate", "weights", "ready"]
+            order = ["devices", "metadata", "fit", "allocate", "weights", "warm", "ready"]
         assert names == order and all(p["state"] == "done" for p in startup["phases"]), startup
         assert startup["phase"] == "ready" and "error" not in startup, startup
         assert abs(startup["elapsed_s"] - sum(p["seconds"] for p in startup["phases"])) < 0.5 and srv.get("/v1/health")["startup"]["elapsed_s"] == startup["elapsed_s"], startup
@@ -3046,6 +3079,13 @@ def check_startup(model, directory):
         # A file is named where its weights are streamed to a device; a host that reads its weights in place warms them, which names none.
         assert all(f["bytes_done"] == f["bytes_total"] for f in weights["files"]), weights
         assert sum(f["bytes_total"] for f in weights["files"]) <= weights["bytes_total"], weights
+        # The start warms the passes a reply takes (docs/SERVER.md, Warm-up), and nothing of that warm-up is counted or kept.
+        health = srv.get("/v1/health")
+        since = health["requests"]["since_start"]
+        assert since["finished"] == 0 and since["prompt_tokens"] == 0 and since["generated_tokens"] == 0, since
+        assert health["work"]["since_start"] == {"prefilled_tokens": 0, "generated_tokens": 0}, health["work"]
+        assert health["reuse"]["since_start"]["forks"] == 0 and health["requests"]["now"]["active"] == 0, health["reuse"]
+        assert_fresh(health)
     finally:
         srv.close()
     return True

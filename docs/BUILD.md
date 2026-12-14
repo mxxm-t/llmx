@@ -5,7 +5,7 @@ It links no third-party libraries.
 The CPU backend is always built; the optional Vulkan backend needs the Vulkan headers and the `glslc` shader compiler at build time, and the Vulkan loader and a driver at run time.
 The optional ROCm backend builds on Linux and Windows and needs the ROCm SDK at build time and the HIP runtime at run time.
 This page lists what each platform needs, the commands, where the binary lands and how to test it.
-The [README](../README.md#build) keeps a short quick start.
+[Install](INSTALL.md#build-from-source) keeps a short quick start.
 
 ## Requirements on every platform
 

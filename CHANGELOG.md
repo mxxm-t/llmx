@@ -12,6 +12,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - User pages for running a server and keeping conversations ([SERVING](docs/SERVING.md), [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
+- User pages for installing llmx, a first run and choosing a model file ([INSTALL](docs/INSTALL.md), [USAGE](docs/USAGE.md), [MODELS](docs/MODELS.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
 - `--expert-cache` without a profile fills its slots at load: 20% faster long prompts on four MI50s ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
@@ -306,7 +307,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - The chat companion shows web and video search results in its tool activity ([chat companion](tools/chat_ui/README.md#tools)).
 - A changelog, `CHANGELOG.md`, whose sections are the release notes ([RELEASE](docs/RELEASE.md#the-changelog)).
-- `docker/compose.yaml` runs the server and the chat companion together ([README](README.md#server-and-chat-companion-in-containers)).
+- `docker/compose.yaml` runs the server and the chat companion together ([Install](docs/INSTALL.md#docker)).
 - Release archives hold the chat companion and health dashboard, and a `chat-X.Y.Z` image runs them ([RELEASE](docs/RELEASE.md#what-a-release-holds)).
 - A nightly pre-release is rebuilt from every push to `main` ([RELEASE](docs/RELEASE.md#the-nightly-channel)).
 
@@ -333,7 +334,7 @@ The first release.
 - CPU, Vulkan and ROCm backends; CUDA builds from source only ([README](README.md#backends)).
 - Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash models ([README](README.md#models)).
 - GGUF and safetensors files, and `llmx pull` to download from Hugging Face ([CLI](docs/CLI.md#llmx-pull)).
-- Weight formats from `F32` to the `IQ` and `TQ` families ([README](README.md#quantization-types)).
+- Weight formats from `F32` to the `IQ` and `TQ` families ([Models](docs/MODELS.md#weight-types)).
 - `--dtype` picks the matrix-product precision: `f16`, `f32`, `bf16` or `int8` ([README](README.md#precision---dtype)).
 - Commands `generate`, `chat`, `serve`, `pull`, `quantize` and `bench` ([CLI](docs/CLI.md)).
 - A server for the OpenAI API with tool calls, started with `--api-key-file` or `--no-auth` ([CLI](docs/CLI.md#llmx-serve)).

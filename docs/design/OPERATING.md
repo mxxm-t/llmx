@@ -20,7 +20,7 @@ llmx serve model.gguf --device vulkan:0 --port 8080
 
 **In containers, with the chat companion.**
 On Linux, [docker/compose.yaml](../../docker/compose.yaml) runs this server from the release image beside the [chat companion](../../tools/chat_ui/README.md#in-containers), both on `127.0.0.1` of the host, with one key in `docker/api-key` that the server requires and the companion sends.
-[README](../../README.md#server-and-chat-companion-in-containers) gives the commands; the companion is then at `http://127.0.0.1:8183`.
+[Install](../INSTALL.md#docker) gives the commands; the companion is then at `http://127.0.0.1:8183`.
 
 **Two GPUs as a layer split.**
 The model is split into a first and a second half of its layers, fitted to each device's free memory, and `--passes` defaults to one more than the split's stages so both devices work at once.

@@ -1,7 +1,7 @@
 # Multi-device execution: layer, tensor and staged splits
 
 The design record of running one model on several devices: the layer split, tensor groups and staged splits it describes are built.
-To run a model on several devices, see [USAGE](USAGE.md) (Several devices) and [CLI](CLI.md) (Several devices).
+To run a model on several devices, see [CLI](CLI.md) (Several devices).
 The design extends [EXECUTION](EXECUTION.md), whose placement, tickets and crossing already run a model over two backends, and replaces its decision to drop tensor-parallel work: that returns here as the tensor split, built after the layer split and designed with it. The server side extends [SERVER](SERVER.md).
 
 [SPLIT-STUDY](SPLIT-STUDY.md) counts, per op class and phase, whether more MI50s make each component faster, and plans a split per component from microbenchmarks.

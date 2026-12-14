@@ -16,8 +16,8 @@ Which ROCm or CUDA kernel reads a type is the kernel plan's and the type tables'
   types, F64, NVFP4, Q1_0, Q2_0 and F8_E4M3. It returns null for an unknown ID or a
   removed layout: 4, 5, 31-33 and 36-38. A name and byte layout do not imply
   a decoder or backend support.
-  Q8_1 and Q8_K are auxiliary layouts with no decoder; IQ3_S has a read-only decoder and CPU/Vulkan inference support. The [README support
-  matrix](../../README.md#quantization-types) lists current model-weight
+  Q8_1 and Q8_K are auxiliary layouts with no decoder; IQ3_S has a read-only decoder and CPU/Vulkan inference support. The [weight type
+  table](../MODELS.md#weight-types) lists current model-weight
   inference and writer support.
   BF16 is the one-value, two-byte storage layout (`BF16_BLOCK`, `BF16_TYPESIZE`).
   `IQ4_NL_VALUES` is the signed nonuniform table both IQ4 formats' indices name, held here so the CPU decoders and the ROCm kernels read one copy.
@@ -57,7 +57,7 @@ TQ1_0 and TQ2_0 have read-only CPU decoders in `tq.hpp` ([TQ block layouts](quan
 IQ2_S has read-only CPU/Vulkan inference support. Its exact qualification scope
 and evidence are recorded in [STATUS](../STATUS.md); it has no quantize writer.
 
-IQ2_XXS and IQ2_XS have published read-only CPU/Vulkan inference support, with separate storage metadata and packed shader layouts. The [README support matrix](../../README.md#quantization-types) and [STATUS](../STATUS.md) record supported model-weight execution and completed qualification.
+IQ2_XXS and IQ2_XS have published read-only CPU/Vulkan inference support, with separate storage metadata and packed shader layouts. The [weight type table](../MODELS.md#weight-types) and [STATUS](../STATUS.md) record supported model-weight execution and completed qualification.
 
 IQ1_S and IQ1_M have read-only CPU decoders in the registry ([family owner](quant-iq1.md)). Read-only CPU/Vulkan qualification is complete; [STATUS](../STATUS.md) records format/operator, HF, raw/chat 16K, split, integration, timing and hosted evidence.
 

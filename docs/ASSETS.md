@@ -320,7 +320,7 @@ Models are kept in the LM Studio model directory:
 ```
 
 The [quant registry](src/quant-quant.md) lists the implemented tensor decoders.
-The [README support matrix](../README.md#quantization-types) separates qualified CPU and Vulkan inference from quantize writers.
+The [weight type table](MODELS.md#weight-types) separates qualified CPU and Vulkan inference from quantize writers.
 Q1_0 read support is qualified on CPU and Vulkan; [Q1](Q1.md) and [STATUS](STATUS.md) link the current-main evidence and hosted run.
 Q2_0 (GGML type 42, 64 values in 18 bytes) has qualified read-only CPU and Vulkan inference support. [STATUS](STATUS.md) records the file-exact HF, device, split, performance and hosted checks, including the retained performance tradeoffs and earlier failures.
 GGUF metadata inspection recognizes 35 storage layouts independently of these decoders; metadata recognition does not make a type executable.

@@ -175,7 +175,7 @@ LLMX_MODELS=/path/to/models LLMX_MODEL=model.gguf docker compose -f docker/compo
 
 Open `http://127.0.0.1:8183`.
 Use the profile `rocm` for ROCm.
-Without compose, see the `docker run` lines in the [README](../README.md#install).
+Without compose, see the `docker run` lines in [Install](INSTALL.md#docker).
 
 ## Watch it
 

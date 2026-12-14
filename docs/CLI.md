@@ -1,7 +1,7 @@
 # llmx - command line reference
 
 This page lists every command and every flag of the `llmx` binary.
-For a task-by-task guide with copy-ready commands, start with [USAGE](USAGE.md).
+To get started, see [Install](INSTALL.md) and [First run](USAGE.md).
 The HTTP routes of `llmx serve` are in [API](API.md).
 
 All commands take the form `llmx <command> [args...] [flags...]`.
@@ -352,7 +352,7 @@ JSON output escapes path and tensor-name quotes, backslashes and control charact
 Reusing this output with `quantize` requires the shape rules above: GGUF can also hold scalar, zero-sized or F32 tensors whose rows do not contain whole quantization blocks.
 The registry decoder types, in family order, are F32, F16, BF16; Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0; Q2_K, Q3_K, Q4_K, Q5_K, Q6_K; IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ3_XXS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; TQ1_0, TQ2_0; MXFP4; and NVFP4.
 `quantize` writes only Q4_0 and Q8_0; the other formats have no quantize writer.
-The support matrix is in the [README](../README.md#quantization-types).
+The weight types each device runs are in [Models](MODELS.md#weight-types).
 Q1_0 read support is implemented; its qualification is recorded in [Q1](Q1.md) and [STATUS](STATUS.md).
 Q2_0 read support is qualified on CPU and Vulkan; STATUS records its checks and performance tradeoffs.
 F16 and BF16 are widened exactly; `quantize` does not write either format.

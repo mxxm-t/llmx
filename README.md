@@ -56,12 +56,7 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | Supported | In development | In development | Untested |
 | Hy4, GLM-5.3 | | Planned | Planned | Planned | Planned |
 
-- `llmx serve` reuses the shared beginning of follow-up turns on every architecture.
-- `llmx serve` reads Inkling-2-Mini's chat format and tool calls, and its greedy replies equal the CLI's on the small Inkling-2-Mini and MiniMax-M3.1-Flash test models, alone, four at once and after a shared prompt start.
-- Image input (`--mmproj`) works with `qwen35`, `qwen35moe` and `qwen4exp` on the CPU, Vulkan and ROCm, with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([VISION](docs/VISION.md)).
-- MiniMax-M3.1-Flash's published file is held to HF on the CPU over three 512-token windows; on Vulkan and ROCm the model runs whole or with `--cpu-moe` and is held to HF on small test models, and the published file has run on nine MI50s but is not yet checked against HF there. It has no tensor split (`--tensor-width` above 1 is refused) and no image input.
-- SenseNova-Loop-9B's BF16 file is held to HF on the CPU over short prompts and four NLL windows; its 16k-token checks and the Vulkan and ROCm runs are still to come.
-- On ROCm a model runs when every weight format it holds is in the ROCm column below.
+Which file of a model to download, the weight types each device runs, image input and notes on each family are in [Models](docs/MODELS.md).
 
 ## How fast is it
 
@@ -91,46 +86,11 @@ Run `llmx bench --model FILE` to measure your own machine.
 
 ## Install
 
-- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases) and check it against `SHA256SUMS`; releases since 0.3.0 also hold the Windows ROCm zip.
-  The [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) holds the same files built from the newest `main`, unchecked by a release's smoke runs ([RELEASE](docs/RELEASE.md#the-nightly-channel)).
-  The Linux binary needs glibc 2.35 or later; GPUs need the Vulkan driver or the ROCm 7 or 10 runtime the system already has.
-- **Docker:** the `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` and `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` images run `llmx`, and `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` the chat companion ([RELEASE](docs/RELEASE.md#the-images)); `X.Y.Z-rocm10`, on the ROCm 10.2 runtime, is published since 0.3.0, and `nightly-rocm10` is the newest build. These examples make the API available locally at `http://127.0.0.1:8080/v1`. For clients on other machines, see the [key-file example](docs/RELEASE.md#what-a-release-holds).
+- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases); the Windows ROCm zip is there too.
+- **Docker:** `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan`, `X.Y.Z-rocm7` and `X.Y.Z-rocm10` run `llmx`, and `chat-X.Y.Z` the chat companion; [docker/compose.yaml](docker/compose.yaml) runs the server and the companion together.
+- **Build** from source with CMake and a C++17 compiler ([BUILD](docs/BUILD.md)).
 
-  ```sh
-  docker run --rm --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" -v /path/to/models:/models -p 127.0.0.1:8080:8080 \
-    ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan serve /models/model.gguf --device vulkan:0 --host 0.0.0.0 --no-auth
-  docker run --rm --device /dev/kfd --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" -v /path/to/models:/models -p 127.0.0.1:8080:8080 \
-    ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7 serve /models/model.gguf --device rocm:0 --host 0.0.0.0 --no-auth
-  ```
-
-### Server and chat companion in containers
-
-On Linux, [docker/compose.yaml](docker/compose.yaml) runs `llmx serve` from the release image and the [chat companion](tools/chat_ui/README.md) built from this checkout, both on the machine's own address `127.0.0.1`.
-The server takes a key from `docker/api-key`, which the companion sends for you, and the companion keeps its conversations in a Docker volume:
-
-```sh
-head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > docker/api-key && chmod 600 docker/api-key
-LLMX_MODELS=/path/to/models LLMX_MODEL=model.gguf docker compose -f docker/compose.yaml --profile vulkan up -d
-```
-
-Open `http://127.0.0.1:8183`.
-The profile `rocm` in place of `vulkan` serves through ROCm, and the file's comments list the other settings, such as `LLMX_DEVICE` and the ports.
-From another computer, forward the port over SSH, `ssh -L 8183:127.0.0.1:8183 HOST`, and open the same address there.
-`docker compose -f docker/compose.yaml --profile vulkan down` stops both and keeps the conversations.
-
-### Build
-
-From source, with CMake and a C++ compiler; add `-DLLMX_HAS_BACKEND_VULKAN=ON` or `-DLLMX_HAS_BACKEND_ROCM=ON` to the first line for a GPU ([BUILD](docs/BUILD.md)):
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel                   # Linux and Intel macOS: build/llmx
-cmake --build build --parallel --config Release  # Windows: build\Release\llmx.exe
-```
-
-On Windows `build.bat` builds a CPU-only `llmx.exe` without CMake.
-The ROCm and CUDA kernels are compiled for the main GPU architectures from AMD MI50 (gfx906) and NVIDIA V100 (sm_70; sm_75 with CUDA 13) on; `-DLLMX_ROCM_ARCHS="gfx1031"` or `-DLLMX_CUDA_ARCHS="87"` replaces that list ([BUILD](docs/BUILD.md#gpu-architectures)).
-Intel macOS builds for the CPU only and has no download.
+[Install](docs/INSTALL.md) says which download to take, how to check it, what a GPU needs and what to do when llmx does not start.
 
 ## Using it
 
@@ -151,7 +111,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
   `lookup` drafts from the prompt and reply, `embedded` from the MTP block a Qwen 3.5 file carries, and a file path from a drafter file: a DSpark file beside DeepSeek-V4.1-Flash, or a DSpine, DFlash2 or DFlash file, which drafts a block of tokens beside a Qwen 3.5-family model ([SPECULATIVE](docs/SPECULATIVE.md#11-dflash-drafters-beside-a-qwen35-model-dspine)).
   DeepSeek-V4.1-Flash also drafts with its DFly2 drafter ([DeepSeek-V4.1-Flash-DFly2-GGUF](https://huggingface.co/mxxm-t/DeepSeek-V4.1-Flash-DFly2-GGUF)): its output matches plain decoding, and its speed work is still open, so it is not yet faster than decoding without it.
   Lookup combines with the others, `--drafter lookup,embedded` or `--drafter lookup,FILE`: it drafts where the text repeats and the model drafter covers the rest.
-- `llmx <command> --help` lists a command's options, [USAGE](docs/USAGE.md) walks through the common tasks, and [CLI](docs/CLI.md) gives every command and flag.
+- `llmx <command> --help` lists a command's options, [First run](docs/USAGE.md) starts you off in the terminal, and [CLI](docs/CLI.md) gives every command and flag.
 
 ### Conversation cache
 
@@ -186,25 +146,12 @@ Qwen3.8-Flash-Next on four MI50s with ROCm, as two groups of two GPUs, 8-bit act
 - **`vulkan: libvulkan.so.1 is not installed` or `vulkan: no device`:** install the GPU's Vulkan driver (on Linux, `libvulkan1` and `mesa-vulkan-drivers`) and add your user to the `render` group.
 - **`rocm: no HIP runtime (libamdhip64.so) could be opened` or `rocm: the HIP runtime sees no device`:** install the ROCm 7 or 10 runtime and add your user to the `render` group ([ROCM](docs/ROCM.md)).
 - **`placement: the model does not fit the devices' free memory`:** add GPUs to `--device`, lower `--ctx-size`, or use `--cpu-moe` on a mixture-of-experts model.
-- **`... of type X, which the backend of device N does not support`:** that backend lacks the weight format (Quantization types, below); pick another file of the model.
+- **`... of type X, which the backend of device N does not support`:** that backend lacks the weight format ([Models](docs/MODELS.md#weight-types)); pick another file of the model.
 - **`serve needs --api-key-file PATH, or --no-auth to serve every client`:** give the server a key file, or `--no-auth` on a machine only you reach.
 - **`http: bind to 127.0.0.1:8080 failed`:** the port is in use; `--port 8081`.
 - Anything else: open an issue with the command, its full output and the first line of `llmx --help`, which names the version.
 
 ## Support
-
-### Quantization types
-
-| Weight format | CPU | Vulkan | ROCm | CUDA (in development) |
-|---|---|---|---|---|
-| `F32`, `F16`, `BF16`, `Q4_0`, `Q4_1`, `Q4_K`, `Q5_0`, `Q5_1`, `Q5_K`, `Q6_K`, `Q8_0`, `IQ4_NL`, `MXFP4` | Supported | Supported | Supported | Supported |
-| `NVFP4`, `Q1_0`, `Q2_0`, `Q2_K`, `Q3_K`, `IQ1_S`, `IQ1_M`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`, `IQ4_XS` | Supported | Supported | Supported | Supported |
-| `TQ1_0`, `TQ2_0` | Supported | Supported | Supported | Supported |
-| `F8_E4M3` (FP8 directories and files) | Supported | Supported | Supported | Supported |
-
-`llmx quantize` writes Q8_0 and Q4_0.
-A weight a device cannot run is refused, never moved to the CPU by itself ([storage types](docs/src/quant-types.md)); on Vulkan, MXFP4 needs a device with double-precision support ([VULKAN](docs/VULKAN.md)).
-ROCm runs the `TQ` types at exact F32 for every `--dtype`.
 
 ### Precision (`--dtype`)
 
@@ -241,7 +188,9 @@ A device without the asked form runs the next wider one and says so ([PRECISION]
 
 For users:
 - [CHANGELOG](CHANGELOG.md): what each release changed.
-- [USAGE](docs/USAGE.md): the common tasks, one command each.
+- [Install](docs/INSTALL.md): the downloads, the Docker images and what a GPU needs.
+- [First run](docs/USAGE.md): download a model and chat with it in the terminal.
+- [Models](docs/MODELS.md): the model families, which file to download, and the weight types each device runs.
 - [CLI](docs/CLI.md): every command and flag.
 - [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
 - [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.

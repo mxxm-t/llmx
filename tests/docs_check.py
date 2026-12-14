@@ -810,6 +810,7 @@ def src_page_findings(tree):
 # README: its support tables, flags and documentation list against the code and docs that hold the same facts.
 
 README = "README.md"
+MODELS = "docs/MODELS.md"
 HUB_OVERVIEW = "docker/hub-overview.md"
 GPU_CORE = ("src/backends/gpu/backend_core.hpp", "TypeKernels kTypes[] =")
 # The table each backend's supports_type reads: CPU the decoder registry, Vulkan its weight formats, ROCm and CUDA the shared GPU core's types.
@@ -833,10 +834,10 @@ def braced(tree, path, anchor):
     return None
 
 
-def readme_tables(text):
-    """(line number, cells, header) of each row of README's tables outside code fences, by the header's first cell."""
+def readme_tables(text, doc=README):
+    """(line number, cells, header) of each row of `doc`'s tables outside code fences, by the header's first cell."""
     tables = collections.defaultdict(list)
-    lines = [(n, line) for n, line, _, fence in doc_lines(README, text) if not fence]
+    lines = [(n, line) for n, line, _, fence in doc_lines(doc, text) if not fence]
     for n, _, cells, header in table_rows(lines):
         tables[header[0]].append((n, cells, header))
     return tables
@@ -852,13 +853,13 @@ def cell_status(cell, names):
 
 
 def readme_findings(tree):
-    """`readme`: the models table names the registered architectures, the weight formats table each backend's types, the --dtype table the GPU core's 16-bit integer types; README's flags are the help pages', and every docs/ page is reached from its Documentation section."""
+    """`readme`: the models tables of README and MODELS name the registered architectures, MODELS's weight types table each backend's types, the --dtype table the GPU core's 16-bit integer types; README's flags are the help pages', and every docs/ page is reached from its Documentation section."""
     found = Findings()
     text = tree.texts[README]
     tables = readme_tables(text)
 
-    def add(name, n, why):
-        found.add("readme", README, name, n, why)
+    def add(name, n, why, doc=README):
+        found.add("readme", doc, name, n, why)
 
     anchors = {}
 
@@ -870,20 +871,22 @@ def readme_findings(tree):
         return anchors[where] or ""
 
     registered = set(re.findall(r'\{\s*"([\w-]+)"', anchored(("src/model/arch/registry.hpp", "ArchEntry kArchitectures[] ="))))
-    rows = {}
-    for n, cells, _ in tables.get("architecture", ()):
-        m = re.match(r"`([\w-]+)`", cells[0])
-        if m:
-            rows[m.group(1)] = n
-            if m.group(1) not in registered:
-                add("architecture " + m.group(1), n, "src/model/arch/registry.hpp registers no `%s`; remove the row, or name a planned one without backticks" % m.group(1))
-    first = min(rows.values(), default=1)
-    for a in sorted(registered - set(rows)):
-        add("architecture " + a, first, "src/model/arch/registry.hpp registers `%s` and the models table has no row for it; add one" % a)
+    models = readme_tables(tree.texts.get(MODELS, ""), MODELS)
+    for doc, doc_tables in ((README, tables), (MODELS, models)):
+        rows = {}
+        for n, cells, _ in doc_tables.get("architecture", ()):
+            m = re.match(r"`([\w-]+)`", cells[0])
+            if m:
+                rows[m.group(1)] = n
+                if m.group(1) not in registered:
+                    add("architecture " + m.group(1), n, "src/model/arch/registry.hpp registers no `%s`; remove the row, or name a planned one without backticks" % m.group(1), doc)
+        first = min(rows.values(), default=1)
+        for a in sorted(registered - set(rows)):
+            add("architecture " + a, first, "src/model/arch/registry.hpp registers `%s` and the models table has no row for it; add one" % a, doc)
 
     reads = {b: set(re.findall(r"\bGGML_TYPE_(\w+)", anchored(where))) for b, where in TYPE_TABLES.items()}
     named = set()
-    weights = tables.get("weight format", ())
+    weights = models.get("weight type", ())
     for n, cells, header in weights:
         types = re.findall(r"`(\w+)`", cells[0])
         named |= set(types)
@@ -894,11 +897,11 @@ def readme_findings(tree):
             table = "%s %s" % TYPE_TABLES[backend]
             for t, status in cell_status(cells[i], types).items():
                 if status == "supported" and t not in reads[backend]:
-                    add("%s %s" % (backend, t), n, "marked Supported, but %s has no %s row; mark it Planned" % (table, t))
+                    add("%s %s" % (backend, t), n, "marked Supported, but %s has no %s row; mark it Planned" % (table, t), MODELS)
                 elif status == "planned" and t in reads[backend]:
-                    add("%s %s" % (backend, t), n, "marked Planned, but %s reads it; mark it Supported" % table)
+                    add("%s %s" % (backend, t), n, "marked Planned, but %s reads it; mark it Supported" % table, MODELS)
     for t in sorted(set().union(*reads.values()) - named):
-        add("weight format " + t, weights[0][0] if weights else 1, "a backend reads %s and no row of the weight formats table names it; add it to a row" % t)
+        add("weight format " + t, weights[0][0] if weights else 1, "a backend reads %s and no row of the weight types table names it; add it to a row" % t, MODELS)
 
     # The GPU core's types with twin kernels are those with 16-bit integer blocks.
     twins = set(re.findall(r'\{\s*quant::GGML_TYPE_(\w+),\s*"\w+"(?:,\s*\w+){4},\s*&', anchored(GPU_CORE)))
@@ -1360,13 +1363,13 @@ def self_test(tree, found, listed):
             ("a removed CTest docs/TESTS.md opens a line with", ("test-name", TESTS_DOC, "sampler")),
             ("a removed CTest docs/TESTS.md names after CTest", ("test-name", TESTS_DOC, "kv-cache"))]),
         (readme_findings, planted(tree, [(README, "| Hy4, GLM-5.3", "| `planted-m1` | | Planned | Planned | Planned | Planned |\n"),
-                                         (README, "| `TQ1_0`, `TQ2_0`", "| `Q8_0` | Supported | Supported | Planned | No |\n| `Q8_1` | Planned | Planned | Supported | No |\n"),
+                                         (MODELS, "| `TQ1_0`, `TQ2_0`", "| `Q8_0` | Supported | Supported | Planned | No |\n| `Q8_1` | Planned | Planned | Supported | No |\n"),
                                          (README, "| `bf16` |", "| `f16` | | | | Native: 16-bit integer blocks for `Q8_0`, F32 products elsewhere |\n"),
                                          (README, "\n## Documentation", "\nRun it with `--planted-flag`.\n"),
                                          ("docs/PLANTED.md", None, "# Planted\n")]), [
             ("a models table row for an architecture the registry lacks", ("readme", README, "architecture planted-m1")),
-            ("a type a backend reads marked Planned", ("readme", README, "rocm Q8_0")),
-            ("a type a backend does not read marked Supported", ("readme", README, "rocm Q8_1")),
+            ("a type a backend reads marked Planned", ("readme", MODELS, "rocm Q8_0")),
+            ("a type a backend does not read marked Supported", ("readme", MODELS, "rocm Q8_1")),
             ("a 16-bit integer list that is not the GPU core's", ("readme", README, "f16 cuda integer blocks")),
             ("a flag no help page lists", ("readme", README, "--planted-flag")),
             ("a doc the Documentation section does not reach", ("readme", README, "docs/PLANTED.md"))]),

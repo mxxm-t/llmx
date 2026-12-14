@@ -7,7 +7,7 @@ multi-node serving can be added without touching the core.
 
 IQ4_XS read-only CPU and Vulkan support reuses the quant registry and existing product families. Local operator, tiny, released-file, selected split and 16K qualification is complete; STATUS records the exact approved split-MoE F32 exception and matched timing evidence.
 
-Q2_K and Q3_K use the existing owners for published read-only CPU and Vulkan inference. Their packed-prefill, specialized decode paths, numerical policy and landing qualification are recorded in STATUS. The [README support matrix](../README.md#quantization-types) distinguishes inference support from metadata-only formats.
+Q2_K and Q3_K use the existing owners for published read-only CPU and Vulkan inference. Their packed-prefill, specialized decode paths, numerical policy and landing qualification are recorded in STATUS. The [weight type table](MODELS.md#weight-types) distinguishes inference support from metadata-only formats.
 
 IQ3_S has read-only CPU and Vulkan inference support. The recorded scope and evidence are in [STATUS](STATUS.md).
 

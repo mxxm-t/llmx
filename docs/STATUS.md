@@ -1,5 +1,17 @@
 # llmx - Development Status
 
+## Install, first run and models user pages (2026-12-14, branch docs/install-first-run-models on docs/serving-pages 2beffb076)
+
+- **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.
+- **Done:** docs/INSTALL.md, docs/MODELS.md, and docs/USAGE.md rewritten as the first-run page; the install output is unedited from the 0.3.0 release files on Windows and in an Ubuntu 24.04 container, and the other output and the `error:` lines from CPU runs of Qwen3-0.6B Q8_0 at bd8fc268e on a Ryzen 7 5800X.
+  README.md keeps a short Install section and its models table, and its weight type table moves to MODELS.md, whose anchor every link to it now names.
+  The docs component's `readme` check reads that table in MODELS.md, and holds the models tables of both files to the registry, its planted faults moved with it.
+  The USAGE.md sections that MOE-OFFLOAD.md and MULTI-DEVICE.md named are gone, so those pages point to CLI.md.
+  The GPU and build commands show real output too: the Docker, Compose and GPU chat lines from the 0.3.0 images and release binary on one MI50, the build lines from CMake builds of bd8fc268e on Linux and Windows, and the GPU error rows from the release files in containers without the devices.
+  Running them corrected two claims: `compose down` needs the same two variables as `up`, and without GPUs passed in the messages are the `llvmpipe` and `did not initialise` ones the table now gives.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order: GPUs, Several GPUs and MoE offload next.
+- **Gates:** docs and the docs check: the `docs` and `dead-code` components pass, the planted faults included; lands by fast-forward after docs/serving-pages.
+
 ## Serving and conversation cache user pages (2026-12-14, branch docs/serving-pages on docs/outdated-claims 247b46d20)
 
 - **Goal:** the first two user pages of the user docs rewrite, in the approved style: what it is for, real commands and output, options, common problems.
@@ -18955,7 +18967,7 @@ or performance runs are not repeated for these wording corrections.
 
 ## Completed quant support
 
-These are historical landing checkpoints for the IQ families below. Their next-quant references describe the work order at the time. The current support matrix is in [README](../README.md#quantization-types); TQ1_0 and TQ2_0 have since landed, as recorded above.
+These are historical landing checkpoints for the IQ families below. Their next-quant references describe the work order at the time. The current support matrix is in [Models](MODELS.md#weight-types); TQ1_0 and TQ2_0 have since landed, as recorded above.
 
 | Feature | Status | Qualification and next work |
 |---|---|---|
@@ -21237,7 +21249,7 @@ Step 6, the head split, was measured on 2, 3, 4 and 8 cards and not merged (the 
 | Read-only Q2_0 CPU/Vulkan inference | Done; qualification, measured tradeoffs and hosted retry are recorded above |
 | Activation dtype: resolution, CPU/Vulkan conformance, reporting and fallback | Done; qualified F16 default, explicit F32 and BF16 emulation, with the gates and retained speed gaps in the 2026-10-02 record below |
 | CPU fit reserve beyond payload buffers | Done; test-first repair, startup under the same 8 GiB limit and integrated server coverage recorded below |
-| Quantization coverage: F16/BF16, MXFP4, IQ4, Q3_K, Q2_K | CPU/Vulkan read support is complete; the [README matrix](../README.md#quantization-types) separates inference support from writers. Recorded Vulkan/ROCm performance gaps remain open. |
+| Quantization coverage: F16/BF16, MXFP4, IQ4, Q3_K, Q2_K | CPU/Vulkan read support is complete; the [weight type table](MODELS.md#weight-types) separates inference support from writers. Recorded Vulkan/ROCm performance gaps remain open. |
 | More model architectures (Llama, ...)    | Planned  |
 | Qwen 3.5, 3.6 and 3.8 (`qwen35`, `qwen35moe`) | CPU/Vulkan text inference and serving are implemented, including state checkpoints, prefix reuse and tensor groups; on ROCm `qwen35` is checked against HF on Qwen3.5-0.8B Q4_K_M and `qwen35moe`: their tiny HF fixtures pass on rocm:0 (STATUS, ROCm step 3) and no real model of theirs has been checked there. Model-specific qualification, remaining performance cells and later work stay in the dated Qwen records and [QWEN35](QWEN35.md). |
 | Image input ([VISION](VISION.md)) | CPU/Vulkan encoder, CLI prompts, compatible chat routes, media-aware cache identity and paced encoding are implemented. Model-specific qualification and performance records remain in the dated image blocks above. |

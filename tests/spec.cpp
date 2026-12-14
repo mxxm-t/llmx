@@ -547,6 +547,13 @@ void convincing_rule() {
     std::cout << "spec: a dear chain beside a history's drafts takes " << flagged[0] << " and " << flagged[1] << ", both chained " << plain[0] << " and " << plain[1] << std::endl;
     require(flagged[1] == 3, "a dear chain took a history's drafts with it");
 
+    // One of four requests whose chain runs where the pass is formed pays by a little; where it sits the others' pass out instead, its lost token does not.
+    c.base_ms = 10, c.row_ms = 0.5, c.step_ms = 2, c.step_row_ms = 0;
+    infer::spec::draft_depths(c, 4, {{0.9, 0.9}}, plain, &chain);
+    const std::vector<uint8_t> sits{infer::spec::kSitsOut};
+    infer::spec::draft_depths(c, 4, {{0.9, 0.9}}, flagged, &sits);
+    require(plain[0] > 0 && flagged[0] == 0, "a chain took " + std::to_string(plain[0]) + " drafts beside the pass and " + std::to_string(flagged[0]) + " sitting it out");
+
     // A draft of the history is cut to what draft_length allows: the tokens left, the positions left and the columns.
     infer::spec::Record cut;
     require(infer::spec::lookup_first(cut, 16, 3, 100, 16, history({run, {20, 21, 22}, run}), out) == 2, "a draft of the history passed the tokens left");
@@ -847,6 +854,29 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
     }
     play_device = false;
 }
+
+// Lookup alone on a reply that copies an earlier turn, shown with every three tokens of the copy repeated later and followed by a wrong token: the drafts come from the copy, whose match runs back furthest, and not from the latest repeat.
+void lookup_follows_the_copy(const std::string& name, const gguf::GGUFModel& plain, size_t vocab, const std::vector<size_t>& stages) {
+    infer::Sampling gp;
+    gp.temp = 0;
+    gp.max_tokens = 80;
+    const std::vector<uint32_t> prompt = prompt_of(3, 10, (uint32_t)vocab);
+    const Run want = generate(plain, 1, prompt, gp, nullptr, 0);
+    std::vector<uint32_t> shown = want.ids;
+    for (size_t j = 0; j + 3 < want.ids.size(); ++j) {
+        shown.insert(shown.end(), want.ids.begin() + (std::ptrdiff_t)j, want.ids.begin() + (std::ptrdiff_t)(j + 3));
+        shown.push_back((want.ids[j + 3] + 1) % (uint32_t)vocab);
+    }
+    for (size_t st : stages)
+        for (size_t k : {3, 16}) {
+            const std::string at = name + ", " + std::to_string(st) + " stages, " + std::to_string(k) + " drafts";
+            infer::spec::Lookup lookup;
+            const Run got = generate(plain, st, prompt, gp, &lookup, k, false, &shown);
+            same(want, got, at);
+            const size_t kept = got.kept + got.own_kept;
+            require(kept * 2 > want.ids.size(), at + ": " + std::to_string(kept) + " of " + std::to_string(got.drafted) + " drafts kept in a copy of " + std::to_string(want.ids.size()) + " tokens");
+        }
+}
 } // namespace
 
 int main() {
@@ -857,6 +887,7 @@ int main() {
         convincing_rule();
         lookup_first("the dense model behind lookup", dense, (size_t)kCpu.vocab, {1, 2});
         lookup_first("the hybrid model behind lookup", hybrid, (size_t)kHybrid.vocab, {1, 2, 4});
+        lookup_follows_the_copy("the dense model with lookup on a copy", dense, (size_t)kCpu.vocab, {1, 2});
         rounds("the dense model", dense, (size_t)kCpu.vocab, {1, 2});
         rounds("the routed model", routed, 16, {1, 3});
         rounds("the hybrid model", hybrid, (size_t)kHybrid.vocab, {1, 2, 4});

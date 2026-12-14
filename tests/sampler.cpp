@@ -737,6 +737,150 @@ void wakeup_after_unpaid() {
     }
 }
 
+// What a draft that other requests' record makes look deep may cost a request that keeps none: its first verifies are short and double as they are kept whole, and probes that do not pay rest long enough to take a small share of the time.
+void cautious_drafts() {
+    infer::spec::DraftPolicy p;
+    std::vector<double> ms(130);
+    for (size_t r = 1; r < ms.size(); ++r) ms[r] = r <= 2 ? 9.0 : 25.0 + (double)r;
+    for (int i = 0; i < 4; ++i) p.observe(2, 0, 0, ms[2], true);
+    infer::spec::Acceptance copies;
+    for (int i = 0; i < 40; ++i) copies.verified(63, 63);
+    infer::spec::Record a, b;
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    const auto next = [&] { p.plan(2, {{&a, &copies, 63, false}, {&b, &copies, 63, false}}, takes, keeps, 0.0, &ms); };
+    for (const size_t want : {7, 14, 28, 56, 63}) {
+        next();
+        require(takes[0] == want, "a request keeping every draft took " + std::to_string(takes[0]) + " drafts, not " + std::to_string(want));
+        a.proposer.verified(takes[0], takes[0]);
+        const size_t rows = 2 + takes[0] + takes[1];
+        for (int i = 0; i < 2; ++i) p.observe(rows, 0, 0, ms[rows], false, 2);
+    }
+    require(takes[1] == 7, "a request with no verify of its own took " + std::to_string(takes[1]) + " drafts on other requests' record");
+    a.proposer.verified(0, 63);
+    next();
+    require(takes[0] <= 7, "a request took " + std::to_string(takes[0]) + " drafts after a verify that kept none");
+    infer::spec::DraftPolicy alone;
+    for (int i = 0; i < 4; ++i) alone.observe(1, 0, 0, 7.5, true);
+    for (int i = 0; i < 3; ++i) alone.observe(8, 0, 0, 18.0), alone.observe(16, 0, 0, 30.0);
+    for (const bool paid : {false, true}) {
+        infer::spec::Record r;
+        if (paid) r.proposer.paid();
+        for (int i = 0; i < 2; ++i) r.proposer.verified(0, 7);
+        require(alone.plan_one(r, 63, false) == 0 && r.proposer.resting(100), "two empty verifies of twice a plain step's time rested a source that had " + std::string(paid ? "paid" : "never paid") + " 100 tokens or fewer");
+    }
+}
+
+// A request of eight that rested drafts again after two probes it keeps whole, where the server's other requests keep theirs: its few verifies are weighed with that record rather than with an even chance.
+// The rest before those probes is short there, since the drafts are likely to pay.
+void rested_among_keepers() {
+    infer::spec::DraftPolicy p;
+    const double plain = 18.0;
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, plain, true, 8);
+    for (int i = 0; i < 6; ++i)
+        for (size_t k : {2, 8, 16}) p.observe(8 + k, 0, 0, plain + 1.0 + 1.35 * (double)k, false, 8);
+    infer::spec::Acceptance keepers;
+    for (int i = 0; i < 100; ++i) keepers.verified(i % 20 ? 2 : 0, 2);
+    std::vector<infer::spec::Record> rs(8);
+    for (auto& r : rs)
+        for (int i = 0; i < 20; ++i) r.proposer.verified(2, 2);
+    for (int i = 0; i < 40; ++i) rs[0].proposer.verified(0, 2);
+    rs[0].proposer.stepped(1000);
+    std::vector<infer::spec::DraftPolicy::Ask> asks;
+    for (auto& r : rs) asks.push_back({&r, &keepers, 2, false});
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps);
+    require(takes[0] == 0 && takes[1] > 0 && rs[0].proposer.resting(), "a request that kept nothing of its last forty verifies drafted " + std::to_string(takes[0]) + " beside requests that keep theirs");
+    require(!rs[0].proposer.resting(64), "a request beside others that keep 19 of 20 drafts rests more than 64 tokens");
+    rs[0].proposer.stepped(1000);
+    for (int i = 0; i < 2; ++i) {
+        p.plan(8, asks, takes, keeps);
+        rs[0].proposer.verified(takes[0], takes[0]);
+    }
+    p.plan(8, asks, takes, keeps);
+    require(takes[0] > 0, "a request that kept both probes after its rest drafts nothing beside requests that keep theirs");
+}
+
+// Where passes are fed, a plain pass that was not is no plain price, and what it took past the fed pass is the next verify's, so drafts that cost four requests more than they give are left out.
+// A pass held for a draft that did not come is a verify that kept nothing: it rests the source, and counts as a try and as no draft fed.
+void unfed_is_the_drafts_cost() {
+    infer::spec::Acceptance some;
+    for (int i = 0; i < 40; ++i) some.verified(i % 5 < 3 ? 1 : 0, 2);
+    const auto takes_with = [&](double unfed_ms) {
+        infer::spec::DraftPolicy p;
+        for (int i = 0; i < 4; ++i) p.observe(4, 0, 0, 27.0, true, 4);
+        for (int i = 0; i < 6; ++i)
+            for (size_t k : {2, 4}) {
+                if (unfed_ms > 0) p.unfed(4, unfed_ms);
+                p.observe(4 + k, 0, 0, 28.0 + 0.3 * (double)k, false, 4);
+            }
+        infer::spec::Record r;
+        r.proposer = some;
+        std::vector<infer::spec::DraftPolicy::Ask> asks{{&r, &some, 2, false}};
+        std::vector<size_t> takes;
+        std::vector<std::vector<double>> keeps;
+        p.plan(4, asks, takes, keeps);
+        return takes[0];
+    };
+    require(takes_with(0.0) > 0, "drafts that keep 0.6 a verify of 1.6 ms past four requests' plain pass of 27 ms were left out");
+    require(takes_with(31.0) == 0, "drafts that keep 0.6 a verify were taken where each verify follows an unfed plain pass of 4 ms more than the fed one");
+    infer::spec::Acceptance a;
+    size_t misses = 0;
+    while (!a.resting() && misses < 100) a.missed(), ++misses;
+    require(misses < 20 && a.tries() == misses && a.drafted().empty(), "a source that gave no draft in " + std::to_string(misses) + " held passes does not rest, or counts drafts fed");
+}
+
+// A verify is priced by what verifies took past the plain passes of as many decoders, never as a plain pass of as many rows, so drafts that cost eight requests more than they give are left out.
+void verify_apart_from_plain() {
+    for (const bool pays : {false, true}) {
+        infer::spec::DraftPolicy p;
+        const auto plain = [](size_t decoders) { return 6.0 + 1.5 * (double)decoders; };
+        for (int i = 0; i < 4; ++i)
+            for (size_t d = 2; d <= 16; ++d) p.observe(d, 0, 0, plain(d), true, d);
+        const double extra = pays ? 2.0 : 20.0;
+        for (int i = 0; i < 4; ++i)
+            for (size_t k : {2, 4}) p.observe(8 + k, 0, 0, plain(8) + extra + 0.5 * (double)k, false, 8);
+        infer::spec::Acceptance prior;
+        for (int i = 0; i < 40; ++i) prior.verified(i % 4 ? 2 : 1, 2);
+        std::vector<infer::spec::Record> rs(2);
+        for (auto& r : rs)
+            for (int i = 0; i < 4; ++i) r.proposer.verified(2, 2);
+        std::vector<size_t> takes;
+        std::vector<std::vector<double>> keeps;
+        p.plan(8, {{&rs[0], &prior, 2, false}, {&rs[1], &prior, 2, false}}, takes, keeps);
+        const size_t drafts = takes[0] + takes[1];
+        require((drafts > 0) == pays, "eight requests whose verify takes " + std::to_string(extra) + " ms past a plain pass drafted " + std::to_string(drafts));
+    }
+}
+
+// A block drafter's chains, which take about as long at any depth, are priced by chains, and an autoregressive drafter's by chains times steps.
+// Eight requests keep 9 of 10 drafts, a plain pass is 40 ms and a draft row 3.3 ms; chains of depth 1 to 5 take 29 to 45 ms, which pay as one chain and not as five steps of the depth-one chain's mean step.
+void block_chain_price() {
+    for (const bool block : {true, false}) {
+        infer::spec::DraftPolicy p;
+        for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 40.0, true, 8);
+        for (int i = 0; i < 6; ++i)
+            for (size_t d : {16, 32, 40}) p.observe(8 + d, 0, 0, 40.0 + 3.3 * (double)d, false, 8);
+        for (int i = 0; i < 6; ++i)
+            for (size_t k = 1; k <= 5; ++k) p.observe(0, k, 8, 25.0 + 4.0 * (double)k);
+        infer::spec::Acceptance prior;
+        for (int i = 0; i < 100; ++i) prior.verified(i % 10 ? 5 : 0, 5);
+        std::vector<infer::spec::Record> rs(8);
+        std::vector<infer::spec::DraftPolicy::Ask> asks;
+        for (auto& r : rs) {
+            for (int i = 0; i < 40; ++i) r.proposer.verified(i % 10 ? 5 : 0, 5);
+            asks.push_back({&r, &prior, 5, true, !block});
+        }
+        std::vector<size_t> takes;
+        std::vector<std::vector<double>> keeps;
+        p.plan(8, asks, takes, keeps);
+        size_t drafts = 0;
+        for (size_t t : takes) drafts += t;
+        require(block ? drafts == 40 : drafts == 0, std::string(block ? "a block drafter's" : "an autoregressive drafter's") + " eight chains drafted " + std::to_string(drafts));
+    }
+}
+
 // A drafter whose wide verifies do not pay probes a narrower width before resting, unless it kept nothing or already paid.
 void narrow_probe() {
     const auto ms = [](size_t rows) { return rows <= 4 ? 10.0 + 3.0 * (double)rows : 22.0 + 3.5 * (double)(rows - 4); };
@@ -765,6 +909,209 @@ void narrow_probe() {
     for (int i = 0; i < 3; ++i) wide.observe(8, 7, 1, ms(8));
     k = wide.plan_one(r, 7, true);
     require(k == 0 && r.proposer.resting(), "a record that has paid took " + std::to_string(k) + " drafts where its verifies of 7 do not pay, rather than rest");
+}
+
+// A source that paid once and no longer does rests long enough that its probes take a small share of the time, as one that never paid does.
+// Flash-Next Q8_0 MTP with four requests on offset passes of one: plain 5.9 ms, 3 and 4 rows 12.5 and 15.0, chains of 2 and 3 steps 2.8 and 4.2, so a probe's two drafts cost 9.4 ms past a plain pass and its rest is about 159 tokens.
+void paid_probe_rest() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 5.9, true);
+    for (int i = 0; i < 3; ++i) p.observe(3, 0, 0, 12.5), p.observe(4, 0, 0, 15.0), p.observe(0, 2, 1, 2.8), p.observe(0, 3, 1, 4.2);
+    infer::spec::Record r;
+    for (int i = 0; i < 5; ++i) r.proposer.verified(3, 3);
+    require(p.plan_one(r, 3, true) == 3 && r.proposer.has_paid(), "a record that kept every draft of five verifies did not pay");
+    for (int i = 0; i < 30; ++i) r.proposer.verified(i % 2 ? 0 : 2, 3);
+    require(p.plan_one(r, 3, true) == 0 && r.proposer.resting(), "a record that keeps half its first drafts and none of its third drafted where its verifies do not pay");
+    size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(rest >= 100, "a record that paid once rests " + std::to_string(rest) + " tokens where two probes of 9.4 ms past a 5.9 ms plain pass take 2% of the time at about 159");
+}
+
+// A request that does not pay beside a source whose record keeps 9 of 10 drafts rests the whole probe share where drafts kept at that record would not pay either.
+// Qwen3.6-27B Q8_0 with eight requests over two MI50s: plain 35 ms, verifies of 8 and 16 drafts 63.6 and 97 ms, so one request's two probe drafts cost 8.35 ms and its rest is about 190 tokens.
+void dear_drafts_rest() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 35.0, true, 8);
+    for (int i = 0; i < 6; ++i) p.observe(16, 0, 0, 63.6, false, 8), p.observe(24, 0, 0, 97.0, false, 8);
+    infer::spec::Acceptance keepers;
+    for (int i = 0; i < 100; ++i) keepers.verified(i % 10 ? 2 : 0, 2);
+    infer::spec::Record r;
+    for (int i = 0; i < 20; ++i) r.proposer.verified(0, 2);
+    std::vector<infer::spec::DraftPolicy::Ask> asks{{&r, &keepers, 2, false}};
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps);
+    size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(takes[0] == 0 && rest >= 150, "a request that keeps none of its drafts took " + std::to_string(takes[0]) + " and rests " + std::to_string(rest) + " tokens where drafts kept at its source's record would not pay either");
+}
+
+// A lone source whose two probes cost more than five plain steps still drafts again within 512 tokens, the span's bound, though its probes then take more than 2% of the time.
+// A plain step of 1 ms and verifies of 8 and 16 rows at 40 and 80 ms put two probe drafts at about 11 ms past it, which 2% would rest about 1100 tokens.
+void lone_rest_bound() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 1.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 40.0), p.observe(16, 0, 0, 80.0);
+    infer::spec::Record r;
+    for (int i = 0; i < 2; ++i) r.proposer.verified(0, 7);
+    require(p.plan_one(r, 63, false) == 0 && r.proposer.resting(), "two empty verifies of dear probes did not rest a lone source");
+    size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(rest >= 256 && rest <= 512 && r.proposer.probing(), "a lone source whose probes cost about 11 plain steps rests " + std::to_string(rest) + " tokens, not 256 to 512 before its probes");
+}
+
+// A block drafter's probe pays its chain's cost a chain, and probes take at most half a percent of the time, however long the rest that gives.
+// Qwen3.8-27B Q8_0 DFlash2 with eight requests over two MI50s at tensor width 2 (l25-tq27): plain 38.4 ms, verifies 4.1 ms and 3.3 a draft past it, a chain 4.06 ms and 4.96 a chain, so two probes of 19.7 ms rest about 1640 tokens.
+void probe_chain_rest() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 38.4, true, 8);
+    for (int i = 0; i < 6; ++i) p.observe(16, 0, 0, 38.4 + 4.1 + 3.3 * 8, false, 8), p.observe(24, 0, 0, 38.4 + 4.1 + 3.3 * 16, false, 8);
+    for (int i = 0; i < 4; ++i)
+        for (size_t chains : {1, 2, 4}) p.observe(0, 5, chains, 4.06 + 4.96 * (double)chains);
+    infer::spec::Record r;
+    for (int i = 0; i < 20; ++i) r.proposer.verified(0, 5);
+    std::vector<infer::spec::DraftPolicy::Ask> asks{{&r, nullptr, 5, true}};
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps);
+    size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(takes[0] == 0 && rest >= 1400, "a block drafter that keeps nothing among eight requests took " + std::to_string(takes[0]) + " drafts and rests " + std::to_string(rest) + " tokens where probes of 19.7 ms past a 38.4 ms pass take half a percent at about 1640");
+}
+
+// Drafts whose verifies keep less than the plan's chances promised stop within a few passes, however long a record made those chances, and drafts that keep what was promised go on.
+// Qwen3.8-27B Q8_0 DFlash2 with four chat requests over two MI50s at tensor width 2 (l30-p130): plain 27.8 ms, a verify of 20 drafts 93.2 ms and a block chain 18.7 ms, so five drafts a request pay from about 3.1 kept.
+void kept_below_promise() {
+    for (const size_t kept : {2, 5}) {
+        infer::spec::DraftPolicy p;
+        const auto verify_ms = [](size_t drafts) { return 27.8 + 2.8 + 3.13 * (double)drafts; };
+        for (int i = 0; i < 4; ++i) p.observe(4, 0, 0, 27.8, true, 4);
+        for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, verify_ms(4), false, 4), p.observe(24, 0, 0, verify_ms(20), false, 4);
+        for (int i = 0; i < 4; ++i)
+            for (size_t chains : {1, 2, 4}) p.observe(0, 5, chains, 2.7 + 4.0 * (double)chains);
+        infer::spec::Acceptance tally;
+        for (int i = 0; i < 40; ++i) tally.verified(5, 5);
+        std::vector<infer::spec::Record> rs(4);
+        for (auto& r : rs)
+            for (int i = 0; i < 10; ++i) r.proposer.verified(5, 5);
+        std::vector<infer::spec::DraftPolicy::Ask> asks;
+        for (auto& r : rs) asks.push_back({&r, &tally, 5, true, false});
+        std::vector<size_t> takes;
+        std::vector<std::vector<double>> keeps;
+        size_t passes = 0;
+        for (; passes < 32; ++passes) {
+            p.plan(4, asks, takes, keeps);
+            size_t drafts = 0;
+            for (size_t t : takes) drafts += t;
+            if (!drafts) break;
+            for (size_t i = 0; i < rs.size(); ++i) {
+                rs[i].verified(std::min(kept, takes[i]), takes[i]);
+                tally.verified(std::min(kept, takes[i]), takes[i]);
+            }
+            p.observe(4 + drafts, 0, 0, verify_ms(drafts), false, 4);
+            p.observe(0, 5, 4, 18.7);
+        }
+        if (kept < 5) require(passes > 0 && passes <= 4, "four requests that keep 2 of 5 drafts where 3.1 pay drafted " + std::to_string(passes) + " passes on a record that kept every draft");
+        else require(passes == 32, "four requests that keep every draft stopped after " + std::to_string(passes) + " passes");
+    }
+}
+
+// A plain price learned from slow first passes is measured again while drafts are taken, and a lower plain pass is taken at once, so drafts that pay only against the stale price stop.
+// Flash-Next Q8_0 MTP with four requests (strata cells 5 and 10): plain passes learned at 39.1 ms and cost 34.5, a verify of four drafts 49 ms and of eight 57.
+void stale_plain_price() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(4, 0, 0, 39.1, true, 4);
+    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 49.0, false, 4), p.observe(12, 0, 0, 57.0, false, 4);
+    std::vector<infer::spec::Record> rs(4);
+    for (auto& r : rs)
+        for (int i = 0; i < 30; ++i) r.proposer.verified(i % 5 < 2 ? 1 : 0, 1);
+    std::vector<infer::spec::DraftPolicy::Ask> asks;
+    for (auto& r : rs) asks.push_back({&r, nullptr, 1, false});
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    const auto drafts = [&]() {
+        p.plan(4, asks, takes, keeps, 0.0, nullptr, false, 0.0, true);
+        size_t n = 0;
+        for (size_t t : takes) n += t;
+        return n;
+    };
+    require(drafts() == 4, "four requests keeping two of five drafts did not draft against a 39.1 ms plain price");
+    size_t pass = 0;
+    for (; pass < 64 && drafts(); ++pass) p.observe(8, 0, 0, 49.0, false, 4);
+    require(pass < 64, "a plain price was not measured again in 64 passes that drafted");
+    p.observe(4, 0, 0, 34.5, true, 4);
+    for (int i = 0; i < 16; ++i) p.observe(8, 0, 0, 49.0, false, 4);
+    require(drafts() == 0, "drafts that pay only against a stale plain price of 39.1 ms were taken after a plain pass of 34.5");
+}
+
+// Prompts waiting for their first pass are delayed by every millisecond a verify adds, so the price weighs each as a request that a plain pass would serve.
+// Qwen3.8-27B Q8_0 DFlash2 over two MI50s at tensor width 2 as two of eight chat requests decode (l22-p27): plain 25.57 ms, 32.17 ms and 2.19 a row, a block chain 9.56 ms.
+void waiting_prompts_price() {
+    infer::spec::PassCost c;
+    c.known = c.block = true;
+    c.base_ms = 32.17, c.row_ms = 2.191, c.step_ms = 9.56, c.plain_ms = 25.57;
+    const std::vector<std::vector<double>> keeps(2, {0.95, 0.90, 0.86, 0.81, 0.77});
+    const std::vector<uint8_t> chained(2, 1);
+    std::vector<size_t> takes;
+    infer::spec::draft_depths(c, 2, keeps, takes, &chained);
+    require(takes == std::vector<size_t>({5, 5}), "two requests alone that keep most drafts did not take their cap");
+    infer::spec::draft_depths(c, 2, keeps, takes, &chained, 6);
+    require(takes == std::vector<size_t>({0, 0}), "two requests drafted where their verify delays six waiting prompts by more than their drafts give");
+}
+
+// A rest the price gives in a pass of eight requests ends once a pass has fewer, so the last requests of a batch draft again, and a lone request's rest and one for kept drafts below break-even run their length.
+void rest_ends_with_fewer_requests() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 35.0, true, 8);
+    for (int i = 0; i < 6; ++i) p.observe(16, 0, 0, 63.6, false, 8), p.observe(24, 0, 0, 97.0, false, 8);
+    infer::spec::Acceptance keepers;
+    for (int i = 0; i < 100; ++i) keepers.verified(i % 10 ? 2 : 0, 2);
+    infer::spec::Record r;
+    for (int i = 0; i < 20; ++i) r.proposer.verified(0, 2);
+    std::vector<infer::spec::DraftPolicy::Ask> asks{{&r, &keepers, 2, false}};
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps);
+    require(takes[0] == 0 && r.proposer.resting(), "a request that does not pay among eight did not rest");
+    r.requests(8);
+    require(r.proposer.resting(), "a rest priced at eight requests ended in a pass of eight");
+    r.requests(7);
+    require(!r.proposer.resting() && !r.proposer.probing(), "a rest priced at eight requests did not end in a pass of seven, or ended into probes");
+    infer::spec::Record w;
+    for (int i = 0; i < 20; ++i) w.proposer.verified(0, 2);
+    asks[0].record = &w;
+    p.plan(4, asks, takes, keeps, 0.0, nullptr, false, 0.0, false, 4);
+    w.requests(8);
+    require(w.proposer.resting(), "a rest priced at four decoders and four waiting prompts ended in a pass of eight requests");
+    w.requests(7);
+    require(!w.proposer.resting(), "a rest priced at four decoders and four waiting prompts did not end in a pass of seven requests");
+    infer::spec::Record low;
+    for (int i = 0; i < 20; ++i) low.proposer.verified(0, 2);
+    require(low.proposer.resting(), "kept drafts below break-even did not rest");
+    low.requests(1);
+    require(low.proposer.resting(), "a rest for kept drafts below break-even ended with the request count");
+}
+
+// A width priced from its first slow passes is measured again once the plan has left it for a while, so its price follows what it costs now.
+// Flash-Next Q8_0 MTP's profile arm: 4 rows learned at 39.1 ms from slow first passes and never taken again at 2 drafts, while they cost 34.5 and 3 drafts pay there.
+void stale_width_price() {
+    const auto ms = [](size_t rows) { return rows == 1 ? 18.4 : rows == 2 ? 24.0 : rows == 3 ? 30.2 : 34.5; };
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, ms(1), true);
+    for (int i = 0; i < 3; ++i) p.observe(2, 0, 0, ms(2)), p.observe(3, 0, 0, ms(3));
+    for (int i = 0; i < 5; ++i) p.observe(4, 0, 0, 39.1);
+    // Of 18 verifies of 3 drafts, 14 keep the first, 10 the second and 9 the third: chances 0.78, 0.56 and 0.50.
+    const size_t kept[] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1, 1, 0, 0, 0, 0};
+    infer::spec::Record r;
+    for (size_t n : kept) r.proposer.verified(n, 3);
+    require(p.plan_one(r, 3, false) == 2, "4 rows priced at 39.1 ms did not leave 2 drafts the best");
+    size_t round = 0, k = 2;
+    for (; round < 100 && k < 3; ++round) {
+        k = p.plan_one(r, 3, false);
+        if (k) p.observe(1 + k, 0, 0, ms(1 + k));
+        if (k) r.proposer.verified(std::min(k, kept[round % 18]), k);
+    }
+    require(k == 3 && p.plan_one(r, 3, false) == 3, "4 rows that cost 34.5 ms where they were priced at 39.1 were not taken again in 100 rounds");
 }
 
 // Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
@@ -1498,7 +1845,21 @@ int main() {
         widest_depth();
         alone_price();
         wakeup_after_unpaid();
+        cautious_drafts();
+        verify_apart_from_plain();
+        block_chain_price();
+        rested_among_keepers();
+        unfed_is_the_drafts_cost();
         narrow_probe();
+        paid_probe_rest();
+        dear_drafts_rest();
+        probe_chain_rest();
+        lone_rest_bound();
+        stale_plain_price();
+        kept_below_promise();
+        waiting_prompts_price();
+        rest_ends_with_fewer_requests();
+        stale_width_price();
         pass_price();
         censored_depth();
         outlier_passes();

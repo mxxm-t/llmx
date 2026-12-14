@@ -910,17 +910,31 @@ struct Wide : backend::CpuBackend {
     }
 };
 
-// Drafting over two stages of tensor groups at two passes, each stage recorded on its own thread (docs/TENSOR-SPLIT.md, step 5): a hybrid model's lookup-draft verifies give the replies they give alone without drafts on one group.
+// A host proposer that drafts each request's reply on, with the last token wrong where `miss` is set, so a verify of two drafts or more keeps some and retracts one.
+struct Replies final : infer::spec::Proposer {
+    const std::vector<Req>* reqs = nullptr;
+    const std::vector<Reply>* replies = nullptr;
+    uint32_t vocab = 0;
+    bool miss = true;
+    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+        out.clear();
+        for (size_t r = 0; r < reqs->size() && out.empty(); ++r) {
+            const std::vector<uint32_t>& prompt = (*reqs)[r].prompt;
+            if (h.size() < prompt.size() || !std::equal(prompt.begin(), prompt.end(), h.begin())) continue;
+            for (size_t i = h.size() - prompt.size(); i < (*replies)[r].size() && out.size() < k; ++i) out.push_back((*replies)[r][i].id);
+        }
+        if (miss && !out.empty()) out.back() = (out.back() + 1) % vocab;
+    }
+    bool on_device() const override { return false; }
+};
+
+// Drafting over two stages of tensor groups at two passes, each stage recorded on its own thread (docs/TENSOR-SPLIT.md, step 5): a hybrid model's verifies of host drafts give the replies they give alone without drafts on one group.
 // Each member saves a marked entry's recurrent inputs on its stage's thread and reruns its state on a retract, called with that thread idle.
 void drafted_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     std::vector<Req> reqs;
-    for (uint32_t r = 0; r < 3; ++r) {
-        std::vector<uint32_t> prompt = prompt_of(10 + r, 60, vocab);
-        prompt.insert(prompt.end(), {prompt[0], prompt[1], prompt[2]});
-        reqs.push_back({prompt, 48});
-    }
+    for (uint32_t r = 0; r < 3; ++r) reqs.push_back({prompt_of(10 + r, 63, vocab), 48});
     const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
     const Make make = on(weights, [] {
         std::vector<backend::BackendPtr> v;
@@ -928,9 +942,10 @@ void drafted_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
         return v;
     }, 8, 0, 4, 4, false, 2);
     auto model = make(pool, kUbatch);
-    infer::spec::Lookup lookup;
+    Replies proposer;
+    proposer.reqs = &reqs, proposer.replies = &ref, proposer.vocab = vocab;
     server::Scheduler::Stats stats;
-    const std::vector<Reply> got = serve(*model, tok, kSeqs, {reqs}, &stats, 2, 0, &lookup, 3);
+    const std::vector<Reply> got = serve(*model, tok, kSeqs, {reqs}, &stats, 2, 0, &proposer, 3);
     for (size_t i = 0; i < reqs.size(); ++i) same(ref[i], got[i], "drafts over two stages of hybrid groups, request " + std::to_string(i));
     size_t drafted = 0, kept = 0;
     for (size_t n : stats.drafted) drafted += n;
@@ -1510,17 +1525,14 @@ void boundary_fork_held(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
-// Drafts shared among replies: four replies on a hybrid model whose two marks let two of them draft at once, each prompt ending as it began so lookup finds drafts for all, on one CPU and on two at two passes in flight.
+// Drafts shared among replies: four replies on a hybrid model whose two marks let two of them draft at once, every draft right so the price tells none apart, on one CPU and on two at two passes in flight.
 // Every reply verifies drafts in at least half as many passes as the one that verifies most, a guard for uneven replies once measured (28, 28, 14 and 14 tokens a second on Flash-Next 2x2), which this does not reproduce.
 void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     std::vector<Req> reqs;
-    for (uint32_t r = 0; r < 4; ++r) {
-        std::vector<uint32_t> prompt = prompt_of(20 + r, 40, vocab);
-        prompt.insert(prompt.end(), {prompt[0], prompt[1], prompt[2]});
-        reqs.push_back({prompt, 64});
-    }
+    for (uint32_t r = 0; r < 4; ++r) reqs.push_back({prompt_of(20 + r, 43, vocab), 160});
+    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(1); }), tok, pool, reqs);
     // A slow device that is no CPU's, so a pass stays in flight while the next is formed, with columns for drafts.
     struct WideSlow : Slow {
         using Slow::Slow;
@@ -1534,15 +1546,19 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
             return v;
         }, 8, 0, 2, 4);
         auto model = make(pool, kUbatch);
-        infer::spec::Lookup lookup;
-        server::Scheduler sched(*model, tok, kSeqs, 64, stages, false, 0, &lookup, 3, false, {});
+        Replies right;
+        right.reqs = &reqs, right.replies = &ref, right.vocab = vocab, right.miss = false;
+        server::Scheduler sched(*model, tok, kSeqs, 64, stages, false, 0, &right, 3, false, {});
         std::map<const server::Request*, size_t> verifies;
         std::vector<std::shared_ptr<server::Request>> handles;
+        std::set<const server::Request*> decoding;
         bool ended = false;
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
             for (size_t e = 0; e < t.requests.size(); ++e) {
-                ended = ended || t.from[e] + t.rows[e] + 4 >= t.requests[e]->prompt_tokens() + 64;
-                if (!ended && t.every[e] && t.rows[e] > 1) ++verifies[t.requests[e]];
+                ended = ended || t.from[e] + t.rows[e] + 4 >= t.requests[e]->prompt_tokens() + 160;
+                // Counted while all four decode, since the first prompt read has the pass to itself for a while.
+                if (t.from[e] >= t.requests[e]->prompt_tokens()) decoding.insert(t.requests[e]);
+                if (!ended && decoding.size() == reqs.size() && t.every[e] && t.rows[e] > 1) ++verifies[t.requests[e]];
             }
         };
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));

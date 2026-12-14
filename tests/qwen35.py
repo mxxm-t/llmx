@@ -320,7 +320,7 @@ def check_kept_drafts(directory):
     common.check_drafts("qwen35 as its own draft model", model, prompt, 60, drafter=model)
     common.check_drafts("qwen35 as its own draft model behind lookup", model, prompt, 60, drafter="lookup," + model)
     for k in ("1", "4", "8", "16"):
-        run = common.run_process(["generate", model, prompt, "-n", "60", "--ignore-eos", "--verbose", "--temp", "0", "--drafter", model, "--draft-max", k])
+        run = common.run_process(["generate", model, prompt, "-n", "600", "--ignore-eos", "--verbose", "--temp", "0", "--drafter", model, "--draft-max", k])
         assert run.returncode == 0, "generate with the model as its own draft model failed: " + run.stderr.decode("utf-8", "replace")
         line = re.search(rb"^drafts kept:((?: \d+/\d+)+)$", common.cli_stdout(run.stdout), re.M)
         counts = [tuple(int(n) for n in c.split(b"/")) for c in line[1].split()] if line else []
@@ -328,8 +328,8 @@ def check_kept_drafts(directory):
         # generate's first two verifies (spec::kPriced) feed the cap, at most spec::kLearn = 7 while its rounds are unpriced, before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
         learn = min(int(k), 7)
         assert learn <= len(counts) <= int(k) and counts[learn - 1][1] >= 2, "at --draft-max %s the first two verifies did not feed %d drafts: %s" % (k, learn, counts)
-        # A rest ends in two verifies at the cap (Acceptance::unpaid), which 59 tokens hold below 16 drafts, so every verify feeds the first position.
-        assert int(k) == 16 or counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)
+        # A rest of a source that never paid lasts 512 tokens at most and ends in two verifies (Acceptance::unpaid), which 599 tokens hold, so every verify feeds the first position.
+        assert counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)
 
 
 def check_masked_end_drafts(directory):
@@ -427,6 +427,9 @@ def check_serve(directory):
     texts = ["abcabcabcabcabcabc xyz abcabc", "hello hello hello hello", "the quick brown fox", "0123456789"]
     bodies = [{"prompt": text, "temperature": temp, "seed": 5, "max_tokens": 40, "ignore_eos": True} for text in texts for temp in (0, 0.8)]
     for served, drafter in ((drafting, "embedded"), (drafting, "lookup,embedded"), (model, "lookup")):
+        # Lookup drafts only after three tokens seen before, which these weights' replies reach once they repeat.
+        if drafter == "lookup":
+            bodies = [dict(body, max_tokens=200) for body in bodies]
         plain = server.Server(served, "--max-seqs", "4")
         try:
             want = [server.post_ok(plain, "/v1/generate", body)["ids"] for body in bodies]

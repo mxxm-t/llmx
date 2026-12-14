@@ -1819,6 +1819,13 @@ void drafting_fit() {
     require(new_budget < old_budget && new_budget > 512 && drafting.model->mark_slots() >= 1,
             "the automatic budget with the drafter took " + std::to_string(new_budget) + " tokens and " + std::to_string(drafting.model->mark_slots()) + " marks, against fewer than " +
                 std::to_string(old_budget) + " and one at least");
+    // The automatic budget gives up to an eighth of its blocks for the marks past the first, so every request a pass could draft for has one.
+    infer::ModelOptions one_mark = options;
+    one_mark.mark_slots = 1;
+    const size_t one_budget = infer::place_model(w, device_alone(wide), auto_drafting, one_mark).model->kv_tokens_total();
+    require(drafting.model->mark_slots() == options.mark_slots && new_budget < one_budget && new_budget >= one_budget - one_budget / 8 - 128,
+            "the automatic budget held " + std::to_string(drafting.model->mark_slots()) + " of " + std::to_string(options.mark_slots) + " marks beside " + std::to_string(new_budget) +
+                " tokens, against every mark and at most an eighth fewer tokens than the " + std::to_string(one_budget) + " beside one mark");
     infer::ModelOptions explicit_new = options;
     explicit_new.kv_tokens = new_budget;
     require(infer::place_model(w, device_alone(wide), request, explicit_new).model->kv_tokens_total() == new_budget, "the automatic budget with the drafter, passed explicitly, did not load");

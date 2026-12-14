@@ -374,7 +374,7 @@ int main() {
         {"paying",       10.0, 1.0, 12.0, 3.0,  7, 3,  3,  0, 512, 100, 200},
         {"never_paying", 10.0, 2.0, 14.0, 4.0,  7, 0,  0,  0, 512,   1,  20},
         {"unknown_wide", 10.0, 1.0, 11.0, 2.0, 15, 10, 10, 0, 512,  40, 120},
-        {"wakeup",       10.0, 1.0, 12.0, 3.0,  7, 0,  4, 24, 512,  70, 160},
+        {"wakeup",       10.0, 1.0, 12.0, 3.0,  7, 0,  4, 24, 512,  35, 160},
     };
     for (const Case& tc : cases) run_case(weights, tok, prompt, truth, tc);
     fed_parity(weights, tok, prompt, truth);

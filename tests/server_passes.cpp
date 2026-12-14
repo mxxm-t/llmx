@@ -3028,6 +3028,39 @@ void depth_by_hand() {
             "a depth cost did not cut a prompt to end before the best equal cut and the straight lines' cut (" + std::to_string(mine) + " against " + std::to_string(equal) + " and " + std::to_string(before) + " ms)");
 }
 
+// A pass's rows and marks shared among drafts (share_drafts): alike copies split the rows evenly, a likelier draft gets the rows first, and marks short of the requests go round rather than to the first two each time.
+void shares_by_hand() {
+    const auto split = [](std::vector<std::vector<double>> keeps, std::vector<size_t> turns, size_t rows, size_t marks) {
+        std::vector<size_t> takes;
+        for (const auto& k : keeps) takes.push_back(k.size());
+        server::share_drafts(keeps, turns, rows, marks, takes);
+        return takes;
+    };
+    // Each draft kept with chance `p` once those before it are.
+    const auto run = [](double p, size_t n) {
+        std::vector<double> keeps;
+        for (double chance = p; keeps.size() < n; chance *= p) keeps.push_back(chance);
+        return keeps;
+    };
+    const std::vector<double> copy = run(0.97, 63), poor = run(0.3, 63);
+    require(split({copy, copy, copy, copy}, {0, 0, 0, 0}, 60, 8) == std::vector<size_t>{15, 15, 15, 15}, "four copies did not split a pass's 60 rows evenly");
+    require(split({poor, copy}, {0, 0}, 60, 8) == std::vector<size_t>{1, 59}, "a poor draft took rows from a better one");
+    require(split({{0.9, 0.5}, {}, {0.8, 0.7, 0.1}}, {0, 0, 0}, 4, 8) == std::vector<size_t>{2, 0, 2}, "the rows did not go to the likeliest drafts");
+    require(split({copy, copy, poor}, {0, 0, 0}, 60, 0) == std::vector<size_t>{0, 0, 0}, "requests drafted without a mark");
+    std::vector<size_t> turns(4, 0), drafts(4, 0);
+    for (size_t pass = 1; pass <= 6; ++pass) {
+        const std::vector<size_t> got = split({copy, run(0.6, 3), copy, copy}, turns, 60, 2);
+        for (size_t i = 0; i < 4; ++i)
+            if (got[i]) turns[i] = pass, ++drafts[i];
+    }
+    require(drafts == std::vector<size_t>{3, 3, 3, 3}, "two marks did not go round four alike requests");
+    // Two passes of two requests each, formed in turn while the other is in flight.
+    require(server::pass_part(2, 2, 2, true) == 1 && server::pass_part(1, 2, 2, true) == 1 && server::pass_part(1, 2, 2, false) == 0 && server::pass_part(8, 2, 2, false) == 4 &&
+                server::pass_part(2, 2, 0, false) == 2 && server::pass_part(SIZE_MAX, 2, 2, false) == SIZE_MAX,
+            "a pass beside another did not take its part of the marks");
+    require(split({poor, copy, copy}, {0, 5, 6}, 60, 2)[0] == 0, "a poor draft took a mark from a better one by waiting");
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc > 1 && std::string(argv[1]).rfind("--", 0) == 0) return replay_main(argc, argv);
@@ -3051,6 +3084,7 @@ int main(int argc, char** argv) {
         replay_long_prompt();
         reuse_miss_by_hand();
         depth_by_hand();
+        shares_by_hand();
         random_schedules(schedules);
         std::cout << "server-passes: " << checks << " checks pass\n";
         return 0;

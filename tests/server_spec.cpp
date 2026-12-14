@@ -396,6 +396,40 @@ void long_draft(const Make& plain, const Make& drafting, const bpe::Tokenizer& t
     std::cout << "server-spec: " << what << ": " << total(stats.kept) << " of " << total(stats.drafted) << " drafts kept, " << past << " past the 63rd" << std::endl;
 }
 
+// A host proposer that drafts the next tokens of each of several requests' replies, so every verify keeps every draft.
+struct Oracles final : infer::spec::Proposer {
+    std::vector<Oracle> of;
+    void draft(infer::Sequence* seq, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& images = {}) override {
+        out.clear();
+        for (size_t i = 0; i < of.size() && out.empty(); ++i) of[i].draft(seq, h, k, out, images);
+    }
+    bool on_device() const override { return false; }
+};
+
+// Requests decoding at once draft on a backend whose kernels read the weights once a row (Backend::decode_columns 1, the CPU's and ROCm's), where their drafts are right: most of their tokens are kept drafts.
+// A request alone in a pass drafts there either way, so `n` requests of one length keep few drafts where only such passes draft.
+void several_draft(const Make& plain, const Make& drafting, const bpe::Tokenizer& tok, uint32_t vocab, size_t n) {
+    const std::string what = "Q8_0, " + std::to_string(n) + " requests drafting at once on one decode column";
+    std::vector<Req> reqs;
+    Oracles proposer;
+    size_t tokens = 0;
+    for (size_t i = 0; i < n; ++i) {
+        reqs.push_back({prompt_of((uint32_t)(20 + i), 40, vocab), 100});
+        auto model = plain(4096, 0);
+        Oracle o;
+        o.prompt = reqs[i].prompt;
+        o.reply = serve(*model, tok, n, {{reqs[i]}}, nullptr, 1).back();
+        tokens += o.reply.size();
+        proposer.of.push_back(std::move(o));
+    }
+    server::Scheduler::Stats stats;
+    auto model = drafting(4096, 0);
+    const std::vector<Reply> got = serve(*model, tok, n, {reqs}, &stats, 1, 0, &proposer, kDraftMax);
+    for (size_t i = 0; i < n; ++i) same(proposer.of[i].reply, got[i], what + ", request " + std::to_string(i));
+    require(total(stats.kept) * 2 > tokens, what + ": " + std::to_string(total(stats.kept)) + " drafts kept of " + std::to_string(tokens) + " tokens");
+    std::cout << "server-spec: " << what << ": " << total(stats.kept) << " of " << total(stats.drafted) << " drafts kept in " << tokens << " tokens" << std::endl;
+}
+
 // A wide CPU backend that runs `hook` as the model submits its work (Hooked), so a case acts while a pass is in flight.
 struct WideHooked : Hooked {
     WideHooked() { set_threads(1); }
@@ -685,7 +719,9 @@ struct OneRecorder : Wide {
                 b.in = std::this_thread::get_id();
                 ++b.depth;
             }
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            // A yielding wait, not a sleep: Windows rounds a sleep this short up to its timer's tick of some 15 ms.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+            while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
         }
         ~Enter() {
             std::lock_guard<std::mutex> lk(b.m);
@@ -1154,11 +1190,65 @@ void write_flash_http(const std::filesystem::path& directory) {
 
 namespace {
 
+// A wide backend that is no CPU, so a model on it feeds (Model::feeds).
+struct DeviceWide final : Wide {
+    bool is_cpu() const override { return false; }
+};
+std::unique_ptr<infer::Model> feeding(const gguf::GGUFModel& file, size_t mark_slots, size_t mark_rows) {
+    infer::PlacementRequest req;
+    req.names = {"device 0"};
+    infer::ModelOptions opt;
+    opt.kv_tokens = 1024;
+    opt.mark_slots = mark_slots;
+    opt.mark_rows = mark_rows;
+    opt.argmax_rows = 32;
+    std::vector<backend::BackendPtr> bs{std::make_shared<DeviceWide>()};
+    return std::move(infer::place_model(infer::gguf_weights(file), std::move(bs), req, opt).model);
+}
+
+// Four requests decode at once on a feeding device backend, and the proposer may draft for one of them alone and finds it no draft, as a lookup whose short tail occurs earlier with no match after it.
+// Their passes stay fed as a server's without a proposer are: fed passes are at least half of that server's, and every reply is the request's without drafts.
+void fed_beside_one_that_may_draft(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, uint32_t vocab) {
+    struct FindsNone final : infer::spec::Proposer {
+        std::vector<uint32_t> marked;
+        void draft(infer::Sequence*, const std::vector<uint32_t>&, size_t, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override { out.clear(); }
+        bool may_draft(const std::vector<uint32_t>& prompt, const std::vector<uint32_t>&) const override { return prompt == marked; }
+        bool on_device() const override { return false; }
+    };
+    const size_t n = 4;
+    server::SampleParams sp;
+    sp.temp = 0;
+    sp.ignore_eos = true;
+    sp.max_tokens = 128;
+    FindsNone prop;
+    prop.marked = prompt_of(11, 16, vocab);
+    const auto run = [&](infer::spec::Proposer* proposer, server::Scheduler::Stats& st) {
+        auto model = feeding(file, proposer ? 2 : 0, proposer ? 16 : 0);
+        require(model->feeds(), "fed_beside_one_that_may_draft: the model does not feed");
+        double clk = 0.0;
+        server::Scheduler sched(*model, tok, n, 64, 0, false, 0, proposer, 3, /*priced=*/true, {}, 0, [&] { clk += 10.0; return clk; });
+        std::thread runner([&] { sched.run(); });
+        std::vector<std::shared_ptr<server::Request>> reqs;
+        for (size_t i = 0; i < n; ++i) reqs.push_back(sched.submit(prompt_of((uint32_t)(11 + i), 16, vocab), sp));
+        std::vector<std::vector<uint32_t>> ids(n);
+        for (size_t i = 0; i < n; ++i)
+            for (const auto& t : drain(*reqs[i])) ids[i].push_back(t.id);
+        st = sched.stats();
+        sched.stop();
+        runner.join();
+        return ids;
+    };
+    server::Scheduler::Stats st_plain, st_draft;
+    const auto ids_plain = run(nullptr, st_plain);
+    const auto ids_draft = run(&prop, st_draft);
+    require(ids_draft == ids_plain, "fed_beside_one_that_may_draft: a reply differs from the server's without a proposer");
+    require(st_plain.fed > 100 && st_draft.fed * 2 >= st_plain.fed,
+            "fed_beside_one_that_may_draft: fed passes plain=" + std::to_string(st_plain.fed) + " draft=" + std::to_string(st_draft.fed));
+    std::cout << "server-spec: fed decode beside one request that may draft and finds none: plain fed=" << st_plain.fed << ", draft fed=" << st_draft.fed << std::endl;
+}
+
 // On a feeding device backend, a server with a never-paying proposer keeps a second slot and runs fed decode passes once the policy rests.
 void fed_with_resting_drafter(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, uint32_t vocab) {
-    struct DeviceWide final : Wide {
-        bool is_cpu() const override { return false; }
-    };
     struct NeverKeep final : infer::spec::Proposer {
         uint32_t vocab = 0;
         void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
@@ -1166,24 +1256,13 @@ void fed_with_resting_drafter(const gguf::GGUFModel& file, const bpe::Tokenizer&
         }
         bool on_device() const override { return false; }
     };
-    auto make_dev = [&](size_t mark_slots, size_t mark_rows) {
-        infer::PlacementRequest req;
-        req.names = {"device 0"};
-        infer::ModelOptions opt;
-        opt.kv_tokens = 1024;
-        opt.mark_slots = mark_slots;
-        opt.mark_rows = mark_rows;
-        opt.argmax_rows = 32;
-        std::vector<backend::BackendPtr> bs{std::make_shared<DeviceWide>()};
-        return std::move(infer::place_model(infer::gguf_weights(file), std::move(bs), req, opt).model);
-    };
     const std::vector<uint32_t> prompt = prompt_of(11, 16, vocab);
     server::SampleParams sp;
     sp.temp = 0;
     sp.ignore_eos = true;
     sp.max_tokens = 128;
 
-    auto m_plain = make_dev(0, 0);
+    auto m_plain = feeding(file, 0, 0);
     require(m_plain->feeds(), "fed_with_resting_drafter: plain model does not feed");
     server::Scheduler::Stats st_plain;
     std::vector<uint32_t> ids_plain;
@@ -1197,7 +1276,7 @@ void fed_with_resting_drafter(const gguf::GGUFModel& file, const bpe::Tokenizer&
         runner.join();
     }
 
-    auto m_draft = make_dev(2, 16);
+    auto m_draft = feeding(file, 2, 16);
     require(m_draft->feeds(), "fed_with_resting_drafter: drafting model does not feed");
     NeverKeep prop;
     prop.vocab = vocab;
@@ -1384,6 +1463,7 @@ int main(int argc, char** argv) {
                           infer::spec::kVerifyRows - 1);
         }
         long_draft(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, infer::spec::kVerifyRows), q8_tok, q8_vocab);
+        for (const size_t n : {size_t(2), size_t(4)}) several_draft(on(q8, [] { return cpus(1); }), on(q8, [] { return cpus(1); }, 8, 0, 4, kDraftMax + 1), q8_tok, q8_vocab, n);
         const gguf::GGUFModel hybrid = served_hybrid(kHybrid, true);
         const bpe::Tokenizer hybrid_tok(hybrid);
         const uint32_t hybrid_vocab = (uint32_t)kHybrid.vocab;
@@ -1415,6 +1495,7 @@ int main(int argc, char** argv) {
         timed_phases(on(hybrid, [] { return cpus(1); }, 4), on(hybrid, [] { return wide(1); }, 4, 0, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab,
                      "a timed scheduler, the hybrid model with its embedded drafter");
         fed_with_resting_drafter(q8, q8_tok, q8_vocab);
+        fed_beside_one_that_may_draft(q8, q8_tok, q8_vocab);
         cancelled_in_flight(q8, q8_tok, q8_vocab, lookup, false, 8, "Q8_0 with lookup");
         cancelled_in_flight(hybrid, hybrid_tok, hybrid_vocab, embedded, true, 4, "the hybrid model with its embedded drafter");
         std::cout << "server-spec: " << checks << " checks pass\n";

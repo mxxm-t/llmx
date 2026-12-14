@@ -4481,6 +4481,59 @@ void vec_bits(Backend& g) {
     }
 }
 
+// The per-row attention's splits are priced for the rows that kernel takes, those of views short of the prompt tile, not for every row of a pass (docs/src/backends-gpu.md, Scratch).
+// More such rows run in turns through the buffer reserve_scratch made, each row with the bits it has alone, and the device's memory does not grow.
+void attention_rows_held(const std::function<BackendPtr()>& make, const std::function<size_t()>& device_used) {
+    BackendPtr own = make();
+    Backend& g = *own;
+    const DeviceProfile& p = rocm_profile(g);
+    const int n_head = 8, n_head_kv = 2, head_dim = 256;
+    const size_t qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim, short_rows = p.attention_tile_rows - 1, views_n = 12, hist = 2048, all = hist + short_rows;
+    const size_t rows = views_n * short_rows, splits = std::min(p.attention_split_max_wide, (all + p.attention_split_chunk - 1) / p.attention_split_chunk);
+    const auto parts = [&](size_t r, size_t s) { return r * n_head * s * (head_dim + 2) * sizeof(float); };
+    backend::PassWidths w;
+    w.rows = rows, w.heads = n_head, w.head_dim = head_dim, w.context = all;
+    const size_t none = g.scratch_bytes(w);
+    w.dense_attention = true;
+    // Every row's 16 chunks (kChunks), and one short view's splits.
+    require(g.scratch_bytes(w) - none == g.allocation_bytes(std::max(parts(rows, 16), parts(short_rows, splits))), "the per-row attention's splits are priced for one view short of the tile");
+    g.reserve_scratch(w);
+    auto st = g.kv_alloc(1, n_head_kv, head_dim, views_n * (all + 64), KVType::f16, KVType::f16);
+    infer::BlockPool pool;
+    pool.configure(st->max_blocks());
+    std::vector<std::unique_ptr<infer::KVSequence>> seqs;
+    std::vector<KVView> views;
+    for (size_t i = 0; i < views_n; ++i) {
+        seqs.push_back(std::make_unique<infer::KVSequence>(&pool, g.kv_layout().block_tokens));
+        seqs.back()->prepare(all);
+        const std::vector<float> keys = row_classes::values(all * kvw, 301 + i), vals = row_classes::values(all * kvw, 401 + i);
+        auto kb = g.adopt(keys.data(), keys.size() * 4), vb = g.adopt(vals.data(), vals.size() * 4);
+        KVView v = seqs.back()->view(st.get());
+        g.kv_write(0, &v, 1, {kb.get(), 0}, {vb.get(), 0});
+        g.sync();
+        v.length = hist, v.nq = short_rows, v.extent = short_rows;
+        views.push_back(v);
+    }
+    const std::vector<float> q = row_classes::values(rows * qw, 302, 4.0f);
+    auto qb = g.adopt(q.data(), q.size() * 4), alone = g.alloc(q.size() * 4), together = g.alloc(q.size() * 4);
+    for (size_t i = 0; i < views_n; ++i) g.attention({qb.get(), i * short_rows * qw}, 0, &views[i], 1, {alone.get(), i * short_rows * qw}, n_head, n_head_kv, head_dim);
+    g.sync();
+    rocm_take_launches(g);
+    const size_t before = device_used();
+    g.attention({qb.get(), 0}, 0, views.data(), views.size(), {together.get(), 0}, n_head, n_head_kv, head_dim);
+    g.sync();
+    const size_t after = device_used();
+    const auto ran = rocm_take_launches(g);
+    const auto count = [&](const char* k) { return ran.count(k) ? ran.at(k) : size_t(0); };
+    const size_t turns = count("llmx_attention_vec256") + count("llmx_attention_vec256_major");
+    const std::vector<float> a = read(g, *alone, q.size()), b = read(g, *together, q.size());
+    require(turns > 1, "short views past the priced rows take the per-row attention in turns");
+    require(after <= before + parts(rows, splits) / 4, "short views past the priced rows grow no device memory");
+    require(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, "short views in turns give each row's bits alone");
+    std::cout << "backend-rocm: " << rows << " rows of " << views_n << " short views at " << splits << " splits: " << turns << " turns, " << (after > before ? after - before : 0) << " bytes grown\n";
+    for (auto& s : seqs) s->abort();
+}
+
 // The scratch a fit prices holds every pass of its widths (Backend::reserve_scratch, docs/src/backends-gpu.md, Scratch), on a synthetic Qwen3 and on a GGUF `file` when given.
 // HIP's free memory, polled through a server's passes, falls below its reading by no more than the device keeps; a model whose scratch was made for one row must show the growth.
 void scratch_reserved(const std::string& file, int index) {
@@ -4495,6 +4548,7 @@ void scratch_reserved(const std::string& file, int index) {
     std::string why;
     const gguf::GGUFModel qwen3 = infer::synthetic_model({2, 1024, 1024, 8, 2, 128, 8192, 20261111u});
     require(scratch_growth::held(infer::gguf_weights(qwen3), make, name, used, true, why), "Qwen3: " + why);
+    attention_rows_held(make, used);
     if (file.empty()) return;
     gguf::GGUFModel m = gguf::read_gguf(file);
     gguf::map_payload(m);

@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## DeepSeek-V4.1-Flash-1214's chat template (2026-12-14, branch fix/deepseek-1214-template on main 412e7f47b, issue 1206)
+
+- **Goal:** a 1214 GGUF file carries DeepSeek's own `chat_template.jinja` (17077 bytes), and llmx renders it as DeepSeek's `encoding/encoding.py`, which the release's card calls the authoritative prompt format, writes its prompts.
+- **Cause:** the renderer refused the template, which builds its messages with the `dict` global and `**` keyword unpacking, so `chat` and `serve` refused every 1214 file; and the loader's `FlatParts` for deepseek41's `-vl` files turned image parts into marker text, which the 1214 template refuses ("Message content contains image special token").
+- **Done:** `dict(mapping, **kw)` and a `**mapping` after a call's arguments (globals, methods, macros); a template that writes the image's marker text itself takes parts as they come under `FlatParts`. The template is pinned in `tests/data/baseline_chat_template.json` (19 templates), with features `dict` and `dict-two`, and `tests/data/deepseek41-1214` holds the release's template and DeepSeek's five encoding cases as downloaded (`docs/ASSETS.md`).
+- **Test:** `chat-template` (test commit) fails on main: the 1214 template and its encoding cases are refused for `dict`. On the fix the 60 transformers cases of the template, the 2 features and the 5 encoding cases pass, cases 2 and 5 also through `chat::Message` with images as parts under the loader's `FlatParts`, which failed before the `FlatParts` rule with the template's own raise; the marker text typed in a message fails with the template's raise as transformers gives it, and through `chat::Message` with the renderer's refusal.
+- **Left:** issue 1205, control-token text inside user and tool content, is a separate branch; issue 1228, the server reads no DSML call format, so it refuses tools under the 1214 template, which the server component holds.
+- **Gates:** host and inference logic, no device code, run on Windows: CTest 100 of 100 (2 skipped by design); the CPU suite passes but `reference-generator`, which fails the same way on main 412e7f47b (issue 1159), and `server` passes on its rerun after the 1214 template's refused tools were held in its test; Qwen3-0.6B Q8_0 on the CPU at f16 and int8 gives logits of the last 16 positions, 64 greedy tokens and 64 tokens of `generate --chat` byte-equal to main 412e7f47b; `docs` and `dead-code` pass at the head; lands by fast-forward.
+- **Gotchas:** encoding.py writes its goldens with the generation prompt after a last user turn and takes call arguments as JSON text, which the template refuses; the server hands the template objects (`chat::arguments_value`), so the cases are read that way.
+
 ## Server warm-up (2026-12-14, branch fix/server-warm-passes on main c07ef6d9f)
 
 **Goal**: a server's first request pays no first-use cost of the passes, such as a Vulkan device's pipeline builds ([SERVER](SERVER.md), Warm-up).

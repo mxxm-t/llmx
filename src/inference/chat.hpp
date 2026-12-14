@@ -1738,11 +1738,21 @@ struct Call : Expr {
     ExprP callee;
     std::vector<ExprP> args;
     KwExprs kwargs;
+    ExprP unpacked;  // a `**mapping` after the arguments, whose items are passed as keyword arguments
     Value run(Env& env) const override {
         const Value f = callee->eval(env);
         std::vector<Value> a;
         Kwargs kw;
         eval_args(args, kwargs, env, a, kw);
+        if (unpacked) {
+            const Value m = unpacked->eval(env);
+            if (m.k != Value::DICT) type_error(std::string("argument after ** must be a mapping, not ") + type_name(m));
+            for (const auto& kv : m.obj->items) {
+                for (const auto& given : kw)
+                    if (given.first == kv.first) type_error("got multiple values for keyword argument " + str_repr(kv.first));
+                kw.emplace_back(kv.first, kv.second);
+            }
+        }
         return call_value(f, a, kw, env);
     }
 };
@@ -2000,6 +2010,16 @@ inline Value call_global(const std::string& name, const std::vector<Value>& args
         }
         for (const auto& kv : kwargs) o->set(kv.first, kv.second);
         return Value::dict(o, Value::NS);
+    }
+    if (name == "dict") {
+        if (args.size() > 1) type_error("dict expected at most 1 argument, got " + std::to_string(args.size()));
+        auto o = std::make_shared<Object>();
+        if (!args.empty()) {
+            if (args[0].k != Value::DICT) type_error(std::string("dict() takes a mapping here, not ") + type_name(args[0]));
+            o->items = args[0].obj->items;
+        }
+        for (const auto& kv : kwargs) o->set(kv.first, kv.second);
+        return Value::dict(o);
     }
     if (name == "range") {
         if (!kwargs.empty() || args.empty() || args.size() > 3) type_error("range expected 1 to 3 integer arguments");
@@ -3184,11 +3204,19 @@ private:
         return s;
     }
 
-    void parse_call_args(std::vector<ExprP>& args, KwExprs& kwargs) {
+    // A call's arguments; `unpacked`, where given, takes a `**mapping` as the last of them, as only a call to a global, a method or a macro may have here.
+    void parse_call_args(std::vector<ExprP>& args, KwExprs& kwargs, ExprP* unpacked = nullptr) {
         expect_op("(");
         bool comma = false;
         while (!is_op(")")) {
             if (comma) { expect_op(","); if (is_op(")")) break; }
+            if (unpacked && !*unpacked && is_op("**")) {
+                next();
+                *unpacked = parse_expression(true);
+                comma = true;
+                if (!is_op(")") && !(is_op(",") && look().type == Token::OP && look().text == ")")) refuse("an argument follows a ** argument");
+                continue;
+            }
             if (is_op("*") || is_op("**")) refuse("unpacked call arguments are not supported");
             if (cur().type == Token::NAME && look().type == Token::OP && look().text == "=") {
                 const std::string key = expect_name();
@@ -3209,8 +3237,8 @@ private:
         const auto* attr = dynamic_cast<const Getattr*>(callee.get());
         if (attr && !supported_method(attr->attr)) refuse("the method '" + attr->attr + "' is not supported");
         if (const auto* name = dynamic_cast<const Name*>(callee.get()))
-            if (one_of(name->name, { "dict", "lipsum", "cycler", "joiner" })) refuse("the global '" + name->name + "' is not supported");
-        parse_call_args(c->args, c->kwargs);
+            if (one_of(name->name, { "lipsum", "cycler", "joiner" })) refuse("the global '" + name->name + "' is not supported");
+        parse_call_args(c->args, c->kwargs, &c->unpacked);
         if (attr && !c->args.empty())
             if (const auto* first = dynamic_cast<const Const*>(c->args[0].get()); first && first->v.k == Value::STR) {
                 if (attr->attr == "get") fields.insert(first->v.s);
@@ -3532,7 +3560,8 @@ struct ChatFormat {
             if (m.reasoning_content) refuse_image_text(*m.reasoning_content);
             for (const ContentPart& part : m.parts) refuse_image_text(part.text);
         }
-        return program->render(context(messages, add_generation_prompt, bos, eos, vars, flat));
+        // A template that writes the image's text itself takes the parts as they come, as DeepSeek-V4.1-Flash-1214's does.
+        return program->render(context(messages, add_generation_prompt, bos, eos, vars, flat && !program->writes(flat->image) ? flat : std::nullopt));
     }
 };
 

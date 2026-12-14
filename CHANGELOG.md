@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Monitor shows [expert cache activity](tools/health_dashboard/README.md), per-card capacity and a warning when the estimated decode hit rate is low.
 - llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).
 - Vulkan tensor groups run on Windows: two cards sum through host memory both import, with no fence on decode ([tensor split](docs/TENSOR-SPLIT.md)).
+- Chat renders DeepSeek-V4.1-Flash-1214's own template as its `encoding.py` does ([chat](docs/src/inference-chat.md)).
 
 ### Changed
 

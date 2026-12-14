@@ -63,6 +63,7 @@ struct FastPath {
     std::vector<gpu_plan::Call> inside, outside;
     const char* kernels;
     const char* isa;
+    const char* group = nullptr;   // the test that holds a row whose twin needs a collective, which plan_twins cannot form on one backend
 };
 inline std::string rule_id(gpu_plan::Op op, uint8_t rule) { return std::string(gpu_plan::kOpNames[(size_t)op]) + ":" + std::to_string(rule); }
 // Every row of the backends' plan tables (src/backends/gpu/backend_core.hpp), in table order; the table and this list change together.

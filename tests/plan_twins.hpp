@@ -757,6 +757,23 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             if (const char* k = h.kernel(row->need_kernels[i])) named.insert(k);
         if (const char* k = h.kernel(row->built)) named.insert(k);
         const bool is_live = live.count(id) != 0;
+        // A row whose twin needs a collective is held by the group test it names; on one backend no call takes it and none of its kernels launch, by default or under the generic switch.
+        if (f.group) {
+            for (const Call& c : f.inside)
+                for (const bool generic : {false, true}) {
+                    const std::string at = id + " at " + std::to_string(c.rows) + " x " + std::to_string(c.nin) + (generic ? " under the generic switch" : " by default");
+                    g.generic_kernels(generic);
+                    (void)g.take_kernel_paths(), (void)h.launches(g);
+                    (void)run(g, f.op, c, h);
+                    const backend::KernelPaths record = g.take_kernel_paths();
+                    const std::map<std::string, size_t> launched = h.launches(g);
+                    require(!record.took.count(id), at + ": a row held by a group test takes no call of one backend");
+                    for (const std::string& k : named) require(!launched.count(k), at + ": one backend launches none of the row's kernels, not " + k);
+                }
+            g.generic_kernels(false);
+            std::printf("plan twin %s: held by %s\n", id.c_str(), f.group);
+            continue;
+        }
         // A live row the plan picks for none of its inside calls is shadowed by the earlier live row it picks first.
         bool picked = false;
         std::string by;

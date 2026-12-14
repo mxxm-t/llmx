@@ -1826,6 +1826,68 @@ int main(int argc, char** argv) {
             b.matmul_experts_add({quant::GGML_TYPE_Q4_K, {q4.get(), 0}}, {x.get(), 0}, {y.get(), 0}, 256, 64, 1, {{ids.get(), 0}, {w.get(), 0}, 2, 2}, {&run, 1}, Dtype::f16, nullptr);
         };
         takes("a combine of 2 entries of 64 outputs", combine, "moe_combine:0", "llmx_moe_combine4", "llmx_moe_combine");
+        // A ring convolution of a view of 128 rows runs in parts, and one of one row of 4 items of 256 channels runs the query mix after it in its launch; --kernels generic runs llmx_conv_ring and then the mix.
+        auto ring = b.state_alloc(1, 1, StateShape{}, {3 + 5 * 1024});
+        const auto conv = [&](size_t rows, size_t C, bool mixed) {
+            return [&, rows, C, mixed] {
+                DepthwiseConv a;
+                a.w = {w.get(), 0}, a.channels = C, a.taps = 4, a.residual_from = ConvResidual::input, a.divisor = 2.0f;
+                a.history = ConvHistory::ring, a.ring_offset = 3, a.ring_rows = 5;
+                const StateView view{ring.get(), 0, 0, 2, rows};
+                if (mixed) b.depthwise_conv({{{y.get(), 0}, {x.get(), 0}, a}}, 0, &view, 1, RowMix{QueryMixRows{{y.get(), 8 * C}, {y.get(), 0}, {w.get(), 4 * C}, 4, 2}, C / 4, C, 1e-6f});
+                else b.depthwise_conv({y.get(), 0}, {x.get(), 0}, a, 0, &view, 1);
+            };
+        };
+        takes("a ring convolution of a view of 128 rows of 256 channels", conv(128, 256, false), "conv_ring:2", "llmx_conv_ring_parts", "llmx_conv_ring");
+        takes("a ring convolution of one row of 1024 channels and the mix of 4 items after it", conv(1, 1024, true), "conv_ring:1", "llmx_conv_ring_mix4", "llmx_query_mix");
+    }
+    {
+        // A sum in place whose row a ring convolution reads next runs, once a convolution has read such a row, in that convolution's launch under conv_ring:0, alone or with the mix after it.
+        // --kernels generic never asks the collective to hold it, so the sum is llmx_group_sum and the convolution llmx_conv_ring, with no row.
+        const size_t C = 1024;
+        for (const bool mixed : {false, true})
+            for (const bool generic : {false, true}) {
+                FakeGroup g(2);
+                GpuCollective<FakeApi> c(g.members, 1, C, {GroupTransport::peer_writes});
+                std::vector<std::unique_ptr<StateStorage>> st;
+                std::vector<BufferPtr> taps, out;
+                for (Backend* m : std::vector<Backend*>(g.members.begin(), g.members.end())) {
+                    m->generic_kernels(generic);
+                    st.push_back(m->state_alloc(1, 1, StateShape{}, {3 + 5 * C}));
+                    taps.push_back(m->alloc(8 * C * sizeof(float), Memory::device));
+                    out.push_back(m->alloc(4 * C * sizeof(float), Memory::device));
+                }
+                const auto round = [&] {
+                    c.sum_in_place(1, C);
+                    for (size_t m = 0; m < 2; ++m) {
+                        DepthwiseConv a;
+                        a.w = {taps[m].get(), 0}, a.channels = C, a.taps = 4, a.residual_from = ConvResidual::input, a.divisor = 2.0f;
+                        a.history = ConvHistory::ring, a.ring_offset = 3, a.ring_rows = 5;
+                        const StateView view{st[m].get(), 0, 0, 2, 1};
+                        const ConvRows item{{out[m].get(), 0}, CSlice(c.partial(m)), a};
+                        Backend& b = *g.members[m];
+                        if (mixed) b.depthwise_conv({item}, 0, &view, 1, RowMix{QueryMixRows{{out[m].get(), 2 * C}, {out[m].get(), 0}, {taps[m].get(), 4 * C}, 4, 2}, C / 4, C, 1e-6f});
+                        else b.depthwise_conv({item}, 0, &view, 1);
+                    }
+                    for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                };
+                round();
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->take_kernel_paths();
+                fake.watched.clear();
+                fake.watching = true;
+                round();
+                fake.watching = false;
+                std::string got;
+                for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+                for (GpuBackend<FakeApi>* m : g.members)
+                    for (const auto& [p, n] : m->take_kernel_paths().launches) got += "[" + p + " " + std::to_string(n) + "] ";
+                const std::string fast = mixed ? "llmx_conv_ring_mix4" : "llmx_conv_ring_sum", row = mixed ? "conv_ring:1" : "conv_ring:0", what = mixed ? "a whole sum, a ring convolution and its mix" : "a whole sum and a ring convolution";
+                size_t records = 0;
+                for (size_t at = got.find("[" + row + " " + fast + " 1]"); at != std::string::npos; at = got.find("[" + row + " " + fast + " 1]", at + 1)) ++records;
+                if (!generic) require(records == 2 && got.find("llmx_group_sum ") == std::string::npos && got.find("llmx_conv_ring ") == std::string::npos, what + " of two members, taught, take " + fast + " under " + row + " on each: " + got);
+                else require(got.find("llmx_group_sum ") != std::string::npos && got.find("llmx_conv_ring ") != std::string::npos && got.find(fast + " ") == std::string::npos && got.find('[') == std::string::npos,
+                             what + " of two members under --kernels generic take llmx_group_sum and llmx_conv_ring and no row: " + got);
+            }
     }
     {
         // The hyper-connection mix's generic builds and the Q4_K join are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.

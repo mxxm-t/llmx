@@ -81,6 +81,15 @@ public:
         return s;
     }
 
+    // Bytes [at, at + len) of expert e of stack i where the reader takes them: the host's kept copy, the host's memory, or the file.
+    static void copy_expert(const Source& s, int i, size_t e, size_t at, uint8_t* to, size_t len) {
+        const size_t stride = s.stride[i];
+        const uint32_t kept = s.kept_at ? s.kept_at[e] : 0;
+        if (kept) std::memcpy(to, s.kept[i] + (kept - 1) * stride + at, len);
+        else if (!s.file[i]) std::memcpy(to, s.at[i] + e * stride + at, len);
+        else if (s.file[i]->read(s.file_at[i] + e * stride + at, to, len) != len) throw std::runtime_error("expert ring: a short read of an expert");
+    }
+
     // A fault from a pull or a short round, thrown once the device is idle by the backend's next check of its results or by the next cached step.
     // It leaves slots claiming experts whose bytes never came, so every live state the ring served is zeroed first.
     static void raise(const std::unique_ptr<ExpertRing>& ring, Backend& b, const std::string& prefix) {
@@ -247,11 +256,7 @@ private:
                     int i = 0;
                     while (q >= pieces[i]) q -= pieces[i++];
                     const size_t e = load(w + kPairs + 2 * p) & 0xffffu, stride = r.s.stride[i], at = q * ExpertSlots::kPiece, len = std::min(ExpertSlots::kPiece, stride - at);
-                    uint8_t* to = ring_[i] + (base + p) * stride + at;
-                    const uint32_t kept = r.s.kept_at ? r.s.kept_at[e] : 0;
-                    if (kept) std::memcpy(to, r.s.kept[i] + (kept - 1) * stride + at, len);
-                    else if (!r.s.file[i]) std::memcpy(to, r.s.at[i] + e * stride + at, len);
-                    else if (r.s.file[i]->read(r.s.file_at[i] + e * stride + at, to, len) != len) throw std::runtime_error("expert ring: a short read of an expert");
+                    copy_expert(r.s, i, e, at, ring_[i] + (base + p) * stride + at, len);
                 });
                 for (size_t p = 0; p < n; ++p) w[kPairs + 2 * p + 1] = uint32_t(base + p);
             } catch (const std::exception&) {

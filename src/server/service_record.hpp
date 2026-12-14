@@ -222,6 +222,19 @@ public:
         inter_tokens_.add(ms);
     }
 
+    // Forgets every pass and request seen, once the passes posted are measured, as a record made fresh: the server's start forgets its warm-up (docs/SERVER.md, Warm-up).
+    // The row classes' extents stay, since the scheduler keeps the classes it numbered.
+    void forget() {
+        std::unique_lock<std::mutex> lk(m_);
+        cv_.wait(lk, [&] { return std::all_of(pending_.begin(), pending_.end(), [](const std::deque<StageRun>& q) { return q.empty(); }); });
+        stages_.assign(stages_.size(), StageRecord{});
+        last_done_.assign(last_done_.size(), Clock::time_point{});
+        upstream_.clear();
+        rows_ = RowKinds{};
+        objective_ = Objective{};
+        queue_waits_ = first_tokens_ = inter_tokens_ = Recent{};
+    }
+
     struct Snapshot {
         std::vector<StageRecord> stages;
         RowKinds rows;
@@ -260,7 +273,11 @@ private:
                 }
             }
             if (waiting) cv_.wait_for(lk, std::chrono::milliseconds(1));
-            else cv_.wait(lk, [&] { return stop_ || std::any_of(pending_.begin(), pending_.end(), [](const std::deque<StageRun>& q) { return !q.empty(); }); });
+            else {
+                // Every pass posted is measured, which forget waits for.
+                cv_.notify_all();
+                cv_.wait(lk, [&] { return stop_ || std::any_of(pending_.begin(), pending_.end(), [](const std::deque<StageRun>& q) { return !q.empty(); }); });
+            }
         }
     }
     // Under m_.

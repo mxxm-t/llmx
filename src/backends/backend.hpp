@@ -340,6 +340,9 @@ struct ExpertSlots {
         std::atomic<uint64_t> one_steps{0}, one_pulled{0}, one_read_ns{0};
         // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
         std::atomic<uint64_t> look_steps{0}, look_back{0};
+        void clear() {
+            for (auto* c : {&waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_read_ns, &look_steps, &look_back}) c->store(0, std::memory_order_relaxed);
+        }
     };
     RingCounts* counts = nullptr;
     // Experts read from a file are read in pieces of this many bytes over a pool, by the ring's reader and the CPU's read_experts.

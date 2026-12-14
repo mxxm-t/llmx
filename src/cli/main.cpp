@@ -2097,13 +2097,14 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
         c.vision = vision.get();
         c.vision_identity = vision_identity(images.mmproj, c.disk);
     }
-    startup.begin("ready");
     // A split's plan, what each device was given, so a lopsided placement shows in the log.
     std::cerr << loaded->plan;
     const auto [kv_k, kv_v] = model.cache_types();
     const std::string cache_types = std::string(backend::kv_type_name(kv_k)) + "/" + backend::kv_type_name(kv_v);
     const int threads = model.threads_available();
     cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    // The line the start ends with, which serve writes once the routes are served.
+    std::ostringstream serving;
     if (status) {
         status.section("Server configuration");
         status.field("Device", exec.device);
@@ -2125,7 +2126,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
         if (!drafts.sources.empty()) status.field("Drafting", join_sources(drafts.sources));
         if (vision) status.field("Image limit", std::to_string(vision->encoder->architecture().max_tokens(vision->params)) + " tokens");
     } else {
-        std::cerr << "serving " << c.model_name << " on http://" << c.host << ":" << front.listener().port()
+        serving << "serving " << c.model_name << " on http://" << c.host << ":" << front.listener().port()
               << " (device " << exec.device << ", up to " << c.max_seqs << " sequences over "
               << model.kv_tokens_total() << " KV tokens, a request holding up to " << limit << " tokens"
               << (model.keeps_state() ? ", " + std::to_string(model.checkpoint_slots()) + " state checkpoints" : std::string())
@@ -2198,7 +2199,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
                      timing.queued_ms, first, rate, timing.prepared_ms, (unsigned long long)passes.steps, passes.steps == 1 ? "" : "s", passes.mean_ms(timing),
                      drafts, stalled, paused, late, costs, *error ? "  Error: " : "", error, *error ? "\n" : "");
     };
-    server::serve(model, tok, loaded->chat, c, front, status ? ready : nullptr, status ? completed : nullptr);
+    server::serve(model, tok, loaded->chat, c, front, serving.str(), status ? ready : nullptr, status ? completed : nullptr);
 }
 
 // Writes the overview, or `command`'s page, to `out`; false when there is no such command.

@@ -26,6 +26,7 @@
 #include "core/notes.hpp"
 #include "format/gguf.hpp"
 #include "backends/backend.hpp"
+#include "backends/expert_ring.hpp"
 #include "model/weights.hpp"
 #include "model/architecture.hpp"
 #include "model/kv_cache.hpp"
@@ -1135,14 +1136,10 @@ public:
             ExpertCache& c = caches_[l];
             if (c.row.empty()) continue;
             c.filled = c.whole;
-            const std::vector<uint32_t> homes = homes_of(l);
-            if (homes.empty()) continue;
-            c.slots.full = homes.size() == c.slots.slots;
-            std::vector<uint32_t> words(c.slots.words(), 0);
-            for (size_t s = 0; s < homes.size(); ++s) {
-                words[1 + homes[s]] = (uint32_t)s + 1;
-                words[c.slots.owner_at() + s] = homes[s] + 1;
-            }
+            const size_t homes = homes_of(l).size();
+            if (!homes) continue;
+            c.slots.full = homes == c.slots.slots;
+            const std::vector<uint32_t> words = home_words(l);
             devices_[(size_t)stream_device_[l]]->b->write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
         }
     }
@@ -1169,7 +1166,17 @@ public:
         return e;
     }
 
-    // The device expert caches' counts over the model's life on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots, which the device counts, and experts its waves pulled.
+    // Zeroes the counts experts(), pacing() and lookup_reads() give, which then count from here: a server forgets its start's warm-up (docs/SERVER.md, Warm-up).
+    void forget_counts() {
+        constexpr auto relaxed = std::memory_order_relaxed;
+        for (size_t kind = 0; kind < 2; ++kind) expert_work_.on_device[kind].store(0, relaxed), expert_work_.on_cpu[kind].store(0, relaxed);
+        for (auto* c : {&expert_work_.streamed, &expert_work_.streamed_bytes, &expert_work_.cpu_ns}) c->store(0, relaxed);
+        for (ExpertCache& c : caches_)
+            for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) (*c.counts)[kind].clear();
+        for (auto* c : {&paces_, &idle_paces_, &queued_, &most_queued_, &lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
+    }
+
+    // The device expert caches' counts since the load or forget_counts on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots, which the device counts, and experts its waves pulled.
     // Beside them the ring's counts (ExpertSlots::RingCounts): waves, the reader's wait for a wave to retire, its reads and their bytes, then one-row steps' pulls and reads a step and the steps the lookup found in slots or gave back.
     void expert_cache_report() noexcept {
         try {
@@ -1371,7 +1378,7 @@ public:
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);
     void pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms);
-    // The pacing waits since the model was made, those that found every queued group already retired, the stage's devices dry behind the host, and the groups each kept queued (docs/API.md, passes.since_start).
+    // The pacing waits since the model was made or its counts forgotten, those that found every queued group already retired, the stage's devices dry behind the host, and the groups each kept queued (docs/API.md, passes.since_start).
     struct Pacing {
         size_t paces = 0, idle = 0, queued = 0, most_queued = 0;
     };
@@ -1390,7 +1397,7 @@ public:
         const Pass& p = in_flight(ctx, slot);
         return {devices_[p.sent_at]->b.get(), p.before[p.sent_at], p.sent};
     }
-    // Lookup layers' row reads since the model was made, as each layer's stage began (start_lookup): the read begun at the pass's formation kept, begun again for other ids, or begun only there.
+    // Lookup layers' row reads since the model was made or its counts forgotten, as each layer's stage began (start_lookup): the read begun at the pass's formation kept, begun again for other ids, or begun only there.
     struct LookupReads {
         size_t kept = 0, restarted = 0, late = 0;
     };
@@ -1441,6 +1448,34 @@ public:
     using Defer = std::function<void(StageItem)>;
     // Called with true before this thread waits for a deferred part on a stage's thread and with false after, so the caller lets that thread report without its own lock (the server's quiet).
     void on_stage_wait(std::function<void(bool)> f) { stage_wait_ = std::move(f); }
+    // Puts each partial cache back as fill_homes left it, called with nothing in flight: a slot holding another expert than its home takes the home's bytes again from where the ring reads them, and the state takes the load's words.
+    // A server's start calls it once its warm-up ends, so the first request finds the slots a fresh load gives (docs/SERVER.md, Warm-up).
+    void restore_homes(const Defer& defer) {
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            if (caches_[l].row.empty() || caches_[l].whole) continue;
+            const size_t dev = (size_t)stream_device_[l];
+            defer({stage_of_device(dev), [this, l, dev] {
+                ExpertCache& c = caches_[l];
+                backend::Backend& b = *devices_[dev]->b;
+                const std::vector<uint32_t> words = home_words(l);
+                std::vector<uint32_t> owner(c.slots.slots);
+                b.read(*c.keep.back(), c.slots.owner_at() * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
+                const backend::ExpertRing::Source source = backend::ExpertRing::source(c.slots, 0);
+                std::vector<uint8_t> bytes;
+                for (size_t s = 0; s < owner.size(); ++s) {
+                    const uint32_t home = words[c.slots.owner_at() + s];
+                    if (!home || owner[s] == home) continue;
+                    for (int i = 0; i < 3; ++i) {
+                        const size_t stride = c.slots.stack[i].stride;
+                        bytes.resize(stride);
+                        backend::ExpertRing::copy_expert(source, i, home - 1, 0, bytes.data(), stride);
+                        b.write(*c.keep[(size_t)i], s * stride, bytes.data(), stride);
+                    }
+                }
+                b.write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
+            }});
+        }
+    }
     size_t retract(Sequence& s, size_t length, const Defer& defer);
     bool mark(Sequence& s);
     bool can_draft(const Sequence& s) const;
@@ -2072,6 +2107,17 @@ private:
             named[e] = 1;
         }
         return homes;
+    }
+    // Layer `l`'s state words as fill_homes writes them: each home named in its slot, the clock, ages, counts and flags 0.
+    std::vector<uint32_t> home_words(size_t l) const {
+        const backend::ExpertSlots& c = caches_[l].slots;
+        const std::vector<uint32_t> homes = homes_of(l);
+        std::vector<uint32_t> words(c.words(), 0);
+        for (size_t s = 0; s < homes.size(); ++s) {
+            words[1 + homes[s]] = (uint32_t)s + 1;
+            words[c.owner_at() + s] = homes[s] + 1;
+        }
+        return words;
     }
     Experts experts_;   // the placement's part of experts(), fixed at the load
     // Rows of extent 1 are generated tokens' (BatchEntry::extent) and every other a prompt's; a pass with any of a prompt's is a prompt's.

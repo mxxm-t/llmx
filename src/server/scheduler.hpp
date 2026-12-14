@@ -312,6 +312,7 @@ private:
     // A job (docs/SPECULATIVE.md, section 2, Idle re-prefill): an internal request whose prompt is what the conversation's next turn begins with after request `of_`'s reply, read as prompt rows of one class and kept as a donor.
     // `whole_` is set once those ids follow the whole reply rather than the part written so far.
     bool job_ = false, whole_ = false;
+    bool warm_ = false;            // a start's warm-up request (Scheduler::warm), which takes no id and leaves no request line or donor
     bool no_room_ = false;         // a job that has said it waits for spare room (enter), said once
     // A job's: each turn of a kept conversation it gave way to, the blocks per pool that turn took beyond its fork, the tokens of that fork and the turn, which the job leaves free while the conversation stays (Cache::job_spare).
     struct Room {
@@ -711,7 +712,7 @@ public:
                 if (live_requested_ || (live_.total && !active_count_.load() && queue_.empty() && paused_.empty())) snapshot_requests(active);
                 // A pass being recorded gives the round nothing to do until its recorder is done, which wakes it.
                 const auto due = [&] {
-                    return stopping_ || ended() || acting() || Cache::ready(queue_) || Cache::ready(paused_) || cache_.due(active.size() < max_seqs_) ||
+                    return stopping_ || ended() || acting() || (warm_ended_ && active.empty() && !flying()) || Cache::ready(queue_) || Cache::ready(paused_) || cache_.due(active.size() < max_seqs_) ||
                            std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) { return working(*r) && !cache_.waits_encode(*r) && !(r->job_ && replying(active)) && (!r->seq_.in_flight() || continues(*r)); });
                 };
                 // Under --disk-cache-keep a server with nothing to do for kDiskIdle writes ahead (disk_round), and the loop wakes for it.
@@ -722,6 +723,7 @@ public:
                 if (!ahead && bound) cv_.wait_until(lk, *bound, due);
                 else if (!ahead) cv_.wait(lk, due);
                 if (stopping_) break;
+                if (warm_ended_ && active.empty() && !flying()) forget_warm_up();
                 seen_ = arrivals_;
                 cache_.host_pressure();
                 cache_.write_turn(write_turn(active));
@@ -888,6 +890,40 @@ public:
 
     ~Scheduler() { model_.on_stage_wait({}); }
 
+    // Runs a greedy and a sampled request of a few tokens through the passes a reply takes, while run() serves, before the server takes requests (docs/SERVER.md, Warm-up).
+    // What those passes make on first use, such as a device's kernel builds, is then paid by the start rather than by the first client; once they retire, run() forgets what they counted (forget_warm_up).
+    void warm() {
+        std::vector<std::shared_ptr<Request>> warming;
+        for (const float temp : {0.0f, 0.8f}) {
+            SampleParams p;
+            p.temp = temp;
+            p.seed = 1;
+            p.max_tokens = kWarmGenerated;
+            p.ignore_eos = true;
+            const size_t n = std::min(kWarmPrompt, prompt_room(p));
+            if (!n) return;
+            auto r = make(std::vector<uint32_t>(n, 0u), p, 0, 0, Request::Clock::now(), {}, {}, {});
+            r->warm_ = true;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                r->line_ = ++lines_;
+                enqueue(r);
+            }
+            warming.push_back(std::move(r));
+        }
+        cv_.notify_all();
+        Request::Token t;
+        for (const auto& r : warming) {
+            while (r->next(t, Request::Clock::now() + std::chrono::hours(1)) != Request::Next::end) {}
+            if (r->finish() == "error") throw std::runtime_error("server: the warm-up request failed: " + r->error());
+        }
+        std::unique_lock<std::mutex> lk(m_);
+        warm_ended_ = true;
+        cv_.notify_all();
+        cv_.wait(lk, [&] { return !warm_ended_ || stopping_; });
+        if (!warm_error_.empty()) throw std::runtime_error("server: the expert slots the warm-up changed were not restored: " + warm_error_);
+    }
+
     void stop() {
         {
             std::lock_guard<std::mutex> lk(m_);
@@ -933,9 +969,29 @@ private:
         r->encode_ = std::move(images.encode);
         return r;
     }
+    // Under the lock, with nothing active or in flight once the warm-up ended: the expert caches take back the load's slots, and the record, the model and the scheduler forget what they counted (docs/SERVER.md, Warm-up).
+    void forget_warm_up() {
+        try {
+            model_.restore_homes([this](infer::Model::StageItem it) { run_on(it.stage, it.run); });
+        } catch (const std::exception& e) {
+            warm_error_ = e.what();
+        }
+        record_.forget();
+        model_.forget_counts();
+        for (auto* c : {&finished_, &prompt_total_, &generated_total_, &prefilled_total_, &published_total_, &prompt_passes_, &argmax_rows_, &argmax_ids_, &argmax_reads_, &fed_, &continued_,
+                        &rule_replies_, &rule_chunks_, &rule_mixed_, &rule_jobs_})
+            c->store(0);
+        for (auto* c : {&draft_failures_, &holds_, &stage_waits_, &urgent_taken_, &urgent_refused_, &yields_, &turns_without_memory_}) c->store(0);
+        pauses_ = 0;
+        stalls_ = waits_ = recomputed_ = 0;
+        tally_ = infer::spec::Record{};
+        live_ = LiveRequests{};
+        warm_ended_ = false;
+        cv_.notify_all();
+    }
     // A made request into the queue at its place in line, under the lock; a continuation keeps the id it was given, so a reply keeps one id across a shift.
     void enqueue(const std::shared_ptr<Request>& r) {
-        if (!r->id_) r->id_ = ++request_ids_;
+        if (!r->id_ && !r->warm_) r->id_ = ++request_ids_;
         queue_.insert(std::upper_bound(queue_.begin(), queue_.end(), r, [](const auto& a, const auto& b) { return a->line_ < b->line_; }), r);
         ++arrivals_;
     }
@@ -950,6 +1006,9 @@ private:
 
     // The most draft rows a pass carries (docs/SPECULATIVE.md, section 3).
     static constexpr size_t kDraftRows = 64;
+    // The warm-up's prompt and reply in tokens: a prompt pass and decode passes, one fed by the last on the device.
+    static constexpr size_t kWarmPrompt = 16;
+    static constexpr int kWarmGenerated = 3;
 
     // One wanting entry of a retiring pass as the sampling pool draws it: the request, its mapped logits rows read in place, the rows the channel may still take copies of, the tokens drawn and the rows sampled.
     // After an argmax pass it holds each row's device id in `ids` instead, and in `reads` the rows read back for ids the draw cannot take (docs/src/server.md).
@@ -2954,11 +3013,12 @@ private:
         auto r = active[i];
         r->finished_ = true;
         cache_.drop_encode(*r);
-        if (r->job_) {
-            // A failed job leaves the donor it forked and frees what it held.
+        if (r->job_ || r->warm_) {
+            // A failed job leaves the donor it forked and frees what it held; a warm-up frees its rows too, and ends for the start that waits on it.
             active.erase(active.begin() + (std::ptrdiff_t)i);
             cache_.release(*r, active);
             r->seq_ = infer::Sequence{};
+            if (r->warm_) active_count_.store(requests(active)), r->end(why, err);
             return;
         }
         if (why == "error") {
@@ -3147,6 +3207,8 @@ private:
     int slices_priced_ = -1;                                                     // whether the last prompt slice on a split was priced (slice_rows), -1 before any
     std::atomic<uint64_t> continued_{0};                                         // Stats::continued
     uint64_t lines_ = 0;        // the numbers of Request::line_, under the lock
+    bool warm_ended_ = false;   // under the lock, the warm-up's requests ended and what they counted not yet forgotten (forget_warm_up)
+    std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots, which ends the start
     // What a change of turn at the pool's edge takes (Growth::change over the last two timed, changed_ms_ the last), each from the yield (turned_) to the first pass retired that carries the request the turn went to.
     // That request is held by its first admission's number (turn_to_), given once and to no later request: met, it is set to 0; never met, its client gone before its pass, it is left and overwritten by the next yield.
     double swap_ms_ = 0, changed_ms_ = 0;

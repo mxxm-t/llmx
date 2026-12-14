@@ -2025,8 +2025,11 @@ private:
 };
 
 // Serve the routes on `front` until its listener is closed, or a signal stops it (detail::StopOnSignal): the scheduler on its own thread.
+// The passes are warmed (Scheduler::warm) before the routes are served, and `serving` is written once they are, so a client that reads it is served at once.
 inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::ChatFormat& format,
-                  const Config& cfg, Front& front, void (*ready)(size_t, size_t, size_t) noexcept = nullptr, Scheduler::CompletionReport completion = nullptr) {
+                  const Config& cfg, Front& front, const std::string& serving, void (*ready)(size_t, size_t, size_t) noexcept = nullptr,
+                  Scheduler::CompletionReport completion = nullptr) {
+    front.startup().begin("warm");
     Scheduler sched(model, tok, cfg.max_seqs, cfg.max_queue, cfg.passes, cfg.timing,
                     cfg.host_cache_bytes.value_or(default_host_cache(model, cfg.max_seqs, Scheduler::request_limit(model, cfg.ctx_size))), cfg.proposer, cfg.draft_max, true, cfg.disk,
                     cfg.ctx_size, {}, completion);
@@ -2037,9 +2040,18 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
                      started.samplers == 1 ? "" : "s");
     Api api(model, tok, format, sched, cfg, &front.startup(), &front.unauthorized());
     std::thread runner([&] { sched.run(); });
+    try {
+        sched.warm();
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    front.startup().begin("ready");
     const detail::StopOnSignal stop_on_signal(front.listener());
     front.startup().ready();
     front.publish(&api);
+    std::fputs(serving.c_str(), stderr);
     if (ready) ready(started.passes, model.stage_count(), started.samplers);
     front.wait();
     sched.stop();

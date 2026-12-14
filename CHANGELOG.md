@@ -39,6 +39,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Qwen3.8-27B Q8_0 decodes 1.7% faster over four MI50s at tensor width 4 ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm decode no longer slows when unrelated kernels change; Qwen3-8B is 0.5% faster on MI50 ([GPU backend](docs/src/backends-gpu.md#kernel-placement)).
+- The server warms its passes before it serves, so its first request no longer waits for a Vulkan device's kernel builds ([SERVER](docs/SERVER.md#warm-up)).
 - The usage guide walks through the common tasks; every command and flag is on a new page ([USAGE](docs/USAGE.md), [CLI](docs/CLI.md)).
 - Vectorized `llmx_gated_delta_rule` LDS staging with `float4` and fused its output/state ILP loop for faster hybrid prompts ([ROCm](docs/ROCM.md)).
 - Prompt KV index selection uses a 3-pass LDS radix histogram, wave-scanned prefix sums and single-launch chunks ([ROCm](docs/ROCM.md)).

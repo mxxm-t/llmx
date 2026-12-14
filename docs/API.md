@@ -142,7 +142,7 @@ While the server loads its model, `/v1/health` answers 503 with `"status": "star
 `GET /v1/live` answers `{"status": "ok"}` from the HTTP layer without asking the scheduler, for a liveness probe that must not wait.
 `GET /v1/health` reads the scheduler's counters, which takes its lock, so a reply can wait up to the time of a stage; poll it with a timeout longer than that.
 The server listens before it loads its model: while it starts, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object of the phases it has reached, their seconds and the weights' bytes read, `/v1/live` answers 200 and every other route 503; once it serves, `startup` stays with every phase done.
-Its groups put what is true now under `now` and counters that rise from zero at start under `since_start`, with the unit in the name (`_bytes`, `_tokens`, `_ms`, `_s`).
+Its groups put what is true now under `now` and counters that rise from zero at start under `since_start`, which leave out the start's own warm-up ([SERVER](SERVER.md#warm-up)), with the unit in the name (`_bytes`, `_tokens`, `_ms`, `_s`).
 A server without a disk tier or a drafter still prints the fields, as zeros, `false` and an empty list.
 
 A real reply, from `llmx serve Qwen3-0.6B-Q8_0.gguf --no-auth --threads 4 --host-cache-bytes 1g --disk-cache-bytes 4g --disk-cache-dir C:\llmx-kv --disk-cache-floor 1g --drafter lookup` after two chat turns, the second starting from the first's 384 cached tokens (AMD Ryzen 7 5800X, llmx 0.3.0, 2026-12-14).

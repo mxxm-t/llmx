@@ -6498,6 +6498,14 @@ size_t check_cached_step(backend::Backend& vk) {
     return steps;
 }
 
+// The kernel plan on Vulkan: the record names the live rows by default.
+void check_plan(backend::Backend& vk) {
+    vk.generic_kernels(false);
+    std::set<std::string> live;
+    for (const std::string& r : vk.take_kernel_paths().live) live.insert(r);
+    for (const char* r : {"select_kv:0", "delta_rule:0"}) require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
+}
+
 int main(int argc, char** argv) {
     // --device N before any of them runs it on device N, not device 0.
     if (argc >= 3 && std::string(argv[1]) == "--device") {
@@ -6587,6 +6595,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         check_float_ops();
+        check_plan(*b);
         check_dspine();
         check_decode_contraction();
         std::cout << "backend-vulkan: " << check_input_offsets(*b) << " matrix outputs of inputs at float offsets equal to offset zero\n";

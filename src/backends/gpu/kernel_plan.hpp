@@ -80,6 +80,7 @@ enum class Pick : uint8_t {
     ring_sum,
     ring_mix,
     ring_parts,
+    q8_routed_pair,
     select_wide,
     kv_scores_tile,
     tile_halves,

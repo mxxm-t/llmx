@@ -362,6 +362,15 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
 - **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 
+## Q8_0 grouped experts and wide rows (2026-12-14, perf/q8-decode-group-194)
+
+- **Goal:** Route the grouped and wide Q8_0 kernels through the kernel plan and keep their generic twins.
+- **Done:** The prior wide build replaced its two-row reference on wave64. The new port restores the two-row reference and selects the four-row build through the plan. Grouped experts use the routed plan. A paired product without a two-entry group records its fallback.
+- **Checked:** The MI50 set, pair and types tests passed, including plan boundaries and wide projection tails. The first full plan check reached only the single-entry short product and missed the paired projection. The corrected fixtures reached all four short products and the paired projection on MI50. The plan test passed over 189 calls with matching bits. The slot syntax check passed after correcting the kernel record arguments. The gfx906 and gfx942 instruction comparison is in DEVICE-TUNING.md.
+- **HTTP:** At 16 simultaneous Qwen4 requests the gain was 5.90 percent. Qwen3-8B at 12 requests gained 11.63 percent. Lower Qwen4 concurrency and the 16k prompt stayed inside the band. See DEVICE-TUNING.md for pressure and controls.
+- **Left:** The measurements used an earlier build of the kernel plan. Repeat the affected checks on the final stack, including model IDs and timing against current main.
+- **Gotchas:** Keep the two to eight column experiments separate.
+
 ## gfx12 routed matrix tile for a prompt's Q4_K expert products (2026-12-13, branch perf/rocm-gfx12-routed-mat-p on main 38342f90c, measured on PR 1068's head ac9732897)
 
 - **Goal:** ROCm prompts on an R9700 (gfx1201) at least as fast as llmx's Vulkan on the same card; this step is the routed Q4_K expert products, the largest cost left after the dense matrix tile.

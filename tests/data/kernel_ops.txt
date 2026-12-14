@@ -26,7 +26,7 @@ op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows on
 op | dense_group | Up to three matrices that read the same input | rows=input rows, nin=input width
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
-op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width
+op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width, cols=projections
 op | norm_rows | RMS norm that also writes the integer twin | rows=input rows, nin=values a row
 op | clip_rows | Norm clipping of many short heads | rows=input rows, nin=widest head rounded up to a power of two, nout=heads
 op | query_mix_rows | Weighted sums of held rows, one item a launch | rows=input rows, nin=values a row, nout=rows the item holds
@@ -87,6 +87,7 @@ pick | columns_wide | every group of 16 input rows and a last group of 9 to 15 i
 pick | group_bf16 | all the matrices in one launch
 pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
+pick | q8_routed_pair | four gate or up rows share a pair of expert entries
 pick | q8_routed_short | each half of a wave gives one output row
 pick | norm_row64 | one 64-thread block a row
 pick | l2_lanes | several heads share a block, a segment of lanes each
@@ -186,7 +187,7 @@ family | Expert product, exact | each input row through its own expert, summed i
 family | Matrix product of generated rows | 1, 2, 4, 8 or 16 input rows, activations in 16-bit integer blocks | llmx_<t>_rows16_{1,2,4,8,16}
 family | Matrix product of generated rows | 1, 2, 4, 8 or 16 input rows, activations in 8-bit integer blocks | llmx_<t>_rows8_{1,2,4,8,16}
 family | Matrix product of generated rows | 8-bit Q8_0 rows with an even number of blocks, two lanes a block | llmx_<t>_half8_{1,2,4,8,16}
-family | Matrix product of generated rows | calls with enough output rows to give a wave four of them (_r4) | llmx_<t>_rows{16,8}_{2,4,8}_r4 llmx_<t>_half8_{2,4,8,16}_r4
+family | Matrix product of generated rows | calls with enough output rows to give a wave four of them (_r4) | llmx_<t>_rows{16,8}_{2,4,8}_r4 llmx_<t>_rows16_16_r4 llmx_<t>_half8_{2,4,8,16}_r4
 family | Matrix product of generated rows | 16-bit rows of 32-value types, four lanes a block where that fills the wave better | llmx_<t>_quarter_rows16_{1,2,4,8,16}
 family | Matrix product of prompt rows | prompts from about 32 rows on, activations in 16-bit or 8-bit integer blocks | llmx_<t>_tile{16,8}
 family | Matrix product of prompt rows | the same with 128 outputs a block, on large matrices | llmx_<t>_tile{16,8}_tall

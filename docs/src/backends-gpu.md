@@ -129,10 +129,14 @@ The Flash-Next stream and conv ops and the auxiliary planes are held by the devi
 `kernel_plan.hpp` holds the kernel plan: the rows a specialized kernel is chosen by, and the calls that read them.
 Each op that has such kernels has a table of rows in `backend_core.hpp` (`kPlaceRows` to `kRopeKvAuxPlan`, listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
 `kRoutedTileRows` holds the gfx12 routed matrix tile's one row, every 16-bit Q4_K routed tile call on a wave of 32 lanes.
-On gfx906, `kRoutedRows` selects `llmx_q8_0_routed16_short` for one ungrouped Q8_0 projection of 256 inputs to 2048 outputs with one input row per expert entry.
+On gfx906, `kRoutedRows` selects `llmx_q8_0_routed16_short` for one Q8_0 projection of 256 inputs to 2048 outputs with one input row per expert entry.
 The plan tests the projection type and requires a 64-lane wave, the dot and set modules and the short kernel. A missing short kernel leaves the ordinary routed launch in use.
 Each half of a wave reduces one output, starting at distance 16 because the first addition in the generic reader only adds zeros.
-The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`.
+The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`. Grouped calls use the corresponding two-, four- or eight-entry build.
+On the same device, two equal Q8_0 projections from 2048 inputs to 256 outputs each can share the input of a two-entry group across four output rows (`routed_rows:8`).
+Without grouping or with wider groups the ordinary product runs and records `pair_group`.
+On wave64, `rows_columns:4` assigns four output rows to a wave for a block-int16 product of 9 to 16 columns with enough outputs.
+Two sets of eight columns share the same weights. The two-row kernel stays available below the threshold and under `--kernels generic`.
 Four ops hold the faster builds of a norm and two mixes, each with the same bits as its generic kernel: `norm_rows` the 64-thread build of a held norm that writes a twin, `clip_rows` the clip's lanes build, `query_mix_rows` the row form asked once an item, and `query_mix_few` the build of at most `kQueryMixFew` rows an item for the items the row form leaves, asked once a call with the most rows an item holds, so no item is counted twice.
 `delta_rule` holds the gated delta rule's short build for views of at most 8 rows, its call's outputs the most rows a view holds, and `delta_step` the fused step's row build and V split (`delta_call`).
 Their calls say with `kFills` that they fill the device by the op's own measure: four rows a compute unit for the norm, within the bound a twin map allows and with its operands on 16 bytes, a block a compute unit for the clip, and a row a compute unit for the row form.

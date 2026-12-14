@@ -198,7 +198,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q8_0_routed16_short` | each half of a wave gives one output row | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 256, output width 2048 | exact | gfx906 |
+| `llmx_q8_0_routed16_short`<br>`llmx_q8_0_routed16_short_g2`<br>`llmx_q8_0_routed16_short_g4`<br>`llmx_q8_0_routed16_short_g8` | each half of a wave gives one output row | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 256, output width 2048 | exact | gfx906 |
 | `llmx_mxfp4_quad_routed8` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
 | `llmx_q8_0_routed16_walk2`<br>`llmx_q8_0_routed16_walk3`<br>`llmx_q8_0_routed16_walk5` | four or eight output rows a wave, each read in 2, 3 or 5 passes | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), not adding the entries' weighted sum in the launch, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
 | `llmx_q8_0_routed_half8s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, fewer blocks than a wave has lanes, not adding the entries' weighted sum in the launch, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
@@ -206,6 +206,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_routed_half8_walk_add` | the walk adds the entries' weighted sum in its launch | Q8_0 weights, at --dtype int8, adding the entries' weighted sum in the launch, not a sum a ring convolution reads in its store, input width 64 to 1024, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
 | `llmx_q8_0_routed16_walk2_add_conv`<br>`llmx_q8_0_routed16_walk3_add_conv`<br>`llmx_q8_0_routed16_walk5_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
 | `llmx_q8_0_routed_half8_walk_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, at --dtype int8, adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 64 to 1024, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
+| `llmx_q8_0_routed16_pair` | four gate or up rows share a pair of expert entries | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 2048, output width 512, projections 2 | exact | gfx906 |
 
 ### Scoring key groups for indexed attention's pick (`kv_scores`)
 
@@ -267,6 +268,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_half8_2_r4`<br>`llmx_q8_0_half8_4_r4`<br>`llmx_q8_0_half8_8_r4`<br>`llmx_q8_0_half8_16_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows from 2, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
 | `llmx_q8_0_rows8_2_r4`<br>`llmx_q8_0_rows8_4_r4`<br>`llmx_q8_0_rows8_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8, an odd count of blocks, which the 8-bit builds take at --dtype int8 | exact | all |
 | `llmx_q8_0_rows16_2_r4`<br>`llmx_q8_0_rows16_4_r4`<br>`llmx_q8_0_rows16_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, not at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8 | exact | all |
+| `llmx_q8_0_rows16_16_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, not at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 9 to 16 | exact | AMD gfx9 |
 
 ### Matrix product of exact (unquantized) weights, several rows that skip the prompt tile (`exact_columns`)
 
@@ -433,7 +435,7 @@ The integer types are those with 16-bit and 8-bit activation kernels: Q8_0, Q4_K
 | `llmx_<t>_rows16_{1,2,4,8,16}` | 1, 2, 4, 8 or 16 input rows, activations in 16-bit integer blocks | every integer type | all |
 | `llmx_<t>_rows8_{1,2,4,8,16}` | 1, 2, 4, 8 or 16 input rows, activations in 8-bit integer blocks | every integer type | all |
 | `llmx_<t>_half8_{1,2,4,8,16}` | 8-bit Q8_0 rows with an even number of blocks, two lanes a block | Q8_0 | all |
-| `llmx_<t>_rows{16,8}_{2,4,8}_r4`<br>`llmx_<t>_half8_{2,4,8,16}_r4` | calls with enough output rows to give a wave four of them (_r4) | Q8_0 | all |
+| `llmx_<t>_rows{16,8}_{2,4,8}_r4`<br>`llmx_<t>_rows16_16_r4`<br>`llmx_<t>_half8_{2,4,8,16}_r4` | calls with enough output rows to give a wave four of them (_r4) | Q8_0 | all; AMD gfx9 |
 | `llmx_<t>_quarter_rows16_{1,2,4,8,16}` | 16-bit rows of 32-value types, four lanes a block where that fills the wave better | Q5_0, Q4_0, Q4_1, Q5_1 | all |
 
 ### Matrix product of prompt rows

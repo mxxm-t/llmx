@@ -19,6 +19,30 @@ D:N is line N of the maintainers' shared development log, A:N line N of its arch
 A bare stream name such as keff33 is that stream's directory there (its `handoff.md` and `out/`); a hex string is an llmx commit.
 Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a measured read ceiling.
 
+### HTTP throughput with grouped experts and wide rows (2026-12-14)
+
+Two MI50s, ROCm tensor width 2, Q8_0, f16, no drafter. Each row gives aggregate output tok/s including prefill and HTTP through the final reply.
+The server ran the baseline, trial and layout control in that order, then in reverse. Each request generated 64 tokens.
+The three builds shared the pending kernel plan before the unrelated stream vectorization change was removed from the landing stack. These are development results.
+The layout control perturbs the baseline's code layout without changing the product.
+The band is the larger of the layout effect and the largest difference between repeats of the same build.
+
+| Model | Prompt tokens | Requests | Base | Trial | Layout | Change | Band |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 16 | 1 | 82.07 | 82.23 | 81.75 | +0.20% | 0.39% |
+| Qwen4-35B-A3B | 16 | 2 | 119.82 | 119.86 | 121.70 | +0.04% | 2.13% |
+| Qwen4-35B-A3B | 16 | 4 | 184.16 | 183.48 | 184.66 | -0.37% | 3.59% |
+| Qwen4-35B-A3B | 16 | 8 | 247.82 | 244.58 | 245.74 | -1.31% | 3.82% |
+| Qwen4-35B-A3B | 16 | 16 | 288.84 | 305.89 | 281.40 | +5.90% | 2.58% |
+| Qwen4-35B-A3B | 16384 | 1 | 4.43 | 4.41 | 4.42 | -0.54% | 0.99% |
+| Qwen3-8B | 16 | 12 | 305.02 | 340.48 | 304.69 | +11.63% | 3.01% |
+
+Replies and native token IDs matched. All runs are included.
+Qwen4-35B-A3B had 7 CPU and 181 I/O pressure flags across 198 samples. Raw evidence SHA256: 2a6ded533142750a5c1d689001fd273bd4d5b3f7a7488ca7db59d4ed2ede871e.
+Qwen3-8B had 27 CPU and 41 I/O pressure flags across 41 samples. Raw evidence SHA256: d5a67f85c1b97973425ed20920fd77d1b62315d2c592e4aef76683d5ce268d5f.
+The gains exceeded the band for 16 requests on Qwen4 and 12 on Qwen3. The lower concurrency and long-prompt results were inside it.
+These are development comparisons under load. They do not establish parity with a reference runtime.
+
 ## Device limits, measured to 2026-11-23
 
 ### MI50 gfx906 under ROCm
@@ -542,6 +566,31 @@ None of these is probed today; the MI50 values above come from separate microben
 | Whole-line routed tile stores | a routed tile thread wrote its four adjacent outputs of a row as four 4-byte stores at a 16-byte stride, each a quarter of four 64-byte lines, so L2 saw four write requests a line; one 16-byte store a row (`quad_store`, one per row the thread holds) writes whole lines, with the scalar stores kept for calls of several parts, adding calls and unaligned outputs | harness, Qwen4-35B-A3B Q8_0 shapes, one MI50 at P 2048: down 610.2 to 446.8 us a call, gate and up 831.8 to 802.4 us, -15.4 ms a pass; model, two MI50s at tensor width 2, int8: prompt 2888.7 to 2943.7 tok/s at 2048 tokens (709-710 to 694-697 ms), +1.2 to +1.9% from 269 to 2048 tokens | llmx_q8_0_routed_tile8/16, mid16 (the K-quant tiles had it), MI50 ROCm | pfroute8, pfroute10 |
 | Whole-line dense tile stores on gfx906 | the dense prompt tiles wrote a thread's four adjacent outputs of a row as four 4-byte stores too; through `quad_store` they write one 16-byte store a row, adding calls and split parts' partials included, with the scalar stores kept for unaligned outputs | model, Qwen4-35B-A3B Q8_0, two MI50s at tensor width 2, int8, on main 84a262c69 without the routed stores: prompt 2171.76 to 2324.61 tok/s at 512 tokens (+7.0%); over the routed stores, 2 rounds: 2220.8 to 2332.9 tok/s at 512 tokens (+5.0%), 2941.0 to 3078.0 at 2048 (+4.7%), +4.3 to +5.3% from 269 to 2048 tokens; Q4_K_M, whose prompt pass runs `llmx_q4_k_tile8`, unchanged | llmx_q8_0_tile8/16, llmx_q4_k_tile16, MI50 ROCm | q8-grouped-prompt-stores |
 | Next step's loads after the sums in attention's lanes loop | removal arms named the loads as the limiting unit of `rel_lanes`' key loop: without the key and value loads a call took 47% less at 17000 keys and 57% at 32000, without `expf` 0 to 11%, without the lane shuffles -6 to +12%. A step waited on three rounds of loads that depend on each other (the block entry, then the rows, with the lane sum's LDS trip between); now the block entry is read a step ahead, the next step's key, value and table loads go out after the current step's sums, and the 16-lane sum is four DPP adds in `shuffle_xor`'s order. Same sums in the same order, 0 of 1536 floats differ at every count; 337 instructions a step against 305, 108 VGPRs against 101, no scratch | us a call on one MI50, main to this, 3 heads a kv head: 1024 keys 39.4 to 37.7, 8200 143.9 to 112.5 (-21.8%), 16384 183.5 to 146.3 (-20.3%), 32000 317.3 to 223.4 (-29.6%); the `_wide` build -6.2, -15.8, -19.8 and -19.8%. 4 heads a kv head: -7 to -38% where a row has 9 to 15 parts (8200 keys 178.3 to 116.7, 17000 326.5 to 201.7), and where it has 16 the build's 132 VGPRs leave a SIMD one wave: 1024 keys +13.7%, 2048 +7.8%, 4096 +4.0%, 16384 -1.5%, 32000 -6.1%; its `_wide` build +4.6% at 300 keys, +3.0% at 513, -0.9 to -20.1% from 1024. Inkling-2-Mini Q8_0 int8 tw2 tg128 at depth 16384: 80.92 to 86.02 tok/s (+6.3%), ids equal | llmx_attention_rel_lanes_g3, _g4 and their _wide builds, MI50 ROCm | perf/inkling-lanes-load-ahead |
+
+### Q8_0 grouped experts and wide rows on MI50 (2026-12-14)
+
+The first version replayed five fixed request schedules with 40 active
+sequences on Qwen4-35B-A3B Q8_0. Two MI50s split tensors in half with
+f16 activations, host lookup, 16 input tokens and 64 output tokens per
+request. The mean of two runs per build rose from 281.86 to 324.03
+generated tokens per second. The order was baseline, trial, trial,
+baseline. All greedy tokens and graph counts matched. CPU and IO
+pressure exceeded 10 percent on 107 and 169 of 173 samples.
+
+That trial replaced the two-row kernel, even under `--kernels generic`.
+The replay did not exercise the server. The HTTP table above uses the
+kernel plan and its separate generic kernel. The device tests checked
+both sides of the four-row threshold.
+
+The separate four-row kernel cuts the 16 columns into two groups of
+eight. With ROCm 7.2.1 the gfx906 dot build went from 73 scalar spills
+to zero and from 95 to 120 vector registers. The gfx906 plain build
+went from 68 spills to zero and from 111 to 126 registers. The gfx942
+plain build went from 59 spills to zero but from 173 to 233 registers.
+None used private scratch. More registers can reduce occupancy. These
+are compiler results, with no speed claim for gfx942. All 2,467 existing
+kernel entry points across the three builds kept their instructions
+after accounting for relocated table references.
 
 ## R9700 tuning results (2026-11-28)
 

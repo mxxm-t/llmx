@@ -133,19 +133,29 @@ __device__ inline void store_sum(const Row (&r)[R], float s, int j, int c, bool 
         }
 }
 // The R * C sums of a wave's rows o to o + R - 1 and its columns by one transposed tree, each written by its own lane; a column past the call or a row past the end is summed and not stored.
-template <int R, int C, typename M = Cols>
-__device__ inline void store_sums(float (&acc)[R][C], const Row (&r)[R], int lane, unsigned long long o, unsigned long long total, int ncols, int add, const M& m = M{}) {
+template <int R, int C, bool Split = false, typename M = Cols>
+__device__ inline void store_sums(float (&acc)[R][C], const Row (&r)[R], int lane, unsigned long long o, const RowCall& rc, int ncols, int add, const M& m = M{}) {
+    const auto total = rc.total;
     float v[R * C];
 #pragma unroll
     for (int j = 0; j < R; ++j)
 #pragma unroll
-        for (int c = 0; c < C; ++c) v[j * C + c] = acc[j][c];
+        for (int c = 0; c < C; ++c) v[Split ? c * R + j : j * C + c] = acc[j][c];
     // A target that may run 32-lane waves sums a 64-value build in parts of 32, each sum keeping the one tree's bits; gfx9 runs only 64-lane waves, so it keeps one tree, decided at compile time so no dead path holds registers.
     constexpr int NV = R * C, NP = NV < 32 ? NV : 32;
     if constexpr (kWave64 || NV <= 32) {
         int k;
         const float s = wave_sums<NV>(v, lane, k);
-        store_sum<R>(r, s, k / C, k % C, lane % (warpSize / NV) == 0, o, total, ncols, add, m);
+        if constexpr (Split) {
+            // Adjacent writers store adjacent output rows. Resolve just their destinations after the reduction.
+            const int j = k % R, c = k / R;
+            if (lane % (warpSize / NV) == 0 && c < ncols && o + j < total) {
+                const Row dest = row_of(rc, o + j, 0);
+                m.store(dest.y + m.y(c) * dest.nout, s, add, o + j);
+            }
+        } else {
+            store_sum<R>(r, s, k / C, k % C, lane % (warpSize / NV) == 0, o, total, ncols, add, m);
+        }
     } else {
 #pragma unroll
         for (int p = 0; p < NV; p += NP) {
@@ -160,14 +170,22 @@ __device__ inline void store_sums(float (&acc)[R][C], const Row (&r)[R], int lan
 }
 
 #if GPU_DOT4 && GPU_WAVE == 64
+// Separate the high and low bytes once for either form of the integer dot.
+struct XBytes {
+    int h0, h1;
+    unsigned l0, l1;
+};
+__device__ __forceinline__ XBytes x_bytes(const int4& x) {
+    return {(int)byte_perm((unsigned)x.y, (unsigned)x.x, 0x07050301u), (int)byte_perm((unsigned)x.w, (unsigned)x.z, 0x07050301u),
+            byte_perm((unsigned)x.y, (unsigned)x.x, 0x06040200u), byte_perm((unsigned)x.w, (unsigned)x.z, 0x06040200u)};
+}
 // A part's eight 16-bit twin values as byte planes: their high bytes, their low bytes halved and the low bytes' low bits, so 256 h + 2 m + b is each value exactly.
 struct XPlanes {
     int h0, h1, m0, m1, b0, b1;
 };
 __device__ __forceinline__ XPlanes x_planes(const int4& xv) {
-    const unsigned h0 = byte_perm((unsigned)xv.y, (unsigned)xv.x, 0x07050301u), h1 = byte_perm((unsigned)xv.w, (unsigned)xv.z, 0x07050301u);
-    const unsigned l0 = byte_perm((unsigned)xv.y, (unsigned)xv.x, 0x06040200u), l1 = byte_perm((unsigned)xv.w, (unsigned)xv.z, 0x06040200u);
-    return {(int)h0, (int)h1, (int)((l0 >> 1) & 0x7f7f7f7fu), (int)((l1 >> 1) & 0x7f7f7f7fu), (int)(l0 & 0x01010101u), (int)(l1 & 0x01010101u)};
+    const auto [h0, h1, l0, l1] = x_bytes(xv);
+    return {h0, h1, (int)((l0 >> 1) & 0x7f7f7f7fu), (int)((l1 >> 1) & 0x7f7f7f7fu), (int)(l0 & 0x01010101u), (int)(l1 & 0x01010101u)};
 }
 // The integer sum of a part's eight weights, the words w0 and w1, against its planes p: three four-way dots a word.
 __device__ __forceinline__ int plane_dot(int w0, int w1, const XPlanes& p) {
@@ -179,15 +197,19 @@ __device__ __forceinline__ int plane_dot(int w0, int w1, const XPlanes& p) {
 
 // A wave computes R output rows for up to C generated rows: four lanes a block, eight values each, each lane's part scaled into F32 in block order and folded by wave_sums, the bits of one shuffle tree whatever C and R.
 // With R rows each twin load serves every row and a row keeps its lanes and its order, so it has the bits of the one-row build (docs/STATUS.md, ROCm F16 decode rows).
-template <int C, typename QT, int R, int G, typename M = Cols>
-__device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
+template <int C, typename QT, int R, int G, typename M = Cols, bool Split = false>
+__device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}, unsigned long long block = 0) {
     const int lanes = warpSize, lane = threadIdx.x % lanes;
     const unsigned long long blocks = nin / 32, waves = (unsigned long long)gridDim.x * (kThreads / lanes);
     // A wave takes rows o, o + R * waves, ...: the host launches a wave for R rows, and this loop form measured four times faster than an early return on rows of 2048 and 4096 (docs/STATUS.md, ROCm step 3).
-    for (unsigned long long o = R * ((unsigned long long)blockIdx.x * (kThreads / lanes) + threadIdx.x / lanes); o < rc.total; o += R * waves) {
+    for (unsigned long long o = R * ((Split ? block : (unsigned long long)blockIdx.x) * (kThreads / lanes) + threadIdx.x / lanes); o < rc.total; o += R * waves) {
         Row r[R];
 #pragma unroll
-        for (int j = 0; j < R; ++j) r[j] = row_of(rc, first_lane((unsigned)(o + j < rc.total ? o + j : o)), blocks * kQ8);
+        for (int j = 0; j < R; ++j) {
+            // The split build keeps the row choice in vector registers to leave room for the column addresses.
+            const auto row = o + j < rc.total ? o + j : o;
+            r[j] = row_of(rc, Split ? row : first_lane((unsigned)row), blocks * kQ8);
+        }
         float acc[R][C];
 #pragma unroll
         for (int j = 0; j < R; ++j)
@@ -296,7 +318,8 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
                 if constexpr (C > G) schedule_barrier();
             }
         }
-        store_sums<R, C>(acc, r, lane, o, rc.total, ncols, add, m);
+        store_sums<R, C, Split>(acc, r, lane, o, rc, ncols, add, m);
+        if constexpr (Split) break;   // rows_launch covers the full output in grid X
     }
 }
 
@@ -384,7 +407,7 @@ __device__ void q8_0_walk(const RowCall& rc, const short* q, const float* dx, un
         walk_load<H>(w, r[0].w, lane, parts);
         schedule_barrier();
         float acc[1][1] = {{walk_dot<H>(w, t, lane, parts)}};
-        store_sums<1, 1>(acc, r, lane, o, rc.total, ncols, add);
+        store_sums<1, 1>(acc, r, lane, o, rc, ncols, add);
     }
 #else
     q8_0_rows<1, short, 1, 1>(rc, q, dx, nin, ncols, add);
@@ -499,14 +522,14 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
         // A build of 9 to 15 columns sums its columns as 16, the padded ones summed and not stored.
         constexpr int CP = C > 8 ? 16 : C;
         if constexpr (CP == C) {
-            store_sums<R, C>(acc, r, lane, o, rc.total, ncols, add, m);
+            store_sums<R, C>(acc, r, lane, o, rc, ncols, add, m);
         } else {
             float sums[R][CP];
 #pragma unroll
             for (int j = 0; j < R; ++j)
 #pragma unroll
                 for (int c = 0; c < CP; ++c) sums[j][c] = c < C ? acc[j][c] : 0.0f;
-            store_sums<R, CP>(sums, r, lane, o, rc.total, ncols, add, m);
+            store_sums<R, CP>(sums, r, lane, o, rc, ncols, add, m);
         }
     }
 }
@@ -4047,13 +4070,15 @@ __device__ inline bool routed_entry(const RoutedCall& rc, RowCall& c, unsigned l
     col = e / rc.per;
     return true;
 }
-// Group first + blockIdx.y of a grouped call (kernels/f32.gpu, llmx_moe_group): its expert's call over the expert's rows, its entries from word order0 of tab, and their count, 0 for an unused group.
-__device__ inline int group_entries(const RoutedCall& rc, const unsigned* tab, unsigned long long order0, RowCall& c, const unsigned*& entries) {
-    const unsigned long long g = rc.first + blockIdx.y;
+// The paired reader takes only the expert number so a dynamic projection index cannot put a RowCall in scratch.
+template <typename Index = unsigned long long, typename Target>
+__device__ inline int group_entries(const RoutedCall& rc, const unsigned* tab, unsigned long long order0, Target& c, const unsigned*& entries) {
+    const Index g = (Index)rc.first + blockIdx.y;
     const int n = (int)tab[4 * g + 2];
     if (!n) return 0;
     const unsigned id = tab[4 * g];
-    c = with_expert(rc, id);
+    if constexpr (__is_same(Target, unsigned)) c = id;
+    else c = with_expert(rc, id);
     entries = tab + order0 + tab[4 * g + 1];
     return n;
 }
@@ -4093,7 +4118,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_rows16_1_walk1(
         if (o >= c.total) break;
         float acc[1][1] = {{walk_dot<1>(w[j], t, lane, parts)}};
         const Row r[1] = {row[j]};
-        store_sums<1, 1>(acc, r, lane, o, c.total, ncols, add);
+        store_sums<1, 1>(acc, r, lane, o, c, ncols, add);
     }
 }
 #endif
@@ -4235,6 +4260,18 @@ struct ChunkCols {
     __device__ unsigned long long y(int c) const { return (unsigned long long)(at + (unsigned)c); }
     __device__ void store(float* y, float s, int add, unsigned long long) const { *y = add ? *y + s : s; }
 };
+// At 9 to 16 columns a wave64 block shares each twin load across four outputs.
+// Schedule the two eight-column chunks close together so both can reuse the same weights.
+#if GPU_WAVE == 64
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_rows16_16_r4(RowCall c, const short* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) {
+    // Take the chunk bit from above the low four block bits. For incomplete groups use adjacent pairs.
+    const unsigned long long id = blockIdx.x + (unsigned long long)gridDim.x * blockIdx.y;
+    const unsigned long long mask = gridDim.x % 16 == 0 ? 15 : 0;
+    const unsigned long long block = ((id >> 1) & ~mask) | (id & mask);
+    const unsigned base = 8 * ((id & (mask + 1)) != 0);
+    q8_0_rows<8, short, 4, 4, ChunkCols, true>(c, q, dx, nin, ncols - (int)base, add, ChunkCols{base}, block);
+}
+#endif
 #define LLMX_HALF_CHUNKS(name, R)                                                                                                                               \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) { \
         const unsigned base = 16u * blockIdx.y;                                                                                                                 \
@@ -4355,6 +4392,103 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_short(
     const float d = __half2float(__ushort_as_half(*(const unsigned short*)w)) * dx[e * 8 + k];
     const float sum = wave_sum(fmaf(d, (float)plane_dot((int)v.x, (int)v.y, x_planes(x)), 0.0f), 16);
     if (!part) rc.c.y[0][e * 2048 + row] = sum;
+}
+
+// The same 32 lanes read two rows of one expert, sharing the input load for each column of its group.
+template <int C>
+__device__ __forceinline__ void q8_short_group(const RoutedCall& rc, const unsigned* tab, unsigned long long order, const short* q, const float* dx) {
+    RowCall c;
+    const unsigned* entries;
+    const int n = group_entries(rc, tab, order, c, entries);
+    if (!n) return;
+    const unsigned part = threadIdx.x % 32, k = part / 4;
+    const unsigned row = 2 * (blockIdx.x * (kThreads / 32) + threadIdx.x / 32);
+    typedef unsigned words2 __attribute__((ext_vector_type(2), aligned(2)));
+    words2 w[2];
+    // Toggling each low byte's sign bit gives low - 128. Subtract the dot with -128 once per result to restore low.
+    constexpr int bias = (int)0x80808080u;
+    int offset[2];
+    float scale[2], sums[2 * C];
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+        const unsigned char* b = c.w[0] + ((row + r) * 8 + k) * kQ8;
+        w[r] = *(const words2*)(b + 2 + part % 4 * 8);
+        offset[r] = dot4_i8((int)w[r].y, bias, dot4_i8((int)w[r].x, bias, 0));
+        scale[r] = __half2float(__ushort_as_half(*(const unsigned short*)b));
+    }
+#pragma unroll
+    for (int col = 0; col < C; ++col) {
+        const unsigned long long e = entries[col < n ? col : 0];
+        const XBytes x = x_bytes(*(const int4*)(q + e * 256 + part * 8));
+        const int low0 = (int)x.l0 ^ bias, low1 = (int)x.l1 ^ bias;
+        const float d = dx[e * 8 + k];
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const int high = dot4_i8((int)w[r].y, x.h1, dot4_i8((int)w[r].x, x.h0, 0));
+            const int dot = dot4_i8((int)w[r].y, low1, dot4_i8((int)w[r].x, low0, high * 256)) - offset[r];
+            sums[r * C + col] = fmaf(scale[r] * d, (float)dot, 0.0f);
+        }
+    }
+    // The first shuffle exchanges rows, the rest divide the columns among the lanes.
+    constexpr int lanes = 32 / (2 * C);
+    halve<C>(sums, part, 16);
+    const float v = wave_sum(sums[0], lanes / 2);
+    const int dst = part / lanes, col = dst % C;
+    if (part % lanes == 0 && col < n) c.y[0][(unsigned long long)entries[col] * 2048 + row + dst / C] = v;
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_short_g2(RoutedCall rc, const unsigned* tab, unsigned long long order, const short* q, const float* dx, unsigned long long LLMX_SEEN) {
+    q8_short_group<2>(rc, tab, order, q, dx);
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_short_g4(RoutedCall rc, const unsigned* tab, unsigned long long order, const short* q, const float* dx, unsigned long long LLMX_SEEN) {
+    q8_short_group<4>(rc, tab, order, q, dx);
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_short_g8(RoutedCall rc, const unsigned* tab, unsigned long long order, const short* q, const float* dx, unsigned long long LLMX_SEEN) {
+    q8_short_group<8>(rc, tab, order, q, dx);
+}
+// A wave shares both routed inputs across four rows of one projection.
+// The two signed bytes and the offset restore the exact integer dot before the block scale.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_pair(RoutedCall rc, const unsigned* tab, unsigned long long order, const short* q, const float* dx, unsigned long long LLMX_SEEN) {
+    unsigned id;
+    const unsigned* entries;
+    const int n = group_entries<unsigned>(rc, tab, order, id, entries);
+    if (!n) return;
+    constexpr int bias = (int)0x80808080u;
+    const unsigned e[2] = {entries[0], entries[n == 2]};
+    const unsigned xr[2] = {e[0] / (unsigned)rc.per, e[1] / (unsigned)rc.per};
+    const unsigned lane = threadIdx.x % 64;
+    const unsigned base = (blockIdx.x * (kThreads / 64) + threadIdx.x / 64) * 4;
+    const unsigned side = base / 256, row = base % 256;
+    const unsigned char* w = rc.c.w[side] + id * rc.stride[side] + row * 64 * kQ8;
+    float sum[8] = {};
+    typedef int words2 __attribute__((ext_vector_type(2), aligned(2)));
+#pragma unroll 1
+    for (unsigned k = lane / 4; k < 64; k += 16) {
+        const unsigned p = lane % 4;
+        words2 v[4];
+        unsigned short sw[4];
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const unsigned char* block = w + (r * 64 + k) * kQ8;
+            v[r] = *(const words2*)(block + 2 + p * 8);
+            sw[r] = *(const unsigned short*)block;
+        }
+#pragma unroll
+        for (int col = 0; col < 2; ++col) {
+            const unsigned off = xr[col] * 64 + k;
+            const XBytes x = x_bytes(*(const int4*)(q + off * 32 + p * 8));
+            const int low0 = (int)x.l0 ^ bias, low1 = (int)x.l1 ^ bias;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                const int offset = dot4_i8(v[r].y, bias, dot4_i8(v[r].x, bias, 0));
+                const int high = dot4_i8(v[r].y, x.h1, dot4_i8(v[r].x, x.h0, 0));
+                const int dot = dot4_i8(v[r].y, low1, dot4_i8(v[r].x, low0, high * 256)) - offset;
+                sum[col * 4 + r] = fmaf(__half2float(__ushort_as_half(sw[r])) * dx[off], (float)dot, sum[col * 4 + r]);
+            }
+        }
+    }
+    int idx;
+    const float y = wave_sums(sum, lane, idx);
+    if (lane % 8 == 0 && idx / 4 < n) rc.c.y[side][e[idx / 4] * 256 + row + idx % 4] = y;
 }
 #endif
 LLMX_ROUTED(llmx_q8_0_routed16_walk2, short, q8_0_walk<2>)

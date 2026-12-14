@@ -2751,3 +2751,24 @@ Removal arms on this change, which give wrong tokens and bound what hiding a lau
 | both | 88.67 | 86.9 | 1.16 |
 
 A norm launch costs about 7.0 us on the path and a silu launch 5.3, more than the 4.3 us launch floor (The fixed part of a held launch, above), so hiding the norm's launch under the walk's wait and fusing silu into gate and up are bounded at 86.3 and 82.5 alone and 88.7 together, above the 85 the four-card goal needs.
+
+## An MTP draft head over a prefix of the vocabulary (2026-12-14, null result on d20365fd9)
+
+The idea: the draft head (`blocks::draft_head`) computes logits only over the first K token ids, so each draft step reads less of the head matrix, and verify still decides every token, so output is unchanged.
+A draft whose true token lies at or past K is always rejected, so the useful number is the share of tokens below K.
+Measured with the Qwen3.8-Flash-Next tokenizer (vocabulary 248320) through `llmx tokenize`:
+
+| text | tokens | below 64k | below 96k | below 151643 |
+|---|---|---|---|---|
+| wikitext, the 17k-prompt cell's file | 14798 | 0.974 | 0.995 | 0.996 |
+| an English history paragraph | 268 | 0.978 | 0.996 | 0.996 |
+| `docs/SPECULATIVE.md` | 15733 | 0.984 | 0.998 | 0.998 |
+| `src/model/passes.hpp` | 16664 | 0.990 | 0.9998 | 0.9998 |
+| a Chinese paragraph | 366 | 0.082 | 0.410 | 1.000 |
+| a Russian paragraph | 163 | 0.411 | 0.411 | 0.558 |
+
+The saving is computed, not measured, from a profile of 4 MI50s with `--cpu-moe` and the Q8_0 MTP head, where the head took 0.78 of a draft step's 2.0 ms of device time and a round took 39.3 ms.
+With a 96k prefix, the saving is about 1.0 to 1.4 ms a round, so 2.5 to 3.5% of English decode, which is inside the layout band.
+At the same cut, under half of the Chinese and Russian tokens can be drafted, so drafting in those languages would collapse.
+No prefix of ids serves every language, because the extension past id 151643 holds Cyrillic and other scripts while Chinese sits between 64k and 151k.
+A subset chosen by frequency and carried with the drafter would avoid that, but it needs a new GGUF key and a corpus for a gain inside the band, so it is not built.

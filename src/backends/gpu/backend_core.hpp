@@ -4272,11 +4272,14 @@ public:
         const Args args(kc, vc, kp, vp, bp, sp, heads, dim, bt, kh, vh, n);
         launch(kKvWrite, (unsigned)((floats + kThreads - 1) / kThreads), 1, args);
     }
-    // q and k normed and rotated and the KV write in one launch, where every head fits a block and k's and v's rows are dense; otherwise the ops one at a time.
+    // q and k normed and rotated and the KV write in one launch under rope_kv:0, where every head fits a block and k's and v's rows are dense; otherwise the ops one at a time.
     void norm_rope_kv(Slice q, size_t q_stride, size_t n_head, CSlice q_w, Slice k, CSlice v, size_t kv_stride, size_t n_head_kv, CSlice k_w,
                       const RopeArgs& rope, size_t rows, size_t layer, const KVView* views, size_t n_views) override {
         const size_t dim = 2 * rope.half;
-        if (!rows || !n_views || !n_head || !n_head_kv || !rope.half || dim > kThreads || kv_stride != size_mul(n_head_kv, dim))
+        const Ruled rule = rows && n_views && n_head && n_head_kv && rope.half && kv_stride == size_mul(n_head_kv, dim)
+                               ? ask(gpu_plan::Op::rope_kv, kRopeKvPlan, {{kAnyT, kAnyT, kAnyT}, rows, dim, size_add(n_head, n_head_kv), 1})
+                               : Ruled{};
+        if (rule.pick != gpu_plan::Pick::rope_write)
             return Backend::norm_rope_kv(q, q_stride, n_head, q_w, k, v, kv_stride, n_head_kv, k_w, rope, rows, layer, views, n_views);
         if (!views) throw std::runtime_error(Api::prefix + "KV write without views");
         if (!rope.pos) throw std::runtime_error(Api::prefix + "partial rope without positions");
@@ -4306,13 +4309,13 @@ public:
         const int* bp = t.blocks;
         const int* sp = t.slots;
         const Args args(qp, qs, nh, qw, kp, vp, nkv, kw, hf, eps, c, sn, p, kc, vc, bp, sp, bt, kh, vh);
-        launch(kNormRopeKv, (unsigned)rows, (unsigned)(n_head + n_head_kv), args);
+        launch(took(rule), kNormRopeKv, (unsigned)rows, (unsigned)(n_head + n_head_kv), args);
     }
-    // Partial norm-rope on strided Q, dense K (with KV write and device-side auxiliary copy), and optional indexer Q heads in one launch (kernels/f32.gpu, llmx_norm_rope_kv_aux).
+    // Partial norm-rope on strided Q, dense K (with KV write and device-side auxiliary copy), and optional indexer Q heads in one launch under rope_kv_aux:0 (kernels/f32.gpu, llmx_norm_rope_kv_aux).
     void norm_rope_kv_aux(const NormRopeKvAux& a, size_t rows, size_t layer, const KVView* views, size_t n_views) override {
         const size_t D = a.head_dim, half = a.rope_dim / 2;
-        if (!rows || !n_views || !a.n_head || !a.n_head_kv || !D || D > kThreads || !a.rope_dim || a.rope_dim % 2 || a.rope_dim > D || a.streams.count != 1 ||
-            (a.n_head_iq && (!a.iq_dim || a.iq_dim > kThreads || a.rope_dim > a.iq_dim)))
+        if (!rows || !n_views || !a.n_head || !a.n_head_kv || !D || !a.rope_dim || a.rope_dim % 2 || a.rope_dim > D || a.streams.count != 1 ||
+            (a.n_head_iq && (!a.iq_dim || a.rope_dim > a.iq_dim)))
             return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
         if (!views) throw std::runtime_error(Api::prefix + "KV write without views");
         if (!a.pos) throw std::runtime_error(Api::prefix + "partial rope without positions");
@@ -4320,7 +4323,8 @@ public:
         GpuKVStorage<Api>& s = *t.s;
         if (t.rows != rows || !s.holds(layer, a.n_head_kv, D)) throw std::runtime_error(Api::prefix + "norm_rope_kv_aux inputs do not match the KV storage");
         const size_t aux_w = s.auxiliary_width(layer);
-        if (aux_w > kThreads) return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
+        const Ruled rule = ask(gpu_plan::Op::rope_kv_aux, kRopeKvAuxPlan, {{kAnyT, kAnyT, kAnyT}, rows, D, a.n_head_iq ? a.iq_dim : 0, aux_w});
+        if (rule.pick != gpu_plan::Pick::rope_write_aux) return Backend::norm_rope_kv_aux(a, rows, layer, views, n_views);
         s.validate_auxiliary(layer, a.auxiliary, rows);
         const size_t q_dst_stride = size_mul(a.n_head, D), kv_stride = size_mul(a.n_head_kv, D), iq_stride = size_mul(a.n_head_iq, a.iq_dim);
         const size_t q_dst_floats = size_mul(rows, q_dst_stride), kv_floats = size_mul(rows, kv_stride), iq_floats = size_mul(rows, iq_stride);
@@ -4368,7 +4372,7 @@ public:
         unsigned long long aux_bf = aux_w ? s.auxiliary_block_bytes(layer) / sizeof(float) : 0ull;
         int aw = (int)aux_w;
         const Args args(qp, qs, qds, qss, qsh, nh, qw, kp, vp, nkv, kw, iqp, niq, idim, iqw, dm, hf, eps, c, sn, p, kc, vc, bp, sp, bt, kh, vh, aux_dst, aux_src, aux_bf, aw);
-        launch(kNormRopeKvAux, (unsigned)rows, (unsigned)(a.n_head + a.n_head_kv + a.n_head_iq), args);
+        launch(took(rule), kNormRopeKvAux, (unsigned)rows, (unsigned)(a.n_head + a.n_head_kv + a.n_head_iq), args);
     }
     void attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim,
                    const AttentionTerms* terms = nullptr) override {
@@ -7619,6 +7623,14 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kNormedProductPlan[] = {
         {gpu_plan::Pick::norm_in_product, {kF32T, kAnyT, kAnyT}, {kMatmulNormedF32 + 1}, 0, 0, 0, {1, kGroupRows}, {1, kNormWidth}, {}, {1, 3}},
     };
+    // q's and k's norm-ropes and the KV write in one launch, a block a (row, head) of heads up to a block wide, with the bits of the ops one at a time.
+    static constexpr gpu_plan::Row kRopeKvPlan[] = {
+        {gpu_plan::Pick::rope_write, {kAnyT, kAnyT, kAnyT}, {kNormRopeKv + 1}, 0, 0, 0, {}, {1, kThreads}},
+    };
+    // The partial form with strided q, indexer heads and the auxiliary rows, its heads, indexer heads and auxiliary width up to a block wide, with the same bits.
+    static constexpr gpu_plan::Row kRopeKvAuxPlan[] = {
+        {gpu_plan::Pick::rope_write_aux, {kAnyT, kAnyT, kAnyT}, {kNormRopeKvAux + 1}, 0, 0, 0, {}, {1, kThreads}, {0, kThreads}, {0, kThreads}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7690,6 +7702,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
+        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

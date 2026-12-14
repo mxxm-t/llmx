@@ -38,6 +38,8 @@ op | hyper_entry | Hyper-connection mix under the entry rule, a width of whole 1
 op | gate_mix | Gate mix items with their down steps at one generated row | rows=items, nin=width, nout=down rank, cols=1
 op | query_norm | A normed query mix of one held row | rows=rows, nin=width, nout=the item's held rows, cols=queries
 op | normed_product | Grouped norms each into an F32 product | rows=rows, nin=width, nout=outputs, cols=items in one launch
+op | rope_kv | q's and k's norms and rotary positions with the KV write | rows=rows, nin=head width, nout=q and k heads
+op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary rows | rows=rows, nin=head width, nout=indexer head width or 0, cols=auxiliary width
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -98,6 +100,8 @@ pick | hc_entry_rows | one launch for the mix of 2 to 8 rows
 pick | gate_steps | the downs, the gate products and the mix of 1 to 3 items in one launch, a build for a plain out and each twin class
 pick | mix_norm | the mix and a norm a query in one launch, a block a part of a query's row, writing the twin a product reads next
 pick | norm_in_product | up to three items' norms and products in one launch, every block forming its item's normed row in shared memory
+pick | rope_write | the norm-ropes and the KV write in one launch, a block a row's head, k's block writing its head and v's into the cache
+pick | rope_write_aux | the same for the partial form, q read through its strides, with the indexer heads and k's first block copying the auxiliary row
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -210,7 +214,6 @@ form | Matrix products | the same, sending the result to the other cards of a te
 form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}
 form | Matrix products | two calls of one input row of 16-bit Q8_0 in one launch | llmx_q8_0_rows16_1_pair llmx_q8_0_rows16_1_walk{2,3,5}_pair
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
-form | Rotary positions | the same with the write into the cache, in one launch | llmx_norm_rope_kv llmx_norm_rope_kv_aux
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
 base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge
 shape | Attention | prompt rows in tiles, 128-wide or 256-wide heads, 64 is a vision encoder's | llmx_attention_tile{,256} llmx_attention_tile64

@@ -272,7 +272,7 @@ placement contracts in `docs/EXECUTION.md`.
 - `norm_rope_kv(...)`: a layer's attention inputs in one op, q normed and
   rotated in place, k normed and rotated into its KV block and v copied
   into its block. The default runs `norm_rope_partial` at the full width on
-  q and k in place, then `kv_write`; the Vulkan backend fuses them.
+  q and k in place, then `kv_write`; the Vulkan backend and the GPU core fuse them.
 - `norm_rope_kv_aux(in, layer, views, n_views)`: QSA's attention inputs in one op (`NormRopeKvAux`), norming and rotating q, k and optional index-query rows while writing k, v and raw auxiliary keys through `kv_write`; the default makes those calls, and the GPU core fuses them into one launch (`llmx_norm_rope_kv_aux`).
 - `silu_mul(dst, gate, up, n, glu, runs)`: the SwiGLU elementwise stage, `glu` (`Glu`) holding the GLU's `limit`, `form` and `up_limit`; with a limit L > 0 silu(min(gate, L)) * clamp(up, -L, L) as DeepSeek-V4.1's experts take it, and with 0 unclamped; a negative or infinite limit is refused.
   `form` (`GluForm`) is `silu` by default; `quick_gelu`, MiniMax-M3.1's, takes (up' + 1) * gate' * sigmoid(1.702 gate') after the same clamps, which only the CPU has.

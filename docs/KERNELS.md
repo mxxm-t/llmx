@@ -377,6 +377,18 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_matmul_normed_f32` | up to three items' norms and products in one launch, every block forming its item's normed row in shared memory | F32 weights, rows 1 to 8, width 1 to 8192, items in one launch 1 to 3 | exact | all |
 
+### q's and k's norms and rotary positions with the KV write (`rope_kv`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_norm_rope_kv` | the norm-ropes and the KV write in one launch, a block a row's head, k's block writing its head and v's into the cache | head width 1 to 256 | exact | all |
+
+### The partial form with strided q, indexer heads and auxiliary rows (`rope_kv_aux`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_norm_rope_kv_aux` | the same for the partial form, q read through its strides, with the indexer heads and k's first block copying the auxiliary row | head width 1 to 256, indexer head width or 0 up to 256, auxiliary width up to 256 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -499,7 +511,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_norm_rope`<br>`llmx_norm_rope_streams`<br>`llmx_norm_rope_form` | own | norm and rotary position of heads, with the variants a model's rope needs | all |
-| `llmx_norm_rope_kv`<br>`llmx_norm_rope_kv_aux` | build | the same with the write into the cache, in one launch | all |
 
 ### KV cache
 

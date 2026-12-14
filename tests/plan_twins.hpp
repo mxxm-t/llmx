@@ -4,6 +4,7 @@
 #include "attention_tiles.hpp"
 #include "backends/backend.hpp"
 #include "backends/gpu/kernel_plan.hpp"
+#include "backends/kv_storage.hpp"
 #include "core/bf16.hpp"
 #include "format/weight_scales.hpp"
 #include "model/kv_cache.hpp"
@@ -478,6 +479,52 @@ inline Floats norm_products(Backend& g, size_t rows, size_t nin, size_t nout, si
     g.group_rms_norm(its.data(), items, {nw.get(), 0}, rows, 2, nin / 2, 1e-6f);
     return read(g, *y, items * rows * nout);
 }
+// The norm-ropes of `rows` rows after 5 positions with the KV write into an f16 cache, q of `heads` - 2 heads and k of 2 heads `dim` wide: q, k and the rows' cache bytes.
+// With `partial`, q of 4 heads read at twice its width, one k head, 2 indexer heads `iq` wide where iq is not 0 and auxiliary rows `aux` wide, rotating 64 values, the indexer heads and auxiliary rows too.
+inline Floats rope_writes(Backend& g, size_t rows, size_t dim, size_t heads, bool partial, size_t iq, size_t aux) {
+    const size_t length = 5, bt = g.kv_layout().block_tokens, n_head = partial ? 4 : heads - 2, n_kv = partial ? 1 : 2, n_iq = iq ? 2 : 0, half = partial ? 32 : dim / 2;
+    std::vector<int32_t> map(backend::blocks_for(length + rows, bt));
+    for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
+    const auto st = aux ? g.kv_alloc(1, n_kv, dim, map.size() * bt, KVType::f16, KVType::f16, {aux}, {backend::AuxiliaryPool{4, aux}}) : g.kv_alloc(1, n_kv, dim, map.size() * bt, KVType::f16, KVType::f16);
+    const KVView view{st.get(), map.data(), map.size(), length, rows};
+    std::vector<uint32_t> pos(rows);
+    for (size_t r = 0; r < rows; ++r) pos[r] = uint32_t(length + r);
+    const size_t qw = n_head * dim, kvw = n_kv * dim;
+    const BufferPtr src = held(g, row_classes::values(rows * qw * (partial ? 2 : 1), 651, 3.0f)), q = partial ? g.alloc(rows * qw * 4) : src, k = held(g, row_classes::values(rows * kvw, 652, 3.0f));
+    const BufferPtr v = held(g, row_classes::values(rows * kvw, 653)), nw = held(g, row_classes::values(std::max(dim, iq), 654)), ix = held(g, row_classes::values(std::max<size_t>(1, rows * n_iq * iq), 655, 3.0f));
+    const BufferPtr cos = held(g, row_classes::values((length + rows) * half, 656)), sin = held(g, row_classes::values((length + rows) * half, 657)), ax = held(g, row_classes::values(std::max<size_t>(1, rows * aux), 658));
+    if (partial) {
+        const Backend::NormRopeKvAux a{{q.get(), 0}, {src.get(), 0}, 2 * qw, 2 * dim, n_head, dim, {nw.get(), 0}, {k.get(), 0}, {v.get(), 0}, n_kv, {nw.get(), 0},
+                                       n_iq ? Slice{ix.get(), 0} : Slice{}, n_iq, iq, n_iq ? CSlice{nw.get(), 0} : CSlice{}, aux ? CSlice{ax.get(), 0} : CSlice{}, 2 * half, 1e-6f,
+                                       {cos.get(), 0}, {sin.get(), 0}, pos.data(), backend::RopeStreams{}};
+        g.norm_rope_kv_aux(a, rows, 0, &view, 1);
+    } else {
+        g.norm_rope_kv({q.get(), 0}, qw, n_head, {nw.get(), 0}, {k.get(), 0}, {v.get(), 0}, kvw, n_kv, {nw.get(), 0}, {{cos.get(), 0}, {sin.get(), 0}, half, pos.data(), 1e-6f}, rows, 0, &view, 1);
+    }
+    Floats all = read(g, *q, rows * qw);
+    append(all, read(g, *k, rows * kvw));
+    if (n_iq) append(all, read(g, *ix, rows * n_iq * iq));
+    // The cache's bytes of the rows written alone, as the kernels place them, since the rest of a block holds what its memory held.
+    const auto* bs = dynamic_cast<const backend::BlockKVStorage*>(st.get());
+    if (!bs) return {};
+    const size_t side = bs->k_block_bytes(0) / (n_kv * bt * dim);
+    for (const backend::Buffer* buf : {bs->k_buffer(0).get(), bs->v_buffer(0).get(), aux ? bs->auxiliary_buffer(0).get() : nullptr}) {
+        if (!buf) continue;
+        Bytes b(buf->size());
+        g.read(*buf, 0, b.data(), b.size());
+        const bool a = aux && buf == bs->auxiliary_buffer(0).get();
+        for (size_t r = 0; r < rows; ++r) {
+            const size_t blk = size_t(map[(length + r) / bt]), slot = (length + r) % bt;
+            for (size_t h = 0; h < (a ? 1 : n_kv); ++h) {
+                const size_t at = a ? (blk * (bs->auxiliary_block_bytes(0) / 4) + slot * aux) * 4 : ((blk * n_kv + h) * bt + slot) * dim * side, n = a ? aux * 4 : dim * side;
+                Floats f((n + 3) / 4, 0.0f);
+                std::memcpy(f.data(), b.data() + at, n);
+                append(all, f);
+            }
+        }
+    }
+    return all;
+}
 // Gate mix items with their down steps at one row, n items of width E at rank 64, one mixed in place and more normed into one out, after a product at f16 and at int8 sets the twin class: low rows, outs and the outs' products.
 inline Floats gates(Backend& g, size_t n, size_t E) {
     const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
@@ -643,6 +690,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
         case Op::query_norm: return normed_mixes(g, rows, nin, nout, c.cols);
         case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
+        case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
+        case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

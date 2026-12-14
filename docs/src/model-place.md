@@ -107,7 +107,7 @@ backends its caller made. It reads the plan
   `fit_marks`, on a model that keeps a state, it then takes as mark slots
   the most, up to the options', at which that budget and those
   checkpoints still fit, so marks past the first take only the room left
-  over. It refuses a model that does not fit even without
+  over, or of a `kv_auto` budget up to an eighth of its blocks. It refuses a model that does not fit even without
   its KV, and one that leaves no room for one block, each by its own text.
   Beside experts on the CPU the plan it fits leaves out the feed-forward
   roles of the layers whose block runs on the CPU (`ffn_on_host`, which

@@ -262,6 +262,8 @@ private:
     bool fed_void_ = false;        // its row in the fed pass in flight is void: the pass before gave it no usable id there, or it ended (docs/SERVER.md, Fed decode)
     // Drafting (docs/SPECULATIVE.md, section 3): its record, the draft its own history gave ahead of the proposer, and the verify its pass in flight carries, its last pick then the drafts, empty for a decode entry.
     infer::spec::Record record_;
+    bool wants_drafts_ = false;    // whether its price wanted drafts when a pass last asked, for the passes formed beside that one (pass_part)
+    size_t drafted_turn_ = 0;      // when a pass last gave it rows for drafts (share_drafts)
     std::vector<uint32_t> own_draft_;
     std::vector<uint32_t> verify_;
     infer::spec::LongDraft long_draft_;   // its draft longer than a pass verifies, whose rest a later pass takes
@@ -720,6 +722,8 @@ public:
                 const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encode_bound());
                 // With nothing to do the host tier's slabs are taken ahead, a step at a time, so a copy made later allocates none (grow_host).
                 const bool ahead = !stopping_ && active.empty() && !flying() && queue_.empty() && paused_.empty() && cache_.grow_ahead();
+                // A pass after an idle server's wait took its own time, not the wait.
+                if (active.empty() && !flying()) retirement_.any = false;
                 if (!ahead && bound) cv_.wait_until(lk, *bound, due);
                 else if (!ahead) cv_.wait(lk, due);
                 if (stopping_) break;
@@ -1031,6 +1035,7 @@ private:
         double decode_ms = 0;        // then the price it was formed with (ServiceRecord::decode_price), which its server time is reconciled with (PassTimes::reconcile), else 0
         bool continues = false;      // formed while its request's pass before it was in flight (Scheduler::continues)
         bool device_fed = false;     // verify pass recorded behind its drafter chain through Model::draft_round
+        bool held = false;           // formed after the price rule held the fed pass for its drafts (holds)
         size_t device_fed_k = 0;     // draft steps asked in that coupled chain+verify round
         uint64_t job = 0;            // its hand-over to a recorder, which the recorder's result names
         Clock::time_point begun;
@@ -1292,7 +1297,7 @@ private:
             for (size_t e = slots_[k].decoders; e < slots_[k].members.size(); ++e) ++prompts;
             if (p.shares && slots_[k].decoders) {
                 const PassWork& w = slots_[k].work;
-                const double replies_ms = replies_price(w.decode_band, w.decode_rows);
+                const double replies_ms = replies_price(w.decode_key(), w.decode_rows);
                 double chunk_ms = 0;
                 for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows);
                 if (w.chunks.empty()) debt_.paid(replies_ms);
@@ -1322,8 +1327,8 @@ private:
                 std::find(active.begin(), active.end(), o.wanting[w]) == active.end() || (int)r.gen_.size() + 2 > r.params_.max_tokens ||
                 !kGrowth.step(pools_, r.params_.until_limit, true, r.seq_.length(), r.need_).empty())
                 return;
-            if (proposer_ && !policy_.plain_next(r.record_, proposer_->after_lookup(), o.fed ? 1 : 0, 1)) return;
         }
+        if (proposer_ && holds(o)) return;
         Slot& f = slots_[k];
         entries_.clear();
         f.members = o.wanting;
@@ -1354,12 +1359,74 @@ private:
         f.ran = 0;
         f.replies = true;
         f.fed = true;
+        f.held = false;
+        last_fed_ = f.formed;
         f.generated = f.work.chunks.empty() ? f.work.decode_rows : 0;
-        f.decode_ms = f.generated ? record_.decode_price(f.work.decode_band, f.generated, 1) : 0;
+        f.decode_ms = f.generated ? record_.decode_price(f.work.decode_key(), f.generated, 1) : 0;
         f.begun = Clock::now();
         f.begun_ms = policy_.now_ms();
         ++fed_;
         advance(active, k, 0);
+    }
+
+    // Whether the round after pass `o` waits for o's ids so its requests can draft, asked once a pass: the price rule's answer (DraftPolicy::plan) for the requests that may draft then.
+    // The rule weighs their drafts against the fed pass of all the pass's requests, so a pass none of whose rows pays to draft stays fed (docs/SERVER.md, Fed decode).
+    bool holds(const Slot& o) {
+        using infer::spec::Lookup;
+        using infer::spec::Source;
+        if (held_for_ == o.formed) return hold_;
+        held_for_ = o.formed;
+        hold_ = false;
+        holders_.clear();
+        policy_asks_.clear();
+        for (const auto& w : o.wanting) {
+            Request& r = *w;
+            r.record_.requests(o.wanting.size());
+            if (policy_.plain_next(r.record_, *proposer_, r.prompt_, r.gen_, o.fed ? 1 : 0, 1)) continue;
+            infer::spec::Record& record = r.record_;
+            const size_t at = r.seq_.length() + 1, room = std::min(reserved_tokens(r), token_limit());
+            const size_t left = (size_t)r.params_.max_tokens - r.gen_.size() - 1, positions = room > at ? room - at : 0;
+            record.drafted = Source::proposer;
+            size_t k = 0;
+            // Its history's match one token on falls in the bucket of the match it has now and one more token.
+            if (proposer_->after_lookup() && Lookup::tail_seen(r.prompt_, r.gen_, Lookup::kConvincing - 1)) {
+                held_history_.assign(r.prompt_.begin(), r.prompt_.end());
+                held_history_.insert(held_history_.end(), r.gen_.begin(), r.gen_.end());
+                const size_t b = infer::spec::match_bucket(std::max(Lookup::convincing(held_history_, 1, held_draft_, model_.image_rows(r.seq_)) + 1, Lookup::kConvincing));
+                if ((k = infer::spec::draft_length(draft_max_, left, positions, pass_drafts_, SIZE_MAX, record.lookup[b]))) record.drafted = Source::lookup, record.bucket = b;
+            }
+            if (!k && !record.proposer.resting(1) && proposer_->may_draft(r.prompt_, r.gen_))
+                k = proposer_->fit(infer::spec::draft_length(draft_max_, left, positions, pass_drafts_, proposer_->block(), record.proposer), positions);
+            if (!k) continue;
+            const infer::spec::Acceptance* prior = o.wanting.size() > 1 ? &tally_.at(record.drafted, record.bucket) : nullptr;
+            const bool is_chained = record.drafted == Source::proposer;
+            const size_t blk = proposer_->block();
+            policy_asks_.push_back({&record, prior, k, is_chained, is_chained && (blk == SIZE_MAX || blk == 1), is_chained && queues_chains()});
+            holders_.push_back({&r, record.drafted, record.bucket});
+        }
+        if (policy_asks_.empty()) return false;
+        policy_.plan(o.wanting.size(), policy_asks_, takes_, keeps_, 0.0, nullptr, false, 0.0, !policy_.has_clock());
+        size_t n = 0;
+        for (size_t i = 0; i < holders_.size(); ++i)
+            if (takes_[i]) holders_[n++] = holders_[i];
+        holders_.resize(n);
+        return hold_ = n > 0;
+    }
+
+    // The pass formed after a hold: each request the pass before was held for that verifies no draft in it, and was not refused one by the price rule here, counts a miss (Acceptance::missed), as does the server's record of its source.
+    void held_pass(Slot& f, const std::vector<std::shared_ptr<Request>>& rs) {
+        f.held = !rs.empty() && std::exchange(hold_, false);
+        if (!f.held) return;
+        for (const HeldFor& h : holders_) {
+            Request& r = *h.r;
+            const bool here = std::any_of(rs.begin(), rs.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
+            const bool refused = std::find(askers_.begin(), askers_.end(), &r) != askers_.end() && !r.wants_drafts_;
+            if (!here || r.verify_.size() > 1 || r.seq_.in_flight() || refused) continue;
+            r.record_.at(h.source, h.bucket).missed();
+            std::lock_guard<std::mutex> lk(m_);
+            tally_.at(h.source, h.bucket).missed();
+        }
+        holders_.clear();
     }
 
     // Whether a decoding request is ready for a pass.
@@ -1409,7 +1476,11 @@ private:
             if (std::find(waiting.begin(), waiting.end(), r.get()) != waiting.end()) decoding_now.push_back(r);
         // A pass takes prompt rows only from the plan's order or its quick prompt, so without them it carries decode rows alone and measures the plain width.
         const bool plain = rows == Rows::generated || (rows == Rows::all && plan.order.empty());
-        propose(decoding_now, draft_columns(share, active.size()), plan.rotation, plain);
+        // Prompts not yet decoding wait behind every millisecond a verify adds, so the price weighs them (spec::draft_depths).
+        size_t prompts = 0;
+        for (const auto& r : active) prompts += !r->job_ && r->seq_.length() + 1 < history_tokens(*r);
+        propose(decoding_now, draft_columns(share, active.size()), plan.rotation, plain, prompts);
+        held_pass(f, decoding_now);
         for (auto& r : decoding_now) {
             // A request whose chain went to the head stage's thread sits this pass out and verifies its drafts once they land.
             if (r->seq_.in_flight()) continue;
@@ -1648,7 +1719,7 @@ private:
         f.device_fed_k = round_k;
         // Measured as the price table keys it, so a one-row prompt slice is not taken for a decode row.
         f.generated = f.work.chunks.empty() ? f.work.decode_rows : 0;
-        f.decode_ms = f.generated ? record_.decode_price(f.work.decode_band, f.generated, plan.rotation) : 0;
+        f.decode_ms = f.generated ? record_.decode_price(f.work.decode_key(), f.generated, plan.rotation) : 0;
         f.begun = round_ran ? round_start : Clock::now();
         f.begun_ms = round_ran ? round_start_ms : policy_.now_ms();
         if (round_ran) {
@@ -1675,6 +1746,7 @@ private:
             const size_t extent = x.extent ? x.extent : x.n;
             if (extent == 1) {
                 f.work.decode(x.n, f.from[e]);
+                f.work.verifies = f.work.verifies || x.n > 1;
             } else {
                 const size_t id = class_ids_.emplace(model_.row_class(extent), class_ids_.size()).first->second;
                 record_.class_extent(id, extent);
@@ -1952,10 +2024,16 @@ private:
                 for (const Draw& d : draws_) emitted = std::max(emitted, d.picks.size());
                 if (emitted) policy_.stepped(emitted);
             }
+            // A pass formed after the last one retired took the server the whole step since then, the host's time before it formed too, which a fed pass does not pay.
+            const double step = policy_.has_clock() ? (last.any && since_retired_p > 0 ? since_retired_p : policy_took) : (last.any ? since_retired : took);
+            // A plain pass held for drafts, or unfed for another reason within kFedLately passes of a fed one, is no plain price: what it took past the fed pass is the drafts' cost (DraftPolicy::unfed).
+            const bool unfed = was_plain && !f.fed && (f.held || (last_fed_ && f.formed - last_fed_ <= kFedLately));
             // As in generate, a device-fed draft round observes its coupled chain+verify cost, and the unfed starter of a fed run is not timed as the plain resting price.
             if (f.device_fed) policy_.observe(f.generated, f.device_fed_k, 1, policy_took, false);
-            else if (!(was_plain && !f.fed && fed_behind)) policy_.observe(f.generated, 0, 0, policy_took, was_plain);
-            if (!f.device_fed && f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took);
+            else if (was_plain && !f.fed && fed_behind) {}
+            else if (unfed) policy_.unfed(f.decoders, step);
+            else policy_.observe(f.generated, 0, 0, f.fed ? policy_took : step, was_plain, f.decoders);
+            if (!f.device_fed && f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took, f.work.verifies);
         } else {
             measure_prompt(f, since_retired);
         }
@@ -2011,17 +2089,15 @@ private:
         f.want = 0;
     }
 
-    // The decode columns a pass with `decoders` decode entries leaves for drafts (docs/SPECULATIVE.md, section 3): those its kernels read each weight once for, past one a decoder, less the drafts passes in flight carry, at most draft_rows_.
-    // None while every seat is taken (`seated`) and a request is queued for one, where drafts cost output and first-token p99 (docs/STATUS.md); a request paused or queued for room changes nothing.
+    // The rows a pass with `decoders` decode entries leaves for drafts: kVerifyRows past one a decoder, less the drafts in flight, at most draft_rows_; the price decides how many pay.
+    // None while every seat is taken (`seated`) and a request is queued for one (docs/SERVER.md, Drafts).
     size_t draft_columns(size_t decoders, size_t seated) {
         if (!proposer_) return 0;
         if (seated >= max_seqs_) {
             std::lock_guard<std::mutex> lk(m_);
             if (!queue_.empty()) return 0;
         }
-        const size_t columns = model_.decode_columns();
-        size_t free = columns > decoders ? columns - decoders : 0;
-        if (decoders == 1) free = std::max(free, pass_drafts_);
+        const size_t free = infer::spec::kVerifyRows - std::min(infer::spec::kVerifyRows, decoders);
         size_t flying = 0;
         for (const Slot& s : slots_)
             if (s.live)
@@ -2031,10 +2107,10 @@ private:
 
     // The verifies of the decoding requests `rs` in the pass being formed, each in r.verify_ on a mark of its sequence, its last pick then its drafts, or empty for a decode entry.
     // Each drafts within the `columns`, its reservation and tokens left (spec::draft_length) and the price's gain (spec::draft_depths): from its own history where that convinces (spec::lookup_first), else from the proposer.
-    void propose(const std::vector<std::shared_ptr<Request>>& rs, size_t columns, size_t rotation, bool plain) {
+    void propose(const std::vector<std::shared_ptr<Request>>& rs, size_t columns, size_t rotation, bool plain, size_t prompts) {
         using infer::spec::Source;
         fed_draft_ = {};
-        for (const auto& r : rs) r->verify_.clear();
+        for (const auto& r : rs) r->verify_.clear(), r->wants_drafts_ = false;
         if (!proposer_) return;
         keeps_.clear();
         askers_.clear();
@@ -2086,6 +2162,7 @@ private:
             const size_t at = r->seq_.length(), room = std::min(reserved_tokens(*r), token_limit());
             const size_t left = (size_t)r->params_.max_tokens - r->gen_.size(), positions = room > at ? room - at : 0;
             infer::spec::Record& record = r->record_;
+            record.requests(rs.size() + prompts);
             record.drafted = Source::proposer;
             size_t k = 0;
             // Its history goes into the ask it would be this pass's next asker of, where the proposer's ask finds it again.
@@ -2109,7 +2186,7 @@ private:
             const infer::spec::Acceptance* prior = rs.size() > 1 ? &tally_.at(record.drafted, record.bucket) : nullptr;
             const bool is_chained = record.drafted == Source::proposer;
             const size_t blk = proposer_->block();
-            policy_asks_.push_back({&record, prior, k, is_chained, is_chained && (blk == SIZE_MAX || blk == 1)});
+            policy_asks_.push_back({&record, prior, k, is_chained, is_chained && (blk == SIZE_MAX || blk == 1), is_chained && queues_chains()});
             chained_.push_back(is_chained);
             rooms_.push_back(positions);
             askers_.push_back(r.get());
@@ -2117,36 +2194,43 @@ private:
         size_t deepest = 0;
         for (const auto& r : rs) deepest = std::max(deepest, r->seq_.length());
         overlay_ms_.clear();
+        double plain_ms = 0;
         if (priced_ && !policy_asks_.empty() && !policy_.has_clock()) {
             size_t most = rs.size();
             for (const auto& a : policy_asks_) most += a.cap;
-            overlay_ms_ = record_.decode_curve(depth_band(deepest), most, rotation);
+            overlay_ms_ = record_.decode_curve(depth_band(deepest) + kVerifyBands, most, rotation);
+            plain_ms = record_.decode_curve(depth_band(deepest), rs.size(), rotation)[rs.size()];
         }
         const bool verifying = std::any_of(rs.begin(), rs.end(), [](const std::shared_ptr<Request>& r) { return r->verify_.size() > 1; });
         const bool force_plain = priced_ && plain && !policy_asks_.empty() && !verifying && !policy_.has_clock() && record_.decode_aged(depth_band(deepest), rs.size());
-        policy_.plan(rs.size(), policy_asks_, takes_, keeps_, (double)flights_live(), overlay_ms_.empty() ? nullptr : &overlay_ms_, force_plain);
+        policy_.plan(rs.size(), policy_asks_, takes_, keeps_, (double)flights_live(), overlay_ms_.empty() ? nullptr : &overlay_ms_, force_plain, plain_ms, !policy_.has_clock(), prompts);
         // A model that keeps a state holds as many marks as its fit gave, some held by verifies in flight, and a request without one drafts nothing, so no more draft than are free.
-        size_t held = 0;
+        // Both are shared with the requests in flight that wanted drafts when last asked, by count and by turns.
+        size_t held = 0, here = 0, away = 0, oldest = SIZE_MAX, waited = SIZE_MAX;
         for (const Slot& s : slots_)
             if (s.live)
-                for (const auto& m : s.members) held += !m->verify_.empty();
-        const size_t marks = model_.mark_slots() > held ? model_.mark_slots() - held : 0;
-        // The columns and marks go to the drafts the price kept, those most likely kept first, so a request admitted earlier with a poor draft does not take them from a better one.
-        order_.resize(askers_.size());
-        std::iota(order_.begin(), order_.end(), size_t(0));
-        const auto kept_share = [&](size_t i) {
-            double kept = 0;
-            for (size_t j = 0; j < takes_[i]; ++j) kept += keeps_[i][j];
-            return takes_[i] ? kept / (double)takes_[i] : 0.0;
-        };
-        std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return kept_share(a) > kept_share(b); });
-        size_t free_marks = marks;
-        for (const size_t i : order_) {
+                for (const auto& m : s.members) {
+                    held += !m->verify_.empty();
+                    if (m->wants_drafts_) ++away, waited = std::min(waited, m->drafted_turn_);
+                }
+        for (size_t i = 0; i < askers_.size(); ++i)
+            if ((askers_[i]->wants_drafts_ = takes_[i] > 0)) ++here, oldest = std::min(oldest, askers_[i]->drafted_turn_);
+        const size_t all = model_.mark_slots();
+        const bool goes_first = oldest <= waited;
+        const size_t marks = std::min(all > held ? all - held : 0, pass_part(all, here, away, goes_first));
+        const size_t rows = std::min(columns, pass_part(infer::spec::kVerifyRows - std::min(infer::spec::kVerifyRows, rs.size()), here, away, goes_first));
+        // A draft longer than a pass verifies takes a whole pass's rows here and keeps its length where it got them all (long_draft_).
+        wants_ = takes_;
+        for (size_t& k : takes_) k = std::min(k, pass_drafts_);
+        turns_.clear();
+        for (const Request* r : askers_) turns_.push_back(r->drafted_turn_);
+        share_drafts(keeps_, turns_, rows, marks, takes_);
+        ++draft_turn_;
+        for (size_t i = 0; i < askers_.size(); ++i) {
             if (!takes_[i]) continue;
-            const size_t now = std::min({takes_[i], columns, pass_drafts_});
-            takes_[i] = !free_marks ? 0 : now < pass_drafts_ ? now : takes_[i];
-            columns -= std::min(takes_[i], pass_drafts_);
-            free_marks -= takes_[i] ? 1 : 0;
+            askers_[i]->drafted_turn_ = draft_turn_;
+            columns -= takes_[i];
+            if (takes_[i] == pass_drafts_) takes_[i] = wants_[i];
         }
         // A chain's asks take its longest ask's rows (Model::draft_begin), so an ask whose room cannot hold them sits the chain out and decodes.
         size_t longest = 0;
@@ -2184,16 +2268,16 @@ private:
         }
         if (!n) return;
         // A draft is an optimisation: one that fails costs its pass the proposer's drafts and no request.
-        // A chain on the head's devices goes to the head stage's thread where it has one, its requests sitting the pass out; elsewhere it runs here, holding every stage for a proposer that runs on others' devices too.
+        // A chain on the head's devices goes to the head stage's thread where others' passes can use the other stages meanwhile (queues_chains), its requests sitting the pass out; elsewhere it runs here, holding the stages that have threads.
         const bool device_fed_chain = chains == 1 && proposer_->feeds_verify() && model_.stage_count() == 1 && !model_.stage_on_host(0) && !recorders_[0];
         bool failed = false, queued = false;
         if (chains && !device_fed_chain) {
             const Clock::time_point start = Clock::now();
             const double start_ms = policy_.now_ms();
             try {
-                if (proposer_->on_head() && recorders_.back()) {
+                if (queues_chains()) {
                     queued = queue_chain(chains, steps);
-                } else if (proposer_->on_device() && !proposer_->on_head()) {
+                } else if (proposer_->on_device() && (!proposer_->on_head() || recorders_.back())) {
                     const Held still(*this);
                     proposer_->draft_all(asks_.data(), chains);
                 } else {
@@ -2331,6 +2415,9 @@ private:
         if (report) wake();
         lk.lock();
     }
+
+    // Whether a chain goes to the head stage's thread: on one stage it and the others' pass would only take turns on the same devices, and its requests would lose that pass.
+    bool queues_chains() const { return proposer_->on_head() && recorders_.back() && recorders_.size() > 1; }
 
     // A drafter's chain on the head stage's thread (infer::Model::Chain): begun here, recorded there behind the work queued before it, and ended by the round once it has run.
     struct Chaining {
@@ -3150,7 +3237,8 @@ private:
     std::vector<size_t> asked_;           // per such request, its place among the proposer's asks
     std::vector<std::vector<double>> keeps_;   // per request that may draft, the chance it keeps each draft
     std::vector<size_t> takes_;           // per request that may draft, the drafts the price gives it
-    std::vector<size_t> order_;           // those requests, the likeliest kept drafts first, as the columns and marks go to them
+    std::vector<size_t> wants_, turns_;   // the drafts the price kept for each, and when each last drafted (share_drafts)
+    size_t draft_turn_ = 0;               // counts the passes that shared rows among drafts
     infer::spec::DraftPolicy policy_;     // draft depth, rest/backoff and round pricing, the scheduler thread's
     std::vector<infer::spec::DraftPolicy::Ask> policy_asks_;
     std::vector<double> overlay_ms_;
@@ -3178,6 +3266,16 @@ private:
     LogitRows logit_rows_;
     const Pools pools_;                        // the model's cache pools, which never change size
     uint64_t formed_ = 0;                      // passes formed, which orders them
+    static constexpr uint64_t kFedLately = 64;
+    uint64_t last_fed_ = 0, held_for_ = 0;     // the last fed pass formed, and the pass holds() last answered for
+    bool hold_ = false;                        // that answer, until the pass after it forms (held_pass)
+    struct HeldFor {
+        Request* r = nullptr;
+        infer::spec::Source source = infer::spec::Source::proposer;
+        size_t bucket = 0;
+    };
+    std::vector<HeldFor> holders_;             // the requests that pass is held for, each with the source its draft was weighed as
+    std::vector<uint32_t> held_history_, held_draft_;   // holds()'s walk of a history
     std::vector<infer::BatchEntry> entries_;   // the pass being formed
     struct FedDraft {
         Request* r = nullptr;

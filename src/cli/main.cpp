@@ -808,9 +808,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.drafter = drafter;
     // A command that verifies drafts marks a sequence before each verify of up to `mark_rows` rows: one sequence, or as many of the `decode_rows` as can draft in one pass, past the first only in the room left.
     if (mark_rows) {
-        size_t columns = SIZE_MAX;
-        for (const auto& b : backends) columns = std::min(columns, b->decode_columns());
-        options.mark_slots = decode_rows ? server::draft_marks(decode_rows, columns) : 1;
+        options.mark_slots = decode_rows ? server::draft_marks(decode_rows, infer::spec::kVerifyRows) : 1;
         options.mark_rows = mark_rows;
         request.fit_marks = decode_rows > 0;
     }
@@ -2130,7 +2128,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
               << model.kv_tokens_total() << " KV tokens, a request holding up to " << limit << " tokens"
               << (model.keeps_state() ? ", " + std::to_string(model.checkpoint_slots()) + " state checkpoints" : std::string())
               << (loaded->checkpoint_kv_tokens ? " taking " + std::to_string(loaded->checkpoint_kv_tokens) + " KV tokens" : std::string())
-              << (drafts.sources.empty() ? std::string() : ", drafting " + join_sources(drafts.sources))
+              << (drafts.sources.empty() ? std::string() : ", drafting " + join_sources(drafts.sources) + (model.keeps_state() ? " for up to " + std::to_string(model.mark_slots()) + " requests at once" : std::string()))
               << (vision ? ", reading images of up to " + std::to_string(vision->encoder->architecture().max_tokens(vision->params)) + " tokens" : std::string())
               << ", " << (*c.host_cache_bytes >> 20) << " MiB of host memory for evicted prefixes"
               << (rows ? " and " + std::to_string(rows >> 20) + " MiB for the lookup tables' hot rows" : std::string())

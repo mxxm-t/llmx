@@ -1680,6 +1680,81 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   `--ubatch 512` (8880 slots), `--n-cpu-moe 16` and the `moe` component pass on the card.
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
 - **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.
+## Drafting with several requests (2026-12-12, branch perf/lookup-depth)
+
+- **Goal:** drafts of several requests at once pay as a lone request's do, on every backend, and no drafter makes a number of users slower than serving them without one.
+- **Done:** a pass verifies up to 64 rows on every backend rather than the decode kernel's width (`Scheduler::draft_columns`, `spec::kVerifyRows`), and marks and rows go round the requests that want them (`server::share_drafts`, `pass_part` beside passes in flight).
+  On a model that keeps a state the fit gives marks for up to as many requests as can draft in a pass, from at most an eighth of an automatic pool (`server::draft_marks`, `src/model/place.hpp`), where the 27B below held one mark for 8 users.
+  Lookup copies from the longest earlier match (`spec::Lookup`).
+  Verifies are priced apart from plain passes (`PriceTable` with `kVerifyBands`, `PassTimes::plain`, `verify` and `extra`), no request drafts before the plain pass of as many decoders is measured, and a request's window of 7 drafts doubles only while it keeps them whole (`Acceptance::window`).
+  On one stage a drafter's chain runs where the pass is formed (`Scheduler::queues_chains`), and on several the pass a request sits out is priced (`spec::kSitsOut`).
+  One request that might draft stopped fed passes for every request (4 fed passes against 126 without a proposer in `server-spec`, a feeding device, 4 requests), and neither the host's time before an unfed pass nor the unfed plain passes were in the price.
+  The price rule now decides a pass ahead for all the pass's requests (`Scheduler::holds`), a held pass that gives a request no draft counts a miss (`Acceptance::missed`), a pass formed after the last retired is timed from that retirement, and an unfed plain pass is no plain price, its time past the fed pass going to the next verify (`DraftPolicy::unfed`; docs/SERVER.md, Fed decode).
+  An earlier run's slow four-request passes with the MTP drafter loaded on Qwen4-35B-A3B (13.5 ms against 11.7) did not recur in a pass trace on two MI50s at int8 and tensor width 2: 11.46 ms without a drafter, 11.59 loaded and never drafting, 11.62 drafting. Host load during the earlier run is the likely cause; no run shows it.
+- **Tests:** `sampler`, `spec`, `server-passes`, `server-spec`, `server-passes-cpu` and `arch-qwen35` (docs/TESTS.md).
+- **Measured** (2026-12-14, wall tok/s of the cell, median of 3 rotated rounds, 768 tokens a request, int8; main bd8fc268e plain, candidate f6bd4273b plain and with its drafter; ids equal to main in every cell):
+
+  | Model, drafter, devices | Cell | main | candidate plain | candidate drafting | against main |
+  |---|---|---|---|---|---|
+  | Qwen4-35B-A3B Q8_0, MTP `--draft-max 2`, 2 MI50 tw2 | chat 1 | 132.1 | 132.7 | 145.3 | +10.0% |
+  | | chat 4 | 347.6 | 347.7 | 343.6 | -1.2% |
+  | | chat 8 | 440.3 | 440.5 | 439.0 | -0.3% |
+  | | copy 1 | 143.9 | 143.9 | 218.2 | +51.7% |
+  | | copy 4 | 335.9 | 344.1 | 374.1 | +11.4% |
+  | | copy 8 | 413.7 | 420.1 | 403.3 | -2.5% |
+  | Qwen3.8-Flash-Next UD-Q4_K_XL, MTP head, 4 MI50 layer split | chat 1 | 51.5 | 52.5 | 53.1 | +3.1% |
+  | | copy 1 | 59.2 | 58.9 | 107.7 | +82.0% |
+  | | copy 4 | 177.0 | 174.9 | 181.1 | +2.3% |
+  | Qwen3.8-27B Q8_0, DFlash2 `--draft-max 5`, 2 MI50 tw2 | chat 1 | 36.0 | 36.0 | 42.6 | +18.2% |
+  | | copy 1 | 47.4 | 47.4 | 134.6 | +184.0% |
+  | | copy 4 | 132.4 | 132.7 | 132.9 | +0.3% |
+  | | copy 8 | 187.3 | 187.3 | 182.1 | -2.8% |
+
+  The 27B chat 4 cell first measured -2.0% against main with the drafter loaded on renderD130/131 and -0.8% on renderD128/129, chat 8 -0.7% and -0.4%: a pass trace showed one burst of about 20 verifies keeping 3.07 drafts a request where 3.0 pays, as the record's chances promised more than the verifies kept.
+  `DraftPolicy::plan` now scales every chance by min(1, (kept + 16) / (promised + 16)) over the pass's requests (`Acceptance::promise`), measured below with the drafter loaded on every server (2026-12-14, wall tok/s, median of 3 rotated rounds, 768 tokens a request, int8; main bd8fc268e, before f6bd4273b, the change f6bd4273b with the scale; ids equal to main in every cell):
+
+  | Model, drafter, devices | Cell | main | before | change | against main |
+  |---|---|---|---|---|---|
+  | Qwen3.8-27B Q8_0, DFlash2 `--draft-max 5`, 2 MI50 tw2 (renderD130/131) | chat 1 | 68.6 | 67.3 | 67.0 | -2.4% |
+  | | chat 4 | 140.9 | 140.7 | 141.5 | +0.4% |
+  | | chat 8 | 209.3 | 205.1 | 205.4 | -1.9% |
+  | Qwen3.8-27B Q8_0, DFlash2 `--draft-max 5`, 2 MI50 tw2 (renderD128/129) | chat 1 | 45.6 | 45.5 | 45.7 | +0.2% |
+  | | chat 4 | 139.0 | 137.6 | 137.0 | -1.4% |
+  | | chat 8 | 212.4 | 212.4 | 212.0 | -0.2% |
+  | | copy 1 | 136.2 | 135.2 | 135.2 | -0.8% |
+  | | copy 4 | 132.0 | 138.9 | 160.3 | +21.4% |
+  | | copy 8 | 189.1 | 189.2 | 189.6 | +0.2% |
+  | Qwen4-35B-A3B Q8_0, MTP `--draft-max 2`, 2 MI50 tw2 | chat 1 | 144.1 | 146.0 | 144.1 | +0.0% |
+  | | chat 8 | 438.8 | 436.7 | 438.2 | -0.1% |
+  | | copy 1 | 218.7 | 218.4 | 218.9 | +0.1% |
+  | | copy 8 | 425.2 | 423.9 | 426.7 | +0.4% |
+
+  Paired round by round the change is within 0.6% of main in each 27B chat 4 and 8 cell; the medians at -1.9% and -1.4% sit inside main's own round spread (199.6 to 210.5 at chat 8 on renderD130/131), and a traced build of the same change gives +0.3% in that cell.
+  In the trace the change's chat 4 verifies on renderD130/131 cost about 1.6 s a round and save about 1.9 s.
+  One request drafts as before, with the same drafted and kept counts in every 27B round, and 27B copy 4 is bimodal by round (132.4, 162.2 and 160.3 against main's 131.9 to 132.4).
+  Host load was 20 to 36 in every arm, with other builds running on the rig; the arms ran interleaved.
+
+  Qwen4 copy 8 is a cost main has with the drafter loaded: alone on a fresh server main with the drafter gives 432.1 and the candidate 429.6 (-0.6%); the MTP layer adds its context rows to every plain pass (+0.9% a pass) and a donor grows from 116.2 to 121.5 MiB.
+  Flash-Next chat 4 plain rounds are noise from a host-side stall with file lookup storage (GPUs 14-36% busy in slow rounds, main's too), so that cell is not compared.
+  A lone request's probe share (`DraftPolicy::probe_rest`, 2% of its time) had no bound, so on a loaded host the model as its own drafter rested 260 to 2165 tokens between probes, past the 599 tokens `check_kept_drafts` of `tests/qwen35.py` gives it, and that check failed alone on main 466b454ca with the change (CPU 3 of 3 runs, one MI50 once).
+  A lone request now rests at most `Acceptance::kSpanMost` (512), as SPECULATIVE.md says, and beside other requests the share is unchanged; `lone_rest_bound` in `sampler` fails on the change without that bound and passes with it.
+  Gates at change head afc33521d on main 466b454ca (2026-12-15): `sampler` 24733 checks pass; `qwen35` 3 of 3 runs on CPU and one on an MI50; CTest and the CPU suite pass; `server` passes on an MI50 with Vulkan; greedy ids of Qwen3-0.6B Q8_0 equal to main's on CPU and an MI50.
+  Timing (measured, wall tok/s of the cell, median of 3 rotated rounds, 768 tokens a request, int8, drafter loaded; main 466b454ca, layout control 4a5281afe, change afc33521d; 27B on renderD130/131, Qwen4 on renderD132/133, both tensor width 2):
+
+  | Model, drafter | Cell | main | layout control | change | change against main | control against main |
+  |---|---|---|---|---|---|---|
+  | Qwen3.8-27B Q8_0, DFlash2 `--draft-max 5` | chat 1 | 68.3 | 67.5 | 66.9 | -2.0% | -1.1% |
+  | | chat 4 | 138.0 | 139.8 | 138.6 | +0.4% | +1.3% |
+  | | chat 8 | 194.3 | 195.4 | 191.7 | -1.3% | +0.6% |
+  | Qwen4-35B-A3B Q8_0, MTP `--draft-max 2` | chat 1 | 145.6 | 145.2 | 144.6 | -0.7% | -0.3% |
+  | | chat 8 | 435.1 | 433.5 | 431.5 | -0.8% | -0.4% |
+  | | copy 1 | 217.6 | 217.5 | 214.3 | -1.5% | -0.0% |
+  | | copy 8 | 429.6 | 419.0 | 433.8 | +1.0% | -2.5% |
+
+  The change is within -2.0% to +1.0% of main in every cell, and the control moves by up to -2.5% with no change to an executed path; main's own rounds span 64.6 to 68.5 in 27B chat 1 and 419.2 to 430.4 in Qwen4 copy 8.
+  One request is the cell the new bound reaches: it reads -2.0%, -0.7% and -1.5% against the control's -1.1%, -0.3% and 0.0%, which is level inside the rounds' spread and not a measured loss.
+- **Left:** the MTP drafter's context rows in every plain pass and its larger donors (Qwen4 copy 8 above), a follow-up of its own.
+
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

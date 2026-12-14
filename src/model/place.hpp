@@ -434,7 +434,7 @@ struct PlacementRequest {
     bool kv_auto = false;
     // The options' checkpoint slots are the most the fit gives rather than a number it must hold (fitted_kv).
     bool fit_checkpoints = false;
-    // The options' mark slots past the first are the most the fit gives, only in the room the KV budget and the checkpoint slots leave (fitted_kv).
+    // The options' mark slots past the first are the most the fit gives, only in the room the KV budget and the checkpoint slots leave, or an eighth of the automatic budget (fitted_kv).
     bool fit_marks = false;
     // The file's embedded drafter planned and loaded beside the model (Architecture::plan_drafter, docs/SPECULATIVE.md, section 7).
     bool drafter = false;
@@ -1129,17 +1129,19 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                                      " state checkpoints, which leave none for it (" + why + "); a smaller budget (--kv-tokens) or fewer checkpoints leaves the room");
         }
     }
-    // Then the marks past the first, by bisection, the most at which the budget and the checkpoint slots still fit.
+    if (given_up) *given_up = bare - tokens;
+    // Then the marks past the first, by bisection, the most at which the budget and the checkpoint slots still fit; the automatic budget gives up to an eighth of its blocks for them, since a request without a mark drafts nothing.
     if (marks && tokens) {
+        const size_t blocks = tokens / block, target = fills ? std::max<size_t>(1, blocks - blocks / 8) * block : tokens;
         size_t lo = 1, hi = most_marks;
         while (lo < hi) {
             options.mark_slots = lo + (hi - lo) / 2 + (hi - lo) % 2;
-            if (fits(tokens)) lo = options.mark_slots;
+            if (fits(target)) lo = options.mark_slots;
             else hi = options.mark_slots - 1;
         }
         options.mark_slots = lo;
+        if (fills) tokens = most();
     }
-    if (given_up) *given_up = bare - tokens;
     if (read) *read = budgets;
     if (!tokens) {
         // A fit that failed with the drafter in it says so where the model alone fits.

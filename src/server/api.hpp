@@ -494,7 +494,7 @@ private:
         const auto work = [&](const PassWork& w) {
             std::vector<std::string> chunks;
             for (const PassWork::Chunk& c : w.chunks) chunks.push_back("{\"class\":" + n(c.cls) + ",\"band\":" + n(c.band) + ",\"rows\":" + n(c.rows) + "}");
-            return ",\"decode_rows\":" + n(w.decode_rows) + ",\"decode_band\":" + n(w.decode_band) + ",\"chunks\":" + list(chunks);
+            return ",\"decode_rows\":" + n(w.decode_rows) + ",\"decode_band\":" + n(w.decode_band) + (w.verifies ? ",\"verify\":true" : "") + ",\"chunks\":" + list(chunks);
         };
         // A run of cells of one key, their rows, mean, last measure and count as arrays.
         struct Run {
@@ -524,7 +524,7 @@ private:
                 if (key.first != band) {
                     flush(decode);
                     band = key.first;
-                    run.head = "\"band\":" + n(band);
+                    run.head = "\"band\":" + n(band % kVerifyBands) + (band < kVerifyBands ? "" : ",\"verify\":true");
                 }
                 run.rows.push_back(n(key.second));
                 run.mean.push_back(ms(cell.ms));

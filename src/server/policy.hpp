@@ -38,6 +38,36 @@ inline size_t draft_marks(size_t max_seqs, size_t columns) {
     return std::min(max_seqs, std::max<size_t>(1, columns / 2));
 }
 
+// A pass's part of `all` marks or rows by its requests that want drafts, `here`, beside `away` such requests in passes in flight, so no pass takes them all each time it is formed.
+// The odd one goes to the pass whose request has waited longest (`first`); a model that keeps no state has marks without end.
+inline size_t pass_part(size_t all, size_t here, size_t away, bool first) {
+    if (!away || all == SIZE_MAX) return all;
+    return all * here / (here + away) + (first && all * here % (here + away) ? 1 : 0);
+}
+
+// Splits a pass's `rows` and `marks` among requests that want `takes` drafts each, cutting `takes` to what each gets (docs/SERVER.md, Drafts); `keeps[i][j]` is the share of request i's draft j that is kept and `turns[i]` when it last drafted.
+// Marks short of the requests go first to those whose first draft is kept at least half the time, then to the one that has waited longest; each row goes to the draft likeliest kept, equal ones to the request with the fewest.
+inline void share_drafts(const std::vector<std::vector<double>>& keeps, const std::vector<size_t>& turns, size_t rows, size_t marks, std::vector<size_t>& takes) {
+    const auto keep = [&](size_t i, size_t j) { return j < keeps[i].size() ? keeps[i][j] : 0.0; };
+    std::vector<size_t> wants = takes, who;
+    for (size_t i = 0; i < takes.size(); ++i) {
+        if (takes[i]) who.push_back(i);
+        takes[i] = 0;
+    }
+    if (who.size() > marks) {
+        const auto poor = [&](size_t i) { return keep(i, 0) < 0.5; };
+        std::stable_sort(who.begin(), who.end(), [&](size_t a, size_t b) { return std::make_tuple(poor(a), turns[a]) < std::make_tuple(poor(b), turns[b]); });
+        who.resize(marks);
+    }
+    for (; rows; --rows) {
+        size_t best = SIZE_MAX;
+        for (const size_t i : who)
+            if (takes[i] < wants[i] && (best == SIZE_MAX || std::make_tuple(-keep(i, takes[i]), takes[i]) < std::make_tuple(-keep(best, takes[best]), takes[best]))) best = i;
+        if (best == SIZE_MAX) return;
+        ++takes[best];
+    }
+}
+
 // The ledger's arithmetic over blocks per pool.
 inline void add(std::vector<size_t>& to, const std::vector<size_t>& b) {
     if (to.size() < b.size()) to.resize(b.size(), 0);
@@ -390,16 +420,21 @@ using infer::depth_band;
 using infer::kBandTokens;
 
 // A pass's work at a stage as the price table keys it: its rows of extent 1 (decode entries, verifies and a resume's recomputed tokens) with the band of the deepest, and each prompt slice by its row class, band and rows.
+// A pass that verifies drafts costs what no plain pass of as many rows does, so it is priced in bands of its own, this far past its depth's (PassWork::decode_key).
+inline constexpr size_t kVerifyBands = 64;
+
 struct PassWork {
     struct Chunk {
         size_t cls = 0, band = 0, rows = 0;
     };
     size_t decode_rows = 0, decode_band = 0;
+    bool verifies = false;   // some decode entry carries drafts
     std::vector<Chunk> chunks;
     void decode(size_t rows, size_t depth) {
         decode_rows += rows;
         decode_band = std::max(decode_band, depth_band(depth));
     }
+    size_t decode_key() const { return decode_band + (verifies ? kVerifyBands : 0); }
     void chunk(size_t cls, size_t rows, size_t depth) { chunks.push_back({cls, depth_band(depth), rows}); }
 };
 
@@ -415,7 +450,7 @@ struct PriceTable {
         bool held = false;   // a decode cell's last measure waits for the next to price it
     };
     std::map<std::pair<size_t, size_t>, Cell> decode;              // by (band, rows)
-    std::map<size_t, uint64_t> decode_passes;                      // by band, the decode passes it measured
+    std::map<size_t, uint64_t> decode_passes;                      // by depth band, the decode passes it measured of either kind, so a plain width ages while every pass verifies
     std::map<std::tuple<size_t, size_t, size_t>, Cell> chunks;     // by (class, band, rows in steps)
     static size_t step_of(size_t rows) { return (rows + kPieceStep - 1) / kPieceStep * kPieceStep; }
 
@@ -427,13 +462,13 @@ struct PriceTable {
         bool aged = false;
         if (rows_alone) {
             uint64_t& n = decode_passes[w.decode_band];
-            c = &decode[{w.decode_band, w.decode_rows}];
+            c = &decode[{w.decode_key(), w.decode_rows}];
             aged = c->ms > 0 && !fresh(n, c->at);
             ++n;
             if (!aged) c->at = n;
         } else if (w.chunks.size() == 1) {
             // A slice beside decode rows already priced takes what remains, so a prompt riding the replies' pass learns its price.
-            const double d = w.decode_rows ? decode_ms(w.decode_band, w.decode_rows) : 0;
+            const double d = w.decode_rows ? decode_ms(w.decode_key(), w.decode_rows) : 0;
             if (w.decode_rows && !(d > 0 && ms > d)) return false;
             ms -= d;
             c = &chunks[{w.chunks[0].cls, w.chunks[0].band, step_of(w.chunks[0].rows)}];
@@ -453,9 +488,14 @@ struct PriceTable {
         return true;
     }
     // Decode rows' price: their cell, else the nearest priced rows above in their band, else below; 0 where none is.
-    // A band not yet priced takes the nearest band below, so a reply crossing into a deeper band is still priced.
+    // A band not yet priced takes the nearest band below, so a reply crossing into a deeper band is still priced, and a kind of pass not yet priced takes the other's, so replies that verify in every pass still price the chunks beside them.
     double decode_ms(size_t band, size_t rows) const {
-        for (size_t b = band + 1; b-- > 0;) {
+        const double own = kind_ms(band, rows);
+        return own > 0 ? own : kind_ms(band < kVerifyBands ? band + kVerifyBands : band - kVerifyBands, rows);
+    }
+    // decode_ms among the bands of one kind of pass, plain or verifying.
+    double kind_ms(size_t band, size_t rows) const {
+        for (size_t b = band + 1, least = band / kVerifyBands * kVerifyBands; b-- > least;) {
             const auto first = decode.lower_bound({b, 0}), end = decode.lower_bound({b + 1, 0});
             const auto at = decode.lower_bound({b, rows});
             for (auto it = at; it != end; ++it)
@@ -468,7 +508,7 @@ struct PriceTable {
     // Whether a decode cell last measured at its band's pass `at` is fresh, `newest` being the band's passes: measured within kPriceHorizon of them.
     static bool fresh(uint64_t newest, uint64_t at) { return newest - at < kPriceHorizon; }
     uint64_t band_passes(size_t band) const {
-        const auto it = decode_passes.find(band);
+        const auto it = decode_passes.find(band % kVerifyBands);
         return it != decode_passes.end() ? it->second : 0;
     }
     // Whether `rows` decode rows in band `band` are aged: not measured within kPriceHorizon of the band's newest measure, never measured counting from the band's first.
@@ -548,7 +588,7 @@ struct PriceTable {
     double predict(const PassWork& w) const {
         double ms = 0;
         if (w.decode_rows) {
-            const double d = decode_ms(w.decode_band, w.decode_rows);
+            const double d = decode_ms(w.decode_key(), w.decode_rows);
             if (d <= 0) return 0;
             ms += d;
         }

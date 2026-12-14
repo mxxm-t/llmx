@@ -29,13 +29,17 @@ Here is a small CPU-only server (on the CPU you must also give `--host-cache-byt
 
 ```sh
 llmx serve Qwen3-0.6B-Q8_0.gguf --no-auth --port 18732 --threads 4 --host-cache-bytes 1g \
-  --disk-cache-bytes 4g --disk-cache-dir C:\llmx-kv --disk-cache-floor 1g --disk-cache-keep
+  --disk-cache-bytes 4g --disk-cache-dir C:\llmx-cache --disk-cache-floor 1g --disk-cache-keep
 ```
 
 ```text
-server: disk cache of 4096 MiB in C:\llmx-kv, 723386 MiB free, keeping 1024 MiB free, entries unused for 86400 s expire, kept for the next server, adopting exact
+server: disk cache of 4096 MiB in C:\llmx-cache, 694239 MiB free, keeping 1024 MiB free, entries unused for 86400 s expire, kept for the next server, adopting exact
 serving Qwen3-0.6B-Q8_0.gguf on http://127.0.0.1:18732 (device cpu, up to 16 sequences over 40960 KV tokens, a request holding up to 40960 tokens, 1024 MiB of host memory for evicted prefixes, queue of 64)
-server: disk cache in C:\llmx-kv\server-34020-2466165487, writes around the file cache, numerics d4d1aa5a35f57577, 0 entries adopted
+server: KV cache f16/f16, 4 CPU threads, load mode auto
+server: the KV pool is the model's context, without --kv-tokens: a device's free memory is the host's, which the host tier shares
+server: uncapped requests that fill the pool together take turns only while a request's history is within 9344 tokens, a longer one keeping the edge until it ends: host memory for evicted prefixes holds 1024 MiB and the longest history a request may have takes 4480 MiB (--host-cache-bytes)
+server: up to 1 pass in flight over 1 stage, 4 sampling threads beside the scheduler's
+server: disk cache in C:\llmx-cache\server-16932-1756283312, writes around the file cache, numerics 7ba064017b573203, 0 entries adopted
 ```
 
 ## See it work
@@ -45,15 +49,15 @@ The second reply's `timings.cache_n` (and `usage.prompt_tokens_details.cached_to
 The server prints one line per request; here the second was sent after a restart:
 
 ```text
-request: 1492 prompt tokens (0 reused), 40 generated, 1 ms preparing, 0 ms queued, 9788 ms to first token, 31.5 tok/s, 40 steps, 0 verifies, 0 drafted, 0 kept, 31.76 ms a pass, length
-request: 1508 prompt tokens (1408 reused), 40 generated, 2 ms preparing, 99 ms queued, 1198 ms to first token, 27.1 tok/s, 40 steps, 0 verifies, 0 drafted, 0 kept, 36.86 ms a pass, length, restored 1408 tokens from disk (154.0 MiB, 1 restore, 1 wait, 0 at the bound, 0 failed): queued 99 ms of waiting 69, holding 0, enqueuing 28, rest 1; prompt 1097 ms of first pass 1097, rest 0; beside them read 70 ms, slabs 0 ms, copies 1097 ms; after the first token 0 ms
+request: 1520 prompt tokens (0 reused), 40 generated, 1 ms preparing, 179 ms queued, 9666 ms to first token, 30.3 tok/s, 40 steps, 0 verifies, 0 drafted, 0 kept, 33.05 ms a pass, length
+request: 1539 prompt tokens (1408 reused), 40 generated, 1 ms preparing, 87 ms queued, 1303 ms to first token, 31.5 tok/s, 40 steps, 0 verifies, 0 drafted, 0 kept, 31.73 ms a pass, length, restored 1408 tokens from disk (154.0 MiB, 1 restore, 1 wait, 0 at the bound, 0 failed): queued 87 ms of waiting 66, holding 0, enqueuing 21, rest 0; prompt 1215 ms of first pass 1215, rest 0; beside them read 66 ms, slabs 0 ms, copies 1215 ms; after the first token 0 ms
 ```
 
-The first request read 1492 tokens and gave its first token after 9.8 s; the second read 100 new tokens and gave it after 1.2 s, with the history read back from disk (154 MiB) instead of computed again.
+The first request read 1520 tokens and gave its first token after 9.7 s; the second read 131 new tokens and gave it after 1.3 s, with the history read back from disk (154 MiB) instead of computed again.
 
-Run on 2026-12-14 on an AMD Ryzen 7 5800X with 4 threads, Qwen3-0.6B Q8_0, llmx 0.3.0 (`bd8fc268e`).
+Run on 2026-12-14 on an AMD Ryzen 7 5800X with 4 threads, Qwen3-0.6B Q8_0, `llmx 0.3.0+gcdaafae01e58 numerics 7ba064017b573203`, while the machine ran other jobs; the health record below is the second server's, after its request.
 
-Why 1408 and not 1492: the cache works in blocks of 128 tokens on the CPU and 64 on a GPU, so the last part of a block is always read again.
+Why 1408 and not 1520: the cache works in blocks of 128 tokens on the CPU and 64 on a GPU, so the last part of a block is always read again.
 On a GPU, a follow-up shorter than about 512 tokens is computed whole, which keeps replies identical however a prompt arrives.
 
 ## What it saves on real hardware
@@ -94,10 +98,13 @@ server: writing 704.0 MiB to disk for the next server, within 20 s
 server: 2 entries kept on disk for the next server, 0.0 MiB not written
 ```
 
+These two lines are from an earlier run of the same commands that day and build, stopped 15 s after its reply; the run above wrote its 156 MiB while idle before the stop, so its stop wrote 0.0 MiB.
+
 The next server with the same model, build and settings picks it up:
 
 ```text
-server: disk cache in C:\llmx-kv\server-30460-1048292199, writes around the file cache, numerics d4d1aa5a35f57577, 2 entries adopted
+server: disk cache in C:\llmx-cache\server-33252-1391498640, writes around the file cache, numerics 7ba064017b573203, 2 entries adopted
+server: 2 entries on disk from the server before
 server: a history of 1408 tokens read from disk, 154.0 MiB
 ```
 
@@ -144,7 +151,7 @@ Keep the system message fixed.
 The start line says why:
 
 ```text
-server: a kept directory was not adopted, its layout differing from this server's; its 2 entries, 156.0 MiB, computed again where a turn needs them; it is kept until its age limit
+server: a kept directory was not adopted, its layout differing from this server's; its 3 entries, 171.0 MiB, computed again where a turn needs them; it is kept until its age limit
 ```
 
 `layout` means a different `--device`, `--dtype`, `--layer-shares`, `--cache-type-k` or `--cache-type-v`.
@@ -166,10 +173,12 @@ Serving goes on without new writes; the server checks again every minute and res
 
 ## Check it in `/v1/health`
 
-```json
-"reuse": {"since_start": {"forks": 1, "tokens": 1408},
-  "disk": {"now": {"entries": 2, "bytes": 163577856, "limit_bytes": 4294967296, "ready": true, "writing": true},
-           "since_start": {"hits": 1, "bytes_read": 161480704, "errors": 0}}}
+```sh
+curl -s http://127.0.0.1:18732/v1/health | jq -c '.reuse | {since_start, disk: {now: (.disk.now | {entries, bytes, limit_bytes, ready, writing}), since_start: (.disk.since_start | {hits, bytes_read, errors})}}'
+```
+
+```text
+{"since_start":{"forks":1,"tokens":1408},"disk":{"now":{"entries":3,"bytes":179306496,"limit_bytes":4294967296,"ready":true,"writing":true},"since_start":{"hits":1,"bytes_read":161480704,"errors":0}}}
 ```
 
 - `forks` and `tokens`: how many requests started from the cache and how many prompt tokens that saved.

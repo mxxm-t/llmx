@@ -42,14 +42,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 ```json
-{"id": "cmpl-2924109682-3786182352-2547250541-801293528-1",
- "object": "chat.completion",
- "created": 1797235267,
- "model": "Qwen3-0.6B-Q8_0.gguf",
- "choices": [{"index": 0, "message": {"role": "assistant", "reasoning_content": "", "content": "France's capital is **Paris**."}, "finish_reason": "stop"}],
- "usage": {"prompt_tokens": 21, "completion_tokens": 12, "total_tokens": 33, "prompt_tokens_details": {"cached_tokens": 0}},
- "context": {"tokens": 33, "limit": 40960},
- "timings": {"cache_n": 0, "prompt_n": 21, "prompt_ms": 90.992, "prompt_per_second": 230.789, "predicted_n": 11, "predicted_ms": 417.181, "predicted_per_second": 26.367, "queued_ms": 0.044, "prepared_ms": 0.296, "steps": 13, "verifies": 0, "drafted": 0, "kept": 0, "pass_ms": 34.765}}
+{"id":"cmpl-177008687-1581106285-2551800242-2659692560-1","object":"chat.completion","created":1797256250,"model":"Qwen3-0.6B-Q8_0.gguf","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"","content":"France's capital is **Paris**."},"finish_reason":"stop"}],"usage":{"prompt_tokens":21,"completion_tokens":12,"total_tokens":33,"prompt_tokens_details":{"cached_tokens":0}},"context":{"tokens":33,"limit":40960},"timings":{"cache_n":0,"prompt_n":21,"prompt_ms":67.496,"prompt_per_second":311.131,"predicted_n":11,"predicted_ms":298.063,"predicted_per_second":36.905,"queued_ms":0.692,"prepared_ms":3.003,"steps":13,"verifies":0,"drafted":0,"kept":0,"pass_ms":24.839}}
 ```
 
 With the OpenAI Python SDK:
@@ -74,7 +67,7 @@ Time slows, and warmth.
 Add `"stream": true` (or `stream=True` in the SDK) to get the reply token by token as server-sent events.
 `max_tokens` limits the reply; leave it out for no limit.
 
-Run on 2026-12-14 with `llmx serve Qwen3-0.6B-Q8_0.gguf --api-key-file keys.txt` on an AMD Ryzen 7 5800X (CPU only), llmx 0.3.0 (`bd8fc268e`).
+Run on 2026-12-14 with `llmx serve Qwen3-0.6B-Q8_0.gguf --no-auth`, so without the key header, on an AMD Ryzen 7 5800X (CPU only), `llmx 0.3.0+gcdaafae01e58 numerics 7ba064017b573203`; the server lines below are from the same run.
 `/no_think` is Qwen3's switch for a reply without its thinking part.
 
 The routes:
@@ -104,7 +97,7 @@ The `serving` line is the one to read: the address, the devices, how many reques
 Then one line per finished request:
 
 ```text
-request: 21 prompt tokens (0 reused), 12 generated, 0 ms preparing, 0 ms queued, 91 ms to first token, 26.4 tok/s, 13 steps, 0 verifies, 0 drafted, 0 kept, 34.77 ms a pass, eos
+request: 21 prompt tokens (0 reused), 12 generated, 3 ms preparing, 1 ms queued, 71 ms to first token, 36.9 tok/s, 13 steps, 0 verifies, 0 drafted, 0 kept, 24.84 ms a pass, eos
 ```
 
 `reused` is what came from the [conversation cache](CONVERSATION-CACHE.md); `queued` is time spent waiting for a free place.

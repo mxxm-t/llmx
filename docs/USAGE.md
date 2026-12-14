@@ -134,7 +134,7 @@ Run on 2026-12-14 on Linux with one AMD Instinct MI50, with the 0.3.0 release bi
 The first line now names the device and what its products compute in, and the replies are the CPU's.
 `vulkan:0` is the first GPU the Vulkan driver lists, `rocm:0` the first the ROCm runtime sees.
 Without `--device` llmx runs on the CPU, and it never moves to the CPU by itself when a GPU fails: it stops with the reason.
-What a GPU needs is in [Install](INSTALL.md#what-a-gpu-needs); several GPUs are in [MULTI-DEVICE](MULTI-DEVICE.md).
+What a GPU needs is in [Install](INSTALL.md#what-a-gpu-needs); choosing and checking a GPU is in [GPUs](GPUS.md).
 
 ## Options
 
@@ -177,8 +177,9 @@ Each message above is from a CPU build of `bd8fc268e` on Windows; more GPU messa
 | Pick a model and file that fits | `./llmx info "$model"` | [Models](MODELS.md) |
 | Serve an API for apps and users | `./llmx serve "$model" --no-auth` | [Serving](SERVING.md) |
 | Keep conversations between requests and restarts | `--host-cache-bytes`, `--disk-cache-keep` | [Conversation cache](CONVERSATION-CACHE.md) |
-| Run one model on several GPUs | `--device rocm:0,rocm:1`, `--tensor-width 2` | [MULTI-DEVICE](MULTI-DEVICE.md), [CLI](CLI.md) (Several devices) |
-| Run a mixture-of-experts model larger than the GPU | `--cpu-moe`, `--n-cpu-moe N` | [MOE-OFFLOAD](MOE-OFFLOAD.md), [CLI](CLI.md) (Expert offload) |
+| Choose a GPU and see how fast it runs | `--device vulkan:0`, `./llmx bench --model "$model" --device rocm:0` | [GPUs](GPUS.md) |
+| Run one model on several GPUs | `--device rocm:0,rocm:1`, `--tensor-width 2` | [Several GPUs](SEVERAL-GPUS.md) |
+| Run a mixture-of-experts model larger than the GPU | `--cpu-moe`, `--n-cpu-moe N` | [MoE offload](EXPERT-OFFLOAD.md) |
 | Trade exactness for speed | `--dtype int8` | [PRECISION](PRECISION.md) |
 | Get the same text faster with drafts | `--drafter lookup` | [SPECULATIVE](SPECULATIVE.md) |
 | Send images to a model that reads them | `--mmproj FILE --image PATH` | [VISION](VISION.md) |

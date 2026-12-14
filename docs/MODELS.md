@@ -66,7 +66,7 @@ A model's GGUF repository on Hugging Face holds the same model at several weight
 | `Q3_K`, `Q2_K`, `IQ` types | less | Only to fit a very large model; quality drops clearly. |
 
 The weights take at least the file's size in device memory, and the conversation memory (KV) comes on top; `llmx serve` gives it what is left by default.
-When a model does not fit, use a smaller type, add GPUs to `--device` ([MULTI-DEVICE](MULTI-DEVICE.md)), or for a mixture-of-experts model keep its experts in system memory with `--cpu-moe` ([MOE-OFFLOAD](MOE-OFFLOAD.md)).
+When a model does not fit, use a smaller type, add GPUs to `--device` ([Several GPUs](SEVERAL-GPUS.md)), or for a mixture-of-experts model keep its experts in system memory with `--cpu-moe` ([MoE offload](EXPERT-OFFLOAD.md)).
 `--dtype` picks the precision llmx computes in, apart from the file's type ([PRECISION](PRECISION.md)).
 
 ## Notes by family

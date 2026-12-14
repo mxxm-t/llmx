@@ -1,0 +1,174 @@
+# MoE offload
+
+A mixture-of-experts model, such as Qwen3-30B-A3B or Qwen3.5-35B-A3B, keeps most of its weights in its experts, and each token uses only a few of them.
+llmx can keep those experts in system memory and run the rest of the model on the GPU, so a model larger than your GPU's memory still runs on it.
+This page shows how, how to keep more of the experts on the card, how fast each way was, and what to do when it fails.
+For a model that fits your cards when split over them, see [Several GPUs](SEVERAL-GPUS.md), which is faster.
+
+## Experts on the CPU
+
+Qwen3.5-35B-A3B UD-Q8_K_XL is a 36 GiB file, larger than one 32 GB MI50 ([Several GPUs](SEVERAL-GPUS.md#a-model-too-large-for-one-card)).
+`--cpu-moe` keeps the experts of every layer on the CPU:
+
+```sh
+./llmx generate Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf "The capital of France is" -n 32 --temp 0 --device rocm:0 --cpu-moe --verbose
+```
+
+```text
+Reading model metadata...
+Loading tensor data: 100%
+Preparing model...
+dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
+experts: the feed-forward blocks of 40 routed layers on the CPU
+load: auto, 3.88 GiB read from 1 file buffered; construct 0.02 s, read 1.74 s, upload 0.25 s (3.84 GiB copied from the reads), waiting for reads 1.65 s
+threads: prefill 16
+Processing 5 prompt tokens...
+prompt tokens: 5
+pp: 5 tok, 667 ms, 7.50 tok/s
+prefill: 1 slices
+threads: decode 16
+Generating...
+ Paris.
+The capital of France is Paris.
+The capital of France is Paris.
+The capital of France is Paris.
+The capital of Francematrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]]}
+ is
+tg: 32 tok, 3476 ms, 9.21 tok/s
+kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
+ahead: 0 passes recorded ahead, 0 abandoned
+ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
+```
+
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB) and an AMD EPYC 7262 (8 cores, 16 threads, 125 GiB of memory), llmx 0.3.0 (`f9effbcde`), in the 0.3.0 `rocm7` image.
+`experts:` says the experts of all 40 layers run on the CPU.
+Only the rest of the model, 3.88 GiB, was copied to the card; the CPU reads the experts from the model file in place, so the host needs the memory for them, and a host without it is refused at load.
+`threads: decode 16` is the CPU workers that run the experts; `--threads` sets them.
+The reply is the one two cards gave for the whole model on the GPUs ([Several GPUs](SEVERAL-GPUS.md#a-model-too-large-for-one-card)), at a fraction of the speed, since every token's experts now run on the CPU (How fast, below).
+
+## Only some layers
+
+`--n-cpu-moe N` keeps the experts of the first `N` layers on the CPU, and the rest of the model on the card.
+Take the smallest `N` that fits: each layer more on the card is faster.
+
+```sh
+./llmx generate Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf "The capital of France is" -n 32 --temp 0 --device rocm:0 --n-cpu-moe 8 --verbose
+```
+
+```text
+Reading model metadata...
+Loading tensor data: 100%
+Preparing model...
+dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
+experts: the feed-forward blocks of 8 routed layers on the CPU
+load: auto, 29.60 GiB read from 1 file buffered; construct 0.03 s, read 2.36 s, upload 2.10 s (29.60 GiB copied from the reads), waiting for reads 1.52 s
+threads: prefill 16
+Processing 5 prompt tokens...
+prompt tokens: 5
+pp: 5 tok, 114 ms, 43.79 tok/s
+prefill: 1 slices
+threads: decode 16
+Generating...
+ Paris.
+The capital of France is Paris.
+The capital of France is Paris.
+The capital of France is Paris.
+The capital of France is
+tg: 32 tok, 906 ms, 35.33 tok/s
+kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
+ahead: 0 passes recorded ahead, 0 abandoned
+ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
+matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]]}
+```
+
+Same machine and version as above.
+With the experts of 8 layers on the CPU, 29.60 GiB of the model went to the card, and the reply came at 35.3 tokens a second against 9.2 with all 40 layers' experts on the CPU.
+Two layers are too few for this card: `--n-cpu-moe 2` is refused with the placement error under Common problems.
+
+## Expert slots on the card
+
+`--expert-cache SIZE` gives the experts kept on the CPU slots in the card's memory, up to SIZE in all.
+A token's experts that are in slots run on the card; the others are first copied into slots from the model file or system memory, in place of the least recently used.
+The slots start empty and fill as the model runs.
+
+On the machine above, `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128 --device rocm:0 --cpu-moe --expert-cache 12gb` gave every layer 96 slots, and by the end of the run 87.6% of the experts the routers picked were already in a slot.
+The reply came at 40.4 tokens a second, against 7.8 with the same experts on the CPU and no slots (How fast, below).
+Some Vulkan cards keep no expert slots; on them `--expert-cache` and a routing profile are refused at load.
+
+## A routing profile
+
+A routing profile counts how often a model's routers pick each expert over a text.
+With one, the experts kept on the CPU get slots on the card filled with the most picked experts from the load, and the slots take the card's free memory without `--expert-cache`.
+`llmx route-profile` writes it:
+
+```sh
+./llmx route-profile Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf --file cal.txt --out q35.routes --device rocm:0,rocm:1
+```
+
+```text
+dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows); rocm:1 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
+routed layers: 40
+experts a layer: 256
+picks a token: 8
+tokens: 4098
+routers: 35a35f90864b405bcc2a0372054e594f5000216aa65188c5cf9489bd046b509a
+profile: q35.routes
+```
+
+Same machine and version as above; `cal.txt` is an English request followed by a Markdown design document, 4,098 tokens as the profile counts them, and the profile can be made on any devices the model runs on.
+The profile is tied to the model's routers (`routers:`), so another model's profile is refused.
+Then add `--expert-profile q35.routes` to the command that runs the model.
+On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 56.4 tokens a second, against 9.2 with `--cpu-moe` alone, and its load printed:
+
+```text
+expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.4% of the routing profile's picks, the others in 5.98 GiB of host memory
+```
+
+So the slots held 99.4% of the picks the profile counted, and the experts left over stay in system memory, copied to a slot when a token picks one.
+At exit, a run with slots prints a line for each layer's slots, its hit rate and the time spent copying, and one line for all of them.
+Without `--expert-profile`, a load takes the model's own profile if it sits beside the model file as `<model file>.routes`.
+Which profile you take changes only which experts start in slots, never the output: every expert runs on the card, with the bits it gives when the whole model is there.
+Without slots the experts run on the CPU instead, whose sums can differ from the card's in the last bits.
+
+## How fast
+
+| Qwen3.5-35B-A3B UD-Q8_K_XL | Prompt, 512 tokens | Reply, 128 tokens |
+|---|---|---|
+| Two MI50s, layer split, nothing on the CPU ([Several GPUs](SEVERAL-GPUS.md#which-is-faster)) | 1241.9 +- 3.6 tok/s | 88.0 +- 0.5 tok/s |
+| One MI50, `--cpu-moe --expert-profile q35.routes` | 714.5 +- 11.2 tok/s | 70.9 +- 1.8 tok/s |
+| One MI50, `--cpu-moe --expert-cache 12gb` | 156.0 +- 15.6 tok/s | 40.4 +- 5.9 tok/s |
+| One MI50, `--n-cpu-moe 8` | 149.1 +- 31.6 tok/s | 32.0 +- 6.1 tok/s |
+| One MI50 through Vulkan, `--n-cpu-moe 8` | 127.4 +- 7.9 tok/s | 19.5 +- 1.0 tok/s |
+| One MI50, `--cpu-moe` | 33.5 +- 5.1 tok/s | 7.8 +- 2.9 tok/s |
+
+Measured with `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128` and the flags in each row, on the machine above, through ROCm unless the row says Vulkan.
+The machine was running other jobs on its CPU at the time, a load average of 16 to 45 on its 16 threads, which may have slowed the rows with experts on the CPU and widened their spread; take them as a rough order.
+With a routing profile, one card wrote the reply at 81% of two cards' speed, since nearly every expert a token picks was already on the card.
+Without one, the fewer layers' experts on the CPU, the faster: take the smallest `--n-cpu-moe` that fits, or add slots with `--expert-cache`.
+
+## Options
+
+| Flag | Default | Use it when |
+|---|---|---|
+| `--cpu-moe` | off | Keep the experts of every layer on the CPU. |
+| `--n-cpu-moe N` | `0` | Keep the experts of the first `N` layers on the CPU; take the smallest `N` that fits. |
+| `--expert-cache SIZE` | `0`, none | Give those experts slots on the card, at most SIZE, such as `12gb`. |
+| `--expert-profile PATH` | the model's `.routes` file, if any | Fill the slots with the most picked experts from the start. |
+| `--moe-stream-from N` | `0`, never | Copy those experts to the card for each prompt of at least `N` tokens, which pays only for long prompts; not with `--expert-cache`. |
+| `--threads N` | `0`, the CPUs llmx may use | Set the CPU workers that run the experts. |
+
+`llmx route-profile MODEL --file TEXT` writes a routing profile; `serve`, `chat`, `bench`, `logits` and `perplexity` take the same flags as `generate`.
+Every flag is in [CLI](CLI.md) (Expert offload).
+
+## Common problems
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `error: placement: the model does not fit the devices' free memory even without its KV, ...` | The layers left on the card do not fit it. | Keep more layers' experts on the CPU, up to `--cpu-moe`. |
+| `error: --cpu-moe: not with a tensor split` | Experts on the CPU do not run beside a tensor group. | Use a layer split, `--device rocm:0,rocm:1 --cpu-moe`. |
+| The reply is slow | Every token's experts run on the CPU. | Use the smallest `--n-cpu-moe`, add `--expert-cache` or a routing profile, or split the model over more cards. |
+
+The messages are from the runs above: the first from `--n-cpu-moe 2` on one MI50, the second from two MI50s ([Several GPUs](SEVERAL-GPUS.md)).
+
+Next: Precision, which `--dtype` to use ([PRECISION](PRECISION.md)).
+How expert homes, slots and the host tier are built is in the design record [MOE-OFFLOAD](MOE-OFFLOAD.md).

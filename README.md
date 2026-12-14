@@ -80,8 +80,8 @@ Run `llmx bench --model FILE` to measure your own machine.
 
 ## Running models bigger than your GPU
 
-- List several GPUs, `--device rocm:0,rocm:1`, and llmx splits the layers over them to fit; add `cpu` to the list to keep the last layers in system RAM ([MULTI-DEVICE](docs/MULTI-DEVICE.md)).
-- `--cpu-moe` keeps a mixture-of-experts model's experts in system RAM and the rest on the GPU, and `--n-cpu-moe N` only the first N layers' experts; not with `--tensor-width`.
+- List several GPUs, `--device rocm:0,rocm:1`, and llmx splits the layers over them to fit; add `cpu` to the list to keep the last layers in system RAM ([Several GPUs](docs/SEVERAL-GPUS.md)).
+- `--cpu-moe` keeps a mixture-of-experts model's experts in system RAM and the rest on the GPU, and `--n-cpu-moe N` only the first N layers' experts ([MoE offload](docs/EXPERT-OFFLOAD.md)).
 - `--load-mode direct` reads the weights around the system's file cache, which loads a large model faster from some file systems; `auto`, the default, picks for you ([CLI](docs/CLI.md#reading-the-weights---load-mode)).
 
 ## Install
@@ -165,24 +165,11 @@ Qwen3.8-Flash-Next on four MI50s with ROCm, as two groups of two GPUs, 8-bit act
 Weights are never changed; `--dtype` sets the inputs of the matrix products, and every sum is F32.
 A device without the asked form runs the next wider one and says so ([PRECISION](docs/PRECISION.md)).
 
-### Backends
+### GPUs
 
-| Backend | Hardware | Systems | Status |
-|---|---|---|---|
-| CPU | x86-64 with AVX2, FMA and F16C | Windows, Linux, Intel macOS | Supported |
-| Vulkan | AMD and NVIDIA GPUs with Vulkan 1.2 | Windows, Linux | Supported ([VULKAN](docs/VULKAN.md)) |
-| ROCm | AMD GPUs from MI50 (gfx906) on; checked on gfx906 (MI50) on Linux, and the Windows build has run on a Radeon VII and an R9700 (gfx1201) | Linux; Windows, experimental | Supported on Linux ([ROCM](docs/ROCM.md)) |
-| CUDA | NVIDIA GPUs | Linux | In development: `qwen3`, `qwen3moe`, `qwen35`, `qwen35moe` and `deepseek41` with `f32`, `f16` and `int8` on one device, layer splits and tensor groups tried once on a GPU pair; `qwen4exp`, `minimax-m3` and `inkling2_loop` build but have not run on a card ([CUDA](docs/CUDA.md)) |
-| SYCL | Intel GPUs | | Planned |
-
-### Several devices
-
-| Mode | Flags | Status |
-|---|---|---|
-| Layer split: consecutive layers on different devices, GPUs and the CPU mixed | `--device A,B,...`, `--layer-shares` | Supported ([MULTI-DEVICE](docs/MULTI-DEVICE.md)) |
-| Expert offload: a mixture-of-experts model's experts on the CPU, not with `--tensor-width`; a device cache of the hot ones on Vulkan and ROCm | `--n-cpu-moe N`, `--cpu-moe`, `--expert-cache SIZE` | Supported ([CLI](docs/CLI.md#expert-offload---n-cpu-moe-n---cpu-moe)) |
-| Tensor split: every layer over a group of devices, Vulkan and ROCm on Linux | `--tensor-width N` | Supported ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)) |
-| Several machines | | Planned |
+llmx runs on AMD and NVIDIA GPUs through Vulkan, on AMD GPUs through ROCm, and CUDA is in development ([GPUs](docs/GPUS.md)).
+One model can run over several GPUs, as a layer split or as tensor groups ([Several GPUs](docs/SEVERAL-GPUS.md)), and a mixture-of-experts model can keep its experts in system memory ([MoE offload](docs/EXPERT-OFFLOAD.md)).
+Several machines are planned.
 
 ## Documentation
 
@@ -191,6 +178,9 @@ For users:
 - [Install](docs/INSTALL.md): the downloads, the Docker images and what a GPU needs.
 - [First run](docs/USAGE.md): download a model and chat with it in the terminal.
 - [Models](docs/MODELS.md): the model families, which file to download, and the weight types each device runs.
+- [GPUs](docs/GPUS.md): which backend to take, running on a GPU and how fast it is.
+- [Several GPUs](docs/SEVERAL-GPUS.md): one model over several cards, as a layer split or tensor groups.
+- [MoE offload](docs/EXPERT-OFFLOAD.md): a mixture-of-experts model larger than your GPUs, its experts in system memory.
 - [CLI](docs/CLI.md): every command and flag.
 - [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
 - [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.
@@ -200,6 +190,7 @@ For users:
 How each feature works and why it was built that way, the design records:
 - [SERVER](docs/SERVER.md): how the server schedules users, and its cache; [OPERATING](docs/design/OPERATING.md): the longer server notes SERVING grew from.
 - [MULTI-DEVICE](docs/MULTI-DEVICE.md) and [TENSOR-SPLIT](docs/TENSOR-SPLIT.md): running one model on several devices.
+- [MOE-OFFLOAD](docs/MOE-OFFLOAD.md): expert homes, slots and the host tier of a mixture-of-experts model.
 - [PRECISION](docs/PRECISION.md): what each part computes in, and `--dtype`.
 - [SPECULATIVE](docs/SPECULATIVE.md): drafting and checkpoints.
 - [VISION](docs/VISION.md): image input.

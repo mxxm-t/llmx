@@ -126,7 +126,7 @@ List the cards; llmx splits the layers over them to fit:
 llmx serve model.gguf --device rocm:0,rocm:1 --api-key-file keys.txt
 ```
 
-For more speed on cards of the same kind, split every layer over a group of cards with `--tensor-width` ([MULTI-DEVICE](MULTI-DEVICE.md)):
+For more speed on cards of the same kind, split every layer over a group of cards with `--tensor-width` ([Several GPUs](SEVERAL-GPUS.md)):
 
 ```sh
 llmx serve model.gguf --device rocm:0,rocm:1 --tensor-width 2 --api-key-file keys.txt

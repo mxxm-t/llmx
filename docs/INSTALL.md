@@ -92,7 +92,7 @@ A GPU needs only its driver; llmx loads the GPU libraries when you first ask for
 | AMD, through ROCm | Windows, `-rocm` zip | The AMD display driver's HIP runtime; the zip ships no AMD library. Experimental. |
 
 To check that llmx sees a GPU, run a model on it with `--device vulkan:0` or `--device rocm:0` ([First run](USAGE.md)).
-Which backend suits which card is on the [README](../README.md#backends).
+Which backend suits which card is in [GPUs](GPUS.md#which-backend).
 
 ## Docker
 

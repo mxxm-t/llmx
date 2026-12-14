@@ -1,7 +1,7 @@
 # MoE offload: expert homes, a host tier and the host hand-off
 
 A mixture-of-experts model larger than its cards keeps part of its experts in host memory.
-To run one, see [CLI](CLI.md) (Expert offload); this page is the design record.
+To run one, see [MoE offload](EXPERT-OFFLOAD.md); this page is the design record.
 This page is the design for doing that at expert granularity with the host's work beside the cards', and the record of the steps built from it.
 It continues `--n-cpu-moe`, which keeps whole layers' experts on the CPU ([MULTI-DEVICE](MULTI-DEVICE.md), Expert tiers; [CLI](CLI.md)), and the device expert cache ([backends-expert_ring](src/backends-expert_ring.md)).
 ROCm is first; the interfaces are the GPU core's, so Vulkan and CUDA follow from the same owners.

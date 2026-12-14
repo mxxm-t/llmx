@@ -13,6 +13,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - User pages for running a server and keeping conversations ([SERVING](docs/SERVING.md), [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
 - User pages for installing llmx, a first run and choosing a model file ([INSTALL](docs/INSTALL.md), [USAGE](docs/USAGE.md), [MODELS](docs/MODELS.md)).
+- User pages for GPUs, several GPUs and MoE offload ([GPUS](docs/GPUS.md), [SEVERAL-GPUS](docs/SEVERAL-GPUS.md), [EXPERT-OFFLOAD](docs/EXPERT-OFFLOAD.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
 - `--expert-cache` without a profile fills its slots at load: 20% faster long prompts on four MI50s ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
@@ -331,7 +332,7 @@ The first release.
 
 - Downloads: a Linux tarball, a Windows zip and signed `SHA256SUMS` ([RELEASE](docs/RELEASE.md#what-a-release-holds)).
 - Docker images `0.2.0-vulkan` and `0.2.0-rocm7`, signed with cosign ([RELEASE](docs/RELEASE.md#the-images)).
-- CPU, Vulkan and ROCm backends; CUDA builds from source only ([README](README.md#backends)).
+- CPU, Vulkan and ROCm backends; CUDA builds from source only ([GPUs](docs/GPUS.md#which-backend)).
 - Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash models ([README](README.md#models)).
 - GGUF and safetensors files, and `llmx pull` to download from Hugging Face ([CLI](docs/CLI.md#llmx-pull)).
 - Weight formats from `F32` to the `IQ` and `TQ` families ([Models](docs/MODELS.md#weight-types)).

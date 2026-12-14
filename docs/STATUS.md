@@ -1,5 +1,16 @@
 # llmx - Development Status
 
+## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730)
+
+- **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.
+- **Done:** docs/GPUS.md, docs/SEVERAL-GPUS.md and docs/EXPERT-OFFLOAD.md; every command's output is unedited from runs on one and two MI50s at f9effbcde in the 0.3.0 `rocm7` and `vulkan` images, with Qwen3-14B Q8_0 and Qwen3.5-35B-A3B UD-Q8_K_XL.
+  The design records stay at MULTI-DEVICE.md, TENSOR-SPLIT.md and MOE-OFFLOAD.md, and point users to the new pages.
+  README.md's Backends and Several devices tables move to the new pages, and README, USAGE, INSTALL, MODELS and SERVING link them.
+  The speed figures on the pages were taken while the machine ran other jobs, and the pages say so and quote the 0.3.0 benchmark record for measured speeds.
+  Every GPU run was taken again with each container given only the render nodes its card lock held, with the host load and each card's clients logged every 5 s; no other client used the locked cards, and the pages carry those runs.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order: Precision, Faster replies and Images next.
+- **Gates:** docs and the docs check: the `docs` and `dead-code` components pass, the planted faults included; lands by fast-forward after docs/install-first-run-models.
+
 ## Install, first run and models user pages (2026-12-14, branch docs/install-first-run-models on docs/serving-pages 2beffb076)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.

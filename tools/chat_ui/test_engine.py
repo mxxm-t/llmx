@@ -168,6 +168,49 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.search_history(copy["id"], {"query": "mica"})
 
+    def test_first_and_last_exchange_in_history(self):
+        messages = []
+        for i in range(8):
+            for role, content in [('user', 'Write a haiku about winter'), ('assistant', 'Snowfall number ' + str(i))]:
+                j = len(messages)
+                messages.append(dict(id=str(j), parent_id=str(j-1) if j else None, role=role, content=content))
+        source = self.store.import_chat({"version": 1, "chat": {"active_leaf": "15"}, "messages": messages})
+        copy = self.store.import_chat({"version": 1, "messages": [],
+                                      "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}})
+        for query, n in [({"query": "haiku", "order": "first"}, 0), ({"query": "haiku", "order": "last"}, 7),
+                         ({"query": "Snowfall", "order": "first"}, 0), ({"query": "Snowfall", "order": "last"}, 7)]:
+            with self.subTest(query=query):
+                found = self.store.search_history(copy["id"], query)
+                self.assertEqual(found[-1], dict(role="assistant", excerpt="Snowfall number " + str(n)))
+                self.assertLessEqual(len(found), 2)
+        search = lambda **args: self.store.search_history(copy["id"], args)
+        self.assertEqual(search(query="first haiku"), [])
+        self.assertEqual(search(query="haiku"), search(query="haiku", order="recent"))
+        self.assertEqual(len(search(query="haiku")), 5)
+        for value in ("earliest", "wrong", "", True, None, []):
+            with self.assertRaises(ValueError):
+                search(query="haiku", order=value)
+
+    def test_literal_search_and_final_reply_after_a_tool(self):
+        messages = [
+            dict(id="a", role="user", content="First aid for a sprain?"),
+            dict(id="b", parent_id="a", role="assistant", content="", tool_calls=[
+                dict(id="tool1", name="lookup", arguments="{}", status="completed")]),
+            dict(id="c", parent_id="b", role="tool", content="private tool data", tool_call_id="tool1"),
+            dict(id="d", parent_id="c", role="assistant", content="Final answer after looking it up."),
+            dict(id="e", parent_id="d", role="user", content="Share your last name."),
+            dict(id="f", parent_id="e", role="assistant", content="Smith."),
+            dict(id="g", parent_id="f", role="user", content="Aid the team with a name."),
+        ]
+        source = self.store.import_chat({"version": 1, "chat": {"active_leaf": "g"}, "messages": messages})
+        copy = self.store.import_chat({"version": 1, "messages": [],
+                                      "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}})
+        for phrase, indices in [("first aid", (0, 3)), ("last name", (4, 5)), ("private tool data", ()),
+                                ("sprain", (0, 3)), ("team", (6,))]:
+            with self.subTest(phrase=phrase):
+                found = self.store.search_history(copy["id"], {"query": phrase})
+                self.assertEqual([x["excerpt"] for x in found], [messages[i]["content"] for i in indices])
+
     def test_history_search_limits_and_refuses_other_chats(self):
         for args in ({"query": ""}, {"query": " "}, {"query": "x" * 161}, {"query": 1},
                      {"query": "x", "chat_id": self.chat["id"]}, {"query": "x"}):

@@ -1,20 +1,20 @@
 # llmx - Development Status
 
-## Fast prompt KV index selection (2026-12-13, branch perf/kv-index-select-prompt on main 858d19dc2)
+## Fast prompt KV index selection (2026-12-13, branch perf/kv-index-select-prompt on main 858d19dc2; landed with land-20261214 by fast-forward)
 
 - **Goal.** Eliminate prompt KV index-selection overhead on sparse-attention Qwen4-35B-A3B prompts without changing selection order or spilling registers.
 - **Done.** Replaced `scan2`'s 16-barrier sweep with a 2-barrier wave scan, switched the LDS radix histogram to 3-pass 11-11-10 (2048 bins, 0B spill, `vgpr=36`) with register caching for `count <= 1024` and `uint4` output writes, skipped redundant sentinel zeroing in `f32.gpu`, and dispatched non-wide prompt chunks (`prows > kSelectRows`) in one launch in `backend_core.hpp` while leaving decode `coop` unchanged.
 - **Done.** Profiled `llmx_kv_index_select_coop` at `22.6x` faster (`27.87 -> 1.23 ms` at 4k; `55.57 -> ~2.4 ms` at 16k). Three rotated rounds of matched M/C/B on two MI50s (`tw2 --dtype int8 --ubatch 8192`, `M` base vs same-file `f32.gpu` control `C` vs candidate `B`) were 9/9 bit-exact (`fad9f8811129`): `pp8k` `3127.15 / 3121.60 -> 3153.41 tok/s` (`+0.84%` vs M, `+1.02%` vs C; won all 3 rounds), `b_pp512` `2400.90 / 2667.47 -> 2673.09 tok/s`, `b_tg64` `152.73 / 152.38 -> 153.49 tok/s` (`+0.50%` / `+0.73%`), `tg8k` `133.14 / 132.79 -> 128.36 tok/s` (32-token generate jitter; decode `b_tg64` won all 3 rounds).
 - **Verification.** 12-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code`, `docs` (0 findings) and MI50 `llmx-kv-selection-test --device rocm:0` (`2,230,964` checks) passed.
-- **Left.** Ready for landing.
-## Vectorized gated_delta_rule LDS and fused op/np loop (2026-12-13, branch perf/gated-delta-rule-ilp on main 858d19dc2)
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214).
+## Vectorized gated_delta_rule LDS and fused op/np loop (2026-12-13, branch perf/gated-delta-rule-ilp on main 858d19dc2; landed with land-20261214 by fast-forward)
 
 - **Goal.** Cut `llmx_gated_delta_rule` prompt time on Qwen3.5 and Qwen4-35B-A3B hybrid layers without changing floating-point order or spilling registers.
 - **Done.** Vectorized `kn`/`qn` LDS staging in `src/backends/gpu/kernels/f32.gpu` using `float4` loads/stores and fused the `op`/`np` inner loop across `ii=0..15` with exact summation order (`0` bytes scratch spill across all 12 ROCm targets).
 - **Done.** Profiled `llmx_gated_delta_rule` at `-10.1%` (`97.66 -> 87.82 ms` on 4k Qwen4-35B-A3B Q8_0 tw2). Three rotated rounds of matched M/C/B on two MI50s (`tw2 --dtype int8 --ubatch 8192`, `M` base vs same-file `f32.gpu` control `C` vs candidate `B`) were 9/9 bit-exact (`fad9f8811129`): `pp8k` `3076.28 / 3078.32 -> 3097.09 tok/s` (`+0.68%` vs M, `+0.61%` vs C; won all 3 rounds), `b_pp512` `2585.95 / 2586.55 -> 2604.37 tok/s` (`+0.71%` vs M, `+0.69%` vs C), `tg8k` `133.06 / 129.63 -> 132.22 tok/s`, `b_tg64` `153.35 / 153.84 -> 152.79 tok/s`.
 - **Verification.** 12-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code`, `docs` (0 findings) and MI50 `llmx-backend-rocm-test qwen35` (9,008,752 values, 488 bit-exact device runs) passed.
-- **Left.** Ready for landing.
-## Fast `llmx_moe_group` placement and `moe_tab_` reuse across unchanged routing ids (2026-12-13, branch perf/moe-group-fast on main 38342f90c)
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214).
+## Fast `llmx_moe_group` placement and `moe_tab_` reuse across unchanged routing ids (2026-12-13, branch perf/moe-group-fast on main 38342f90c; landed with land-20261214 by fast-forward)
 
 - **Goal:** cut `llmx_moe_group` overhead on routed MoE prompts (previously ~51 ms per 8192-row pass on Qwen4-35B-A3B Q8_0 across two MI50s) with identical grouping tables and order.
 - **Done:** added `moe_group_tab()` in `src/backends/gpu/backend_core.hpp` to reuse the grouped `moe_tab_` buffer across consecutive routed calls sharing unchanged `ids` (gate+up and down projections), invalidated alongside `forget_written()`/`forget_twins()` and preserved across `launch_writing()`/`take_twin_slot()`; replaced the 18-barrier per-256-entry placement loop in `src/backends/gpu/kernels/f32.gpu` (`llmx_moe_group`) with an aligned `uint4` histogram and 4-way wave-ballot placement (1 barrier per 1,024 entries), keeping byte-identical `tab` and `order`; added unit test in `tests/gpu_core.cpp` and documented in `docs/src/backends-gpu.md` and `CHANGELOG.md`.
@@ -38,8 +38,8 @@
   A named storage and the fit itself are unchanged, so no load is refused that loaded before.
 - **Test:** `placement` checks that a stated commit room holding the split keeps the table in host memory, and one holding the table alone reads it from its file with a reason naming the commit; the test commit does not compile on main, whose `plan_placement` has no commit room. It passes on the fix (WSL g++, 1359 checks).
 - **Hand check:** no hosted runner sits near a commit limit; the placement test holds the rule through the stated room.
-- **Left:** the automatic KV budget filled after the tables (`fill`) is not checked against the commit room; MSVC build, CTest and a box load of the fix are still to run.
-## CLI reference trim (2026-12-13, branch docs/cli-trim on docs/usage-restructure 8d3e98b07)
+- **Left:** the automatic KV budget filled after the tables (`fill`) is not checked against the commit room, and a box load of the fix is still to run; the MSVC build and Windows CTest pass in the gates of the stack it landed with (Landing stack land-20261214, below).
+## CLI reference trim (2026-12-13, branch docs/cli-trim on docs/usage-restructure 8d3e98b07; landed with land-20261214 by fast-forward)
 
 - **Goal:** docs/CLI.md reads as a reference: conventions, the option reference, the commands, then the topics, with design text in its owner docs and one table per fact.
 - **Done:** CLI.md is ordered that way and its above and below pointers follow the order; the image bounds move to VISION.md (13), the drafting rules to SPECULATIVE.md (13), the KV budget's fit to KV-CACHE.md (The KV budget), context overflow to SERVER.md, streaming experts for long prompts to MOE-OFFLOAD.md, and lookup storage's reasons to QWEN38-FLASH.md (3), each leaving a few lines and a link.
@@ -49,7 +49,7 @@
 - **Gotchas:** the moved text was moved, not rewritten; a lead sentence opens each moved section where it began mid-context.
 - **Gates:** docs and tests only: the `docs` and `dead-code` components; lands by fast-forward after PR 1099.
 
-## Usage guide and CLI reference (2026-12-13, branch docs/usage-restructure on land/stack191 858d19dc2)
+## Usage guide and CLI reference (2026-12-13, branch docs/usage-restructure on land/stack191 858d19dc2; landed with land-20261214 by fast-forward)
 
 - **Goal:** `docs/USAGE.md` was 1594 lines of flag detail and design; it becomes a task guide, with every command and flag in `docs/CLI.md` and the design in its owner docs.
 - **Done:** USAGE.md is a guide of 15 tasks with a command each; CLI.md holds the global conventions, an option reference generated from the help pages (flag, short form, default, meaning, commands), each command's section ending with the flags it takes, and the shared option sections, one sentence a line.
@@ -165,7 +165,7 @@
   | non-cached `tw2` control (`bench tg64`, `has_ring_ == false`) | 156.81 / 156.71 / 156.52 tok/s | -0.18% / -0.12% |
 
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
-## A build host without Python configures the GPU tests (2026-12-13, branch fix/tests-python-optional on main 38342f90c)
+## A build host without Python configures the GPU tests (2026-12-13, branch fix/tests-python-optional on main 38342f90c; landed with land-20261214 by fast-forward)
 
 - **Goal:** a ROCm or CUDA build with tests configures on a host without Python 3, as the Windows ROCm build host does; before, `find_package(Python3 ... REQUIRED)` for the compiled-code checks stopped the configure, so that host built from a hand-edited copy.
 - **Done:** `cmake/tests.cmake` looks for the interpreter once without requiring it; `cuda-sass`, `rocm-isa` and `rocm-isa-loops` are registered as before where it is found and as disabled tests where it is not, so CTest names them as not run.
@@ -738,7 +738,7 @@
   Cells with CPU layers swing with the host's other work on their cores: in three earlier rounds of 256 tokens on a busier host two cards at `--n-cpu-moe 2` decoded at 73.8, 69.3 and 70.7 for the base, 32.9, 69.7 and 51.6 for the change and 69.7, 69.1 and 73.6 for the control, and in the four rounds above the slowest of each arm, 62.3, 47.8 and 68.2, is a run whose cores others used for 25 to 56 s.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
-## A bound on packets in flight ends the ROCm hang at a full HIP ring (2026-12-13, branch fix/rocm-ring-full, measured on main 6d61e15ac)
+## A bound on packets in flight ends the ROCm hang at a full HIP ring (2026-12-13, branch fix/rocm-ring-full, measured on main 6d61e15ac; landed with land-20261214 by fast-forward)
 
 - **Goal:** llmx on ROCm never stops for good with the card at 100% and the host spinning in HIP.
 - **Done:** `GpuBackend::flush_own` counts the packets it issues and `pace` marks every 1024 with an event; before an op it waits on the oldest marks while more than half of `Api::kStreamPackets` is in flight (HIP 16384, CUDA 0, which compiles the bound away).
@@ -751,7 +751,7 @@
   Greedy ids: equal to the base in every `serve` request and in 14 of 14 repeated 512-token `generate` runs on two MI50s; one of the 3 timed fix runs of that cell gave other ids from the third token and did not repeat.
 - **Cause:** read from HIP's source and not proven: the graph launch of HIP 7.1 to 7.2.1 waits for ring room one slot looser than the single launch and reuses the slot the device released last.
   The measured dependence on graph launches and on other processes on the card fits it.
-- **Left:** the landing gates of the stack it lands with: CTest and the suite on a device, byte identity on the CPU and a device, the hosted run.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214).
 - **Gotchas:** a chunk behind a gate is issued without a wait inside it, so a single gated chunk of more than 8192 packets is not bounded.
   The built code of the timed fix differs from the landing commit in comments, tests and docs only.
 
@@ -2603,6 +2603,53 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261214 (2026-12-14, 16 commits on main 858d19dc2, lands by fast-forward)
+
+**What lands.** In order, each in its block above or in `docs/DEVICE-TUNING.md`: the HTTP API reference and the usage guide beside the CLI reference (PR 1099), the CLI reference trimmed to a reference (PR 1105), the fast-path wording of AGENTS.md, attention's kernel by shape and the form test (PR 1101), a build host without Python configures the GPU tests (PR 1087), lookup tables and the Windows commit (PR 1104), a bound on packets in flight that ends the ROCm hang at a full HIP ring (PR 1060), the fast `llmx_moe_group` placement with `moe_tab_` reuse (PR 1081), the vectorized `llmx_gated_delta_rule` (PR 1106), the fast prompt KV index selection (PR 1107) and the regenerated speed coverage matrix of `docs/DEVICE-TUNING.md`.
+This record is a 17th commit of Markdown only.
+The Q8_0 prompt tile padding and 8x4 dense half-wave layout (PR 1084) was in the stack and leaves it, since it slows a path main has: Qwen3-8B Q8_0 on one MI50 at int8 read a 512-token `bench` prompt at 1313.2 tok/s with it against main's 1369.0 (-4.1%) and at 1369.7 without it, 3 rotated rounds an arm, while it gave Qwen4-35B-A3B Q8_0 on two MI50s about 2.3% on its prompts (measured, the stack against the stack without it).
+Attention with terms by the row alone (PR 1103) was in the stack and leaves it for the same reason: Qwen3-8B Q8_0 on one MI50 at int8 decoded the `bench` 128 tokens after 512 at 87.60 tok/s with the stack against main's 88.39 (-0.9%), at 88.42 with the stack less that change and at 87.67 with the stack less the packets in flight bound (PR 1060), 3 rotated rounds an arm, medians, prompt rates level at 1347 to 1356 in every arm (measured).
+
+**Builds.** The code head is 4bbec72b4, the stack's code without PR 1084's commit and PR 1103's two.
+Every gate that change does not reach ran at 72d7854c1, the stack with it, from which 4bbec72b4 differs in `llmx_q8_0_tile8` and `llmx_q8_0_routed_tile8` of `src/backends/gpu/kernels/int16.gpu` and their line in `tests/data/rocm_loops.tsv`, in the terms attention builds of `src/backends/gpu/kernels/f32.gpu` and their choice in `src/backends/gpu/backend_core.hpp`, which are main's again, in their checks of `tests/backend_rocm.cpp`, `tests/inkling2_checks.hpp` and `tests/data/kernel_ops.txt`, and in Markdown; CTest on ROCm, the ROCm and Qwen4-35B-A3B greedy ids and the timing ran again at 4bbec72b4 (`llmx 0.3.0+g4bbec72b4051`).
+Main's arm is the build of c4fbdd36e, from which main 858d19dc2 differs in a check of `tests/load_progress.cpp` and Markdown.
+
+**Gates.** Greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| Qwen3-0.6B Q8_0 | CPU | f16 and f32 |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+
+The ROCm rows and the Qwen4-35B-A3B rows ran at 4bbec72b4 and the others at 72d7854c1.
+CTest passes 114 of 114 on ROCm at 4bbec72b4, and 128 of 128 on Vulkan and 99 of 99 in the CPU build at 72d7854c1, where the CPU suite passes its 57 components.
+The suite on ROCm passes as four parts on a card each at 72d7854c1, every skip listed, and `server` passes on `vulkan:0`.
+`backend-rocm plan` runs 34 of 35 exact rows with the generic path's bits; `prompt_tile:6`, the gfx12 matrix tile, is not asked of a wave64 device.
+On two MI50s `moe` passes, and `server` failed once at its tool messages check, the server exiting early after its unauthenticated 415 case; rerun three times an arm on two MI50s, rotated, it passes 3 of 3 on the stack and 3 of 3 on main, so the failure is recorded as a one-off.
+Hosted run 49197758731 of 4bbec72b4 is the landing gate.
+
+**Windows.** The Windows build at 72d7854c1 passes CTest 100 of 100 and, over the tree of 4bbec72b4, the `docs` and `dead-code` components, and its CPU suite passes 56 of 57 components; `reference-generator` fails with the same two errors on main 858d19dc2 on that machine (`HF indexer top-k no longer scores one query after its visible keys`, under transformers 5.4.0) and is main's.
+No Vulkan code changes, so the Radeon VII check does not apply.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated on one timing lane with other cards' work going on beside them, tok/s, medians; ids equal across the arms).
+
+| model and cell | devices | rounds an arm | pp main / stack | tg main / stack |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | 3 | 2137.3 / 2171.7 (+1.6%) | 149.3 / 149.4 (+0.1%) |
+| the same, 17449-token prompt | two, tensor width 2 | 2 | 2980.0 / 3089.0 (+3.7%) | 136.9 / 138.4 (+1.1%) |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 3 | 1349.0 / 1351.2 (+0.2%) | 88.4 / 88.4 (+0.1%) |
+| Qwen3.8-27B Q8_0, `bench`, 512 and 128 tokens | two, tensor width 2 | 2 | 758.9 / 760.3 (+0.2%) | 49.2 / 49.0 (-0.3%) |
+| Qwen4-35B-A3B Q8_0, `generate`, 7966-token prompt, `--cpu-moe --expert-cache 12G` on 4 logical CPUs | one | 2 | 109.8 / 112.4 | 6.2 / 5.9 |
+
+No cell was flagged busy at its idle gate; while the arms ran, the lane's CPUs were 45 to 81% idle, the run's own threads included.
+The last cell reads its experts from the files, and its rounds spread widely (main 84.9 and 134.7, stack 94.3 and 130.6 tok/s of prompt; main 5.4 and 6.9, stack 5.2 and 6.7 tok/s of decode), so it shows no change either way.
+The Qwen3.8-27B decode cell is 0.2 tok/s below main (-0.3%), where the stack with PR 1103 measured -0.1% and the land-20261213d stack +0.1% on the same cell; its rounds spread 0.1 tok/s an arm and no layout control ran for it, so it is recorded and not resolved.
+
+The first timing round of this stack ran its cells on another lane's CPUs, which a timing job of other work held, while it held its own lane's cards; its figures are not used, and the round above ran each cell on its own lane's CPUs with both of its cards locked.
 
 ## Landing stack land-20261213d (2026-12-13, 26 commits on main 38342f90c, lands by fast-forward)
 

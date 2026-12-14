@@ -101,13 +101,14 @@ Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx `0.3.0+g042e
 
 | Qwen3-14B Q8_0, one MI50 | Prompt, 512 tokens | Reply, 128 tokens |
 |---|---|---|
-| ROCm, `f16` (the default) | 520.1 tok/s | 41.0 +- 0.0 tok/s |
-| ROCm, `int8` | 811.4 tok/s | 49.0 +- 0.0 tok/s |
-| Vulkan, `f16` (the default) | 480.4 tok/s | 42.8 +- 0.0 tok/s |
-| Vulkan, `int8` | 793.1 tok/s | 43.7 +- 0.0 tok/s |
+| ROCm, `f16` (the default) | 511.3 tok/s | 41.5 +- 0.0 tok/s |
+| ROCm, `int8` | 797.5 tok/s | 48.9 +- 0.0 tok/s |
+| Vulkan, `f16` (the default) | 486.1 tok/s | 42.9 +- 0.0 tok/s |
+| Vulkan, `int8` | 774.0 tok/s | 43.8 +- 0.0 tok/s |
 
-Here `int8` read the prompt about 1.6 times as fast as `f16` through ROCm and replied 20 percent faster.
-The `f16` rows are the runs of [GPUs](GPUS.md); three of the four were taken on the same machine and version as above, the Vulkan `int8` row on an earlier build, `f9effbcde`, that did not land, and the host ran other jobs and its load was not recorded, so take them as a rough order.
+Here `int8` read the prompt about 1.6 times as fast as `f16` through ROCm and replied 18 percent faster.
+Each row is the median of three runs of its command on the same machine and version as above, taken with `llmx 0.3.0+g042e6c4a1824`, one MI50 at a time.
+The host ran other jobs, logged every 5 seconds over the twelve runs: a load average of 18 to 31 on its 16 threads, 3 to 11 threads busy, and processes other than llmx using 0.7 to 1.8 threads on average and at most 3.1, so take the rows as a rough order.
 Measured speeds for more models are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## What each value does

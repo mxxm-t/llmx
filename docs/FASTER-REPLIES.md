@@ -93,40 +93,40 @@ The reply is the correct edit, then some chatter up to the 256 tokens, the same 
 Its speed line:
 
 ```text
-tg: 256 tok, 4425 ms, 57.85 tok/s
+tg: 256 tok, 4869 ms, 52.57 tok/s
 ```
 
 and the speed line of the same command without `--drafter`:
 
 ```text
-tg: 256 tok, 11671 ms, 21.94 tok/s
+tg: 256 tok, 11074 ms, 23.12 tok/s
 ```
 
 Each drafter on the same card, in tokens a second of the reply, with the explanation prompt `prose.txt` beside the code edit:
 
 | `--drafter` | Code edit | Explanation |
 |---|---:|---:|
-| none | 21.94 tok/s | 23.13 tok/s |
-| `lookup` | 38.91 tok/s | not run |
-| `embedded` | 49.39 tok/s | not run |
-| `lookup,embedded` | 52.28 tok/s | 47.71 tok/s |
+| none | 23.12 tok/s | 23.22 tok/s |
+| `lookup` | 39.52 tok/s | not run |
+| `embedded` | 49.82 tok/s | not run |
+| `lookup,embedded` | 52.57 tok/s | 48.19 tok/s |
 | none, through Vulkan | 23.66 tok/s | not run |
-| `lookup,embedded`, through Vulkan | 55.51 tok/s | not run |
+| `lookup,embedded`, through Vulkan | 55.79 tok/s | not run |
 
 Lookup alone helps the code edit, which repeats the prompt, and the MTP block helps both; together they are fastest on the edit.
 With `--verbose`, `lookup,embedded` prints what each kept, the MTP block's drafts first and lookup's as `own drafts kept:`:
 
 ```text
-drafts kept: 31/34 28/33 24/33
-own drafts kept: 44/44 42/44 42/44
-verifies fed on the device: 34
+drafts kept: 31/39 24/38 21/38
+own drafts kept: 45/45 42/45 42/45
+verifies fed on the device: 39
 ```
 
-Lookup drafted 44 times and nearly every draft was kept; the MTP block drafted the other 34 times.
+Lookup drafted 45 times and nearly every draft was kept; the MTP block drafted the other 39 times.
 The last line counts the checks the card ran on drafts it made itself, without a round trip to the host.
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` image, apart from the figures the three runs above do not repeat, which an earlier build, `f9effbcde`, that did not land produced in the `rocm7` and `vulkan` images; each figure is one run.
-No other process used the card, but the host ran other jobs, at load averages of 30 to 45 on its 16 threads for the earlier build's runs and an unrecorded load for the others, so take the speeds as a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` and `vulkan` images; each figure is one run.
+No other process used the card, but the host ran other jobs, logged every 5 seconds over these runs at load averages of 20 to 40 on its 16 threads, with 3 to 11 threads busy and processes other than llmx using 0.1 to 1.2 threads on average and at most 2.6, so take the speeds as a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## A drafter file
 
@@ -145,16 +145,16 @@ A draft model, Qwen3.5-0.8B Q4_K_M beside Qwen3.5-9B Q4_K_M on the same card:
 ```
 
 ```text
-tg: 256 tok, 2219 ms, 115.37 tok/s
-drafts kept: 21/26 17/25 12/25
-own drafts kept: 45/45 43/45 42/45
+tg: 256 tok, 2078 ms, 123.18 tok/s
+drafts kept: 29/33 25/32 21/31
+own drafts kept: 45/46 43/46 42/46
 ```
 
 | Qwen3.5-9B Q4_K_M, `--drafter` | Code edit |
 |---|---:|
-| none | 87.95 tok/s |
-| `Qwen3.5-0.8B-Q4_K_M.gguf` | 110.76 tok/s |
-| `lookup,Qwen3.5-0.8B-Q4_K_M.gguf` | 115.37 tok/s |
+| none | 89.55 tok/s |
+| `Qwen3.5-0.8B-Q4_K_M.gguf` | 111.81 tok/s |
+| `lookup,Qwen3.5-0.8B-Q4_K_M.gguf` | 123.18 tok/s |
 
 The draft model must fit on the cards beside the model: with Qwen3.6-27B Q8_0 on one 32 GB card it did not (Common problems, below).
 
@@ -167,15 +167,15 @@ A DFlash2 file, beside Qwen3.8-27B Q8_0:
 Of its output, the speed and what was kept:
 
 ```text
-tg: 256 tok, 4796 ms, 53.38 tok/s
-drafts kept: 64/68 60/67 59/67
+tg: 256 tok, 4937 ms, 51.86 tok/s
+drafts kept: 67/69 59/68 56/68
 ```
 
 | Qwen3.8-27B Q8_0, `--drafter` | Code edit | Explanation |
 |---|---:|---:|
-| none | 23.09 tok/s | 23.16 tok/s |
-| `Qwen3.8-27B-DFlash2-Q8_0.gguf` | 53.38 tok/s | 44.53 tok/s |
-| `lookup,Qwen3.8-27B-DFlash2-Q8_0.gguf` | 54.38 tok/s | not run |
+| none | 23.13 tok/s | 23.19 tok/s |
+| `Qwen3.8-27B-DFlash2-Q8_0.gguf` | 51.86 tok/s | 44.91 tok/s |
+| `lookup,Qwen3.8-27B-DFlash2-Q8_0.gguf` | 55.65 tok/s | not run |
 
 ## In the server
 
@@ -223,19 +223,19 @@ jq -c .timings reply.json
 ```
 
 ```text
-{"cache_n":0,"prompt_n":220,"prompt_ms":952.384,"prompt_per_second":230.999,"predicted_n":193,"predicted_ms":3181.475,"predicted_per_second":60.664,"queued_ms":0.046,"prepared_ms":0.787,"steps":5,"verifies":49,"drafted":147,"kept":141,"pass_ms":60.028}
+{"cache_n":0,"prompt_n":221,"prompt_ms":982.31,"prompt_per_second":224.98,"predicted_n":193,"predicted_ms":3280.0,"predicted_per_second":58.841,"queued_ms":0.036,"prepared_ms":3.601,"steps":5,"verifies":49,"drafted":147,"kept":141,"pass_ms":61.887}
 ```
 
 The server prints the same as a line for each request:
 
 ```text
-request: 220 prompt tokens (0 reused), 194 generated, 1 ms preparing, 0 ms queued, 953 ms to first token, 60.7 tok/s, 5 steps, 49 verifies, 147 drafted, 141 kept, 60.03 ms a pass, eos
+request: 221 prompt tokens (0 reused), 194 generated, 4 ms preparing, 0 ms queued, 986 ms to first token, 58.8 tok/s, 5 steps, 49 verifies, 147 drafted, 141 kept, 61.89 ms a pass, eos
 ```
 
 The same server without `--drafter` gave the same reply with
 
 ```text
-request: 220 prompt tokens (0 reused), 194 generated, 1 ms preparing, 0 ms queued, 948 ms to first token, 22.9 tok/s, 195 steps, 0 verifies, 0 drafted, 0 kept, 43.38 ms a pass, eos
+request: 221 prompt tokens (0 reused), 194 generated, 1 ms preparing, 0 ms queued, 980 ms to first token, 16.7 tok/s, 195 steps, 0 verifies, 0 drafted, 0 kept, 59.54 ms a pass, eos
 ```
 
 `/v1/health` adds up the drafts of every request since the start, by position and by source:

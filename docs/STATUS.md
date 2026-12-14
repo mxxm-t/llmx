@@ -1,5 +1,16 @@
 # llmx - Development Status
 
+## Page-aligned ROCm kernels (2026-12-14, branch perf/kernel-page-align on main c07ef6d9f)
+
+- **Goal:** a kernel's speed does not depend on which other kernels its module holds, so removing `llmx_attention_terms_g3_512` (PR fix/terms-512-out) no longer costs Qwen3-8B decode 0.9% with no instruction of 8B's kernels changed.
+- **Done:** `LLMX_HIP_FLAGS` take `-falign-functions=4096`, `GPU_CODE_STOP` keeps an alignment of 4 so each stop stays at its kernel's end, and `rocm-isa` holds every kernel of the f32, int16 and int16dot modules on every built target to the page (fails on main: 324 of 339 f32 kernels on gfx906; passes on the aligned build).
+  Cause and figures: docs/DEVICE-TUNING.md, Kernel placement in the ROCm modules.
+  Qwen3-8B Q8_0, one MI50, int8, bench 512+128, five rotated rounds, tg128 median: main 88.36, aligned 88.97 tok/s (+0.69%), aligned without the 512 build 88.97; prompts level (1354.8 against 1355.5).
+  `rocm-isa` counts a row kernel's instructions within its symbol's size, since a symbol's disassembly runs on through the padding to the next page, and `tests/data/rocm_rows.tsv` is written again from a build of every target.
+  On main 412e7f47b against this change at e30132226, rotated rounds in one lane, tg median: Qwen3-8B Q8_0 one card 88.09 to 88.56 tok/s (+0.53%), Inkling-2-Mini Q8_0 tw2 98.26 to 98.05 (-0.21%), Qwen3.8-27B Q8_0 tw2 49.07 to 49.13 (+0.12%); greedy ids equal main's on Qwen3-8B and Inkling tw2 (old base bd8fc268e).
+- **Left:** the landing gates at the stack head; the rows record is written again there if another branch of the stack rewrites it.
+- **Gotchas:** the gfx906 code objects grow by 0.7 MB (f32), 1.6 MB (int16) and 1.8 MB (int16dot); a stop function without its own alignment would move to the next page and its prefetch would read the padding.
+
 ## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730; landed with land-20261214c by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.

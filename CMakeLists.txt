@@ -526,7 +526,8 @@ if(LLMX_HAS_BACKEND_ROCM)
     set(LLMX_ROCM_KERNELS f32 int16)
     set(LLMX_ROCM_OBJECTS)
     # Every kernel compiles without contraction, so a build of a body cannot fuse a product another build of it keeps apart; a fused multiply-add is written as fmaf (docs/src/backends-gpu.md).
-    set(LLMX_HIP_FLAGS -x hip -std=c++17 -O3 -ffp-contract=off --rocm-path=${LLMX_ROCM_ROOT} --cuda-device-only ${LLMX_ROCM_WINDOWS_FLAGS})
+    # Every kernel starts on a 4096-byte page of its own, so adding or removing one elsewhere does not move another within its page, which moved decode kernels' times (docs/ROCM.md).
+    set(LLMX_HIP_FLAGS -x hip -std=c++17 -O3 -ffp-contract=off -falign-functions=4096 --rocm-path=${LLMX_ROCM_ROOT} --cuda-device-only ${LLMX_ROCM_WINDOWS_FLAGS})
     foreach(kernel IN LISTS LLMX_ROCM_KERNELS)
         set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/${kernel}.hipfb)
         add_custom_command(OUTPUT ${bundle}

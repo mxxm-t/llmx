@@ -247,8 +247,9 @@ template <int N> __device__ __forceinline__ void store_vector(gpu_vector<N>* p, 
 #define GPU_CODE_PREFETCH(end, line, cap) GPU_CODE_PREFETCH_AT(".L" #end, line, cap)
 #define GPU_CODE_END(end) asm volatile(".L" #end ":")
 // The prefetch to the empty function GPU_CODE_STOP(stop) defines right after the kernel, for a kernel whose last statement is not its last code.
+// Its own alignment of 4 keeps it at the kernel's end under the build's page alignment of functions (LLMX_HIP_FLAGS).
 #define GPU_CODE_PREFETCH_TO(stop, line, cap) GPU_CODE_PREFETCH_AT(#stop, line, cap)
-#define GPU_CODE_STOP(stop) extern "C" __device__ __attribute__((visibility("hidden"), used, noinline)) void stop() {}
+#define GPU_CODE_STOP(stop) extern "C" __device__ __attribute__((visibility("hidden"), used, noinline, aligned(4))) void stop() {}
 __device__ __forceinline__ unsigned gpu_code_line(unsigned long long pc, int ahead, unsigned line, unsigned cap) {
     const long long span = (long long)ahead + (long long)(pc & 63ull);
     const unsigned lines = span <= 0 ? 0u : span >= 64ll * cap ? cap : (unsigned)(span / 64);

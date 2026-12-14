@@ -966,6 +966,16 @@ Those cells are in `docs/benchmarks/code-read-20260921/`; perturb the same file 
 Build identity alone moved 0.6B prefill -8.03% against -0.08% with both arms built from detached worktrees; build both arms the same way and record `--version`.
 On a multi-card machine, run ABCCBA with a same-file layout control and treat a 1-4% move as inside the band (D:2177).
 
+### Kernel placement in the ROCm modules (2026-12-14, branch perf/kernel-page-align on main bd8fc268e)
+
+The GPU modules had a layout band of their own: removing one unused f32 build, `llmx_attention_terms_g3_512`, cost Qwen3-8B Q8_0 decode 0.9% on one MI50 with no instruction of any kernel it runs changed.
+The module's symbol table and descriptors shrank, so `.text` and every f32 kernel moved 0xB00 bytes down, still on 256-byte boundaries; in a rocprofv3 kernel trace `llmx_rms_norm_16_twin8`, run twice a layer, went from 4.96 to 5.92-6.08 us a launch and `llmx_norm_rope_kv`, which then crossed a 4096-byte page, from 4.48 to 4.64 us.
+The ROCm build since starts every kernel on its own page (docs/src/backends-gpu.md, Kernel placement), so a kernel's place within its page no longer depends on the others; the trace put the norm at 4.3-4.8 us in both aligned builds.
+Qwen3-8B Q8_0, one MI50, int8, `bench --p 512 --n 128 --r 2`, five rotated rounds in one timing lane, tg128 median: main 88.36 tok/s, main without the build 87.59 (-0.87%), main aligned 88.97 (+0.69%), aligned without the build 88.97 (+0.69%); prompts 1354.8, 1354.6, 1355.5 and 1354.2 tok/s.
+Alignment removes the shift within a page but does not narrow the general layout band: a control with one unused build added moved decode -0.58 to +0.53% against main over five cells unaligned and -0.29 to -0.74% against the aligned build over two.
+On main 412e7f47b, five rotated rounds a cell (four for 27B), tg median, main against aligned: Qwen3-8B Q8_0 one card 88.09 and 88.56 (+0.53%), Inkling-2-Mini Q8_0 tw2 98.26 and 98.05 (-0.21%), Qwen3.8-27B Q8_0 tw2 49.07 and 49.13 (+0.12%).
+The gfx906 code objects grow from 4.58 to 5.29 MB (f32), 12.54 to 14.10 (int16) and 11.80 to 13.58 (int16dot).
+
 ### Contention
 
 tools/ab_runner.py flags a pair when either arm's whole-run CPU exceeds the session median by 25%, never drops it, and advances on mean and median paired ratio at least 0.97 with baseline wins under the binomial 5% threshold.

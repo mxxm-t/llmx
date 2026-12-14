@@ -233,6 +233,14 @@ The fused step (`exact_half`) reads the flag only once that ticket is done, neve
 With both copies exact, one decode row takes `llmx_moe_step_route_j4_bf16` and two or more Q8_0 grouped decode rows at routed width at most 256 take `llmx_moe_step_route_g_bf16`, the same builds over the BF16 decoder, whose decoded values and sums are the F32 builds', so their bits are too; every other path reads the F32 rows, and a write into a matrix with a copy throws.
 The `device N: ... marked matrices repacked in place` line counts copies with the repacks.
 
+## Kernel placement
+
+Every compiled HIP kernel starts on a 4096-byte boundary (`-falign-functions=4096` in `LLMX_HIP_FLAGS`, CMakeLists.txt), so a kernel added to or removed from a module does not move any other kernel within its page.
+Before, kernels sat on 256-byte boundaries one after another, and a change elsewhere in a module moved every later kernel, and with the module's symbol table every kernel, by some multiple of 256 bytes: removing one unused f32 build moved Qwen3-8B's decode norm from 4.96 to 6.0 us a launch on an MI50 with no instruction of it changed (docs/DEVICE-TUNING.md, Kernel placement).
+The stop functions of the code prefetch (Code prefetch, below) carry their own alignment of 4, so each still sits at its kernel's end.
+The aligned code objects are larger: on gfx906 the f32 module grows from 4.6 to 5.3 MB, the int16 module from 12.5 to 14.1 MB and the int16dot module from 11.8 to 13.6 MB.
+The CTest `rocm-isa` holds every kernel of the f32, int16 and int16dot modules on every built target to the boundary (docs/TESTS.md).
+
 ## Code prefetch
 
 A kernel that runs once a pass behind work that streams weights finds its own code in neither cache, and its first waves wait on instruction fetches from memory.

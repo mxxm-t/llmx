@@ -1200,19 +1200,23 @@ def rows_check(gen, bin_dir, tmp, built, write):
         print("FAIL %s: the module load is not written as this test reads it" % kernel_tables.CORE)
         return 1
     present = {b for b in MODULES.values() if os.path.exists(os.path.join(gen, b))}
-    cos, funcs = {}, {}
+    cos, funcs, ends = {}, {}, {}
     for t in built:
         for b in present:
             co = code_object(bin_dir, gen, b, t, tmp)
             if co:
                 cos[(b, t)] = co
                 sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-                funcs[(b, t)] = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
+                held = [f for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"]
+                funcs[(b, t)] = {f[-1] for f in held}
+                ends[(b, t)] = {f[-1]: int(f[1], 16) + int(f[2], 0) for f in held}
 
+    # A symbol's disassembly runs to the next symbol, so the alignment padding after a kernel is left out by its symbol size.
     def count(b, t, names):
         out = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + ",".join(names), cos[(b, t)]], capture_output=True, text=True, check=True).stdout
         parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", out, flags=re.M)
-        return {n: sum(1 for l in body.splitlines() if INS.match(l)) for n, body in zip(parts[1::2], parts[2::2])}
+        inside = lambda n, m: m and int(m.group(2), 16) < ends[(b, t)][n]
+        return {n: sum(1 for l in body.splitlines() if inside(n, INS.match(l))) for n, body in zip(parts[1::2], parts[2::2])}
     got, unseen = rows_record(tables, rule, funcs, present, built, count)
     comment = subprocess.run([tool("llvm-readelf"), "-p", ".comment", cos[("f32.hipfb", built[0])]], capture_output=True, text=True, check=True).stdout
     compiler = re.search(r"clang version [^\n]*", comment)

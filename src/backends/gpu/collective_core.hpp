@@ -288,8 +288,8 @@ public:
         for (size_t m = 0; m < members_.size(); ++m) members_[m]->summed_out_ = GpuBackend<Api>::f32(own[m]);
     }
 
-    // The striped sum (kernels/f32.gpu, group_sum_norm) over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
-    // Every member's twin must be of one class and all or none write half sums, so all launch or none and their records agree; the half flips as the shares' does.
+    // The striped sum (kernels/f32.gpu, group_sum_norm) under group_sum:0 over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
+    // Every member's twin must be of one class and every member's plan must pick the row, so all launch or none and their records agree; the half flips as the shares' does, and a gather names no row.
     bool sum_norm(const std::vector<Slice>& residual, size_t rows, size_t width, const EntryNorm& e) override {
         const size_t W = members_.size();
         if (residual.size() != W || rows > rows_ || width != width_ || (!e.gather && (e.w.size() != W || e.dst.size() != W)))
@@ -309,6 +309,11 @@ public:
             if (!l || (m && l != level)) return false;
             level = l;
         }
+        // Under --kernels generic the row is dead on every member, so the caller runs the chain: the sum, then the entry norm.
+        std::vector<typename GpuBackend<Api>::Ruled> rules(W);
+        const gpu_plan::Call call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, width, 0, W};
+        for (size_t m = 0; m < W && !e.gather; ++m)
+            if ((rules[m] = members_[m]->ask(gpu_plan::Op::group_sum, GpuBackend<Api>::kGroupSumPlan, call)).pick != gpu_plan::Pick::sum_norm) return false;
         for (size_t m = 0; m < W; ++m) {
             span(*residual[m].buffer, residual[m].offset * sizeof(float), size_mul(n, sizeof(float)));
             if (!e.gather) {
@@ -351,7 +356,7 @@ public:
                 const float* w = e.gather ? nullptr : GpuBackend<Api>::f32(e.w[m]);
                 const Args args(s.table[m], GpuBackend<Api>::f32(CSlice(partial(m))), GpuBackend<Api>::f32(residual[m]), y, w, (unsigned long long)width, (unsigned long long)rows,
                                 (unsigned long long)cap_, (int)W, (int)m, (e.gather ? 2 : 0) | (int)s.half << 2, timeout_[m], tick_[m], e.eps);
-                members_[m]->group_sum_norm(blocks, args, e.gather ? Slice{} : e.dst[m], rows, width, e.runs, level);
+                members_[m]->group_sum_norm(blocks, args, e.gather ? Slice{} : e.dst[m], rows, width, e.runs, level, members_[m]->took(rules[m]));
             }
             if (!held)
                 for (GpuBackend<Api>* b : members_) b->flush();

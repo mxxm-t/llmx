@@ -41,6 +41,7 @@ op | normed_product | Grouped norms each into an F32 product | rows=rows, nin=wi
 op | rope_kv | q's and k's norms and rotary positions with the KV write | rows=rows, nin=head width, nout=q and k heads
 op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary rows | rows=rows, nin=head width, nout=indexer head width or 0, cols=auxiliary width
 op | conv_ring | A ring convolution with its pending sum, the mix after it or a long view | rows=longest view, nin=channels, nout=mix queries, cols=views
+op | group_sum | A tensor group's striped sum with the next entry norm | rows=rows, nin=width, cols=members
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -107,6 +108,7 @@ pick | rope_write_aux | the same for the partial form, q read through its stride
 pick | ring_sum | the blocks push their channels of the pending whole sum to every peer and take the peers' into the input before the convolution reads it
 pick | ring_mix | a one-row convolution of whole 256-channel blocks, then the query mix of the rows it wrote after a grid barrier, in one launch
 pick | ring_parts | a thread a channel over parts of 8 rows of a view, a part's lags the input rows before it
+pick | sum_norm | member k adds its stripe of every member's partials into its residual, norms it with its twin and sends the twin stripe to every peer, in one launch
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -247,5 +249,4 @@ shape | Hyper-connections | the entry rule's own build, one row a launch, for Q8
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
 base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick
 base | Sums across a tensor group's cards | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | llmx_group_sum llmx_group_push llmx_group_take llmx_group_chain llmx_group_shares llmx_group_copies
-form | Sums across a tensor group's cards | the sum and the next norm, with its integer blocks, in one launch | llmx_group_sum_norm{16,8}
 base | Sums across a tensor group's cards | prepares the buffers and checks how the card adds | llmx_group_arm llmx_group_add_check

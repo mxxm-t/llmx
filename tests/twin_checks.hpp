@@ -221,6 +221,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::conv_ring, 0, {c(A, A, A, 1, 1024, 0, 1, WS), c(A, A, A, 2, 1032, 0, 1, WS)}, {c(A, A, A, 1, 1024, 2, 1, WS), c(A, A, A, 1, 1024, 0)}, "", "", "backend-rocm conv_sums"},
         {Op::conv_ring, 1, {c(A, A, A, 1, 1024, 2), c(A, A, A, 1, 2048, 4)}, {c(A, A, A, 2, 1024, 2), c(A, A, A, 1, 1024, 2, 2)}, "", ""},
         {Op::conv_ring, 2, {c(A, A, A, 128, 256, 0), c(A, A, A, 300, 1024, 0, 2), c(A, A, A, 513, 96, 0)}, {c(A, A, A, 127, 256, 0), c(A, A, A, 128, 256, 0, 1, WS)}, "", ""},
+        {Op::group_sum, 0, {c(A, A, A, 32, 4096, 0, 2), c(A, A, A, 512, 5120, 0, 4)}, {c(A, A, A, 32, 4096, 0, 1), c(A, A, A, 512, 5120, 0, 1)}, "", "", "backend-rocm striped_sums"},
     };
     return rows;
 }

@@ -399,6 +399,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_conv_ring_mix4` | a one-row convolution of whole 256-channel blocks, then the query mix of the rows it wrote after a grid barrier, in one launch | longest view 1, mix queries from 1, views 1 | exact | all |
 | `llmx_conv_ring_parts` | a thread a channel over parts of 8 rows of a view, a part's lags the input rows before it | not the convolution's input is a pending whole sum of its collective, longest view from 128, mix queries 0 | exact | all |
 
+### A tensor group's striped sum with the next entry norm (`group_sum`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_group_sum_norm16`<br>`llmx_group_sum_norm8` | member k adds its stripe of every member's partials into its residual, norms it with its twin and sends the twin stripe to every peer, in one launch | members from 2 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -614,4 +620,3 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_group_sum`<br>`llmx_group_push`<br>`llmx_group_take`<br>`llmx_group_chain`<br>`llmx_group_shares`<br>`llmx_group_copies` | own | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | all |
 | `llmx_group_arm`<br>`llmx_group_add_check` | own | prepares the buffers and checks how the card adds | all |
-| `llmx_group_sum_norm{16,8}` | build | the sum and the next norm, with its integer blocks, in one launch | all |

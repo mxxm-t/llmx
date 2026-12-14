@@ -7673,6 +7673,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::ring_mix, {kAnyT, kAnyT, kAnyT}, {kConvRingMix4 + 1}, 0, 0, 0, {1, 1}, {}, {1, ~0ull}, {1, 1}},
         {gpu_plan::Pick::ring_parts, {kAnyT, kAnyT, kAnyT}, {kConvRingParts + 1}, 0, gpu_plan::kWholeSum, 0, {kConvPartsFrom, ~0ull}, {}, {0, 0}},
     };
+    // A tensor group's striped sum with the next entry norm, a call's rows and width the sum's and its columns the members; the twin's class picks the build (group_sum_norm).
+    // Its twin, the sum and then the held norm, needs a collective, so backend-rocm's striped_sums holds it; crossover, widths, transport and the twin's class stay the collective's conditions (collective_core.hpp, sum_norm).
+    static constexpr gpu_plan::Row kGroupSumPlan[] = {
+        {gpu_plan::Pick::sum_norm, {kAnyT, kAnyT, kAnyT}, {kGroupSumNorm16 + 1, kGroupSumNorm8 + 1}, 0, 0, 0, {}, {}, {}, {2, ~0ull}},
+    };
     // q's and k's norm-ropes and the KV write in one launch, a block a (row, head) of heads up to a block wide, with the bits of the ops one at a time.
     static constexpr gpu_plan::Row kRopeKvPlan[] = {
         {gpu_plan::Pick::rope_write, {kAnyT, kAnyT, kAnyT}, {kNormRopeKv + 1}, 0, 0, 0, {}, {1, kThreads}},
@@ -7753,7 +7758,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
-        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f);
+        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {
@@ -8261,8 +8266,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (sums && tiles && flat) return 0;
         return (dtype == Dtype::int8 ? 2 : 1) | (sums && !flat ? 4 : 0);
     }
-    // A striped sum's kernel (kernels/f32.gpu, group_sum_norm), its twin at `level` (sum_norm_twin) appended to `args` and kept as the sole whole copy of dst's rows; a gather writes neither.
-    void group_sum_norm(unsigned blocks, Args args, Slice dst, size_t rows, size_t width, RowRuns runs, int level) {
+    // A striped sum's kernel (kernels/f32.gpu, group_sum_norm) under `rule`, its twin at `level` (sum_norm_twin) appended to `args` and kept as the sole whole copy of dst's rows; a gather writes neither and names no row.
+    void group_sum_norm(unsigned blocks, Args args, Slice dst, size_t rows, size_t width, RowRuns runs, int level, const Ruled& rule) {
         forget_twins();
         const size_t n = size_mul(rows, width);
         TwinOut t;
@@ -8277,7 +8282,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         args.put(t.map);
         const Kernel k = t.int8 ? kGroupSumNorm8 : kGroupSumNorm16;
         ++launched_[k];
-        issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelNames[k]);
+        issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelNames[k], 0, false, rule_of(k, rule));
         if (!dst.buffer) return;
         keep(t, f32(dst), n);
         sole_twin(CSlice(dst), n);

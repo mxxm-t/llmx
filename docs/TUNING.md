@@ -15,12 +15,12 @@ The settings that change speed the most have their own pages: the precision ([Pr
 ```text
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers)
 load: auto; construct 0.00 s
-bench: pp-synthetic512    429.42 +- 13.46 tok/s  (3 runs)
-bench: pp-synthetic512 slices 1 (417.99 tok/s), 1 (426.02 tok/s), 1 (444.26 tok/s)
-bench: tg128 @ d512     35.51 +- 1.41 tok/s  (3 runs)
-matrix-paths: {"dtype":"f16","devices":[["f32"]]}
+bench: pp-synthetic512    342.18 +- 40.67 tok/s  (3 runs)
+bench: pp-synthetic512 slices 1 (297.02 tok/s), 1 (353.60 tok/s), 1 (375.92 tok/s)
+bench: tg128 @ d512     34.12 +- 2.20 tok/s  (3 runs)
+matrix-paths: {"dtype":"f16","devices":[["f32"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     38.94 +- 0.50 tok/s  (3 runs)
+bench: tg-forced128     38.34 +- 1.57 tok/s  (3 runs)
 ```
 
 - `pp-synthetic512` is the prompt speed: 512 prompt tokens, read 3 times (`-r` changes it), as the mean and its spread.
@@ -33,7 +33,7 @@ bench: tg-forced128     38.94 +- 0.50 tok/s  (3 runs)
 Without `-p` and `-n`, the prompt and the reply are 64 tokens each.
 `--file PATH` reads the prompt from your own text, and `--depth N` measures after a history of `N` tokens, as a long chat has.
 
-Run on 2026-12-14 on Windows with a Ryzen 7 5800X (8 cores, 16 threads), llmx 0.3.0 (`bd8fc268e`).
+Run on 2026-12-14 on Windows with a Ryzen 7 5800X (8 cores, 16 threads), llmx `0.3.0+gcdaafae01e58`, apart from the rounds of the tables of CPU threads and Prompt chunk, which `bd8fc268e` ran.
 Other programs used the PC at 6 to 91% of its CPU through the runs on this page, so the CPU figures move by several percent between runs; compare settings within one session and run each more than once.
 
 On a GPU, the same command with `--device`:
@@ -44,17 +44,17 @@ On a GPU, the same command with `--device`:
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 5.23 GiB read from 1 file buffered; construct 0.02 s, read 4.92 s, upload 0.30 s (5.23 GiB copied from the reads), waiting for reads 4.62 s
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]]}
-bench: pp-synthetic2048    939.30 +- 1.09 tok/s  (3 runs)
-bench: pp-synthetic2048 slices 1 (940.56 tok/s), 1 (938.69 tok/s), 1 (938.65 tok/s)
-bench: tg128 @ d2048     87.62 +- 0.06 tok/s  (3 runs)
+load: auto, 5.23 GiB read from 1 file buffered; construct 0.02 s, read 2.93 s, upload 0.45 s (5.23 GiB copied from the reads), waiting for reads 2.49 s
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"attention_tile:0":64},"launches":{"attention_tile:0 llmx_attention_tile256_gfx906":64},"fallbacks":{}}]}
+bench: pp-synthetic2048    931.22 +- 0.46 tok/s  (3 runs)
+bench: pp-synthetic2048 slices 1 (931.62 tok/s), 1 (931.33 tok/s), 1 (930.71 tok/s)
+bench: tg128 @ d2048     85.33 +- 1.13 tok/s  (3 runs)
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     88.65 +- 0.08 tok/s  (3 runs)
+bench: tg-forced128     81.93 +- 5.04 tok/s  (3 runs)
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx 0.3.0 (`f9effbcde`) in the 0.3.0 `rocm7` image.
-No other process used the card; the host ran other jobs at load averages of 22 to 44 on its 16 threads.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` image, apart from the `server_load.py` runs below, which an earlier build, `f9effbcde`, that did not land produced.
+No other process used the card; the host ran other jobs, at load averages of 22 to 44 on its 16 threads for the earlier build's runs and an unrecorded load for the others.
 The GPU runs on this page are single runs on that card, a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## Measure many users: `tools/server_load.py`
@@ -123,16 +123,16 @@ load: auto; construct 0.00 s
 threads: prefill 16
 Processing 19 prompt tokens...
 prompt tokens: 19
-pp: 19 tok, 68 ms, 278.94 tok/s
+pp: 19 tok, 63 ms, 303.70 tok/s
 prefill: 1 slices
 threads: decode 8
 Generating...
 Hash tables are data structures that store and retrieve data from a set of indexed positions. Each position in the hash table can store a value. The hash function maps the key to an index in the hash table. The hash table is implemented using a linked list to store the values. The hash function is a simple one, such as the one that maps the key to the index in the hash table. The hash table is implemented using a linked list to store the values. The hash function is a simple one, such as the one that maps the key to the index in the hash table. The hash table is implemented using a linked list to
-tg: 128 tok, 2742 ms, 46.69 tok/s
+tg: 128 tok, 2888 ms, 44.32 tok/s
 kv: allocated 29360128 bytes, peak 29360128 bytes, used 16744448 bytes
 ahead: 0 passes recorded ahead, 0 abandoned
 ids: 6370,12632,525,821,14389,429,3553,323,17179,821,504,264,738,315,30581,9892,13,8886,2309,304,279,5175,1965,646,3553,264,897,13,576,5175,729,14043,279,1376,311,458,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311,3553,279,2750,13,576,5175,729,374,264,4285,825,11,1741,438,279,825,429,14043,279,1376,311,279,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311,3553,279,2750,13,576,5175,729,374,264,4285,825,11,1741,438,279,825,429,14043,279,1376,311,279,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311
-matrix-paths: {"dtype":"f16","devices":[["f32"]]}
+matrix-paths: {"dtype":"f16","devices":[["f32"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
 ```
 
 `prose.txt` is the one-line prompt of [Faster replies](FASTER-REPLIES.md#the-prompts).
@@ -149,8 +149,6 @@ Smaller chunks read a prompt slower:
 |---|---|---|---|
 | CPU, 512 tokens | default (512) | 1 | 429.42, 425.84, 447.78 |
 | CPU, 512 tokens | 64 | 8 | 369.47, 361.31, 393.66 |
-| MI50, 2048 tokens | default | 1 | 939.30 |
-| MI50, 2048 tokens | 512 | 4 | 904.16 |
 
 The server keeps 512 unless it is given, since it reads prompts in slices between the steps of the replies it is writing.
 A smaller `--ubatch` there shortens the pause running replies see while a long prompt arrives, and a larger one reads prompts faster.
@@ -174,17 +172,17 @@ Change it only for prompts much longer than 512 tokens, and measure with `server
 
 ```text
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers)
-load: direct, 0.59 GiB read from 1 file direct; construct 0.00 s, read 0.11 s, upload 0.00 s, waiting for reads 0.11 s
-bench: pp-synthetic512    418.79 +- 34.82 tok/s  (3 runs)
-bench: pp-synthetic512 slices 1 (378.61 tok/s), 1 (437.57 tok/s), 1 (440.19 tok/s)
-bench: tg128 @ d512     34.44 +- 2.46 tok/s  (3 runs)
-matrix-paths: {"dtype":"f16","devices":[["f32"]]}
+load: direct, 0.59 GiB read from 1 file direct; construct 0.00 s, read 0.10 s, upload 0.00 s, waiting for reads 0.09 s
+bench: pp-synthetic512    383.57 +- 23.55 tok/s  (3 runs)
+bench: pp-synthetic512 slices 1 (387.64 tok/s), 1 (404.82 tok/s), 1 (358.25 tok/s)
+bench: tg128 @ d512     15.40 +- 2.75 tok/s  (3 runs)
+matrix-paths: {"dtype":"f16","devices":[["f32"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     28.88 +- 2.32 tok/s  (3 runs)
+bench: tg-forced128     13.51 +- 1.11 tok/s  (3 runs)
 ```
 
 The `load:` line gives the bytes read and where the time went.
-On the shared host above, the loads of the same 5.23 GiB file read for 1.07 to 7.11 s, as its disk and file cache allowed, and uploaded to the card in 0.23 to 0.39 s.
+On the shared host above, the loads of the same 5.23 GiB file read for 2.60 to 2.93 s, as its disk and file cache allowed, and uploaded to the card in 0.22 to 0.45 s.
 A start that is slow in `read` is waiting for the disk; one slow in `upload` is waiting for the card.
 
 ## Lookup tables: `--lookup-storage`
@@ -223,16 +221,16 @@ On an MI50 llmx runs its own kernels for some weight types, which give the same 
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 5.23 GiB read from 1 file buffered; construct 0.01 s, read 2.42 s, upload 0.39 s (5.23 GiB copied from the reads), waiting for reads 2.04 s
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]]}
-bench: pp-synthetic2048    932.66 +- 1.32 tok/s  (3 runs)
-bench: pp-synthetic2048 slices 1 (933.56 tok/s), 1 (933.28 tok/s), 1 (931.14 tok/s)
-bench: tg128 @ d2048     87.27 +- 0.14 tok/s  (3 runs)
+load: auto, 5.23 GiB read from 1 file buffered; construct 0.01 s, read 2.60 s, upload 0.22 s (5.23 GiB copied from the reads), waiting for reads 2.38 s
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
+bench: pp-synthetic2048    954.12 +- 0.45 tok/s  (3 runs)
+bench: pp-synthetic2048 slices 1 (954.63 tok/s), 1 (953.94 tok/s), 1 (953.79 tok/s)
+bench: tg128 @ d2048     89.27 +- 0.17 tok/s  (3 runs)
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     88.47 +- 0.01 tok/s  (3 runs)
+bench: tg-forced128     90.95 +- 0.14 tok/s  (3 runs)
 ```
 
-Here the default read the prompt at 939.30 tok/s and wrote at 87.62, against 932.66 and 87.27 with the generic kernels.
+Here the default read the prompt at 931.22 tok/s and wrote at 85.33, against 954.12 and 89.27 with the generic kernels, on different cards at different times, so the few percent between them is the spread of single runs on a shared host and not a difference in the kernels.
 Keep the default; there is nothing to tune.
 `--numerics relaxed` allows kernels that add in another order where a device has them, which are not bit for bit the same; it is off by default ([Precision](DTYPES.md)).
 

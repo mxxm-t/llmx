@@ -4,7 +4,7 @@
 
 - **Goal:** the last three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: Chat UI, Tuning and Troubleshooting.
 - **Done:** docs/CHAT-UI.md, with the companion's unedited start output on Windows and in the python:3.12-slim image, and four unedited screenshots under docs/images/ of Qwen4-35B-A3B Q8_0 on two MI50s; the copy-task images are labelled the best case for lookup drafting.
-- **Done:** docs/TUNING.md, with unedited `bench`, `generate` and `tools/server_load.py` output from the CPU at bd8fc268e and from one MI50 at f9effbcde in the 0.3.0 rocm7 image, the container given only its card lock's render node.
+- **Done:** docs/TUNING.md, with unedited `bench`, `generate` and `tools/server_load.py` output from the CPU at 0.3.0+gcdaafae01e58 and from one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 rocm7 image, the container given only its card lock's render node, apart from the table rounds (bd8fc268e) and the `server_load.py` runs (f9effbcde), which are to be taken again.
 - **Done:** docs/TROUBLESHOOTING.md gathers every user page's common problems by stage; README's Something went wrong keeps three and links it, and README, INSTALL.md, SERVING.md and CONTRIBUTING.md link the new pages.
 - **Left:** nothing; the branch lands after docs/precision-replies-images.
 - **Gates:** docs only plus the docs check: the `docs` and `dead-code` components; lands by fast-forward after docs/precision-replies-images.

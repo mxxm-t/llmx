@@ -1,5 +1,14 @@
 # llmx - Development Status
 
+## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f)
+
+- **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.
+- **Done:** `VulkanBackend::generic_kernels` writes one note on stderr when turned on, since no Vulkan choice has a generic switch; `relaxed_numerics` writes one where the profile does not set `prefer_matrix`, the only Vulkan devices with relaxed tiles. `tests/cli.py` (`check_vulkan_notes`) expects each note once on one configured Vulkan device and none without the flags, and `tests/flags.py` reads a run without that note, so a flag that changes nothing still equals its base. CLI, print_usage, VULKAN, the backend and Vulkan source pages and CHANGELOG say it.
+- **Gates:** Vulkan host code, no kernel or launch change. On one MI50 (RADV) `cli` and `flags` pass at this commit and `cli` fails on main c07ef6d9f, as its new check expects; on the Radeon VII (Windows, AMD driver) `cli` and `flags` pass; `dead-code` and `docs` pass on this tree.
+  Timing on one MI50 under Vulkan, 3 rounds rotated with main and a layout control of main, medians: Qwen3-0.6B Q8_0 reads a 512-token prompt at 8793 tok/s against main's 8780 (+0.14%) and decodes at 372.0 against 371.4 (+0.18%); Qwen3.5-0.8B Q4_K_M at 7102 against 7097 (+0.07%) and 332.8 against 330.8 (+0.61%); after a 16384-token prompt it reads at 4548 against 4538 (+0.23%) and decodes at 273.9 against 272.4 (+0.58%) over 5 rounds; the control's band is -1.95 to +0.86%.
+  Lands by fast-forward, first of the two F10 branches; F10's large part (Vulkan's choices as plan rows with their twins, so `--kernels generic` takes effect) is refactor/vulkan-plan.
+- **Gotchas:** The notes are printed by the backend, once per backend, so a device list prints one per Vulkan device.
+
 ## Producer twin tests (2026-12-15, branch kplan/producer-tests on kplan/tile-mix caacbe80b)
 
 - **Goal:** F7d's last step, in place of #37: the producers that also write their output's twin stay the ops' own kernels under `--kernels generic`, so the tests hold them instead of plan rows.

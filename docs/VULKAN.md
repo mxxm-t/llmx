@@ -933,6 +933,8 @@ A routed layer (`qwen3moe`) applies the router matmul, routing, gate and up proj
 `--device cpu` is the default and `--device vulkan:N` selects a device, as `docs/CLI.md` and `print_usage` give it.
 `llmx info` gains nothing, and no command lists the devices.
 `--threads` keeps its CPU meaning and does nothing for a Vulkan device unless experts run on the CPU beside it, which the usage text says.
+A Vulkan device chooses its kernels on its own: no Vulkan choice is a row of the kernel plan (`docs/KERNELS.md`), so `--kernels generic` changes nothing on it and says so once on stderr.
+`--numerics relaxed` takes the matrix unit's routed Q4_K and Q6_K prompt tiles (`docs/PRECISION.md`, section 9b) on a device that has them, such as an R9700, and on any other Vulkan device changes nothing and says so once.
 
 ## Gates
 

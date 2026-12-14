@@ -272,13 +272,17 @@ def registry_names():
     return set(re.findall(r'^\s*\{"([a-z0-9_-]+)"', table, re.M))
 
 
+NOTHING_NOTE = re.compile(r"note: --(kernels generic|numerics relaxed) changes nothing on ")
+
+
 def norm(text):
     """The lines of a run with its times, rates, progress, the probe lines of a device's queue and the kernel plan's record in matrix-paths left out.
     The record names the rows a flag such as --kernels or --numerics makes live, which the run's ids and matrix paths already compare."""
     out = []
     for line in text.splitlines():
         line = re.sub(r"(Loading tensor data: [0-9% ]*)+", "", line).strip()
-        if not line or line.startswith("queue:"):
+        # A flag that changes nothing on a device says so once; cli checks that note (check_vulkan_notes), and the run is otherwise the base's.
+        if not line or line.startswith("queue:") or NOTHING_NOTE.match(line):
             continue
         if line.startswith("matrix-paths: "):
             record = json.loads(line[len("matrix-paths: "):])

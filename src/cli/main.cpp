@@ -2390,10 +2390,12 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          memory in place, auto tries device first. Independent of --load-mode.\n"
             << "  --load-mode M           How weights are read: auto, mapped or direct (default: " << infer::load_mode_name(defaults.load_mode) << ")\n"
             << "  --kernels K             default or generic: generic runs the generic kernels on every device in place\n"
-            << "                          of its kernel set, the reference; both give the same bits (default: default)\n"
+            << "                          of its kernel set, the reference; both give the same bits (default: default);\n"
+            << "                          a Vulkan device has no generic switch and says so\n"
             << "  --numerics WHICH        exact or relaxed: exact (default) keeps the reference sum order bit for bit;\n"
             << "                          relaxed enables reordered prompt tiles with their own frozen HF budget and,\n"
-            << "                          on an R9700 under Vulkan, routed Q4_K and all Q6_K prompts on the matrix unit\n"
+            << "                          on an R9700 under Vulkan, routed Q4_K and all Q6_K prompts on the matrix unit;\n"
+            << "                          another Vulkan device has no relaxed path and says so\n"
             << "\nA count of tokens may end in k (1024) or m (1048576), as in 32k.\n";
     };
     if (command == "chat" || command == "generate") {

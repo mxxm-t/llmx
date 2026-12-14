@@ -1927,7 +1927,16 @@ public:
     void external_ownership(Buffer& buffer, size_t offset, size_t bytes, bool acquire);
     size_t decode_columns() const override;
 
-    void relaxed_numerics(bool on) override { relaxed_ = on; }
+    // Vulkan's kernel choices have no generic switch, and only a device with the matrix tiles has a relaxed path, so a flag that changes nothing says so once (docs/VULKAN.md).
+    void generic_kernels(bool on) override {
+        if (on && !noted_generic_) core::note("note: --kernels generic changes nothing on Vulkan device %s, whose kernel choices have no generic switch", dev_->caps.device.c_str());
+        noted_generic_ = noted_generic_ || on;
+    }
+    void relaxed_numerics(bool on) override {
+        relaxed_ = on;
+        if (on && !dev_->profile.prefer_matrix && !noted_relaxed_) core::note("note: --numerics relaxed changes nothing on Vulkan device %s, which has no relaxed path", dev_->caps.device.c_str());
+        noted_relaxed_ = noted_relaxed_ || on;
+    }
 
     // Barriers are left out while unordered, and one orders all of it against what follows once it ends.
     void unordered(bool on) override {
@@ -3351,6 +3360,7 @@ private:
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
     bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts and Q6_K prompts may take the cooperative-matrix tile
+    bool noted_generic_ = false, noted_relaxed_ = false;   // whether the note of a flag that changes nothing here was written
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.

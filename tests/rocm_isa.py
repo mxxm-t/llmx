@@ -17,6 +17,8 @@ KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
+# Every compiled kernel starts on a page of its own (LLMX_HIP_FLAGS), so a kernel added or removed elsewhere does not move it within its page.
+KERNEL_ALIGN = 4096
 WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The lt8 tile reads the Q4_K repack, which only wave64 targets build.
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
@@ -217,6 +219,21 @@ def unbundle(bin_dir, bundle, target, out):
         return False
     run("--unbundle", "--targets=" + triple, "--output=" + out)
     return True
+
+
+def entry_finding(sym):
+    """None when every kernel of a code object, a FUNC symbol with a descriptor, starts on a KERNEL_ALIGN boundary, else what is wrong."""
+    names = {l.split()[-1] for l in sym.splitlines() if l.split()}
+    kernels = {(f[-1], int(f[1], 16)) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and f[-1] + ".kd" in names}
+    bad = sorted(n for n, a in kernels if a % KERNEL_ALIGN)
+    return "%d of %d kernels off a %d-byte boundary, first %s" % (len(bad), len(kernels), KERNEL_ALIGN, bad[0]) if bad else None if kernels else "no kernels"
+
+
+def read_entries(sym, where):
+    """1 when entry_finding finds a fault, printing the result either way."""
+    why = entry_finding(sym)
+    print("%s %s %s" % ("FAIL" if why else "PASS", where, why or "every kernel on a %d-byte boundary" % KERNEL_ALIGN))
+    return why is not None
 
 
 def prefetch_finding(dis, start, size, slack=END_SLACK):
@@ -665,6 +682,10 @@ def planted():
         "good": (good, False),
     }
     bad = []
+    sym = lambda a: "   1: %016x   100 FUNC GLOBAL PROTECTED 7 k\n   2: %016x    64 OBJECT GLOBAL PROTECTED 6 k.kd\n   3: %016x     8 FUNC LOCAL HIDDEN 7 k_stop\n" % (a, a, a + 0x2004)
+    for name, text, fails in (("entry page", sym(0x2000), False), ("entry 256", sym(0x2100), True), ("entry none", "", True)):
+        if (entry_finding(text) is not None) != fails:
+            bad.append(name)
     for name, (text, fails) in cases.items():
         if (prefetch_finding(text, start, size) is not None) != fails:
             bad.append(name)
@@ -1265,6 +1286,7 @@ def main():
         co = os.path.join(tmp.name, t + ".co")
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+        fails += read_entries(sym, t + " f32.hipfb")
         prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_TARGETS)]
         row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_TARGETS else []
         # A target of 32-lane waves builds no one-row step.
@@ -1291,6 +1313,7 @@ def main():
                     fails += 1
                 continue
             msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
+            fails += read_entries(msym, t + " " + file)
             for kernel in tile_kernels(t):
                 fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
         for kernel, want in WIDTHS.items():

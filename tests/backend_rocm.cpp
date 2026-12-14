@@ -2014,42 +2014,102 @@ void nvfp4_scales(Backend& g, Backend& c) {
     profile.prompt_rows_below = keep;
 }
 
+// Exercise a partial group, a full group, the neighboring widths and a pair shaped like a single down projection.
+void paired_q8_experts(Backend& g) {
+    const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
+    struct Shape { size_t rows, nin, gate, up; };
+    for (const auto [rows, nin, gate, up] : {Shape{2, 2048, 256, 256}, {3, 2048, 256, 256}, {4, 2048, 256, 256}, {5, 2048, 256, 256}, {9, 2048, 256, 256},
+                                            {3, 2016, 256, 256}, {3, 2080, 256, 256}, {3, 2048, 255, 257}, {3, 256, 1024, 1024}}) {
+        std::vector<uint32_t> ids;
+        std::vector<RowRun> runs;
+        for (size_t r = 0; r < rows; ++r) {
+            ids.insert(ids.end(), {uint32_t(r % 4), uint32_t((r + 1) % 4)});
+            runs.push_back({r + 1, 1});
+        }
+        const bool window = rows == 4;
+        const size_t ag = gate + (window ? 3 : 0), bu = up + (window ? 5 : 0);
+        const auto a = q8_matrix(nin, ag * 4, 811), b = q8_matrix(nin, bu * 4, 812);
+        const auto input = row_classes::values(nin * rows, 813);
+        const std::vector<float> weights(ids.size(), 0.5f);
+        auto wa = g.adopt(a.data(), a.size()), wb = g.adopt(b.data(), b.size());
+        auto x = g.adopt(input.data(), input.size() * sizeof(float)), id = g.adopt(ids.data(), ids.size() * sizeof(uint32_t)), wt = g.adopt(weights.data(), weights.size() * sizeof(float));
+        const Backend::Routing routing{{id.get(), 0}, {wt.get(), 0}, 2, 4};
+        const auto run = [&](bool generic) {
+            g.generic_kernels(generic);
+            auto ya = g.alloc(ids.size() * gate * sizeof(float)), yb = g.alloc(ids.size() * up * sizeof(float));
+            Projection pa{{quant::GGML_TYPE_Q8_0, {wa.get(), 0}}, {ya.get(), 0}, gate}, pb{{quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {yb.get(), 0}, up};
+            if (window) {
+                pa.first = 1, pa.pitch = ag;
+                pb.first = 2, pb.pitch = bu;
+            }
+            rocm_take_launches(g);
+            (void)g.take_kernel_paths();
+            g.matmul_experts({pa, pb}, {x.get(), 0}, nin, rows, routing, {runs.data(), rows}, Dtype::f16);
+            const auto ran = rocm_take_launches(g);
+            const auto record = g.take_kernel_paths();
+            const auto& paths = record.launches;
+            const bool pair = !generic && gfx906 && rows >= 3 && rows <= 4 && nin == 2048 && gate == 256 && up == 256;
+            require(ran.count("llmx_q8_0_routed16_pair") == size_t(pair), "Q8_0 paired gate and up dispatch");
+            require(pair ? paths == std::map<std::string, size_t>{{"routed_rows:8 llmx_q8_0_routed16_pair", 1}} : paths.empty(), "Q8_0 paired rule");
+            const bool fallback = !generic && gfx906 && !pair && nin == 2048 && gate == 256 && up == 256;
+            require(fallback ? record.fallbacks == std::map<std::string, size_t>{{"pair_group", 1}} : record.fallbacks.empty(), "Q8_0 paired group fallback");
+            auto values = read(g, *ya, ids.size() * gate);
+            const auto other = read(g, *yb, ids.size() * up);
+            values.insert(values.end(), other.begin(), other.end());
+            return values;
+        };
+        const auto reference = run(true);
+        require(same(reference, run(false)), "Q8_0 paired gate and up match the ordinary launches");
+    }
+}
+
 // Each expert reads its own input row. Only the 256 by 2048 projection takes the gfx906 kernel.
 void short_q8_down(Backend& g) {
     const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
-    const uint32_t ids[] = {2, 0, 3, 1};
-    const float weights[] = {0.5f, -0.25f, 0.125f, 0.375f};
-    auto id = g.adopt(ids, sizeof(ids)), wt = g.adopt(weights, sizeof(weights));
-    const Backend::Routing routing{{id.get(), 0}, {wt.get(), 0}, 4, 4};
-    const RowRun one[] = {{1, 1}};
-    struct Shape { size_t nin, nout; };
-    for (const auto [nin, nout] : {Shape{224, 2048}, {256, 2047}, {256, 2048}, {256, 2049}, {288, 2048}}) {
-        const auto matrix = q8_matrix(nin, nout * 4, 731);
-        const auto input = row_classes::values(nin * 4, 732);
-        const std::vector<float> zero(nout);
-        auto w = g.adopt(matrix.data(), matrix.size()), x = g.adopt(input.data(), input.size() * sizeof(float));
-        auto z = g.adopt(zero.data(), nout * sizeof(float));
-        const auto run = [&](bool generic) {
-            g.generic_kernels(generic);
-            auto y = g.alloc(nout * sizeof(float));
-            rocm_take_launches(g);
-            (void)g.take_kernel_paths();
-            g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, routing, {one, 1}, Dtype::f16, z.get());
-            const auto ran = rocm_take_launches(g);
-            const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
-            std::map<std::string, size_t> rows;
-            if (halves)
-                rows["routed_rows:0 llmx_q8_0_routed16_short"] = 1;
-            if (!generic && nout % 4 == 0)
-                rows["moe_combine:0 llmx_moe_combine4"] = 1;
-            const backend::KernelPaths record = g.take_kernel_paths();
-            require(record.fallbacks.empty() && record.launches == rows, "only the short Q8_0 down launch and the four-wide combine record their plan rows");
-            require(ran.count("llmx_q8_0_routed16_short") == size_t(halves) && ran.count("llmx_q8_0_routed16") == size_t(!halves),
-                    "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout));
-            return read(g, *y, nout);
-        };
-        const auto reference = run(true);
-        require(same(reference, run(false)), "Q8_0 down keeps the generic sum and output bits");
+    // Each run is short enough for the row kernel. Together they cross the grouping threshold and both width changes.
+    for (size_t rows : {1u, 2u, 3u, 4u, 5u, 8u, 9u}) {
+        std::vector<uint32_t> ids;
+        std::vector<float> weights;
+        std::vector<RowRun> runs;
+        for (size_t r = 0; r < rows; ++r) {
+            ids.insert(ids.end(), {2, 0, 3, 1});
+            weights.insert(weights.end(), {0.5f, -0.25f, 0.125f, 0.375f});
+            runs.push_back({r + 1, 1});
+        }
+        auto id = g.adopt(ids.data(), ids.size() * sizeof(uint32_t)), wt = g.adopt(weights.data(), weights.size() * sizeof(float));
+        const Backend::Routing routing{{id.get(), 0}, {wt.get(), 0}, 4, 4};
+        const std::string group = rows == 1 ? "" : rows <= 2 ? "_g2" : rows <= 4 ? "_g4" : "_g8";
+        const std::string short_name = "llmx_q8_0_routed16_short" + group, base = "llmx_q8_0_routed16" + group;
+        struct Shape { size_t nin, nout; };
+        for (const auto [nin, nout] : {Shape{224, 2048}, {256, 2047}, {256, 2048}, {256, 2049}, {288, 2048}}) {
+            const auto matrix = q8_matrix(nin, nout * 4, 731);
+            const auto input = row_classes::values(nin * 4 * rows, 732);
+            const std::vector<float> zero(nout);
+            auto w = g.adopt(matrix.data(), matrix.size()), x = g.adopt(input.data(), input.size() * sizeof(float));
+            auto z = g.adopt(zero.data(), nout * sizeof(float));
+            const auto run = [&](bool generic) {
+                g.generic_kernels(generic);
+                auto y = g.alloc(rows * nout * sizeof(float));
+                rocm_take_launches(g);
+                (void)g.take_kernel_paths();
+                g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {runs.data(), rows}, Dtype::f16, z.get());
+                const auto ran = rocm_take_launches(g);
+                const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
+                const auto record = g.take_kernel_paths();
+                std::map<std::string, size_t> want;
+                if (halves)
+                    want["routed_rows:0 " + short_name] = 1;
+                if (!generic && nout % 4 == 0)
+                    want["moe_combine:0 llmx_moe_combine4"] = 1;
+                require(record.fallbacks.empty(), "Q8_0 short product records no fallback");
+                require(record.launches == want, "only the short Q8_0 down launch and the four-wide combine record their plan rows");
+                require(ran.count(short_name) == size_t(halves) && ran.count(base) == size_t(!halves),
+                        "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout) + group);
+                return read(g, *y, rows * nout);
+            };
+            const auto reference = run(true);
+            require(same(reference, run(false)), "Q8_0 down keeps the generic sum and output bits");
+        }
     }
 }
 
@@ -2107,7 +2167,7 @@ void skew_q8_down(Backend& g) {
                                  routing, {runs.data(), count}, Dtype::f16, z.get());
             const auto ran = rocm_take_launches(g);
             const std::string group = total < 320 ? "" : total <= 512 ? "_g2" : total <= 1024 ? "_g4" : "_g8";
-            const std::string which = !generic && gfx906 && group.empty() ? "_short" : "";
+            const std::string which = !generic && gfx906 ? "_short" : "";
             require(ran.count("llmx_q8_0_routed16" + which + group) == 1, "skew reader at " + std::to_string(total));
             return read(g, *y, count * nout);
         };
@@ -3766,6 +3826,49 @@ void moe_grouped_q8_bits(Backend& g) {
                 require(same(read(g, *o[0].sup, rows * ff), read(g, *o[a].sup, rows * ff)), "grouped sup matches base, " + of);
                 require(same(read(g, *o[0].sact, rows * ff), read(g, *o[a].sact, rows * ff)), "grouped sact matches base, " + of);
                 require(same(read(g, *o[0].y, rows * nin), read(g, *o[a].y, rows * nin)), "grouped y matches base, " + of);
+            }
+        }
+    }
+}
+
+// Three projections straddle four-row waves and the last workgroup. Each column must agree with its own single-row call.
+void wide_q8_rows_bits(Backend& g) {
+    const auto& caps = rocm_caps(g);
+    // On wave64 each block covers 16 outputs. Exercise both a full group of 16 blocks and a partial group.
+    const size_t edge = size_t(4) * rocm_profile(g).row_four_waves_per_cu * caps.compute_units;
+    const size_t full = (edge / 256 + 1) * 256;
+    for (size_t nin : {size_t(288), size_t(2048)}) {
+        const size_t total = nin == 288 ? full + 1 : full - 1;
+        const size_t widths[] = {17, 31, total - 48};
+        const auto x = row_classes::values(17 * nin, uint32_t(nin + 9));
+        auto xb = g.adopt(x.data(), x.size() * sizeof(float));
+        BufferPtr w[3], y[3], ref[3];
+        for (size_t j = 0; j < 3; ++j) {
+            const auto bytes = q8_matrix(nin, widths[j], uint32_t(nin + j));
+            w[j] = g.adopt(bytes.data(), bytes.size());
+            y[j] = g.alloc(18 * widths[j] * sizeof(float));
+            ref[j] = g.alloc(17 * widths[j] * sizeof(float));
+            for (size_t r = 0; r < 17; ++r)
+                g.matmul({quant::GGML_TYPE_Q8_0, {w[j].get(), 0}}, {xb.get(), r * nin}, {ref[j].get(), r * widths[j]}, nin, widths[j], 1, {}, Dtype::f16);
+        }
+        const auto proj = [&](size_t j) { return Projection{{quant::GGML_TYPE_Q8_0, {w[j].get(), 0}}, {y[j].get(), 0}, widths[j]}; };
+        RowRun runs[17];
+        for (size_t r = 0; r < 17; ++r) runs[r] = {r + 1, 1};
+        const std::vector<float> sentinel(18 * std::max(widths[1], widths[2]), -1234567.0f);
+        for (size_t rows = 8; rows <= 17; ++rows) {
+            for (size_t j = 0; j < 3; ++j) g.write(*y[j], 0, sentinel.data(), 18 * widths[j] * sizeof(float));
+            rocm_take_launches(g);
+            g.matmul_group({proj(0), proj(1), proj(2)}, {xb.get(), 0}, nin, rows, {runs, rows}, Dtype::f16);
+            const auto calls = rocm_take_launches(g);
+            const std::string at = std::to_string(nin) + " inputs and " + std::to_string(rows) + " columns";
+            // At 17 the first launch takes 16 and the last takes one.
+            const bool split = caps.subgroup_size == 64 && rows >= 9;
+            require(calls.count("llmx_q8_0_rows16_16_r4") == size_t(split), "Q8_0 wide four-row launch at " + at);
+            require(calls.count("llmx_q8_0_rows16_16") == size_t(rows > 8 && !split), "Q8_0 wide two-row launch at " + at);
+            for (size_t j = 0; j < 3; ++j) {
+                auto want = read(g, *ref[j], widths[j] * rows);
+                want.resize(18 * widths[j], sentinel.front());
+                require(same(read(g, *y[j], want.size()), want), "Q8_0 projection or tail " + std::to_string(j) + " differs at " + at);
             }
         }
     }
@@ -9701,9 +9804,10 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm moe: FAIL\n" : "backend-rocm moe: PASS\n");
             return failures ? 1 : 0;
         }
-        // `pair` runs only the one-column group pair launch's check.
+        // `pair` checks the one-column pair launch and the wide Q8_0 row groups.
         if (argc > 1 && std::string(argv[1]) == "pair") {
             pair_rows_bits(*g);
+            wide_q8_rows_bits(*g);
             std::cout << (failures ? "backend-rocm pair: FAIL\n" : "backend-rocm pair: PASS\n");
             return failures ? 1 : 0;
         }
@@ -9817,6 +9921,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "set") {
             set_tile(*g);
             short_q8_down(*g);
+            paired_q8_experts(*g);
             skew_q8_down(*g);
             std::cout << (failures ? "backend-rocm set: FAIL\n" : "backend-rocm set: PASS\n");
             return failures ? 1 : 0;
@@ -9881,6 +9986,7 @@ int main(int argc, char** argv) {
         mat_tile(*g);
         routed_mat_tile(*g);
         short_q8_down(*g);
+        paired_q8_experts(*g);
         skew_q8_down(*g);
         bits(*g).q8_decode_bits(*g);
         bits(*g).q8_columns_bits(*g);
@@ -9915,6 +10021,7 @@ int main(int argc, char** argv) {
         walk_half8_combine_bits(*g);
         moe().combine4(*g);
         pair_rows_bits(*g);
+        wide_q8_rows_bits(*g);
         fused_norm_rope_kv(*g);
         fused_norm_rope_kv_aux(*g);
         gated_sparse_attention_bits(*g);

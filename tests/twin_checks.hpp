@@ -123,7 +123,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1, 1, SR)}, {c(A, A, A, 1, 1, 1)}, "", ""},
-        {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048), c(Q8, A, A, 8, 256, 2048, 1, I8), c(Q8, A, A, 8, 256, 2048, 1, CM)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
+        {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048), c(Q8, A, A, 32, 256, 2048), c(Q8, A, A, 72, 256, 2048), c(Q8, A, A, 120, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048), c(Q8, A, A, 8, 256, 2048, 1, I8), c(Q8, A, A, 8, 256, 2048, 1, CM)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
         {Op::kv_scores, 0, {c(A, A, A, 32, 128, 1), c(A, A, A, 32, 64, 1)}, {c(A, A, A, 31, 128, 1), c(A, A, A, 32, 129, 1)}, "", ""},
         {Op::attention_tile, 1, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
         {Op::attention_tile, 2, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
@@ -164,6 +164,8 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q8, A, A, 1, 1056, 16384, 9, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8), c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR)}, "", ""},
         {Op::rows_columns, 3, {c(Q8, A, A, 1, 1024, 16384, 2, FR), c(Q8, A, A, 1, 1024, 16384, 4, FR), c(Q8, A, A, 1, 1056, 16384, 8, FR)},
          {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 4), c(Q4K, A, A, 1, 1024, 16384, 4, FR)}, "", ""},
+        {Op::rows_columns, 4, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 16, FR)},
+         {c(Q8, A, A, 1, 1024, 16384, 8, FR), c(Q8, A, A, 1, 1024, 16384, 17, FR), c(Q8, A, A, 1, 1024, 16384, 9), c(Q8, A, A, 1, 1024, 16384, 9, FR | I8)}, "", ""},
         {Op::exact_columns, 0, {c(F32, A, A, 2, 2560, 512, 1, CU), c(F32, A, A, 4, 2560, 512, 1, CU), c(F32, A, A, 33, 2560, 512, 1, CU)},
          {c(F32, A, A, 1, 2560, 512, 1, CU), c(F32, A, A, 2, 2560, 512), c(F32, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
         {Op::exact_columns, 1, {c(BF16, A, A, 2, 2560, 512, 1, CU), c(BF16, A, A, 4, 2560, 512, 1, CU), c(BF16, A, A, 33, 2560, 512, 1, CU)},
@@ -191,6 +193,8 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q8, A, A, 8, 1600, 2304, 1, MO | CM | CS), c(Q8, A, A, 8, 1024, 2304, 1, CM | CS), c(Q8, A, A, 8, 1024, 2304, 1, MO | CS)}, "", ""},
         {Op::routed_rows, 7, {c(Q8, A, A, 8, 512, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1024, 2304, 1, I8 | CM | CS | SH)},
          {c(Q8, A, A, 8, 1088, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1056, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1024, 2304, 1, I8 | CS | SH)}, "", ""},
+        {Op::routed_rows, 8, {c(Q8, Q8, A, 6, 2048, 512, 2)},
+         {c(Q8, Q8, A, 6, 2016, 512, 2), c(Q8, Q8, A, 6, 2048, 511, 2), c(Q8, Q8, A, 6, 2048, 512, 1), c(Q8, Q8, A, 6, 2048, 512, 2, I8), c(Q8, Q8, A, 6, 2048, 512, 2, CM)}, "", ""},
         {Op::conv_rows, 0, {c(Q8, A, A, 1, 256, 128), c(Q8, A, A, 1, 288, 128, 1, I8)}, {c(Q4K, A, A, 1, 256, 128), c(Q8, A, A, 1, 256, 128, 2)}, "", ""},
         {Op::routed_glu, 0, {c(Q8, Q8, A, 8, 1280, 2304, 1, I8), c(Q8, Q8, A, 8, 2304, 2304, 1, I8), c(Q8, Q8, A, 8, 3072, 2304, 1, I8)},
          {c(Q8, Q8, A, 8, 3136, 2304, 1, I8), c(Q8, Q8, A, 8, 1312, 2304, 1, I8), c(Q8, Q4K, A, 8, 1280, 2304, 1, I8)}, "", ""},
@@ -1802,7 +1806,7 @@ struct Bits {
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's edge on and fewer one row below it");
         require(rows_a_cluster(caps, edge_narrow - 1, caps.subgroup_size, 4, waves_narrow) < 4 && rows_a_cluster(caps, edge_narrow, caps.subgroup_size, 4, waves_narrow) == 4,
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's narrow edge on and fewer one row below it");
-        const size_t big = std::max<size_t>({edge, edge_narrow, 4097}), most = 128;
+        const size_t big = std::max<size_t>({edge + 1, edge_narrow, 4097}), most = 128;
         const std::vector<uint8_t> w = q8_matrix(nin, big, 27);
         auto wb = g.adopt(w.data(), w.size());
         const std::vector<float> x = row_classes::values(nin * most, 28);
@@ -1832,6 +1836,32 @@ struct Bits {
             require(ok, what + ": every column the one-column call's bits");
             return ran;
         };
+        // A wide block-int16 product must keep the original two-row build available.
+        for (const size_t n : {edge - 1, edge, edge + 1}) {
+            for (size_t cols = 9; cols <= 16; ++cols) {
+                if (n != edge && cols != 9 && cols != 16) continue;
+                const RowRun run{cols, 1};
+                const auto wide = [&](bool generic) {
+                    const bool split = !generic && caps.subgroup_size == 64 && n >= edge;
+                    const std::string name = split ? "llmx_q8_0_rows16_16_r4" : "llmx_q8_0_rows16_16";
+                    g.generic_kernels(generic);
+                    g.write(*yb, 0, fill.data(), (n * cols + 1) * 4);
+                    launches(g);
+                    (void)g.take_kernel_paths();
+                    g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&run, 1}, Dtype::f16);
+                    const auto ran = launches(g);
+                    const auto record = g.take_kernel_paths();
+                    require(ran.count(name) && ran.at(name) == 1, "Q8_0 wide decode runs " + name);
+                    require(split ? record.launches == std::map<std::string, size_t>{{"rows_columns:4 " + name, 1}} : record.launches.empty(), "Q8_0 wide plan row");
+                    auto y = read(g, *yb, n * cols + 1);
+                    require(y.back() == fill.front(), "Q8_0 wide output guard");
+                    return y;
+                };
+                const auto ordinary = wide(true);
+                const auto selected = wide(false);
+                require(std::memcmp(ordinary.data(), selected.data(), ordinary.size() * 4) == 0, "Q8_0 wide decode matches its two-row twin");
+            }
+        }
         std::vector<size_t> counts = {size_t(33), edge - 1, edge};
         if (edge_narrow != edge) {
             counts.push_back(edge_narrow - 1);

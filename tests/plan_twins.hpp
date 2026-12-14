@@ -269,9 +269,9 @@ inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, si
     g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, {{ids.get(), 0}, {by.get(), 0}, k, ne}, {run, 1}, dt, z.get());
     return read(g, *y, nout);
 }
-// A prompt's `entries` picks, eight a row where they divide, over 24 experts of uneven shares: `cols` projections of the rows, or with one the weighted sum added to the rows' values.
-inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout, size_t entries, size_t cols) {
-    const size_t k = entries % 8 ? 1 : 8, rows = entries / k, n_expert = 24;
+// A prompt's `entries` picks, eight a row where they divide, over experts of uneven shares: `cols` projections of the rows, or with one the weighted sum added to the rows' values.
+inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout, size_t entries, size_t cols, size_t n_expert = 24) {
+    const size_t k = entries % 8 ? 1 : 8, rows = entries / k;
     std::vector<uint32_t> picks(entries);
     for (size_t r = 0; r < rows; ++r)
         for (size_t j = 0; j < k; ++j) picks[r * k + j] = uint32_t((j * 3 + (r % 7 < 4 ? 0 : r % 3)) % n_expert);
@@ -674,6 +674,10 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             const bool int8 = c.flags & gpu_plan::kInt8;
             const Dtype dt = int8 ? Dtype::int8 : Dtype::f16;
             const size_t outs = c.flags & gpu_plan::kManyOutputs ? nout * compute_units / 60 : nout, ne = int8 ? 64 : rows;
+            // A pair splits the outputs between gate and up. Six entries over four experts use the two-entry group.
+            if (c.cols == 2) return experts_prompt(g, t, nin, nout / 2, rows, 2, 4);
+            // At 24 experts, 32, 72 and 120 entries reach groups of two, four and eight.
+            if (rows > 24) return experts_prompt(g, t, nin, nout, rows, 1);
             if (c.flags & gpu_plan::kConvStore) return conv_step(g, nin, nout, dt);
             if (c.flags & (gpu_plan::kManyOutputs | gpu_plan::kShortRow) && !(c.flags & gpu_plan::kCombine)) return experts(g, t, nin, outs, rows, ne, dt);
             return experts_sum(g, t, nin, outs, rows, ne, dt);

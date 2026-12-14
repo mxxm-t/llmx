@@ -456,8 +456,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::sparse_values: return sink(g, h, op, c);
         case Op::sparse_vec: return sparse_vec(g, rows, nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
-        // Few outputs take the 16-column build and a call that says it has many outputs the four-row form, so both chunked kernels run over the row's calls.
-        case Op::dense_columns: return product(g, quant::GGML_TYPE_Q8_0, 512, c.flags & gpu_plan::kManyOutputs ? 256 * compute_units : 256, c.cols, 1, Dtype::int8, false);
+        // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
+        case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);
         // Past one row, a group of exact projections at f32 that the column rows take in one launch.
         case Op::dense_group: return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32); });
         case Op::exact_columns:

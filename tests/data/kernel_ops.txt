@@ -22,7 +22,7 @@ op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model w
 op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
 op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
-op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows
+op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows one launch takes
 op | dense_group | Up to three matrices that read the same input | rows=input rows, nin=input width
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
@@ -64,7 +64,7 @@ pick | hc_join_q8 | the mix with the pending add in its first blocks
 pick | select_coop | several blocks share one row's selection
 pick | index_tile | scores a tile of rows and positions together
 pick | index_int_tile | scores 4-bit keys with the integer dot
-pick | columns_wide | every group of 16 input rows in one launch
+pick | columns_wide | every group of 16 input rows and a last group of 9 to 15 in one launch
 pick | group_bf16 | all the matrices in one launch
 pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile

@@ -416,9 +416,49 @@ bool progress_lines() {
     return stopped.str().back() == '\r';
 }
 
+// The rows a terminal shows of `written`: a carriage return goes back to the row's first column and a newline starts the next row.
+std::vector<std::string> terminal_rows(const std::string& written) {
+    std::vector<std::string> rows(1);
+    size_t column = 0;
+    for (char c : written) {
+        if (c == '\r') column = 0;
+        else if (c == '\n') rows.emplace_back(), column = 0;
+        else {
+            std::string& row = rows.back();
+            if (column < row.size()) row[column] = c;
+            else row += c;
+            ++column;
+        }
+    }
+    for (auto& row : rows) row.erase(row.find_last_not_of(' ') + 1);
+    return rows;
+}
+
+// A note a lower layer writes while a load stage is shown starts on its own row and the stage is shown again below it; a detail note is written only under --verbose.
+bool load_notes() {
+    std::ostringstream out;
+    {
+        cli::TransferLine line(out, 80);
+        line.stage("Allocating model");
+        core::note("device %d: %d of %d marked matrices repacked in place", 0, 80, 230);
+        core::note_detail("rocm: tensor group of devices 0, 1 timed its sums in place");
+        core::verbose_notes(true);
+        core::note_detail("rocm: tensor group of devices 0, 1 timed its sums in place");
+        core::verbose_notes(false);
+        const std::vector<std::string> rows = terminal_rows(out.str());
+        if (rows != std::vector<std::string>{"device 0: 80 of 230 marked matrices repacked in place", "rocm: tensor group of devices 0, 1 timed its sums in place", "  Allocating model"})
+            return false;
+    }
+    return true;
+}
+
 int main() {
     if (!progress_lines()) {
         std::cerr << "terminal progress row lost width, completion or cleanup\n";
+        return 1;
+    }
+    if (!load_notes()) {
+        std::cerr << "a load note was written over the terminal's status line, the status line not shown again after it, or a detail note written without --verbose\n";
         return 1;
     }
     OutputBuffer output;

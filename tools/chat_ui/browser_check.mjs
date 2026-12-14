@@ -3046,6 +3046,31 @@ try {
     await signIn(); await checkLandingDrafts();
     assert.deepEqual(errors,[],'ordinary landing browser exceptions');
     console.log('PASS: resume saved text and attachment-only drafts after reload, preserve home draft, archive and temporary isolation, mobile recent navigation');
+  } else if (process.argv.includes('--model-startup-only')) {
+    await wait("document.querySelector('#login-dialog')?.open", 'password dialog');
+    await evaluate(`(() => {
+      const send = window.fetch;
+      window.modelChecks = 0;
+      window.fetch = async (...args) => {
+        const response = await send(...args);
+        if (args[0] !== '/api/config' || ++modelChecks !== 1) return response;
+        return Response.json({...await response.json(), models: [], upstream_available: false, upstream_error: 'HTTP 503'});
+      };
+    })()`);
+    await fill('#password', 'browser-test');
+    await evaluate("document.querySelector('#login-form').requestSubmit()");
+    await wait("document.querySelector('#connection').textContent==='Unavailable' && !document.querySelector('[data-action=new]').disabled", 'waiting for model');
+    assert.match(await evaluate("document.querySelector('#banner').textContent"), /reconnect automatically/);
+    await fill('#draft', 'Draft during startup');
+    assert(await evaluate("document.querySelector('#send').disabled"));
+    await wait("document.querySelector('#connection').textContent==='Connected' && !document.querySelector('#send').disabled", 'reconnect without reload', 8000);
+    assert.equal(await evaluate("document.querySelector('#model').value"), 'qwen3-local');
+    assert.equal(await evaluate("document.querySelector('#draft').value"), 'Draft during startup');
+    assert.equal(await evaluate("document.querySelector('#banner').hidden"), true);
+    await delay(3100);
+    assert.equal(await evaluate('modelChecks'), 2, 'stop retrying once ready');
+    assert.deepEqual(errors, [], 'startup exceptions');
+    console.log('PASS: recover the model after startup and preserve the draft');
   } else if (homeContextMode) {
     await signIn(); await checkLandingContext();
     assert.deepEqual(errors,[], 'home context browser exceptions');

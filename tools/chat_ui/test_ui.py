@@ -190,6 +190,13 @@ class BrowserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.run_focused_browser(node, chrome, Path(directory), "editor-attachments", ("--editor-attachments-only",), [])
 
+    def test_model_startup_recovery(self):
+        node, chrome = self.browser_executables()
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_focused_browser(node, chrome, Path(directory), "model-startup", ("--model-startup-only",), [])
+        with BrowserUpstream.lock:
+            self.assertEqual(BrowserUpstream.requests, [], "reconnecting should not submit a draft")
+
     def test_chat_home_saved_context(self):
         node, chrome = self.browser_executables()
         with tempfile.TemporaryDirectory() as directory:

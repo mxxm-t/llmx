@@ -244,8 +244,18 @@ private:
     }
 };
 
-// The tool-call format a chat template writes, read from its text: a JSON object in <tool_call>, a function and its parameters in <tool_call>, a JSON object in a call segment (Segments), or none (docs/SERVER.md, Tool calls).
-enum class ToolFormat { none, json, xml, segment };
+// The tool-call format a chat template writes, read from its text: a JSON object or a function in <tool_call>, a JSON object in a call segment (Segments), a DSML calls block (Dsml), or none (docs/SERVER.md, Tool calls).
+enum class ToolFormat { none, json, xml, segment, dsml };
+
+// DeepSeek-V4.1's DSML tags, each "<" or "</" with the marker U+FF5C DSML U+FF5C and a spaced name, as its encoding.py writes them: one calls block holding an invoke per call and a parameter per argument.
+struct Dsml {
+    std::string calls, calls_end, invoke, invoke_end, param, param_end;
+};
+inline const Dsml& dsml_tags() {
+    static const std::string m = "\xef\xbd\x9c" "DSML" "\xef\xbd\x9c";
+    static const Dsml d{ "<" + m + " calls>", "</" + m + " calls>", "<" + m + " invoke name=\"", "</" + m + " invoke>", "<" + m + " parameter name=\"", "</" + m + " parameter>" };
+    return d;
+}
 
 // How a parameter's value in the function format is written: as a string; as JSON where it is JSON; as JSON where it is a JSON object or array, else as a string (docs/SERVER.md, Tool calls).
 enum class ToolValue { text, json, structured };
@@ -319,8 +329,8 @@ public:
     // With `single`, one call a reply (parallel_tool_calls false): the reply ends at the first call's close, and nothing after it is read.
     ToolCallSplit(ToolFormat format, ToolTypes typed, bool single)
         : format_(format), typed_(std::move(typed)), single_(single),
-          open_tag_(format == ToolFormat::segment ? tagged_segments().open : "<tool_call>"),
-          close_tag_(format == ToolFormat::segment ? tagged_segments().close : "</tool_call>") {}
+          open_tag_(format == ToolFormat::segment ? tagged_segments().open : format == ToolFormat::dsml ? dsml_tags().calls : "<tool_call>"),
+          close_tag_(format == ToolFormat::segment ? tagged_segments().close : format == ToolFormat::dsml ? dsml_tags().calls_end : "</tool_call>") {}
 
     Parts feed(const std::string& piece) {
         Parts out;
@@ -341,7 +351,7 @@ public:
     bool done() const { return state_ == State::done; }
 
 private:
-    enum class State { text, head, json_args, xml_params, xml_close, done };
+    enum class State { text, head, json_args, xml_params, xml_close, dsml_calls, dsml_params, done };
     ToolFormat format_;
     ToolTypes typed_;
     bool single_;
@@ -419,11 +429,29 @@ private:
         used = i;
         return 1;
     }
+    // 1 where `s` begins with a DSML invoke's opening, with its name and the bytes it took, 0 where it may still, -1 where it cannot.
+    static int dsml_invoke(const std::string& s, std::string& name, size_t& used) {
+        const std::string& tag = dsml_tags().invoke;
+        const size_t n = std::min(tag.size(), s.size());
+        if (s.compare(0, n, tag, 0, n) != 0) return -1;
+        if (n < tag.size()) return 0;
+        const size_t quote = s.find_first_of("\"<\n", n);
+        if (quote == std::string::npos) return 0;
+        if (s[quote] != '"' || quote == n) return -1;
+        if (quote + 1 == s.size()) return 0;
+        if (s[quote + 1] != '>') return -1;
+        name = s.substr(n, quote - n);
+        used = quote + 2;
+        return 1;
+    }
     // A parameter's value as JSON, as its ToolValue gives it.
     std::string value(const std::string& key, const std::string& v) const {
         ToolValue kind = ToolValue::structured;
         if (const auto tool = typed_.find(name_); tool != typed_.end())
             if (const auto param = tool->second.find(key); param != tool->second.end()) kind = param->second;
+        return as_json(kind, v);
+    }
+    static std::string as_json(ToolValue kind, const std::string& v) {
         if (kind != ToolValue::text) {
             size_t b = 0, e = v.size();
             while (b < e && space(v[b])) ++b;
@@ -480,6 +508,11 @@ private:
                     else if (buf_.compare(lt, n, tag, 0, n) != 0) r = -1;
                     else if (n < tag.size()) r = 0;
                     else if ((r = json_head(buf_.substr(lt + n), "\"args\"", name, used)) == 1) used += lt + n;
+                } else if (format_ == ToolFormat::dsml) {
+                    size_t i = 0;
+                    while (i < buf_.size() && space(buf_[i])) ++i;
+                    if (i == buf_.size()) r = 0;
+                    else if ((r = dsml_invoke(buf_.substr(i), name, used)) == 1) used += i;
                 } else {
                     size_t i = 0;
                     while (i < buf_.size() && space(buf_[i])) ++i;
@@ -499,7 +532,64 @@ private:
                 if (r == 0) return;
                 start(out, name);
                 buf_.erase(0, used);
-                state_ = format_ == ToolFormat::xml ? State::xml_params : State::json_args;
+                state_ = format_ == ToolFormat::xml ? State::xml_params : format_ == ToolFormat::dsml ? State::dsml_params : State::json_args;
+                continue;
+            }
+            if (state_ == State::dsml_calls || state_ == State::dsml_params) {
+                const Dsml& d = dsml_tags();
+                size_t i = 0;
+                while (i < buf_.size() && space(buf_[i])) ++i;
+                buf_.erase(0, i);
+                const bool params = state_ == State::dsml_params;
+                const auto close_object = [&] { if (params) arguments(out, params_ ? "}" : "{}"); };
+                const auto begins = [&](const std::string& tag) { return buf_.size() < tag.size() && tag.compare(0, buf_.size(), buf_) == 0; };
+                if (starts(buf_, close_tag)) { close_object(); buf_.erase(0, close_tag.size()); end(); continue; }
+                if (params && starts(buf_, d.invoke_end)) {
+                    close_object();
+                    buf_.erase(0, d.invoke_end.size());
+                    if (single_) end();
+                    else state_ = State::dsml_calls;
+                    continue;
+                }
+                if (params && starts(buf_, d.param)) {
+                    // A value runs to the parameter's closing tag: a string where the model marks it string="true", else JSON where its text is JSON.
+                    const size_t quote = buf_.find('"', d.param.size()), gt = quote == std::string::npos ? quote : buf_.find('>', quote);
+                    const size_t stop = gt == std::string::npos ? gt : buf_.find(d.param_end, gt);
+                    if (stop == std::string::npos) {
+                        if (!last) return;
+                        close_object();
+                        buf_.clear();
+                        end();
+                        continue;
+                    }
+                    const std::string key = buf_.substr(d.param.size(), quote - d.param.size()), v = buf_.substr(gt + 1, stop - gt - 1);
+                    const bool text = buf_.compare(quote, gt - quote, "\" string=\"true\"") == 0;
+                    arguments(out, (params_++ ? ", " : "{") + jmini::quote(key) + ": " + as_json(text ? ToolValue::text : ToolValue::json, v));
+                    buf_.erase(0, stop + d.param_end.size());
+                    continue;
+                }
+                if (!params) {
+                    std::string name;
+                    size_t used = 0;
+                    const int r = buf_.empty() ? 0 : dsml_invoke(buf_, name, used);
+                    if (r == 1) { start(out, name); buf_.erase(0, used); state_ = State::dsml_params; continue; }
+                    if (r == 0) {
+                        if (!last) return;
+                        buf_.clear();
+                        end();
+                        continue;
+                    }
+                }
+                if (buf_.empty() || begins(close_tag) || (params && (begins(d.param) || begins(d.invoke_end)))) {
+                    if (!last) return;
+                    close_object();
+                    buf_.clear();
+                    end();
+                    continue;
+                }
+                // Text the format has no place for inside the block is passed over, up to the next tag.
+                const size_t next = buf_.find('<', 1);
+                buf_.erase(0, next == std::string::npos ? buf_.size() : next);
                 continue;
             }
             if (state_ == State::json_args) {
@@ -3498,7 +3588,7 @@ struct ChatFormat {
     std::string bos, eos;
     // Whether an assistant turn is kept split at </think>: the template reads `reasoning_content` and does not split a reply at </think> itself.
     bool split_turns = false;
-    // The tool-call format the template writes: the function format where its text holds `<function=`, the JSON one where it holds `<tool_call>` otherwise, and the segment one where it writes segments and their call tag.
+    // The tool-call format the template writes: function where its text holds `<function=`, JSON where it holds `<tool_call>`, DSML where it holds its calls and invoke tags, segment where it writes segments and their call tag.
     ToolFormat tool_format = ToolFormat::none;
     // Whether the template reads a variable `reasoning_effort`, as some templates choose their reasoning's length by it.
     bool reasoning_effort = false;
@@ -3572,6 +3662,7 @@ inline ChatFormat chat_format(const std::string& source, std::string bos, std::s
     catch (const Refused& e) { f.refusal = e.what(); }
     f.split_turns = f.program && f.program->reads("reasoning_content") && !f.program->splits_at("</think>");
     if (f.program) f.tool_format = f.program->writes("<function=") ? ToolFormat::xml : f.program->writes("<tool_call>") ? ToolFormat::json : ToolFormat::none;
+    if (f.program && f.tool_format == ToolFormat::none && f.program->writes(dsml_tags().calls) && f.program->writes(dsml_tags().invoke_end)) f.tool_format = ToolFormat::dsml;
     const Segments& s = tagged_segments();
     if (f.program && f.program->writes(s.open) && f.program->writes(s.reasoning)) {
         f.segments = &s;

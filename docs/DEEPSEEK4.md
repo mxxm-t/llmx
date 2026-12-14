@@ -25,7 +25,7 @@ The reviewer's review of the revision (20:16) then changed 1.3, 2.2, 4.1, 4.2's 
 - DSpark drafting through the one speculative system, with output identical to drafting off.
 - Any hardware: the fit decides the placement from the devices' and the host's memory; the 10-MI50 machine is the test bed, not the target.
 - Image input on the `-vl` files and their `deepseek41v` mmproj came after this plan, on the image-input design ([VISION](VISION.md), section 11).
-- Out of scope here: V4-Pro, and parsing DSML tool calls (they are rendered and returned as text).
+- Out of scope here: V4-Pro. The server reads the 1214 files' DSML tool calls ([SERVER](SERVER.md), Tool calls); the 1017 files' converter template writes V4's unspaced DSML tags, which it does not read, so it refuses their tools (issue 1232).
 
 ### 1.2 What it is held to
 

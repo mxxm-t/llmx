@@ -35,6 +35,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).
 - Vulkan tensor groups run on Windows: two cards sum through host memory both import, with no fence on decode ([tensor split](docs/TENSOR-SPLIT.md)).
 - Chat renders DeepSeek-V4.1-Flash-1214's own template as its `encoding.py` does ([chat](docs/src/inference-chat.md)).
+- Serve reads DeepSeek-V4.1-Flash-1214's DSML tool calls, several to a reply, whole and streamed ([tool calls](docs/SERVER.md#tool-calls)).
 
 ### Changed
 

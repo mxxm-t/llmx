@@ -794,6 +794,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True})
             if len(bits) == 4 and bits[3] == "export" and method == "GET":
                 snapshot = store.snapshot(cid)
+                snapshot["chat"].pop("compacted_from", None)
                 return self._json(dict(version=1, chat=snapshot["chat"], messages=snapshot["messages"]), extra={"Content-Disposition": 'attachment; filename="conversation.json"'})
             if len(bits) == 4 and bits[3] == "runs" and method == "POST":
                 body = self._body()

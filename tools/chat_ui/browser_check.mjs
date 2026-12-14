@@ -3112,6 +3112,150 @@ try {
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.artifact-source pre')).whiteSpace"), 'pre');
     assert.deepEqual(errors, [], 'message navigation browser errors');
     console.log('PASS: streamed and rendered passages, scoped navigation, draft reflow, transcript layout, turn and heading outlines, find and export');
+  } else if (process.argv.includes('--compact-context-only')) {
+    await signIn();
+    const upstream = process.argv.find(arg => arg.startsWith('--fixture-upstream=')).slice('--fixture-upstream='.length);
+    const seed = {
+      version: 1, chat: {title: 'Field survey', folder: 'Projects', active_leaf: 'last',
+        settings: {model: 'qwen3-local', system: 'Keep answers concise.', tools: ['workspace_list_files']}},
+      messages: [
+        {id: 'first', role: 'user', content: 'Plan the survey.', attachments: [{name: 'notes.txt', text: 'Attachment sentinel'}]},
+        {id: 'alternate', parent_id: 'first', role: 'assistant', content: 'Other branch sentinel'},
+        {id: 'old', parent_id: 'first', role: 'assistant', content: 'The survey starts by testing all shoreline stations. '.repeat(12)},
+        {id: 'q1', parent_id: 'old', role: 'user', content: 'Choose stations.'},
+        {id: 'a1', parent_id: 'q1', role: 'assistant', content: 'Use three shoreline stations.'},
+        {id: 'q2', parent_id: 'a1', role: 'user', content: 'Bring the gauge.'},
+        {id: 'a2', parent_id: 'q2', role: 'assistant', content: 'Gauge selected.', reasoning: 'Reasoning sentinel',
+          tool_calls: [{id: 'lookup', name: 'lookup', arguments: 'Arguments sentinel', status: 'completed'}]},
+        {id: 'result', parent_id: 'a2', role: 'tool', content: 'Tool result sentinel', tool_call_id: 'lookup'},
+        {id: 'q3', parent_id: 'result', role: 'user', content: 'Set the date.', status: 'completed'},
+        {id: 'failed', parent_id: 'q3', role: 'assistant', content: 'Failed turn sentinel', status: 'failed'},
+        {id: 'q4', parent_id: 'failed', role: 'user', content: 'Keep the date flexible.'},
+        {id: 'last', parent_id: 'q4', role: 'assistant', content: 'Date is flexible. ' + 'x'.repeat(650) + ' Long turn tail sentinel'},
+      ],
+    };
+    const source = await evaluate(`ChatShell.api('/import','POST',${JSON.stringify(seed)})`);
+    const sourceAPI = JSON.stringify('/chats/' + source.id);
+    const before = await evaluate(`ChatShell.api(${sourceAPI})`);
+    await navigateDocument(url + '/?chat=' + encodeURIComponent(source.id));
+    await wait("document.querySelector('#messages').innerText.includes('Date is flexible.')", 'selected source branch');
+    const sourceDraft = 'Source draft sentinel';
+    await fill('#draft', sourceDraft);
+    const menu = '.topbar [data-action="chat-menu"]', item = '#action-menu [data-action="compact-context"]';
+    const open = async () => {
+      await pointerClick(menu);
+      await pointerClick(item);
+      await wait("document.querySelector('#compact-context-dialog').open", 'summary review');
+    };
+    await open();
+    await wait("document.querySelector('#compact-context-status').textContent==='Summary ready to review.'", 'model summary ready to review');
+    assert.equal(await evaluate('document.activeElement.id'), 'compact-context-summary');
+    const draft = await evaluate("document.querySelector('#compact-context-summary').value");
+    assert.equal(draft, 'Collected the survey requirements.');
+    assert.equal(apiMutations.filter(request => request.method === 'DELETE' && new URL(request.url).pathname.startsWith('/api/chats/tmp_')).length, 1);
+    await pointerClick('#compact-context-retained summary');
+    assert.equal(await evaluate("document.querySelector('#compact-context-recent').textContent.includes('Long turn tail sentinel')"), true);
+    await pointerClick('#compact-context-retained summary');
+    await cdp('Emulation.setDeviceMetricsOverride', {width:320,height:800,deviceScaleFactor:1,mobile:true});
+    for (const theme of ['light', 'dark']) {
+      await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
+      assert.equal(await evaluate(`(() => {
+        const dialog=document.querySelector('#compact-context-dialog'), box=dialog.getBoundingClientRect();
+        return box.left>=0 && box.right<=innerWidth && dialog.scrollWidth<=dialog.clientWidth;
+      })()`), true, 'summary review fits at 320 px in ' + theme);
+    }
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await fill('#compact-context-summary', '   ');
+    await pointerClick('#compact-context-submit');
+    await wait("document.querySelector('#compact-context-error').textContent.includes('Enter a summary')", 'blank summary validation');
+    const summary = 'Reviewed context for next time.';
+    await fill('#compact-context-summary', summary);
+    await pointerClick('#compact-context-generate');
+    await wait("document.querySelector('#compact-context-error').textContent.includes('exceeds the context limit')", 'context overflow preserves manual review');
+    assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
+    await pointerClick('#compact-context-generate');
+    const temporaryRuns = () => apiMutations.filter(request => request.method === 'POST' && /\/api\/chats\/tmp_.*\/runs$/.test(new URL(request.url).pathname));
+    await wait(() => temporaryRuns().length === 3, 'temporary summary run admission');
+    const inProgress = new URL(temporaryRuns().at(-1).url).pathname.slice('/api'.length, -'/runs'.length);
+    await wait(`ChatShell.api(${JSON.stringify(inProgress)}).then(data=>data.messages.some(message=>message.reasoning==='Cancellation test'))`,
+      'summary output before cancellation');
+    await pointerClick('#compact-context-generate');
+    await wait("document.querySelector('#compact-context-status').textContent==='Summary stopped.'", 'cancelled summary leaves earlier edit');
+    assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
+    assert.equal((await fetch(upstream + '/browser-step')).status, 204);
+    assert.equal(apiMutations.filter(request => request.method === 'POST' && /\/api\/runs\/tmp_.*\/cancel$/.test(new URL(request.url).pathname)).length, 1);
+    assert.equal(apiMutations.filter(request => request.method === 'DELETE' && new URL(request.url).pathname.startsWith('/api/chats/tmp_')).length, 3);
+    await evaluate(`(() => {
+      const fetchBefore = window.fetch;
+      window.fetch = (...args) => {
+        if (args[0] !== '/api/import') return fetchBefore(...args);
+        window.fetch = fetchBefore;
+        return Promise.resolve(new Response(JSON.stringify({error:'Fixture save refusal'}), {status:400}));
+      };
+    })()`);
+    await pointerClick('#compact-context-submit');
+    await wait("document.querySelector('#compact-context-error').textContent==='Fixture save refusal'", 'failed save leaves review open');
+    assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
+    assert.equal(await evaluate("document.querySelector('#draft').value"), sourceDraft);
+    await pointerClick('#compact-context-submit');
+    await wait("!document.querySelector('#compact-context-dialog').open && document.querySelector('#messages').innerText.includes('Reviewed context for next time.')", 'open compacted conversation');
+    const compacted = await evaluate("ChatShell.api('/chats/' + localStorage.getItem('llmx-chat'))");
+    assert.notEqual(compacted.chat.id, source.id);
+    assert.equal(compacted.chat.title, 'Field survey (compacted)');
+    assert.equal(compacted.chat.folder, 'Projects');
+    assert.deepEqual(compacted.chat.settings.tools, []);
+    assert.deepEqual(compacted.runs, []);
+    assert.deepEqual(compacted.messages.map(m => [m.role, m.content, m.attachments, m.tool_calls]), [
+      ['user', summary, [], []],
+      ['user', seed.messages.at(-2).content, [], []],
+      ['assistant', seed.messages.at(-1).content, [], []],
+    ]);
+    assert.equal(compacted.chat.active_leaf, compacted.messages.at(-1).id);
+    assert.deepEqual(await evaluate(`ChatShell.api(${sourceAPI})`), before, 'source and alternate branch changed');
+    await send('Continue this task.');
+    await wait("document.querySelector('#messages').innerText.includes('Follow-up reply.') && document.querySelector('#stop').hidden", 'follow-up using compacted context');
+    await reloadDocument();
+    await wait("document.querySelector('#messages').innerText.includes('Follow-up reply.')", 'reload compacted conversation');
+    await pointerClick('[data-action="compact-context-source"]');
+    await wait(`document.querySelector('#draft').value===${JSON.stringify(sourceDraft)}`, 'reopened source draft');
+    const compactNow = async () => {
+      await pointerClick('#context-meter');
+      await pointerClick('#context-details [data-action="compact-context-now"]');
+    };
+    const imports = () => apiMutations.filter(request => request.method === 'POST' && new URL(request.url).pathname === '/api/import').length;
+    const beforePartial = imports();
+    await compactNow();
+    await wait("document.querySelector('#compact-context-error').textContent.includes('context or reply limit')", 'reject a shortened upstream prompt');
+    assert.equal(imports(), beforePartial, 'one-click saved a summary of incomplete input');
+    assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), '');
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp('Input.dispatchKeyEvent', {type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    }
+    await wait("!document.querySelector('#compact-context-dialog').open", 'dismiss manual fallback');
+    await compactNow();
+    await wait("!document.querySelector('#compact-context-dialog').open && document.querySelector('#messages').innerText.includes('Automatic compacted context.')", 'one-click compaction opens saved copy');
+    const automatic = await evaluate("ChatShell.api('/chats/' + localStorage.getItem('llmx-chat'))");
+    assert.deepEqual(automatic.runs, []);
+    assert.deepEqual(automatic.messages.map(m => m.content),
+      ['Automatic compacted context.', seed.messages.at(-2).content, seed.messages.at(-1).content]);
+    const shortWrites = apiMutations.length;
+    await pointerClick(menu);
+    await pointerClick(item);
+    await wait("document.querySelector('#toast').textContent.includes('too little completed text')", 'short conversation compaction explanation');
+    assert.equal(apiMutations.length, shortWrites);
+    await click('[data-action="temporary"]');
+    await wait("document.querySelector('#app').dataset.temporary==='true'", 'temporary conversation');
+    await send('Temporary source text.');
+    await idle();
+    const temporaryWrites = apiMutations.length;
+    await pointerClick(menu);
+    await wait("document.querySelector('#action-menu [data-action=outline]')", 'temporary chat options');
+    assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(item)}))`), false, 'temporary menu offers compaction');
+    assert.equal(await evaluate("document.querySelector('#context-compact').hidden"), true, 'temporary meter offers compaction');
+    assert.equal(await evaluate("document.querySelector('#compact-context-dialog').open"), false);
+    assert.equal(apiMutations.length, temporaryWrites);
+    assert.deepEqual(errors, [], 'context compaction browser exceptions');
+    console.log('PASS: model-assisted review and one-click compaction, refusal and cancellation, verbatim retained context, original chat and draft, temporary chat privacy and phone layout');
   } else if (process.argv.includes('--workspace-import-only')) {
     await signIn();
     await checkWorkspaceImport();

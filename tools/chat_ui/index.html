@@ -117,6 +117,9 @@
           <button type="button" data-action="end-temporary" class="text-button">End chat</button>
         </aside>
         <div id="banner" class="banner" role="status" hidden></div>
+        <div id="compact-context-source" class="banner" hidden>
+          <button type="button" class="text-button" data-action="compact-context-source">Return to original conversation</button>
+        </div>
         <div class="chat-stage">
           <nav id="reading-navigation" aria-label="Conversation navigation" hidden>
             <div id="reading-default" class="reading-controls">
@@ -182,6 +185,14 @@
                       <h3>Context shifted</h3>
                       <dl id="context-drops"></dl>
                       <p id="context-marker" hidden></p>
+                    </div>
+                    <div id="context-compact">
+                      <h3>Compact context</h3>
+                      <p>Summarize earlier turns in a new chat. Keep the latest exchange.</p>
+                      <div>
+                        <button class="secondary-button" type="button" data-action="compact-context" aria-haspopup="dialog">Review summary</button>
+                        <button class="secondary-button" type="button" data-action="compact-context-now">Compact now</button>
+                      </div>
                     </div>
                   </section>
                   <button id="send" type="submit" class="send-button" aria-label="Send message">
@@ -355,6 +366,28 @@
         <p class="muted fine-print" id="find-message-count" role="status"></p>
         <div id="find-message-list" role="group" aria-labelledby="find-message-title"></div>
         <div class="conversation-form-actions"><button type="button" id="find-message-earlier" class="secondary-button" hidden>Earlier turns</button><button type="button" id="find-message-more" class="secondary-button" hidden>Show more</button><button class="secondary-button" type="submit">Close</button></div>
+      </form>
+    </dialog>
+    <dialog id="compact-context-dialog" aria-labelledby="compact-context-title" aria-describedby="compact-context-description">
+      <form class="dialog-content" id="compact-context-form">
+        <h2 id="compact-context-title">Compact context</h2>
+        <p id="compact-context-description">Summarize earlier messages with the selected model or write your own summary. The summary and recent text become the history of a new saved conversation. The original stays in history. This does not clear the server cache.</p>
+        <label class="field" for="compact-context-summary">
+          Context summary
+          <textarea id="compact-context-summary" rows="8" maxlength="1000000" required autofocus aria-describedby="compact-context-help compact-context-error"></textarea>
+        </label>
+        <details id="compact-context-retained">
+          <summary>Recent text kept verbatim</summary>
+          <div id="compact-context-recent"></div>
+        </details>
+        <p id="compact-context-help">Only visible, completed message text is included. Tools are off. The model server manages any cached history separately.</p>
+        <p id="compact-context-status" role="status"></p>
+        <p id="compact-context-error" class="error-text" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" class="secondary-button" id="compact-context-cancel">Cancel</button>
+          <button type="button" class="secondary-button" id="compact-context-generate">Generate summary</button>
+          <button type="submit" class="primary-button" id="compact-context-submit">Create conversation</button>
+        </div>
       </form>
     </dialog>
     <dialog id="workspace-import-dialog" aria-labelledby="workspace-import-title">

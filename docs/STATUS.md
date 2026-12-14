@@ -55,6 +55,14 @@
 - **Left.** Coordinate review and the final landing checks.
 - **Gotchas.** The reply's context object describes one model request, including the last part of a shifted reply. An in-flight call can leave a preceding report visible. A completed call without usable context or known model provenance shows Unavailable.
 
+## Chat context compaction (2026-12-14, branch feat/xdev-compact-context-int on 5957e55e0)
+
+- **Goal.** Summarize earlier text on the selected branch, keep the recent exchange verbatim, and start a saved conversation through Review summary or Compact now. Keep the source and its drafts intact.
+- **Done.** The companion generates a draft in a tools-off temporary conversation. Review summary opens an editor, and Compact now saves a completed, shorter result directly. Both preserve the recent visible text and source conversation. The Windows Chrome fixture checks both modes, exact upstream history, context refusal, stop and retry, source navigation after reload, stale and deleted sources, temporary and short-chat guards, and light and dark layout at 320 px. The Chat workspace workflow runs the fixture.
+- **Checked.** In a local Qwen3-0.6B CPU conversation, the note shortened 2334 characters to 85. The next reply identified the correct reviewer from the verbatim exchange. Returning to the original restored the source. Summary accuracy depends on the selected model.
+- **Left.** This branch depends on the context meter. Verify the integrated Chat changes at the landing head.
+- **Gotchas.** The model uses earlier completed user and assistant text. There is a manual fallback if a summary fails, and tools start off in the saved copy. The model server owns its caches.
+
 ## Kernel plan rows for the ring convolution's builds (2026-12-14, branch kplan/conv-ring on kplan/rope-kv 2dfce9ac3)
 
 - **Goal:** F7d step 8 (#39): `llmx_conv_ring_sum`, `llmx_conv_ring_mix4` and `llmx_conv_ring_parts` are chosen by rows of a new op `conv_ring`, so `--kernels generic` runs the sum as its own launch, `llmx_conv_ring` and `query_mix`, and the record of the paths names the rows (ruling on #1183).

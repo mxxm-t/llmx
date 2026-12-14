@@ -14,6 +14,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Chat conversation settings offer [thinking controls](tools/chat_ui/README.md#thinking) supported by the loaded model's chat template.
 - Chat supports optional [separate user accounts](tools/chat_ui/README.md#multi-user-accounts) with private conversations and saved files.
 - Start a private [Chat stack](docker/owner/README.md) with a model path and separate keys.
+- [Compact a chat](tools/chat_ui/README.md) in one click or review the summary first. The original conversation stays available.
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - User pages for running a server and keeping conversations ([SERVING](docs/SERVING.md), [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
 - User pages for installing llmx, a first run and choosing a model file ([INSTALL](docs/INSTALL.md), [USAGE](docs/USAGE.md), [MODELS](docs/MODELS.md)).

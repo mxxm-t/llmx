@@ -569,7 +569,16 @@ class Store:
         if leaf is not None and leaf not in mapping:
             raise ValueError("Invalid active branch")
         with self.lock, self.db:
+            link = payload.get("compacted_from")
+            if link is not None:
+                if not isinstance(link, dict) or not all(isinstance(link.get(k), str) and link[k] for k in ("id", "leaf")):
+                    raise ValueError("Invalid original conversation")
+                if self.chat(link["id"])["active_leaf"] != link["leaf"]:
+                    raise ValueError("The original conversation changed. Reopen it before compacting.")
+                self._idle(link["id"])
             chat = self.create_chat(source)
+            if link is not None:
+                chat["compacted_from"] = link["id"]
             for m in converted:
                 m.update(chat_id=chat["id"])
                 self._save_message(m)

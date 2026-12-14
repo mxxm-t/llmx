@@ -372,6 +372,26 @@ keeps **Browse saved files** available and loads the list when you open it.
   on an image outlines the image. Browsers without custom text highlights outline
   the matching block. A result marked **Markdown** jumps to the message whose source matches.
 - **Conversation actions > Download Markdown** saves the current branch's prompt and reply text in reading order. It leaves out tool payloads, reasoning, attachments and unsent drafts. Use **Export JSON** for a backup with branches.
+- Open the context ring beside Send for **Review summary** and **Compact now**.
+  The active chat's menu also opens the editor with **Compact context**.
+  Compaction reduces the text sent on future turns. It does not release
+  server cache entries or erase saved messages.
+- **Compact context** replaces older completed text from the active branch of
+  a saved chat with a summary and keeps the recent exchange's visible text
+  verbatim. **Review summary** uses the selected model to draft a summary
+  that you can edit before choosing **Create conversation**. **Compact now**
+  saves a completed, shorter model summary in a new conversation and opens it
+  in one step. If generation fails or hits a request limit, you can retry or
+  write the summary yourself. Very short histories skip generation.
+- The model generates the summary in a temporary chat with tools off.
+  Attachments, tool inputs and results, reasoning, alternate branches and
+  unsent drafts stay out of the summary request and the copied history. The
+  new saved conversation starts with tools off and uses the summary and kept
+  messages when you next send. The original stays in history. **Return to
+  original conversation** reopens the saved original, even after a reload.
+  Use **Find in conversation** there to recover details omitted from the summary. Deleting the
+  original leaves the compacted copy intact. Exports omit the link. The
+  model server manages its caches separately.
 - The header actions menu appears when a saved or temporary conversation is open.
   Each sidebar row has a compact anchored actions menu for rename, pin/unpin,
   move to folder, duplicate, archive/restore, export and delete. Actions target

@@ -198,6 +198,41 @@ class BrowserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.run_focused_browser(node, chrome, Path(directory), "draft-viewer", ("--draft-viewer-only",), [])
 
+    def test_compact_context_in_chrome(self):
+        node, chrome = self.browser_executables()
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_focused_browser(node, chrome, Path(directory), "compact-context",
+                                     ("--compact-context-only",), [
+                                         [text_event("Collected the survey requirements.", reasoning="Hidden draft reasoning.")],
+                                         (413, "Summary request exceeds the context limit."),
+                                         [text_event(reasoning="Cancellation test"), "WAIT"],
+                                         [text_event("Follow-up reply.")],
+                                         [dict(text_event("Misleading partial summary."), context={"dropped_tokens": 64})],
+                                         [text_event("Automatic compacted context.")],
+                                         [text_event("Temporary reply.")],
+                                     ])
+        review, refusal, stopped, follow_up, partial, automatic, temporary = BrowserUpstream.requests
+        self.assertEqual(review, refusal)
+        self.assertEqual(review, stopped)
+        self.assertEqual(review, partial)
+        self.assertEqual(review, automatic)
+        self.assertNotIn("tools", review)
+        self.assertNotIn("Keep answers concise.", review["messages"][0]["content"])
+        earlier = json.loads(review["messages"][1]["content"])
+        self.assertEqual([item["role"] for item in earlier], ["user", "assistant", "user", "assistant", "user", "assistant", "user"])
+        self.assertEqual(earlier[0]["content"], "Plan the survey.")
+        self.assertEqual(earlier[-1]["content"], "Set the date.")
+        self.assertNotRegex(review["messages"][1]["content"], "sentinel|Keep the date flexible|Date is flexible")
+        self.assertEqual([(m["role"], m["content"]) for m in follow_up["messages"]], [
+            ("system", "Keep answers concise."),
+            ("user", "Reviewed context for next time."),
+            ("user", "Keep the date flexible."),
+            ("assistant", "Date is flexible. " + "x" * 650 + " Long turn tail sentinel"),
+            ("user", "Continue this task."),
+        ])
+        self.assertNotIn("tools", follow_up)
+        self.assertEqual(temporary["messages"][-1]["content"], "Temporary source text.")
+
     def test_editor_attachment_versions(self):
         node, chrome = self.browser_executables()
         with tempfile.TemporaryDirectory() as directory:

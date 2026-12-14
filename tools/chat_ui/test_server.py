@@ -685,6 +685,30 @@ class RouteTests(unittest.TestCase):
                                   {"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(cross_site[0], 403)
 
+    def test_compacted_chat_requires_a_current_saved_source(self):
+        cookie = self.login()
+        history = {"version": 1, "messages": [{"id": "m", "role": "user", "content": "Original"}],
+                   "chat": {"active_leaf": "m"}}
+        def save(data):
+            return self.request("POST", "/api/import", data, cookie)
+        source = self.json_body(save(history))
+        link = {"id": source["id"], "leaf": source["active_leaf"]}
+        body = dict(history, compacted_from=link, messages=[dict(history["messages"][0], content="Summary")])
+        self.assertEqual(save(dict(body, compacted_from=dict(link, leaf="stale")))[0], 400)
+        self.assertEqual(save(dict(body, compacted_from=dict(link, id="unknown")))[0], 404)
+        self.assertEqual(save(dict(body, compacted_from=["bad"]))[0], 400)
+        self.assertEqual(len(self.json_body(self.request("GET", "/api/chats", cookie=cookie))["chats"]), 1)
+        compacted = self.json_body(save(body))
+        self.assertEqual(compacted["compacted_from"], source["id"])
+        path = "/api/chats/" + compacted["id"]
+        exported = self.json_body(self.request("GET", path + "/export", cookie=cookie))
+        self.assertNotIn("compacted_from", exported["chat"])
+        self.assertNotIn("compacted_from", self.json_body(save(exported)))
+        self.assertEqual(self.request("DELETE", "/api/chats/" + source["id"], {}, cookie)[0], 200)
+        self.assertEqual(save(body)[0], 404)
+        copy = self.json_body(self.request("GET", path, cookie=cookie))
+        self.assertEqual(copy["messages"][0]["content"], "Summary")
+
     def test_chat_create_patch_delete_and_invalid_inputs(self):
         cookie = self.login()
         created = self.request("POST", "/api/chats", {"title": "Review", "folder": "work"}, cookie)

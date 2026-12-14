@@ -607,7 +607,7 @@ kbd {
   z-index:3;
   right:5px;
   bottom:calc(100% + 6px);
-  width:min(262px,calc(100% - 10px));
+  width:min(302px,calc(100% - 10px));
   max-height:45dvh;
   overflow:auto;
   padding:12px 14px;
@@ -619,6 +619,11 @@ kbd {
   font-size:12px;
   line-height:1.45
 }
+#context-compact { margin-top:10px; padding-top:10px; border-top:1px solid var(--border) }
+#context-compact h3 { margin:0; font-size:12px; font-weight:650 }
+#context-compact p { margin:4px 0 8px; color:var(--secondary) }
+#context-compact div { display:flex; flex-wrap:wrap; gap:6px }
+#context-compact button { flex:auto; min-height:36px; padding:6px 8px; font-size:12px }
 #context-details:focus-visible { outline:2px solid var(--accent) }
 #context-heading,#context-shift h3 { margin:0; font-size:12px; font-weight:650 }
 #context-reading,#context-reuse { margin:5px 0 0; color:var(--secondary); font-variant-numeric:tabular-nums }
@@ -1650,7 +1655,7 @@ dialog {
   max-width:min(400px,90vw);
   width:400px
 }
-#find-message-dialog {
+#find-message-dialog, #compact-context-dialog {
   width:40rem;
   max-width:min(40rem,calc(100vw - 20px));
   max-height:calc(100dvh - 20px);
@@ -1659,6 +1664,13 @@ dialog {
 #find-message-dialog::backdrop { backdrop-filter:none }
 #find-message-dialog .dialog-content { padding:clamp(14px,2.5vw,24px); gap:10px }
 #find-message-dialog .dialog-content :is(h2,p) { margin:0 }
+#compact-context-dialog .dialog-content { padding:clamp(14px,2.5vw,24px); gap:10px }
+#compact-context-dialog .dialog-content :is(h2,p) { margin:0 }
+#compact-context-summary { min-height:5rem; max-height:40dvh; resize:vertical }
+#compact-context-form .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px }
+#compact-context-retained summary { cursor:pointer }
+#compact-context-recent { display:grid; gap:8px; max-height:30dvh; margin-top:8px; overflow:auto }
+#compact-context-recent p { white-space:pre-wrap; overflow-wrap:anywhere }
 #outline-modes {
   display:flex;
   gap:16px;

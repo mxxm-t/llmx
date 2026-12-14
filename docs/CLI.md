@@ -149,7 +149,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--disk-cache-bytes SIZE` | `-dcb` | 0, none | Disk for what the host cache drops. Needs a host cache. The other --disk-cache flags need it | `serve` |
 | `--disk-cache-dir PATH` | `-dcd` | <home>/.cache/llmx/kv | Where the disk cache lives | `serve` |
 | `--disk-cache-floor SIZE` | `-dcf` | the larger of 16 GiB and a twentieth of the disk | Free space the disk keeps after every write | `serve` |
-| `--disk-cache-keep` | `-dck` | off | Write what memory holds to disk while idle and at a clean exit, and keep it for the next server. The exit takes 20 s or more, and prints its bound | `serve` |
+| `--disk-cache-keep` | `-dck` | off | Write what memory holds to disk while idle and at a clean exit, and keep it for the next server. The exit writes the cache within a time limit of 20 s or more, which it prints | `serve` |
 | `--disk-cache-max-age TIME` | `-dcma` | 24h | Delete entries unused for longer than TIME: seconds, or a number followed by s, m, h or d. Use 0 for no limit | `serve` |
 | `--disk-cache-adopt WHICH` | `-dca` | exact | Which kept entries a server takes over: exact, those of its own build, or proved, also another build's of the same model and placement, each compared at its first use with what this build computes and deleted where it differs. The comparison covers a conversation's first block and its last stretch, not the rows between | `serve` |
 | `--context-overflow HOW` | `-co` | refuse | What to do when a prompt does not fit: refuse with a 413 and its numbers (default), or shift, which drops the oldest turns to half the context, also as a reply without max_tokens reaches it, so the reply goes on. Use shift for chat front ends that do not manage their own context | `serve` |
@@ -442,7 +442,8 @@ How each source drafts, which lists are refused, how a drafter file pairs with t
 - lookup layers' row reads kept, restarted and late (`lookup reads:`, where a table is read from the file);
 - after `tg:`, the generated token ids as `ids: a,b,...`, which `logits --then-ids` reads back;
 - with a drafter, the drafts kept by position as `drafts kept:` and, for drafts the history gave ahead of a drafter, `own drafts kept:`;
-- for a Vulkan tensor group, its sums by route as `group sums: tagged N, fenced M`, with `, no gate` where its receivers do not run in the members' streams.
+- for a Vulkan tensor group, its sums by route as `group sums: tagged N, fenced M`, with `, no gate` where its receivers do not run in the members' streams;
+- for a ROCm or CUDA tensor group, the listed groups' PCI roots, the member order it picked with the times it compared, and each picked group's sum times by transport and form, where without `--verbose` a group prints only the transport it sums by (`rocm: tensor group of devices 0, 1 sums by peer writes or host writes`).
 
 Flags ([Option reference](#option-reference)): `--chat-template-file`, `--max-tokens`, `--stop`, `--ignore-eos`, `--verbose`, `--temp`, `--top-k`, `--top-p`, `--penalty`, `--presence-penalty`, `--frequency-penalty`, `--min-p`, `--seed`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--chat`, `--mmproj`, `--image`, `--image-max-tokens`.
 
@@ -746,6 +747,7 @@ On a terminal, `generate` streams the reply on stdout and follows it with prompt
 `chat` shows a prompt when reading from a terminal and labels each reply.
 Loading and generation progress go to stderr.
 One live row follows metadata, placement, weight transfer and preparation in the order they run.
+A message a device or the loader writes while the row is shown, such as `device 0: 80 of 230 marked matrices repacked in place`, takes a row of its own above it.
 The transfer shows the percentage, bytes read and total size up to five times per second.
 Longer reads also show the average rate and estimated time remaining when space permits.
 A successful load leaves a summary of the weight payload and transfer time.

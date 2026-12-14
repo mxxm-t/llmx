@@ -23,6 +23,7 @@
 #include "core/cpus.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
+#include "core/notes.hpp"
 #include "format/gguf.hpp"
 #include "backends/backend.hpp"
 #include "model/weights.hpp"
@@ -1177,8 +1178,8 @@ public:
             } all;
             size_t slots = 0, whole = 0;
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
-                std::fprintf(stderr, "expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
-                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps\n",
+                core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
+                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps",
                              what.c_str(), slots, (unsigned long long)s.hits, (unsigned long long)s.misses, s.hits + s.misses ? 100.0 * double(s.hits) / double(s.hits + s.misses) : 0.0,
                              (unsigned long long)s.waves, double(s.wait) * 1e-6, double(s.read) * 1e-6, double(s.bytes) / double(1 << 20), (unsigned long long)steps,
                              steps ? double(s.pulled) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back,
@@ -1204,7 +1205,7 @@ public:
             }
             // For all layers a one-row step is a token: the most steps any layer took.
             if (all.hits + all.misses) line("", slots, all, all.steps);
-            if (whole) std::fprintf(stderr, "expert cache: %zu layers whole in slots ran as layers on their device\n", whole);
+            if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
         } catch (...) {
         }
     }
@@ -2410,7 +2411,7 @@ private:
             if (place_.kept_experts && homes) keep_experts(l);
         }
         for (const auto& [device, n] : repacked)
-            if (n.second) std::fprintf(stderr, "device %zu: %zu of %zu marked matrices repacked in place\n", device, n.second, n.first);
+            if (n.second) core::note("device %zu: %zu of %zu marked matrices repacked in place", device, n.second, n.first);
     }
 
     // Physical prompt microbatch size, used to bound matrix width and scratch storage.

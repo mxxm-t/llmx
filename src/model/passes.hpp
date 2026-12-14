@@ -1501,7 +1501,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
     const backend::RowRuns all{p.runs.data(), p.runs.size()};
     PassPart parts[2];
     cut_parts(ctx, p, g, cut, parts);
-    if (!cut_said_.exchange(true)) std::fprintf(stderr, "inference: a tensor group cuts a pass of %zu rows in two parts of %zu and %zu rows, each part's sums copied beside the other's work\n", p.rows, cut, p.rows - cut);
+    if (!cut_said_.exchange(true)) core::note("inference: a tensor group cuts a pass of %zu rows in two parts of %zu and %zu rows, each part's sums copied beside the other's work", p.rows, cut, p.rows - cut);
     int sent[2] = {-1, -1};   // per part, the layer whose sum it sent and has not finished
     Part closes[2] = {Part::ffn, Part::ffn};   // per part, the part of that layer the sum closes (Step::joins)
     const auto finish = [&](size_t h) {

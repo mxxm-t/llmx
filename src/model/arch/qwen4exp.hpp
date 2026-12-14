@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/notes.hpp"
 #include "format/gguf.hpp"
 #include "model/arch/metadata.hpp"
 #include "model/rope.hpp"
@@ -1846,7 +1847,7 @@ inline std::shared_ptr<const Architecture> open(const gguf::GGUFModel& m, const 
                 throw std::runtime_error("inference: invalid vocabulary dimension");
             Config c = read_config(m, prefix, request);
             if (c.gate_default)
-                std::fprintf(stderr, "inference: the file names no %sssm.output_gate_activation; the GDN output gate is %s\n", prefix.c_str(), c.gate_default);
+                core::note("inference: the file names no %sssm.output_gate_activation; the GDN output gate is %s", prefix.c_str(), c.gate_default);
             return std::make_shared<const Qwen4Exp>(c, uint32_t(tensor.ne[1]));
         }
     throw TensorIndex::missing("token_embd.weight");

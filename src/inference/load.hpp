@@ -22,6 +22,7 @@
 #include "core/fp16.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
+#include "core/notes.hpp"
 #include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "format/hf_quant.hpp"
@@ -538,7 +539,7 @@ inline void warn_few_homes(const Model& model) {
     if (!e || e->mode != Model::Experts::Mode::homes || e->home_picks >= 0.5) return;
     size_t slots = 0, experts = 0;
     for (const auto& d : e->devices) slots += d.slots, experts += d.experts - d.resident;
-    std::fprintf(stderr, "warning: the device slots hold %zu of %zu experts with %.1f%% of the routing profile's picks, so most picks wait for an expert to be copied; a smaller --kv-tokens leaves the slots more memory\n",
+    core::note("warning: the device slots hold %zu of %zu experts with %.1f%% of the routing profile's picks, so most picks wait for an expert to be copied; a smaller --kv-tokens leaves the slots more memory",
                  slots, experts, 100.0 * e->home_picks);
 }
 
@@ -720,7 +721,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             for (const Role& role : layer.roles) split = split || (role.tensor == i && role.shard.axis == Axis::rows);
         const std::string why = n < placement->lookup_why.size() && !placement->lookup_why[n].empty() ? " (" + placement->lookup_why[n] + ")" : "";
         const LookupStorage storage = placement->lookups[n];
-        std::fprintf(stderr, "lookup table %s: %s%s%s\n", file.tensors[i].name.c_str(), lookup_storage_name(storage),
+        core::note("lookup table %s: %s%s%s", file.tensors[i].name.c_str(), lookup_storage_name(storage),
                      storage == LookupStorage::device && split ? ", rows split over the tensor group" : "", why.c_str());
         if (storage == LookupStorage::device) continue;
         external[i] = 1;
@@ -1031,7 +1032,7 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
     } catch (const std::exception& e) {
         if (named) throw;
-        std::fprintf(stderr, "%s; the experts stay whole layers on the CPU\n", e.what());
+        core::note("%s; the experts stay whole layers on the CPU", e.what());
     }
 }
 

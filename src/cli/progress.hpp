@@ -1,5 +1,6 @@
 #pragma once
 #include "cli/console.hpp"
+#include "core/notes.hpp"
 #include "hub/pull.hpp"
 #include <chrono>
 #include <deque>
@@ -18,18 +19,25 @@ inline std::string clock_text(double seconds) {
     else std::snprintf(text, sizeof(text), "%llu:%02llu", (unsigned long long)(s / 60), (unsigned long long)(s % 60));
     return text;
 }
-// A terminal row reserves the last column to avoid wrapping. Clear it on cancellation
-// as well as on success so the next diagnostic starts at column one.
+// A terminal row, its last column reserved against wrapping, cleared on cancellation as well as on success so the next diagnostic starts at column one.
+// While it lives, a core::note from any layer is written on a row of its own above it (`note`).
 class TransferLine {
 public:
-    TransferLine(std::ostream& out, int columns) : out_(out), width_(columns > 0 ? size_t(columns - 1) : 0) {}
+    TransferLine(std::ostream& out, int columns) : out_(out), width_(columns > 0 ? size_t(columns - 1) : 0) {
+        if (width_) held_ = core::hold_live_line([this](const std::string& line) { note(line); });
+    }
     TransferLine(const TransferLine&) = delete;
     TransferLine& operator=(const TransferLine&) = delete;
-    ~TransferLine() { clear(); }
+    ~TransferLine() {
+        clear();
+        if (width_) core::hold_live_line(std::move(held_));
+    }
 
     void clear() {
+        const auto hold = core::notes_held();
         if (shown_) out_ << '\r' << std::string(shown_, ' ') << '\r' << std::flush;
         shown_ = 0;
+        text_.clear();
     }
 
     void show(std::string name, uint64_t done, uint64_t total, double speed, std::string extra = {}) {
@@ -91,16 +99,29 @@ public:
 private:
     void rewrite(std::string_view text) {
         if (!width_) return;
+        const auto hold = core::notes_held();
         text = text.substr(0, width_);
         out_ << '\r' << text;
         if (text.size() < shown_) out_ << std::string(shown_ - text.size(), ' ');
         out_ << std::flush;
         shown_ = text.size();
+        text_ = text;
+    }
+
+    // A note's line where the status line was, then the status line again below it; called with the notes held.
+    void note(const std::string& line) {
+        const std::string shown = text_;
+        clear();
+        out_ << line << '\n';
+        if (!shown.empty()) rewrite(shown);
+        else out_ << std::flush;
     }
 
     using Clock = std::chrono::steady_clock;
     std::ostream& out_;
     size_t width_, shown_ = 0;
+    std::string text_;   // the status line as last drawn, drawn again after a note
+    core::LiveLine held_;   // the live line notes went around before this one
     Clock::time_point start_{}, next_{};
     bool started_ = false, finished_ = false;
     uint64_t weight_bytes_ = 0;

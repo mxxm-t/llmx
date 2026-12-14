@@ -8,6 +8,7 @@
 #include "backends/vulkan/vulkan_device.hpp"
 #include "backends/vulkan/vulkan_kernels.hpp"
 #include "core/job_threads.hpp"
+#include "core/notes.hpp"
 #include "quant/model_formats.hpp"
 #include "quant/quant.hpp"
 
@@ -1511,7 +1512,7 @@ public:
         wi.pSemaphores = &copy_timeline_;
         wi.pValues = &value;
         if (dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX) != VK_SUCCESS) {
-            std::fprintf(stderr, "vulkan: waiting on %s's copies failed; the device is lost\n", dev_->caps.device.c_str());
+            core::note("vulkan: waiting on %s's copies failed; the device is lost", dev_->caps.device.c_str());
             std::abort();
         }
     }
@@ -1537,12 +1538,12 @@ public:
         }
         if (hold_.refused) return;
         if (!dev_->device_clock) {
-            std::fprintf(stderr, "vulkan: %s keeps no hold between submissions, its shaders reading no device clock\n", dev_->caps.device.c_str());
+            core::note("vulkan: %s keeps no hold between submissions, its shaders reading no device clock", dev_->caps.device.c_str());
             hold_.refused = true;
             return;
         }
         if (!hold_reads()) {
-            std::fprintf(stderr, "vulkan: %s keeps no hold between submissions, a hold not seeing its release\n", dev_->caps.device.c_str());
+            core::note("vulkan: %s keeps no hold between submissions, a hold not seeing its release", dev_->caps.device.c_str());
             hold_.refused = true;
             return;
         }
@@ -1680,7 +1681,7 @@ public:
         wait_values_.clear();
         if (open_) {
             try { flush(false); } catch (const std::exception& e) {
-                std::fprintf(stderr, "vulkan: %s; the device is lost\n", e.what());
+                core::note("vulkan: %s; the device is lost", e.what());
                 std::abort();
             }
         }
@@ -1750,11 +1751,11 @@ public:
             hold_.bounded = bounded;
             // A load that missed a release gives way to the atomic, which setup did not try, and the holds already queued with the load do not count against it.
             if (hold_.prompt[bounded % kHoldsKept] == bounded && hold_.load) {
-                std::fprintf(stderr, "vulkan: %s reads the hold's release with an atomic from now on, a released hold running to its bound\n", dev_->caps.device.c_str());
+                core::note("vulkan: %s reads the hold's release with an atomic from now on, a released hold running to its bound", dev_->caps.device.c_str());
                 hold_.load = false;
                 hold_.last_load = hold_.seq;
             } else if (hold_.prompt[bounded % kHoldsKept] == bounded && uint32_t(hold_.last_load - bounded) >= kHolds) {
-                std::fprintf(stderr, "vulkan: %s keeps no more holds between submissions, a released hold running to its bound\n", dev_->caps.device.c_str());
+                core::note("vulkan: %s keeps no more holds between submissions, a released hold running to its bound", dev_->caps.device.c_str());
                 hold_.refused = true;
                 hold_.on = false;
                 return;
@@ -1857,7 +1858,7 @@ public:
         wi.pValues = &t;
         const VkResult r = dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX);
         if (r != VK_SUCCESS) {
-            std::fprintf(stderr, "vulkan: waiting on %s failed with %s; the device is lost\n",
+            core::note("vulkan: waiting on %s failed with %s; the device is lost",
                          dev_->caps.device.c_str(), vk_result_name(r));
             std::abort();
         }
@@ -1905,7 +1906,7 @@ public:
         if (open_ || !waits_.empty()) {
             // A submitter's failure is not given out here: the work is given up and the failure kept for the next hand-over.
             try { flush(false); } catch (const std::exception& e) {
-                std::fprintf(stderr, "vulkan: %s; the device is lost\n", e.what());
+                core::note("vulkan: %s; the device is lost", e.what());
                 std::abort();
             }
         }

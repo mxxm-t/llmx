@@ -31,7 +31,7 @@ llmx serve model.gguf --device vulkan:0,vulkan:1
 **The disk cache, kept across restarts.**
 Conversations the devices drop go to host memory, and what host memory drops goes to disk.
 With `--disk-cache-keep` the server writes what memory holds before it exits and the next server of the same model file and build adopts it (another build's too under `--disk-cache-adopt proved`, below), so a conversation continues after a restart without reading its prompt again.
-The final write takes at least 20 seconds and longer for a large cache: the server prints its bound as the write starts, and a stop that allows less loses what is not yet written.
+The final write runs within a time limit of 20 seconds, or longer for a large cache, and often ends well inside it: the server prints the limit as the write starts, and a stop that allows less than the write takes loses what is not yet written.
 A cache of tens of gigabytes needs more than the 10 seconds `docker stop` waits by default, so set the time well above the bound.
 
 ```

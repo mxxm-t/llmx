@@ -21,6 +21,7 @@
 #include "backends/vulkan/vulkan_device.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
+#include "core/notes.hpp"
 
 namespace backend {
 namespace {
@@ -364,7 +365,7 @@ private:
         for (VulkanBackend* m : members_) {
             const Device& d = *m->device();
             if ((!host && !d.receive_queue) || !d.device_clock || !d.uncached_memory || !(d.timestamp_ns > 0)) {
-                if (host) std::fprintf(stderr, "vulkan: %s has no device clock or uncached memory, so the tensor group's sums go by fences\n", d.caps.device.c_str());
+                if (host) core::note("vulkan: %s has no device clock or uncached memory, so the tensor group's sums go by fences", d.caps.device.c_str());
                 return;
             }
         }
@@ -397,7 +398,7 @@ private:
                     }
                 }
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "vulkan: a tensor group's members cannot import each other's rows (%s), so its sums go by fences\n", e.what());
+                core::note("vulkan: a tensor group's members cannot import each other's rows (%s), so its sums go by fences", e.what());
                 tagged_in_.clear();
                 tags_.clear();
                 ctl_.clear();
@@ -971,7 +972,7 @@ private:
                 for (VulkanBackend* m : members_) m->give_up();
                 if (!submitter_->owned()) {
                     try { std::rethrow_exception(e); } catch (const std::exception& x) {
-                        std::fprintf(stderr, "vulkan: %s; the tensor group ended before it was given out\n", x.what());
+                        core::note("vulkan: %s; the tensor group ended before it was given out", x.what());
                     } catch (...) {}
                 }
             }

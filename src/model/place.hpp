@@ -20,6 +20,7 @@
 #include "backends/expert_ring.hpp"
 #include "backends/cpu/cpu_backend.hpp"
 #include "core/host_memory.hpp"
+#include "core/notes.hpp"
 #include "model/weights.hpp"
 #include "model/architecture.hpp"
 #include "model/runtime.hpp"
@@ -1420,7 +1421,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (bare && (!fitted || kv_tokens(plan, *bare) > kv_tokens(plan, *fitted))) {
             fitted = bare;
             fitted->copies = false;
-            std::fprintf(stderr, "placement: the model and its KV fit only without the devices' product copies, so its products read the matrices themselves\n");
+            core::note("placement: the model and its KV fit only without the devices' product copies, so its products read the matrices themselves");
         } else {
             tell(true);
             placed.checkpoint_kv_tokens = first_checkpoint, budgets = first_budgets, placed.kv_kept_context = first_context;

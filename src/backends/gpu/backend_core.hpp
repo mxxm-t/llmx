@@ -9,6 +9,7 @@
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
 #include "core/nap.hpp"
+#include "core/notes.hpp"
 #include "format/weight_scales.hpp"
 #include "quant/model_formats.hpp"
 #include "quant/types.hpp"
@@ -5426,7 +5427,7 @@ public:
         for (char* at : guards_) Api::check(Api::copy_async(at, &timeouts_[on ? 0 : 1], sizeof(uint64_t), Api::kToDevice, stream_), "copy_async");
         armed_ = on;
         if (say)
-            std::fprintf(stderr, on ? "%s%s is shared with another process: grid barriers end at a %u s deadline\n" : "%s%s is no longer shared: grid barriers wait without a deadline\n",
+            core::note(on ? "%s%s is shared with another process: grid barriers end at a %u s deadline" : "%s%s is no longer shared: grid barriers wait without a deadline",
                          Api::prefix.c_str(), ordinal().c_str(), kGridTimeoutMs / 1000);
     }
     // Arms or disarms the guards where the last reading of sharing differs from what they hold.
@@ -7655,7 +7656,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     template <class Line>
     void fell_back(Fallback f, const Line& line) {
         if (!(said_ >> (unsigned)f & 1))
-            if (const std::string l = line(); !l.empty()) std::fprintf(stderr, "%s%s\n", std::string(Api::prefix).c_str(), l.c_str());
+            if (const std::string l = line(); !l.empty()) core::note("%s%s", std::string(Api::prefix).c_str(), l.c_str());
         said_ |= 1u << (unsigned)f;
         ++fell_[(size_t)f];
     }

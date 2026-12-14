@@ -1,5 +1,20 @@
 # llmx - Development Status
 
+## Load messages beside the status line (2026-12-14, branch fix/cli-load-output on main bd8fc268e)
+
+- **Goal.** A terminal's default load output is one short line a tensor group, and no load message runs into the live status line.
+- **Cause.** On main a Qwen4-35B-A3B Q8_0 load over two MI50s at tensor width 2 printed `Allocating modeldevice 0: 80 of 230 marked matrices repacked in place`, since the backends, the model and the loader wrote to stderr with `fprintf` past `cli::TransferLine`, which draws its row without a newline; the member order and the group's sum times by transport and form filled about fifteen rows.
+- **Done.** `core::note` is the one owner of those lines ([notes](src/core-notes.md)): a live `TransferLine` erases its row, the note takes a row of its own and the row is drawn again below it, and every `fprintf(stderr)` under `src/backends`, `src/model` and `src/inference` goes through it.
+  `core::note_detail` writes only under `--verbose`, which `open_model` passes in; the member order and the sum times are detail, so a group prints only `rocm: tensor group of devices 0, 1 sums by peer writes or host writes` by default.
+  For a backend that times its groups, the listed groups' PCI roots (`tensor group rocm:0+rocm:1 under pci0000:80`) are printed only under `--verbose`, since the pick may regroup them.
+  `serve --help` and docs/CLI.md say the `--disk-cache-keep` exit writes the cache within a time limit of 20 s or more, which it prints, in place of saying the exit takes 20 s or more; docs/OPERATING.md says the same.
+  The `llmx generate` title line is the console's intended heading (`Console::title`, checked by `tests/cli.py`).
+- **Test.** `cli-output` (`load_notes`) renders a stage, a note and a detail note as a terminal shows them; the test commit fails to build on main, which has no `core::note`.
+- **Gates.** Windows MSVC build and CTest 100 of 100 (2 skipped), `dead-code` and `docs` pass; the CPU suite passes 56 of 57 components, and `reference-generator` fails the same way on main's tree on this PC (`HF indexer top-k no longer scores one query after its visible keys`, the installed torch), which no llmx change reaches.
+  Qwen3-0.6B Q8_0 on the CPU, greedy 128 tokens raw and `--chat` with `--verbose`: text, ids and stderr identical to main's source (the test commit's build); only the `pp:` and `tg:` times differ.
+  Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
+- **Left.** The hosted run at landing.
+
 ## gfx12 routed matrix tile for a prompt's Q4_K expert products (2026-12-13, branch perf/rocm-gfx12-routed-mat-p on main 38342f90c, measured on PR 1068's head ac9732897)
 
 - **Goal:** ROCm prompts on an R9700 (gfx1201) at least as fast as llmx's Vulkan on the same card; this step is the routed Q4_K expert products, the largest cost left after the dense matrix tile.

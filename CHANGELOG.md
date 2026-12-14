@@ -83,6 +83,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - ROCm on Windows no longer reads back a stale output, at about 2% of decode speed ([GPU backend](docs/src/backends-gpu.md#seen-allocations)).
+- Load messages no longer run into the progress line; group sum timings need `--verbose` ([output](docs/CLI.md#interactive-console-output)).
 - Qwen4 prompts with `--ubatch` above 4096 on one ROCm card no longer fail in the lookup gather ([GPU backend](docs/src/backends-gpu.md)).
 - Loads on Windows near the commit limit retry a refused read in smaller pieces ([file reader](docs/src/format-file_reader.md)).
 - A ROCm or CUDA build with tests configures without Python ([build](docs/BUILD.md#requirements-on-every-platform)).

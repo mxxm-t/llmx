@@ -757,12 +757,13 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
                                                const std::function<size_t(const infer::LoadedModel&)>& history = {}, const std::string& mmproj = {},
                                                std::optional<uint64_t> image_max_tokens = std::nullopt) {
     const auto specs = exec_specs(exec);
+    core::verbose_notes(exec.verbose);
     if (watch) watch({"devices"});
     auto backends = shared.empty() ? backend::make_backends(specs, profiled != nullptr || timed) : shared;
     for (auto& b : backends) b->generic_kernels(exec.generic_kernels);
     for (auto& b : backends) b->relaxed_numerics(exec.relaxed_numerics);
-    // Beside the placement a command prints, so a quiet command stays quiet.
-    if (exec.tensor_width > 1 && (progress || show_plan)) report_groups(specs, backends, (size_t)exec.tensor_width);
+    // Beside the placement a command prints, so a quiet command stays quiet; the roots of listed groups that a backend times and may regroup are a detail.
+    if (exec.tensor_width > 1 && (show_plan || (progress && !backends[0]->times_groups()))) report_groups(specs, backends, (size_t)exec.tensor_width);
     if (show_plan)
         for (size_t i = 0; i < backends.size(); ++i)
             if (const std::string q = backends[i]->queue_report(); !q.empty()) std::cerr << "queue: " << (i < specs.size() ? specs[i] : std::to_string(i)) << " " << q << "\n";
@@ -2472,7 +2473,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --disk-cache-floor SIZE  Free space the disk keeps after every write\n"
             << "                          (default: the larger of 16 GiB and a twentieth of the disk)\n"
             << "  --disk-cache-keep       Write what memory holds to disk while idle and at a clean exit, and keep it\n"
-            << "                          for the next server. The exit takes " << server::kDiskFlush.count() << " s or more, and prints its bound\n"
+            << "                          for the next server. The exit writes the cache within a time limit\n"
+            << "                          of " << server::kDiskFlush.count() << " s or more, which it prints\n"
             << "  --disk-cache-max-age TIME  Delete entries unused for longer than TIME: seconds, or a number\n"
             << "                          followed by s, m, h or d. Use 0 for no limit (default: " << (server::DiskOptions{}.max_age / 3600) << "h)\n"
             << "  --disk-cache-adopt WHICH  Which kept entries a server takes over: exact, those of its own build,\n"

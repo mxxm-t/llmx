@@ -111,7 +111,7 @@ void* placed_host(size_t& bytes, const std::string& pci_bus, std::string& why) {
     munmap(p + bytes, map + bytes + kHuge - (p + bytes));
     if (madvise(p, bytes, MADV_HUGEPAGE) != 0) {
         static std::atomic<bool> told{false};
-        if (!told.exchange(true)) std::fprintf(stderr, "%sa tensor group's host memory is in 4 KB pages, since the kernel refused huge pages\n", Api::prefix.c_str());
+        if (!told.exchange(true)) core::note("%sa tensor group's host memory is in 4 KB pages, since the kernel refused huge pages", Api::prefix.c_str());
     }
     // Where the thread cannot be bound to the node's CPUs, the pages are touched unbound and stay huge, which still stores several times faster than 4 KB pages on the node.
     std::thread touch([&] {
@@ -630,7 +630,7 @@ private:
         if (p) return p;
         static std::atomic<bool> told{false};
         if (!told.exchange(true))
-            std::fprintf(stderr, "%sa tensor group's host memory is not placed on device %d's NUMA node, since %s\n", Api::prefix.c_str(), members_[m]->dev_.index, why.c_str());
+            core::note("%sa tensor group's host memory is not placed on device %d's NUMA node, since %s", Api::prefix.c_str(), members_[m]->dev_.index, why.c_str());
         Api::check(Api::host_malloc(&p, bytes, true), "host_malloc");
         std::memset(p, 0, bytes);
         return p;
@@ -966,7 +966,7 @@ private:
         for (size_t m = 0; m < members_.size(); ++m)
             if (host_load(&status_[m])) {
                 fast_ = false;
-                std::fprintf(stderr, "%sa tensor group's sum gave up waiting on %s; the group's later sums take the conservative path\n", Api::prefix.c_str(), members_[m]->ordinal().c_str());
+                core::note("%sa tensor group's sum gave up waiting on %s; the group's later sums take the conservative path", Api::prefix.c_str(), members_[m]->ordinal().c_str());
                 return;
             }
     }
@@ -976,7 +976,7 @@ private:
         if (!fast_) return;
         host_store(&status_[members_.size()], 1u);
         fast_ = false;
-        std::fprintf(stderr, "%sa tensor group's sum was cancelled since a member's launch or device failed; the group's later sums take the conservative path\n", Api::prefix.c_str());
+        core::note("%sa tensor group's sum was cancelled since a member's launch or device failed; the group's later sums take the conservative path", Api::prefix.c_str());
     }
 
     // A lane's sum shares the staging and signals with every other sum, so none is made in one call between its send and finish.
@@ -1149,7 +1149,7 @@ GroupPath group_transport(const std::vector<GpuBackend<Api>*>& group, const std:
     if (Api::copy_sums && !path.transports.empty() && path.transports.back() == GroupTransport::host_writes) {
         const std::string why = group_probe(group, ids, GroupTransport::host_writes, enabled, GpuSumPick{GroupTransport::host_writes, GpuSumForm::copies, 2});
         path.copies = why.empty();
-        if (!why.empty()) std::fprintf(stderr, "%sa tensor group's host writes sum without copies, since %s\n", Api::prefix.c_str(), why.c_str());
+        if (!why.empty()) core::note("%sa tensor group's host writes sum without copies, since %s", Api::prefix.c_str(), why.c_str());
     }
     return path;
 }
@@ -1218,7 +1218,7 @@ GroupPath& GpuBackend<Api>::group_path(const std::vector<GpuBackend<Api>*>& grou
     std::string by;
     for (GroupTransport t : p.transports) by += std::string(by.empty() ? "" : " or ") + transport_name(t);
     if (by.empty()) by = transport_name(GroupTransport::pulls);
-    std::fprintf(stderr, "%stensor group of devices %s sums by %s%s%s\n", Api::prefix.c_str(), device_list(ids).c_str(), by.c_str(), p.why.empty() ? "" : ", since ", p.why.c_str());
+    core::note("%stensor group of devices %s sums by %s%s%s", Api::prefix.c_str(), device_list(ids).c_str(), by.c_str(), p.why.empty() ? "" : ", since ", p.why.c_str());
     return path->second;
 }
 
@@ -1230,7 +1230,7 @@ void GpuBackend<Api>::timed_group(const std::vector<GpuBackend<Api>*>& group, co
     std::string forms;
     for (GpuSumForm f : kTimedForms)
         if (f != GpuSumForm::pulls && f != GpuSumForm::copies) forms += std::string(sum_form_name(f)) + (f == GpuSumForm::draws ? " under peer writes, " : ", ");
-    std::fprintf(stderr, "%stensor group of devices %s timed its sums in place, ms by transport %sand %spulls under host writes: %s\n", Api::prefix.c_str(), device_list(ids).c_str(),
+    core::note_detail("%stensor group of devices %s timed its sums in place, ms by transport %sand %spulls under host writes: %s", Api::prefix.c_str(), device_list(ids).c_str(),
                  forms.c_str(), path.copies ? "copies and " : "", times.c_str());
 }
 
@@ -1240,7 +1240,7 @@ void timing_failed(GroupPath& path, const std::vector<int>& ids, const std::exce
     path.transports.clear();
     path.forms.clear();
     path.why = std::string("timing its sums failed: ") + e.what();
-    std::fprintf(stderr, "%stensor group of devices %s sums by peer pulls, since %s\n", Api::prefix.c_str(), device_list(ids).c_str(), path.why.c_str());
+    core::note("%stensor group of devices %s sums by peer pulls, since %s", Api::prefix.c_str(), device_list(ids).c_str(), path.why.c_str());
 }
 
 // The collective's stream word waits are unproven on the Windows HIP runtime (docs/ROCM.md, Windows), so a group is refused there rather than run.
@@ -1355,7 +1355,7 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
         picked += (d == 0 ? "" : d % W ? "+" : ", ") + id_of(perm[d]);
     }
     const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    std::fprintf(stderr, "%stensor groups %s take devices %s, %s; %zu groups timed in %.0f ms\n", Api::prefix.c_str(), listed.c_str(), picked.c_str(),
+    core::note_detail("%stensor groups %s take devices %s, %s; %zu groups timed in %.0f ms", Api::prefix.c_str(), listed.c_str(), picked.c_str(),
                  order_times(picked_ms, listed_ms, n).c_str(), costs.size(), took);
     // Each group's forms are timed in place into its path as ordered, so join times nothing twice, and every collective timed is gone before the fit reads free memory.
     for (size_t g = 0; g < N / W; ++g) {
@@ -1412,7 +1412,7 @@ std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& m
     // The collective that timed is the one returned, holding only the staging its picks use.
     c->use(g.forms);
     if (c->pinned_bytes())
-        std::fprintf(stderr, "%stensor group of devices %s holds %.1f MiB of pinned host memory for sums of %zu floats\n", Api::prefix.c_str(), names.c_str(), c->pinned_bytes() / 1048576.0, n);
+        core::note("%stensor group of devices %s holds %.1f MiB of pinned host memory for sums of %zu floats", Api::prefix.c_str(), names.c_str(), c->pinned_bytes() / 1048576.0, n);
     return c;
 }
 

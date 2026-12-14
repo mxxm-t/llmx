@@ -640,14 +640,13 @@ struct GroupTail {
     unsigned long long half_at, cap;
     int members, rank;
     unsigned tile;   // blocks a tile
-    unsigned takes;   // 1 when the build takes the sum too (q8_0_half_walk), 0 when it does not
-    unsigned* pushed;   // a flag per tile, 1 once the tile's rows are out until its taker clears it, so zero between launches and the arguments the same at every launch (Runs)
+    unsigned takes;   // 1 when the build takes the sum too (q8_0_half_walk) and its rows go into its own slot as well, 0 when it does not
     float* out;
     unsigned long long timeout, tick;
     unsigned takers;   // the walk's first blocks, which only take the sum
     int replace;
 };
-// Block b's rows are done: the block that finishes a tile's last row sends the tile's rows to each peer as one store a wave, quiet NaNs escaped, and flags the tile out when the build takes.
+// Block b's rows are done: the block that finishes a tile's last row sends the tile's rows to each peer as one store a wave, quiet NaNs escaped, and to its own slot too when the build takes.
 // Every wave of the block calls it, so every wave meets its barriers.
 __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, unsigned b, unsigned nb) {
     __shared__ unsigned last;
@@ -666,7 +665,7 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
     // The fence above invalidates this CU's L1, so plain loads read the other blocks' rows from L2 and a 16-byte word is one load.
     const float* own = rc.y[0] + base;
     for (int j = (int)(threadIdx.x / warpSize); j < t.members; j += (int)per) {
-        if (j == t.rank) continue;
+        if (j == t.rank && !t.takes) continue;
         float* dst = t.p->stage[j] + t.half_at + (unsigned long long)t.rank * t.cap + base;
         for (unsigned long long r = 4ull * lane; r < rows; r += 4ull * warpSize) {
             if (r + 4 <= rows) {
@@ -677,9 +676,6 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
             }
         }
     }
-    if (!t.takes) return;
-    __syncthreads();
-    if (threadIdx.x == 0) atomic_store_release_system(&t.pushed[k], 1u);
 }
 
 // The pushing build of one block's rows, which needs nothing but its own block (GpuCollective::push_rows when the build does not take).
@@ -689,7 +685,7 @@ __device__ inline void held_push(const RowCall& rc, const GroupTail& t) {
 }
 
 // The walking held build, which also takes the sum (GpuCollective::push_rows when it takes): blocks past the first t.takers are the held build's blocks and push each tile as it completes.
-// The first t.takers blocks only take the sum, striding over its chunks of kThreads units in order, so a take waits only on pushed tiles and never holds a slot a row block needs (docs/DEVICE-TUNING.md).
+// The first t.takers blocks only take the sum, striding over its chunks of kThreads units in order, so a take waits only on slots, its own among them, and never holds a slot a row block needs (docs/DEVICE-TUNING.md).
 template <int NS>
 __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add, const GroupTail& t) {
     const unsigned per = kThreads / warpSize, T = t.takers;
@@ -706,26 +702,15 @@ __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const fl
     bool gave_up = false;
     unsigned long long at = 0;
     for (unsigned long long u = (unsigned long long)blockIdx.x * kThreads + threadIdx.x; u - threadIdx.x < units; u += (unsigned long long)T * kThreads) {
-        const unsigned k = (unsigned)(u * 4 / per / t.tile);
         if (u < units) {
-            // A held block that never runs leaves its tile unpushed: past the grid deadline the wait ends and this thread fails its take.
-            unsigned word = 1;
-            while (atomic_load_acquire_device(&t.pushed[k]) != 1u) {
-                if (++word % kGridSpinChecks == 0 && !(word = grid_check(word))) {
-                    grid_fault();
-                    break;
-                }
-            }
-            const bool late = !word;
             unsigned long long next = (unsigned long long)wall_clock() + t.tick;
             const unsigned long long deadline = t.timeout ? (unsigned long long)wall_clock() + t.timeout : ~0ull;
-            if (late || (!gave_up && !group_take_unit(t.p, (GroupSignal*)t.p->signal[t.rank], rc.y[0], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.rank, t.replace,
-                                             ((unsigned long long)t.out & 15) == 0, deadline, t.tick, &next, &failed)))
+            // A held block that never runs leaves its tile armed in every member's slot, this one's too, so the take ends at the sum's deadline as it does for a late peer.
+            if (!gave_up && !group_take_slots(t.p, (GroupSignal*)t.p->signal[t.rank], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.replace, ((unsigned long long)t.out & 15) == 0, deadline, t.tick,
+                                              &next, &failed))
                 atomic_store_relaxed_block(&failed, 1);
         }
         __syncthreads();
-        // A chunk holds whole tiles (kPushTile), so the block that took a tile clears its flag, and after a failed take it still waits for and clears its tiles' flags, so the next walk never reads a stale one.
-        if (u < units && (u * 4) % ((unsigned long long)per * t.tile) == 0) t.pushed[k] = 0;
         if (failed && !gave_up) gave_up = true, at = u;
     }
     if (gave_up) {
@@ -4218,7 +4203,7 @@ LLMX_HELD_LIST(llmx_q8_0_half8_1h9_list, 9)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h2w, 2)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h3w, 3)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h4w, 4)
-// line: dot4 20, fma 7, ds128 5, load128 7, scratch 0, barrier 5, vgpr<=64
+// line: dot4 20, fma 5, ds128 5, load128 7, scratch 0, barrier 4, vgpr<=64
 LLMX_HELD_WALK(llmx_q8_0_half8_1h5w, 5)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h6w, 6)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h7w, 7)

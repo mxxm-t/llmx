@@ -2709,3 +2709,45 @@ Timing, base 6d61e15ac against the fix 1d057e786 and a control that records the 
 
 The control, whose executed code differs from the fix by one constant, moves a cell by up to 4.3%, so every difference is inside the layout band.
 Other llmx jobs held the other cards throughout; the load average was 17 to 25.
+
+## A walk's own rows through its own slot on four MI50s (2026-12-14, perf/q27-own-slot on 858d19dc2)
+
+The pushing held Q8_0 build that also takes the sum (`q8_0_half_walk`, docs/src/backends-gpu.md) stored a member's own row tile beside a pushed flag, and its takers read the flag before the own rows.
+The walk now stores its own tile into its own slot exactly as it stores the peers' tiles, and the takers read every slot the same way (`group_take_slots` in `kernels/group.h`), so the flag, its memory and `GroupTail.pushed` go.
+Staging is uncached memory, so the own-slot store needs no fence of its own.
+Qwen3.8-27B Q8_0 at int8, four MI50s at tensor width 4, `generate` of 256 tokens after a 269-token prompt with no drafter, 3 rounds with the arm order rotated, tok/s:
+
+| Arm | decode, 3 rounds | median | change | prompt median |
+|---|---|---|---|---|
+| main 858d19dc2 | 78.99 79.04 79.04 | 79.04 | - | 1070.19 |
+| layout control (an unused take in `group.h`, two checks swapped) | 78.97 79.01 78.91 | 78.97 | -0.09% | 1070.61 |
+| own slot, no pushed flag | 80.35 80.40 80.41 | 80.40 | +1.72% | 1060.71 (-0.9%) |
+
+Greedy ids are equal to main's in every round, and the gain is far outside the control's band.
+A second run of the change on four other cards decoded at 80.23, 80.37 and 80.56.
+The prompt does not reach the walk, since prefill sums take the one-shot form, and its rounds overlap main's (1060.7 to 1064.4 against 1062.0 to 1073.0).
+
+The steps measured before this shape, against main 38342f90c (79.01 tok/s at the median) on the same model and cards:
+
+| Variant | decode tok/s, 3 rounds | predicted | result |
+|---|---|---|---|
+| V1, the host keeps a pushable held launch past a chunk flush | 79.09 79.03 78.93 | 79.6 | no gain: non-walking sums a token fell from 6/5/3/1 to 4/1/1/0 a member, and they cost nothing measurable |
+| V2, V1 with the own slot and no flag | 80.50 80.34 80.36 | 82.2 | +1.7%: the flag's polling (0.17 ms a token) and 0.05 ms more; the takers' reload of own rows was not the cost predicted |
+| V3, V1 with a 16-byte push a block and no tile count | 76.53 76.28 76.51 | 83.5 | -3.2%: 1280 blocks each storing to three peers and to their own slot cost 0.64 ms more than the tile push with its count, as D2's push did |
+
+The change lands as V2 without V1.
+Compiled code on gfx906, with branch offsets and pc-relative literals set aside: only the 16 held builds `llmx_q8_0_half8_1h2p` to `1h9w` of the `int16` and `int16dot` objects change.
+In `int16dot` the walk `llmx_q8_0_half8_1h5w` falls from 1726 to 1233 instructions and from 99 to 87 SGPRs at 51 VGPRs, the pushing builds move by -62 to +2 instructions, and `1h8w` rises from 68 to 84 VGPRs, still three waves a SIMD; no build spills or uses scratch.
+Under rocprof `1h5w` takes 54.2 us at p50 against 61.0, and `1h2w` 29.8 against 34.7.
+
+What is left of the walk's end is the wait for the peers' last tile, about 0.68 ms a token of the 0.90 that removing the sum's wait recovered.
+Removal arms on this change, which give wrong tokens and bound what hiding a launch could give, on four MI50s, 3 rounds, tok/s at the median:
+
+| Arm | decode | predicted | recovered ms a token |
+|---|---|---|---|
+| this change | 80.37 | - | - |
+| the 122.7 norm launches a token dropped (`llmx_rms_norm_32_twin8`) | 86.28 | 84.6 | 0.85 |
+| the 61.3 silu launches a token dropped (`llmx_silu_mul_twin8`) | 82.53 | 82.1 | 0.33 |
+| both | 88.67 | 86.9 | 1.16 |
+
+A norm launch costs about 7.0 us on the path and a silu launch 5.3, more than the 4.3 us launch floor (The fixed part of a held launch, above), so hiding the norm's launch under the walk's wait and fusing silu into gate and up are bounded at 86.3 and 82.5 alone and 88.7 together, above the 85 the four-card goal needs.

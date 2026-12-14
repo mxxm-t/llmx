@@ -161,4 +161,24 @@ __device__ __forceinline__ bool group_take_unit(const GroupPeers* p, GroupSignal
     if (met) group_out(out, i, n, t, replace, aligned);
     return met;
 }
+// The walk's take of unit i, whose own rows come through its own slot as a peer's do: every member's unit is waited for, added in member order and armed again.
+__device__ __forceinline__ bool group_take_slots(const GroupPeers* p, GroupSignal* self, float* mine, float* out, unsigned long long i, unsigned long long n, unsigned long long cap, int members, bool replace,
+                                        bool aligned, unsigned long long deadline, unsigned long long tick, unsigned long long* next, int* failed) {
+    float4 t = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    bool met = true;
+    for (int j = 0; j < members && met; ++j) {
+        float4 v;
+        met = group_take(p, self, mine + j * cap, i, n, deadline, tick, next, failed, &v);
+        if (!j) {
+            t = v;
+        } else {
+            t.x += v.x;
+            t.y += v.y;
+            t.z += v.z;
+            t.w += v.w;
+        }
+    }
+    if (met) group_out(out, i, n, t, replace, aligned);
+    return met;
+}
 } // namespace

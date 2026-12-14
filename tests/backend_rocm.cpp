@@ -7369,7 +7369,7 @@ void held_sums() {
 }
 
 // The held rows' push (GpuCollective, push_rows): a sum whose rows a held 8-bit product wrote last is the walking build alone, with the bits of the same sum after a copy.
-// Both parity halves are taken, at the widths of 3 and 4, at a tile-exact and a ragged row count, and on the two- and five-span held builds.
+// Both parity halves are taken, at the widths of 3 and 4, at a tile-exact and a ragged row count, on the two- and five-span held builds, and with one member's sum left to llmx_group_sum while its peers walk (docs/TESTS.md).
 void held_push() {
     std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
     if (d.size() < 3 || rocm_profile(*d[0]).held_push_members == 0 || d.size() < rocm_profile(*d[0]).held_push_members) {
@@ -7397,11 +7397,11 @@ void held_push() {
                 other.push_back(d[m]->alloc(8, Memory::device));
             }
             // A copy after the product leaves the sum its push, so the sum is the one llmx_group_sum launch the product cannot reach.
-            const auto summed = [&](bool copied) {
+            const auto summed = [&](unsigned copies) {
                 for (size_t m = 0; m < W; ++m) {
                     (void)rocm_take_launches(*d[m]);
                     d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
-                    if (copied) d[m]->copy(*other[m], 0, *other[m], 4, 4);
+                    if (copies >> m & 1) d[m]->copy(*other[m], 0, *other[m], 4, 4);
                 }
                 c->sum_in_place(1, s.nout);
                 std::vector<std::vector<float>> out;
@@ -7411,17 +7411,22 @@ void held_push() {
                     const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
                     const auto count = [&](const char* name) { return k.count(name) ? k.at(name) : size_t(0); };
                     const std::string at = " at width " + std::to_string(W) + ", " + std::to_string(s.nin) + " x " + std::to_string(s.nout) + ", member " + std::to_string(m);
-                    if (copied) require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel), "a sum after a copy is one llmx_group_sum launch" + at);
+                    if (copies >> m & 1) require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel), "a sum after a copy is one llmx_group_sum launch" + at);
                     else require(count(s.kernel) == 1 && !count("llmx_group_take") && !count("llmx_group_sum"), std::string("a sum after a held product is ") + s.kernel + " alone" + at);
                 }
                 return out;
             };
-            const std::vector<std::vector<float>> want = summed(true);
+            const std::vector<std::vector<float>> want = summed((1u << W) - 1);
             for (size_t m = 1; m < W; ++m) require(same(want[m], want[0]), "every member's sum has member 0's bits");
             for (int r = 0; r < 3; ++r) {
-                const std::vector<std::vector<float>> got = summed(false);
+                const std::vector<std::vector<float>> got = summed(0);
                 for (size_t m = 0; m < W; ++m)
                     require(same(got[m], want[0]), "a pushed sum has the bits of the sum llmx_group_sum gives, run " + std::to_string(r) + " at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
+            }
+            for (size_t one = 0; one < 2 * W; ++one) {
+                const std::vector<std::vector<float>> got = summed(one < W ? 1u << one : 0u);
+                for (size_t m = 0; m < W; ++m)
+                    require(same(got[m], want[0]), "a sum member " + std::to_string(one % W) + (one < W ? " leaves to llmx_group_sum" : " walks again") + " has llmx_group_sum's bits at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
             }
             if (&s != &shapes[0]) continue;
             // Decode steps of 32 adds, the held product and its walk, and 8 adds more: the first 32 adds go out as their own run at the first-chunk flush (Runs).

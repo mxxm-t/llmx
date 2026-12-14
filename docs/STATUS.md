@@ -1,5 +1,21 @@
 # llmx - Development Status
 
+## A walk's own rows through its own slot (2026-12-14, branch perf/q27-own-slot on main bd8fc268e, measured on 858d19dc2)
+
+- **Goal:** take the pushed flag off the walk's end in plain decode at tensor width 4, toward 85 tok/s on Qwen3.8-27B Q8_0 over four MI50s with no drafter.
+- **Done:** layer backends, owner `q8_0_half_walk` and the group take (`src/backends/gpu/kernels/int16.gpu`, `kernels/group.h`), no second path.
+  A walk stores its own row tile into its own slot as it does the peers', the takers read every slot alike (`group_take_slots`), and the pushed flag, its memory and `GroupTail.pushed` go (`GroupTail` is 80 bytes).
+  A held block that never runs ends the take at `kSumTimeoutMs`, as `docs/src/backends-gpu.md` says.
+  `held_push` in backend-rocm adds mixed sums: one member left to `llmx_group_sum` while its peers walk, each in turn, then all walking again.
+  The `1h5w` annotation and its two rows of `tests/data/rocm_loops.tsv` take the new counts (barrier 5 to 4 in the hot region).
+- **Measured:** Qwen3.8-27B Q8_0 at int8, four MI50s at tensor width 4, 256 tokens after a 269-token prompt, 3 rotated rounds: 80.40 tok/s at the median against main's 79.04 (+1.72%) and a layout control's 78.97, greedy ids equal in every round (`docs/DEVICE-TUNING.md`, A walk's own rows through its own slot on four MI50s).
+  The prompt rate is 1060.7 against 1070.2 at the median with overlapping rounds; prefill does not reach the walk.
+  backend-rocm passes on four MI50s; rocm-isa and rocm-isa-loops pass on gfx906 with the updated table, and only the 16 held `1h*p` and `1h*w` builds change.
+  Qwen4-35B-A3B Q8_0 at tensor width 2, where `held_push_members` (3) keeps the walk off, gives main's 128 greedy ids after a 269-token and a 1499-token prompt.
+- **Left:** the landing gates of the stack it joins.
+  Toward 85: removal arms bound hiding the norm's launch under the walk's wait at 86.3 tok/s and adding silu to gate and up at 82.5, 88.7 together; both are kernel work offered on.
+- **Gotchas:** the own-slot store relies on staging being uncached memory; a staging buffer in cached memory would need a fence before the take.
+  A block-owned 16-byte push without the tile count lost 3.2% (V3), as D2's push did, so the count stays.
 ## Load messages beside the status line (2026-12-14, branch fix/cli-load-output on main bd8fc268e)
 
 - **Goal.** A terminal's default load output is one short line a tensor group, and no load message runs into the live status line.

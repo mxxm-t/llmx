@@ -41,7 +41,6 @@ struct GroupPeers {
 static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 288 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 272 && offsetof(GroupPeers, flush) == 280, "kernels/f32.gpu, GroupPeers");
 constexpr size_t kGroupBlocks = 32;       // the kernel's signal slots a member, so the most blocks a chain or meeting takes
 constexpr unsigned kPushTile = 16;        // blocks of a pushing held build whose rows go out together (kernels/int16.gpu, held_push)
-static_assert(kThreads % (2 * kPushTile) == 0, "a walk's taker chunk of kThreads units holds whole tiles of 32- or 64-lane blocks, so one block clears each tile's flag (q8_0_half_walk)");
 constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain blocks each way and float4 units a chunk
 constexpr unsigned kProbeTimeoutMs = 1000;   // how long a probe sum's member waits for its peers before the probe finds peer writes unseen
 constexpr unsigned kSumTimeoutMs = 30000;    // how long any other sum's member waits for a peer before it takes the peer's card as gone
@@ -231,7 +230,7 @@ public:
             const uint32_t push = members[0]->dev_.profile.held_push_members;
             if (push && W >= push && std::any_of(sets_.begin(), sets_.end(), [](const Areas& s) { return s.fast() && !s.host(); }))
                 for (GpuBackend<Api>* b : members) {
-                    const size_t bytes = 2 * ((cap_ + 63) / 64) * sizeof(unsigned);   // the tile counters, then the tiles' pushed flags
+                    const size_t bytes = ((cap_ + 63) / 64) * sizeof(unsigned);
                     tile_bufs_.push_back(b->alloc(bytes, Memory::device));
                     tiles_.push_back((unsigned*)as_gpu<Api>(*tile_bufs_.back()).data());
                     b->hold_fill(tiles_.back(), bytes);
@@ -750,7 +749,7 @@ private:
             // On a member's own stream the build walks its rows and takes the sum too, so the take's re-arm stays ordered before the next push into those slots.
             const bool take = lane < 0 && from == 0;
             for (size_t m = 0; m < W; ++m) {
-                const typename GpuBackend<Api>::GroupTail t{s.table[m], tiles_[m], (unsigned long long)s.half * W * cap_, cap_, (int)W, (int)m, kPushTile, take ? 1u : 0u, tiles_[m] + (cap_ + 63) / 64,
+                const typename GpuBackend<Api>::GroupTail t{s.table[m], tiles_[m], (unsigned long long)s.half * W * cap_, cap_, (int)W, (int)m, kPushTile, take ? 1u : 0u,
                                                             GpuBackend<Api>::f32(residual[m]), timeout_[m], tick_[m], GpuBackend<Api>::kWalkTakers, replace ? 1 : 0};
                 sent[m] = (char)members_[m]->push_rows(GpuBackend<Api>::f32(CSlice(partial(m))), n, t);
             }

@@ -8139,13 +8139,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         int members, rank;
         unsigned tile;
         unsigned takes;
-        unsigned* pushed;
         float* out;
         unsigned long long timeout, tick;
         unsigned takers;
         int replace;
     };
-    static_assert(offsetof(GroupTail, half_at) == 16 && offsetof(GroupTail, tile) == 40 && offsetof(GroupTail, pushed) == 48 && offsetof(GroupTail, takers) == 80 && sizeof(GroupTail) == 88,
+    static_assert(offsetof(GroupTail, half_at) == 16 && offsetof(GroupTail, tile) == 40 && offsetof(GroupTail, out) == 48 && offsetof(GroupTail, takers) == 72 && sizeof(GroupTail) == 80,
                   "GroupTail mirrors the kernel's argument");
     static_assert(std::has_unique_object_representations_v<GroupTail>, "GroupTail has no padding, so its bytes in a run's key are all set");
     // The last held Q8_0 row launch of one projection that replaces its rows, which a sum of exactly those rows may turn into its pushing build (push_rows).

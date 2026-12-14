@@ -44,17 +44,17 @@ On a GPU, the same command with `--device`:
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 5.23 GiB read from 1 file buffered; construct 0.02 s, read 2.93 s, upload 0.45 s (5.23 GiB copied from the reads), waiting for reads 2.49 s
+load: auto, 5.23 GiB read from 1 file buffered; construct 0.01 s, read 4.70 s, upload 0.27 s (5.23 GiB copied from the reads), waiting for reads 4.44 s
+bench: pp-synthetic2048    954.69 +- 7.38 tok/s  (3 runs)
+bench: pp-synthetic2048 slices 1 (962.17 tok/s), 1 (954.50 tok/s), 1 (947.41 tok/s)
+bench: tg128 @ d2048     87.77 +- 0.29 tok/s  (3 runs)
 matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"attention_tile:0":64},"launches":{"attention_tile:0 llmx_attention_tile256_gfx906":64},"fallbacks":{}}]}
-bench: pp-synthetic2048    931.22 +- 0.46 tok/s  (3 runs)
-bench: pp-synthetic2048 slices 1 (931.62 tok/s), 1 (931.33 tok/s), 1 (930.71 tok/s)
-bench: tg128 @ d2048     85.33 +- 1.13 tok/s  (3 runs)
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     81.93 +- 5.04 tok/s  (3 runs)
+bench: tg-forced128     88.73 +- 0.19 tok/s  (3 runs)
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` image, apart from the `server_load.py` runs below, which an earlier build, `f9effbcde`, that did not land produced.
-No other process used the card; the host ran other jobs, at load averages of 22 to 44 on its 16 threads for the earlier build's runs and an unrecorded load for the others.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` image.
+No other process used the card; the host ran other jobs, logged every 5 seconds: for the two `bench` runs a load average of 19 to 21 on its 16 threads, with 5 to 9 threads busy and other processes using 1.5 threads on average and at most 3.1, and for the `server_load.py` runs a load average of 32 to 36, with 6 to 13 threads busy and other processes using 10.5 threads on average and at most 12.3.
 The GPU runs on this page are single runs on that card, a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## Measure many users: `tools/server_load.py`
@@ -71,11 +71,11 @@ python3 tools/server_load.py --url http://127.0.0.1:8080 --concurrency 1 2 4 8 1
 workload: prompts of 512 tokens; 128 tokens a reply, end of text ignored; greedy; seed 0
 prompts: counted by the server's tokenize route: every word one token, 0 more a prompt
 api         conc     tok/s    req/s   ttft p50   ttft p99    itl p50    itl p99 all tok/s  ttft mean   ttft p90  tpot mean   tpot p50   tpot p99    e2e p50    e2e p99     in    out  done fail short reused
-llmx           1      62.5     0.49    589.1 ms    589.1 ms    11.41 ms    14.40 ms     312.3    589.1 ms    589.1 ms    11.49 ms    11.49 ms    11.49 ms   2048.4 ms   2048.4 ms  512.0  128.0     1    0     0    0.0
-llmx           2      81.7     0.64   1102.0 ms   1156.2 ms    15.40 ms    39.51 ms     408.6   1102.0 ms   1146.3 ms    15.93 ms    15.93 ms    16.31 ms   3125.4 ms   3131.1 ms  512.0  128.0     2    0     0    0.0
-llmx           4      85.7     0.67   1760.2 ms   3569.0 ms    22.17 ms   125.23 ms     428.5   2061.1 ms   3213.9 ms    26.70 ms    28.46 ms    31.23 ms   5374.1 ms   5964.3 ms  512.0  128.0     4    0     0    0.0
-llmx           8      82.3     0.64   5008.9 ms   9410.6 ms    22.75 ms   448.53 ms     411.6   5007.3 ms   8605.4 ms    38.17 ms    38.44 ms    48.20 ms  10829.9 ms  12423.3 ms  512.0  128.0     8    0     0    0.0
-llmx          16      82.7     0.65   9676.6 ms  19411.4 ms    45.29 ms   474.17 ms     413.5  10902.9 ms  18816.5 ms    61.32 ms    53.84 ms    85.87 ms  19354.9 ms  24745.1 ms  512.0  128.0    16    0     0    0.0
+llmx           1      61.6     0.48    596.9 ms    596.9 ms    11.41 ms    20.42 ms     307.8    596.9 ms    596.9 ms    11.67 ms    11.67 ms    11.67 ms   2078.7 ms   2078.7 ms  512.0  128.0     1    0     0    0.0
+llmx           2      82.0     0.64   1095.8 ms   1153.7 ms    15.38 ms    29.77 ms     409.9   1095.8 ms   1143.1 ms    15.93 ms    15.93 ms    16.36 ms   3118.7 ms   3121.8 ms  512.0  128.0     2    0     0    0.0
+llmx           4      85.2     0.67   1750.6 ms   3681.1 ms    22.32 ms   123.86 ms     426.2   2065.6 ms   3310.4 ms    26.66 ms    28.53 ms    31.58 ms   5373.8 ms   5993.9 ms  512.0  128.0     4    0     0    0.0
+llmx           8      80.5     0.63   4367.9 ms   8864.7 ms    41.51 ms   467.30 ms     402.6   4560.8 ms   8040.2 ms    50.49 ms    55.69 ms    60.10 ms  11655.8 ms  12703.8 ms  512.0  128.0     8    0     0    0.0
+llmx          16      83.7     0.65  12566.0 ms  19259.4 ms    44.40 ms   467.22 ms     418.3  11129.7 ms  18644.8 ms    56.87 ms    51.00 ms    78.84 ms  19343.7 ms  24469.3 ms  512.0  128.0    16    0     0    0.0
 ```
 
 Each request sends its own 512-token prompt and gets exactly 128 tokens back, and every level runs twice; the row is the better round.
@@ -89,9 +89,9 @@ The columns to read first:
 | `all tok/s` | Prompt and output tokens a second together. |
 | `done`, `fail` | Requests that finished and that failed; a failed one prints its reason below the table. |
 
-Here one user got 128 tokens in 2.0 s.
-With 2 users the card wrote 81.7 tokens a second in all, and from 4 users on it stayed near that while the time to the first token grew with every user.
-With short prompts in place of `--input-len`, the same server wrote 87.1 tok/s for 1 user, 164.5 for 4 and 163.0 for 8.
+Here one user got 128 tokens in 2.1 s.
+With 2 users the card wrote 82.0 tokens a second in all, and from 4 users on it stayed near that while the time to the first token grew with every user.
+With short prompts in place of `--input-len`, the same server wrote 65.4 tok/s for 1 user, 156.6 for 4 and 170.1 for 8.
 So what a server gives depends on the prompts: measure with prompts as long as your users send; `--input-len-range LO:HI` mixes lengths, and `--rate R` sends requests at a fixed rate in place of fixed users.
 For such a level, start the server with `--max-queue` at least `--num-prompts`, since it refuses requests past its queue.
 Every flag is in [CLI](CLI.md#serving-load-toolsserver_loadpy).
@@ -149,6 +149,8 @@ Smaller chunks read a prompt slower:
 |---|---|---|---|
 | CPU, 512 tokens | default (512) | 1 | 429.42, 425.84, 447.78 |
 | CPU, 512 tokens | 64 | 8 | 369.47, 361.31, 393.66 |
+| MI50, 2048 tokens | default | 1 | 962.17, 954.50, 947.41 |
+| MI50, 2048 tokens | 512 | 4 | 933.66, 933.41, 933.21 |
 
 The server keeps 512 unless it is given, since it reads prompts in slices between the steps of the replies it is writing.
 A smaller `--ubatch` there shortens the pause running replies see while a long prompt arrives, and a larger one reads prompts faster.
@@ -230,7 +232,7 @@ bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel
 bench: tg-forced128     90.95 +- 0.14 tok/s  (3 runs)
 ```
 
-Here the default read the prompt at 931.22 tok/s and wrote at 85.33, against 954.12 and 89.27 with the generic kernels, on different cards at different times, so the few percent between them is the spread of single runs on a shared host and not a difference in the kernels.
+Here the default read the prompt at 954.69 tok/s and wrote at 87.77, against 954.12 and 89.27 with the generic kernels, on different cards at different times, so the few percent between them is the spread of single runs on a shared host and not a difference in the kernels.
 Keep the default; there is nothing to tune.
 `--numerics relaxed` allows kernels that add in another order where a device has them, which are not bit for bit the same; it is off by default ([Precision](DTYPES.md)).
 

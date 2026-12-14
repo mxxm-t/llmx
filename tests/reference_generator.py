@@ -361,6 +361,7 @@ class ReferenceGenerator(unittest.TestCase):
             ["tokenizer-inkling2"], ["tokenizer-inkling2", "--checkpoint", str(SCRIPT.parent)],
             ["tokenizer-inkling2", "--checkpoint", str(SCRIPT.parent), "--weights-gguf", str(SCRIPT), "--model", "m"],
             ["tokenizer-minimax"], ["tokenizer-minimax", "--checkpoint", str(SCRIPT.parent), "--weights-gguf", str(SCRIPT), "--threads", "2"],
+            ["control-text-deepseek41"], ["control-text-deepseek41", "--checkpoint", str(SCRIPT.parent), "--weights-gguf", str(SCRIPT)],
         ]
         with contextlib.redirect_stderr(io.StringIO()):
             for argv in invalid:
@@ -1266,6 +1267,14 @@ class ReferenceGenerator(unittest.TestCase):
                 self.assertEqual([case["text"] for case in doc["cases"]], generator.file_tokenizer_cases(fixed, added))
                 self.assertEqual((doc["tokenizer_repo"], doc["tokenizer_revision"], doc["tokenizer_json_sha256"]),
                                  (pin["repo"], pin["revision"], pin["sha256"]))
+
+    def test_committed_control_text_golden_is_the_generators(self):
+        # Changing the template, the pinned files or the deepseek41 golden's token types without regenerating the control-text golden fails here; tests/chat_template.cpp renders its cases.
+        doc = json.loads((Path(generator.OUT_DIR) / "deepseek41_control_text.json").read_text(encoding="utf-8"))
+        types = json.loads((Path(generator.OUT_DIR) / "baseline_tokenizer_deepseek41.json").read_text(encoding="utf-8"))["token_types"]
+        self.assertEqual((doc["template"], doc["tokenizer_json_sha256"], doc["encoding_repo"], doc["encoding_revision"], doc["encoding_py_sha256"], doc["token_types"]),
+                         (generator.CONTROL_TEXT_TEMPLATE, generator.DEEPSEEK41_TOKENIZER_SHA256, generator.DEEPSEEK41_ENCODING_REPO,
+                          generator.DEEPSEEK41_ENCODING_REVISION, generator.DEEPSEEK41_ENCODING_SHA256, types))
 
     def test_qwen35_environment_is_offline_at_its_versions_without_replacements(self):
         # Every qwen35 reference comes from HF's own torch functions in one pinned environment, so another torch, transformers or tokenizers version, or a package HF's qwen3_5 code would run in their place, is refused.

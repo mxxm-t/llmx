@@ -876,6 +876,81 @@ void check_stable_prefix(Tally& tally) {
     if (!chat::stable_prefix(plain, tok, replied, false).empty()) tally.fail("a reply the tokenizer refuses gives a next turn");
 }
 
+// The tokenizer of a fixture holding part of a vocabulary by id, its token types and merges; an id it does not hold is an unused token no text gives.
+bpe::Tokenizer fixture_tokenizer(const jmini::Value& fixture) {
+    gguf::GGUFModel m;
+    gguf::MetaValue tokens, types, merges;
+    tokens.vtype = types.vtype = merges.vtype = gguf::V_ARRAY;
+    tokens.u = merges.u = gguf::V_STRING;
+    types.u = gguf::V_UINT32;
+    size_t n = 0;
+    for (const auto& kv : field(fixture, "tokens").obj) n = std::max(n, size_t(std::stoul(kv.first)) + 1);
+    tokens.arr.resize(n);
+    types.arr.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        tokens.arr[i].vtype = gguf::V_STRING;
+        tokens.arr[i].s = "\x01unused" + std::to_string(i);
+        types.arr[i].vtype = gguf::V_UINT32;
+        types.arr[i].u = 5;
+    }
+    for (const auto& kv : field(fixture, "tokens").obj) {
+        tokens.arr[std::stoul(kv.first)].s = kv.second.str;
+        types.arr[std::stoul(kv.first)].u = 1;
+    }
+    for (const auto& kv : field(fixture, "token_types").obj) types.arr[std::stoul(kv.first)].u = uint64_t(kv.second.num);
+    for (const auto& merge : field(fixture, "merges").arr) {
+        gguf::MetaValue v;
+        v.vtype = gguf::V_STRING;
+        v.s = merge.str;
+        merges.arr.push_back(v);
+    }
+    gguf::MetaValue model, pre;
+    model.vtype = pre.vtype = gguf::V_STRING;
+    model.s = "gpt2";
+    pre.s = "joyai-llm";
+    m.kv.push_back({ "tokenizer.ggml.model", model });
+    m.kv.push_back({ "tokenizer.ggml.pre", pre });
+    m.kv.push_back({ "tokenizer.ggml.tokens", tokens });
+    m.kv.push_back({ "tokenizer.ggml.token_type", types });
+    m.kv.push_back({ "tokenizer.ggml.merges", merges });
+    return bpe::Tokenizer(m);
+}
+
+// How many of `ids` a fixture types as control or user-defined tokens.
+size_t control_ids(const jmini::Value& fixture, const std::vector<uint32_t>& ids) {
+    return (size_t)std::count_if(ids.begin(), ids.end(), [&](uint32_t id) { return field(fixture, "token_types").get(std::to_string(id)) != nullptr; });
+}
+
+// encoding.py's ids, and HF's for the whole string, for conversations whose request text holds control-token text (tests/data/deepseek41_control_text.json, tools/gen_baseline.py control-text-deepseek41).
+// Each renders under the fixture's template as encoding.py writes it and must give encoding.py's ids, which differ from HF's wherever a request gives a control id.
+void check_control_text(const std::string& where, const jmini::Value& fixture, Tally& tally) {
+    const bpe::Tokenizer tok = fixture_tokenizer(fixture);
+    const chat::ChatFormat format = chat::chat_format(field(fixture, "template").str, field(fixture, "bos_token").str, field(fixture, "eos_token").str);
+    if (!format.program) { tally.fail(where + ": refused: " + format.refusal); return; }
+    const auto want = [](const jmini::Value& list) {
+        std::vector<uint32_t> ids;
+        for (const auto& id : list.arr) ids.push_back(uint32_t(id.num));
+        return ids;
+    };
+    for (const auto& c : field(fixture, "cases").arr) {
+        const std::string name = where + " / " + field(c, "name").str;
+        const std::vector<uint32_t> ids = want(field(c, "ids")), whole = want(field(c, "whole_string_ids"));
+        tally.cases += 2;
+        try {
+            const std::vector<chat::Message> messages = client_messages(format, field(c, "messages"));
+            const std::string text = format.render(messages, true);
+            if (text != field(c, "text").str) { tally.fail(name + ": renders\n" + text + "\nwhere encoding.py writes\n" + field(c, "text").str); continue; }
+            const std::vector<uint32_t> got = tok.encode(text);
+            if (got != ids)
+                tally.fail(name + ": " + std::to_string(got.size()) + " ids, " + std::to_string(control_ids(fixture, got)) + " of them control, where encoding.py gives " +
+                           std::to_string(ids.size()) + ", " + std::to_string(control_ids(fixture, ids)) + " control");
+            if (tok.encode(text) != whole) tally.fail(name + ": the whole string's ids are not HF's");
+        } catch (const std::exception& e) {
+            tally.fail(name + ": " + e.what());
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc < 2) throw std::runtime_error("usage: llmx-chat-template-test FIXTURE.json...");
@@ -894,6 +969,7 @@ int main(int argc, char** argv) {
             const auto fixture = jmini::Parser(text).parse();
             const std::string& bos = field(fixture, "bos_token").str;
             const std::string& eos = field(fixture, "eos_token").str;
+            if (fixture.get("kept")) { check_control_text(argv[arg], fixture, tally); continue; }
 
             // A model's chat goldens: each case's messages rendered under the file's template, against the reference's render.
             if (const auto* pinned = fixture.get("template_sha256")) {

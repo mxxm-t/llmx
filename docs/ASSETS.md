@@ -534,7 +534,7 @@ The Q8_0 file's goldens given the Q4_0 file are refused by SHA-256.
 | Reference family | Selectors |
 |---|---|
 | Default group | `all` |
-| Tokenizers | `tokenizer`, `tokenizer-qwen35`, `tokenizer-deepseek41`, `tokenizer-inkling2` |
+| Tokenizers | `tokenizer`, `tokenizer-qwen35`, `tokenizer-deepseek41`, `tokenizer-inkling2`, `control-text-deepseek41` |
 | Released text models | `logits`, `perplexity`, `qwen35`, `file-exact` |
 | Synthetic graphs and activation policies | `f32`, `moe`, `moe-q8`, `int8`, `qwen35-tiny`, `qwen35-mtp`, `qwen4exp-tiny`, `tensor-split`, `tensor-split-moe` |
 | FP4 formats | `mxfp4`, `nvfp4` |
@@ -761,6 +761,15 @@ The `tokenizer.json` holds an empty normalizer, three `Split` pretokenizers with
 The first shard's header names `tokenizer.ggml.pre` `joyai-llm` and holds that file's 129280 tokens (the vocabulary and the added tokens) and merges content for content, which the generator checks; `add_bos_token` is false in both.
 Every added token has type 3 (1278 of them) or 4 (5) there and every other token type 1, so llmx matches all of them before pretokenization, as `tokenizers` matches its added tokens; the golden takes these types from the header, not from a naming rule.
 `tokenizers` 0.23.2's regex engine reads Unicode 16.0, which the golden's version probes pin: letters of 15.0, 15.1 and 16.0 join a letter run and code points 16.0 leaves unassigned do not; its `\s` is White_Space, so U+001C to U+001F, U+180E, U+200B and U+FEFF are not spaces.
+
+#### The deepseek41 control-text reference
+
+`control-text-deepseek41` writes `tests/data/deepseek41_control_text.json` from the same `tokenizer.json` (SHA-256 `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`) and the `encoding/encoding.py` of `deepseek-ai/DeepSeek-V4.1-Flash-1214` at revision `8108c1f` (SHA-256 `bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f`), which the release's card calls the authoritative prompt format, read with `tokenizers` 0.23.2 and Jinja2 3.1.6.
+`--checkpoint DIR` names a directory holding the two files, encoding.py under `encoding/`; the generator refuses either at another SHA-256, downloads nothing, and is not part of `all`.
+It holds seven conversations in chat mode whose request text holds control-token text (a user's text with `<think>`, the DSML marker and a grounding marker, a quoted prompt in user and tool content, a plain one, a system message, grounding markers in an assistant's content, a tool call whose arguments hold them, and every added token but the image marker between words), each with encoding.py's prompt, its `tokenize_prompt` ids and HF's ids for the whole string.
+encoding.py gives control ids only for its template's markers and, in an assistant's content, reasoning and call arguments, the eight grounding markers it lists, which the golden records as `kept`; every other text of a request is encoded without the added tokens, so the ids differ from the whole string's in every case but the plain one (user 19 against 14, the quoted prompt 59 against 27, every added token 18866 against 2568).
+The golden's template writes each conversation as encoding.py does, which the generator checks under Jinja before it records it, and it keeps the part of the vocabulary the prompts reach as the deepseek41 tokenizer golden does, with that golden's token types; `tests/reference_generator.py` requires it to record the generator's template, pins and those types.
+It was written on 2026-12-14 in a Windows venv of Python 3.12.1.
 
 #### The inkling2 tokenizer reference
 

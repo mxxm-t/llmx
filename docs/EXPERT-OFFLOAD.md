@@ -20,27 +20,27 @@ Loading tensor data: 100%
 Preparing model...
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
 experts: the feed-forward blocks of 40 routed layers on the CPU
-load: auto, 3.88 GiB read from 1 file buffered; construct 0.02 s, read 1.86 s, upload 0.24 s (3.84 GiB copied from the reads), waiting for reads 1.89 s
+load: auto, 3.88 GiB read from 1 file buffered; construct 0.03 s, read 3.91 s, upload 0.35 s (3.84 GiB copied from the reads), waiting for reads 3.58 s
 threads: prefill 16
 Processing 5 prompt tokens...
 prefill: 1 slices
 threads: decode 16
 Generating...
 prompt tokens: 5
-pp: 5 tok, 382 ms, 13.09 tok/s
+pp: 5 tok, 842 ms, 5.94 tok/s
  Paris.
 The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is
-tg: 32 tok, 2117 ms, 15.11 tok/s
+tg: 32 tok, 4819 ms, 6.64 tok/s
 kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
 ahead: 0 passes recorded ahead, 0 abandoned
 ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
 matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}},{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"dense_group:0":1240,"rows_staged:3":190},"launches":{"dense_group:0 llmx_matmul_group_bf16":1240,"rows_staged:3 llmx_matmul_rows_staged_bf16":190},"fallbacks":{}}]}
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB) and an AMD EPYC 7262 (8 cores, 16 threads, 125 GiB of memory), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `rocm7` image, apart from the routing profile, its `expert homes:` line, the 56.4 tokens a second below and the table in How fast and the figures quoted from it, which an earlier build, `f9effbcde`, produced on the same machine.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB) and an AMD EPYC 7262 (8 cores, 16 threads, 125 GiB of memory), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `rocm7` image, and the machine's load while the runs were made is logged under How fast.
 `experts:` says the experts of all 40 layers run on the CPU.
 Only the rest of the model, 3.88 GiB, was copied to the card; the CPU reads the experts from the model file in place, so the host needs the memory for them, and a host without it is refused at load.
 `threads: decode 16` is the CPU workers that run the experts; `--threads` sets them.
@@ -61,11 +61,11 @@ Loading tensor data: 100%
 Preparing model...
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
 experts: the feed-forward blocks of 8 routed layers on the CPU
-load: auto, 29.60 GiB read from 1 file buffered; construct 0.02 s, read 2.98 s, upload 1.93 s (29.60 GiB copied from the reads), waiting for reads 1.92 s
+load: auto, 29.60 GiB read from 1 file buffered; construct 0.03 s, read 3.28 s, upload 2.42 s (29.60 GiB copied from the reads), waiting for reads 1.73 s
 threads: prefill 16
 Processing 5 prompt tokens...
 prompt tokens: 5
-pp: 5 tok, 121 ms, 41.33 tok/s
+pp: 5 tok, 316 ms, 15.81 tok/s
 prefill: 1 slices
 threads: decode 16
 Generating...
@@ -74,7 +74,7 @@ The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is
-tg: 32 tok, 757 ms, 42.27 tok/s
+tg: 32 tok, 1714 ms, 18.67 tok/s
 kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
 ahead: 0 passes recorded ahead, 0 abandoned
 ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
@@ -82,7 +82,7 @@ matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]],"kernels"
 ```
 
 Same machine and version as above.
-With the experts of 8 layers on the CPU, 29.60 GiB of the model went to the card, and the reply came at 42.3 tokens a second against 15.1 with all 40 layers' experts on the CPU.
+With the experts of 8 layers on the CPU, 29.60 GiB of the model went to the card, and the reply came at 18.7 tokens a second against 6.6 with all 40 layers' experts on the CPU.
 Two layers are too few for this card: `--n-cpu-moe 2` is refused with the placement error under Common problems.
 
 ## Expert slots on the card
@@ -91,8 +91,8 @@ Two layers are too few for this card: `--n-cpu-moe 2` is refused with the placem
 A token's experts that are in slots run on the card; the others are first copied into slots from the model file or system memory, in place of the least recently used.
 The slots start empty and fill as the model runs.
 
-On the machine above, `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128 --device rocm:0 --cpu-moe --expert-cache 12gb` gave every layer 96 slots, and by the end of the run 87.6% of the experts the routers picked were already in a slot.
-The reply came at 40.4 tokens a second, against 7.8 with the same experts on the CPU and no slots (How fast, below).
+On the machine above, `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128 --device rocm:0 --cpu-moe --expert-cache 12gb` gave every layer 96 slots, and by the end of the run 87.9% of the experts the routers picked were already in a slot.
+The reply came at 36.8 tokens a second, against 4.2 with the same experts on the CPU and no slots (How fast, below).
 Some Vulkan cards keep no expert slots; on them `--expert-cache` and a routing profile are refused at load.
 
 ## A routing profile
@@ -110,21 +110,21 @@ dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile i
 routed layers: 40
 experts a layer: 256
 picks a token: 8
-tokens: 4098
+tokens: 3660
 routers: 35a35f90864b405bcc2a0372054e594f5000216aa65188c5cf9489bd046b509a
 profile: q35.routes
 ```
 
-Same machine and version as above; `cal.txt` is an English request followed by a Markdown design document, 4,098 tokens as the profile counts them, and the profile can be made on any devices the model runs on.
+Same machine and version as above; `cal.txt` is an English request followed by a Markdown design document, 3,660 tokens as the profile counts them, and the profile can be made on any devices the model runs on.
 The profile is tied to the model's routers (`routers:`), so another model's profile is refused.
 Then add `--expert-profile q35.routes` to the command that runs the model.
-On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 56.4 tokens a second, against 15.1 with `--cpu-moe` alone in the run above, and its load printed:
+On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 62.1 tokens a second, against 6.6 with `--cpu-moe` alone in the run above, and its load printed:
 
 ```text
-expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.4% of the routing profile's picks, the others in 5.98 GiB of host memory
+expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.8% of the routing profile's picks, the others in 5.98 GiB of host memory
 ```
 
-So the slots held 99.4% of the picks the profile counted, and the experts left over stay in system memory, copied to a slot when a token picks one.
+So the slots held 99.8% of the picks the profile counted, and the experts left over stay in system memory, copied to a slot when a token picks one.
 At exit, a run with slots prints a line for each layer's slots, its hit rate and the time spent copying, and one line for all of them.
 Without `--expert-profile`, a load takes the model's own profile if it sits beside the model file as `<model file>.routes`.
 Which profile you take changes only which experts start in slots, never the output: every expert runs on the card, with the bits it gives when the whole model is there.
@@ -214,16 +214,18 @@ Over a 512-token prompt and a 128-token reply the profile was level with or fast
 
 | Qwen3.5-35B-A3B UD-Q8_K_XL | Prompt, 512 tokens | Reply, 128 tokens |
 |---|---|---|
-| Two MI50s, layer split, nothing on the CPU ([Several GPUs](SEVERAL-GPUS.md#which-is-faster)) | 1241.9 +- 3.6 tok/s | 88.0 +- 0.5 tok/s |
-| One MI50, `--cpu-moe --expert-profile q35.routes` | 714.5 +- 11.2 tok/s | 70.9 +- 1.8 tok/s |
-| One MI50, `--cpu-moe --expert-cache 12gb` | 156.0 +- 15.6 tok/s | 40.4 +- 5.9 tok/s |
-| One MI50, `--n-cpu-moe 8` | 149.1 +- 31.6 tok/s | 32.0 +- 6.1 tok/s |
-| One MI50 through Vulkan, `--n-cpu-moe 8` | 127.4 +- 7.9 tok/s | 19.5 +- 1.0 tok/s |
-| One MI50, `--cpu-moe` | 33.5 +- 5.1 tok/s | 7.8 +- 2.9 tok/s |
+| Two MI50s, layer split, nothing on the CPU ([Several GPUs](SEVERAL-GPUS.md#which-is-faster)) | 1219.2 +- 11.3 tok/s | 79.1 +- 1.0 tok/s |
+| One MI50, `--cpu-moe --expert-profile q35.routes` | 720.7 +- 6.1 tok/s | 73.9 +- 2.3 tok/s |
+| One MI50, `--cpu-moe --expert-cache 12gb` | 225.2 +- 12.4 tok/s | 36.8 +- 9.3 tok/s |
+| One MI50, `--n-cpu-moe 8` | 99.0 +- 17.6 tok/s | 21.9 +- 1.2 tok/s |
+| One MI50 through Vulkan, `--n-cpu-moe 8` | 121.2 +- 16.6 tok/s | 19.7 +- 2.9 tok/s |
+| One MI50, `--cpu-moe` | 14.0 +- 0.4 tok/s | 4.2 +- 0.7 tok/s |
 
-Measured with the earlier build `f9effbcde` and `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128` and the flags in each row, on the machine above, through ROCm unless the row says Vulkan.
-The machine was running other jobs on its CPU at the time, a load average of 16 to 45 on its 16 threads, which may have slowed the rows with experts on the CPU and widened their spread; take them as a rough order.
-With a routing profile, one card wrote the reply at 81% of two cards' speed, since nearly every expert a token picks was already on the card.
+Measured with llmx `0.3.0+g042e6c4a1824` and `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128` and the flags in each row, on the machine above, through ROCm unless the row says Vulkan.
+The machine was running other jobs on its CPU at the time, logged every 5 seconds: a load average of 21 to 46 on its 16 threads over the six runs, 4 to 15 threads busy, and processes other than llmx using 0.4 to 1.5 threads on average and at most 2.7, compiler jobs among them.
+Every row ran on the same machine in turn, and the rows with experts on the CPU carry that load and its spread, so take them as a rough order.
+The first row is this page's own run of the split; [Several GPUs](SEVERAL-GPUS.md#which-is-faster) shows its own.
+With a routing profile, one card wrote the reply at 93% of two cards' speed, since nearly every expert a token picks was already on the card.
 Without one, the fewer layers' experts on the CPU, the faster: take the smallest `--n-cpu-moe` that fits, or add slots with `--expert-cache`.
 
 | Qwen3.8-Flash-Next Q8_0 on four MI50s, layer split | Prompt, 512 tokens | Reply, 128 tokens |

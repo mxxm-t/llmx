@@ -324,10 +324,12 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 ## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730; landed with land-20261214c by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.
-- **Done:** docs/GPUS.md, docs/SEVERAL-GPUS.md and docs/EXPERT-OFFLOAD.md; every command's output is unedited from runs on one and two MI50s of llmx 0.3.0+g042e6c4a1824 in the 0.3.0 `rocm7` and `vulkan` images, with Qwen3-14B Q8_0 and Qwen3.5-35B-A3B UD-Q8_K_XL, apart from the routing profile, its homes line and the speed table of EXPERT-OFFLOAD.md, which an earlier build, f9effbcde, produced.
+- **Done:** docs/GPUS.md, docs/SEVERAL-GPUS.md and docs/EXPERT-OFFLOAD.md; every command's output is unedited from runs on one and two MI50s of llmx 0.3.0+g042e6c4a1824 in the 0.3.0 `rocm7` and `vulkan` images, with Qwen3-14B Q8_0 and Qwen3.5-35B-A3B UD-Q8_K_XL, and the routing profile, its homes line and the speed table of EXPERT-OFFLOAD.md were taken again on that build on 2026-12-14 (branch docs/outputs-retake-gpu).
   The design records stay at MULTI-DEVICE.md, TENSOR-SPLIT.md and MOE-OFFLOAD.md, and point users to the new pages.
   README.md's Backends and Several devices tables move to the new pages, and README, USAGE, INSTALL, MODELS and SERVING link them.
   The speed figures on the pages were taken while the machine ran other jobs, and the pages say so and quote the 0.3.0 benchmark record for measured speeds.
+  Every GPU run had only the render nodes of its card lock; the host load was not logged for the first runs, and EXPERT-OFFLOAD.md gives the logged load of the retaken ones.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order: Precision, Faster replies and Images next.
   Every GPU run had only the render nodes of its card lock; the host load was not logged for the 0.3.0+g042e6c4a1824 runs, and the pages say the machine ran other jobs.
 - **Left:** the remaining user pages, a few per branch, in the plan's reader order: Precision, Faster replies and Images next; the routing profile, the homes line and the speed table of EXPERT-OFFLOAD.md taken again on 0.3.0+g042e6c4a1824.
   Every GPU run was taken again with each container given only the render nodes its card lock held, with the host load and each card's clients logged every 5 s; no other client used the locked cards, and the pages carry those runs.

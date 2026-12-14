@@ -164,11 +164,12 @@ The Vulkan runs (`--device vulkan:0,vulkan:1`, the same commands otherwise) gave
 |---|---|---|
 | ROCm, layer split | 1245.1 tok/s | 83.6 +- 5.2 tok/s |
 | ROCm, tensor group of 2 | 1208.5 tok/s | 124.6 +- 6.0 tok/s |
-| Vulkan, layer split | 996.6 tok/s | 83.0 +- 2.8 tok/s |
-| Vulkan, tensor group of 2 | 1362.2 tok/s | 41.7 +- 1.0 tok/s |
+| Vulkan, layer split | 985.0 tok/s | 96.4 tok/s |
+| Vulkan, tensor group of 2 | 1380.2 tok/s | 88.1 tok/s |
 
-Same machine and version as above, in the 0.3.0 `rocm7` and `vulkan` images.
-The machine was running other jobs on its CPU and other cards at the time, with a load average of 28 to 43 on its 16 threads; take the figures as a rough order, not a measurement to quote; the load of the ROCm rows' later run was not recorded.
+The ROCm rows are the runs above, in the 0.3.0 `rocm7` image, while the machine was running other jobs on its CPU and other cards, with a load average of 28 to 43 on its 16 threads, and the load of their later run was not recorded; take them as a rough order, not a measurement to quote.
+The Vulkan rows are from a build of the 0.3.0 release commit, which prints `llmx 0.3.0+g38aa58b5c205 numerics c2487a66583726df`, on the same machine and cards, and its `bench` prints them as `pp512` and `tg128`: its reply starts from an empty conversation, where the ROCm runs reply after the prompt (`tg128 @ d512`).
+Each Vulkan row is the mean of two `bench` runs of three, in a container held to four CPUs of its own while other jobs ran on the machine's other CPUs and cards at a load average of 23 to 29; a row's two runs differ by up to 0.8% in the prompt and 6% in the reply.
 On ROCm the group wrote the reply faster and read the prompt about as fast as the layer split; on Vulkan it read the prompt faster and wrote the reply slower.
 Over more cards the difference grows: on four MI50s with ROCm, Qwen3.8-Flash-Next UD-Q4_K_XL replied at 84.0 tokens a second as one group of four against 58.3 as a layer split, and read a 2,049-token prompt at 2208.3 against 2307.9 ([0.3.0 benchmark record](benchmarks/release-0.3.0.md)).
 Your cards, links and model decide it, so run `llmx bench` both ways.

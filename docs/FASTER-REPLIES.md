@@ -93,7 +93,7 @@ The reply is the correct edit, then some chatter up to the 256 tokens, the same 
 Its speed line:
 
 ```text
-tg: 256 tok, 4973 ms, 51.48 tok/s
+tg: 256 tok, 4425 ms, 57.85 tok/s
 ```
 
 and the speed line of the same command without `--drafter`:
@@ -117,16 +117,16 @@ Lookup alone helps the code edit, which repeats the prompt, and the MTP block he
 With `--verbose`, `lookup,embedded` prints what each kept, the MTP block's drafts first and lookup's as `own drafts kept:`:
 
 ```text
-drafts kept: 31/39 24/38 21/38
-own drafts kept: 45/45 42/45 42/45
-verifies fed on the device: 39
+drafts kept: 31/34 28/33 24/33
+own drafts kept: 44/44 42/44 42/44
+verifies fed on the device: 34
 ```
 
-Lookup drafted 45 times and nearly every draft was kept; the MTP block drafted the other 39 times.
+Lookup drafted 44 times and nearly every draft was kept; the MTP block drafted the other 34 times.
 The last line counts the checks the card ran on drafts it made itself, without a round trip to the host.
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with the 0.3.0 release binary (`f9effbcde`) in the 0.3.0 `rocm7` and `vulkan` images; each figure is one run.
-No other process used the card, but the host ran other jobs at load averages of 30 to 45 on its 16 threads, so take the speeds as a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), with llmx `0.3.0+g042e6c4a1824` in the 0.3.0 `rocm7` image, apart from the figures the three runs above do not repeat, which an earlier build, `f9effbcde`, that did not land produced in the `rocm7` and `vulkan` images; each figure is one run.
+No other process used the card, but the host ran other jobs, at load averages of 30 to 45 on its 16 threads for the earlier build's runs and an unrecorded load for the others, so take the speeds as a rough guide; the release's measured speeds are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## A drafter file
 
@@ -145,16 +145,16 @@ A draft model, Qwen3.5-0.8B Q4_K_M beside Qwen3.5-9B Q4_K_M on the same card:
 ```
 
 ```text
-tg: 256 tok, 2090 ms, 122.47 tok/s
-drafts kept: 29/33 25/32 21/31
-own drafts kept: 45/46 43/46 42/46
+tg: 256 tok, 2219 ms, 115.37 tok/s
+drafts kept: 21/26 17/25 12/25
+own drafts kept: 45/45 43/45 42/45
 ```
 
 | Qwen3.5-9B Q4_K_M, `--drafter` | Code edit |
 |---|---:|
 | none | 87.95 tok/s |
 | `Qwen3.5-0.8B-Q4_K_M.gguf` | 110.76 tok/s |
-| `lookup,Qwen3.5-0.8B-Q4_K_M.gguf` | 122.47 tok/s |
+| `lookup,Qwen3.5-0.8B-Q4_K_M.gguf` | 115.37 tok/s |
 
 The draft model must fit on the cards beside the model: with Qwen3.6-27B Q8_0 on one 32 GB card it did not (Common problems, below).
 
@@ -167,14 +167,14 @@ A DFlash2 file, beside Qwen3.8-27B Q8_0:
 Of its output, the speed and what was kept:
 
 ```text
-tg: 256 tok, 4952 ms, 51.70 tok/s
-drafts kept: 67/69 59/68 56/68
+tg: 256 tok, 4796 ms, 53.38 tok/s
+drafts kept: 64/68 60/67 59/67
 ```
 
 | Qwen3.8-27B Q8_0, `--drafter` | Code edit | Explanation |
 |---|---:|---:|
 | none | 23.09 tok/s | 23.16 tok/s |
-| `Qwen3.8-27B-DFlash2-Q8_0.gguf` | 51.70 tok/s | 44.53 tok/s |
+| `Qwen3.8-27B-DFlash2-Q8_0.gguf` | 53.38 tok/s | 44.53 tok/s |
 | `lookup,Qwen3.8-27B-DFlash2-Q8_0.gguf` | 54.38 tok/s | not run |
 
 ## In the server
@@ -326,6 +326,7 @@ def summarize(orders):
     return {"total": round(total, 2), "average": round(average, 2), "largest": round(largest, 2)}
 
 Renamed:
+
 ```
 
 `prose.txt` is one line, `The following is a short explanation, for a new programmer, of how a hash table works.`, and an empty line.

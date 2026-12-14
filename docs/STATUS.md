@@ -3,8 +3,8 @@
 ## Precision, faster replies and images user pages (2026-12-14, branch docs/precision-replies-images on docs/gpu-pages d00cba538)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: Precision, Faster replies and Images.
-- **Done:** docs/DTYPES.md, the Precision page, with unedited output from the CPU at bd8fc268e and one MI50 at f9effbcde in the 0.3.0 images; README's `--dtype` table moves there, and the docs check's `readme` reads it from there, its planted fault included.
-- **Done:** docs/FASTER-REPLIES.md and docs/IMAGES.md, with unedited output from the CPU at bd8fc268e and from one MI50 at f9effbcde in the 0.3.0 rocm7 and vulkan images, each container given only its card lock's render node; SPECULATIVE.md and VISION.md stay the design records and point to them, and README.md, MODELS.md, USAGE.md and SERVING.md link them.
+- **Done:** docs/DTYPES.md, the Precision page, with unedited output from the CPU at bd8fc268e and one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 images, apart from the Vulkan `int8` row of the speed table, which f9effbcde produced; README's `--dtype` table moves there, and the docs check's `readme` reads it from there, its planted fault included.
+- **Done:** docs/FASTER-REPLIES.md and docs/IMAGES.md, with unedited output from the CPU at bd8fc268e and from one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 rocm7 image, each container given only its card lock's render node, apart from the tables' other rows, which f9effbcde produced and are to be taken again; SPECULATIVE.md and VISION.md stay the design records and point to them, and README.md, MODELS.md, USAGE.md and SERVING.md link them.
 - **Left:** nothing; the branch lands after docs/gpu-pages.
 - **Gates:** docs only plus the docs check: the `docs` and `dead-code` components; lands by fast-forward after docs/gpu-pages.
 

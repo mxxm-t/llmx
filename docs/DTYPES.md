@@ -55,9 +55,9 @@ On an MI50 through ROCm, `int8` runs as asked:
 
 ```text
 dtype: int8 -> int8 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int8 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 8-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-pp: 5 tok, 28 ms, 176.70 tok/s
+pp: 5 tok, 29 ms, 173.51 tok/s
  Paris. What is the capital of the United States of America? The capital of the United States of America is Washington, D.C. It is a federal district and the seat of the U.S. government, home to important landmarks like the White House, the Capitol, and the Supreme Court. While it's not part
-tg: 64 tok, 1258 ms, 50.88 tok/s
+tg: 64 tok, 1259 ms, 50.82 tok/s
 ```
 
 `bf16` on the same card runs `f32`, the next wider form ROCm has:
@@ -68,9 +68,9 @@ tg: 64 tok, 1258 ms, 50.88 tok/s
 
 ```text
 dtype: bf16 -> f32 (model declares bf16); rocm:0 fallback to f32: f32 (warning: emulated or wider fallback)
-pp: 5 tok, 193 ms, 25.93 tok/s
+pp: 5 tok, 207 ms, 24.20 tok/s
  Paris. What is the capital of the United States of America? The capital of
-tg: 16 tok, 2055 ms, 7.79 tok/s
+tg: 16 tok, 2143 ms, 7.47 tok/s
 ```
 
 Through Vulkan, the card emulates `bf16` exactly, rounding the inputs to BF16 and widening them to F32 in the kernel:
@@ -81,14 +81,14 @@ Through Vulkan, the card emulates `bf16` exactly, rounding the inputs to BF16 an
 
 ```text
 dtype: bf16 -> bf16 (model declares bf16); vulkan:0 emulated: bf16 (matrix inputs), f32 (routers) (warning: emulated or wider fallback)
-pp: 5 tok, 760 ms, 6.58 tok/s
+pp: 5 tok, 719 ms, 6.96 tok/s
  Paris. What is the capital of the United States of America? The capital of
-tg: 16 tok, 4127 ms, 3.88 tok/s
+tg: 16 tok, 4201 ms, 3.81 tok/s
 ```
 
 Both run slower than the default, and `bf16` gains nothing over `f16` on these cards.
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx 0.3.0 (`f9effbcde`), in the 0.3.0 `rocm7` and `vulkan` images.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `rocm7` and `vulkan` images.
 
 ## How fast
 
@@ -101,13 +101,13 @@ Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx 0.3.0 (`f9ef
 
 | Qwen3-14B Q8_0, one MI50 | Prompt, 512 tokens | Reply, 128 tokens |
 |---|---|---|
-| ROCm, `f16` (the default) | 511.2 tok/s | 41.7 +- 0.0 tok/s |
-| ROCm, `int8` | 816.3 tok/s | 48.9 +- 0.3 tok/s |
-| Vulkan, `f16` (the default) | 490.2 tok/s | 41.9 +- 1.2 tok/s |
+| ROCm, `f16` (the default) | 520.1 tok/s | 41.0 +- 0.0 tok/s |
+| ROCm, `int8` | 811.4 tok/s | 49.0 +- 0.0 tok/s |
+| Vulkan, `f16` (the default) | 480.4 tok/s | 42.8 +- 0.0 tok/s |
 | Vulkan, `int8` | 793.1 tok/s | 43.7 +- 0.0 tok/s |
 
-Here `int8` read the prompt about 1.6 times as fast as `f16` through ROCm and replied 17 percent faster.
-The `f16` rows are the runs of [GPUs](GPUS.md); all four were taken on the same machine and version as above while it ran other jobs, so take them as a rough order.
+Here `int8` read the prompt about 1.6 times as fast as `f16` through ROCm and replied 20 percent faster.
+The `f16` rows are the runs of [GPUs](GPUS.md); three of the four were taken on the same machine and version as above, the Vulkan `int8` row on an earlier build, `f9effbcde`, that did not land, and the host ran other jobs and its load was not recorded, so take them as a rough order.
 Measured speeds for more models are in the [0.3.0 benchmark record](benchmarks/release-0.3.0.md).
 
 ## What each value does

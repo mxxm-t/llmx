@@ -10,7 +10,7 @@
 - **Gates run:** backend-rocm `mat` on the R9700 (5 routed matrix-tile calls, 215 dense ones, bytes equal to the generic builds); rocm-isa on gfx906 and gfx1201 at the change, and failing on the base with the tests alone; backend-rocm whole on one MI50 (the plan twin 34 of 36 rows, `prompt_tile:6` and `routed_tile:0` not asked of a wave64 device); `docs` and `dead-code` at the head.
   The MI50 timing round is not run: every gfx906 symbol of the int16 code object and every other module are equal to the base's.
 - **Hand check:** no hosted runner has a gfx12 card, so backend-rocm `mat` on an R9700 covers the launch and the twin, and `rocm-isa` holds the compiled kernel in the hosted ROCm build.
-- **Left:** the routed Q6_K builds (83 of 399 ms of a 2048-token pass's sampled device time), the routed Q4_K tile's reads of the twin's rows at depth, Q8_0 and the attention tile on the matrix unit; it lands with the landing stack it is picked into.
+- **Left:** the routed Q6_K builds (83 of 399 ms of a 2048-token pass's sampled device time), the routed Q4_K tile's reads of the twin's rows at depth, Q8_0 and the attention tile on the matrix unit; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214b).
 - **Gotchas:** the R9700 box is shared and its timed runs wait for builds, and a first timing set that ran beside a run on the other card was replaced by one with that card held idle; the routed kernel's removal arms missed the frozen prediction (reads, not issue, bound it at depth).
 
 ## ROCm on Windows names every allocation a call reaches (2026-12-14, branch fix/rocm-write-order on main 858d19dc2)
@@ -35,7 +35,7 @@
   `tests/data/kernel_ops.txt` splits its `form` lines into `shape`, the only kernel for the calls it takes (a head width, a cache type, a twin's width), and `form`, a kernel picked outside the plan; the check fails every `form` line, and `tests/data/known_findings.txt` lists today's 40, and `llmx_twin_bf16`'s base line, each with the step of the kernel plan follow-ups (F7a to F7e, or PR 1090 for F7c-1) that gives it a row.
   `docs/KERNELS.md` is written again: the vision encoder's tile and two others are built for every card, and the other kernels' table shows the shape lines.
 - **Checked:** the test commit fails dead-code's self-test on the base with the three new planted faults (a wave-64 kernel on a base line, a gfx12 kernel, a form line); docs and dead-code pass on this head.
-- **Left:** the stack it lands with; each F7 step removes its lines from `known_findings.txt` as it moves the kernels into rows.
+- **Left:** nothing; each F7 step removed its lines from `known_findings.txt` as it moved the kernels into rows, and the gates of the stack it landed with are recorded below (Landing stack land-20261214b).
 - **Gotchas:** PR 1090 (F7c-1) stacks on this branch and drops the `form` lines and their `known_findings.txt` lines that its rows replace.
 
 ## Kernel plan follow-ups, part B (F7c-1) (2026-12-13, branch kplan/attn-index on F6 (PR 1098, f5d47c014), F5 (PR 1109) and stack 1 (head 810e1ed15))
@@ -57,7 +57,7 @@
   Only tests/plan_twins.hpp, tests/twin_checks.hpp and docs/TESTS.md changed against the earlier head c588afab6, whose source is identical (numerics hash 92e5c645f0ffbfa8), so its greedy ids equal main's in every cell, the compiled-code check changed 0 kernels, and gpu-core and rocm-isa pass, carried forward.
   The CUDA build passes with rc 0 on the head.
   Timing on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s, 2 runs per arm in the order F H L L H F against the base build dc5862bbb (F6 plus one line of tests/data/known_findings.txt), the head and a layout control at 52821a496, gave no cell more than 0.3% under the control: Qwen4 2049-token prompt 3248.35, 3254.82 (+0.20%), 3254.03 (+0.18%) tok/s and decode 137.67, 137.62 (-0.03%), 137.98 (+0.23%), the 16k prompt 2980.53, 2981.22 (+0.02%), 2980.47 (0.00%) and decode 137.07, 136.22 (-0.62%), 133.12 (-2.89%); Qwen3.8-27B prompt 512 759.11, 757.71 (-0.18%), 757.62 (-0.20%) and decode 49.19, 49.22 (+0.05%), 49.22 (+0.06%), decode after 16384 tokens 45.09, 45.49 (+0.90%), 44.14 (-2.10%).
-- **Left:** the stack's landing gates.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214b).
 - **Gotchas:** on an MI50 `attention_tile:0` takes every 256-wide call and `select_kv:0` every call of `select_kv:1`'s box, so the plan twin prints both later rows `shadowed by` the earlier one there; one row with both halves tiles would fail the twin's rule that a row launches each of its kernels.
 - **Gotchas:** PR 1090 (F7c-1) changes the same attention and sparse lines of `kernel_ops.txt`; whichever lands second drops the `form` lines and their `known_findings.txt` lines that the other turned into rows.
 ## Fast prompt KV index selection (2026-12-13, branch perf/kv-index-select-prompt on main 858d19dc2; landed with land-20261214 by fast-forward)
@@ -264,7 +264,7 @@
 - **Done:** `ask` gives a row and its rule id without counting and `took` counts it where the call commits to the row's kernels: the hyper-connection mix's fit and residency probes and its join, the expert-grouped step asked by `fused_step` and `lookup_step`, the step's down where the build's further terms fail, the wide columns before the map is checked, and the one-row builds of `pair_build`, `list_build` and a repacked matrix's lt8 copy. The lt8 reads launch under the repack row that wrote the records (`Proj::tile8_rule`), which now owns its pack and the seven builds that read lt8 (`own` 7); `llmx_q4_kt_rows8_1` stays needed beside them, as every lt8 width gives Q4_K a cluster of 32 at `k45_row_lanes` 32. No kernel, grid or choice changes; only the counts and the recorded rule ids do.
 - **Test:** `plan_twins::counted_ran` fails a row counted with no launch of its kernels or more often than any of them launched, and the twin fails a call that counts another row of its op; `rows_place:0` adds four projections of one column (the pair probe), `repack:0` its reads at one to sixteen columns and a prompt at widths 1024 and 4096, and backend-rocm's `q4k_repack_in_place` a one-column read of the records, recorded under `repack:0` with no row counted. All fail on main (first commit) and pass with the change.
 - **Checked:** backend-rocm-test built for gfx906 at both commits (offload, ROCm 7.2.1 image) and run on one MI50 (renderD134/135): on the test commit `plan`, `repack` and `twins` fail on the new checks alone (rows_place:0 counted 4 for 3 launches, moe_grouped:0 4 for 2, repack:0's reads counting rows_place:0 with no launch, the mixes' hyper_mix:2 and hyper_join:0 probes) and `set` and `moe` pass; with the change `plan` (34 of 35 rows, `prompt_tile:6` needs wave 32), `repack`, `twins`, `set` and `moe` pass, and `types` fails only on a first draft of the lt8 read check, since corrected and passing in `repack`. The suite's `docs` and `dead-code` pass on the PC. No fixture on the MI50 reaches a strided column map that `chunk_columns` rejects, so its count after the map check has no failing test.
-- **Left:** CTest, the R9700 `plan` rerun and one timing round against main, owed to the landing.
+- **Left:** the R9700 `plan` rerun; CTest and the timing round of the stack it landed with are recorded below (Landing stack land-20261214b).
 
 ## Kernel plan F3: boxes in the rows (2026-12-13, branch refactor/plan-boxes-one-place on kplan/probes 1118102da)
 
@@ -294,15 +294,16 @@
 - **Checked (rows of 2 to 16 columns and MXFP4's quad rows):** on one MI50 (gfx906), backend-rocm-test `plan` and `types` fail on the test commit on the new rows' lines, and on the change `plan`, `types` and gpu-core pass, the 6 new rows each launching every one of its kernels with the generic path's bits (46 of 51 rows ran). Greedy text of Qwen3-0.6B Q8_0 at int8 and f16 and Qwen3.5-9B Q4_K_M at int8 on rocm:0 is the stack head's, its 5-token prompt launching `llmx_q8_0_half8_8_r4` and `llmx_q8_0_rows16_8_r4` under the new row; no MXFP4 model fits one card, so the quad rows rest on the plan twin.
 - **Done (exact column builds):** op `exact_columns`, a row a type (F32, BF16, F16, F8_E4M3) owning `llmx_matmul_cols_few_<t>` and `llmx_matmul_cols_many_<t>`, and `dense_group:1` to `:3`, the column group of F32, BF16 and F16, pick `column_builds`, flag `kColumnsUpto` (rows from two up to the profile's `exact_cols_upto`), in place of `on_columns`' own tests; `product`, `half_product`, `project_group` and `exact_group` ask the rows and `exact_columns`' launch counts them, as `project_group`'s launch now counts `group_bf16`, which it counted when it asked. Under `--kernels generic` these calls take `exact_rows` and an F32 group of up to 8 rows `llmx_matmul_group_f32`, with the same bits.
   Choice: a row a type runs its few-row or many-row build by the call's rows (`kOneKernelACall`, as `dense_columns:0`), rather than a row a build, because a many-row row would never be live or taken on an MI50, whose `exact_cols_upto` is 4, so its twin would check nothing in the pool; the bound is a call flag, not a liveness bit, so the plan twin raises the profile's bound to a call's rows, as `exact_rows` does, and runs both builds against `exact_rows` on an MI50. F8_E4M3's row is not live on any HIP device (CUDA's module alone has its builds), so it runs only on a rented CUDA card, a review finding for the PR; it has no group row, as a scaled weight stays out of `project_group`'s launch.
-- **Left:** CTest, the Radeon VII and R9700 checks and a timing round against main are the landing's; the routed walk builds became rows in kplan/routed-rows.
+- **Left:** the R9700 checks; the routed walk builds became rows in kplan/routed-rows, and CTest, the Radeon VII check and the timing round of the stack it landed with are recorded below (Landing stack land-20261214b).
 
 ## Kernel plan rows for the routed Q8_0 builds, the conv store, the router and the expert lookup (2026-12-14, branch kplan/routed-rows on kplan/rows-q8 a61b6537f)
 
 - **Goal:** the routed and fused decode builds still chosen in the backend's code are rows of the kernel plan, so `--kernels generic` turns them off and the plan twin holds their bits.
 - **Done:** `routed_rows:2` to `:7`, picks `q8_walk` (`llmx_q8_0_routed16_walk{2,3,5}`), `q8_step1` (`llmx_q8_0_routed_half8s1`, flag `kShortRow`), `q8_walk_add` (`llmx_q8_0_routed16_walk{2,3,5}_add`, `llmx_q8_0_routed_half8_walk_add`, flag `kCombine`) and `q8_add_conv` (their `_conv` builds, flag `kConvStore`), which `routed` and `walk_combine` ask in place of `block_rows`' routed walk and their own shape tests, and `routed_rows:0` now leaves int8 and adding calls. New ops `conv_rows` (pick `q8_conv`, `llmx_q8_0_rows{16,8}_1_conv`, asked by `rows_launch`), `routed_glu` (pick `q8_walk_glu`, `llmx_q8_0_routed_half8_walk3_glu` and `llmx_q8_0_routed16_walk{3,5}_glu`, asked by `walk_glu`), `route_step` (pick `route_fused`, `llmx_route_step_{f32,bf16}`, asked by `moe_router`) and `expert_slots` (pick `expert_look`, `llmx_expert_look`, flag `kSlotsCover` at `kLookCover`, asked by `lookup_step`, whose give-back counts the fallback `look_miss`). `Call` and `Row` flags are 32 bits, a host-only widening: no kernel argument changes. `walk_glu` no longer depends on `want_twin_` and asks its own twin output in the call's class, so the first step after load may take the fused GLU launch, with the products' and `silu_mul`'s bits. Every default launch and grid is the base's; under `--kernels generic`, which ran all of these before, these calls take `llmx_q8_0_routed16`, `llmx_q8_0_routed_half8`, the down and `llmx_moe_combine` apart, the product and then `llmx_conv_ring`, the products and `silu_mul`, the base's router launches and `cached_step`.
 - **Checked:** on one MI50 (gfx906), backend-rocm-test `plan` and `types` fail on the test commit only on the new rows' lines (and `routed_rows:0`'s new edge calls), and on the change `plan`, `types` and gpu-core pass, each of the 12 new rows launching every one of its kernels with the generic path's bits (64 of 70 rows ran; the rows not run are the 32-lane rows, `prompt_tile:6` and `exact_columns:3`, none of them new). Greedy text of Qwen3-0.6B Q8_0 at int8 and f16 on rocm:0 is the kplan/rows-q8 build's. The PC's `docs` and `dead-code` components pass but for the speed matrix's age.
-- **Left:** CTest, the Radeon VII and R9700 checks and a timing round against main are the landing's.
-- **Left:** as SHAPE or later rows: the routed walk builds `llmx_q8_0_routed16_walk{2,3,5}` and `llmx_q8_0_routed_half8s1`, each still chosen in the backend's code. CTest, the Radeon VII and R9700 checks and a timing round against main are the landing's.
+- **Left:** the R9700 checks; CTest, the Radeon VII check and the timing round of the stack it landed with are recorded below (Landing stack land-20261214b).
+- **Left:** as SHAPE or later rows: the routed walk builds `llmx_q8_0_routed16_walk{2,3,5}` and `llmx_q8_0_routed_half8s1`, each still chosen in the backend's code. The R9700 checks are left; the other gates of the stack it landed with are recorded below (Landing stack land-20261214b).
+
 ## Kernel plan F5: room for 16 rows a table (2026-12-13, branch kplan/f5 on refactor/plan-boxes-one-place 16e9e4e03)
 
 - **Goal:** every plan table has room for the rows F7 moves into it, and the plan's dead or misnamed parts go (review of the kernel plan, F5, L7 and L8); host code and tests only, no kernel, grid, launch order or bit changes.
@@ -313,14 +314,14 @@
   `gpu_shape::kHcQ8Cols`, which no kernel read, and the static_assert whose message no longer held are gone, and `kHcColumns` says what it is.
   The fallback of a hyper-connection mix whose grid is not resident is `hc_resident`, the predicate that finds it, where `hc_grid` was also a row rule's name; `fell_back` takes the line as a callable and builds it only the first time a backend meets the kind.
 - **Checked:** ROCm builds for gfx906 and gfx1201 of the test commit and the change and a CUDA build for sm_86 of the change, rc 0 on the build host, and the GPU code objects of the test commit and the change are the same (`llmx 0.3.0+g5bd2f49d9410.dirty`, the build host's copy of the tree with F5 applied, and `llmx 0.3.0+g16e9e4e037c3` for the base 16e9e4e03). On one MI50, on the test commit `gpu-core` fails only the 16-row sound check and `backend-rocm-test twins` fails only the `hc_resident` fallback name, with `plan` and `types` passing; on the change `gpu-core`, `twins`, `plan` and `types` all pass. Qwen3-0.6B Q8_0 generates 256 greedy tokens at int8 and at f16 with text identical to the base's, the two outputs differing only in their pp: and tg: timing lines. The builds are of the commits before the rebase onto 810e1ed15, which differ from the pushed commits only in plan_twins.hpp skip wording, tests/kernel_tables.py and docs, so the results carry over. The suite's `docs` and `dead-code` pass on the PC. CTest and a timing round against main are owed at the stack-2 landing.
-- **Left:** CTest and the timing round against main are owed to the landing of the stack.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214b).
 
 ## Kernel plan twin edges (2026-12-14, branch test/plan-twin-edges on kplan/routed-rows 2fe7a3b80)
 
 - **Goal:** the plan twin's listed calls reach each row's edges that a real call can reach, at real sizes, and list no call that no call site makes, and each box starts where its call site's calls do.
 - **Done:** inside calls for `hyper_mix:0` at 128 columns and a low rank of 256, `rows_staged:3` at 640 and 1152 inputs, `rows_place:2` at 4128 and 12288 inputs, and `prompt_tile:3` at 2304 inputs on 512 rows, which the tile runs unsplit. `dense_columns:0` runs the product at the call's own width and outputs, 1024 inputs to 1024 and 3072 outputs at 25 and 48 columns, in place of 512 inputs to 256 or 256 times the compute units, and its outside list gains a call at 24 columns, which no launch takes, and the row's box starts at 25 columns (`kColumns + 9`) in place of 17, the fewest `chunk_columns` gives a launch, since a call of 17 to 24 columns asks the row at 16 and keeps its last 1 to 8 on the narrower builds; no launch changes. The 16-bit Q8_0 calls of `rows_place:1` to `:3` that state `kInt8` are gone from the outside lists, since no call site asks rows_place with it for Q8_0. KERNELS.md's `dense_columns` line says the launch takes groups of 16 and a last group of 9 to 15.
 - **Checked:** on one MI50 (gfx906), at the test commit 15a003c4a backend-rocm-test `types` fails on 9 lines, each `dense_columns:0` leaving its 24-column call in its box, and `plan` passes; at the change 52bd6d178, which differs from this commit in this block alone, `plan`, `types` and gpu-core pass, each added call taking its row with the generic path's bits (64 of 70 rows ran, as on the base; `prompt_tile:3` runs 3 of its 4 calls, the one at 2049 inputs having no real form). The PC's `docs` and `dead-code` components pass but for the speed matrix's age.
-- **Left:** CTest, the Radeon VII and R9700 checks and a timing round against main are the landing's.
+- **Left:** the R9700 checks; CTest, the Radeon VII check and the timing round of the stack it landed with are recorded below (Landing stack land-20261214b).
 
 ## Kernel plan F9: rows, module choice and code size by ROCm target (2026-12-14, branch test/isa-row-code-size on test/plan-twin-edges da80b07ec)
 
@@ -2767,6 +2768,62 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261214b (2026-12-14, 26 commits on main bd8fc268e, lands by fast-forward)
+
+**What lands.** In order, each in its block above: the kernel plan record through one Backend call into `matrix-paths` (F1, PR 1091), the plan twin by the live rows on every device (F2, PR 1096), plan rows counted at the launch (F4, PR 1088), each row holding its call site's box (F3, PR 1102), room for 16 rows a table (F5, PR 1109), the kernel check reading every build guard (F6, PR 1098), indexed attention choices as plan rows (F7c-1, PR 1090), rows for the one-column Q8_0 decode builds (F7a, PR 1086), ROCm on Windows naming every allocation a call reaches (PR 1117), the gfx12 routed matrix tile for a prompt's Q4_K expert groups (PR 1082), rows for the routed Q8_0 builds, the conv store, the router and the expert lookup (F7b, PR 1118), the plan twin's edges and the dense column bound (PR 1119), and rows, module choice and code size by ROCm target (F9, PR 1120).
+Two commits of records follow: `docs/KERNELS.md` written again from the stacked kernel tables, whose ops two branches added side by side, and `tests/data/rocm_rows.tsv` written again by `tests/rocm_isa.py --write` from the stacked tables, 11 lines of `tests/data/known_findings.txt` that the stacked branches left stale removed, and the Precision section of `docs/CLI.md` that two branches each extended split in two.
+Before the second, the stack's head failed `rocm-isa` in ROCm CTest on rows the record lacked, and `dead-code` and `docs` in every suite run and hosted job on those lines; no failure was in code.
+This record is a 27th commit of Markdown only.
+The vectorized hyper-connection stream ops (PR 1100) were in the stack and leave it, since they slow a path main has: Qwen4-35B-A3B Q8_0 on two MI50s at int8 and tensor width 2 decoded 256 tokens after a 17449-token prompt at 136.32 tok/s with them against main's 138.60 (-1.6%) and at 138.77 without them, and after a 269-token prompt at 148.14 against 149.74 (-1.1%) and 149.80, 3 rotated rounds an arm, medians, ids equal.
+A bisect over builds of the stack's prefixes put the step between the F7a and PR 1100 prefixes, where the 16k prompt rate rose 2.1% and decode fell 0.8%; PR 1100's block went with it, and its rework to keep the prompt gain goes to a later stack.
+
+**Builds.** The code head is d98658ec7, the stack's code without PR 1100's two commits.
+Every gate that change does not reach ran at 226cd23ff, the stack with it and before the records commit, from which d98658ec7 differs in `llmx_group_rms_norm`, `llmx_mix_streams` and `llmx_inject_streams` of `src/backends/gpu/kernels/f32.gpu` and their launches in `src/backends/gpu/backend_core.hpp`, which are main's again, their check in `tests/twin_checks.hpp`, and the records commit, which changes `tests/data` and Markdown.
+The timing arm without PR 1100 is b2805757f, 226cd23ff with PR 1100's two commits reverted, whose code is d98658ec7's.
+Main's arm is the build of bd8fc268e.
+
+**Gates.** Greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| SenseNova-Loop-9B BF16 | one MI50, ROCm | f16 |
+| Qwen3-0.6B Q8_0 | CPU | f16 and f32 |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+| Qwen3.8-27B Q8_0 | four MI50s, tensor width 2 and layer split | int8 |
+
+The Qwen4-35B-A3B rows ran at d98658ec7 and the others at 226cd23ff; the Qwen3.8-27B row's first run had one card where its cells need four, and its rerun on four cards passes.
+CTest passes 115 of 115 on ROCm at d98658ec7, and `backend-rocm plan` passes there, 80 of the family's 89 rows running with the generic path's bits.
+At 226cd23ff CTest passes 128 of 128 on Vulkan and 99 of 99 in the CPU build, and on ROCm 114 of 115, `rocm-isa` failing on the rows its record lacked; with the record written again it passes on every target.
+The suite on ROCm passes as four parts on a card each at 226cd23ff, every skip listed, but `dead-code` and `docs`, which failed on the stale records the records commit fixes, as did the CPU build's suite; over the tree that lands both pass on the PC.
+`server` passes on `vulkan:0`, and `moe` and `server` pass on two MI50s.
+PR 1117's Linux check is this stack's ROCm CTest, where `Api::seen_args` is off and its kernels build without the seen slots; its R9700 checks are in its block, and no R9700 check ran for this stack.
+Hosted run 49246288754 of d98658ec7 is the landing gate; run 49224203825 of the stack with PR 1100 and the records commit passed every job.
+
+**Windows.** The Windows build at 226cd23ff passes CTest 126 of 126, and on the Radeon VII `backend-vulkan`, `server-spec-vulkan` and `vulkan-quantization` pass.
+Its CPU suite passes 54 of 57 components: `dead-code` and `docs` fail on the stale records the records commit fixes, and `reference-generator` fails with main's two errors on that machine (`HF indexer top-k no longer scores one query after its visible keys`).
+PR 1100's removal changes no Windows-only code, and the hosted Windows ROCm build compiles d98658ec7.
+
+**Flags.** The stack adds, renames and removes no flag; `generate --verbose` now writes the `matrix-paths` record, which `docs/CLI.md` describes.
+Read for flags: `docs/USAGE.md`, `docs/CLI.md`, `print_usage` in `src/cli/main.cpp`, `docs/API.md`, `docs/SERVER.md`, `README.md`, the `docs/src` pages the stack changes and `CHANGELOG.md`.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated on one timing lane with its own CPUs and other cards' work going on beside them, tok/s, medians of 3 rounds, of 4 in the Q4_K_M cell; ids equal across the arms).
+
+| model and cell | devices | stack arm | pp main / stack | tg main / stack |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | b2805757f | 2235.6 / 2234.7 (-0.0%) | 149.74 / 149.80 (+0.0%) |
+| the same, 17449-token prompt | two, tensor width 2 | b2805757f | 3155.4 / 3150.1 (-0.2%) | 138.60 / 138.77 (+0.1%) |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | b2805757f | 2434.8 / 2432.6 (-0.1%) | 132.75 / 131.99 (-0.6%) |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 226cd23ff | 1350.2 / 1351.8 (+0.1%) | 88.39 / 88.61 (+0.2%) |
+| Qwen3.8-27B Q8_0, `bench`, 512 and 128 tokens | two, tensor width 2 | 226cd23ff | 779.8 / 784.5 (+0.6%) | 49.11 / 49.24 (+0.3%) |
+
+The Q4_K_M cell ran beside the layout control, which read 2430.9 and 130.46 (-1.7%), so its decode is inside the layout band; a first round of 3 spread its prompt rates from 2210 to 2514 tok/s in both arms and is not used.
+The Qwen3-8B and Qwen3.8-27B cells do not reach PR 1100's kernels, so the stack with it stands for the stack that lands there.
+A layout control, main with an unused function in `backend_core.hpp`, ran beside the first round and stayed within 0.2% of main's decode on the Qwen4-35B-A3B Q8_0 cells (149.37 at 269 tokens, 138.97 at 17449).
+Some runs of that first round were flagged busy at their idle gate (the lane's CPUs 47 to 70% idle) and are kept; two of main's runs in the Q4_K_M cell were flagged the same way and are kept, and no run of the Q8_0 rounds without PR 1100 was.
 
 ## Landing stack land-20261214 (2026-12-14, 16 commits on main 858d19dc2, lands by fast-forward)
 

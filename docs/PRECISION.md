@@ -319,7 +319,7 @@ After 16384 tokens of context Qwen3.5-9B Q4_K_M chose another token than the HF 
 
 ## What each part computes in
 
-What each part of a forward pass computes in, on every backend; `--dtype` by backend is in the README.
+What each part of a forward pass computes in, on every backend; `--dtype` by backend is in [Precision](DTYPES.md).
 
 | Part | Precision |
 |---|---|

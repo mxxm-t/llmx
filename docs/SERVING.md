@@ -155,7 +155,7 @@ Two flags help:
 **Faster replies.**
 `--drafter lookup` guesses several tokens ahead from text already in the conversation and checks them in one step.
 The reply is identical; it is faster where text repeats, such as code edits.
-On a model file with an MTP block, use `--drafter lookup,embedded` ([SPECULATIVE](SPECULATIVE.md)).
+On a model file with an MTP block, use `--drafter lookup,embedded` ([Faster replies](FASTER-REPLIES.md)).
 The server turns drafting off by itself while many requests run, where it would not pay.
 
 **In Docker, with a chat UI.**

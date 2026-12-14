@@ -1,7 +1,7 @@
 # Image input
 
 This page is the design record of image input, approved on 2026-10-25.
-To send an image, give `--mmproj` with the model ([CLI](CLI.md)) or an image part in a chat request ([API](API.md)).
+To send an image, see [Images](IMAGES.md).
 The image decoder and the Qwen and DeepSeek-V4.1 vision encoders (section 11) are implemented, along with `llmx-encode-image` for checking encoder rows against the reference. Image rows are wired into CLI prompts, chat templates, server requests and cache identity. The sections below describe the approved design and retain the original work order in section 8. Current qualification and performance results belong in STATUS; implementation alone does not close those gates.
 Audio remains planned on the same encoder contract.
 

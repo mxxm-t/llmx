@@ -1,5 +1,6 @@
 # Sequence history, state checkpoints and speculative decoding
 
+To draft with a model, see [Faster replies](FASTER-REPLIES.md); this page is the design record.
 The design approved by the user on 2026-09-30 gives one owner to sequence-history re-entry, recurrent-state checkpoints and speculative decoding. Those owners, hybrid prefix reuse, lookup drafting and embedded MTP are implemented; the current paths and remaining work are described below and recorded in STATUS.
 The original motivation was hybrid prefix reuse, the qwen35 plan's step 8c ([QWEN35](QWEN35.md), [STATUS-2026-09](STATUS-2026-09.md)): before it landed, follow-up chat turns read the whole conversation again.
 The speculative decoding plan the user approved on 2026-09-26 is taken as input; section 3 says what it keeps and what changes, and section 4 what the user's mx-llama.cpp history teaches.

@@ -811,6 +811,7 @@ def src_page_findings(tree):
 
 README = "README.md"
 MODELS = "docs/MODELS.md"
+DTYPES = "docs/DTYPES.md"
 HUB_OVERVIEW = "docker/hub-overview.md"
 GPU_CORE = ("src/backends/gpu/backend_core.hpp", "TypeKernels kTypes[] =")
 # The table each backend's supports_type reads: CPU the decoder registry, Vulkan its weight formats, ROCm and CUDA the shared GPU core's types.
@@ -853,7 +854,7 @@ def cell_status(cell, names):
 
 
 def readme_findings(tree):
-    """`readme`: the models tables of README and MODELS name the registered architectures, MODELS's weight types table each backend's types, the --dtype table the GPU core's 16-bit integer types; README's flags are the help pages', and every docs/ page is reached from its Documentation section."""
+    """`readme`: the models tables of README and MODELS name the registered architectures, MODELS's weight types table each backend's types, DTYPES's --dtype table the GPU core's 16-bit integer types; README's flags are the help pages', and every docs/ page is reached from its Documentation section."""
     found = Findings()
     text = tree.texts[README]
     tables = readme_tables(text)
@@ -905,7 +906,7 @@ def readme_findings(tree):
 
     # The GPU core's types with twin kernels are those with 16-bit integer blocks.
     twins = set(re.findall(r'\{\s*quant::GGML_TYPE_(\w+),\s*"\w+"(?:,\s*\w+){4},\s*&', anchored(GPU_CORE)))
-    for n, cells, header in tables.get("`--dtype`", ()):
+    for n, cells, header in readme_tables(tree.texts.get(DTYPES, ""), DTYPES).get("`--dtype`", ()):
         if cells[0] != "`f16`":
             continue
         for i, h in enumerate(header[1:len(cells)], 1):
@@ -916,7 +917,7 @@ def readme_findings(tree):
                     listed = set(re.findall(r"`(\w+)`", clause))
                     if listed != twins:
                         add("f16 %s integer blocks" % h.split()[0], n, "lists %s; %s gives %s twin kernels, so list exactly those" % (
-                            ", ".join(sorted(listed)), GPU_CORE[0], ", ".join(sorted(twins))))
+                            ", ".join(sorted(listed)), GPU_CORE[0], ", ".join(sorted(twins))), DTYPES)
 
     hub = tree.texts.get(HUB_OVERVIEW, "")
     if "X.Y.Z" not in hub:
@@ -1364,13 +1365,13 @@ def self_test(tree, found, listed):
             ("a removed CTest docs/TESTS.md names after CTest", ("test-name", TESTS_DOC, "kv-cache"))]),
         (readme_findings, planted(tree, [(README, "| Hy4, GLM-5.3", "| `planted-m1` | | Planned | Planned | Planned | Planned |\n"),
                                          (MODELS, "| `TQ1_0`, `TQ2_0`", "| `Q8_0` | Supported | Supported | Planned | No |\n| `Q8_1` | Planned | Planned | Supported | No |\n"),
-                                         (README, "| `bf16` |", "| `f16` | | | | Native: 16-bit integer blocks for `Q8_0`, F32 products elsewhere |\n"),
+                                         (DTYPES, "| `bf16` |", "| `f16` | | | | Native: 16-bit integer blocks for `Q8_0`, F32 products elsewhere |\n"),
                                          (README, "\n## Documentation", "\nRun it with `--planted-flag`.\n"),
                                          ("docs/PLANTED.md", None, "# Planted\n")]), [
             ("a models table row for an architecture the registry lacks", ("readme", README, "architecture planted-m1")),
             ("a type a backend reads marked Planned", ("readme", MODELS, "rocm Q8_0")),
             ("a type a backend does not read marked Supported", ("readme", MODELS, "rocm Q8_1")),
-            ("a 16-bit integer list that is not the GPU core's", ("readme", README, "f16 cuda integer blocks")),
+            ("a 16-bit integer list that is not the GPU core's", ("readme", DTYPES, "f16 cuda integer blocks")),
             ("a flag no help page lists", ("readme", README, "--planted-flag")),
             ("a doc the Documentation section does not reach", ("readme", README, "docs/PLANTED.md"))]),
         (readme_findings, planted(tree, [(GPU_CORE[0], GPU_CORE[1].split()[1], "x")]), [

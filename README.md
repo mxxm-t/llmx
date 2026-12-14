@@ -107,8 +107,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
 - The [chat companion](tools/chat_ui/README.md) is a browser interface for a running server, with conversations, file workspaces and live request metrics: `python tools/chat_ui/server.py --upstream http://127.0.0.1:8080`, then open `http://127.0.0.1:8183`.
   It needs only Python 3 and comes in the release archives, so the command runs from the extracted directory as from a checkout; add `--api-key-file FILE` with one of the server's keys.
   The [health dashboard](tools/health_dashboard/README.md) alone charts a server's `/v1/health` on `http://127.0.0.1:8182`: `python tools/health_dashboard/server.py --upstream http://127.0.0.1:8080/v1/health --api-key-file FILE`.
-- Faster answers: `--drafter` drafts tokens ahead, with the same text as without ([SPECULATIVE](docs/SPECULATIVE.md)).
-  `lookup` drafts from the prompt and reply, `embedded` from the MTP block a Qwen 3.5 file carries, and a file path from a drafter file: a DSpark file beside DeepSeek-V4.1-Flash, or a DSpine, DFlash2 or DFlash file, which drafts a block of tokens beside a Qwen 3.5-family model ([SPECULATIVE](docs/SPECULATIVE.md#11-dflash-drafters-beside-a-qwen35-model-dspine)).
+- Faster answers: `--drafter` drafts tokens ahead, with the same text as without ([Faster replies](docs/FASTER-REPLIES.md)).
+  `lookup` drafts from the prompt and reply, `embedded` from the MTP block a Qwen 3.5 file carries, and a file path from a drafter file: a DSpark file beside DeepSeek-V4.1-Flash, or a DSpine, DFlash2 or DFlash file, which drafts a block of tokens beside a Qwen 3.5-family model.
   DeepSeek-V4.1-Flash also drafts with its DFly2 drafter ([DeepSeek-V4.1-Flash-DFly2-GGUF](https://huggingface.co/mxxm-t/DeepSeek-V4.1-Flash-DFly2-GGUF)): its output matches plain decoding, and its speed work is still open, so it is not yet faster than decoding without it.
   Lookup combines with the others, `--drafter lookup,embedded` or `--drafter lookup,FILE`: it drafts where the text repeats and the model drafter covers the rest.
 - `llmx <command> --help` lists a command's options, [First run](docs/USAGE.md) starts you off in the terminal, and [CLI](docs/CLI.md) gives every command and flag.
@@ -153,17 +153,9 @@ Qwen3.8-Flash-Next on four MI50s with ROCm, as two groups of two GPUs, 8-bit act
 
 ## Support
 
-### Precision (`--dtype`)
+### Precision
 
-| `--dtype` | CPU | Vulkan | ROCm | CUDA (in development) |
-|---|---|---|---|---|
-| `auto` (default) | `f16` | `f16` | `f16` | `f16` |
-| `f32`, `f16` | Supported | Supported | Supported | Supported |
-| `bf16` | Supported | Supported on most devices | Runs `f32` | Emulated: BF16 files' prompts on BF16 tensor cores from sm_80, the rest `f32` |
-| `int8` | Runs `f16` | Supported on devices that prefer the integer dot product, such as the MI50 | Supported | Supported |
-
-Weights are never changed; `--dtype` sets the inputs of the matrix products, and every sum is F32.
-A device without the asked form runs the next wider one and says so ([PRECISION](docs/PRECISION.md)).
+`--dtype` sets the precision of the matrix products' inputs: `auto`, the default, runs `f16`, and `f32`, `bf16` and `int8` can be asked for; weights are never changed and every sum is F32 ([Precision](docs/DTYPES.md)).
 
 ### GPUs
 
@@ -181,6 +173,9 @@ For users:
 - [GPUs](docs/GPUS.md): which backend to take, running on a GPU and how fast it is.
 - [Several GPUs](docs/SEVERAL-GPUS.md): one model over several cards, as a layer split or tensor groups.
 - [MoE offload](docs/EXPERT-OFFLOAD.md): a mixture-of-experts model larger than your GPUs, its experts in system memory.
+- [Precision](docs/DTYPES.md): which `--dtype` to use, what each value runs on each device, and what `int8` gives up.
+- [Faster replies](docs/FASTER-REPLIES.md): drafters, which one fits your model, and how to turn it on.
+- [Images](docs/IMAGES.md): sending images to a model that reads them.
 - [CLI](docs/CLI.md): every command and flag.
 - [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
 - [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.

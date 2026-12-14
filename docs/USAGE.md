@@ -181,7 +181,7 @@ Each message above is from a CPU build of `bd8fc268e` on Windows; more GPU messa
 | Run one model on several GPUs | `--device rocm:0,rocm:1`, `--tensor-width 2` | [Several GPUs](SEVERAL-GPUS.md) |
 | Run a mixture-of-experts model larger than the GPU | `--cpu-moe`, `--n-cpu-moe N` | [MoE offload](EXPERT-OFFLOAD.md) |
 | Trade exactness for speed | `--dtype int8` | [PRECISION](PRECISION.md) |
-| Get the same text faster with drafts | `--drafter lookup` | [SPECULATIVE](SPECULATIVE.md) |
-| Send images to a model that reads them | `--mmproj FILE --image PATH` | [VISION](VISION.md) |
+| Get the same text faster with drafts | `--drafter lookup` | [Faster replies](FASTER-REPLIES.md) |
+| Send images to a model that reads them | `--mmproj FILE --image PATH` | [Images](IMAGES.md) |
 | Measure speed and quality | `./llmx bench --model "$model"`, `./llmx perplexity` | [CLI](CLI.md#llmx-bench-with-a-model) |
 | Look up any command or flag | `./llmx --help` | [CLI](CLI.md) |

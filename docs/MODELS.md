@@ -50,7 +50,7 @@ Each type must be one the device runs (Weight types, below).
 
 CUDA is in development for the first four families and `deepseek41` ([CUDA](CUDA.md)).
 Every family serves follow-up turns from the [conversation cache](CONVERSATION-CACHE.md).
-Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([VISION](VISION.md)).
+Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
 
 ## Which file to download
 
@@ -72,7 +72,7 @@ When a model does not fit, use a smaller type, add GPUs to `--device` ([Several 
 ## Notes by family
 
 - **Qwen3, Qwen 3.5, Qwen3.6, Qwen3.8-27B:** the GGUF files Qwen and the usual converters publish run as they are, and so do the safetensors directories of the dense models, plain or quantized by AWQ, GPTQ, compressed-tensors or FP8.
-  Qwen 3.5 files that carry an MTP block draft with it under `--drafter embedded` ([SPECULATIVE](SPECULATIVE.md)).
+  Qwen 3.5 files that carry an MTP block draft with it under `--drafter embedded` ([Faster replies](FASTER-REPLIES.md)).
 - **Qwen3.8-Flash-Next and Qwen4:** Qwen4-35B-A3B files made for llmx are at [mxxm-t/Qwen4-35B-A3B-GGUF](https://huggingface.co/mxxm-t/Qwen4-35B-A3B-GGUF), `llmx pull mxxm-t/Qwen4-35B-A3B-GGUF:Q4_K_M`.
   These models carry a large lookup table, and the load chooses whether it lives on the GPUs, in system memory or in the file, read row by row (`--lookup-storage`, [CLI](CLI.md#bounded-lookup-tables---lookup-storage)).
   Qwen4-35B-A3B drafts with the MTP head Unsloth publishes beside its files, given as `--drafter FILE`.
@@ -104,8 +104,8 @@ ROCm runs the `TQ` types at exact F32 for every `--dtype`.
 | `--lookup-storage auto\|device\|file\|host` | `auto` | A model with a lookup table, such as Qwen3.8-Flash-Next and Qwen4: choose where the table lives. |
 | `--load-mode auto\|mapped\|direct` | `auto` | `direct` can load a large model faster from some file systems ([CLI](CLI.md#reading-the-weights---load-mode)). |
 | `--chat-template-file PATH` | the file's template | The file's chat template is wrong or missing. |
-| `--mmproj PATH` | none | Send images to a model that reads them ([VISION](VISION.md)). |
-| `--drafter FILE` | none | Draft with a drafter file made for the model ([SPECULATIVE](SPECULATIVE.md)). |
+| `--mmproj PATH` | none | Send images to a model that reads them ([Images](IMAGES.md)). |
+| `--drafter FILE` | none | Draft with a drafter file made for the model ([Faster replies](FASTER-REPLIES.md)). |
 
 ## Common problems
 

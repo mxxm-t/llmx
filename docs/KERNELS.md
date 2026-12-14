@@ -4,7 +4,7 @@ A kernel is the small program llmx starts on a graphics card for one piece of wo
 llmx has about 1200 of them on ROCm and CUDA, and `bench --profile` prints the names of those that ran.
 This page says how to read a name, then lists every kernel with when it is chosen.
 How the choice is made in the code is in [the GPU backend's page](src/backends-gpu.md), Kernel selection.
-The Vulkan backend's kernels and its choices among them are in [VULKAN](VULKAN.md); they are not rows of the kernel plan, so `--kernels generic` does not reach them.
+The Vulkan backend's kernels are in [VULKAN](VULKAN.md), and the choices among them that are rows of the kernel plan in [its page](src/backends-vulkan.md), Kernel plan.
 
 A few words the tables use:
 

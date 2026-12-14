@@ -1,9 +1,9 @@
 #pragma once
-// The bit twin of the kernel plan (src/backends/gpu/kernel_plan.hpp): every row of the family's bits runs its listed calls (twin_checks.hpp, fast_paths) by default and under the generic switch, and both give the same bits.
+// The bit twin of the kernel plan (src/backends/kernel_plan.hpp): every row of the family's bits runs its listed calls (twin_checks.hpp, fast_paths) by default and under the generic switch, and both give the same bits.
 // A row counts only where the record (take_kernel_paths) names it and every kernel it launches and the generic arm launches none of them, so a call that missed its kernel and a kernel picked beside the plan both fail here.
 #include "attention_tiles.hpp"
 #include "backends/backend.hpp"
-#include "backends/gpu/kernel_plan.hpp"
+#include "backends/kernel_plan.hpp"
 #include "backends/kv_storage.hpp"
 #include "core/bf16.hpp"
 #include "format/weight_scales.hpp"
@@ -53,6 +53,7 @@ struct Hooks {
     std::map<std::string, size_t> (*launches)(Backend&);
     backend::DeviceCaps caps;
     backend::DeviceProfile& profile;   // the backend's own, which a runner may set for its call and restores
+    const std::vector<twin_checks::FastPath>* paths = nullptr;   // the backend's own list where its tables are not backend_core's (twin_checks::fast_paths)
 };
 
 inline void append(Floats& to, const Floats& v) { to.insert(to.end(), v.begin(), v.end()); }
@@ -798,7 +799,7 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
     std::set<std::string> live;
     for (const std::string& r : g.take_kernel_paths().live) live.insert(r);
     g.set_run_dtype(Dtype::int8, true);
-    for (const twin_checks::FastPath& f : twin_checks::fast_paths()) {
+    for (const twin_checks::FastPath& f : h.paths ? *h.paths : twin_checks::fast_paths()) {
         const std::string id = twin_checks::rule_id(f.op, f.rule);
         const gpu_plan::Row* row = h.row(f.op, f.rule);
         require(row != nullptr, id + ": a listed row is the plan's");

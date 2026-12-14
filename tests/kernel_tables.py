@@ -9,7 +9,7 @@ import re
 import common
 
 CORE = "src/backends/gpu/backend_core.hpp"
-PLAN = "src/backends/gpu/kernel_plan.hpp"
+PLAN = "src/backends/kernel_plan.hpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")

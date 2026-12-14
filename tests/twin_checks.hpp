@@ -3,7 +3,7 @@
 // A test passes its own types, classes, wave width, launches reader and require, so each keeps its own reporting.
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
-#include "backends/gpu/kernel_plan.hpp"
+#include "backends/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "core/bf16.hpp"
 #include "core/cpus.hpp"
@@ -227,11 +227,11 @@ inline const std::vector<FastPath>& fast_paths() {
     return rows;
 }
 // The plan's answer were every row live (row_of, a backend's test hook) holds each fast path's inside calls under its rule id, and gives its outside calls to a listed row of the op or to the family; returns the calls asked.
-// The list holds each op's rows in order from 0, so a table row added without a line here shows where a call past a listed edge lands on it.
-inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan::Call&), const gpu_plan::Row* (*row_at)(gpu_plan::Op, uint8_t), const Require& require) {
+// The list, fast_paths or a backend's own, holds each op's rows in order from 0, so a table row added without a line shows where a call past a listed edge lands on it.
+inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan::Call&), const gpu_plan::Row* (*row_at)(gpu_plan::Op, uint8_t), const Require& require, const std::vector<FastPath>& paths = fast_paths()) {
     size_t asked = 0, listed[(size_t)gpu_plan::Op::kOps] = {};
-    for (const FastPath& f : fast_paths()) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
-    for (const FastPath& f : fast_paths()) {
+    for (const FastPath& f : paths) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
+    for (const FastPath& f : paths) {
         const std::string id = rule_id(f.op, f.rule);
         // A call inside the box that an earlier row needing a module or wave width takes were every row live is this row's where the backend lacks that need, as attention_tile:2's off gfx906.
         const gpu_plan::Row* own = row_at(f.op, f.rule);
@@ -247,7 +247,7 @@ inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan
         asked += f.inside.size() + f.outside.size();
     }
     for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op) {
-        require(listed[op] > 0, std::string(gpu_plan::kOpNames[op]) + ": the op's rows are listed");
+        require(listed[op] > 0 || !row_at((gpu_plan::Op)op, 0), std::string(gpu_plan::kOpNames[op]) + ": the op's rows are listed");
         require(!row_at((gpu_plan::Op)op, (uint8_t)listed[op]), rule_id((gpu_plan::Op)op, (uint8_t)listed[op]) + ": the plan's table ends where the list does, so every row has its line");
     }
     return asked;

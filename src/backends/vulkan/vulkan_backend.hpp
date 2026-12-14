@@ -2,6 +2,8 @@
 #include <stdexcept>
 #include <string>
 #include "backends/device_profile.hpp"
+#include "backends/kernel_plan.hpp"
+#include <map>
 #include <utility>
 #include <vector>
 #include "backends/backend.hpp"
@@ -40,6 +42,13 @@ bool vulkan_prefer_integer_dot(Backend& backend);
 
 // Has a test's backend group a KV head's query heads from a history of `tokens`, as a profile with that attention_group_from would; 0 groups every causal decode row, SIZE_MAX none.
 void vulkan_attention_group_from(Backend& backend, size_t tokens);
+
+// The launches of each kernel by name since the last call, which the plan twin reads beside the record of the paths (Backend::take_kernel_paths).
+std::map<std::string, size_t> vulkan_take_launches(Backend& backend);
+
+// The kernel plan's row at a rule's place in an op's table, null past its end, and the name of a kernel a row names as its id plus one, null for none.
+const gpu_plan::Row* vulkan_row_at(gpu_plan::Op op, uint8_t rule);
+const char* vulkan_kernel_name(uint16_t kernel);
 
 // Has a test's collective abort its next batch of tagged sums as a member's timeout does, so the peers' receivers spin to their bound and the sums go by fences from then on.
 // False for a collective whose receivers do not run in its members' streams, as without a host exchange, and while a batch is open.

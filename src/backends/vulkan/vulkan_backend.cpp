@@ -2,6 +2,7 @@
 // Operations record into a command-buffer ring whose slots retire by timeline tickets.
 #include "backends/device_profile.hpp"
 #include "backends/expert_ring.hpp"
+#include "backends/kernel_plan.hpp"
 #include "backends/kv_storage.hpp"
 #include "backends/vulkan/vulkan_backend.hpp"
 #include "backends/vulkan/vulkan_buffer.hpp"
@@ -1006,6 +1007,7 @@ public:
             check(fn.vkAllocateCommandBuffers(d.device, &ci, copy_ring_), "vkAllocateCommandBuffers");
             check(fn.vkCreateSemaphore(d.device, &si, nullptr, &copy_timeline_), "vkCreateSemaphore");
         }
+        plan_rows();
     }
 
     ~VulkanBackend() override {
@@ -1927,15 +1929,90 @@ public:
     void external_ownership(Buffer& buffer, size_t offset, size_t bytes, bool acquire);
     size_t decode_columns() const override;
 
-    // Vulkan's kernel choices have no generic switch, and only a device with the matrix tiles has a relaxed path, so a flag that changes nothing says so once (docs/VULKAN.md).
-    void generic_kernels(bool on) override {
-        if (on && !noted_generic_) core::note("note: --kernels generic changes nothing on Vulkan device %s, whose kernel choices have no generic switch", dev_->caps.device.c_str());
-        noted_generic_ = noted_generic_ || on;
-    }
+    // Only a device with the matrix tiles has a relaxed path, so on another the flag says once that it changes nothing (docs/VULKAN.md).
     void relaxed_numerics(bool on) override {
         relaxed_ = on;
         if (on && !dev_->profile.prefer_matrix && !noted_relaxed_) core::note("note: --numerics relaxed changes nothing on Vulkan device %s, which has no relaxed path", dev_->caps.device.c_str());
         noted_relaxed_ = noted_relaxed_ || on;
+    }
+    void generic_kernels(bool on) override { generic_ = on, plan_rows(); }
+
+    // The kernel plan's rows (backends/kernel_plan.hpp), a table an op; a kernel is written as its id plus one.
+    static constexpr int kAnyT = gpu_plan::kAnyType;
+    // The most rows a view of a delta rule call takes for the short build to run it, a call's outputs being the most a view holds.
+    static constexpr size_t kShortRows = 8;
+    static constexpr gpu_plan::Row kSelectKvRows[] = {
+        {gpu_plan::Pick::select_wide, {kAnyT, kAnyT, kAnyT}, {K_KV_INDEX_SELECT_WIDE + 1}, 0, gpu_plan::kLong, gpu_plan::kLong, {1, kSelectRows}, {}, {}, {}, {}, {}},
+    };
+    static constexpr gpu_plan::Row kDeltaRows[] = {
+        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {K_DELTA_RULE_SHORT + 1}, 0, 0, 0, {}, {}, {0, kShortRows}, {}, {}, {}},
+    };
+    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows));
+    // Every table with its op, the one list plan_rows, row_at and the record walk.
+    template <class F>
+    static void tables(F&& f) {
+        f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows);
+    }
+    // Each table's live rows, a bit a row, among those whose wave size the device has: every row is of the family's bits, live unless --kernels generic.
+    void plan_rows() {
+        tables([&](gpu_plan::Op op, const auto& rows) {
+            uint64_t live = 0;
+            for (size_t i = 0; i < std::size(rows); ++i) {
+                const gpu_plan::Row& r = rows[i];
+                if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32)) live |= 1ull << i;
+            }
+            live_[(size_t)op] = live;
+        });
+    }
+    // A call's row and rule id (op times kRuleRows plus the row's place plus one, 0 the family), counted as taken; the dispatches of its scope (Ruled) record their launches under it.
+    gpu_plan::RuleId took(gpu_plan::Op op, const gpu_plan::Row* rows, size_t n, const gpu_plan::Call& c) {
+        uint64_t live = live_[(size_t)op];
+        for (size_t i = 0; i < n && live; ++i)
+            if ((live >> i & 1) && gpu_plan::holds(rows[i], c)) {
+                ++ruled_[(size_t)op][i];
+                return gpu_plan::RuleId((size_t)op * gpu_plan::kRuleRows + i + 1);
+            }
+        return 0;
+    }
+    template <size_t N>
+    gpu_plan::RuleId took(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) { return took(op, rows, N, c); }
+    // The rule the dispatches in its scope launch under, restored at its end.
+    struct Ruled {
+        VulkanBackend& b;
+        gpu_plan::RuleId was;
+        Ruled(VulkanBackend& backend, gpu_plan::RuleId id) : b(backend), was(backend.rule_) { b.rule_ = id; }
+        ~Ruled() { b.rule_ = was; }
+    };
+    // Each rule id's row, less one, or null past a table's end.
+    static const gpu_plan::Row* rule_row(size_t id) {
+        const gpu_plan::Row* row = nullptr;
+        tables([&](gpu_plan::Op op, const auto& rows) {
+            if (id / gpu_plan::kRuleRows == (size_t)op && id % gpu_plan::kRuleRows < std::size(rows)) row = &rows[id % gpu_plan::kRuleRows];
+        });
+        return row;
+    }
+    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took and each row's launches by kernel ("select_kv:0 kv_index_select_wide").
+    KernelPaths take_kernel_paths() override {
+        KernelPaths p;
+        const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
+        for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op)
+            for (size_t i = 0; i < gpu_plan::kRuleRows; ++i) {
+                if (live_[op] >> i & 1) p.live.push_back(rule(op, i));
+                if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
+                for (size_t at = 0; at < 8; ++at)
+                    if (size_t& n = row_launches_[op * gpu_plan::kRuleRows + i][at]) {
+                        p.launches[rule(op, i) + " " + kKernelNames[rule_row(op * gpu_plan::kRuleRows + i)->need_kernels[at] - 1]] = n;
+                        n = 0;
+                    }
+            }
+        return p;
+    }
+    // The launches of each kernel since the test last read them (vulkan_take_launches).
+    std::map<std::string, size_t> take_launches() {
+        std::map<std::string, size_t> m;
+        for (size_t k = 0; k < K_COUNT; ++k)
+            if (launched_[k]) m[kKernelNames[k]] = launched_[k], launched_[k] = 0;
+        return m;
     }
 
     // Barriers are left out while unordered, and one orders all of it against what follows once it ends.
@@ -2479,8 +2556,6 @@ public:
 
     // Rows a conv invocation walks, a chunk of a view; at least the three a window holds, so only a view's first chunk reads the rows it carries in (shaders/causal_conv_silu.comp).
     static constexpr size_t kConvChunk = 16;
-    // The most rows a view of a delta rule call takes for the short build to run it.
-    static constexpr size_t kShortRows = 8;
 
     // One dispatch, an invocation per (chunk of a view's rows, channel), whose view's first chunk also leaves its carried rows (shaders/causal_conv_silu.comp).
     void causal_conv_silu(Slice out, CSlice x, CSlice w, size_t layer, const StateView* views, size_t n_views) override {
@@ -2740,9 +2815,11 @@ public:
         const struct { uint32_t C, k_heads, v_heads, k_dim, v_dim, slot, blocks; float scale, eps; }
             pc{u32(C), u32(Hk), u32(Hv), u32(Dk), u32(Dv), u32(t.storage->slot_floats(layer)), u32(blocks), (float)(1.0 / std::sqrt((double)Dk)), kL2NormEps};
         // Views of at most kShortRows rows each take the build that stages 4 tokens a block, which leaves room for more workgroups: a decode step, a verify of a few drafts and its rerun (shaders/delta_rule.comp).
-        size_t longest = 0;
-        for (size_t i = 0; i < n_views; ++i) longest = std::max(longest, views[i].nq);
-        dispatch(longest <= kShortRows ? K_DELTA_RULE_SHORT : K_DELTA_RULE,
+        size_t most = 0;
+        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
+        const gpu_plan::RuleId rule = took(gpu_plan::Op::delta_rule, kDeltaRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most});
+        const Ruled ruled(*this, rule);
+        dispatch(rule ? K_DELTA_RULE_SHORT : K_DELTA_RULE,
                  {bind(out), bind(qkv), bind(alpha), bind(b), bind(a), bind(dt_bias), bind(CSlice{&t.storage->layer(layer), 0}),
                   args(t.words.data(), t.words.size() * sizeof(uint32_t))},
                  &pc, sizeof(pc), groups(size_mul(n_views * Hv, blocks), 1));
@@ -3360,7 +3437,13 @@ private:
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
     bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts and Q6_K prompts may take the cooperative-matrix tile
-    bool noted_generic_ = false, noted_relaxed_ = false;   // whether the note of a flag that changes nothing here was written
+    bool noted_relaxed_ = false;   // whether the note that --numerics relaxed changes nothing here was written
+    bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its generic kernel
+    uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};   // each op's live rows, a bit a row (plan_rows)
+    size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};   // the calls each row took since take_kernel_paths last read them
+    size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][8] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
+    size_t launched_[K_COUNT] = {};   // launches of each kernel since take_launches last read them
+    gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
@@ -3445,6 +3528,15 @@ bool vulkan_prefer_integer_dot(Backend& backend) {
     auto* v = dynamic_cast<VulkanBackend*>(&backend);
     return v && v->prefer_integer_dot();
 }
+
+std::map<std::string, size_t> vulkan_take_launches(Backend& backend) {
+    auto* v = dynamic_cast<VulkanBackend*>(&backend);
+    return v ? v->take_launches() : std::map<std::string, size_t>{};
+}
+
+const gpu_plan::Row* vulkan_row_at(gpu_plan::Op op, uint8_t rule) { return rule < gpu_plan::kRuleRows ? VulkanBackend::rule_row((size_t)op * gpu_plan::kRuleRows + rule) : nullptr; }
+
+const char* vulkan_kernel_name(uint16_t kernel) { return kernel && kernel <= K_COUNT ? kKernelNames[kernel - 1] : nullptr; }
 
 void vulkan_attention_group_from(Backend& backend, size_t tokens) {
     if (auto* v = dynamic_cast<VulkanBackend*>(&backend)) v->attention_group_from(tokens);

@@ -34,6 +34,7 @@
 #include "deepseek4_checks.hpp"
 #include "inkling2_checks.hpp"
 #include "dspine_checks.hpp"
+#include "plan_twins.hpp"
 #include "vision_checks.hpp"
 
 namespace {
@@ -6498,12 +6499,39 @@ size_t check_cached_step(backend::Backend& vk) {
     return steps;
 }
 
-// The kernel plan on Vulkan: the record names the live rows by default.
+// The plan's answer were every row of the Vulkan tables live, for plan_edges.
+gpu_plan::Choice vulkan_row_of(gpu_plan::Op op, const gpu_plan::Call& c) {
+    for (uint8_t i = 0; const gpu_plan::Row* r = backend::vulkan_row_at(op, i); ++i)
+        if (gpu_plan::holds(*r, c)) return {r->pick, i};
+    return {};
+}
+
+// Every row of the Vulkan backend's plan tables (vulkan_backend.cpp), in table order, with calls inside its box and just past its edges; the table and this list change together.
+// A selection's kLong is its profile's select_wide_from, which 8192 key groups reach and 1024 do not on every profile.
+const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
+    using gpu_plan::Op;
+    constexpr uint16_t LG = gpu_plan::kLong;
+    const auto c = [](unsigned long long rows, unsigned long long nin, uint16_t flags = 0) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, 1, 1, flags}; };
+    // A delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, as backend_core's list (twin_checks::fast_paths).
+    const auto d = [](unsigned long long views, unsigned long long dv, unsigned long long most) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, views, dv, most}; };
+    static const std::vector<twin_checks::FastPath> rows = {
+        {Op::select_kv, 0, {c(16, 8192, LG), c(1, 8192, LG)}, {c(16, 1024), c(17, 8192, LG)}, "", ""},
+        {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
+    };
+    return rows;
+}
+
+// The kernel plan on Vulkan: the record names the live rows, each row's box ends where its list says, and every row gives its generic twin's bits while launching its own kernels.
 void check_plan(backend::Backend& vk) {
+    const twin_checks::Require req = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
     vk.generic_kernels(false);
     std::set<std::string> live;
     for (const std::string& r : vk.take_kernel_paths().live) live.insert(r);
     for (const char* r : {"select_kv:0", "delta_rule:0"}) require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
+    std::cout << "backend-vulkan: " << twin_checks::plan_edges(vulkan_row_of, backend::vulkan_row_at, req, vulkan_fast_paths()) << " calls at the plan's edges\n";
+    // No Vulkan row's runner sets the profile, so the twin holds a copy of it.
+    backend::DeviceProfile profile = backend::vulkan_device_profile(vk);
+    plan_twins::check(vk, {backend::vulkan_row_at, backend::vulkan_kernel_name, backend::vulkan_take_launches, backend::vulkan_device_caps(vk), profile, &vulkan_fast_paths()}, req);
 }
 
 int main(int argc, char** argv) {

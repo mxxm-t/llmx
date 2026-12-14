@@ -80,7 +80,7 @@ def check_threads_note(directory, model):
 
 
 def check_vulkan_notes(model):
-    """On a Vulkan device, --kernels generic and a --numerics relaxed its device has no relaxed path for change nothing, and each is noted once rather than accepted silently (docs/VULKAN.md).
+    """On a Vulkan device, a --numerics relaxed its device has no relaxed path for changes nothing and is noted once rather than accepted silently, and --kernels generic, which turns the plan's rows off, writes no note (docs/VULKAN.md).
     A device whose f16 path names the matrix unit has the relaxed tiles and takes --numerics relaxed without a note; the notes are reached only where the configured device is one Vulkan device."""
     configured = os.environ.get("LLMX_DEVICE", "cpu")
     if not configured.startswith("vulkan:") or "," in configured:
@@ -89,7 +89,7 @@ def check_vulkan_notes(model):
     p = common.run_process(base, text=True, timeout=120)
     assert p.returncode == 0 and "note: --kernels" not in p.stderr and "note: --numerics" not in p.stderr, (p.returncode, p.stderr)
     has_relaxed = "f16-mma" in p.stderr
-    for flags, note, noted in ((["--kernels", "generic"], "note: --kernels generic changes nothing on Vulkan device ", True),
+    for flags, note, noted in ((["--kernels", "generic"], "note: --", False),
                                (["--numerics", "relaxed"], "note: --numerics relaxed changes nothing on Vulkan device ", not has_relaxed),
                                (["--kernels", "default", "--numerics", "exact"], "note: --", False)):
         p = common.run_process(base + flags, text=True, timeout=120)
@@ -682,10 +682,10 @@ def check_console(model):
 
 
 def check_kernel_record(model):
-    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): on a ROCm or CUDA device it names live rows by default and no row under --kernels generic, and every other device's record is empty.
+    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): on a ROCm, CUDA or Vulkan device it names live rows by default and no row under --kernels generic, and the CPU's record is empty.
     Returns the live rows the default run named."""
     configured = os.environ.get("LLMX_DEVICE", "cpu")
-    planned = any(d.split(":")[0] in ("rocm", "cuda") for d in configured.split(","))
+    planned = any(d.split(":")[0] in ("rocm", "cuda", "vulkan") for d in configured.split(","))
     layer_split = ["--tensor-width", "1"] if common.tensor_width() > 1 else []
     live = 0
     for generic in (False, True):
@@ -701,7 +701,7 @@ def check_kernel_record(model):
             if generic or not planned:
                 assert not device["live"] and not device["took"] and not device["launches"], ("a kernel record names a row where no row is live", args, device)
         named = sum(len(device["live"]) for device in kernels)
-        assert generic or not planned or named > 0, ("a ROCm or CUDA device's kernel record names no live row by default", args, kernels)
+        assert generic or not planned or named > 0, ("a ROCm, CUDA or Vulkan device's kernel record names no live row by default", args, kernels)
         if not generic:
             live = named
     return live

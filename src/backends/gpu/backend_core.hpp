@@ -5,7 +5,7 @@
 #include "backends/device_profile.hpp"
 #include "backends/expert_ring.hpp"
 #include "backends/gpu/gpu_backend.hpp"
-#include "backends/gpu/kernel_plan.hpp"
+#include "backends/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
 #include "core/nap.hpp"

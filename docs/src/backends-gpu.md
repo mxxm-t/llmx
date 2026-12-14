@@ -128,7 +128,7 @@ The Flash-Next stream and conv ops and the auxiliary planes are held by the devi
 
 ## Kernel selection
 
-`kernel_plan.hpp` holds the kernel plan: the rows a specialized kernel is chosen by, and the calls that read them.
+`src/backends/kernel_plan.hpp` holds the kernel plan: the rows a specialized kernel is chosen by, and the calls that read them (`docs/src/backends-kernel_plan.md`).
 Each op that has such kernels has a table of rows in `backend_core.hpp` (`kPlaceRows` to `kRopeKvAuxPlan`, listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
 `kRoutedTileRows` holds the gfx12 routed matrix tile's one row, every 16-bit Q4_K routed tile call on a wave of 32 lanes.
 On gfx906, `kRoutedRows` selects `llmx_q8_0_routed16_short` for one Q8_0 projection of 256 inputs to 2048 outputs with one input row per expert entry.

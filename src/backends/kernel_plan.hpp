@@ -1,4 +1,4 @@
-// The kernel plan: the rows a GPU backend's specialized kernels are chosen by, and the one call that reads them (docs/src/backends-gpu.md, Kernel selection).
+// The kernel plan: the rows a GPU backend's specialized kernels are chosen by, and the one call that reads them (docs/src/backends-kernel_plan.md).
 #pragma once
 
 #include <cstddef>

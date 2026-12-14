@@ -709,7 +709,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 ## Kernel plan F3: boxes in the rows (2026-12-13, branch refactor/plan-boxes-one-place on kplan/probes 1118102da)
 
 - **Goal:** every condition a call site tests beside a plan row that is a property of the row's box is in the row (needs, flags, spans, further rule), so a row is live only where its call site can take it and the twin and `plan_edges` see the whole box (review of the kernel plan, section 1b); host code and tests only, no kernel, grid, launch order or bit changes.
-- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+- **Done:** layer backends, owner the kernel plan (`src/backends/kernel_plan.hpp` and its tables in `backend_core.hpp`).
   The call flags are 16 bits and gain `kFills`, `kLong` and `kStandInReach`; the needs gain `kCoopSelect`, resolved in `plan_rows` from the profile's `select_coop_from` and two resident blocks of the shared selection.
   `moe_route:1`, `moe_up:0`, `moe_down:0` to `2`, `moe_grouped:0`, `hyper_mix:0` to `2` and `hyper_join:0` need `kWave64`, and `rows_place:1` and `rows_place:2` `kWave64` and `kDotModule`.
   The hyper-connection rows want `kInt8`, which their calls state, `hc_grid` holds a low rank of whole blocks of 32, and a mix launch of n columns runs the kernel of the row that takes n.
@@ -747,7 +747,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 ## Kernel plan F5: room for 16 rows a table (2026-12-13, branch kplan/f5 on refactor/plan-boxes-one-place 16e9e4e03)
 
 - **Goal:** every plan table has room for the rows F7 moves into it, and the plan's dead or misnamed parts go (review of the kernel plan, F5, L7 and L8); host code and tests only, no kernel, grid, launch order or bit changes.
-- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+- **Done:** layer backends, owner the kernel plan (`src/backends/kernel_plan.hpp` and its tables in `backend_core.hpp`).
   `kRuleRows` is 16, and a launch records its rule id in 16 bits (`gpu_plan::RuleId`, in `Ruled`, `Held::rule`, `rule_of`, `pending_rule` and `Proj::tile8_rule`), since 18 ops of 16 rows pass 255; a static_assert holds every op's ids inside it.
   `tables` lists each table through `table`, which asserts it sound, so a table added there is checked, and the hand list of `sound` asserts is gone.
   `Tier::precision`, which no row had, and `TypeKernels::staged`, which named the staged builds a second time beside `kStagedRows`, are gone; `rows_launch` launches the row's kernel.
@@ -776,6 +776,24 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   On the PC, `docs` and `dead-code` pass.
 - **Left:** the module choice is witnessed in the build alone: a launch's record (`take_kernel_paths`) still names the kernel and not its module, which a runtime witness would add.
   Live rows by target (wave, module and profile needs, the loader's skips) are not held here; F2's live mask holds them on the devices in the pool.
+
+## Kernel plan F10: the Vulkan backend joins the plan (2026-12-14, branch refactor/vulkan-plan on fix/vulkan-kernels-flag, PR 1121, rebased onto main 466b454ca)
+
+- **Goal:** the Vulkan backend chooses its specialized kernels by kernel plan rows, so `--kernels generic` takes effect there, `matrix-paths` names its rows and launches, and the plan twin holds each row to its generic kernel's bits (kernel plan F10, in steps).
+- **Done (step 1):** layer backends, owner the kernel plan (`src/backends/kernel_plan.hpp`, moved from `src/backends/gpu/` since Vulkan reads it too, and the Vulkan tables in `vulkan_backend.cpp`).
+  The Vulkan backend resolves its live rows (`plan_rows`), counts the calls each row took (`took`) and each row's launches under its rule id (`Ruled`, counted in `dispatch`), and returns them through `take_kernel_paths`.
+  Its first rows are `select_kv:0`, the wide selection from `select_wide_from` key groups, and `delta_rule:0`, the short delta rule build for views of at most 8 rows; both reuse the op, the pick and the call's numbers of the ROCm and CUDA rows (`select_wide`; `delta_rule` and `delta_short` from kernel plan part C), so a delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, and the plan twin runs the shared delta rule runner.
+  With rows live, `--kernels generic` takes effect on Vulkan, so the note PR 1121 writes for it goes; its `--numerics relaxed` note stays until the relaxed rows come.
+  `backend-vulkan` runs `plan_edges` on its own list (`vulkan_fast_paths`) and the plan twin through `vulkan_row_at`, `vulkan_kernel_name` and `vulkan_take_launches`; `plan_edges` and the twin take a backend's own list.
+- **Left:** the further rows in later steps: `q8_pair_decode` (step 2, its launches counted by build), attention's `group_heads` and `two_rows`, the routed narrow tiles, the fused expert step, the wide float tile and the indexer tile (proven exact, never moved to relaxed), and `Tier::precision` back with its first users, the two relaxed cooperative-matrix rows; then `vulkan_attention_group_from` and the `tests/kernel_tables.py` check of the Vulkan tables.
+- **Gotchas:** the tall prompt tile is not a row: its height sets the K-split and the order of sums, the op's own shape choice.
+  Nor is the wide Q8_0 row (`K_MATMUL_ROW_Q8W`): it is the generic row kernel's own layout for an even count of at least 8 blocks, chosen by shape alone since the row kernel landed, with no narrower twin it was admitted against, so `--kernels generic` runs it on the same rows.
+- **Gates:** Vulkan kernel choice, no default launch moves; measured against main 466b454ca. On one MI50 (RADV) `backend-vulkan` passes at this commit, the plan twin running both rows' kernels over 4 calls with the generic path's bits, and fails at the test commit 104dea3a6 on its record; on vulkan:0 Qwen3.5-0.8B Q4_K_M launches `delta_rule:0`'s `delta_rule_short` 288 times in a 16-token generate at f16 and at int8.
+  Greedy ids and logits at refactor/vulkan-plan-q8pair (afbce9020, on this commit) equal main's: 54 of 54 checks with 2048-token prompts on Qwen3-0.6B Q8_0 on vulkan:0 by default, at int8 and at f16 under `--kernels generic`, on Qwen3.5-0.8B Q4_K_M by default and at int8 under `--kernels generic`, and on Qwen3-0.6B Q8_0 on the CPU; 16 of 16 on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, at int8 and by default; 16 of 16 on Qwen3.8-Flash-Next UD-Q4_K_XL over four MI50s at tensor width 2, at int8 and by default.
+  The Vulkan suite at afbce9020 passes but for `tensor-split` and `drafters`, which fail the same on main for want of numpy in the test image.
+  Radeon VII (Windows, AMD driver) at afbce9020: `backend-vulkan` with the twin passes, `select_kv:0` and `delta_rule:0` live; CTest passes 129 of 129; `qwen35` on vulkan:0 passes; `server-spec-vulkan` lost the device in some runs on main as on this tree (issue 1286). `dead-code` and `docs` pass on this tree.
+  Timing on one MI50 under Vulkan, 3 rounds rotated with main, PR 1264, a layout control of this commit and PR 1264 under `--kernels generic`, medians against main: Qwen3-0.6B Q8_0 prompt of 512 tokens 8874 tok/s (-0.07%), decode 371.7 (+0.63%); Qwen3.5-0.8B Q4_K_M 7195 (+0.11%), 322.5 (+1.43%); after a 16384-token prompt 4482 (+1.01%) and decode 256.3 (+3.28%). The control against this commit reads -0.73 to +0.02% on the prompt cells, -0.01% on Qwen3-0.6B decode, and -5.99% and +3.60% on the two Qwen3.5 decode cells, whose rounds spread by up to 49 tok/s; no cell is more than 0.07% slower than main.
+  Lands by fast-forward after fix/vulkan-kernels-flag.
 
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 

@@ -87,7 +87,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--expert-profile PATH` | `-ep` | the model's own .routes file beside it, if any | Routing profile (llmx route-profile) whose most picked experts of those layers fill their devices' room from the load. | model commands |
 | `--lookup-storage S` | `-lks` | auto | Bounded lookup tables: auto, device, file or host. Device keeps the whole table on the devices, giving up KV room if it must. File reads each pass's rows from the model file. Host holds the whole table in host memory and copies each pass's rows from it. Auto tries host memory, then device memory, then the file. If all devices use host memory in place, auto tries device first. Independent of --load-mode. | model commands |
 | `--load-mode M` | `-lm` | auto | How weights are read: auto, mapped or direct | model commands |
-| `--kernels K` | `-k` | default | default or generic: generic runs the generic kernels on every device in place of its kernel set, the reference; both give the same bits; a Vulkan device has no generic switch and says so | model commands |
+| `--kernels K` | `-k` | default | default or generic: generic runs the generic kernels on every device in place of its kernel set, the reference; both give the same bits | model commands |
 | `--numerics WHICH` | `-num` | exact | exact or relaxed: exact (default) keeps the reference sum order bit for bit; relaxed enables reordered prompt tiles with their own frozen HF budget and, on an R9700 under Vulkan, routed Q4_K and all Q6_K prompts on the matrix unit; another Vulkan device has no relaxed path and says so | model commands |
 | `--ctx-size N` | `-c` | serve/perplexity: model context; route-profile: 4096 | `serve`: Tokens one request may hold, prompt and reply, at most the model's context; `perplexity`: Window tokens; `route-profile`: Tokens a window, each read from an empty history | `serve`, `perplexity`, `route-profile` |
 
@@ -819,7 +819,7 @@ If grouping is off or the group exceeds two entries, `pair_group` counts the ord
 When a Q8_0 column group exceeds the four-row kernel's offset range, `row_offset` counts the two-row product.
 The counts cover the work since the model loaded, a draft model's on the same device included.
 
-A ROCm or CUDA device names its live rows by default and none under `--kernels generic`; the CPU and Vulkan have no plan, so their records are empty.
+A ROCm, CUDA or Vulkan device names its live rows by default and none under `--kernels generic`; the CPU has no plan, so its record is empty.
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:
 ```
 matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{}}]}

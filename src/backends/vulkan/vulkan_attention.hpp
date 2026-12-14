@@ -480,7 +480,9 @@ inline void VulkanBackend::select_kv(CSlice query, size_t layer, const KVView* v
         for (size_t row = 0; row < views[vi].nq; row += 16) {
             const size_t rows = std::min<size_t>(16, views[vi].nq - row);
             score_rows(qb, ab, plane, scores, table.words, u32(vi), row, rows, count, heads, dim, compression, 1.0f / std::sqrt(float(index.dim)), u32(views[vi].first));
-            select_rows(scores, ob, table.words, u32(vi), row, rows, count, compression, budget, output_stride, count >= dev_->profile.select_wide_from, u32(views[vi].first));
+            const gpu_plan::RuleId rule = took(gpu_plan::Op::select_kv, kSelectKvRows, {{kAnyT, kAnyT, kAnyT}, rows, count, 1, 1, uint16_t(count >= dev_->profile.select_wide_from ? gpu_plan::kLong : 0)});
+            const Ruled ruled(*this, rule);
+            select_rows(scores, ob, table.words, u32(vi), row, rows, count, compression, budget, output_stride, rule != 0, u32(views[vi].first));
         }
     }
 }

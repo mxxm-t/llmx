@@ -1,5 +1,5 @@
 #pragma once
-#include "backends/gpu/kernel_plan.hpp"
+#include "backends/kernel_plan.hpp"
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/gpu/gpu_backend.hpp"

@@ -272,7 +272,7 @@ def registry_names():
     return set(re.findall(r'^\s*\{"([a-z0-9_-]+)"', table, re.M))
 
 
-NOTHING_NOTE = re.compile(r"note: --(kernels generic|numerics relaxed) changes nothing on ")
+NOTHING_NOTE = re.compile(r"note: --numerics relaxed changes nothing on ")
 
 
 def norm(text):

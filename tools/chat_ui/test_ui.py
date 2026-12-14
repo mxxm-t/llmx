@@ -43,6 +43,10 @@ class BrowserUpstream(FakeUpstream):
             effort = payload.get("reasoning_effort")
             tokens = [1, {"low": 2, "medium": 3}.get(effort, 4)] if type(self).thinking else [1]
             data = json.dumps({"error": {"message": "can only concatenate str (not list) to str"}} if refused else {"tokens": tokens, "count": len(tokens)}).encode()
+            if payload.get("messages", [{}])[0].get("content") == "Keep answers concise.":
+                original = any(m.get("role") == "tool" for m in payload["messages"])
+                count = 800 if original else 300 if "Reviewed context" in str(payload["messages"]) else 200
+                data = json.dumps({"count": count}).encode()
             self.send_response(400 if refused else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))

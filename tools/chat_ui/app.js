@@ -829,6 +829,50 @@
       }
     }
   }
+  function countContext(chat, options, signal) {
+    return api('/chats/' + encodeURIComponent(chat.id) + '/context-size', 'POST',
+      {leaf: chat.active_leaf, ...options}, signal).then(result => result.count);
+  }
+  function showComparison(out, before, after, label) {
+    const delta = before - after;
+    const percent = before ? Math.abs(delta / before * 100).toLocaleString(undefined, {maximumFractionDigits: 1}) : '';
+    const change = !delta ? 'No change' : Math.abs(delta).toLocaleString() + (delta > 0 ? ' saved' : ' more') + (percent ? ' (' + percent + '%)' : '');
+    out.replaceChildren(node('span', '', 'Original ' + before.toLocaleString()), document.createTextNode('  '),
+      node('span', '', label + ' ' + after.toLocaleString() + ' tokens'), document.createTextNode('  '),
+      node('strong', delta > 0 ? 'saving' : '', change));
+  }
+  let comparisonKey;
+  function refreshComparison() {
+    if (!S.chat?.compacted_leaf && !comparisonKey) {
+      $('compact-compare').hidden = true;
+      return;
+    }
+    const key = S.chat?.compacted_leaf
+      ? [S.chat.id, S.chat.active_leaf, identity(S.chat.settings), !!currentRun()].join('/') : '';
+    if (key !== comparisonKey) {
+      comparisonKey = key;
+      $('compact-current-size').replaceChildren();
+      $('compact-compare').disabled = !!currentRun();
+    }
+    $('compact-compare').hidden = !S.chat?.compacted_leaf;
+  }
+  async function compareSaved() {
+    const chat = S.chat, key = comparisonKey, out = $('compact-current-size');
+    if (!chat?.compacted_leaf || currentRun()) return;
+    $('compact-compare').disabled = true;
+    out.textContent = 'Counting tokens...';
+    try {
+      const signal = AbortSignal.timeout(30000);
+      const before = await countContext(chat, {original: true}, signal);
+      if (key !== comparisonKey) return;
+      const after = await countContext(chat, {}, signal);
+      if (key === comparisonKey) showComparison(out, before, after, 'Current');
+    } catch (_) {
+      if (key === comparisonKey) out.textContent = 'Token counts unavailable.';
+    } finally {
+      if (key === comparisonKey) $('compact-compare').disabled = false;
+    }
+  }
   function compactContext({apply = false} = {}) {
     const source = S.chat, generation = S.generation, epoch = routeEpoch;
     if (!source) return;
@@ -861,6 +905,37 @@
     summary.value = '';
     status.textContent = '';
     errorText.textContent = '';
+    const out = $('compact-preview-size');
+    const proposed = () => [{role: 'user', content: summary.value.trim()}, ...recent];
+    let before, measured, timer, counting, revision = 0;
+    const resetCount = () => {
+      clearTimeout(timer);
+      counting?.abort();
+      revision++;
+      out.replaceChildren();
+    };
+    const previewCount = () => {
+      resetCount();
+      if (!summary.value.trim()) return;
+      const current = revision;
+      out.textContent = 'Counting tokens...';
+      timer = setTimeout(async () => {
+        counting = new AbortController();
+        const signal = AbortSignal.any([counting.signal, AbortSignal.timeout(30000)]);
+        try {
+          if (before == null) before = await countContext(source, {}, signal);
+          if (current !== revision || !currentSource()) return;
+          const after = await countContext(source, {preview: proposed()}, signal);
+          if (current === revision && currentSource()) {
+            measured = {content: summary.value.trim(), count: after};
+            showComparison(out, before, after, 'Preview');
+          }
+        } catch (_) {
+          if (current === revision) out.textContent = 'Token counts unavailable. You can still save the summary.';
+        }
+      }, 500);
+    };
+    summary.oninput = previewCount;
     const currentSource = () => epoch === routeEpoch && S.generation === generation && S.chat?.id === source.id
       && S.chat.active_leaf === leaf;
     const stop = close => {
@@ -875,6 +950,7 @@
     dialog.oncancel = event => { event.preventDefault(); if (!cancel.disabled) cancelReview(); };
     dialog.onclose = () => {
       if (dialog.open) return;
+      resetCount(); summary.oninput = null;
       summary.value = '';
       errorText.textContent = status.textContent = '';
       $('compact-context-recent').replaceChildren();
@@ -901,7 +977,7 @@
       try {
         const title = Array.from(source.title || 'Conversation').slice(0, 188).join('') + ' (compacted)';
         const settings = {...source.settings, tools: []};
-        const messages = [{role: 'user', content}, ...recent].map((message, index) =>
+        const messages = proposed().map((message, index) =>
           ({...message, id: String(index), parent_id: index ? String(index - 1) : null}));
         chat = await api('/import', 'POST', {version: 1, compacted_from: {id: source.id, leaf},
           chat: {title, folder: source.folder, settings, active_leaf: messages.at(-1).id}, messages});
@@ -916,7 +992,13 @@
       S.chats.unshift(chat);
       renderSidebar();
       try {
-        if (currentSource() && await openChat(chat.id, null, {epoch})) { $('draft').focus(); return; }
+        if (currentSource() && await openChat(chat.id, null, {epoch})) {
+          $('draft').focus();
+          if (before != null && measured?.content === content) {
+            showComparison($('compact-current-size'), before, measured.count, 'Current');
+          }
+          return;
+        }
       } catch (_) { /* The saved copy is available from the sidebar. */ }
       toast('Compacted conversation saved to history.');
     };
@@ -932,6 +1014,7 @@
         generated = await generateContextSummary(earlier, model, signal);
         signal.throwIfAborted();
         summary.value = generated;
+        if (!save) previewCount();
         summary.setSelectionRange(0, 0);
         status.textContent = save ? 'Saving compacted conversation...' : 'Summary ready to review.';
       } catch (error) {
@@ -1752,6 +1835,7 @@
     return [nextActions, actions];
   }
   function render() {
+    refreshComparison();
     $('compact-context-source').hidden = !S.chat?.compacted_from || !S.chats.some(chat => chat.id === S.chat.compacted_from);
     const nearBottom = followsLatest();
     const selected = path().filter(m => m.role !== 'tool'); const container = $('messages'); const wanted = new Set(selected.map(m => m.id));
@@ -2477,6 +2561,7 @@
       if (!contextDetails.hidden) { showContextDetails(false); contextMeter.focus(); }
       return compactContext({apply: name === 'compact-context-now'});
     }
+    if (name === 'compact-compare') return compareSaved();
     if (name === 'compact-context-source') {
       const source = S.chat?.compacted_from;
       if (source) await openChat(source);

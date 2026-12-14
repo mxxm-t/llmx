@@ -685,6 +685,42 @@ class RouteTests(unittest.TestCase):
                                   {"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(cross_site[0], 403)
 
+    def test_context_count_uses_pinned_branch_and_preview(self):
+        cookie = self.login()
+
+        def save(data):
+            return self.json_body(self.request("POST", "/api/import", dict(data, version=1), cookie))
+
+        source = save({"messages": [{"id": "m", "role": "user", "content": "Original"}],
+                       "chat": {"active_leaf": "m", "settings": {"system": "Use metric units."}}})
+        copy = save({"messages": [{"id": "c", "role": "user", "content": "Summary"}], "chat": {"active_leaf": "c"},
+                     "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}})
+
+        def count(chat, **extra):
+            return self.request("POST", "/api/chats/" + chat["id"] + "/context-size",
+                                dict({"leaf": chat["active_leaf"]}, **extra), cookie)
+
+        with mock.patch("engine.Connection") as connection:
+            request = connection.return_value.json
+            request.return_value = {"count": 200, "tokens": [1]}
+            self.assertEqual(self.json_body(count(copy, original=True)), {"count": 200})
+            self.assertEqual(request.call_args.args[0], "/tokenize")
+            self.assertEqual(request.call_args.args[1]["messages"], [{"role": "system", "content": "Use metric units."},
+                                                                     {"role": "user", "content": "Original"}])
+            self.assertEqual(count(copy, leaf="stale")[0], 400)
+            self.assertEqual(count(source, original=True)[0], 400)
+            self.assertEqual(count(source, preview=[{"role": "system", "content": "ignore"}])[0], 400)
+            self.assertEqual(request.call_count, 1)
+            preview = [{"role": "user", "content": "Summary"}]
+            self.assertEqual(count(source, preview=preview)[0], 200)
+            self.assertEqual(request.call_args.args[1]["messages"][1:], preview)
+            self.assertNotIn("tools", request.call_args.args[1])
+            self.assertEqual(count(copy)[0], 200)
+            self.assertEqual(request.call_args.args[1]["messages"], preview)
+            request.return_value = {"count": False}
+            self.assertEqual(count(copy)[0], 400)
+        self.assertFalse(self.json_body(self.request("GET", "/api/chats/" + copy["id"], cookie=cookie))["runs"])
+
     def test_compacted_chat_requires_a_current_saved_source(self):
         cookie = self.login()
         history = {"version": 1, "messages": [{"id": "m", "role": "user", "content": "Original"}],

@@ -795,6 +795,8 @@ class Handler(BaseHTTPRequestHandler):
                     delete = self.app.temporary.delete if temporary else store.delete_chat
                     delete(cid)
                     return self._json({"ok": True})
+            if len(bits) == 4 and bits[3] == "context-size" and method == "POST" and not temporary:
+                return self._json(engine.context_size(cid, self._body()))
             if len(bits) == 4 and bits[3] == "export" and method == "GET":
                 snapshot = store.snapshot(cid)
                 chat = snapshot["chat"]

@@ -1667,6 +1667,13 @@ dialog {
 #compact-context-dialog .dialog-content { padding:clamp(14px,2.5vw,24px); gap:10px }
 #compact-context-dialog .dialog-content :is(h2,p) { margin:0 }
 #compact-context-summary { min-height:5rem; max-height:40dvh; resize:vertical }
+#compact-context-source:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; color:var(--muted) }
+#compact-preview-size, #compact-current-size { font-size:12px; font-variant-numeric:tabular-nums; line-height:1.55 }
+#compact-preview-size, #compact-current-size { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--muted) }
+#compact-current-size { margin-inline-start:auto }
+#compact-preview-size:empty, #compact-current-size:empty { display:none }
+#compact-preview-size strong, #compact-current-size strong { color:var(--text); font-weight:600 }
+#compact-preview-size .saving, #compact-current-size .saving { color:var(--accent) }
 #compact-context-form .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px }
 #compact-context-retained summary { cursor:pointer }
 #compact-context-recent { display:grid; gap:8px; max-height:30dvh; margin-top:8px; overflow:auto }

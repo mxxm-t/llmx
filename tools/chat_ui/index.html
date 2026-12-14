@@ -119,6 +119,8 @@
         <div id="banner" class="banner" role="status" hidden></div>
         <div id="compact-context-source" class="banner" hidden>
           <button type="button" class="text-button" data-action="compact-context-source">Return to original conversation</button>
+          <button type="button" class="text-button" id="compact-compare" data-action="compact-compare">Compare tokens</button>
+          <span id="compact-current-size" role="status"></span>
         </div>
         <div class="chat-stage">
           <nav id="reading-navigation" aria-label="Conversation navigation" hidden>
@@ -376,6 +378,7 @@
           Context summary
           <textarea id="compact-context-summary" rows="8" maxlength="1000000" required autofocus aria-describedby="compact-context-help compact-context-error"></textarea>
         </label>
+        <output id="compact-preview-size" aria-live="polite"></output>
         <details id="compact-context-retained">
           <summary>Recent text kept verbatim</summary>
           <div id="compact-context-recent"></div>

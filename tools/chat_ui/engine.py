@@ -69,6 +69,43 @@ class Engine:
             return local
         return local + self.tools.list_tools()
 
+    def context_size(self, chat_id, body):
+        """Count a rendered prompt without starting a run or discovering remote tools."""
+        if set(body) - {"leaf", "original", "preview"} or not isinstance(body.get("original", False), bool):
+            raise ValueError("Invalid context comparison.")
+        with self.store.lock:
+            chat = self.store.chat(chat_id)
+            leaf = body.get("leaf")
+            if not leaf or chat["active_leaf"] != leaf:
+                raise ValueError("The conversation changed. Reopen the comparison.")
+            settings = dict(chat["settings"])
+            if "preview" in body:
+                turns = body["preview"]
+                if body.get("original") or not isinstance(turns, list) or not turns or len(turns) > 10000:
+                    raise ValueError("Invalid summary preview.")
+                if any(not isinstance(m, dict) or set(m) != {"role", "content"} or m["role"] not in ("user", "assistant")
+                       or not isinstance(m["content"], str) for m in turns):
+                    raise ValueError("Invalid preview message.")
+                settings["tools"] = []
+                messages = self._history(None, settings.get("system", "")) + turns
+            else:
+                if body.get("original"):
+                    leaf = chat.get("compacted_leaf")
+                    if not leaf or self.store.message(leaf)["chat_id"] != chat.get("compacted_from"):
+                        raise ValueError("The original branch is unavailable.")
+                    chat = self.store.chat(chat["compacted_from"])
+                    settings = chat["settings"]
+                messages = self._history(leaf, settings.get("system", ""))
+        tools = self.chat_tools(chat) + self.tools.list_tools(discover=False) if settings.get("tools") else []
+        if set(settings.get("tools", [])) - {t["name"] for t in tools}:
+            raise ValueError("Some tools are unavailable for this comparison.")
+        payload = self._payload(messages, settings, tools)
+        result = Connection(self.upstream, timeout=15, key=self.key).json("/tokenize", payload)
+        count = result.get("count") if isinstance(result, dict) else None
+        if type(count) is not int or count < 0:
+            raise ValueError("The model server did not report a token count.")
+        return {"count": count}
+
     def start(self, chat_id, body, settings):
         body = dict(body)
         with self.store.lock:

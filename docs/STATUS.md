@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Compaction token comparison (2026-12-14)
+
+- **Goal.** Show the rendered token counts before and after compaction with the percentage change.
+- **Done.** The tokenizer counts both prompts in review, reuses the original count on edits and supports a later comparison on demand. With Qwen3-0.6B the same three synthetic comparisons agreed before and after saving. No generation runs were created by the counts.
+- **Left.** Review the integrated Chat changes with the source search dependency.
+- **Gotchas.** Depends on the compacted conversation link in c863a4246. A smaller prompt makes room for messages. It does not evict cached entries.
+
 ## Search the source of a compacted chat (2026-12-14)
 
 - **Goal.** Let a user opt in to retrieving short excerpts from the saved branch that was summarized.

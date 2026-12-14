@@ -41,7 +41,9 @@ only the account's workspace tools and permitted MCP tools. In account mode,
 - `PATCH /api/chats/{id}` accepts `title,pinned,archived,folder,active_leaf,settings`. Selecting a branch while a run is active is refused.
 - `DELETE /api/chats/{id}` deletes an idle chat.
 - `GET /api/chats/{id}/export`: versioned JSON download.
-- `POST /api/import` with exported JSON creates a new chat with fresh identifiers.
+- `POST /api/import` with exported JSON creates a new chat with fresh identifiers. For a compacted copy the review dialog also supplies `compacted_from: {id, leaf}`. The server verifies the saved source and records its active leaf. Exports omit this link.
+- The saved chat snapshot also supplies `chat_tools`. A linked copy can opt into `search_chat_history` with a single `query` of up to 160 characters. Only the pinned branch is searched. The five newest matches each include at most 360 characters of completed user or assistant text.
+- `POST /api/chats/{id}/context-size` accepts the current `leaf` and returns `{count}` for the rendered prompt. Add `original: true` for the source branch pinned at compaction or `preview` with the proposed user and assistant text messages for a draft. It never creates a run.
 - `POST /api/chats/{id}/runs` with `{content,attachments:[],parent_id,settings}` adds a user message then starts a run. Parent may be null for a root branch. With `{regenerate:true,parent_id: USER_MESSAGE_ID,settings}`, reuse that user message and start an alternative response. Returns `{run}`.
 - `GET /api/runs/{id}/events?after=N`: SSE with monotonically increasing `id`, `event: update`, and JSON `{seq,kind,data,time}`. Reconnect sends `Last-Event-ID`. Persisted events replay after the cursor. The stream closes after its terminal state has been delivered. A browser disconnect does not cancel generation.
 - `POST /api/runs/{id}/cancel` requests cancellation. It does not promise to undo an external tool action.

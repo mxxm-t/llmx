@@ -376,6 +376,17 @@ keeps **Browse saved files** available and loads the list when you open it.
   The active chat's menu also opens the editor with **Compact context**.
   Compaction reduces the text sent on future turns. It does not release
   server cache entries or erase saved messages.
+- **Review summary** compares the original and proposed prompts in tokens.
+  It shows the number and percentage saved or added. After you stop editing
+  for half a second, Chat counts the draft again. The original is counted
+  once per review. A failed count does not prevent saving.
+- **Compare tokens** in a compacted chat compares its current saved branch
+  with the original branch as it stood at compaction. Each side uses its
+  saved settings and the connected model's current template. Chat sends
+  the prompts to the model server's tokenizer without generating a reply.
+  This can include attachments, reasoning and tool history on the original
+  side. Unsent drafts and the cost of generating the summary are excluded.
+  The result describes prompt length, not occupied cache space.
 - **Compact context** replaces older completed text from the active branch of
   a saved chat with a summary and keeps the recent exchange's visible text
   verbatim. **Review summary** uses the selected model to draft a summary

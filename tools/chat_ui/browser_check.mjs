@@ -3117,7 +3117,7 @@ try {
     const upstream = process.argv.find(arg => arg.startsWith('--fixture-upstream=')).slice('--fixture-upstream='.length);
     const seed = {
       version: 1, chat: {title: 'Field survey', folder: 'Projects', active_leaf: 'last',
-        settings: {model: 'qwen3-local', system: 'Keep answers concise.', tools: ['workspace_list_files']}},
+        settings: {model: 'qwen3-local', system: 'Keep answers concise.', tools: ['workspace_list']}},
       messages: [
         {id: 'first', role: 'user', content: 'Plan the survey.', attachments: [{name: 'notes.txt', text: 'Attachment sentinel'}]},
         {id: 'alternate', parent_id: 'first', role: 'assistant', content: 'Other branch sentinel'},
@@ -3152,6 +3152,7 @@ try {
     assert.equal(await evaluate('document.activeElement.id'), 'compact-context-summary');
     const draft = await evaluate("document.querySelector('#compact-context-summary').value");
     assert.equal(draft, 'Collected the survey requirements.');
+    await wait("document.querySelector('#compact-preview-size').innerText.includes('600 saved (75%)')", 'initial token comparison');
     assert.equal(apiMutations.filter(request => request.method === 'DELETE' && new URL(request.url).pathname.startsWith('/api/chats/tmp_')).length, 1);
     await pointerClick('#compact-context-retained summary');
     assert.equal(await evaluate("document.querySelector('#compact-context-recent').textContent.includes('Long turn tail sentinel')"), true);
@@ -3170,6 +3171,7 @@ try {
     await wait("document.querySelector('#compact-context-error').textContent.includes('Enter a summary')", 'blank summary validation');
     const summary = 'Reviewed context for next time.';
     await fill('#compact-context-summary', summary);
+    await wait("document.querySelector('#compact-preview-size').innerText.replace(',', '.').includes('500 saved (62.5%)')", 'edited preview comparison');
     await pointerClick('#compact-context-generate');
     await wait("document.querySelector('#compact-context-error').textContent.includes('exceeds the context limit')", 'context overflow preserves manual review');
     assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
@@ -3204,6 +3206,9 @@ try {
     assert.equal(compacted.chat.title, 'Field survey (compacted)');
     assert.equal(compacted.chat.folder, 'Projects');
     assert.deepEqual(compacted.chat.settings.tools, []);
+    await wait("document.querySelector('#compact-current-size').innerText.includes('500 saved')", 'carry preview measurement into saved chat');
+    await pointerClick('#compact-compare');
+    await wait("document.querySelector('#compact-current-size').innerText.replace(',', '.').includes('500 saved (62.5%)')", 'saved comparison');
     await wait("document.querySelector('#tool-settings input[value=search_chat_history]')");
     assert.equal(await evaluate("document.querySelector('#tool-settings input[value=search_chat_history]').checked"), false);
     assert.deepEqual(compacted.runs, []);

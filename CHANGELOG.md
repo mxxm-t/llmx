@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- [Chat](tools/chat_ui/README.md#reply-limits-and-context) compares prompt tokens and shows the percentage saved before and after compaction.
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) can search the original branch for short excerpts when you enable the tool in a compacted chat.
 - Chat updates context, reply statistics and branch totals during generation ([Chat](tools/chat_ui/README.md#reply-limits-and-context)).
 - Chat conversation settings offer [thinking controls](tools/chat_ui/README.md#thinking) supported by the loaded model's chat template.

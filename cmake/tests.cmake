@@ -166,7 +166,8 @@ list(APPEND LLMX_TARGETS llmx-chat-template-test)
 add_test(NAME chat-template COMMAND llmx-chat-template-test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/baseline_chat_template.json
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-0.8b/baseline_chat.json
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-4b/baseline_chat.json)
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen35-4b/baseline_chat.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/deepseek41-1214)
 set_tests_properties(chat-template PROPERTIES TIMEOUT 30)
 add_executable(llmx-arch-qwen3vl-vision-test tests/arch_qwen3vl_vision.cpp)
 target_include_directories(llmx-arch-qwen3vl-vision-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

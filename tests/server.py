@@ -890,6 +890,8 @@ def reasoning_tensors():
 WEATHER_TOOLS = [{"type": "function", "function": {"name": "get_weather", "description": "The weather in a city.",
                                                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
                                                                   "required": ["city"]}}}]
+# Pinned templates whose call format the server does not read, so it refuses their tools with its reason (DeepSeek's DSML calls, issue 1228).
+TOOLS_UNREAD = {"DeepSeek-V4.1-Flash-1214"}
 # Replies of calls to it in the two formats the pinned templates write, each cut into pieces that become tokens of their own, so a stream's chunks split tags and arguments.
 # The JSON reply opens with the empty reasoning the Qwen3 template writes back for a last turn; the function reply follows the <think> the Qwen 3.8 template opens.
 TOOL_REPLIES = {
@@ -947,6 +949,7 @@ def check_tool_calls(directory):
     byte = build_byte_vocab()
     ask = [{"role": "user", "content": "Weather in Paris?"}]
     rendered = 0
+    unread = set()
     for name, pieces in TOOL_REPLIES.items():
         vocab = byte + ["".join(byte[b] for b in p.encode()) for p in pieces] + ["<|endoftext|>"]
         eos = len(vocab) - 1
@@ -1032,6 +1035,10 @@ def check_tool_calls(directory):
                 status, got = srv.post("/v1/tokenize", body)
                 if "expected" not in case:
                     assert status == 400, (t["name"], case["name"], got)
+                    continue
+                if t["name"] in TOOLS_UNREAD:
+                    assert status == 400 and "writes no tool-call format the server reads" in got["error"], (t["name"], case["name"], got)
+                    unread.add(t["name"])
                     continue
                 status, text = srv.post("/v1/detokenize", {"tokens": got["tokens"]})
                 assert status == 200 and text["text"] == case["expected"], (t["name"], case["name"], text)

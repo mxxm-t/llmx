@@ -352,6 +352,10 @@ FEATURES = [
              "{{ [[2], [1]]|sort(attribute=0) }}"),
     ("sort-mixed", "{{ [1, 'a']|sort }}"),
     ("sort-undefined", "{{ [{'a': 1}, {}]|sort(attribute='a') }}"),
+    ("dict", "{{ dict() }}{{ dict(a=1) }}{{ dict({'a': 1, 'b': 2}, a=3, c=4) }}{% set d = {'z': 0} %}{% set e = dict(d, y=1, **{'z': 2, 'w': [1]}) %}"
+             "{{ d }}{{ e }}{{ dict(**{}) }}{% macro f(a, b=2) %}{{ a }}{{ b }}{% endmacro %}{{ f(1, **{'b': 3}) }}{{ f(**{'a': 4},) }}"
+             "{% for m in messages %}{{ dict(m, role='r')|tojson }}{% endfor %}"),
+    ("dict-two", "{{ dict({}, {}) }}"),
 ]
 
 # Templates llmx refuses, with why; transformers compiles some of them, and the fixture records which.

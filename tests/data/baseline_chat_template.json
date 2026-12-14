@@ -29403,6 +29403,1634 @@
           "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\n<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n<think>qr</think>o<|im_end|>\n<|im_start|>user\nb<|im_end|>\n<|im_start|>assistant\n<think>"
         }
       ]
+    },
+    {
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "origin": [
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214 chat_template.jinja at 8108c1f477ea07125394e8be834696f6f9b13cfe"
+      ],
+      "template": "{#- DeepSeek-V4.1 chat template, ported from encoding/encoding.py in the model repo.\n    Extra kwargs: thinking_mode (\"thinking\" | \"chat\", default \"thinking\"; thinking=true/false and enable_thinking=true/false\n    are accepted as aliases), drop_thinking (default true), reasoning_effort (int in [1, 100] or \"low\"/\"high\"/\"max\",\n    default \"high\"; the OpenAI values \"none\"/\"minimal\"/\"medium\"/\"xhigh\" map like DeepSeek's Chat Completions adapter, and\n    \"none\" turns thinking off unless it is set explicitly). Assistant reasoning is read from reasoning_content, or from\n    thinking as an alias. Tool call arguments must be dicts. -#}\n{%- set IMG = \"<\uff5cdeepseek_image\uff5c>\" -%}\n{%- set DSML = \"\uff5cDSML\uff5c\" -%}\n\n{%- if thinking_mode is not defined -%}\n    {%- if thinking is defined and thinking is not none -%}\n        {%- set thinking_mode = \"thinking\" if thinking else \"chat\" -%}\n    {%- elif enable_thinking is defined and enable_thinking is not none -%}\n        {%- set thinking_mode = \"thinking\" if enable_thinking else \"chat\" -%}\n    {%- else -%}\n        {%- set thinking_mode = \"chat\" if (reasoning_effort is defined and reasoning_effort == \"none\") else \"thinking\" -%}\n    {%- endif -%}\n{%- endif -%}\n{%- if thinking_mode not in [\"chat\", \"thinking\"] -%}\n    {{- raise_exception(\"Invalid thinking_mode `\" ~ thinking_mode ~ \"`, should be \\\"chat\\\" or \\\"thinking\\\"\") -}}\n{%- endif -%}\n{%- if drop_thinking is not defined -%}{%- set drop_thinking = true -%}{%- endif -%}\n{%- if add_generation_prompt is not defined -%}{%- set add_generation_prompt = false -%}{%- endif -%}\n{%- if tools is not defined -%}{%- set tools = none -%}{%- endif -%}\n\n{%- if reasoning_effort is not defined or reasoning_effort is none -%}{%- set reasoning_effort = \"high\" -%}{%- endif -%}\n{%- set effort_map = {\"none\": 75, \"minimal\": 50, \"low\": 50, \"medium\": 75, \"high\": 75, \"xhigh\": 75, \"max\": 100} -%}\n{%- if reasoning_effort is string and reasoning_effort in effort_map -%}\n    {%- set budget = effort_map[reasoning_effort] -%}\n{%- elif reasoning_effort is integer and 1 <= reasoning_effort <= 100 -%}\n    {%- set budget = reasoning_effort -%}\n{%- else -%}\n    {{- raise_exception(\"Invalid reasoning effort: \" ~ reasoning_effort ~ \", should be int within [1,100] or one of \\\"low\\\", \\\"high\\\", \\\"max\\\"\") -}}\n{%- endif -%}\n\n{#- Text of text/image blocks joined by blank lines; other block types are dropped. -#}\n{%- macro joined_text(blocks) -%}\n    {%- set jt = namespace(parts=[]) -%}\n    {%- for b in blocks -%}\n        {%- if b.type == \"text\" -%}\n            {%- if IMG in (b.text or \"\") -%}{{- raise_exception(\"Text block contains image placeholder \" ~ IMG ~ \". Images should be separate content blocks.\") -}}{%- endif -%}\n            {%- set jt.parts = jt.parts + [b.text or \"\"] -%}\n        {%- elif b.type in [\"image\", \"image_url\"] -%}\n            {%- set jt.parts = jt.parts + [IMG] -%}\n        {%- endif -%}\n    {%- endfor -%}\n    {{- jt.parts | join(\"\\n\\n\") -}}\n{%- endmacro -%}\n\n{#- Splits/validates \"ns::name\" against an explicit namespace and returns the qualified name. -#}\n{%- macro qualified_name(name, ns) -%}\n    {%- if ns is mapping -%}{%- set ns = ns.name -%}{%- endif -%}\n    {%- set parts = name.split(\"::\", 1) -%}\n    {%- if parts | length == 2 -%}\n        {%- if ns is not none and ns != parts[0] -%}{{- raise_exception(\"Conflicting tool namespaces: \" ~ ns ~ \" != \" ~ parts[0]) -}}{%- endif -%}\n        {%- set ns = parts[0] -%}\n        {%- set name = parts[1] -%}\n    {%- endif -%}\n    {%- if \"::\" in name -%}{{- raise_exception(\"Tool name must not contain '::': \" ~ name) -}}{%- endif -%}\n    {%- if ns is not none and \"::\" in ns -%}{{- raise_exception(\"Tool namespace must not contain '::': \" ~ ns) -}}{%- endif -%}\n    {{- name if ns is none else ns ~ \"::\" ~ name -}}\n{%- endmacro -%}\n\n{%- macro render_tools(tool_list) -%}\n    {%- set ts = namespace(schemas=[]) -%}\n    {%- for tool in tool_list -%}\n        {%- set fn = tool.function if tool.function is defined else tool -%}\n        {%- set ns = tool.namespace if tool.namespace is defined and tool.namespace is not none else fn.get(\"namespace\") -%}\n        {%- set schema = namespace(d={}) -%}\n        {%- for k, v in fn.items() if k != \"namespace\" -%}{%- set schema.d = dict(schema.d, **{k: v}) -%}{%- endfor -%}\n        {%- set schema.d = dict(schema.d, name=qualified_name(fn.name, ns)) -%}\n        {%- if ns is mapping and ns.description -%}\n            {%- set schema.d = dict(schema.d, description=ns.description ~ \"\\n\" ~ (fn.description or \"\")) -%}\n        {%- endif -%}\n        {%- set ts.schemas = ts.schemas + [schema.d | tojson] -%}\n    {%- endfor -%}\n    {{- \"## Tools\\n\\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \\\"<\uff5cDSML\uff5c calls>\\\" block like the following:\\n\\n<\uff5cDSML\uff5c calls>\\n<\uff5cDSML\uff5c invoke name=\\\"$TOOL_NAME\\\">\\n<\uff5cDSML\uff5c parameter name=\\\"$PARAMETER_NAME\\\" string=\\\"true|false\\\">$PARAMETER_VALUE</\uff5cDSML\uff5c parameter>\\n...\\n</\uff5cDSML\uff5c invoke>\\n<\uff5cDSML\uff5c invoke name=\\\"$TOOL_NAME2\\\">\\n...\\n</\uff5cDSML\uff5c invoke>\\n</\uff5cDSML\uff5c calls>\\n\\nString parameters should be specified as is and set `string=\\\"true\\\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\\\"false\\\"`.\\n\\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\\n\\nOtherwise, output directly after </think> with tool calls or final response.\\n\\n### Available Tool Schemas\\n\\n\" -}}\n    {{- ts.schemas | join(\"\\n\") -}}\n    {{- \"\\n\\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\\n\" -}}\n{%- endmacro -%}\n\n{#- 1. Merge tool results (and consecutive user turns) into user messages made of content blocks. -#}\n{%- set mns = namespace(list=[]) -%}\n{%- for msg in messages -%}\n    {%- set content = msg.get(\"content\") -%}\n    {%- if msg.role == \"user\" and msg.get(\"content_blocks\") is not none -%}\n        {%- set content = msg.content_blocks -%}\n    {%- elif msg.role == \"tool\" and msg.get(\"content_blocks\") and content is not string -%}\n        {%- set content = msg.content_blocks -%}\n    {%- endif -%}\n    {%- set is_blocks = content is iterable and content is not string and content is not mapping -%}\n    {%- if content is string and IMG in content -%}\n        {{- raise_exception(\"Message content contains image special token \" ~ IMG ~ \". Images should be provided as image content blocks.\") -}}\n    {%- endif -%}\n    {%- set rc = msg.reasoning_content if msg.get(\"reasoning_content\") is not none else msg.get(\"thinking\") -%}\n    {%- if rc is string and IMG in rc -%}\n        {{- raise_exception(\"reasoning_content contains image special token \" ~ IMG) -}}\n    {%- endif -%}\n    {%- set prev = mns.list[-1] if mns.list else none -%}\n    {%- if msg.role == \"tool\" -%}\n        {%- set tblock = {\"type\": \"tool_result\", \"tool_use_id\": msg.get(\"tool_call_id\", \"\"), \"content\": content if is_blocks else (content or \"\")} -%}\n        {%- if prev is not none and prev.role == \"user\" -%}\n            {%- set mns.list = mns.list[:-1] + [dict(prev, content_blocks=prev.content_blocks + [tblock])] -%}\n        {%- else -%}\n            {%- set mns.list = mns.list + [{\"role\": \"user\", \"content_blocks\": [tblock]}] -%}\n        {%- endif -%}\n    {%- elif msg.role == \"user\" -%}\n        {%- set blocks = content if is_blocks else [{\"type\": \"text\", \"text\": content or \"\"}] -%}\n        {%- if prev is not none and prev.role == \"user\" and prev.get(\"task\") is none -%}\n            {%- set mns.list = mns.list[:-1] + [dict(prev, content_blocks=prev.content_blocks + blocks)] -%}\n        {%- else -%}\n            {%- set mns.list = mns.list + [dict(msg, content_blocks=blocks)] -%}\n        {%- endif -%}\n    {%- else -%}\n        {%- set mns.list = mns.list + [msg] -%}\n    {%- endif -%}\n{%- endfor -%}\n\n{#- Top-level tools attach to a leading system message, or to a new empty one. -#}\n{%- if tools -%}\n    {%- if mns.list and mns.list[0].role == \"system\" -%}\n        {%- if not mns.list[0].get(\"tools\") -%}{%- set mns.list = [dict(mns.list[0], tools=tools)] + mns.list[1:] -%}{%- endif -%}\n    {%- else -%}\n        {%- set mns.list = [{\"role\": \"system\", \"content\": \"\", \"tools\": tools}] + mns.list -%}\n    {%- endif -%}\n{%- endif -%}\n\n{#- 2. Reorder tool results to match the tool_calls order of the preceding assistant message. -#}\n{%- set sns = namespace(list=[], ids=[]) -%}\n{%- for m in mns.list -%}\n    {%- if m.role == \"assistant\" and m.get(\"tool_calls\") -%}\n        {%- set sns.ids = [] -%}\n        {%- for tc in m.tool_calls -%}\n            {%- set sns.ids = sns.ids + [tc.get(\"id\") or tc.get(\"function\", {}).get(\"id\", \"\")] -%}\n        {%- endfor -%}\n        {%- set sns.list = sns.list + [m] -%}\n    {%- elif m.role == \"user\" and m.content_blocks -%}\n        {%- set tb = namespace(blocks=[]) -%}\n        {%- for b in m.content_blocks if b.type == \"tool_result\" -%}\n            {%- set order = namespace(idx=0) -%}\n            {%- for tc_id in sns.ids -%}\n                {%- if tc_id and tc_id == b.get(\"tool_use_id\", \"\") -%}{%- set order.idx = loop.index0 -%}{%- endif -%}\n            {%- endfor -%}\n            {%- set tb.blocks = tb.blocks + [dict(b, _order=order.idx)] -%}\n        {%- endfor -%}\n        {%- if tb.blocks | length > 1 -%}\n            {%- set sorted_blocks = tb.blocks | sort(attribute=\"_order\") -%}\n            {%- set rb = namespace(blocks=[], i=0) -%}\n            {%- for b in m.content_blocks -%}\n                {%- if b.type == \"tool_result\" -%}\n                    {%- set rb.blocks = rb.blocks + [sorted_blocks[rb.i]] -%}\n                    {%- set rb.i = rb.i + 1 -%}\n                {%- else -%}\n                    {%- set rb.blocks = rb.blocks + [b] -%}\n                {%- endif -%}\n            {%- endfor -%}\n            {%- set sns.list = sns.list + [dict(m, content_blocks=rb.blocks)] -%}\n        {%- else -%}\n            {%- set sns.list = sns.list + [m] -%}\n        {%- endif -%}\n    {%- else -%}\n        {%- set sns.list = sns.list + [m] -%}\n    {%- endif -%}\n{%- endfor -%}\n{%- set msgs = sns.list -%}\n\n{#- Mid-conversation system messages count as user turns; user messages holding only tool results do not.\n    Tools anywhere disable drop_thinking. -#}\n{%- set state = namespace(last_user=-1, has_tools=false) -%}\n{%- for m in msgs -%}\n    {%- set starts_turn = (m.role == \"system\" and loop.index0 > 0) -%}\n    {%- if m.role == \"user\" -%}\n        {%- set turn = namespace(found=not m.content_blocks) -%}\n        {%- for b in m.content_blocks or [] -%}\n            {%- if b.type in [\"text\", \"image\", \"image_url\"] -%}{%- set turn.found = true -%}{%- endif -%}\n        {%- endfor -%}\n        {%- set starts_turn = turn.found -%}\n    {%- endif -%}\n    {%- if starts_turn -%}{%- set state.last_user = loop.index0 -%}{%- endif -%}\n    {%- if m.get(\"tools\") -%}{%- set state.has_tools = true -%}{%- endif -%}\n{%- endfor -%}\n{%- set effective_drop = drop_thinking and not state.has_tools -%}\n{%- set thinking = thinking_mode == \"thinking\" -%}\n\n{{- \"<\uff5cbegin\u2581of\u2581sentence\uff5c>\" -}}\n{#- 3. Render each message. -#}\n{%- for m in msgs -%}\n    {%- set idx = loop.index0 -%}\n    {%- set content = m.get(\"content\") -%}\n    {%- if m.role != \"user\" and content is not string and m.get(\"content_blocks\") -%}{%- set content = m.content_blocks -%}{%- endif -%}\n    {%- if content is iterable and content is not string and content is not mapping -%}{%- set content = joined_text(content) -%}{%- endif -%}\n\n    {%- if idx == 0 -%}\n        {%- if thinking or m.role == \"system\" -%}{{- \"<\uff5cSystem\uff5c>\" -}}{%- endif -%}\n        {%- if thinking -%}{{- \"Reasoning Effort: \" ~ budget ~ \" (range 1-100, the higher the value, the more thorough the reasoning)\\n\\n\" -}}{%- endif -%}\n    {%- endif -%}\n\n    {%- if m.role == \"system\" -%}\n        {%- if idx > 0 -%}{{- \"<\uff5cSystem\uff5c>\" -}}{%- endif -%}\n        {{- content or \"\" -}}\n        {%- if m.get(\"tools\") -%}{{- \"\\n\\n\" ~ render_tools(m.tools) -}}{%- endif -%}\n        {%- if m.get(\"response_format\") -%}\n            {{- \"\\n\\n## Response Format:\\n\\nYou MUST strictly adhere to the following schema to reply:\\n\" ~ (m.response_format | tojson) -}}\n        {%- endif -%}\n\n    {%- elif m.role == \"user\" -%}\n        {{- \"<\uff5cUser\uff5c>\" -}}\n        {%- set up = namespace(parts=[]) -%}\n        {%- for b in m.content_blocks -%}\n            {%- if b.type == \"text\" -%}\n                {%- if IMG in (b.text or \"\") -%}{{- raise_exception(\"Text block contains image placeholder \" ~ IMG ~ \". Images should be separate content blocks.\") -}}{%- endif -%}\n                {%- set up.parts = up.parts + [b.text or \"\"] -%}\n            {%- elif b.type in [\"image\", \"image_url\"] -%}\n                {%- set up.parts = up.parts + [IMG] -%}\n            {%- elif b.type == \"tool_result\" -%}\n                {%- set tc = b.get(\"content\", \"\") -%}\n                {%- if tc is iterable and tc is not string and tc is not mapping -%}\n                    {%- set sub = namespace(parts=[]) -%}\n                    {%- for s in tc -%}\n                        {%- if s.type == \"text\" -%}\n                            {%- if IMG in (s.get(\"text\") or \"\") -%}{{- raise_exception(\"Text block contains image placeholder \" ~ IMG ~ \". Images should be separate content blocks.\") -}}{%- endif -%}\n                            {%- set sub.parts = sub.parts + [s.get(\"text\") or \"\"] -%}\n                        {%- elif s.type in [\"image\", \"image_url\"] -%}{%- set sub.parts = sub.parts + [IMG] -%}\n                        {%- else -%}{%- set sub.parts = sub.parts + [\"[Unsupported \" ~ s.type ~ \"]\"] -%}\n                        {%- endif -%}\n                    {%- endfor -%}\n                    {%- set tc = sub.parts | join(\"\\n\\n\") -%}\n                {%- endif -%}\n                {%- set up.parts = up.parts + [\"<tool_result>\" ~ tc ~ \"</tool_result>\"] -%}\n            {%- else -%}\n                {%- set up.parts = up.parts + [\"[Unsupported \" ~ b.type ~ \"]\"] -%}\n            {%- endif -%}\n        {%- endfor -%}\n        {{- up.parts | join(\"\\n\\n\") -}}\n\n    {%- elif m.role == \"latest_reminder\" -%}\n        {{- \"<\uff5clatest_reminder\uff5c>\" ~ content -}}\n\n    {%- elif m.role == \"assistant\" -%}\n        {%- set prev_has_task = idx > 0 and msgs[idx - 1].get(\"task\") is not none -%}\n        {%- if thinking and not prev_has_task and (not effective_drop or idx > state.last_user) -%}\n            {{- ((m.reasoning_content if m.get(\"reasoning_content\") is not none else m.get(\"thinking\")) or \"\") ~ \"</think>\" -}}\n        {%- endif -%}\n        {{- content or \"\" -}}\n        {%- if m.get(\"tool_calls\") -%}\n            {%- set tcs = namespace(lines=[]) -%}\n            {%- for tc in m.tool_calls -%}\n                {%- set fn = tc.function -%}\n                {%- set params = namespace(lines=[]) -%}\n                {%- if fn.arguments is string -%}{{- raise_exception(\"Tool call arguments must be a dict, not a JSON string\") -}}{%- endif -%}\n                {%- set args = fn.arguments if fn.arguments is mapping else {\"arguments\": fn.arguments} -%}\n                {%- for k, v in args.items() -%}\n                    {%- set params.lines = params.lines + [\"<\" ~ DSML ~ \" parameter name=\\\"\" ~ k ~ \"\\\" string=\\\"\" ~ (\"true\" if v is string else \"false\") ~ \"\\\">\" ~ (v if v is string else v | tojson) ~ \"</\" ~ DSML ~ \" parameter>\"] -%}\n                {%- endfor -%}\n                {%- set name = qualified_name(fn.name, tc.get(\"namespace\") or fn.get(\"namespace\")) -%}\n                {%- set tcs.lines = tcs.lines + [\"<\" ~ DSML ~ \" invoke name=\\\"\" ~ name ~ \"\\\">\\n\" ~ params.lines | join(\"\\n\") ~ \"\\n</\" ~ DSML ~ \" invoke>\"] -%}\n            {%- endfor -%}\n            {{- \"\\n\\n<\" ~ DSML ~ \" calls>\\n\" ~ tcs.lines | join(\"\\n\") ~ \"\\n</\" ~ DSML ~ \" calls>\" -}}\n        {%- endif -%}\n        {%- if not m.get(\"wo_eos\", false) -%}{{- \"<\uff5cend\u2581of\u2581sentence\uff5c>\" -}}{%- endif -%}\n\n    {%- else -%}\n        {{- raise_exception(\"Unknown role: \" ~ m.role) -}}\n    {%- endif -%}\n\n    {#- Transition tokens, only when the next message is an assistant/latest_reminder turn or this is the last one. -#}\n    {%- if loop.last or msgs[idx + 1].role in [\"assistant\", \"latest_reminder\"] -%}\n        {%- set task = m.get(\"task\") -%}\n        {%- if task is not none -%}\n            {%- set task_tokens = {\"action\": \"<\uff5caction\uff5c>\", \"query\": \"<\uff5cquery\uff5c>\", \"authority\": \"<\uff5cauthority\uff5c>\", \"domain\": \"<\uff5cdomain\uff5c>\", \"title\": \"<\uff5ctitle\uff5c>\", \"read_url\": \"<\uff5cread_url\uff5c>\"} -%}\n            {%- if task not in task_tokens -%}{{- raise_exception(\"Invalid task: '\" ~ task ~ \"'\") -}}{%- endif -%}\n            {%- if task == \"action\" -%}{{- \"<\uff5cAssistant\uff5c>\" ~ (\"<think>\" if thinking else \"</think>\") -}}{%- endif -%}\n            {{- task_tokens[task] -}}\n        {%- elif (m.role == \"user\" or (m.role == \"system\" and idx > 0)) and (add_generation_prompt or not loop.last) -%}\n            {{- \"<\uff5cAssistant\uff5c>\" ~ (\"<think>\" if thinking and (not effective_drop or idx >= state.last_user) else \"</think>\") -}}\n        {%- endif -%}\n    {%- endif -%}\n{%- endfor -%}\n",
+      "sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+      "cases": [
+        {
+          "name": "legacy-0-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet."
+        },
+        {
+          "name": "legacy-0-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "legacy-0-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "legacy-0-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "legacy-1-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?"
+        },
+        {
+          "name": "legacy-1-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "legacy-1-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "legacy-1-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "legacy-2-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c></think>Violet again.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Say it again."
+        },
+        {
+          "name": "legacy-2-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c></think>Violet again.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Say it again.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "legacy-2-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c></think>Violet again.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Say it again.<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "legacy-2-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are helpful.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>Private reasoning.</think>\n\nViolet.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c></think>Violet again.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Say it again.<\uff5cAssistant\uff5c><think></think><think>Reason.</think>\n\nAnswer.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "user-only",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello there."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Hello there.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "reply-raw",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>\nThe user wants a color kept.\n</think>\n\nViolet it is."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think><think>\nThe user wants a color kept.\n</think>\n\nViolet it is.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "reply-split",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think>Violet it is.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "reply-split-last",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            }
+          ],
+          "generate": false,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c><think>The user wants a color kept.</think>Violet it is.<\uff5cend\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "empty-reasoning",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            },
+            {
+              "role": "assistant",
+              "content": "Hello.",
+              "reasoning_content": ""
+            },
+            {
+              "role": "user",
+              "content": "Again."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Hi.<\uff5cAssistant\uff5c></think>Hello.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Again.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tool-turns",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Checking."
+            },
+            {
+              "role": "tool",
+              "content": "{\"t\": 21}"
+            },
+            {
+              "role": "tool",
+              "content": "clear"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c></think>Checking.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>{\"t\": 21}</tool_result>\n\n<tool_result>clear</tool_result>\n\nThanks.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tool-last",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Run it."
+            },
+            {
+              "role": "assistant",
+              "content": "Running."
+            },
+            {
+              "role": "tool",
+              "content": "done"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Run it.<\uff5cAssistant\uff5c><think></think>Running.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>done</tool_result><\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tool-response-user",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Start."
+            },
+            {
+              "role": "assistant",
+              "content": "Started."
+            },
+            {
+              "role": "user",
+              "content": "<tool_response>\nok\n</tool_response>"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Start.<\uff5cAssistant\uff5c></think>Started.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_response>\nok\n</tool_response><\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tools-system",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather in Z\u00fcrich?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<\uff5cDSML\uff5c calls>\" block like the following:\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME\">\n<\uff5cDSML\uff5c parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</\uff5cDSML\uff5c parameter>\n...\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME2\">\n...\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}\n{\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<\uff5cUser\uff5c>Weather in Z\u00fcrich?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tools-no-system",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<\uff5cDSML\uff5c calls>\" block like the following:\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME\">\n<\uff5cDSML\uff5c parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</\uff5cDSML\uff5c parameter>\n...\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME2\">\n...\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}\n{\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tool-call-dict",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Z\u00fcrich",
+                      "days": 3,
+                      "unit": {
+                        "b": 1,
+                        "a": [
+                          "x",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "{\"t\": 21}"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<\uff5cDSML\uff5c calls>\" block like the following:\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME\">\n<\uff5cDSML\uff5c parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</\uff5cDSML\uff5c parameter>\n...\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME2\">\n...\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}\n{\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Z\u00fcrich</\uff5cDSML\uff5c parameter>\n<\uff5cDSML\uff5c parameter name=\"days\" string=\"false\">3</\uff5cDSML\uff5c parameter>\n<\uff5cDSML\uff5c parameter name=\"unit\" string=\"false\">{\"b\": 1, \"a\": [\"x\", null]}</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>{\"t\": 21}</tool_result>\n\nThanks.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "tool-call-string",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Let me check.",
+              "tool_calls": [
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "sunny"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "error_type": "TemplateError",
+          "error": "Tool call arguments must be a dict, not a JSON string"
+        },
+        {
+          "name": "tool-calls-two",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Both."
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "name": "noop",
+                  "arguments": {}
+                },
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Z\u00fcrich",
+                      "days": 3,
+                      "unit": {
+                        "b": 1,
+                        "a": [
+                          "x",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok"
+            },
+            {
+              "role": "tool",
+              "content": "done"
+            },
+            {
+              "role": "user",
+              "content": "Next."
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "error_type": "UndefinedError",
+          "error": "'dict object' has no attribute 'function'"
+        },
+        {
+          "name": "content-parts",
+          "messages": [
+            {
+              "role": "system",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Be brief."
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello "
+                },
+                {
+                  "type": "text",
+                  "text": "world"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": "Hi."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "image"
+                },
+                {
+                  "type": "text",
+                  "text": "What is this?"
+                }
+              ]
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nBe brief.<\uff5cUser\uff5c>Hello \n\nworld<\uff5cAssistant\uff5c></think>Hi.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><\uff5cdeepseek_image\uff5c>\n\nWhat is this?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "no-user",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant."
+        },
+        {
+          "name": "empty",
+          "messages": [],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c>"
+        },
+        {
+          "name": "late-system",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            },
+            {
+              "role": "system",
+              "content": "Late."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Hi.<\uff5cSystem\uff5c>Late.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "developer",
+          "messages": [
+            {
+              "role": "developer",
+              "content": "Be terse."
+            },
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "error_type": "TemplateError",
+          "error": "Unknown role: developer"
+        },
+        {
+          "name": "unknown-role",
+          "messages": [
+            {
+              "role": "narrator",
+              "content": "Once."
+            },
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "error_type": "TemplateError",
+          "error": "Unknown role: narrator"
+        },
+        {
+          "name": "unicode",
+          "messages": [
+            {
+              "role": "system",
+              "content": ""
+            },
+            {
+              "role": "user",
+              "content": "Gr\u00fc\u00dfe \u2013 \u4f60\u597d \ud83d\ude42 \"q\" \\ <t> & 'a'\ttab"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Gr\u00fc\u00dfe \u2013 \u4f60\u597d \ud83d\ude42 \"q\" \\ <t> & 'a'\ttab<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "whitespace",
+          "messages": [
+            {
+              "role": "user",
+              "content": "  padded  \n\n"
+            },
+            {
+              "role": "assistant",
+              "content": "\n\n<think>\n  spaced  \n</think>\n\n  reply  \n"
+            },
+            {
+              "role": "user",
+              "content": "next"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>  padded  \n\n<\uff5cAssistant\uff5c></think>\n\n<think>\n  spaced  \n</think>\n\n  reply  \n<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>next<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "two-thinks",
+          "messages": [
+            {
+              "role": "user",
+              "content": "q"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>a</think>b</think>c"
+            },
+            {
+              "role": "user",
+              "content": "r"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>q<\uff5cAssistant\uff5c></think><think>a</think>b</think>c<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>r<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "vars-thinking-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": false
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Hi.<\uff5cAssistant\uff5c></think>"
+        },
+        {
+          "name": "vars-thinking-on",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": true
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Hi.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "vars-effort-low",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "low"
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 50 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think>Violet it is.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "vars-effort-xhigh-tools",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "vars": {
+            "reasoning_effort": "xhigh"
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<\uff5cDSML\uff5c calls>\" block like the following:\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME\">\n<\uff5cDSML\uff5c parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</\uff5cDSML\uff5c parameter>\n...\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"$TOOL_NAME2\">\n...\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}\n{\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "vars-effort-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "off"
+          },
+          "error_type": "TemplateError",
+          "error": "Invalid reasoning effort: off, should be int within [1,100] or one of \"low\", \"high\", \"max\""
+        },
+        {
+          "name": "vars-thinking-on-effort-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": true,
+            "reasoning_effort": "off"
+          },
+          "error_type": "TemplateError",
+          "error": "Invalid reasoning effort: off, should be int within [1,100] or one of \"low\", \"high\", \"max\""
+        },
+        {
+          "name": "vars-preserve-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "Again?"
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "preserve_thinking": false
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Remember violet.<\uff5cAssistant\uff5c></think>Violet it is.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>What color?<\uff5cAssistant\uff5c></think>Violet it is.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>Again?<\uff5cAssistant\uff5c><think>"
+        }
+      ],
+      "server_cases": [
+        {
+          "name": "client-calls",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather in Paris and Tokyo?",
+              "name": "alice"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"T\u014dky\u014d\", \"days\": 3}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "21",
+              "tool_call_id": "call_1",
+              "name": "get_weather"
+            },
+            {
+              "role": "tool",
+              "content": "18",
+              "tool_call_id": "call_2"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Weather in Paris and Tokyo?<\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Paris</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">T\u014dky\u014d</\uff5cDSML\uff5c parameter>\n<\uff5cDSML\uff5c parameter name=\"days\" string=\"false\">3</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>21</tool_result>\n\n<tool_result>18</tool_result><\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "client-call-content",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Let me check.",
+              "tool_calls": [
+                {
+                  "id": "call_a",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Z\u00fcrich\", \"unit\": {\"b\": 1.0, \"a\": [1e5, -0, 2.50, -0.0, 12, null, true]}}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "sunny",
+              "tool_call_id": "call_a"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c></think>Let me check.\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Z\u00fcrich</\uff5cDSML\uff5c parameter>\n<\uff5cDSML\uff5c parameter name=\"unit\" string=\"false\">{\"b\": 1.0, \"a\": [100000.0, 0, 2.5, -0.0, 12, null, true]}</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>sunny</tool_result>\n\nThanks.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "client-loop",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Plan a trip."
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Oslo\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "cold",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "done",
+              "tool_call_id": "call_3"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are a helpful assistant.<\uff5cUser\uff5c>Plan a trip.<\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"noop\">\n\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>ok</tool_result><\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Oslo</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"noop\">\n\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>cold</tool_result>\n\n<tool_result>done</tool_result><\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "client-call-object",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Rome",
+                      "days": 2.0
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "warm",
+              "tool_call_id": "call_1"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Rome</\uff5cDSML\uff5c parameter>\n<\uff5cDSML\uff5c parameter name=\"days\" string=\"false\">2.0</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>warm</tool_result><\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "client-call-not-object",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "not json"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "[1, 2]"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": ""
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_3"
+            }
+          ],
+          "generate": true,
+          "error_type": "TemplateError",
+          "error": "Tool call arguments must be a dict, not a JSON string"
+        },
+        {
+          "name": "client-results-reordered",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather in three cities?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Oslo\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Rome\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "warm",
+              "tool_call_id": "call_3"
+            },
+            {
+              "role": "tool",
+              "content": "mild",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "tool",
+              "content": "hot",
+              "tool_call_id": "call_3"
+            },
+            {
+              "role": "tool",
+              "content": "cold",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Weather in three cities?<\uff5cAssistant\uff5c></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Paris</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Oslo</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Rome</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>mild</tool_result>\n\n<tool_result>cold</tool_result>\n\n<tool_result>warm</tool_result>\n\n<tool_result>hot</tool_result>\n\nThanks.<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "name": "client-results-unknown",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_9"
+            },
+            {
+              "role": "tool",
+              "content": "mild",
+              "tool_call_id": "call_1"
+            }
+          ],
+          "generate": true,
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Weather?<\uff5cAssistant\uff5c><think></think>\n\n<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name=\"get_weather\">\n<\uff5cDSML\uff5c parameter name=\"city\" string=\"true\">Paris</\uff5cDSML\uff5c parameter>\n</\uff5cDSML\uff5c invoke>\n<\uff5cDSML\uff5c invoke name=\"noop\">\n\n</\uff5cDSML\uff5c invoke>\n</\uff5cDSML\uff5c calls><\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c><tool_result>?</tool_result>\n\n<tool_result>mild</tool_result>\n\n<tool_result>ok</tool_result><\uff5cAssistant\uff5c><think>"
+        }
+      ],
+      "split_turns": true,
+      "tool_format": "none",
+      "reference_keeps": "split",
+      "first": {
+        "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c><think>"
+      },
+      "turns": [
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>Plain reply.<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>reply<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>reply<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>c<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>  reply<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>\treply<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        },
+        {
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>o<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        }
+      ]
     }
   ],
   "features": [
@@ -31533,6 +33161,111 @@
           "generate": true,
           "error_type": "UndefinedError",
           "error": "'dict object' has no attribute 'a'"
+        }
+      ]
+    },
+    {
+      "name": "dict",
+      "template": "{{ dict() }}{{ dict(a=1) }}{{ dict({'a': 1, 'b': 2}, a=3, c=4) }}{% set d = {'z': 0} %}{% set e = dict(d, y=1, **{'z': 2, 'w': [1]}) %}{{ d }}{{ e }}{{ dict(**{}) }}{% macro f(a, b=2) %}{{ a }}{{ b }}{% endmacro %}{{ f(1, **{'b': 3}) }}{{ f(**{'a': 4},) }}{% for m in messages %}{{ dict(m, role='r')|tojson }}{% endfor %}",
+      "cases": [
+        {
+          "name": "conversation-0",
+          "messages": [
+            {
+              "role": "system",
+              "content": "S"
+            },
+            {
+              "role": "user",
+              "content": "U"
+            }
+          ],
+          "generate": true,
+          "expected": "{}{'a': 1}{'a': 3, 'b': 2, 'c': 4}{'z': 0}{'z': 2, 'y': 1, 'w': [1]}{}1342{\"role\": \"r\", \"content\": \"S\"}{\"role\": \"r\", \"content\": \"U\"}"
+        },
+        {
+          "name": "conversation-1",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Hi"
+            },
+            {
+              "role": "assistant",
+              "content": "Hello!",
+              "reasoning_content": "greet"
+            },
+            {
+              "role": "user",
+              "content": "Bye"
+            }
+          ],
+          "generate": true,
+          "expected": "{}{'a': 1}{'a': 3, 'b': 2, 'c': 4}{'z': 0}{'z': 2, 'y': 1, 'w': [1]}{}1342{\"role\": \"r\", \"content\": \"You are helpful.\"}{\"role\": \"r\", \"content\": \"Hi\"}{\"role\": \"r\", \"content\": \"Hello!\", \"reasoning_content\": \"greet\"}{\"role\": \"r\", \"content\": \"Bye\"}"
+        },
+        {
+          "name": "conversation-2",
+          "messages": [],
+          "generate": true,
+          "expected": "{}{'a': 1}{'a': 3, 'b': 2, 'c': 4}{'z': 0}{'z': 2, 'y': 1, 'w': [1]}{}1342"
+        }
+      ]
+    },
+    {
+      "name": "dict-two",
+      "template": "{{ dict({}, {}) }}",
+      "cases": [
+        {
+          "name": "conversation-0",
+          "messages": [
+            {
+              "role": "system",
+              "content": "S"
+            },
+            {
+              "role": "user",
+              "content": "U"
+            }
+          ],
+          "generate": true,
+          "error_type": "TypeError",
+          "error": "dict expected at most 1 argument, got 2"
+        },
+        {
+          "name": "conversation-1",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Hi"
+            },
+            {
+              "role": "assistant",
+              "content": "Hello!",
+              "reasoning_content": "greet"
+            },
+            {
+              "role": "user",
+              "content": "Bye"
+            }
+          ],
+          "generate": true,
+          "error_type": "TypeError",
+          "error": "dict expected at most 1 argument, got 2"
+        },
+        {
+          "name": "conversation-2",
+          "messages": [],
+          "generate": true,
+          "error_type": "TypeError",
+          "error": "dict expected at most 1 argument, got 2"
         }
       ]
     }

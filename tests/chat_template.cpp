@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -87,9 +88,121 @@ void check_render(const std::string& where, const std::function<std::string()>& 
     }
 }
 
+void check_render(const std::string& where, const std::function<std::string()>& render, const std::string& expected, Tally& tally) {
+    jmini::Value reference;
+    reference.t = jmini::Value::T::Object;
+    reference.obj.emplace_back("expected", jmini::Value{ jmini::Value::T::String, false, 0, false, expected, {}, {} });
+    check_render(where, render, reference, tally);
+}
+
 void check_cases(const std::string& name, const chat::ChatFormat& format, const jmini::Value& cases, Tally& tally) {
     for (const auto& c : cases.arr)
         check_render(name + " / " + field(c, "name").str, [&] { return render_case(format, c); }, c, tally);
+}
+
+std::string read_file(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("cannot open " + path.string());
+    return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+}
+
+// DeepSeek's encoding cases of a model directory, read as encoding.py's load_cases reads them, against the text it writes (docs/src/inference-chat.md, Checks).
+size_t check_encoding_cases(const std::filesystem::path& dir, const std::map<std::string, std::string>& sources, Tally& tally) {
+    const std::string source = read_file(dir / "chat_template.jinja");
+    core::Sha sha(true);
+    sha.update(source.data(), source.size());
+    if (!sources.count(sha.hex())) throw std::runtime_error(dir.string() + ": its template is in no fixture read before it");
+    const chat::ChatFormat format = chat::chat_format(source, "", "");
+    ++tally.cases;
+    if (!format.program) { tally.fail(dir.string() + ": refused: " + format.refusal); return 0; }
+    size_t n = 0;
+    for (;; ++n) {
+        const std::filesystem::path input = dir / "encoding" / "tests" / ("test_input_" + std::to_string(n + 1) + ".json");
+        if (!std::filesystem::exists(input)) break;
+        const std::string text = read_file(input), expected = read_file(dir / "encoding" / "tests" / ("test_output_" + std::to_string(n + 1) + ".txt"));
+        jmini::Value c = jmini::Parser(text).parse();
+        if (c.isArray()) {
+            jmini::Value wrapped;
+            wrapped.t = jmini::Value::T::Object;
+            wrapped.obj.emplace_back("messages", std::move(c));
+            c = std::move(wrapped);
+        }
+        jmini::Value messages = field(c, "messages");
+        if (const auto* tools = c.get("tools")) messages.arr.at(0).obj.emplace_back("tools", *tools);
+        // chat::arguments_value's rule, on the JSON: a text that holds an object is that object.
+        for (auto& m : messages.arr)
+            for (auto& kv : m.obj)
+                if (kv.first == "tool_calls")
+                    for (auto& call : kv.second.arr)
+                        for (auto& f : call.obj)
+                            if (f.first == "function")
+                                for (auto& a : f.second.obj)
+                                    if (a.first == "arguments" && a.second.isString()) {
+                                        try {
+                                            jmini::Value parsed = jmini::parse(a.second.str);
+                                            if (parsed.isObject()) a.second = std::move(parsed);
+                                        } catch (const std::runtime_error&) {}
+                                    }
+        Value context = chat::context({}, true, "", "", {});
+        context.obj->set("messages", chat::template_value(messages));
+        const auto* mode = c.get("thinking_mode");
+        context.obj->set("thinking_mode", Value::str(mode && mode->isString() ? mode->str : "chat"));
+        if (const auto* effort = c.get("reasoning_effort"); effort && effort->t != jmini::Value::T::Null) context.obj->set("reasoning_effort", chat::template_value(*effort));
+        const std::string where = input.string();
+        check_render(where, [&] { return format.program->render(context); }, expected, tally);
+        // A conversation chat::Message holds, read as the server reads it, with its images as parts under the loader's FlatParts for deepseek41's -vl files.
+        std::vector<chat::Message> held;
+        for (const auto& m : messages.arr) {
+            if (std::any_of(m.obj.begin(), m.obj.end(), [](const auto& kv) { return kv.first != "role" && kv.first != "content" && kv.first != "reasoning_content"; })) {
+                held.clear();
+                break;
+            }
+            chat::Message message{ field(m, "role").str, std::string(), std::nullopt };
+            const auto& content = field(m, "content");
+            if (content.isString()) message.content = content.str;
+            for (const auto& part : content.arr) {
+                const bool image = field(part, "type").str == "image_url";
+                message.parts.push_back({ image, image ? std::string() : field(part, "text").str });
+                if (!image) message.content += field(part, "text").str;
+            }
+            if (const auto* reasoning = m.get("reasoning_content")) message.reasoning_content = reasoning->str;
+            held.push_back(std::move(message));
+        }
+        if (held.empty()) continue;
+        chat::ChatFormat vl = format;
+        vl.flat = chat::FlatParts{ "\n\n", "<\xef\xbd\x9c" "deepseek_image\xef\xbd\x9c>" };
+        std::vector<chat::TemplateVar> vars = { { "thinking_mode", *context.obj->find("thinking_mode") } };
+        if (const Value* effort = context.obj->find("reasoning_effort")) vars.emplace_back("reasoning_effort", *effort);
+        check_render(where + " as chat::Message", [&] { return vl.render(held, true, vars); }, expected, tally);
+    }
+    if (!n) throw std::runtime_error(dir.string() + ": no encoding cases");
+    // An image's text typed in a message: the template's own raise as the reference gives it on the JSON, and the renderer's refusal under FlatParts before the template runs.
+    const std::string image = "<\xef\xbd\x9c" "deepseek_image\xef\xbd\x9c>";
+    const auto failure = [](const std::string& message) {
+        jmini::Value reference;
+        reference.t = jmini::Value::T::Object;
+        reference.obj.emplace_back("error_type", jmini::Value{ jmini::Value::T::String, false, 0, false, "TemplateError", {}, {} });
+        reference.obj.emplace_back("error", jmini::Value{ jmini::Value::T::String, false, 0, false, message, {}, {} });
+        return reference;
+    };
+    const std::pair<std::string, std::string> typed[] = {
+        { "[{\"role\": \"user\", \"content\": \"look " + image + "\"}]", "Message content contains image special token " + image + ". Images should be provided as image content blocks." },
+        { "[{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"look " + image + "\"}, {\"type\": \"image_url\", \"image_url\": {\"url\": \"x\"}}]}]",
+          "Text block contains image placeholder " + image + ". Images should be separate content blocks." },
+    };
+    for (const auto& [json, message] : typed) {
+        Value context = chat::context({}, true, "", "", {});
+        context.obj->set("messages", chat::template_value(jmini::parse(json)));
+        context.obj->set("thinking_mode", Value::str("chat"));
+        check_render(dir.string() + ": typed image text " + json, [&] { return format.program->render(context); }, failure(message), tally);
+    }
+    chat::ChatFormat vl = format;
+    vl.flat = chat::FlatParts{ "\n\n", image };
+    chat::Message typed_message{ "user", "look " + image, std::nullopt };
+    typed_message.parts = { { false, "look " + image }, { true, std::string() } };
+    check_render(dir.string() + ": typed image text as chat::Message", [&] { return vl.render({ typed_message }, true, { { "thinking_mode", Value::str("chat") } }); },
+                 failure("the text holds " + image + ", which only an image part gives"), tally);
+    return n;
 }
 
 // A conversation as a client sends it to the server's chat routes, read into chat::Message as the server reads it: content null beside calls as "", each call's arguments as given, and `tool_call_id` and `name`.
@@ -699,9 +812,13 @@ int main(int argc, char** argv) {
         if (argc < 2) throw std::runtime_error("usage: llmx-chat-template-test FIXTURE.json...");
         Tally tally;
         const bpe::Tokenizer qwen_bytes = qwen_byte_tokenizer();
-        size_t templates = 0, features = 0, refused = 0, splits = 0, goldens = 0;
+        size_t templates = 0, features = 0, refused = 0, splits = 0, goldens = 0, encodings = 0;
         std::map<std::string, std::string> sources;   // the templates read so far, by SHA-256
         for (int arg = 1; arg < argc; ++arg) {
+            if (std::filesystem::is_directory(argv[arg])) {
+                encodings += check_encoding_cases(argv[arg], sources, tally);
+                continue;
+            }
             std::ifstream input(argv[arg], std::ios::binary);
             if (!input) throw std::runtime_error(std::string("cannot open ") + argv[arg]);
             const std::string text{ std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
@@ -865,7 +982,8 @@ int main(int argc, char** argv) {
             if (chat::opens_reasoning(prompt) != open) tally.fail("opens_reasoning of \"" + prompt + "\"");
         }
         std::cout << templates << " templates and " << features << " feature templates over " << tally.cases << " cases, "
-                  << refused << " refusals, " << splits << " splits and " << goldens << " model chat goldens against the HF reference renderer: " << tally.failures << " failed\n";
+                  << refused << " refusals, " << splits << " splits, " << goldens << " model chat goldens and " << encodings
+                  << " encoding cases against the HF reference renderer and the models' own encoders: " << tally.failures << " failed\n";
         if (!templates && !features) throw std::runtime_error("no templates in the fixture");
         return tally.failures ? 1 : 0;
     } catch (const std::exception& error) {

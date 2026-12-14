@@ -1745,7 +1745,7 @@ int main(int argc, char** argv) {
         fp.widths.context = 1024;
         auto core = make_core();
         Backend& b = *core;
-        b.reserve_scratch(infer::pass_widths(fp, rows, 1, true));
+        b.reserve_scratch(infer::pass_widths(fp, rows, 1, true, 0));
         const size_t nin = split ? E : 2 * E;
         BufferPtr w = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, E), Memory::device), x = b.alloc(rows * H * nin * sizeof(float), Memory::device), y = b.alloc(rows * H * E * sizeof(float), Memory::device);
         b.sync();

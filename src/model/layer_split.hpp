@@ -128,9 +128,10 @@ inline size_t float_product_out(const std::vector<Matrix>& weights) {
     return most;
 }
 
-// The widths a device's passes run its scratch at (Backend::scratch_bytes): the footprint's, at a pass's rows or the model's own context rows, whichever is more, and on the head's device its logits rows.
-inline backend::PassWidths pass_widths(const Footprint& fp, size_t rows, size_t logit_rows, bool head) {
+// The widths a device's passes run its scratch at (Backend::scratch_bytes): the footprint's, at a pass's rows or the model's own context rows, whichever is more, a server's reply rows, and on the head's device its logits rows.
+inline backend::PassWidths pass_widths(const Footprint& fp, size_t rows, size_t logit_rows, bool head, size_t reply_rows) {
     backend::PassWidths w = fp.widths;
+    w.reply_rows = reply_rows;
     for (const std::vector<Matrix>& layer : fp.layers) w.float_out = std::max(w.float_out, float_product_out(layer));
     for (const std::vector<Matrix>& stage : fp.drafter_stages) w.float_out = std::max(w.float_out, float_product_out(stage));
     w.float_out = std::max({w.float_out, float_product_out(fp.drafter), float_product_out(fp.head_aux)});
@@ -405,7 +406,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
             if (fp.table_buffers.empty()) copies = taken(d, fp.tables);
             for (size_t t : fp.table_buffers) copies = backend::size_add(copies, taken(d, t));
         }
-        size_t priced = devices[d].priced ? devices[d].priced(pass_widths(fp, rows, logit_rows.value_or(rows), last)) : 0;
+        size_t priced = devices[d].priced ? devices[d].priced(pass_widths(fp, rows, logit_rows.value_or(rows), last, reply_rows)) : 0;
         if (first) {
             for (size_t b : fp.encoder.buffers) copies = backend::size_add(copies, taken(d, b));
             for (const backend::PassWidths& w : fp.encoder.widths) priced = backend::size_add(priced, devices[d].priced ? devices[d].priced(w) : 0);

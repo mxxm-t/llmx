@@ -794,6 +794,7 @@ inline size_t allocation_unit(size_t request, size_t took) {
 // What the scratch of one device's passes follows: a pass's rows and the widest shapes its layers and head run there (docs/src/backends-backend.md, PassWidths).
 struct PassWidths {
     size_t rows = 0;                    // a pass's rows: a prompt's batch, decode and draft rows together
+    size_t reply_rows = 0;              // a server pass's decode and draft rows, which the per-row attention takes beside a prompt's, 0 outside a server
     size_t heads = 0, head_dim = 0;     // the widest attention: query heads (a member's share) and their width
     bool dense_attention = false;       // some layer runs the dense attention kernel, beside any sparse or sink one
     bool relative_attention = false;    // some layer runs attention_rel_sink, whose rows split their keys into parts

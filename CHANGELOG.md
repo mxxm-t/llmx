@@ -88,6 +88,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- ROCm serving keeps more KV tokens, most with a drafter: prompt rows no longer reserve attention scratch ([GPU backend](docs/src/backends-gpu.md)).
 - ROCm on Windows no longer reads back a stale output, at about 2% of decode speed ([GPU backend](docs/src/backends-gpu.md#seen-allocations)).
 - A drafted row's attention with terms on ROCm and CUDA no longer depends on its call's other rows ([GPU backend](docs/src/backends-gpu.md)).
 - Load messages no longer run into the progress line; group sum timings need `--verbose` ([output](docs/CLI.md#interactive-console-output)).

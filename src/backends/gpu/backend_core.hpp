@@ -4537,8 +4537,10 @@ public:
             for (int32_t e : ends) longest = std::max(longest, e);
             int chunk = (int)dev_.profile.attention_split_chunk, nsplit = (int)attention_splits((size_t)head_dim, (size_t)longest);
             int max_parts = (int)(head_dim == 256 ? dev_.profile.attention_split_max_wide : dev_.profile.attention_split_max);
-            const size_t vneed = attention_parts_bytes(nr, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
-            if (nsplit > 1 && (!parts_ || parts_->size() < vneed)) parts_ = alloc(vneed, Memory::device);
+            // The rows the parts held take their splits and merge at once and the rest take turns in them, each row's parts its own, so the turns give one launch's bits (per_row_rows).
+            const size_t per_row = attention_parts_bytes(1, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
+            if (nsplit > 1 && (!parts_ || parts_->size() < per_row)) parts_ = alloc(size_mul(per_row, nr), Memory::device);
+            const size_t turn = nsplit > 1 ? std::min(nr, parts_->size() / per_row) : nr;
             float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
             // With no row on the tile kernel, the kernel that writes the output writes the twin the output projection reads beside it.
             const TwinOut t = twin && wide.empty() && !windowed ? twin_out(out, floats, twin_map({runs.data(), runs.size()}, rows, (size_t)n_head * head_dim)) : TwinOut{};
@@ -4547,20 +4549,24 @@ public:
             void* ts = t.s;
             TwinMap map = t.map;
             int tl = !t.q ? 0 : t.int8 ? 2 : 1, none = 0;
-            if (windowed) {
-                const Args args(q, o, kc, vc, tp, fp, ep, np, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, sp);
-                launch(head_dim == 256 ? kAttentionVec256Window : kAttentionVecWindow, (unsigned)(nr * n_head * nsplit), 1, args);
-            } else {
-                const Kernel k = head_dim == 256 ? kAttentionVec256 : kAttentionVec, build = twin_build(k, map);
-                Args args(q, o, kc, vc, tp, fp, ep, np, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, tq, td, ts, nsplit > 1 ? none : tl);
-                if (build != k) args.put(map);
-                launch(build, (unsigned)(nr * n_head * nsplit), 1, args);
-            }
-            if (nsplit > 1) {
-                const Kernel mk = head_dim == 256 ? kAttentionVecMerge256 : kAttentionVecMerge, mbuild = twin_build(mk, map);
-                Args margs(vp, o, np, n_head, nsplit, tq, td, ts, tl);
-                if (mbuild != mk) margs.put(map);
-                launch(mbuild, (unsigned)(nr * n_head), 1, margs);
+            for (size_t r0 = 0; r0 < nr; r0 += turn) {
+                const size_t n = std::min(turn, nr - r0);
+                const int* rp = np + r0;
+                if (windowed) {
+                    const Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, sp);
+                    launch(head_dim == 256 ? kAttentionVec256Window : kAttentionVecWindow, (unsigned)(n * n_head * nsplit), 1, args);
+                } else {
+                    const Kernel k = head_dim == 256 ? kAttentionVec256 : kAttentionVec, build = twin_build(k, map);
+                    Args args(q, o, kc, vc, tp, fp, ep, rp, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, max_parts, vp, tq, td, ts, nsplit > 1 ? none : tl);
+                    if (build != k) args.put(map);
+                    launch(build, (unsigned)(n * n_head * nsplit), 1, args);
+                }
+                if (nsplit > 1) {
+                    const Kernel mk = head_dim == 256 ? kAttentionVecMerge256 : kAttentionVecMerge, mbuild = twin_build(mk, map);
+                    Args margs(vp, o, rp, n_head, nsplit, tq, td, ts, tl);
+                    if (mbuild != mk) margs.put(map);
+                    launch(mbuild, (unsigned)(n * n_head), 1, margs);
+                }
             }
             keep(t, o, floats);
             return false;
@@ -5971,6 +5977,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const size_t chunk = std::max<size_t>(1, p.attention_split_chunk), most = dim == 256 ? p.attention_split_max_wide : p.attention_split_max;
         return std::min(most, std::max<size_t>(1, (longest + chunk - 1) / chunk));
     }
+    // The rows a pass's per-row kernel takes at once, priced (scratch_sizes): its replies and one view short of the prompt tile; more take turns in that buffer (attend).
+    size_t per_row_rows(size_t replies) const { return size_add(replies, std::max<size_t>(1, dev_.profile.attention_tile_rows) - 1); }
     // A sparse row's slots a split, doubled from the profile's until the splits fit a block.
     size_t sparse_split_ids(size_t slots) const {
         size_t ids_per = std::max<size_t>(1, dev_.profile.sparse_split_ids);
@@ -6051,7 +6059,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t parts = 0;
         if (w.dense_attention && H) {
             parts = attention_parts_bytes(R, H, kChunks, D);
-            if (vec) parts = std::max(parts, attention_parts_bytes(R, H, attention_splits(D, w.context), D));
+            if (vec) parts = std::max(parts, attention_parts_bytes(std::min(R, per_row_rows(w.reply_rows)), H, attention_splits(D, w.context), D));
             if (D == 256 && w.context >= dev_.profile.gated_shared_from) parts = std::max(parts, gated_shared_bytes(H));
         }
         if (w.sparse_ids && H) {

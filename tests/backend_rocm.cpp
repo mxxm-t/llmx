@@ -4497,6 +4497,9 @@ void attention_rows_held(const std::function<BackendPtr()>& make, const std::fun
     w.dense_attention = true;
     // Every row's 16 chunks (kChunks), and one short view's splits.
     require(g.scratch_bytes(w) - none == g.allocation_bytes(std::max(parts(rows, 16), parts(short_rows, splits))), "the per-row attention's splits are priced for one view short of the tile");
+    w.reply_rows = 64;
+    require(g.scratch_bytes(w) - none == g.allocation_bytes(std::max(parts(rows, 16), parts(64 + short_rows, splits))), "a server pass's replies are priced beside one short view");
+    w.reply_rows = 0;
     g.reserve_scratch(w);
     auto st = g.kv_alloc(1, n_head_kv, head_dim, views_n * (all + 64), KVType::f16, KVType::f16);
     infer::BlockPool pool;

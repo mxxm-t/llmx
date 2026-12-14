@@ -1,5 +1,24 @@
 # llmx - Development Status
 
+## Serve KV room: per-row attention scratch priced for its rows (2026-12-14, branch fix/serve-drafter-kv on main 412e7f47b)
+
+- **Goal:** a server on a nearly full card keeps the KV room the device really has: Qwen3.6-27B-MTP Q8_0 on one MI50 served 1600 KV tokens with its embedded drafter against 14336 without.
+- **Cause (measured with a fit dump on 412e7f47b):** the GPU scratch priced the per-row attention's splits (`attention_parts_bytes`) for every row of a pass at the context's splits, 576 rows x 24 heads x 64 splits x 1032 B = 913 MB with the drafter's 48 draft rows and 528 rows = 837 MB without, though the prompt rows take the tile kernel and only views short of `attention_tile_rows` take the per-row kernel.
+  Below 2048 positions each token added about 446 KB of that price beside its 64 KiB of KV, so the drafter's real cost (weights 451 MB, one state mark 177 MB, its cache 10 MB, 48 more activation and 96 more logits rows) cut the pool from 17408 to 2048 tokens before checkpoints.
+- **Done:** `PassWidths::reply_rows` carries a server pass's decode and draft rows (`pass_widths`, priced and reserved alike); `scratch_sizes` prices the per-row kernel's splits for those rows and one view short of the tile (`per_row_rows`); `attend` runs more such rows in turns through the parts it holds, each row's splits and merge its own, so a call's bits are those of one launch and the parts never grow past the price.
+- **Measured:** serve start lines of Qwen3.6-27B-MTP Q8_0 on one MI50 (ROCm, f16 KV, auto budget, 16 sequences), main 412e7f47b (a build with a fit dump, equal to the 0.3.0 release's lines) against this change at 772edcfe5, both built on the same host:
+
+  | Serve | main KV tokens | change KV tokens |
+  |---|---|---|
+  | no drafter | 14336 + 1 checkpoint (3072) | 21504 + 2 checkpoints (6144) |
+  | `--drafter lookup,embedded` | 1600 + 1 checkpoint (448) | 11264, no checkpoint |
+  | `--drafter lookup,embedded --max-seqs 1` | 38912 + 1 checkpoint (1024) | 47104 + 1 checkpoint (2048) |
+
+  The drafter's 16384 tokens (1 GiB) below the plain serve's room are now its own: weights 451 MB, a state mark 177 MB, its KV 4 KiB a token, 48 more activation rows and 96 more logits rows, and its 64 reply rows' attention splits.
+- **Gates run:** backend-rocm-scratch fails on the base and passes on the fix on one MI50; CPU CTest passes 99 of 99 (1 skipped, server-resume-device) and the CPU suite 56 PASS and 1 SKIP of 57 components; on one MI50 the full ROCm build's gpu-core, backend-rocm, backend-rocm-sixteen, queues, ring, scratch and order pass 8 of 8; the server component passes with `--device rocm:0`; Qwen3-0.6B Q8_0 greedy text of main's source and the fix is equal on the CPU and on rocm:0; the Qwen3.6-27B-MTP Q8_0 serve on one MI50 with an 8004-token prompt beside 3 concurrent short requests ran twice with every request completing and no out-of-memory, the long decode at 45.9 tok/s. The tested code is 772edcfe5, and the head differs from it in CHANGELOG.md and STATUS.md only.
+- **Left:** the Vulkan backend's `scratch_sizes` prices its per-row splits for every row the same way (`vulkan_memory.hpp`); every row's 16 chunk parts stay priced and made at heads 128 and 256 wide, where only the dense chunk kernel and attention with terms read them (about 228 MB at 576 rows of Qwen3.6-27B).
+- **Gotchas:** `serve` prints no placement line on one device, so the fit's prices were read from a build with a dump in `fitted_kv` (never committed).
+
 ## Page-aligned ROCm kernels (2026-12-14, branch perf/kernel-page-align on main c07ef6d9f)
 
 - **Goal:** a kernel's speed does not depend on which other kernels its module holds, so removing `llmx_attention_terms_g3_512` (PR fix/terms-512-out) no longer costs Qwen3-8B decode 0.9% with no instruction of 8B's kernels changed.

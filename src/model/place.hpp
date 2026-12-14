@@ -1570,7 +1570,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         const auto from_file = [&](size_t i) {
             if (!request.expert_cache || !adds_host_for_experts(backends, request)) return false;
             const auto missed = [&] {
-                return missed_bytes(weights, plan, request, *selected, group_budgets(budgets, request.width, sum_width(plan)), pass_widths(lookup_footprint(), 1, 1, false).routed);
+                return missed_bytes(weights, plan, request, *selected, group_budgets(budgets, request.width, sum_width(plan)), pass_widths(lookup_footprint(), 1, 1, false, 0).routed);
             };
             const double beside = missed();
             std::vector<size_t> held;
@@ -1866,7 +1866,7 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
     for (size_t d = 0; d < planned.backends.size(); ++d) {
         const backend::BackendPtr& b = planned.backends[d];
         if (!used[d] || !b) continue;
-        b->reserve_scratch(pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width));
+        b->reserve_scratch(pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width, reply_rows(request)));
         if (d >= size_t(pl.embed_device) && d < size_t(pl.embed_device) + width)
             for (const backend::PassWidths& w : request.encoder.widths) b->reserve_scratch(w);
         arenas[d] = arena_bytes(fp, rows, reply_rows(request), [&b](size_t n) { return b->allocation_bytes(n); });

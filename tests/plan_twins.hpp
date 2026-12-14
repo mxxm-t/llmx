@@ -342,6 +342,24 @@ inline Floats conv(Backend& g, size_t channels, backend::Slice x, const backend:
     append(all, read(g, *x.buffer, channels, x.offset)), append(all, read(g, st->layer(0), st->layer(0).size() / 4));
     return all;
 }
+// A ring convolution of `views` views of `rows` rows of C channels after 2 rows of history, or of one row with the query mix of its 4 items by `queries` queries after it: the outputs, the mix and the state.
+inline Floats ring_conv(Backend& g, size_t rows, size_t C, size_t queries, size_t views) {
+    const size_t K = 4, R = 5, off = 3, n = rows * views, dim = C / 4;
+    const BufferPtr taps = held(g, row_classes::values(C * K, 591)), x = held(g, row_classes::values(n * C, 592)), o = held(g, row_classes::values(n * C, 593));
+    const BufferPtr q = held(g, row_classes::values(std::max<size_t>(1, queries * dim), 594)), m = g.alloc(std::max<size_t>(1, queries * dim) * 4);
+    const std::unique_ptr<backend::StateStorage> st = g.state_alloc(1, views, backend::StateShape{}, {off + R * C});
+    backend::DepthwiseConv d;
+    d.w = {taps.get(), 0}, d.channels = C, d.taps = K, d.residual_from = backend::ConvResidual::input, d.divisor = 2.0f;
+    d.history = backend::ConvHistory::ring, d.ring_offset = off, d.ring_rows = R;
+    std::vector<StateView> v;
+    for (size_t i = 0; i < views; ++i) v.push_back({st.get(), i, i, 2, rows});
+    if (queries) g.depthwise_conv({{{o.get(), 0}, {x.get(), 0}, d}}, 0, v.data(), views, backend::RowMix{backend::QueryMixRows{{m.get(), 0}, {o.get(), 0}, {q.get(), 0}, 4, queries}, dim, C, 1e-6f});
+    else g.depthwise_conv({o.get(), 0}, {x.get(), 0}, d, 0, v.data(), views);
+    Floats all = read(g, *o, n * C);
+    if (queries) append(all, read(g, *m, queries * dim));
+    append(all, read(g, st->layer(0), st->layer(0).size() / 4));
+    return all;
+}
 // The convolution of a Q8_0 product of 128 outputs at `dt`.
 inline Floats conv_product(Backend& g, size_t nin, Dtype dt) {
     const BufferPtr w = held(g, matrix(quant::GGML_TYPE_Q8_0, nin, 128, 561)), x = held(g, row_classes::values(nin, 562)), y = g.alloc(128 * 4);
@@ -692,6 +710,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
+        case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

@@ -3380,22 +3380,36 @@ public:
         static_assert(kConvRaw / (kThreads / 2) > 6, "the widest staged block, kThreads / 2 channels, stages more rows than its three lags");
         args.cw = (unsigned)(kThreads / lanes);
         for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + args.cw - 1) / args.cw;
-        // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32.gpu, llmx_conv_ring_sum) where the whole grid is resident, as its waits need.
+        // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32.gpu, llmx_conv_ring_sum) under conv_ring:0 where the grid is resident.
+        // A member asks its collective to hold such sums whole (conv_sums_) only where that row is live, so under --kernels generic the sum is its own launch before llmx_conv_ring.
+        const size_t C = args.item[0].C;
+        const gpu_plan::Call whole{{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views, gpu_plan::kWholeSum};
         std::optional<TakeDesc> sum;
-        if (n_items == 1 && summed_out_ && summed_out_ == args.item[0].x) conv_sums_ = true;
+        Ruled sum_rule{};
+        if (n_items == 1 && summed_out_ && summed_out_ == args.item[0].x) conv_sums_ = ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum;
         if (pending_ && pending_->take && pending_->take->whole && !pending_->inject && n_items == 1) {
             const TakeDesc& k = *pending_->take;
-            const size_t C = args.item[0].C;
             size_t covered = 0;
             for (size_t v = 0; v < n_views; ++v) covered += views[v].nq;
-            if (k.out == args.item[0].x && k.own == k.out && k.n == size_mul(rows, C) && covered == rows && C % 4 == 0 && args.cw % 4 == 0 && ((uintptr_t)k.out & 15) == 0 &&
-                size_mul(blocks, n_views) <= resident(conv_sum_per_cu_, kConvRingSum)) {
-                sum = k;
-                pending_.reset();
+            const Ruled r = ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole);
+            if (r.pick == gpu_plan::Pick::ring_sum && k.out == args.item[0].x && k.own == k.out && k.n == size_mul(rows, C) && covered == rows && C % 4 == 0 && args.cw % 4 == 0 && ((uintptr_t)k.out & 15) == 0) {
+                const size_t held = resident(conv_sum_per_cu_, kConvRingSum);
+                if (size_mul(blocks, n_views) <= held) {
+                    sum = k, sum_rule = r;
+                    pending_.reset();
+                } else {
+                    fell_back(Fallback::conv_resident, [&] {
+                        return "a ring convolution's " + std::to_string(size_mul(blocks, n_views)) + " workgroups exceed the " + std::to_string(held) + " resident on " + identity() + "; its whole sum runs as its own launch";
+                    });
+                }
             }
         }
-        const bool mixes = mix && n_items == 1 && n_views == 1 && args.cw == kThreads && args.item[0].C % kThreads == 0 &&
-                           mix->item[0].nq + (mix->count > 1 ? mix->item[1].nq : 0) <= blocks && blocks <= resident(conv_mix_per_cu_, kConvRingMix4);
+        // The mix after a one-row convolution in its launch under conv_ring:1, which takes the sum too where conv_ring:0 took it.
+        const unsigned queries = mix ? mix->item[0].nq + (mix->count > 1 ? mix->item[1].nq : 0) : 0;
+        const Ruled mix_rule = mix && n_items == 1 && n_views == 1 && args.cw == kThreads && C % kThreads == 0
+                                   ? ask(gpu_plan::Op::conv_ring, kConvRingPlan, {{kAnyT, kAnyT, kAnyT}, longest, C, queries, n_views, sum ? gpu_plan::kWholeSum : 0u})
+                                   : Ruled{};
+        const bool mixes = mix_rule.pick == gpu_plan::Pick::ring_mix && queries <= blocks && blocks <= resident(conv_mix_per_cu_, kConvRingMix4);
         // A taken sum whose launch throws is pending again, so it is not lost to a peer that waits for it.
         try {
             const std::vector<unsigned> tab = state_table(views, n_views);
@@ -3406,8 +3420,8 @@ public:
             if (sum) {
                 const ConvSum cs{sum->peers, sum->n, sum->cap, sum->half_at, sum->timeout, sum->tick, sum->members, sum->rank};
                 take_status_ = sum->status;
-                if (mixes) launch(kConvRingMix4, u32(blocks), 1, Args(args, cs, *mix, conv_mix_bar()));
-                else launch(kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
+                if (mixes) launch(took(mix_rule), kConvRingMix4, u32(blocks), 1, Args(args, cs, *mix, conv_mix_bar()));
+                else launch(took(sum_rule), kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
                 sum.reset();
                 // A convolution whose sum the collective held stays held, and the group's flush issues the members together (GpuCollective::summed); any other goes to its stream as it is recorded, as the sum it replaces did.
                 if (!sum_held_) flush();
@@ -3418,16 +3432,17 @@ public:
             throw;
         }
         if (mixes) {
-            launch(kConvRingMix4, u32(blocks), 1, Args(args, ConvSum{}, *mix, conv_mix_bar()));
+            launch(took(mix_rule), kConvRingMix4, u32(blocks), 1, Args(args, ConvSum{}, *mix, conv_mix_bar()));
             return true;
         }
-        // A view of kConvPartsFrom rows or more whose items write no input of their own runs in parts of kConvPart rows, a thread a channel (llmx_conv_ring_parts).
+        // A view of kConvPartsFrom rows or more whose items write no input of their own runs in parts of kConvPart rows under conv_ring:2, a thread a channel (llmx_conv_ring_parts).
         bool own_input = false;
         for (size_t i = 0; i < n_items; ++i) own_input = own_input || args.item[i].o == args.item[i].x;
-        if (!posts && !kv && !own_input && longest >= kConvPartsFrom) {
+        const Ruled parts = !posts && !kv && !own_input ? ask(gpu_plan::Op::conv_ring, kConvRingPlan, {{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views}) : Ruled{};
+        if (parts.pick == gpu_plan::Pick::ring_parts) {
             args.parts = 1, args.cw = (unsigned)kThreads, blocks = 0;
             for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + kThreads - 1) / kThreads;
-            launch(kConvRingParts, u32(blocks), (unsigned)n_views, Args(args), u32((longest + kConvPart - 1) / kConvPart));
+            launch(took(parts), kConvRingParts, u32(blocks), (unsigned)n_views, Args(args), u32((longest + kConvPart - 1) / kConvPart));
             return false;
         }
         launch(kConvRing, u32(blocks), (unsigned)n_views, Args(args));
@@ -7623,6 +7638,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kNormedProductPlan[] = {
         {gpu_plan::Pick::norm_in_product, {kF32T, kAnyT, kAnyT}, {kMatmulNormedF32 + 1}, 0, 0, 0, {1, kGroupRows}, {1, kNormWidth}, {}, {1, 3}},
     };
+    // A ring convolution's builds with llmx_conv_ring's bits, a call's rows its longest view, its width the channels, its outputs the mix's queries or 0 and its columns the views.
+    // They take a pending whole sum in the launch (kWholeSum), a one-row convolution's mix after it, and a view of kConvPartsFrom rows or more in parts; the sum's twin needs a collective, so backend-rocm's conv_sums holds it.
+    static constexpr gpu_plan::Row kConvRingPlan[] = {
+        {gpu_plan::Pick::ring_sum, {kAnyT, kAnyT, kAnyT}, {kConvRingSum + 1}, 0, gpu_plan::kWholeSum, gpu_plan::kWholeSum, {}, {}, {0, 0}},
+        {gpu_plan::Pick::ring_mix, {kAnyT, kAnyT, kAnyT}, {kConvRingMix4 + 1}, 0, 0, 0, {1, 1}, {}, {1, ~0ull}, {1, 1}},
+        {gpu_plan::Pick::ring_parts, {kAnyT, kAnyT, kAnyT}, {kConvRingParts + 1}, 0, gpu_plan::kWholeSum, 0, {kConvPartsFrom, ~0ull}, {}, {0, 0}},
+    };
     // q's and k's norm-ropes and the KV write in one launch, a block a (row, head) of heads up to a block wide, with the bits of the ops one at a time.
     static constexpr gpu_plan::Row kRopeKvPlan[] = {
         {gpu_plan::Pick::rope_write, {kAnyT, kAnyT, kAnyT}, {kNormRopeKv + 1}, 0, 0, 0, {}, {1, kThreads}},
@@ -7702,7 +7724,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
-        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f);
+        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {
@@ -7726,6 +7748,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             }
             live_[(size_t)op] = live;
         });
+        if (!(live_[(size_t)gpu_plan::Op::conv_ring] & 1)) conv_sums_ = false;
         uint64_t& repack = live_[(size_t)gpu_plan::Op::repack];
         for (size_t i = 0; i < std::size(kRepackRows); ++i)
             if (!(reads_layout >> kRepackRows[i].layout & 1)) repack &= ~(1ull << i);
@@ -7748,8 +7771,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>

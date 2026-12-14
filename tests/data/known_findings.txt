@@ -53,7 +53,6 @@ kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,l
 kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows16_1_pair | 1 | kernel plan follow-ups, F7a (item 6): two one-row 16-bit Q8_0 calls in one launch
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
-kernel | tests/data/kernel_ops.txt | llmx_conv_ring_parts | 1 | kernel plan follow-ups, F7d (item 39): the ring split by rows, or joined with the sum or the mix
 kernel | tests/data/kernel_ops.txt | llmx_group_sum_norm{16,8} | 1 | kernel plan follow-ups, F7d (item 40): the group's sum with the next norm in one launch
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).

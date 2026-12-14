@@ -40,6 +40,7 @@ op | query_norm | A normed query mix of one held row | rows=rows, nin=width, nou
 op | normed_product | Grouped norms each into an F32 product | rows=rows, nin=width, nout=outputs, cols=items in one launch
 op | rope_kv | q's and k's norms and rotary positions with the KV write | rows=rows, nin=head width, nout=q and k heads
 op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary rows | rows=rows, nin=head width, nout=indexer head width or 0, cols=auxiliary width
+op | conv_ring | A ring convolution with its pending sum, the mix after it or a long view | rows=longest view, nin=channels, nout=mix queries, cols=views
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -102,6 +103,9 @@ pick | mix_norm | the mix and a norm a query in one launch, a block a part of a 
 pick | norm_in_product | up to three items' norms and products in one launch, every block forming its item's normed row in shared memory
 pick | rope_write | the norm-ropes and the KV write in one launch, a block a row's head, k's block writing its head and v's into the cache
 pick | rope_write_aux | the same for the partial form, q read through its strides, with the indexer heads and k's first block copying the auxiliary row
+pick | ring_sum | the blocks push their channels of the pending whole sum to every peer and take the peers' into the input before the convolution reads it
+pick | ring_mix | a one-row convolution of whole 256-channel blocks, then the query mix of the rows it wrote after a grid barrier, in one launch
+pick | ring_parts | a thread a channel over parts of 8 rows of a view, a part's lags the input rows before it
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -165,6 +169,7 @@ flag | kFourStepRow | a row of at least the profile's q8_decode_four_steps_from 
 flag | kColumnsUpto | at most the profile's exact_cols_upto input rows (4 on an MI50) |
 flag | kCombine | adding the entries' weighted sum in the launch |
 flag | kConvStore | a sum a ring convolution reads in its store |
+flag | kWholeSum | the convolution's input is a pending whole sum of its collective |
 flag | kShortRow | fewer blocks than a wave has lanes |
 flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
 flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
@@ -234,7 +239,6 @@ base | Indexed attention: choosing positions | pools the index, scores its group
 base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
 shape | Linear attention (gated delta) | the whole step, norms and gates included, in one launch | llmx_delta_step
 base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
-form | Convolutions over past rows | the ring split by rows, or joined with the sum or the mix beside it | llmx_conv_ring_parts llmx_conv_ring_sum llmx_conv_ring_mix4
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand

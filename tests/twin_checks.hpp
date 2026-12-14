@@ -71,6 +71,7 @@ inline const std::vector<FastPath>& fast_paths() {
     using gpu_plan::Op;
     constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
     constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
+    constexpr uint32_t WS = gpu_plan::kWholeSum;
     constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
     const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint32_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
@@ -214,6 +215,9 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::normed_product, 0, {c(F32, A, A, 1, 4608, 64, 1), c(F32, A, A, 8, 4608, 64, 3), c(F32, A, A, 2, 512, 40, 2)}, {c(F32, A, A, 9, 4608, 64, 1), c(F32, A, A, 1, 8704, 64, 1), c(Q8, A, A, 1, 4608, 64, 1), c(F32, A, A, 1, 4608, 64, 4)}, "", ""},
         {Op::rope_kv, 0, {c(A, A, A, 1, 128, 10), c(A, A, A, 7, 128, 40), c(A, A, A, 3, 256, 6)}, {c(A, A, A, 1, 512, 10)}, "", ""},
         {Op::rope_kv_aux, 0, {c(A, A, A, 1, 256, 128, 128), c(A, A, A, 3, 256, 0, 0), c(A, A, A, 2, 128, 64, 0)}, {c(A, A, A, 1, 512, 128, 128), c(A, A, A, 1, 256, 512, 0), c(A, A, A, 1, 256, 128, 512)}, "", ""},
+        {Op::conv_ring, 0, {c(A, A, A, 1, 1024, 0, 1, WS), c(A, A, A, 2, 1032, 0, 1, WS)}, {c(A, A, A, 1, 1024, 2, 1, WS), c(A, A, A, 1, 1024, 0)}, "", "", "backend-rocm conv_sums"},
+        {Op::conv_ring, 1, {c(A, A, A, 1, 1024, 2), c(A, A, A, 1, 2048, 4)}, {c(A, A, A, 2, 1024, 2), c(A, A, A, 1, 1024, 2, 2)}, "", ""},
+        {Op::conv_ring, 2, {c(A, A, A, 128, 256, 0), c(A, A, A, 300, 1024, 0, 2), c(A, A, A, 513, 96, 0)}, {c(A, A, A, 127, 256, 0), c(A, A, A, 128, 256, 0, 1, WS)}, "", ""},
     };
     return rows;
 }

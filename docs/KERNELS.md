@@ -389,6 +389,14 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_norm_rope_kv_aux` | the same for the partial form, q read through its strides, with the indexer heads and k's first block copying the auxiliary row | head width 1 to 256, indexer head width or 0 up to 256, auxiliary width up to 256 | exact | all |
 
+### A ring convolution with its pending sum, the mix after it or a long view (`conv_ring`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_conv_ring_sum` | the blocks push their channels of the pending whole sum to every peer and take the peers' into the input before the convolution reads it | the convolution's input is a pending whole sum of its collective, mix queries 0 | exact | all |
+| `llmx_conv_ring_mix4` | a one-row convolution of whole 256-channel blocks, then the query mix of the rows it wrote after a grid barrier, in one launch | longest view 1, mix queries from 1, views 1 | exact | all |
+| `llmx_conv_ring_parts` | a thread a channel over parts of 8 rows of a view, a part's lags the input rows before it | not the convolution's input is a pending whole sum of its collective, longest view from 128, mix queries 0 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -566,7 +574,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_causal_conv_silu`<br>`llmx_dilated_conv_silu_add`<br>`llmx_conv_ring` | own | causal convolutions with SiLU, dilated ones and the ring that holds past rows | all |
-| `llmx_conv_ring_parts`<br>`llmx_conv_ring_sum`<br>`llmx_conv_ring_mix4` | build | the ring split by rows, or joined with the sum or the mix beside it | all |
 
 ### MoE: routing and combining
 

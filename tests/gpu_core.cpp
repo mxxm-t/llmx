@@ -1780,6 +1780,22 @@ int main(int argc, char** argv) {
             b.group_rms_norm({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 1, 2, 256, 1e-6f, {}, {}, {WeightView{quant::GGML_TYPE_F32, {fw.get(), 0}}, {fy.get(), 0}, 64, Dtype::f16});
         };
         takes("a grouped norm of one row into an F32 product", normed_product, "normed_product:0", "llmx_matmul_normed_f32", "llmx_group_rms_norm");
+        // The norms and rotary positions of q and k with the KV write are one launch, and --kernels generic runs the norm-ropes and then the write.
+        const uint32_t rope_pos[2] = {3, 4};
+        const int32_t rope_block[1] = {0};
+        std::unique_ptr<KVStorage> rope_kv = b.kv_alloc(1, 2, 128, kBlockTokens, KVType::f16, KVType::f16, {}, {}, {}), rope_kv1 = b.kv_alloc(1, 1, 256, kBlockTokens, KVType::f16, KVType::f16, {}, {}, {});
+        const KVView rope_view{rope_kv.get(), rope_block, 1, 0, 2}, rope_view1{rope_kv1.get(), rope_block, 1, 0, 2};
+        const auto rope = [&] {
+            const Backend::RopeArgs r{{w.get(), 0}, {w.get(), 4096}, 64, rope_pos, 1e-6f};
+            b.norm_rope_kv({x.get(), 0}, 512, 4, {w.get(), 0}, {y.get(), 0}, {y.get(), 4096}, 256, 2, {w.get(), 0}, r, 2, 0, &rope_view, 1);
+        };
+        takes("a norm-rope of 2 rows of q and k heads of 128 with the KV write", rope, "rope_kv:0", "llmx_norm_rope_kv", "llmx_norm_rope");
+        const auto rope_aux = [&] {
+            const Backend::NormRopeKvAux a{{y.get(), 0}, {x.get(), 0}, 2048, 512, 4, 256, {w.get(), 0}, {y.get(), 8192}, {y.get(), 16384}, 1, {w.get(), 0},
+                                           {y.get(), 24576}, 2, 128, {w.get(), 0}, {}, 64, 1e-6f, {w.get(), 0}, {w.get(), 4096}, rope_pos, RopeStreams{}};
+            b.norm_rope_kv_aux(a, 2, 0, &rope_view1, 1);
+        };
+        takes("a partial norm-rope of 2 strided rows of q heads of 256 with k, the KV write and 2 indexer heads of 128", rope_aux, "rope_kv_aux:0", "llmx_norm_rope_kv_aux", "llmx_norm_rope");
         // A delta rule of one view of 4 rows takes the short build, and a fused step of one view of 2 rows at one V head of 128, whose whole head gives too few blocks, the V split.
         const StateShape sh{1, 1, 128, 128};
         const size_t E = 256, C = sh.channels(), V = sh.v_heads * sh.v_dim;

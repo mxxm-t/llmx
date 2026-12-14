@@ -5140,7 +5140,7 @@ void sparse_dense_mixed(Backend& g) {
     }
 }
 
-// The fused norm_rope_kv against the base's ops one at a time on the same backend: q, k and both KV sides bit for bit, two sequences after histories, f32 and f16 caches, with and without the norms' weights.
+// The fused norm_rope_kv against its twin under --kernels generic, the base's ops one at a time: q, k and both KV sides bit for bit, two sequences after histories, f32 and f16 caches, with and without the norms' weights.
 void fused_norm_rope_kv(Backend& g) {
     const size_t n_head = 8, n_head_kv = 2, dim = 128, half = dim / 2, qw = n_head * dim, kvw = n_head_kv * dim, ctx = 256;
     const std::vector<float> cosv = row_classes::values(ctx * half, 51), sinv = row_classes::values(ctx * half, 52);
@@ -5175,8 +5175,13 @@ void fused_norm_rope_kv(Backend& g) {
                     for (size_t r = 0; r < pos.size(); ++r) pos[r] = (uint32_t)(hist + r % rows + 7 * (r / rows));
                     const Backend::RopeArgs rope{{cb.get(), 0}, {sb.get(), 0}, half, pos.data(), 1e-6f};
                     const CSlice qn = weighted ? CSlice{qwb.get(), 0} : CSlice{}, kn = weighted ? CSlice{kwb.get(), 0} : CSlice{};
-                    if (fused) g.norm_rope_kv({qb.get(), 0}, qw, n_head, qn, {kb.get(), 0}, {vb.get(), 0}, kvw, n_head_kv, kn, rope, rows * 2, 0, views, 2);
-                    else g.Backend::norm_rope_kv({qb.get(), 0}, qw, n_head, qn, {kb.get(), 0}, {vb.get(), 0}, kvw, n_head_kv, kn, rope, rows * 2, 0, views, 2);
+                    // Under --kernels generic the call, the twin of rope_kv:0, runs the norm-ropes and then the write.
+                    rocm_take_launches(g);
+                    g.generic_kernels(!fused);
+                    g.norm_rope_kv({qb.get(), 0}, qw, n_head, qn, {kb.get(), 0}, {vb.get(), 0}, kvw, n_head_kv, kn, rope, rows * 2, 0, views, 2);
+                    g.generic_kernels(false);
+                    const auto ran = rocm_take_launches(g);
+                    ok = ok && (fused ? ran.size() == 1 && ran.count("llmx_norm_rope_kv") : ran.count("llmx_norm_rope") && ran.count("llmx_kv_write") && !ran.count("llmx_norm_rope_kv"));
                     outs[fused][0] = read(g, *qb, q.size());
                     outs[fused][1] = read(g, *kb, k.size());
                     auto* bs = dynamic_cast<BlockKVStorage*>(st.get());
@@ -5193,7 +5198,7 @@ void fused_norm_rope_kv(Backend& g) {
     require(ok, "the fused norm_rope_kv gives q, k and both KV sides of the ops one at a time, bit for bit");
 }
 
-// Fused norm_rope_kv_aux against the base's separate norm_rope_partial + kv_write + write_aux: bit for bit on Q, K, IQ, KV caches, and auxiliary storage, in one launch.
+// Fused norm_rope_kv_aux against its twin under --kernels generic, the base's separate norm_rope_partial + kv_write + write_aux: bit for bit on Q, K, IQ, KV caches, and auxiliary storage, in one launch.
 void fused_norm_rope_kv_aux(Backend& g) {
     const size_t n_head = 8, n_head_kv = 1, dim = 256, n_head_iq = 4, iq_dim = 128, rope_dim = 64, half = rope_dim / 2, aux_w = 128, ctx = 256;
     const size_t qw = n_head * dim, raw_w = 2 * qw, kvw = n_head_kv * dim, iqw = n_head_iq * iq_dim;
@@ -5229,12 +5234,15 @@ void fused_norm_rope_kv_aux(Backend& g) {
                         {kb.get(), 0}, {vb.get(), 0}, n_head_kv, {kwb.get(), 0},
                         with_iq ? Slice{iqb.get(), 0} : Slice{}, with_iq ? n_head_iq : size_t(0), iq_dim, with_iq ? CSlice{iqwb.get(), 0} : CSlice{},
                         {auxb.get(), 0}, rope_dim, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data(), RopeStreams{}};
+                    // Under --kernels generic the call, the twin of rope_kv_aux:0, runs the norm-ropes and then the write.
                     rocm_take_launches(g);
-                    if (fused) g.norm_rope_kv_aux(arg, total, 0, views, 2);
-                    else g.Backend::norm_rope_kv_aux(arg, total, 0, views, 2);
+                    g.generic_kernels(!fused);
+                    g.norm_rope_kv_aux(arg, total, 0, views, 2);
+                    g.generic_kernels(false);
                     const auto ran = rocm_take_launches(g);
                     if (fused)
                         ok = ok && ran.count("llmx_norm_rope_kv_aux") && ran.at("llmx_norm_rope_kv_aux") == 1 && !ran.count("llmx_norm_rope") && !ran.count("llmx_kv_write");
+                    else ok = ok && ran.count("llmx_norm_rope") && ran.count("llmx_kv_write") && !ran.count("llmx_norm_rope_kv_aux");
                     outs[fused][0] = read(g, *qb, total * qw);
                     outs[fused][1] = read(g, *kb, total * kvw);
                     outs[fused][2] = read(g, *iqb, total * iqw);

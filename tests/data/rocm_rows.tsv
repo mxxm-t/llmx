@@ -336,9 +336,9 @@ size	llmx_q8_0_rows16_1_walk1	gfx906=532
 size	llmx_q8_0_rows16_1_walk2	gfx906=255 gfx908=267 gfx90a=266 gfx942=260 gfx950=260 gfx1030=192 gfx1100=251 gfx1151=251 gfx1201=245
 size	llmx_q8_0_rows16_1_walk3	gfx906=297 gfx908=315 gfx90a=316 gfx942=307 gfx950=307 gfx1030=192 gfx1100=251 gfx1151=251 gfx1201=245
 size	llmx_q8_0_rows16_1_walk5	gfx906=447 gfx908=413 gfx90a=412 gfx942=397 gfx950=397 gfx1030=192 gfx1100=251 gfx1151=251 gfx1201=245
-size	llmx_q8_0_rows16_2_r4	gfx906=730 gfx908=730 gfx90a=793 gfx942=730 gfx950=730 gfx1030=693 gfx1100=769 gfx1151=769 gfx1201=753
-size	llmx_q8_0_rows16_4_r4	gfx906=945 gfx908=994 gfx90a=1049 gfx942=928 gfx950=928 gfx1030=929 gfx1100=983 gfx1151=983 gfx1201=1024
-size	llmx_q8_0_rows16_8_r4	gfx906=1399 gfx908=1528 gfx90a=1584 gfx942=1565 gfx950=1565 gfx1030=1386 gfx1100=1611 gfx1151=1609 gfx1201=1620
+size	llmx_q8_0_rows16_2_r4	gfx906=506 gfx908=730 gfx90a=793 gfx942=730 gfx950=730 gfx1030=693 gfx1100=769 gfx1151=769 gfx1201=753
+size	llmx_q8_0_rows16_4_r4	gfx906=692 gfx908=994 gfx90a=1049 gfx942=928 gfx950=928 gfx1030=929 gfx1100=983 gfx1151=983 gfx1201=1024
+size	llmx_q8_0_rows16_8_r4	gfx906=949 gfx908=1528 gfx90a=1584 gfx942=1565 gfx950=1565 gfx1030=1386 gfx1100=1611 gfx1151=1609 gfx1201=1620
 size	llmx_q8_0_rows8_1_conv	gfx906=864 gfx908=868 gfx90a=857 gfx942=786 gfx950=786 gfx1030=788 gfx1100=844 gfx1151=780 gfx1201=883
 size	llmx_q8_0_rows8_2_r4	gfx906=822 gfx908=736 gfx90a=730 gfx942=673 gfx950=673 gfx1030=634 gfx1100=663 gfx1151=663 gfx1201=645
 size	llmx_q8_0_rows8_4_r4	gfx906=788 gfx908=848 gfx90a=915 gfx942=840 gfx950=840 gfx1030=759 gfx1100=761 gfx1151=761 gfx1201=804
@@ -1133,6 +1133,7 @@ dot	llmx_q8_0_rows16_1_walk3	gfx906
 dot	llmx_q8_0_rows16_1_walk3_pair	gfx906
 dot	llmx_q8_0_rows16_1_walk5	gfx906
 dot	llmx_q8_0_rows16_1_walk5_pair	gfx906
+dot	llmx_q8_0_rows16_2_r4	gfx906
 dot	llmx_q8_0_rows16_4	gfx906
 dot	llmx_q8_0_rows16_4_r4	gfx906
 dot	llmx_q8_0_rows16_8	gfx906
@@ -1151,7 +1152,6 @@ plain	llmx_q8_0_routed8	gfx906
 plain	llmx_q8_0_rows16_1	gfx906
 plain	llmx_q8_0_rows16_1_conv	gfx906
 plain	llmx_q8_0_rows16_2	gfx906
-plain	llmx_q8_0_rows16_2_r4	gfx906
 plain	llmx_q8_0_rows8_1	gfx906
 plain	llmx_q8_0_rows8_1_conv	gfx906
 plain	llmx_q8_0_rows8_2	gfx906

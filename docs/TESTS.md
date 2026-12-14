@@ -648,6 +648,11 @@ Its `tile_checks` holds a BF16 prompt at f16 to the exact rows and F32's bits by
 A plan table with a row past the list's last line for its op fails too (`rocm_row_at`), so a row added without its line does not pass.
 The one-column Q8_0 rows run their calls as one int8 product of one input row (`rows_half`, `rows_steps`), with the outputs that set `kTwoRowOutputs` on every profile at 4096 and clear it at 2048 or fewer, and the 16-bit walk row (`rows_place:3`) at each of its 2, 3 and 5 passes and a call of eight rows a wave.
 The exact column rows (`exact_columns`, a row a type) run their calls as one exact product of 2, 4 and 33 rows at f32, and the column group's rows (`dense_group:1` to `:3`) one group of two projections of those rows, F8_E4M3's under a scale grid; each call states `kColumnsUpto`, and the run raises the profile's `exact_cols_upto` to the call's rows, as `exact_rows` does, so the many-row build runs on an MI50, whose profile stops at 4.
+For block-int16 Q8_0, the column tests also exercise every width from two to eight just below, at and just above the four-row threshold.
+They check the recorded rule, the actual kernel, output guards and exact agreement with a separate product per column and with the generic build.
+The `rows_columns:3` case also names all three four-row kernels in the gfx906 dot module. The ISA test rejects register spills or private scratch in any of them.
+Compile-time checks cover the last aligned input width that fits a 32-bit offset and the first that overflows for each group.
+
 The wide Q8_0 block-int16 test compares 9 through 16 columns with the generic two-row product at the four-row threshold.
 At both ends it also checks one row below and above the threshold, the output guard, kernel names and plan counts.
 The paired routed test checks the two-entry group, the fallback count without grouping and at wider groups, unequal projections and widths beside 2048.

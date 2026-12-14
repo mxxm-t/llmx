@@ -362,6 +362,13 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
 - **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 
+## Q8_0 four-row decode for two to eight columns (2026-12-14)
+
+- **Goal:** Keep the file layout and all 16 activation bits while reducing register use in ROCm decode.
+- **Done:** The gfx906 dot module uses two byte planes in registers. MI50 twin tests covered the dispatch boundaries and output tails. The new ISA check caught scalar spills at all three widths on main and found none on the combined build. The combined MI50 plan and twin checks passed. Stock HTTP replies and greedy token IDs matched.
+- **Left:** Run the landing checks with grouped experts and wide rows on current main, including drafted verification, device and CPU IDs and first-token latency. See DEVICE-TUNING.md for the separate and combined measurements.
+- **Gotchas:** Aggregate throughput rose 8.45% at four Qwen4 requests and 13.57% at twelve Qwen3-8B requests in the combined screen. First-token latency rose from 225 to 254 ms in the latter. The single-request and higher concurrency results need separate interpretation.
+
 ## Q8_0 grouped experts and wide rows (2026-12-14, perf/q8-decode-group-194)
 
 - **Goal:** Route the grouped and wide Q8_0 kernels through the kernel plan and keep their generic twins.

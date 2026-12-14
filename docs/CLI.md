@@ -814,8 +814,9 @@ The correctness tools use the first two to select their precision bound; the sta
 Numerical stdout is unchanged.
 
 A device's kernel plan record (`docs/src/backends-gpu.md`, Kernel selection) holds `live`, the plan's rows live on the device as `op:rule` (`prompt_tile:4`), `took`, the calls each row took, `launches`, each row's launches as `op:rule kernel` (`hyper_mix:1 llmx_hc_mix_q8c`), and `fallbacks`, the calls a set or fused op would have taken and could not, by kind.
-The kinds are `set_row_major`, `set_wide`, `hc_resident`, `repack_memory`, `copy_memory`, `conv_resident`, a ring convolution whose grid could not take its pending whole sum, `look_miss`, an expert lookup that gave its step back to the cache's step, and `pair_group`.
-A paired expert product needs a group of two entries. If grouping is off or the group is wider, `pair_group` counts the ordinary product.
+The kinds are `set_row_major`, `set_wide`, `hc_resident`, `repack_memory`, `copy_memory`, `conv_resident`, a ring convolution whose grid could not take its pending whole sum, `look_miss`, an expert lookup that gave its step back to the cache's step, `pair_group` and `row_offset`.
+If grouping is off or the group exceeds two entries, `pair_group` counts the ordinary product.
+When a Q8_0 column group exceeds the four-row kernel's offset range, `row_offset` counts the two-row product.
 The counts cover the work since the model loaded, a draft model's on the same device included.
 
 A ROCm or CUDA device names its live rows by default and none under `--kernels generic`; the CPU and Vulkan have no plan, so their records are empty.

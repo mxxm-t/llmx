@@ -1795,7 +1795,7 @@ struct Bits {
         return acc[0];
     }
 
-    // A Q8_0 int8 decode call of 2 to 128 columns against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
+    // A Q8_0 decode call of 2 to 128 columns at int8 or 2 to 8 at block-int16 against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
     // The build each column count and output count takes is listed in docs/TESTS.md (backend-rocm).
     void q8_columns_bits_at(Backend& g, size_t nin) {
         const uint32_t waves = profile_of(g).row_four_waves_per_cu, waves_narrow = profile_of(g).row_four_waves_narrow;
@@ -1815,26 +1815,50 @@ struct Bits {
         const std::vector<float> fill(big * most, -12345.0f);
         auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(big * most * 4);
         // One call's Q8_0 kernels by name, its output past its columns, and every column against the one-column call.
-        const auto call = [&](size_t n, size_t cols, const std::string& what) {
+        const auto call = [&](size_t n, size_t cols, const std::string& what, Dtype dtype = Dtype::int8) {
             const RowRun rr{cols, 1};
             g.write(*yb, 0, fill.data(), n * most * 4);
             launches(g);
-            g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&rr, 1}, Dtype::int8);
+            (void)g.take_kernel_paths();
+            g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&rr, 1}, dtype);
             std::map<std::string, size_t> ran;
             for (const auto& [k, v] : launches(g))
                 if (k.rfind("llmx_q8_0", 0) == 0) ran[k] = v;
+            if (dtype == Dtype::f16) {
+                const auto record = g.take_kernel_paths();
+                const bool four = n >= edge;
+                const std::string name = "llmx_q8_0_rows16_" + std::to_string(cols <= 2 ? 2 : cols <= 4 ? 4 : 8) + (four ? "_r4" : "");
+                require(ran.size() == 1 && ran.count(name) && ran.at(name) == 1, what + ": runs " + name);
+                require(four ? record.launches == std::map<std::string, size_t>{{"rows_columns:3 " + name, 1}} : record.launches.empty(),
+                        what + ": four-row rule at the output threshold");
+            }
             const std::vector<float> y = read(g, *yb, n * most);
             require(std::memcmp(y.data() + n * cols, fill.data(), n * (most - cols) * 4) == 0, what + ": the output past its columns unchanged");
+            if (dtype == Dtype::f16 && n >= edge) {
+                g.generic_kernels(true);
+                g.write(*yb, 0, fill.data(), n * most * 4);
+                launches(g);
+                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&rr, 1}, dtype);
+                const auto generic = launches(g);
+                g.generic_kernels(false);
+                const std::string name = "llmx_q8_0_rows16_" + std::to_string(cols <= 2 ? 2 : cols <= 4 ? 4 : 8);
+                require(generic.count(name) && generic.at(name) == 1, what + ": generic two-row product");
+                const auto ref = read(g, *yb, n * most);
+                require(std::memcmp(y.data(), ref.data(), y.size() * 4) == 0, what + ": matches the two-row product");
+            }
             bool ok = true;
             for (size_t c = 0; c < cols; ++c) {
                 const RowRun one{1, 1};
-                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xs[c].get(), 0}, {yb.get(), 0}, nin, n, 1, {&one, 1}, Dtype::int8);
+                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xs[c].get(), 0}, {yb.get(), 0}, nin, n, 1, {&one, 1}, dtype);
                 const std::vector<float> y1 = read(g, *yb, n);
                 ok = ok && std::memcmp(y1.data(), y.data() + c * n, n * 4) == 0;
             }
             require(ok, what + ": every column the one-column call's bits");
             return ran;
         };
+        for (size_t n : {edge - 1, edge, edge + 1})
+            for (size_t cols = 2; cols <= 8; ++cols)
+                call(n, cols, "Q8_0 block-int16 at " + std::to_string(cols) + " columns and " + std::to_string(n) + " outputs", Dtype::f16);
         // A wide block-int16 product must keep the original two-row build available.
         for (const size_t n : {edge - 1, edge, edge + 1}) {
             for (size_t cols = 9; cols <= 16; ++cols) {

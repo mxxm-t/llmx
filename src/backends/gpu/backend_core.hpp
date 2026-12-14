@@ -760,9 +760,9 @@ public:
         if (Api::module_load(&set_module_, Api::set_module) != Api::kSuccess) set_module_ = nullptr;
         grid_guards();
         dev_.profile = profile_for(dev_.caps);
-        // The prompt tiles and the row builds of four columns and more take the dot where there is one; the narrower quarter-layout builds measured faster on the plain module (docs/STATUS.md, ROCm wide decode rows).
+        // The two-column four-row block-int16 kernel also takes the dot module for its byte planes. The other narrow rows keep the plain module.
         for (size_t k = 0; k < kKernels; ++k) {
-            const bool plain = k == kRows16x1 || k == kRows16x2 || k == kRows16x2r4 || k == kRows8x1 || k == kRows8x2 || k == kRows8x2r4 || k == kTileReduce ||
+            const bool plain = k == kRows16x1 || k == kRows16x2 || k == kRows8x1 || k == kRows8x2 || k == kRows8x2r4 || k == kTileReduce ||
                                k == kRouted16 || k == kRouted8 || k == kRows16x1Conv || k == kRows8x1Conv;
             const typename Api::Module m = k < kRows16x1 ? module_ : !plain && dot_module_ ? dot_module_ : int16_module_;
             // The fused moe_step's products are in the dot module alone; without it every step runs the base's ops.
@@ -7335,7 +7335,17 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             const uint16_t flags = (form ? gpu_plan::kInt8 : 0) | (rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4 ? gpu_plan::kFourRowOutputs : 0);
             const Ruled r = ask(gpu_plan::Op::rows_columns, kColumnBuildRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, rows, flags});
             if (r.pick == gpu_plan::Pick::q8_half_wide) rb = {kHalfWide[std::max<size_t>(rows, 11) - 11], kQ8Twins.two_rows[2][4], r};
-            if (r.pick == gpu_plan::Pick::q8_four_rows) rb = {rk.four[form][build], 4, r};
+            if (r.pick == gpu_plan::Pick::q8_four_rows) {
+                // In the dot module the four-row build addresses up to 2^build columns of 16-bit values with 32-bit offsets.
+                constexpr auto fits = [](size_t width, int b) { return width <= 0xffffffffu / (2u << b); };
+                static_assert(fits((1u << 30) - 32, 1) && !fits(1u << 30, 1));
+                static_assert(fits((1u << 29) - 32, 2) && !fits(1u << 29, 2));
+                static_assert(fits((1u << 28) - 32, 3) && !fits(1u << 28, 3));
+                if (!form && build <= 3 && dot_module_ && !fits(nin, build))
+                    fell_back(Fallback::row_offset, [] { return std::string("Q8_0 columns exceed the buffer offsets, using the two-row product"); });
+                else
+                    rb = {rk.four[form][build], 4, r};
+            }
         }
         if (rb.kernel == kKernels) rb = {rk.two[form][build], rk.two_rows[form][build]};
         const size_t per = block_rows(rb.kernel, rb.rows, row_cluster(rk, nin), nin, total, &rb.rule);
@@ -7790,8 +7800,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>

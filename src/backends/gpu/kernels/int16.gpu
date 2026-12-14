@@ -133,20 +133,20 @@ __device__ inline void store_sum(const Row (&r)[R], float s, int j, int c, bool 
         }
 }
 // The R * C sums of a wave's rows o to o + R - 1 and its columns by one transposed tree, each written by its own lane; a column past the call or a row past the end is summed and not stored.
-template <int R, int C, bool Split = false, typename M = Cols>
+template <int R, int C, bool Adjacent = false, typename M = Cols>
 __device__ inline void store_sums(float (&acc)[R][C], const Row (&r)[R], int lane, unsigned long long o, const RowCall& rc, int ncols, int add, const M& m = M{}) {
     const auto total = rc.total;
     float v[R * C];
 #pragma unroll
     for (int j = 0; j < R; ++j)
 #pragma unroll
-        for (int c = 0; c < C; ++c) v[Split ? c * R + j : j * C + c] = acc[j][c];
+        for (int c = 0; c < C; ++c) v[Adjacent ? c * R + j : j * C + c] = acc[j][c];
     // A target that may run 32-lane waves sums a 64-value build in parts of 32, each sum keeping the one tree's bits; gfx9 runs only 64-lane waves, so it keeps one tree, decided at compile time so no dead path holds registers.
     constexpr int NV = R * C, NP = NV < 32 ? NV : 32;
     if constexpr (kWave64 || NV <= 32) {
         int k;
         const float s = wave_sums<NV>(v, lane, k);
-        if constexpr (Split) {
+        if constexpr (Adjacent) {
             // Adjacent writers store adjacent output rows. Resolve just their destinations after the reduction.
             const int j = k % R, c = k / R;
             if (lane % (warpSize / NV) == 0 && c < ncols && o + j < total) {
@@ -199,6 +199,12 @@ __device__ __forceinline__ int plane_dot(int w0, int w1, const XPlanes& p) {
 // With R rows each twin load serves every row and a row keeps its lanes and its order, so it has the bits of the one-row build (docs/STATUS.md, ROCm F16 decode rows).
 template <int C, typename QT, int R, int G, typename M = Cols, bool Split = false>
 __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}, unsigned long long block = 0) {
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+    constexpr bool adjacent = !Split && sizeof(QT) == 2 && R == 4 && (C == 2 || C == 4 || C == 8);
+#else
+    constexpr bool adjacent = false;
+#endif
+    // rows_build checks that the column group fits in the buffer offsets.
     const int lanes = warpSize, lane = threadIdx.x % lanes;
     const unsigned long long blocks = nin / 32, waves = (unsigned long long)gridDim.x * (kThreads / lanes);
     // A wave takes rows o, o + R * waves, ...: the host launches a wave for R rows, and this loop form measured four times faster than an early return on rows of 2048 and 4096 (docs/STATUS.md, ROCm step 3).
@@ -246,6 +252,15 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
             unsigned short sw[R], pw[R][4];
 #pragma unroll
             for (int j = 0; j < R; ++j) {
+                if constexpr (adjacent) {
+                    const auto base = gpu_base(r[j].w);
+                    const unsigned at = ko * kQ8;
+                    unsigned short scale[1];
+                    gpu_based_load(base, 0, at, scale);
+                    sw[j] = scale[0];
+                    gpu_based_load(base, 0, at + 2 + part * 8, pw[j]);
+                    continue;
+                }
                 const unsigned char* block = r[j].w + k * kQ8;
                 sw[j] = *(const unsigned short*)block;
                 const unsigned short* wp = (const unsigned short*)(block + 2 + part * 8);
@@ -261,6 +276,13 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
                     // A build wider than its group takes one 32-bit lane offset for every column, where a pointer a column held it to one wave a SIMD.
                     // The narrower builds measured faster with a pointer a column (docs/STATUS.md, ROCm wide decode rows).
                     const unsigned long long col = m.x(g + c < ncols ? g + c : 0) * blocks;
+                    if constexpr (adjacent) {
+                        float scale[1];
+                        gpu_based_load(gpu_base(q), (unsigned)col * 64, xo * 2, xw[c]);
+                        gpu_based_load(gpu_base(dx), (unsigned)col * 4, ko * 4, scale);
+                        xd[c] = scale[0];
+                        continue;
+                    }
                     const QT* qc = C > G ? q + col * 32 : q + (col + k) * 32 + part * 8;
                     const unsigned off = C > G ? xo : 0;
                     if constexpr (NW == 4) {
@@ -276,10 +298,22 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
             // The weights as the twin's words, packed once for every column: four words of two 16-bit values, or two of four 8-bit values.
             float dw[R];
             int ww[R][NW];
+#if GPU_DOT4 && GPU_WAVE == 64
+            int offset[R];
+            constexpr int bias = (int)0x80808080u;
+#endif
             const auto unpack = [&] {
 #pragma unroll
                 for (int j = 0; j < R; ++j) {
                     dw[j] = __half2float(__ushort_as_half(sw[j]));
+#if GPU_DOT4 && GPU_WAVE == 64
+                    if constexpr (adjacent) {
+                        ww[j][0] = (int)(pw[j][0] | ((unsigned)pw[j][1] << 16));
+                        ww[j][1] = (int)(pw[j][2] | ((unsigned)pw[j][3] << 16));
+                        offset[j] = -dot4_i8(ww[j][1], bias, dot4_i8(ww[j][0], bias, 0));
+                        continue;
+                    }
+#endif
 #pragma unroll
                     for (int i = 0; i < 4; ++i) {
                         const unsigned short pair = pw[j][i];
@@ -310,16 +344,27 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
                     for (int j = 0; j < R; ++j) {
                         // The integer sum is exact, so the word dots give the bits of any order.
                         int isum = 0;
+#if GPU_DOT4 && GPU_WAVE == 64
+                        if constexpr (adjacent) {
+                            // Center the low bytes and restore their shared offset in the integer dot.
+                            const auto x = x_bytes(int4{xw[c][0], xw[c][1], xw[c][2], xw[c][3]});
+                            const int hi = dot4_i8(ww[j][1], x.h1, dot4_i8(ww[j][0], x.h0, 0));
+                            const int lo = dot4_i8(ww[j][1], (int)x.l1 ^ bias, dot4_i8(ww[j][0], (int)x.l0 ^ bias, offset[j]));
+                            isum = hi * 256 + lo;
+                        } else
+#endif
+                        {
 #pragma unroll
-                        for (int i = 0; i < NW; ++i) isum = word_dot(ww[j][i], xw[c][i], isum, QT(0));
+                            for (int i = 0; i < NW; ++i) isum = word_dot(ww[j][i], xw[c][i], isum, QT(0));
+                        }
                         acc[j][g + c] = fmaf(dw[j] * xd[c], (float)isum, acc[j][g + c]);
                     }
                 // A group's loads wait for the group before it, which holds a wide build's registers to one group's twin.
                 if constexpr (C > G) schedule_barrier();
             }
         }
-        store_sums<R, C, Split>(acc, r, lane, o, rc, ncols, add, m);
-        if constexpr (Split) break;   // rows_launch covers the full output in grid X
+        store_sums<R, C, Split || adjacent>(acc, r, lane, o, rc, ncols, add, m);
+        if constexpr (Split || adjacent) break;   // rows_launch covers the full output in grid X
     }
 }
 

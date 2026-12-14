@@ -19,6 +19,83 @@ D:N is line N of the maintainers' shared development log, A:N line N of its arch
 A bare stream name such as keff33 is that stream's directory there (its `handoff.md` and `out/`); a hex string is an llmx commit.
 Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a measured read ceiling.
 
+### Q8_0 file rows with two to eight columns on MI50 (2026-12-14)
+
+Split each 16-bit activation into a signed high byte and a low byte
+centered on zero. For each group of eight weights, add 128 times their
+sum to the low dot and 256 times the high dot. This retains the integer
+sum exactly. The four output rows share each activation read and
+adjacent lanes write adjacent rows. At two columns the original kernel
+came from the plain module. Using its dot build as the control instead
+would measure a path the runtime skipped.
+
+These are estimated microseconds of dense products per device for
+Qwen4-35B-A3B Q8_0 at tensor width two on MI50 with ROCm 7.2.1.
+Sum 30, 10 and 40 times the graph medians at 4096+2048, 4096+256+256
+and 2048 output rows, all with 2048 inputs. The estimates include
+activation preparation. They exclude the rest of the model.
+
+| Columns | Original | Two planes in the kernel | Packed weights and prepared planes |
+| ---: | ---: | ---: | ---: |
+| 2 | 1713 | 1518 | 1458 |
+| 4 | 2284 | 1828 | 1718 |
+| 8 | 3371 | 2606 | 2500 |
+
+The three compiled kernels matched the timed versions byte for byte.
+In the dot module all 888 other kernel entry points kept their
+instructions after resolving table addresses. The original two-column
+figures below are from the plain module the runtime actually used.
+
+| Columns | Vector registers, original / trial | Scalar spills, original / trial | Kernel bytes, original / trial |
+| ---: | ---: | ---: | ---: |
+| 2 | 79 / 48 | 8 / 0 | 3816 / 2492 |
+| 4 | 102 / 78 | 8 / 0 | 4732 / 3376 |
+| 8 | 105 / 81 | 65 / 0 | 7924 / 5044 |
+
+The packed experiment also changes the weight layout and its readers.
+The file-layout version keeps the existing model, memory and loader.
+
+### HTTP throughput with two byte planes (2026-12-14)
+
+Two MI50s, ROCm tensor width 2, Q8_0, f16, no drafter. Each row gives aggregate output tok/s including prefill and HTTP through the final reply.
+The server ran the baseline, trial and layout control in that order, then in reverse. Each request generated 64 tokens.
+The three builds shared the pending kernel plan before the unrelated stream vectorization change was removed from the landing stack. These are development results.
+The layout control perturbs the baseline's code layout without changing the product.
+The band is the larger of the layout effect and the largest difference between repeats of the same build.
+
+| Model | Prompt tokens | Requests | Base | Trial | Layout | Change | Band |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B | 16 | 1 | 81.23 | 79.73 | 79.32 | -1.85% | 4.80% |
+| Qwen4-35B-A3B | 16 | 2 | 120.02 | 127.21 | 117.09 | +5.99% | 2.44% |
+| Qwen4-35B-A3B | 16 | 4 | 183.38 | 196.40 | 181.95 | +7.10% | 2.70% |
+| Qwen4-35B-A3B | 16 | 8 | 240.87 | 262.95 | 239.99 | +9.17% | 4.45% |
+
+Replies and native token IDs matched. All runs are included.
+Qwen4-35B-A3B had 172 CPU and 178 I/O pressure flags across 185 samples. Raw evidence SHA256: 0a691baa945e004ccdb7cd6768bbc906dcf73f24bbd97cb2968c215316579ab6.
+The gain exceeded the band for two, four and eight requests. One request was slower inside the band.
+These are development comparisons under load. They do not establish parity with a reference runtime.
+
+### Q8_0 four-row register check on gfx906 (2026-12-14)
+
+The earlier timings above compare the modules actually selected. At two
+columns the earlier dispatch used the plain module. The ISA check reads
+the dot module at all three widths, even on the earlier build. Its metadata
+therefore differs in the first column count. The dot objects from main
+412e7f47b and grouped 1125b2c03 have the same baseline counts.
+The combined trial is 6a77b4f36.
+
+| Columns | Scalar spills before / after | Vector registers before / after | Code bytes before / after |
+| --- | --- | --- | --- |
+| 2 | 10 / 0 | 75 / 48 | 3792 / 2492 |
+| 4 | 8 / 0 | 102 / 78 | 4732 / 3376 |
+| 8 | 65 / 0 | 105 / 81 | 7924 / 5044 |
+
+All three trial kernels have zero scratch and zero vector spills.
+In this larger build, 997 of 1000 kernels in the grouped dot object
+match the combined trial after resolving table addresses.
+These checks cover the compiled kernels. The HTTP comparison below
+includes the grouped expert and wide products as well.
+
 ### HTTP throughput with grouped experts and wide rows (2026-12-14)
 
 Two MI50s, ROCm tensor width 2, Q8_0, f16, no drafter. Each row gives aggregate output tok/s including prefill and HTTP through the final reply.
@@ -2831,3 +2908,65 @@ With a 96k prefix, the saving is about 1.0 to 1.4 ms a round, so 2.5 to 3.5% of 
 At the same cut, under half of the Chinese and Russian tokens can be drafted, so drafting in those languages would collapse.
 No prefix of ids serves every language, because the extension past id 151643 holds Cyrillic and other scripts while Chinese sits between 64k and 151k.
 A subset chosen by frequency and carried with the drafter would avoid that, but it needs a new GGUF key and a corpus for a gain inside the band, so it is not built.
+
+### Combined Q8_0 row kernels in serve (2026-12-14)
+
+This screen measures the grouped experts, wide rows and narrow two-plane
+products together. All three builds ran the same ROCm TP2 server with
+F16 activations on two MI50 cards. Qwen4 used host lookup and a microbatch
+of 128. No drafter ran. For each model the six launches ran main, trial,
+layout, layout, trial and main in that order. Each request generated 64
+tokens. The HTTP output hashes and native greedy token IDs matched in all
+three builds. These checks do not replace the HF or reference speed gates.
+
+Throughput includes prompt processing. The last column gives the change
+against main and the noise band, the larger of repeat variation and
+the effect of changing the code layout on main. A signal needs both a
+gain above this band and wins against both paired main runs.
+
+| Model | Input | Requests | Main tok/s | Trial tok/s | Layout tok/s | Change / band |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen4-35B | 16 | 1 | 83.99 | 85.80 | 84.87 | +2.15% / 1.59% |
+| Qwen4-35B | 16 | 2 | 124.93 | 128.46 | 123.66 | +2.82% / 3.89% |
+| Qwen4-35B | 16 | 4 | 191.38 | 207.55 | 183.09 | +8.45% / 4.34% |
+| Qwen4-35B | 16 | 8 | 254.24 | 257.94 | 249.94 | +1.46% / 4.24% |
+| Qwen4-35B | 16 | 16 | 267.83 | 285.63 | 279.93 | +6.64% / 4.52% |
+| Qwen4-35B | 16384 | 1 | 4.30 | 4.30 | 4.32 | -0.12% / 0.42% |
+| Qwen3-8B | 16 | 12 | 309.11 | 351.05 | 301.98 | +13.57% / 2.31% |
+
+Qwen4 cleared this screen at one, four and 16 short requests. Two and
+eight requests were inconclusive. The long prompt changed little.
+The dense model gained throughput but its first token took 254 ms
+against 225 ms on main and 362 ms on the layout control. At eight
+requests Qwen4 took 211 ms against 176 and 186 ms. Keep these delays
+visible when deciding which paths to enable.
+
+The eight-request case shows why the HTTP result matters. For each of
+the six bursts per build, select the request with the longest reported
+time from queuing through generation. Compare the means in ms.
+
+| Build | Queue through first token | Generation | Burst wall | Full-width passes in the last eight per burst |
+| --- | ---: | ---: | ---: | ---: |
+| Main | 324.72 | 1694.91 | 2020.51 | 28 / 48 |
+| Trial | 471.31 | 1516.02 | 1988.08 | 3 / 48 |
+| Layout | 384.79 | 1669.07 | 2054.65 | 18 / 48 |
+
+Generation took 179 ms less on average in this comparison. Time to the first
+token was 147 ms longer. The mean wall time fell by 32 ms. All eight
+requests had the same prompt length and the client released them within
+0.23 ms in every burst. The server finished their prompts at different
+times. Only three of the trial's last 48 sampled passes carried all eight
+decode rows. This count covers the tails alone. The timings do not tell
+us whether the kernels caused the difference in scheduling.
+
+The Qwen4 run on renderD128 and renderD129 flagged CPU pressure above
+10 percent in 23 of 193 samples and IO pressure in 129. The dense run
+on renderD134 and renderD135 flagged 6 and 9 of 32 respectively. Every
+sample stayed in the report. The timing archives start with
+e51e77d1e5c97e86 and 40d0712d8d696fb7 respectively.
+
+| Build | Revision | Binary SHA256 |
+| --- | --- | --- |
+| base | 412e7f47b110 | 401d840e7687d019f654d499e70ae1f92ef68d72e6a8958db13b8f4f38c3e671 |
+| trial | 6a77b4f36707 | 4e39af02bf42b19c40dafb61036360442909f58a572c0513bd6fa7a5ddd145e6 |
+| layout | 2f1a8e6e0ba3 | 5d1211754151ab8908534f4f364d56a3e90c35f9e062e905a8446ae65fb220fe |

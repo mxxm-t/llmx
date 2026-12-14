@@ -166,16 +166,35 @@
                   </select>
                   <button type="button" id="chat-settings-toggle" class="icon" data-action="settings" aria-controls="panel-settings" aria-expanded="false" aria-label="Conversation settings" title="Conversation settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h10m4 0h4M3 17h3m4 0h11M17 4v6M7 14v6"/></svg></button>
                 </div>
-                <button id="send" type="submit" class="send-button" aria-label="Send message">
-                  <svg viewBox="0 0 24 24">
-                    <path d="M12 19V5m-6 6 6-6 6 6"/>
-                  </svg>
-                </button>
-                <button id="stop" type="button" class="send-button stop-button" data-action="stop" aria-label="Stop generation" hidden>
-                  <svg viewBox="0 0 24 24">
-                    <rect x="7" y="7" width="10" height="10" rx="1"/>
-                  </svg>
-                </button>
+                <div class="composer-actions">
+                  <button id="context-meter" type="button" aria-label="Last reported context unavailable" aria-expanded="false" aria-controls="context-details" hidden>
+                    <svg class="context-ring" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9.5"/>
+                      <circle id="context-fill" cx="12" cy="12" r="9.5" pathLength="100" transform="rotate(-90 12 12)"/>
+                    </svg>
+                    <span id="context-shift-cue" aria-hidden="true" hidden>!</span>
+                  </button>
+                  <section id="context-details" aria-labelledby="context-heading" tabindex="0" hidden>
+                    <h2 id="context-heading">Last reported context</h2>
+                    <p id="context-reading" role="status">No context reported for this branch and model.</p>
+                    <p id="context-reuse" hidden></p>
+                    <div id="context-shift" hidden>
+                      <h3>Context shifted</h3>
+                      <dl id="context-drops"></dl>
+                      <p id="context-marker" hidden></p>
+                    </div>
+                  </section>
+                  <button id="send" type="submit" class="send-button" aria-label="Send message">
+                    <svg viewBox="0 0 24 24">
+                      <path d="M12 19V5m-6 6 6-6 6 6"/>
+                    </svg>
+                  </button>
+                  <button id="stop" type="button" class="send-button stop-button" data-action="stop" aria-label="Stop generation" hidden>
+                    <svg viewBox="0 0 24 24">
+                      <rect x="7" y="7" width="10" height="10" rx="1"/>
+                    </svg>
+                  </button>
+                </div>
               </div>
             </form>
             <div class="landing-tools">

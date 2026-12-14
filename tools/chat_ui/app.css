@@ -478,6 +478,7 @@ kbd {
 }
 .chat-stage:has(#welcome:not([hidden])) .composer-caption { display:none }
 .composer {
+  position:relative;
   border:1px solid var(--line);
   border-radius:6px;
   background:var(--card-background)
@@ -566,6 +567,72 @@ kbd {
   height:13px;
   width:1px;
   background:var(--border)
+}
+.composer-actions {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex:none
+}
+#context-meter {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  padding:0;
+  border-radius:6px;
+  color:var(--cyan)
+}
+#context-meter:hover,#context-meter[aria-expanded=true] { background:var(--brand-bg) }
+#context-meter:focus-visible { outline-offset:1px }
+.context-ring {
+  width:24px;
+  height:24px;
+  stroke-width:2.5;
+  stroke-linecap:butt
+}
+.context-ring circle:first-child { stroke:var(--muted); opacity:.45 }
+#context-meter:not([data-reported]) .context-ring circle:first-child { stroke-dasharray:3 3 }
+#context-meter:not([data-reported]) #context-fill { display:none }
+.context-ring,#context-shift-cue { grid-area:1 / 1 }
+#context-shift-cue {
+  color:var(--amber);
+  font-size:12px;
+  font-weight:750;
+  line-height:14px
+}
+#context-details {
+  position:absolute;
+  z-index:3;
+  right:5px;
+  bottom:calc(100% + 6px);
+  width:min(262px,calc(100% - 10px));
+  max-height:45dvh;
+  overflow:auto;
+  padding:12px 14px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--surface);
+  color:var(--text);
+  box-shadow:0 6px 24px #0003;
+  font-size:12px;
+  line-height:1.45
+}
+#context-details:focus-visible { outline:2px solid var(--accent) }
+#context-heading,#context-shift h3 { margin:0; font-size:12px; font-weight:650 }
+#context-reading,#context-reuse { margin:5px 0 0; color:var(--secondary); font-variant-numeric:tabular-nums }
+#context-shift { margin-top:9px; padding-top:9px; border-top:1px solid var(--border) }
+#context-shift h3 { color:var(--amber) }
+#context-drops { display:grid; grid-template-columns:1fr auto; gap:3px 8px; margin:4px 0 0 }
+#context-drops dd { margin:0; font-variant-numeric:tabular-nums }
+#context-marker { margin:5px 0 0; color:var(--secondary) }
+@media(max-width:720px),(pointer:coarse) {
+  #context-meter { width:44px; height:44px }
+}
+@media(forced-colors:active) {
+  .context-ring { forced-color-adjust:none; color:Highlight }
+  .context-ring circle:first-child { stroke:GrayText; opacity:1 }
 }
 .send-button {
   display:flex;

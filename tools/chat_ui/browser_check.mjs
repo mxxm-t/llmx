@@ -151,6 +151,172 @@ async function holdHistoryRefresh() {
   })()`);
 }
 async function idle() { await wait("document.querySelector('#stop').hidden && !document.querySelector('#send').disabled && document.querySelectorAll('.message.assistant').length>0", 'completed response'); }
+async function checkRequestContext() {
+  const meter = '#context-meter';
+  const open = "!document.querySelector('#context-details').hidden";
+  const absent = "!document.querySelector('#context-meter').hasAttribute('data-reported')";
+  const busy = "!document.querySelector('#stop').hidden";
+  const reading = (tokens, limit) => `document.querySelector('#context-reading').textContent.startsWith((${tokens}).toLocaleString()+' / '+(${limit}).toLocaleString()+' tokens')`;
+  const shift = (drops, messages, replies, atMarker) => evaluate(`{
+    const text = Object.fromEntries([...document.querySelectorAll('#context-drops dt')].map(e=>[e.textContent,e.nextElementSibling.textContent]));
+    !document.querySelector('#context-shift-cue').hidden && !document.querySelector('#context-shift').hidden &&
+      text['Dropped tokens']===(${drops}).toLocaleString() && text['Dropped messages']===(${messages}).toLocaleString() &&
+      text['Reply shifts']===${replies === null ? 'undefined' : `(${replies}).toLocaleString()`} &&
+      document.querySelector('#context-marker').textContent===${JSON.stringify(atMarker ? 'All cuts were at turn boundaries.' : 'At least one cut was inside a turn.')};
+  }`);
+  async function key(key, code) {
+    for (const type of ['keyDown','keyUp']) {
+      await cdp('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,text:type==='keyDown' && key==='Enter' ? '\r' : ''});
+    }
+  }
+  const upstream = process.argv.find(arg=>arg.startsWith('--fixture-upstream=')).slice('--fixture-upstream='.length);
+  async function step() { assert.equal((await fetch(upstream+'/browser-step',{signal:AbortSignal.timeout(4000)})).status,204); }
+  assert.equal(await evaluate("document.querySelector('#context-meter').hidden"), true, 'empty Chat has no context control');
+  await evaluate(`{
+    const Original = window.EventSource;
+    window.contextStreams = [];
+    window.EventSource = function(url, options) {
+      if (url !== '/api/monitor/stream') return new Original(url, options);
+      const stream = new EventTarget();
+      stream.close = () => { stream.closed = true; };
+      contextStreams.push(stream);
+      return stream;
+    };
+    window.meterSample = (id, phase, prefilled, published, reused, age = 0, model = 'qwen3-local') => {
+      const row = {id, phase, prompt_tokens:800, reused_tokens:reused, prefilled_tokens:prefilled, published_tokens:published};
+      const data = {collector_id:'meter', ok:true, last_success:Date.now()/1000-age, interval_s:2, samples:[],
+        latest:{server:{model, request_tokens:4096},requests:{live:{sample_elapsed_ms:1000+published,items:[row]}}}};
+      contextStreams.at(-1).dispatchEvent(new MessageEvent('history',{data:JSON.stringify(data)}));
+    };
+  }`);
+  await send('First context prompt');
+  await wait(`${busy} && ${absent} && document.querySelector('.message.assistant')?.innerText.includes('First branch reply.')`, 'unreported streaming context');
+  await wait('contextStreams.length===1','one shared live stream');
+  for (const sample of ["'meter-one','prefill',75,0,512,60", "'meter-one','prefill',75,0,512,0,'other'"]) {
+    await evaluate('meterSample(' + sample + ')');
+    assert.equal(await evaluate("document.querySelector('.live-metrics').textContent"), 'Live rates unavailable',
+      'the run caption must reject the same stale or unrelated reading as the ring');
+  }
+  for (const sample of ["'other','generate',288,44,512", "'meter-one','generate',288,44,512,60",
+                        "'meter-one','generate',288,44,512,0,'other'", "'meter-one','queued',0,0,0"]) {
+    await evaluate('meterSample(' + sample + ')');
+    assert.equal(await evaluate(absent), true, 'ignore unrelated, stale or unadmitted request');
+  }
+  await pointerClick('[data-action="reply-stats"]');
+  await wait("document.querySelector('#reply-statistics .stats-hint')?.textContent.startsWith('Pinned')", 'pinned before first live sample');
+  await evaluate("window.meterPanel=document.querySelector('#reply-statistics')");
+  const statValues = selector => evaluate(`{
+    const rows = [...document.querySelectorAll('${selector}')];
+    ['Input tokens','Output tokens','Total tokens'].map(label => rows.find(row=>row.firstElementChild.textContent===label)?.lastElementChild.textContent);
+  }`);
+  const panelNumbers = () => statValues('#reply-statistics .stat-row');
+  const branchNumbers = () => statValues('#panel-stats .metric-card');
+  await evaluate("meterSample('meter-one','prefill',128,0,512)");
+  assert.equal(await evaluate(reading(640,4096)),true,'reused prefix plus processed prompt');
+  await evaluate("meterSample('meter-one','generate',288,44,512)");
+  assert.equal(await evaluate(reading(844,4096)),true,'update during reply without another message event');
+  assert.equal(await evaluate("document.querySelector('#context-heading').textContent"), 'Live context');
+  assert.deepEqual(await panelNumbers(), ['800','44','844'], 'pinned statistics follow this request');
+  assert.deepEqual(await branchNumbers(), ['800','44','844'], 'live branch totals');
+  await evaluate("meterPanel.querySelector('.reply-call-metrics').open=true;meterPanel.querySelector('.reply-extra-metrics').open=true");
+  await evaluate("meterSample('meter-one','generate',288,65,512)");
+  assert.deepEqual(await panelNumbers(), ['800','65','865']);
+  assert.equal(await evaluate("JSON.parse(meterPanel.dataset.copy).totals.output"),65);
+  assert.equal(await evaluate("meterPanel.querySelector('.reply-extra-metrics').open"),true);
+  assert.equal(await evaluate(reading(865,4096)),true,'second sample advances');
+  assert.equal(await evaluate("document.querySelector('#context-reuse').textContent"), 'Reused 512 of 800 prompt tokens.');
+  await evaluate("meterSample('other','generate',100,400,700)");
+  assert.equal(await evaluate(absent), true, 'missing request clears live values');
+  assert.equal((await panelNumbers())[1], 'Unavailable', 'lost sample clears live statistics');
+  await evaluate("meterSample('meter-one','generate',800,86,0)");
+  assert.equal(await evaluate("document.querySelector('#context-reuse').textContent"), 'Reused 0 of 800 prompt tokens.');
+  await step(); await idle();
+  await wait(reading(3584,4096),'first reported request context');
+  assert.equal(await evaluate("document.querySelector('#context-heading').textContent"), 'Last reported context');
+  assert.equal(await evaluate("meterPanel===document.querySelector('#reply-statistics') && meterPanel.matches(':popover-open')"), true);
+  assert.equal(await evaluate("JSON.parse(meterPanel.dataset.copy).totals.total"),9999,'final usage supersedes live counts');
+  assert.equal(await evaluate("meterPanel.querySelector('.reply-extra-metrics').open"),true,'keep open details on completion');
+  await pointerClick('[data-action="close-stats"]');
+  await evaluate("document.querySelector('#context-meter').focus()");
+  await key('Enter',13); await wait(open,'keyboard context disclosure');
+  assert.equal(await evaluate("document.querySelector('#context-fill').getAttribute('stroke-dasharray')"),'87.5 100');
+  assert.equal(await shift(96,2,null,true),true,'turn-boundary shift details');
+  assert.equal(await evaluate("document.querySelector('#context-reuse').textContent"), 'Reused 512 of 800 prompt tokens.');
+  const meterClearance = () => evaluate(`{
+    const rect = id => document.querySelector(id).getBoundingClientRect();
+    const ring = rect('.context-ring'), cue = rect('#context-shift-cue');
+    const action = rect(document.querySelector('#send').hidden ? '#stop' : '#send');
+    [rect('#context-details').bottom <= rect('#composer').top,
+     rect('#context-meter').right + 6 <= action.left,
+     cue.left >= ring.left + 3 && cue.right <= ring.right - 3 &&
+     cue.top >= ring.top + 3 && cue.bottom <= ring.bottom - 3];
+  }`);
+  assert.deepEqual(await meterClearance(), [true, true, true], 'details, focus outline and shift cue need space');
+  await screenshot('context-desktop-dark.png');
+  await key('Tab',9);
+  assert.equal(await evaluate('document.activeElement.id'),'context-details');
+  await key('Escape',27);
+  assert.equal(await evaluate(`!(${open}) && document.activeElement.id==='context-meter'`),true,'Escape returns focus to ring');
+
+  await click('.message.assistant [data-action="retry"]');
+  await wait(`${busy} && document.querySelector('.message.assistant')?.innerText.includes('Alternative reply.')`, 'alternative branch streaming');
+  assert.equal(await evaluate(absent),true,'an unreported alternative cannot show its sibling report');
+  await step(); await idle();
+  await wait(reading(0,4096),'reported zero on the alternative branch');
+  assert.equal(await evaluate("document.querySelector('#context-reuse').hidden"), true, 'unknown reuse is not zero');
+  await click('.message.assistant .branch-switch button');
+  await wait(reading(3584,4096),'original branch context restored');
+  const model = id => evaluate(`{const select=document.querySelector('#model');select.value=${JSON.stringify(id)};select.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  await model('a-second-model');
+  assert.equal(await evaluate(absent),true,'different model cannot show a previous model report');
+  await model('qwen3-local');
+  await reloadDocument();
+  await wait(reading(3584,4096),'stored report restored after reload');
+  assert.equal(await shift(96,2,null,true),true,'shift details restored with the reading');
+
+  await evaluate("document.querySelector('#tool-settings input[value=echo]').checked=true");
+  await send('Run the context test tool');
+  await wait(`${reading(2560,4096)} && document.querySelector('.approval button')`,'tool call context at approval');
+  await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:650,deviceScaleFactor:1,mobile:true});
+  await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  await wait("innerWidth===320 && document.documentElement.dataset.compact==='true'",'phone context layout');
+  const {x,y,hit} = await evaluate(`{const e=document.querySelector('${meter}'),r=e.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;({x,y,hit:e.contains(document.elementFromPoint(x,y))})}`);
+  assert.equal(hit,true,'touch can reach the phone context control');
+  const point = {x,y};
+  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await wait(open,'touch context disclosure');
+  assert.equal(await shift(384,3,2,false),true,'reply shifts and non-boundary cut details');
+  for (const theme of ['dark','light']) {
+    await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
+    assert.equal(await evaluate(`{
+      const rect = id=>document.querySelector(id).getBoundingClientRect();
+      const panel = rect('#context-details'), button = rect('#context-meter');
+      document.documentElement.scrollWidth<=innerWidth && panel.left>=0 && panel.right<=innerWidth && panel.top>=0 &&
+        panel.bottom<=button.top && button.width>=44 && button.height>=44 && button.left>=rect('#chat-settings-toggle').right && button.right<=rect('#stop').left;
+    }`),true,`context meter and details fit the ${theme} 320px layout`);
+    assert.deepEqual(await meterClearance(), [true, true, true], 'phone context controls need space');
+    await screenshot(`context-phone-${theme}.png`);
+  }
+  await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+  await pointerClick('#draft');
+  assert.equal(await evaluate(`!(${open})`),true,'outside click closes the disclosure');
+  await click('.approval button');
+  await wait(`${busy} && [...document.querySelectorAll('.message.assistant')].some(m=>m.innerText.includes('Reply after the tool.'))`, 'continuation streaming before its report');
+  assert.equal(await evaluate(reading(2560,4096)),true,'pending tool continuation keeps the last reported request');
+  await step();
+  await wait(`${busy} && ${reading(1280,4096)}`,'new context arrives during the stream');
+  assert.equal(await evaluate("document.querySelector('#context-shift-cue').hidden"),true,'new report clears the previous shift and ignores invalid optional fields');
+  await step(); await idle();
+  await send('Invalid context prompt'); await idle(); await wait(absent,'invalid context is unavailable');
+  await send('Missing context prompt'); await idle();
+  await wait("document.querySelector('.message.assistant:last-of-type')?.innerText.includes('Request without context.') && " + absent, 'usage alone cannot supply context');
+  await pointerClick(meter); await wait(open,'mouse context disclosure');
+  assert.equal(await evaluate("document.querySelector('#context-reading').textContent"),'No context reported for this branch and model.');
+  await click('#chat-home');
+  assert.equal(await evaluate(`!(${open}) && document.querySelector('#context-meter').hidden`),true,'leaving Chat history clears the meter');
+}
 async function upload(selector, filename) { const root = await cdp('DOM.getDocument'); const target = await cdp('DOM.querySelector', {nodeId: root.root.nodeId, selector}); await cdp('DOM.setFileInputFiles', {nodeId: target.nodeId, files: [filename]}); }
 async function uploadMany(selector, files) { const root = await cdp('DOM.getDocument'); const target = await cdp('DOM.querySelector', {nodeId: root.root.nodeId, selector}); await cdp('DOM.setFileInputFiles', {nodeId: target.nodeId, files}); }
 async function screenshot(name) { await delay(240); const result = await cdp('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false}); await writeFile(path.join(artifacts, name), Buffer.from(result.data, 'base64')); }
@@ -2884,6 +3050,10 @@ try {
     await signIn(); await checkLandingContext();
     assert.deepEqual(errors,[], 'home context browser exceptions');
     console.log('PASS: saved context from home, project creation, file selection, missing file, review, deduplication and preserved draft');
+  } else if (process.argv.includes('--request-context-only')) {
+    await signIn(); await checkRequestContext();
+    assert.deepEqual(errors, [], 'request context browser exceptions');
+    console.log('PASS: per-request context, shifts, stream and tool continuation, branch and model isolation, reload, keyboard and phone touch');
   } else if (process.argv.includes('--workflow-only')) {
     await signIn();
     await send('Browser workflow prompt');
@@ -3452,7 +3622,7 @@ try {
     };
     window.healthSample = (clock, phase, prefilled, published, present = true, ok = true) => {
       const item = {id:'r-browser-1',phase,prompt_tokens:200,reused_tokens:0,prefilled_tokens:prefilled,published_tokens:published};
-      const data = {collector_id:'browser-collector',ok,interval_s:2,samples:[],latest:{requests:{live:{sample_elapsed_ms:clock,items:present?[item]:[]}}}};
+      const data = {collector_id:'browser-collector',ok,interval_s:2,last_success:Date.now()/1000,samples:[],latest:{server:{model:'qwen3-local',request_tokens:8192},requests:{live:{sample_elapsed_ms:clock,items:present?[item]:[]}}}};
       window.healthStreams.at(-1).dispatchEvent(new MessageEvent('history',{data:JSON.stringify(data)}));
     };
   }`);
@@ -3505,7 +3675,11 @@ try {
   await evaluate("window.dispatchEvent(new Event('resize'))");
   await pointerClick('[data-action="reply-stats"]');
   await wait("document.querySelector('#reply-statistics .stats-hint')?.textContent.startsWith('Pinned')", 'pin statistics during generation');
+  assert.equal(await evaluate("document.querySelector('#reply-statistics .stat-row strong').textContent"), '200', 'opening the pinned panel omitted the current input count');
+  await evaluate("healthSample(13000,'generate',200,100,false)");
   assert.equal(await evaluate("document.querySelector('#reply-statistics .stat-row strong').textContent"), 'Unavailable', 'unreported live usage invented a zero');
+  await evaluate("healthSample(14000,'generate',200,110)");
+  assert.equal(await evaluate("document.querySelector('#reply-statistics .stat-row strong').textContent"), '200', 'the pinned panel did not recover when the row returned');
   await evaluate("window.__pinnedStats=document.querySelector('#reply-statistics');const range=document.createRange();range.selectNodeContents(__pinnedStats.querySelector('.stat-row'));getSelection().removeAllRanges();getSelection().addRange(range)");
   assert.equal((await fetch(upstreamFixture + '/browser-step')).status, 204);
   await wait("document.querySelector('.reasoning .markdown').textContent.includes('Compare the options.')", 'statistics survives streamed reasoning');

@@ -1,5 +1,18 @@
 # llmx - Development Status
 
+## Chat request context meter (2026-12-14, branch feat/xdev-chat-context-dec14 on bd8fc268e)
+
+- **Goal.** Put the active branch's live and final context counts beside the Chat composer, with accessible details for the usage and any server-reported shift.
+- **Done.** Added the composer ring and its keyboard, pointer and touch disclosure. It reads the current request from the shared Monitor stream and the final counts from the saved model call, checking the request and model before displaying them.
+- **Verification.** Windows Chrome passed six selected Chat checks, including report replay, alternate branches and models, streaming tool continuation and the 320 px layouts in both themes. The hosted Chat workspace suite includes the focused check. Node syntax and the source dead-code gate passed locally.
+- **Visual check.** The first ring overlapped the shift cue and the open panel covered the draft. The SVG ring keeps the cue inside it. The browser check failed on the original positions and passed with the panel above the draft and room for keyboard focus at the send and stop buttons.
+- **Live checks.** A four-turn Chrome session on Qwen3-0.6B displayed live updates and the final values, including 256 of 276 prompt tokens reused.
+- **Statistics.** The reply panel, copy action and branch totals use the same live report as the ring. In Chrome on Qwen3-0.6B they showed 18, then 85, then 160 generated tokens with 209 prompt tokens. No additional poll or stored usage record.
+- **Checks.** Browser tests passed on this branch and the combined preview with the companion styling. The focused test passed again after sharing the token field list.
+- **Freshness.** Chrome reproduced 75 processed tokens from a minute-old sample in the run caption after the ring had discarded it. Both use the same model and sample age check now. The combined preview passed the context and startup checks.
+- **Left.** Coordinate review and the final landing checks.
+- **Gotchas.** The reply's context object describes one model request, including the last part of a shifted reply. An in-flight call can leave a preceding report visible. A completed call without usable context or known model provenance shows Unavailable.
+
 ## Kernel plan rows for the ring convolution's builds (2026-12-14, branch kplan/conv-ring on kplan/rope-kv 2dfce9ac3)
 
 - **Goal:** F7d step 8 (#39): `llmx_conv_ring_sum`, `llmx_conv_ring_mix4` and `llmx_conv_ring_parts` are chosen by rows of a new op `conv_ring`, so `--kernels generic` runs the sum as its own launch, `llmx_conv_ring` and `query_mix`, and the record of the paths names the rows (ruling on #1183).

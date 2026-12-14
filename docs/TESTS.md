@@ -42,6 +42,12 @@ chats. The test inspects the instructions and attachments received by its model
 fixture and checks that reapplying a project avoids duplicate attachments. Temporary local HTTP
 fixtures exercise stream accumulation and usage, approval and denial, tool
 execution, replay, conversation branches, cancellation and restart recovery.
+The Chat request context browser check follows prefill and generation on the
+existing Monitor stream. It checks the ring, the pinned reply measurements,
+copied values and branch totals, including stale, missing and unrelated
+samples and the final handoff. It covers a delayed report, use after a
+tool, shifts and cuts, missing and invalid reports, branch and model isolation,
+reload, keyboard focus and the detail panel on a 320 px phone in both themes.
 Chrome opens generated code at a new path and at an existing one. It checks cancellation, explicit replacement, identical content and a competing creation while the file is being named. Discarding an unsaved buffer leaves a same-named saved file intact. Deleting a saved file issues one deletion.
 Chrome opens a saved HTML tool result from Chat in a 320 px viewport, changes the file while its preview is open and verifies that the editor loads its latest saved text. Reopening keeps unsaved edits in that file even when an earlier file read returns late. Switching to another file asks before discarding edits.
 Checkpoint comparison checks cover added and deleted empty files, separate change records without a final newline and preservation of CRLF text.

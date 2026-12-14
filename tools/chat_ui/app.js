@@ -132,7 +132,7 @@
     return data;
   }
   function admitted(id) { admissions.set(id, (admissions.get(id) || 0) + 1); }
-  const liveMetrics = {id: null, stream: null, history: [], row: null, received: 0, collector: null};
+  const liveMetrics = {id: null, stream: null, history: [], row: null, sample: null, collector: null};
   let runtimeLimits = null;
   const objectIds = new WeakMap(); let nextObjectId = 0;
   function identity(value) { if (!value || typeof value !== 'object') return value; if (!objectIds.has(value)) objectIds.set(value, ++nextObjectId); return objectIds.get(value); }
@@ -249,16 +249,73 @@
     $('reply-token-limit').hidden = !custom;
     $('setting-max_tokens').disabled = !custom; $('setting-max_tokens').required = custom;
   }
-  function renderContextLimits() {
-    const model = (S.config.models || []).find(m => m.id === $('model').value);
-    const valid = value => Number.isSafeInteger(value) && value > 0;
+  function contextServer() {
     const age = runtimeLimits ? Date.now() / 1000 - runtimeLimits.observed : Infinity;
     const server = runtimeLimits?.server;
-    const fresh = S.config.upstream_available && age >= -5 && age < runtimeLimits?.maxAge && server?.model === model?.id;
-    const modelText = fresh && valid(server.context_tokens) ? number(server.context_tokens) + ' tokens' : 'Unavailable';
-    const requestText = fresh && valid(server.request_tokens) ? number(server.request_tokens) + ' tokens' : 'Unavailable';
+    if (S.config.upstream_available && age >= -5 && age < runtimeLimits?.maxAge && server?.model === $('model').value) return server;
+  }
+  function renderContextLimits() {
+    const server = contextServer();
+    const valid = value => Number.isSafeInteger(value) && value > 0;
+    const modelText = valid(server?.context_tokens) ? number(server.context_tokens) + ' tokens' : 'Unavailable';
+    const requestText = valid(server?.request_tokens) ? number(server.request_tokens) + ' tokens' : 'Unavailable';
     if ($('model-context-limit').textContent !== modelText) $('model-context-limit').textContent = modelText;
     if ($('request-context-limit').textContent !== requestText) $('request-context-limit').textContent = requestText;
+  }
+  const contextMeter = $('context-meter'), contextDetails = $('context-details');
+  let meterReport, activeCall, liveReport, displayedContext, displayedUsage, displayedTitle;
+  function showContextDetails(open) {
+    contextDetails.hidden = !open;
+    contextMeter.setAttribute('aria-expanded', String(open));
+  }
+  contextMeter.addEventListener('click', () => showContextDetails(contextDetails.hidden));
+  document.addEventListener('pointerdown', event => {
+    if (!contextDetails.hidden && !contextDetails.contains(event.target) && !contextMeter.contains(event.target)) showContextDetails(false);
+  });
+  contextMeter.parentElement.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || contextDetails.hidden) return;
+    event.preventDefault(); event.stopPropagation();
+    showContextDetails(false); contextMeter.focus();
+  });
+  contextMeter.parentElement.addEventListener('focusout', event => {
+    if (event.relatedTarget && !contextDetails.contains(event.relatedTarget) && event.relatedTarget !== contextMeter) showContextDetails(false);
+  });
+  function renderContextMeter(messages) {
+    contextMeter.hidden = !messages.length;
+    if (contextMeter.hidden) showContextDetails(false);
+    const report = messages.findLast(m => m.role === 'assistant' && (m.context !== undefined || m.status !== 'running'));
+    const matches = m => m?.run_id && S.runs.find(run => run.id === m.run_id)?.settings?.model === $('model').value;
+    meterReport = matches(report) ? report : undefined;
+    const last = messages.at(-1);
+    activeCall = last?.role === 'assistant' && last.status === 'running' && matches(last) ? last : null;
+  }
+  function updateContextMeter() {
+    const report = liveReport || meterReport;
+    const context = report?.context;
+    const title = liveReport ? 'Live context' : activeCall && report && report !== activeCall ? 'Previous reply' : 'Last reported context';
+    if (context === displayedContext && report?.usage === displayedUsage && title === displayedTitle) return;
+    displayedUsage = report?.usage;
+    displayedContext = context;
+    displayedTitle = title;
+    $('context-heading').textContent = title;
+    const valid = count(context?.tokens) && count(context?.limit) && context.limit > 0 && context.tokens <= context.limit;
+    const percent = valid ? 100 * context.tokens / context.limit : 0;
+    const reading = valid ? `${number(context.tokens)} / ${number(context.limit)} tokens (${number(percent, '%')})` : '';
+    const drops = valid ? [['Dropped tokens', context.dropped_tokens], ['Dropped messages', context.dropped_messages], ['Reply shifts', context.reply_shifts]].filter(([, value]) => count(value)) : [];
+    const marker = valid && typeof context.at_marker === 'boolean' ? context.at_marker : null;
+    const shifted = marker !== null || drops.some(([, value]) => value > 0);
+    contextMeter.toggleAttribute('data-reported', valid);
+    $('context-fill').setAttribute('stroke-dasharray', percent + ' 100');
+    contextMeter.setAttribute('aria-label', reading ? `${title}, ${reading}${shifted ? '. Context shifted' : ''}` : 'Last reported context unavailable');
+    $('context-reading').textContent = reading || 'No context reported for this branch and model.';
+    const {input, cached} = valid ? usage(report) : {};
+    const reuse = $('context-reuse');
+    reuse.hidden = !validReuse(input, cached);
+    reuse.textContent = reuse.hidden ? '' : 'Reused ' + number(cached) + ' of ' + number(input) + ' prompt tokens.';
+    $('context-shift-cue').hidden = $('context-shift').hidden = !shifted;
+    $('context-drops').replaceChildren(...drops.flatMap(([label, value]) => [node('dt', '', label), node('dd', '', number(value))]));
+    $('context-marker').hidden = marker === null;
+    $('context-marker').textContent = marker === null ? '' : marker ? 'All cuts were at turn boundaries.' : 'At least one cut was inside a turn.';
   }
   function renderToolSelections(selected = []) {
     const out = $('tool-settings'); out.replaceChildren();
@@ -526,7 +583,7 @@
     if (S.chat?.temporary && S.chat.id !== id && !await leaveTemporary()) return false;
     if (epoch !== routeEpoch) return false;
     rememberDraft(); flushDrafts();
-    hideReplyStats();
+    hideReplyStats(); showContextDetails(false);
     pdfSelection?.abort();
     const generation = ++S.generation; banner(configurationWarning());
     const isCurrent = () => generation === S.generation && epoch === routeEpoch;
@@ -1082,9 +1139,11 @@
     }
     return groups;
   }
+  const tokenFields = [['Input tokens', 'input'], ['Output tokens', 'output'], ['Cached input', 'cached'], ['Total tokens', 'total']];
   function tokenTotals(calls) {
-    return Object.fromEntries(['input', 'output', 'cached', 'total'].map(key => {
-      const values = calls.map(m => usage(m)[key]);
+    const records = calls.map(usage);
+    return Object.fromEntries(tokenFields.map(([, key]) => {
+      const values = records.map(record => record[key]);
       return [key, values.length && values.every(v => v !== undefined) ? values.reduce((a, b) => a + b, 0) : undefined];
     }));
   }
@@ -1450,6 +1509,7 @@
   function render() {
     const nearBottom = followsLatest();
     const selected = path().filter(m => m.role !== 'tool'); const container = $('messages'); const wanted = new Set(selected.map(m => m.id));
+    renderContextMeter(selected);
     const childrenByParent = new Map();
     for (const message of S.messages) {
       const children = childrenByParent.get(message.parent_id);
@@ -1548,9 +1608,20 @@
     const needed = Boolean(id || visible && S.tab === 'settings' && !$('app').classList.contains('inspector-closed'));
     if (id === liveMetrics.id && Boolean(liveMetrics.stream) === needed) return;
     liveMetrics.stream?.close();
-    Object.assign(liveMetrics, {id, stream: null, history: [], row: null, received: 0, collector: null});
+    Object.assign(liveMetrics, {id, stream: null, history: [], row: null, collector: null});
     runtimeLimits = null; renderContextLimits();
     if (!needed) return;
+    function clearSample() {
+      liveMetrics.history = [];
+      liveMetrics.row = null;
+      renderLiveMetrics();
+    }
+    function disconnect() {
+      if (liveMetrics.stream !== stream) return;
+      runtimeLimits = null;
+      renderContextLimits();
+      clearSample();
+    }
     const stream = new EventSource('/api/monitor/stream'); liveMetrics.stream = stream;
     stream.addEventListener('history', event => {
       if (liveMetrics.stream !== stream) return;
@@ -1561,35 +1632,58 @@
         renderContextLimits();
         if (data.collector_id !== liveMetrics.collector || data.samples?.some(sample => sample.reset)) liveMetrics.history = [];
         liveMetrics.collector = data.collector_id;
-        if (!data.ok || !Number.isFinite(live?.sample_elapsed_ms) || !Array.isArray(live.items)) {
-          liveMetrics.history = []; liveMetrics.row = null; renderLiveMetrics(); return;
-        }
+        if (!contextServer() || !Number.isFinite(live?.sample_elapsed_ms) || !Array.isArray(live.items)) return clearSample();
         const item = live.items.find(row => row.id === id);
-        if (!item) { liveMetrics.history = []; liveMetrics.row = null; renderLiveMetrics(); return; }
+        if (!item) return clearSample();
         const previous = liveMetrics.history.at(-1);
         if (previous && live.sample_elapsed_ms < previous.timestamp) liveMetrics.history = [];
         const sample = {timestamp: live.sample_elapsed_ms, observedAt: performance.now() / 1000, items: new Map([[id, item]])};
         liveMetrics.history.push(sample); liveMetrics.history = liveMetrics.history.slice(-64);
         const rate = key => previous?.timestamp === sample.timestamp ? null : window.LLMXRates.requestWindowRate(liveMetrics.history, id, key, interval);
         liveMetrics.row = {...item, pp: rate('prefilled_tokens'), tg: rate('published_tokens')};
-        liveMetrics.received = performance.now();
         renderLiveMetrics();
-      } catch (_) { runtimeLimits = null; renderContextLimits(); liveMetrics.history = []; liveMetrics.row = null; renderLiveMetrics(); }
+      } catch (_) { disconnect(); }
     });
-    stream.onerror = () => { if (liveMetrics.stream === stream) { runtimeLimits = null; renderContextLimits(); liveMetrics.history = []; liveMetrics.row = null; renderLiveMetrics(); } };
+    stream.onerror = disconnect;
+  }
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const validReuse = (input, cached) => count(input) && input > 0 && count(cached) && cached <= input;
+  // Normalize one sample for the ring, the reply panel, its copy action and branch totals.
+  // Never write a provisional measurement into the saved conversation.
+  function sampleReport(row, limit) {
+    if (!row || !count(limit) || !limit || !['prefill', 'generate'].includes(row.phase)) return null;
+    const {prompt_tokens: input, reused_tokens: cached, prefilled_tokens: done, published_tokens: output} = row;
+    if (![input, cached, done, output].every(count) || cached > input || done > input - cached) return null;
+    // Generation has consumed the whole prompt. Prefill counts only rows ready so far.
+    const tokens = row.phase === 'prefill' ? cached + done : input + output;
+    if (tokens > limit) return null;
+    return {
+      live: true, status: 'running', context: {tokens, limit},
+      usage: {prompt_tokens: input, completion_tokens: output, cached_tokens: cached, total_tokens: input + output},
+      timings: {prompt_tps: row.pp, decode_tps: row.tg, queued_ms: row.queued_ms, ttft_ms: output ? row.first_token_ms : undefined}
+    };
   }
   function renderLiveMetrics() {
+    const server = contextServer();
+    const row = server ? liveMetrics.row : null;
+    const limit = server?.request_tokens;
+    const key = row && activeCall && row.id === activeCall.request?.id && !activeCall.usage && !activeCall.context && limit ? row : null;
+    if (key !== liveMetrics.sample) {
+      liveMetrics.sample = key;
+      liveReport = sampleReport(key, limit);
+      renderStats(replyGroups());
+    }
+    updateContextMeter();
     const phase = document.querySelector('.live-phase'), metrics = document.querySelector('.live-metrics');
     if (!phase || !metrics) return;
     const run = currentRun();
-    const row = performance.now() - liveMetrics.received <= 15000 ? liveMetrics.row : null;
     const labels = {queued: 'Queued', paused: 'Paused', encode: 'Processing image', prefill: 'Processing prompt', generate: 'Generating'};
     phase.textContent = run?.status === 'approval' ? 'Waiting for your approval' : row ? labels[row.phase] || 'Working' : 'Working';
     metrics.textContent = '';
     if (!liveMetrics.id) return;
     if (!row) { metrics.textContent = 'Live rates unavailable'; return; }
     const parts = [];
-    if (row.phase === 'prefill' && Number.isSafeInteger(row.prefilled_tokens) && row.prefilled_tokens >= 0)
+    if (row.phase === 'prefill' && count(row.prefilled_tokens))
       parts.push(number(row.prefilled_tokens) + ' prompt tokens processed');
     if (row.phase === 'prefill' && Number.isFinite(row.pp)) parts.push(number(row.pp) + ' prompt tok/s');
     if (row.phase === 'generate' && Number.isFinite(row.tg)) parts.push(number(row.tg) + ' generated tok/s');
@@ -1628,6 +1722,53 @@
       hideReplyStats();
     }, 160);
   }
+  function measurements(m) {
+    return liveReport && m === activeCall && !m.usage && !m.context ? liveReport : m;
+  }
+  // Patch the changing values in place. Keep text selection, focus and open measurements.
+  function syncStats(target, next) {
+    for (let i = 0; i < next.children.length; ++i) {
+      const old = target.children[i], value = next.children[i];
+      if (!old || old.tagName !== value.tagName || old.className !== value.className) {
+        const copy = value.cloneNode(true);
+        if (old) old.replaceWith(copy); else target.append(copy);
+      } else if (value.childElementCount) syncStats(old, value);
+      else {
+        if (old.textContent !== value.textContent) old.textContent = value.textContent;
+        if (old.style.width !== value.style.width) old.style.width = value.style.width;
+      }
+    }
+    while (target.children.length > next.children.length) target.lastElementChild.remove();
+  }
+  function updateReplyStats(panel, group) {
+    const calls = group.calls.map(measurements);
+    const record = m => ({usage: m.usage, timings: m.timings, context: m.context, live: m.live});
+    const bodyRows = node('div');
+    const totals = tokenTotals(calls);
+    tokenFields.forEach(([label, key]) => statRow(bodyRows, label, number(totals[key])));
+    bodyRows.append(node('p', 'fine-print muted', 'Cached input is part of input. Totals include ' + calls.length + (calls.length === 1 ? ' model call.' : ' model calls.')));
+    calls.forEach((m, index) => {
+      const detail = node('details', 'reply-call-metrics'); detail.open = calls.length === 1;
+      detail.append(node('summary', '', 'Call ' + (index + 1) + ' / ' + (m.status || 'recorded')));
+      const t = m.timings || {}, u = usage(m), body = node('div');
+      if (calls.length > 1) {
+        statRow(body, 'Input tokens', number(u.input)); statRow(body, 'Output tokens', number(u.output));
+      }
+      statRow(body, 'Prompt processing', number(valueAt(t, ['prompt_per_second', 'prompt_tps', 'prefill_tps']), ' tok/s'));
+      statRow(body, 'Generation', number(valueAt(t, ['predicted_per_second', 'decode_tps', 'generation_tps']), ' tok/s'));
+      const parts = [t.prepared_ms, t.queued_ms, t.prompt_ms];
+      const ttft = parts.every(v => typeof v === 'number' && Number.isFinite(v)) ? parts.reduce((a, b) => a + b, 0) : valueAt(t, ['ttft_ms', 'time_to_first_token_ms']);
+      statRow(body, 'Server time to first token', number(ttft, ' ms'));
+      const extra = node('details', 'reply-extra-metrics'); extra.append(node('summary', '', 'More measurements'));
+      [['Prompt time', 'prompt_ms'], ['Generation time', 'predicted_ms'], ['Queued time', 'queued_ms']].forEach(([label, key]) => statRow(extra, label, number(valueAt(t, [key]), ' ms')));
+      statRow(extra, 'Context tokens', number(valueAt(m.context || {}, ['tokens']))); statRow(extra, 'Context limit', number(valueAt(m.context || {}, ['limit'])));
+      const raw = node('details'); raw.append(node('summary', '', 'Reported data'), node('pre', '', json(record(m)))); extra.append(raw); body.append(extra);
+      detail.append(body); bodyRows.append(detail);
+    });
+    if (calls.some(m => m.live)) bodyRows.append(node('p', 'fine-print muted', 'Live counts and rates. Final values follow the reply.'));
+    syncStats(panel.querySelector('.reply-values'), bodyRows);
+    panel.dataset.copy = json({totals, calls: calls.map(record)});
+  }
   function showReplyStats(anchor, pin = false) {
     if (closingStats) return;
     clearTimeout(statsTimer);
@@ -1641,30 +1782,9 @@
       const panel = node('section', 'reply-statistics'); panel.id = 'reply-statistics'; panel.setAttribute('popover', 'manual');
       panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Reply statistics'); panel.tabIndex = -1;
       const head = node('div', 'reply-statistics-heading'); head.append(node('h3', '', 'Reply statistics'), button('Close', 'close-stats', '', 'text-button')); panel.append(head);
-      const totals = tokenTotals(group.calls);
-      [['Input tokens', 'input'], ['Output tokens', 'output'], ['Cached input', 'cached'], ['Total tokens', 'total']].forEach(([label, key]) => statRow(panel, label, number(totals[key])));
-      panel.append(node('p', 'fine-print muted', 'Cached input is part of input. Totals include ' + group.calls.length + (group.calls.length === 1 ? ' model call.' : ' model calls.')));
-      group.calls.forEach((m, index) => {
-        const detail = node('details', 'reply-call-metrics'); detail.open = group.calls.length === 1;
-        detail.append(node('summary', '', 'Call ' + (index + 1) + ' / ' + (m.status || 'recorded')));
-        const t = m.timings || {}, u = usage(m), body = node('div');
-        if (group.calls.length > 1) {
-          statRow(body, 'Input tokens', number(u.input)); statRow(body, 'Output tokens', number(u.output));
-        }
-        statRow(body, 'Prompt processing', number(valueAt(t, ['prompt_per_second', 'prompt_tps', 'prefill_tps']), ' tok/s'));
-        statRow(body, 'Generation', number(valueAt(t, ['predicted_per_second', 'decode_tps', 'generation_tps']), ' tok/s'));
-        const parts = [t.prepared_ms, t.queued_ms, t.prompt_ms];
-        const ttft = parts.every(v => typeof v === 'number' && Number.isFinite(v)) ? parts.reduce((a, b) => a + b, 0) : valueAt(t, ['ttft_ms', 'time_to_first_token_ms']);
-        statRow(body, 'Server time to first token', number(ttft, ' ms'));
-        const extra = node('details', 'reply-extra-metrics'); extra.append(node('summary', '', 'More measurements'));
-        [['Prompt time', 'prompt_ms'], ['Generation time', 'predicted_ms'], ['Queued time', 'queued_ms']].forEach(([label, key]) => statRow(extra, label, number(valueAt(t, [key]), ' ms')));
-        statRow(extra, 'Context tokens', number(valueAt(m.context || {}, ['tokens']))); statRow(extra, 'Context limit', number(valueAt(m.context || {}, ['limit'])));
-        const raw = node('details'); raw.append(node('summary', '', 'Reported data'), node('pre', '', json({usage: m.usage, timings: m.timings, context: m.context}))); extra.append(raw); body.append(extra);
-        detail.append(body); panel.append(detail);
-      });
-      panel.append(node('p', 'fine-print muted', 'Snapshot when opened. Reopen to refresh. Unavailable values were not reported by the server.'));
+      const values = node('div', 'reply-values'); panel.append(values);
+      updateReplyStats(panel, group);
       const footer = node('div', 'reply-statistics-footer'); footer.append(node('span', 'fine-print stats-hint', 'Click the statistics button to keep this open.'), button('Copy values', 'copy-stats', '', 'secondary-button')); panel.append(footer);
-      panel.dataset.copy = json({totals, calls: group.calls.map(m => ({usage: m.usage, timings: m.timings, context: m.context}))});
       panel.addEventListener('pointerenter', () => clearTimeout(statsTimer)); panel.addEventListener('pointerleave', scheduleStatsClose);
       panel.addEventListener('focusout', scheduleStatsClose);
       document.body.append(panel); replyStats = {id, panel, pinned: false}; panel.showPopover();
@@ -1684,17 +1804,16 @@
   document.addEventListener('scroll', event => { if (replyStats && !replyStats.panel.contains(event.target)) positionReplyStats(); }, true);
   window.addEventListener('resize', positionReplyStats);
   document.addEventListener('companion:view', event => {
-    hideReplyStats();
+    hideReplyStats(); showContextDetails(false);
     if (event.detail !== 'chat' && $('attach-source').getAttribute('aria-expanded') === 'true') window.ChatShell.closeMenu(false);
   });
   function renderInspector() {
-    const selected = path(), calls = selected.filter(m => m.role === 'assistant'), groups = replyGroups();
+    const selected = path(), groups = replyGroups();
     const inspectorKey = JSON.stringify([S.chat?.id, S.messages.map(m => messageKey(m)), selected.map(m => m.id), S.runs.map(r => [r.id, r.status, r.error])]);
     if (inspectorKey === S.inspectorKey) return; S.inspectorKey = inspectorKey;
-    const activity = $('panel-activity'), stats = $('panel-stats');
+    const activity = $('panel-activity');
     const openActivity = new Set(Array.from(activity.querySelectorAll('details[open]'), el => el.dataset.activity));
     const focused = activity.contains(document.activeElement) ? document.activeElement.dataset.activityKey : null;
-    const allOpen = Boolean(stats.querySelector('details')?.open);
     activity.replaceChildren();
     const run = currentRun();
     const state = node('div', 'stat-row'); state.append(node('span', '', 'Now'), node('strong', '', run ? run.status === 'approval' ? 'Needs approval' : 'Generating' : 'Ready')); activity.append(state);
@@ -1733,19 +1852,28 @@
     } else activity.append(node('p', 'activity-empty', run ? 'Waiting for the first response.' : 'No reply yet. Progress and tool activity will appear here.'));
     const lastRun = S.runs.filter(r => selected.some(m => m.id === r.message_id)).at(-1);
     if (lastRun?.error && !groups.some(g => g.calls.some(m => m.run_id === lastRun.id))) activity.append(activityError(lastRun));
-    stats.replaceChildren(node('h3', 'section-label', 'THIS BRANCH'), node('p', 'panel-intro', 'Totals across model calls on the selected conversation branch. Cached input is included in input.'));
+    renderStats(groups);
+    if (focused) activity.querySelector('[data-activity-key="' + CSS.escape(focused) + '"]')?.focus({preventScroll: true});
+  }
+  function renderStats(groups) {
+    if (replyStats) {
+      const group = groups.find(g => g.id === replyStats.id);
+      if (group) { updateReplyStats(replyStats.panel, group); positionReplyStats(); }
+    }
+    const calls = groups.flatMap(group => group.calls).map(measurements), stats = node('div');
+    stats.append(node('h3', 'section-label', 'THIS BRANCH'), node('p', 'panel-intro', liveReport ? 'Branch totals include the live request.' : 'Totals across model calls on the selected conversation branch. Cached input is included in input.'));
     const sums = tokenTotals(calls), grid = node('div', 'metric-grid');
-    [['Input tokens', 'input'], ['Output tokens', 'output'], ['Cached input', 'cached'], ['Total tokens', 'total']].forEach(([label, key]) => { const card = node('div', 'metric-card'); card.append(node('span', '', label), node('strong', sums[key] === undefined ? 'unknown' : '', number(sums[key]))); grid.append(card); }); stats.append(grid);
+    tokenFields.forEach(([label, key]) => { const card = node('div', 'metric-card'); card.append(node('span', '', label), node('strong', sums[key] === undefined ? 'unknown' : '', number(sums[key]))); grid.append(card); }); stats.append(grid);
     statRow(stats, 'Replies', String(groups.length)); statRow(stats, 'Model calls', String(calls.length));
     const allCalls = S.messages.filter(m => m.role === 'assistant');
     if (allCalls.length !== calls.length) {
-      const all = node('details', 'conversation-totals'); all.open = allOpen; all.append(node('summary', '', 'Including other branches'));
-      const totals = tokenTotals(allCalls);
-      for (const [label, key] of [['Input tokens', 'input'], ['Output tokens', 'output'], ['Cached input (subset)', 'cached'], ['Total tokens', 'total']]) statRow(all, label, number(totals[key]));
+      const all = node('details', 'conversation-totals'); all.append(node('summary', '', 'Including other branches'));
+      const totals = tokenTotals(allCalls.map(measurements));
+      for (const [label, key] of tokenFields) statRow(all, label, number(totals[key]));
       statRow(all, 'Model calls', String(allCalls.length)); stats.append(all);
     }
     stats.append(node('p', 'muted fine-print', 'Open the statistics icon beside a reply for its timings and model-call details. Unavailable means a call did not report that value.'));
-    if (focused) activity.querySelector('[data-activity-key="' + CSS.escape(focused) + '"]')?.focus({preventScroll: true});
+    syncStats($('panel-stats'), stats);
   }
   function subscribe(run) {
     closeStream(); S.cursor = Number(run.last_seq || 0); const chatId = S.chat?.id;
@@ -1776,7 +1904,11 @@
             message.tool_calls?.sort((a, b) => (a.index || 0) - (b.index || 0));
           }
         } else if (update.kind === 'metrics') {
-          const message = S.messages.find(m => m.id === data.message_id); if (message) for (const key of ['usage', 'timings', 'context', 'request']) if (data[key]) message[key] = {...message[key], ...data[key]};
+          const message = S.messages.find(m => m.id === data.message_id);
+          if (message) {
+            for (const key of ['usage', 'timings', 'request']) if (data[key]) message[key] = {...message[key], ...data[key]};
+            if (data.context) message.context = data.context;
+          }
         } else if (update.kind === 'tool') {
           const message = S.messages.find(m => m.id === data.message_id); if (message) { message.tool_calls ||= []; const index = message.tool_calls.findIndex(c => c.id === data.call.id); if (index < 0) message.tool_calls.push(data.call); else message.tool_calls[index] = data.call; }
         } else if (update.kind === 'state') {
@@ -1862,6 +1994,7 @@
   }
   async function branch(id) {
     if (currentRun()) throw new Error('Stop the current response before changing branches.');
+    showContextDetails(false);
     let leaf = id; const seen = new Set();
     while (!seen.has(leaf)) { seen.add(leaf); const children = S.messages.filter(m => m.parent_id === leaf); if (!children.length) break; leaf = children.at(-1).id; }
     await patchChat({active_leaf: leaf}); closePassages(); bottom();
@@ -2251,7 +2384,7 @@
     if (width > 0) requestAnimationFrame(resizeDraft);
   });
   composerSize.observe($('composer'));
-  $('model').addEventListener('change', () => { snapshotBanner(); render(); });
+  $('model').addEventListener('change', () => { showContextDetails(false); snapshotBanner(); render(); });
   $('setting-reply-limit').addEventListener('change', () => { renderReplyLimit(); if (!$('setting-max_tokens').disabled) $('setting-max_tokens').focus(); });
   $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send().catch(error => banner(error.message)); } });
   $('draft').addEventListener('paste', event => { const files = Array.from(event.clipboardData?.files || []); if (files.length) { event.preventDefault(); attach(files).catch(error => toast(error.message)); } });

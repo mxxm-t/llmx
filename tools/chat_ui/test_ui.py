@@ -32,6 +32,8 @@ class StepGate(threading.Event):
 
 
 class BrowserUpstream(FakeUpstream):
+    models = [{"id": "qwen3-local", "context_length": 8192}]
+
     def do_POST(self):
         if self.path == "/v1/tokenize":
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
@@ -59,7 +61,7 @@ class BrowserUpstream(FakeUpstream):
             return
         health = {"status": "ok", "server": {"uptime_s": 30, "model": "qwen3-local", "version": "browser-fixture", "devices": ["cpu"], "context_tokens": 40960, "request_tokens": 8192},
                   "requests": {"now": {"active": 1, "queued": 0}, "since_start": {"finished": 4}}}
-        data = json.dumps(health if self.path.endswith('/health') else {"data": [{"id": "qwen3-local", "context_length": 8192}]}).encode()
+        data = json.dumps(health if self.path.endswith('/health') else {"data": self.models}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -192,6 +194,27 @@ class BrowserTests(unittest.TestCase):
         node, chrome = self.browser_executables()
         with tempfile.TemporaryDirectory() as directory:
             self.run_focused_browser(node, chrome, Path(directory), "home-context", ("--home-context-only",), [])
+
+    def test_chat_request_context_meter(self):
+        node, chrome = self.browser_executables()
+        first = {"choices": [], "usage": {"total_tokens": 9999, "prompt_tokens": 800,
+                "prompt_tokens_details": {"cached_tokens": 512}}, "context": {
+            "tokens": 3584, "limit": 4096, "dropped_tokens": 96, "dropped_messages": 2, "at_marker": True}}
+        shifted = {"choices": [], "context": {"tokens": 2560, "limit": 4096, "dropped_tokens": 384,
+                                               "dropped_messages": 3, "reply_shifts": 2, "at_marker": False}}
+        clean = {"choices": [], "context": {"tokens": 1280, "limit": 4096, "dropped_tokens": "384",
+                                             "dropped_messages": -1, "at_marker": "false"}}
+        replies = [
+            [dict(text_event("First branch reply."), id="meter-one"), "WAIT", first],
+            [text_event("Alternative reply."), "WAIT", {"context": {"tokens": 0, "limit": 4096}}],
+            [tool_event(), shifted], [text_event("Reply after the tool."), "WAIT", clean, "WAIT"],
+            [text_event("Invalid report."), {"context": {"tokens": 5000, "limit": 4096}}],
+            [text_event("Request without context.", usage={"total_tokens": 100})],
+        ]
+        with tempfile.TemporaryDirectory() as directory, patch.object(BrowserUpstream, "models",
+                [*BrowserUpstream.models, {"id": "a-second-model", "context_length": 16384}]):
+            self.run_focused_browser(node, chrome, Path(directory), "request-context", ("--request-context-only",),
+                                     replies, tools=FakeTools())
 
     def test_chat_home_unsent_drafts(self):
         node, chrome = self.browser_executables()
@@ -329,7 +352,7 @@ class BrowserTests(unittest.TestCase):
                 self.assertEqual([request["messages"][-1] for request in BrowserUpstream.requests],
                                  [{"role": "user", "content": "Browser plain-text prompt"}])
 
-    def run_focused_browser(self, node, chrome, root, name, arguments, replies, node_options=()):
+    def run_focused_browser(self, node, chrome, root, name, arguments, replies, node_options=(), tools=None):
         with BrowserUpstream.lock:
             BrowserUpstream.requests = []
             BrowserUpstream.replies = replies
@@ -340,6 +363,8 @@ class BrowserTests(unittest.TestCase):
             upstream_url = "http://127.0.0.1:%d" % upstream.server_address[1]
             app = Application(str(root / f"{name}.sqlite"),
                               upstream_url, password="browser-test")
+            if tools is not None:
+                app.tools = app.engine.tools = tools
             server = Server(("127.0.0.1", 0), app)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
@@ -348,7 +373,8 @@ class BrowserTests(unittest.TestCase):
                 result = subprocess.run([node, *node_options, str(Path(__file__).with_name("browser_check.mjs")),
                     "http://127.0.0.1:%d" % server.server_address[1], chrome,
                     str(root / f"profile-{name}"), str(artifacts), *arguments, "--fixture-upstream=" + upstream_url],
-                    capture_output=True, text=True, timeout=120)
+                    capture_output=True, text=True, timeout=120,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 print(result.stdout.strip())
             finally:

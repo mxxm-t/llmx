@@ -394,6 +394,26 @@ keeps **Browse saved files** available and loads the list when you open it.
 
 ## Reply limits and context
 
+The ring beside Send follows the selected branch and model. Live context
+uses the shared Monitor sample for the active request. During prefill it
+counts reused and newly processed prompt tokens. During generation it
+counts the prompt and the tokens published so far. The final report replaces
+the live count and includes any context shifts. Open it to see the token count, the request
+limit and the proportion used. An exclamation mark appears when the server
+reports a shift. The details show reported drops, shifts during the reply and
+whether all cuts were at turn boundaries. When the request reports prompt
+and cached token counts, the panel also shows how much input that call
+reused. That count does not predict whether the next turn will find the same
+prefix in memory or on disk.
+
+A model call after a tool result supplies its own report. While a call streams
+without reporting context, the ring can show the preceding call's report on
+this branch. The reading is unavailable after a call ends without usable
+context or when its model cannot be identified, as with imported JSON exports.
+A zero reuse count means the server reported no cached input. The CPU
+backend reuses whole blocks of 128 tokens. A short chat can have many
+generated tokens and still share less than one block on the next turn.
+
 New conversations use No additional cap for replies. The companion omits
 `max_tokens`, letting the model stop normally or reach the server's remaining
 request capacity. Choose Custom token limit to set a positive output-token cap.
@@ -428,8 +448,12 @@ order available.
 Hover over a reply's statistics icon to preview reported token counts and timings.
 Click the icon, or use Enter or Space, to keep the panel open for text selection
 and Copy values. Touch users tap the icon. Close, Escape or a click outside the
-panel dismisses it. Values are a snapshot when opened, so streamed updates do
-not disturb selection; reopen to refresh.
+panel dismisses it. The open panel and the branch totals follow the active
+request on the same Monitor stream as the context ring. Live rates cover the
+recent sample window. The run caption, ring and statistics all drop a stale
+sample or one from a different model. The final report replaces live values
+when the call finishes.
+Copy values includes a live marker for provisional measurements.
 
 A reply that uses tools includes all its model calls in the token totals and
 shows timing details for each call. Rates are not averaged. Missing metrics stay

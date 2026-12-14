@@ -31,9 +31,9 @@ Through Vulkan:
 
 ```text
 dtype: auto -> f16 (model declares bf16); vulkan:0 native: f16 (NVFP4 tile inputs, F8_E4M3), block-int16 (quantized rows and eligible tiles; TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles), f32 (TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback, other products, routers)
-pp: 5 tok, 526 ms, 9.51 tok/s
+pp: 5 tok, 383 ms, 13.06 tok/s
  Paris. What is the capital of the United States of America? The capital of the United States of America is Washington, D.C. It is a federal district and the seat of the U.S. government, home to important landmarks like the White House, the Capitol, and the Supreme Court. While it's not part
-tg: 64 tok, 1465 ms, 43.69 tok/s
+tg: 64 tok, 1490 ms, 42.95 tok/s
 ```
 
 Through ROCm:
@@ -44,12 +44,12 @@ Through ROCm:
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-pp: 5 tok, 48 ms, 104.03 tok/s
+pp: 5 tok, 48 ms, 105.05 tok/s
  Paris. What is the capital of the United States of America? The capital of the United States of America is Washington, D.C. It is a federal district and the seat of the U.S. government, home to important landmarks like the White House, the Capitol, and the Supreme Court. While it's not part
-tg: 64 tok, 1530 ms, 41.83 tok/s
+tg: 64 tok, 1500 ms, 42.68 tok/s
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx 0.3.0 (`f9effbcde`), in the 0.3.0 `vulkan` and `rocm7` images.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `vulkan` and `rocm7` images.
 The first line names the device and what its matrix products compute in for each weight type: here `block-int16` for the Q8_0 weights ([PRECISION](PRECISION.md)).
 The same text comes out of both, and out of the CPU.
 The first prompt of a process also prepares the GPU's kernels, so a five-token prompt's `pp:` figure is no measure of speed, most of all on Vulkan; `llmx bench` warms up first (How fast, below).
@@ -67,24 +67,24 @@ Reading model metadata...
 Loading tensor data: 100%
 Preparing model...
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 14.62 GiB read from 1 file buffered; construct 0.01 s, read 6.71 s, upload 0.25 s (14.61 GiB copied from the reads), waiting for reads 6.45 s
+load: auto, 14.62 GiB read from 1 file buffered; construct 0.02 s, read 9.18 s, upload 1.98 s (14.61 GiB copied from the reads), waiting for reads 7.49 s
 threads: prefill 0
 Processing 5 prompt tokens...
-prompt tokens: 5
-pp: 5 tok, 48 ms, 104.98 tok/s
 prefill: 1 slices
 threads: decode 0
 Generating...
+prompt tokens: 5
+pp: 5 tok, 48 ms, 104.58 tok/s
  Paris. What is the capital of the United States of America? The capital of
-tg: 16 tok, 362 ms, 44.18 tok/s
+tg: 16 tok, 376 ms, 42.56 tok/s
 kv: allocated 10485760 bytes, peak 10485760 bytes, used 3276800 bytes
 ahead: 14 passes recorded ahead, 0 abandoned
 ids: 12095,13,3555,374,279,6722,315,279,3639,4180,315,5159,30,576,6722,315
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]]}
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"rows_columns:3":160},"launches":{"rows_columns:3 llmx_q8_0_rows16_8_r4":160},"fallbacks":{}}]}
 ```
 
 Same machine and version as above.
-`load:` says the 14.62 GiB of weights were read from the file and copied to the card, which took about 7 seconds here.
+`load:` says the 14.62 GiB of weights were read from the file and copied to the card, which took about 11 seconds here.
 `threads: prefill 0` and `decode 0` mean no CPU workers ran: the whole model is on the GPU.
 `kv:` is the memory the conversation took on the card, and `matrix-paths` names the kernels the products ran.
 
@@ -98,13 +98,13 @@ Same machine and version as above.
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 14.62 GiB read from 1 file buffered; construct 0.02 s, read 14.60 s, upload 0.71 s (14.61 GiB copied from the reads), waiting for reads 13.89 s
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]]}
-bench: pp-synthetic512    511.18 +- 0.29 tok/s  (3 runs)
-bench: pp-synthetic512 slices 1 (511.40 tok/s), 1 (511.29 tok/s), 1 (510.84 tok/s)
-bench: tg128 @ d512     41.67 +- 0.01 tok/s  (3 runs)
+load: auto, 14.62 GiB read from 1 file buffered; construct 0.02 s, read 5.30 s, upload 1.08 s (14.61 GiB copied from the reads), waiting for reads 4.40 s
+bench: pp-synthetic512    520.08 +- 0.41 tok/s  (3 runs)
+bench: pp-synthetic512 slices 1 (520.54 tok/s), 1 (519.75 tok/s), 1 (519.94 tok/s)
+bench: tg128 @ d512     41.04 +- 0.01 tok/s  (3 runs)
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"attention_tile:1":320},"launches":{"attention_tile:1 llmx_attention_tile_h":320},"fallbacks":{}}]}
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     41.68 +- 0.27 tok/s  (3 runs)
+bench: tg-forced128     41.80 +- 0.53 tok/s  (3 runs)
 ```
 
 ```sh
@@ -112,25 +112,25 @@ bench: tg-forced128     41.68 +- 0.27 tok/s  (3 runs)
 ```
 
 ```text
-queue: vulkan:0 family 1 full one 1.000 mixed 1.000; family 1 matched one 0.993 mixed 0.999; family 0 full one 1.514 mixed untimed; family 0 matched one 1.051 mixed 0.770; chose family 0 matched, probe 71.7 ms
+queue: vulkan:0 family 1 full one 1.000 mixed 1.000; family 1 matched one 0.999 mixed 1.001; family 0 full one 1.459 mixed untimed; family 0 matched one 1.025 mixed 0.716; chose family 0 matched, probe 105.2 ms
 dtype: auto -> f16 (model declares bf16); vulkan:0 native: f16 (NVFP4 tile inputs, F8_E4M3), block-int16 (quantized rows and eligible tiles; TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles), f32 (TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback, other products, routers)
-load: auto, 14.62 GiB read from 1 file buffered; construct 0.04 s, read 4.13 s, upload 1.24 s (14.61 GiB copied from the reads), waiting for reads 3.01 s
-bench: pp-synthetic512    490.18 +- 0.47 tok/s  (3 runs)
-bench: pp-synthetic512 slices 1 (490.64 tok/s), 1 (489.70 tok/s), 1 (490.21 tok/s)
-bench: tg128 @ d512     41.85 +- 1.23 tok/s  (3 runs)
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]]}
+load: auto, 14.62 GiB read from 1 file buffered; construct 0.04 s, read 8.27 s, upload 1.14 s (14.61 GiB copied from the reads), waiting for reads 7.23 s
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
+bench: pp-synthetic512    480.43 +- 0.31 tok/s  (3 runs)
+bench: pp-synthetic512 slices 1 (480.78 tok/s), 1 (480.32 tok/s), 1 (480.20 tok/s)
+bench: tg128 @ d512     42.75 +- 0.03 tok/s  (3 runs)
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     37.82 +- 0.09 tok/s  (3 runs)
+bench: tg-forced128     42.79 +- 0.21 tok/s  (3 runs)
 ```
 
 Same machine and version as above.
 `pp-synthetic512` reads a 512-token prompt, and `tg128 @ d512` writes 128 tokens after it, the speed a user sees in a reply.
-On this card and model the two backends are within 4% of each other:
+On this card and model the two backends are within 8% of each other:
 
 | Qwen3-14B Q8_0, one MI50 | Prompt, 512 tokens | Reply, 128 tokens |
 |---|---|---|
-| ROCm | 511.2 tok/s | 41.7 tok/s |
-| Vulkan | 490.2 tok/s | 41.9 tok/s |
+| ROCm | 520.1 tok/s | 41.0 tok/s |
+| Vulkan | 480.4 tok/s | 42.8 tok/s |
 
 The `tg-forced` lines step fixed tokens through the model and are a view of the kernels, not a speed to quote.
 The Vulkan backend also times its queues at the start (`queue:`) and picks the faster arrangement.

@@ -20,27 +20,27 @@ Loading tensor data: 100%
 Preparing model...
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
 experts: the feed-forward blocks of 40 routed layers on the CPU
-load: auto, 3.88 GiB read from 1 file buffered; construct 0.02 s, read 1.74 s, upload 0.25 s (3.84 GiB copied from the reads), waiting for reads 1.65 s
+load: auto, 3.88 GiB read from 1 file buffered; construct 0.02 s, read 1.86 s, upload 0.24 s (3.84 GiB copied from the reads), waiting for reads 1.89 s
 threads: prefill 16
 Processing 5 prompt tokens...
-prompt tokens: 5
-pp: 5 tok, 667 ms, 7.50 tok/s
 prefill: 1 slices
 threads: decode 16
 Generating...
+prompt tokens: 5
+pp: 5 tok, 382 ms, 13.09 tok/s
  Paris.
 The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is Paris.
-The capital of Francematrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]]}
- is
-tg: 32 tok, 3476 ms, 9.21 tok/s
+The capital of France is
+tg: 32 tok, 2117 ms, 15.11 tok/s
 kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
 ahead: 0 passes recorded ahead, 0 abandoned
 ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
+matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}},{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"dense_group:0":1240,"rows_staged:3":190},"launches":{"dense_group:0 llmx_matmul_group_bf16":1240,"rows_staged:3 llmx_matmul_rows_staged_bf16":190},"fallbacks":{}}]}
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB) and an AMD EPYC 7262 (8 cores, 16 threads, 125 GiB of memory), llmx 0.3.0 (`f9effbcde`), in the 0.3.0 `rocm7` image.
+Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB) and an AMD EPYC 7262 (8 cores, 16 threads, 125 GiB of memory), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `rocm7` image, apart from the routing profile, its `expert homes:` line, the 56.4 tokens a second below and the table in How fast and the figures quoted from it, which an earlier build, `f9effbcde`, produced on the same machine.
 `experts:` says the experts of all 40 layers run on the CPU.
 Only the rest of the model, 3.88 GiB, was copied to the card; the CPU reads the experts from the model file in place, so the host needs the memory for them, and a host without it is refused at load.
 `threads: decode 16` is the CPU workers that run the experts; `--threads` sets them.
@@ -61,11 +61,11 @@ Loading tensor data: 100%
 Preparing model...
 dtype: auto -> f16 (model declares bf16); cpu native: block-int16 (Q4/Q5/Q6/MXFP4 decode, wide K-quant and routed Q4/Q5/Q6 prompts), f16 (F8_E4M3), f32 (other products, routers); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
 experts: the feed-forward blocks of 8 routed layers on the CPU
-load: auto, 29.60 GiB read from 1 file buffered; construct 0.03 s, read 2.36 s, upload 2.10 s (29.60 GiB copied from the reads), waiting for reads 1.52 s
+load: auto, 29.60 GiB read from 1 file buffered; construct 0.02 s, read 2.98 s, upload 1.93 s (29.60 GiB copied from the reads), waiting for reads 1.92 s
 threads: prefill 16
 Processing 5 prompt tokens...
 prompt tokens: 5
-pp: 5 tok, 114 ms, 43.79 tok/s
+pp: 5 tok, 121 ms, 41.33 tok/s
 prefill: 1 slices
 threads: decode 16
 Generating...
@@ -74,15 +74,15 @@ The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is Paris.
 The capital of France is
-tg: 32 tok, 906 ms, 35.33 tok/s
+tg: 32 tok, 757 ms, 42.27 tok/s
 kv: allocated 1310720 bytes, peak 1310720 bytes, used 737280 bytes, recurrent state 65863680 bytes f32
 ahead: 0 passes recorded ahead, 0 abandoned
 ids: 11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369,11751,13,198,760,6511,314,9338,369
-matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]]}
+matrix-paths: {"dtype":"f16","devices":[["f32"],["f32","block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}},{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"dense_group:0":2232,"rows_staged:0":64,"rows_staged:3":286},"launches":{"dense_group:0 llmx_matmul_group_bf16":2232,"rows_staged:0 llmx_matmul_rows_staged_f32":64,"rows_staged:3 llmx_matmul_rows_staged_bf16":286},"fallbacks":{}}]}
 ```
 
 Same machine and version as above.
-With the experts of 8 layers on the CPU, 29.60 GiB of the model went to the card, and the reply came at 35.3 tokens a second against 9.2 with all 40 layers' experts on the CPU.
+With the experts of 8 layers on the CPU, 29.60 GiB of the model went to the card, and the reply came at 42.3 tokens a second against 15.1 with all 40 layers' experts on the CPU.
 Two layers are too few for this card: `--n-cpu-moe 2` is refused with the placement error under Common problems.
 
 ## Expert slots on the card
@@ -118,7 +118,7 @@ profile: q35.routes
 Same machine and version as above; `cal.txt` is an English request followed by a Markdown design document, 4,098 tokens as the profile counts them, and the profile can be made on any devices the model runs on.
 The profile is tied to the model's routers (`routers:`), so another model's profile is refused.
 Then add `--expert-profile q35.routes` to the command that runs the model.
-On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 56.4 tokens a second, against 9.2 with `--cpu-moe` alone, and its load printed:
+On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 56.4 tokens a second, against 15.1 with `--cpu-moe` alone in the run above, and its load printed:
 
 ```text
 expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.4% of the routing profile's picks, the others in 5.98 GiB of host memory
@@ -141,7 +141,7 @@ Without slots the experts run on the CPU instead, whose sums can differ from the
 | One MI50 through Vulkan, `--n-cpu-moe 8` | 127.4 +- 7.9 tok/s | 19.5 +- 1.0 tok/s |
 | One MI50, `--cpu-moe` | 33.5 +- 5.1 tok/s | 7.8 +- 2.9 tok/s |
 
-Measured with `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128` and the flags in each row, on the machine above, through ROCm unless the row says Vulkan.
+Measured with the earlier build `f9effbcde` and `llmx bench --model Qwen3.5-35B-A3B-UD-Q8_K_XL.gguf -p 512 -n 128` and the flags in each row, on the machine above, through ROCm unless the row says Vulkan.
 The machine was running other jobs on its CPU at the time, a load average of 16 to 45 on its 16 threads, which may have slowed the rows with experts on the CPU and widened their spread; take them as a rough order.
 With a routing profile, one card wrote the reply at 81% of two cards' speed, since nearly every expert a token picks was already on the card.
 Without one, the fewer layers' experts on the CPU, the faster: take the smallest `--n-cpu-moe` that fits, or add slots with `--expert-cache`.

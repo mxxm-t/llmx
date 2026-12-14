@@ -83,7 +83,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--n-cpu-moe N` | `-ncm` | 0 | Keep the experts of the first N mixture-of-experts layers on the CPU | model commands |
 | `--cpu-moe` | `-cm` | off | Keep the experts of all mixture-of-experts layers on the CPU | model commands |
 | `--moe-stream-from N` | `-msf` | 0 | Copy those experts to the device for a prompt of at least N tokens. Use 0 to disable this. Generated tokens and one-token prompts stay on CPU. | model commands |
-| `--expert-cache SIZE` | `-ec` | 0, none; not with --moe-stream-from | Most device bytes for slots of those experts, 4gb = 4 GiB, each layer taking what its device has room for: a step pulls a missing expert from the file or host memory and runs on the device. | model commands |
+| `--expert-cache SIZE` | `-ec` | 0, none; not with --moe-stream-from | Most device bytes for slots of those experts, 4gb = 4 GiB, as many as each device has room for, which the load fills whole layers first: a step pulls a missing expert from the file or host memory and runs on the device. | model commands |
 | `--expert-profile PATH` | `-ep` | the model's own .routes file beside it, if any | Routing profile (llmx route-profile) whose most picked experts of those layers fill their devices' room from the load. | model commands |
 | `--lookup-storage S` | `-lks` | auto | Bounded lookup tables: auto, device, file or host. Device keeps the whole table on the devices, giving up KV room if it must. File reads each pass's rows from the model file. Host holds the whole table in host memory and copies each pass's rows from it. Auto tries host memory, then device memory, then the file. If all devices use host memory in place, auto tries device first. Independent of --load-mode. | model commands |
 | `--load-mode M` | `-lm` | auto | How weights are read: auto, mapped or direct | model commands |
@@ -935,8 +935,8 @@ A prompt then runs through the devices one after another rather than in chunks t
 
 ### Expert slots (`--expert-cache SIZE`)
 
-`--expert-cache SIZE` is the most device bytes for slots of the offloaded experts on Vulkan, ROCm or CUDA devices (default 0, none), spread evenly over the cached layers.
-Each layer keeps slots on its device, as many as the room its device has left after the split gives, at most this cap.
+`--expert-cache SIZE` is the most device bytes for slots of the offloaded experts on Vulkan, ROCm or CUDA devices (default 0, none).
+Each device keeps as many slots as the room it has left after the split gives, at most this cap, and the load fills them, making as many of its layers whole as they can ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes on the command line).
 A step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold.
 Without `--ubatch` a prompt pass then takes 2048 tokens where they fit, else 1024 or 512.
 It does not run over tensor groups.

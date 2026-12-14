@@ -510,7 +510,7 @@ The `experts` object in `/v1/health` says where a mixture-of-experts model's exp
                             "read_bytes": 2635071488, "read_ms": 412, "cpu_ms": 0}}
 ```
 
-- `mode`: `device`, every expert on its layer's device; `host`, whole layers computed on the CPU (`--n-cpu-moe`, `--cpu-moe`); `cache`, those layers' experts read through device slots filled as they are picked (`--expert-cache`); `homes`, slots filled from a routing profile at the load.
+- `mode`: `device`, every expert on its layer's device; `host`, whole layers computed on the CPU (`--n-cpu-moe`, `--cpu-moe`); `cache`, those layers' experts read through device slots the load fills without a routing profile (`--expert-cache`); `homes`, slots it fills with a profile's most picked experts.
 - `host_layers` counts the layers whose experts the host keeps, those read through slots included, and `host_bytes` those experts' bytes in host memory, 0 where they are read from the model's file.
 - `profile` gives the routing profile's file name and the share of its picks whose experts have a slot, and is null in the other modes.
 - A device's `experts` are those of its own routed layers, `resident` those of layers whole on it, `slots` its expert slots and `slots_bytes` the memory they take, so (`resident` + `slots`) / `experts` is the share that fits. A tensor group's members each hold a shard of every expert, so each lists the group's.

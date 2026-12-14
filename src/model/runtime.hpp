@@ -80,7 +80,7 @@ struct Placement {
     size_t stream_tokens() const { return std::max<size_t>(stream_from, 2); }
     // By layer, the experts such a layer keeps in slots on its mixer's device, which its steps read them through (backend::ExpertSlots); empty, or zero for a layer, keeps its experts on the host.
     std::vector<size_t> expert_slots;
-    // By layer, the experts its slots hold from the load, most picked first by a routing profile (expert_homes, model/place.hpp), and the share of the profile's picks they hold; empty starts the slots empty.
+    // By layer, the experts its slots hold from the load (expert_homes, model/place.hpp), most picked first by a routing profile, and the share of the profile's picks they hold, 0 without one.
     std::vector<std::vector<uint32_t>> homes;
     double home_picks = 0;
     // By layer, the share of the layer's own profile picks its homes hold; empty without a profile.
@@ -542,7 +542,7 @@ public:
 
     // Where a routed model's experts are and what its passes did with them since the load (docs/SERVER.md, Protocol); nothing for a model without routed layers.
     struct Experts {
-        // device: every expert on its layer's devices; host: some layers' experts computed on the CPU; cache and homes: those read through device slots, filled as picked or from a routing profile at the load.
+        // device: every expert on its layer's devices; host: some layers' experts computed on the CPU; cache and homes: those read through device slots, filled at the load without a routing profile or by one.
         enum class Mode { device, host, cache, homes };
         // One device's routed layers: their experts, those of layers whole on it, and its expert slots with the memory they take.
         struct Device { size_t index = 0, experts = 0, resident = 0, slots = 0, slots_bytes = 0; };
@@ -1898,7 +1898,7 @@ private:
                 }
             }
         e.devices.erase(std::remove_if(e.devices.begin(), e.devices.end(), [](const Experts::Device& d) { return !d.experts; }), e.devices.end());
-        const bool homes = slots && std::any_of(place_.homes.begin(), place_.homes.end(), [](const auto& h) { return !h.empty(); });
+        const bool homes = slots && !place_.home_cover.empty();
         if (homes) e.homes_file = place_.homes_file, e.home_picks = place_.home_picks;
         e.mode = homes ? Experts::Mode::homes : slots ? Experts::Mode::cache : e.host_layers ? Experts::Mode::host : Experts::Mode::device;
         return e;
@@ -2599,8 +2599,8 @@ private:
         return std::vector<float>(p, p + ctx.width);
     }
 
-    // Whether layer l counts as its mixer's device's, so a split pipelines through it: its expert cache holds every expert, or a routing profile filled its slots (Placement::homes).
-    // A partial cache without a profile keeps the host's place, since its misses read from the host in every pass; Placement::stream_from crosses too.
+    // Whether layer l counts as its mixer's device's, so a split pipelines through it: its expert cache holds every expert, or the load filled its slots (Placement::homes).
+    // Slots a caller left empty keep the host's place, since their misses read from the host in every pass; Placement::stream_from crosses too.
     bool layer_cached(size_t l) const {
         if (place_.stream_from || stream_device_[l] < 0 || l >= place_.expert_slots.size() || !place_.expert_slots[l]) return false;
         if (l < place_.homes.size() && !place_.homes[l].empty()) return true;

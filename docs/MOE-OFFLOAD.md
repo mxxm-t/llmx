@@ -37,10 +37,10 @@ So the plan is the three parts above, in the order their gains were measured or 
 ## What exists now
 
 - **Whole layers on the CPU.** `place_model` (`model/place.hpp`) adds a CPU backend before the devices and sets `Placement::ffn_device` to it for the first `--n-cpu-moe` routed layers (`ffn_on_host`). `Model` crosses the residual to the CPU and back inside the stage (`Model::cross`, `model/passes.hpp`), and `CpuBackend::moe_step` runs the step in three pool dispatches.
-- **The device expert cache.** `Placement::expert_slots` gives each cached layer `ExpertSlots` on its mixer's device (`cached_slots`, `model/place.hpp`); a step's missing experts are pulled through the device's `ExpertRing` in waves and the step runs in rounds of what the slots hold, where a profile filled the slots the picks they hold first, beside the host's first read. Residency is least recently used, starts empty and changes while serving.
+- **The device expert cache.** `Placement::expert_slots` gives each cached layer `ExpertSlots` on its mixer's device (`cached_slots`, `model/place.hpp`); a step's missing experts are pulled through the device's `ExpertRing` in waves and the step runs in rounds of what the slots hold, the picks they hold from the load first, beside the host's first read. Residency is least recently used, starts with the experts the load put there (Expert homes, below) and changes while serving.
 - **The split.** `split_layers` (`model/layer_split.hpp`) gives each device its layers by a footprint a layer; a layer whose experts are on the CPU counts without them (`device_held_plan`).
 - **Routing traces.** `ModelOptions::routes` hands a caller each pass's picks, and `llmx route-profile` adds them up into a routing profile (The routing profile, below).
-- **Expert homes.** With a profile, the layers kept on the CPU run through the device expert cache with their most picked experts in slots from the load (Expert homes, below).
+- **Expert homes.** The slots are filled at the load, as many layers whole as they can make, with the most picked experts first where there is a profile (Expert homes, below).
 - **The lookup.** A cached layer's step of generated rows whose picks are all in slots runs the fused step on slot ids after one lookup launch, with no wave (The lookup, below).
 
 ## The routing profile
@@ -66,12 +66,19 @@ A profile never changes a result, only which experts are in device slots from th
 
 ## Expert homes
 
-**What a load does with a profile.** The layers `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their mixers' devices through expert slots, the device expert cache's (`Placement::expert_slots`), and each layer's slots hold its homes from the load: the experts the profile saw picked most.
-Without `--expert-cache` the slots take what room each device has after the split, up to every expert; with it the SIZE caps them as before.
+**What a load does.** With `--expert-cache SIZE` or a routing profile, the layers `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their mixers' devices through expert slots, the device expert cache's (`Placement::expert_slots`), and each layer's slots hold its homes from the load.
+With a profile and no `--expert-cache` the slots take what room each device has after the split, up to every expert; with it the SIZE caps them.
+
+**Whole layers first.** What costs is how many layers are missing experts, hardly which experts are missing: a layer with every expert in a slot runs as a plain layer of its device, and one missing a single expert pays the cache's launches and its pulls at every step.
+So a device's missing experts go to as few of its layers as can take them, no layer going without more than a third of its experts (`kPartialLoss`), and every other layer is whole.
+Where they are more than a third of the experts of every layer, the slots spread over all of them: a layer with few slots pulls most of its picks again in every pass.
+Without a profile every expert counts the same, and the layers that go without are the device's last; with one they are the layers whose least picked experts count the fewest.
+One stage with a routing profile is the exception and keeps the most picked experts of every layer: a layer short of experts costs little where no other device waits for it, and there the pulls decide (One stage with a profile keeps the spread, below).
 
 **Owner.** `expert_homes` (`model/place.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
-For each device it ranks its own cached layers' experts by the profile's picks, a tie to the earlier layer and expert, gives every layer its first, and the rest of the device's slots to the most picked, so a layer whose picks are spread takes more slots than one whose picks are few experts'; an expert's bytes are one size in a model, so the most picked a byte is the most picked.
-`Placement::homes` lists each layer's experts in that order and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
+For each device it makes the whole layers and then ranks the other cached layers' experts by the profile's picks, a tie to the lower expert and then the earlier layer, so that equal counts spread evenly; every such layer gets its first, and the most picked take the rest of the device's slots.
+An expert's bytes are one size in a model, so the most picked a byte is the most picked.
+`Placement::homes` lists each layer's experts and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
 `warn_few_homes` (inference/load.hpp) prints a warning at the load where that share is under half, and `/v1/health` gives the share and the pulls since the start under `experts` ([SERVER](SERVER.md), Protocol).
 
 **The KV pool beside the homes.** A pool given by number (`--kv-tokens`), and the one `generate` sizes for its request, is fitted first and the slots take what it leaves.
@@ -88,18 +95,17 @@ A direct load sends them out of the host's copy as it is read, and a mapped load
 `Model::fill_homes` then writes the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
 A layer with a slot for every expert (`ExpertCache::whole`) takes each expert into the slot of its number and keeps no state and no ring traffic: its slot stacks are then the layer's whole stacks, so a pass gives the backend no slots and the step is the resident one, in decode the fused three launches.
-This needs no profile, and no backend knows of it.
+No backend knows of it.
 
-**The experts the host keeps.** Where the experts without a home of the layers a profile filled all fit in half of the room the host has left beside the split's own memory and the host budget (`keeps_experts`, `model/place.hpp`), the load reads them into host memory; a server's host cache takes half of what is free once the model is loaded, so the two do not count on the same bytes.
+**The experts the host keeps.** Where the experts without a home of the layers the load filled all fit in half of the room the host has left beside the split's own memory and the host budget (`keeps_experts`, `model/place.hpp`), the load reads them into host memory; a server's host cache takes half of what is free once the model is loaded, so the two do not count on the same bytes.
 `Model::keep_experts` gives each such layer's stacks memory for them on the device's backend, and `home_stacks` names their runs beside the slots', so the loader's stream reads a stack once, in file order, and its reads join where an expert for a slot meets one for the host.
 A pull then copies such an expert from memory in place of reading its file (`ExpertRing::source`), and the exit line counts those pulls as `pulled from the experts the host keeps`; the plan's `expert homes:` line gives their size.
 An expert with a home that a later pull pushed out of its slot is still read from the file.
 Where they do not fit, and in a direct load, which has every expert in memory already, nothing changes, and no flag selects it.
 - Why: the load passes over these experts anyway, and a first prompt otherwise reads them again one wave at a time, which on a cold file is the prompt's critical path (docs/DEVICE-TUNING.md, Experts without a slot kept in host memory from the load).
 
-**On a layer split.** A prompt's slices flow through the devices at once (`Model::pipelined`) where every offloaded layer is served by slots that hold all its experts or that a profile filled.
+**On a layer split.** A prompt's slices flow through the devices at once (`Model::pipelined`) where every offloaded layer is served by slots.
 A whole layer is cut as any other; where a layer's slots are fewer than its experts the slices stay a whole ubatch, since each slice more pulls evicted experts again.
-Fewer slots without a profile keep the split unpipelined: their misses read from the host in every pass, and pipelining them read prompts slower on a host with few cores.
 
 **What stays on the host.** An expert without a home stays in host memory or the file, as under the expert cache, and a step that picks it pulls it into a slot through the device's ring, the least recently used slot of the layer giving way.
 So every expert is computed by the device's kernels and summed in the device's order whatever the homes are: the result is the one of the experts all on the devices, bit for bit, and it depends on neither the profile nor what ran before.
@@ -109,14 +115,16 @@ Computing the misses on the CPU was built and measured slower than the pulls, in
 ### Expert homes on the command line
 
 With a routing profile, the layers whose experts `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their devices through expert slots, as under `--expert-cache`, and the slots hold the profile's most picked experts from the load, so the first token already finds them there.
-Each device gives its room after the split to its own layers' most picked experts, a slot a layer at the least, up to every expert; `--expert-cache SIZE` caps the slots as it does without a profile.
+Each device gives its room after the split to its own layers, up to every expert; `--expert-cache SIZE` caps the slots as it does without a profile.
+It makes as many of those layers whole as it can and leaves its missing experts, the least picked ones, to a few, each going without at most a third of its experts; where that is not enough, and on a placement of one device, its most picked experts take the slots, a slot a layer at the least.
+Without a profile `--expert-cache SIZE` fills the slots at the load the same way, the device's last layers going without, and needs no knowledge of the text: a layer missing experts costs time at every step, whichever they are.
 A generated token's step of such a layer finds its picks' slots on the device and runs without the host planning it when they are all there, on a layer whose slots hold nearly all its picks; the `expert cache` lines at exit end with the steps found in slots and those given back ([MOE-OFFLOAD](MOE-OFFLOAD.md)).
 A layer with a slot for every expert, with a profile or without, holds them all from the load and runs as a layer on its device does, at that layer's speed; `--verbose` counts such layers at exit as `expert cache: N layers whole in slots ran as layers on their device`.
 An expert without a slot stays in host memory or the file and is pulled into a slot when a step picks it, so every expert is computed by the device's kernels and the result is the one of the experts all on the devices, bit for bit, whatever the profile.
 This is a change from the same flags without a profile, which compute those layers' experts on the CPU: with one, `--n-cpu-moe 2` gives the tokens of `--n-cpu-moe 0`, not those it gave before, because the experts now run the device's kernels.
 The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the experts then staying whole layers on the CPU.
 A device without an expert cache, such as a Vulkan one whose running shaders see no host write, has no slots for a profile: the named file is refused and the model's own passed over.
-`--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load, P% of the routing profile's picks`.
+`--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load`, and with a profile the share of its picks, as `, P% of the routing profile's picks`.
 A server without `--kv-tokens` leaves those experts their slots before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
 To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
 A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
@@ -339,6 +347,42 @@ Greedy ids, as the MD5 of the `ids:` line, in every round of both runs:
 
 So with a profile `--n-cpu-moe 2` gives the tokens of no CPU layer, not main's `--n-cpu-moe 2` tokens: an intended change, as the two layers' experts now run the cards' kernels, and without a profile the tokens stay main's.
 Decode with homes is 1.3 to 2.1% below no CPU layer; a prompt is further below, 20% at 269 tokens and 40% at 17,858, where it reads 1971 tok/s against 3295 with nothing pulled, so the cache's own step in a prompt pass, rounds of 2048 rows and its handshake, is the cost left, which the fixed homes (Planned: fixed homes and the host tier, above) remove.
+
+## Whole layers first measured on three and four MI50s (2026-12-13, record)
+
+Qwen3.8-Flash-Next Q8_0 at int8, a layer split, `--cpu-moe`, a 17141-token prompt and 128 generated tokens from a cold start, MI50s at 135 W, the same ids in every row.
+The placements were made with profiles that carry no knowledge of the text, on a build from before `expert_homes` made whole layers; two rounds on four cards and one elsewhere.
+
+| Cards, share of the experts in slots | Layers missing experts a card, share each goes without | Prompt / decode tok/s |
+|---|---|---|
+| 4, 96% | 1, 51% | 2394 / 44.5, 2387 / 43.4 |
+| 4, 96% | 2, 25% | 2458 / 44.2, 2468 / 44.5 |
+| 4, 96% | 4, 13% | 2455 / 42.4, 2460 / 42.8 |
+| 4, 96% | 12 (all), 4% | 2148 / 34.7 |
+| 3, 70% | 7, 67% | 1191 / 21.6 |
+| 3, 70% | 10, 47% | 1350 / 23.9 |
+| 3, 70% | 13, 36% | 1423 / 25.0 |
+| 3, 70% | 16 (all), 30% | 1400 / 25.1 |
+| 4, 50% | all, evenly; as many whole as fit, the others nearly empty | 1151 / 16.5; 395 / 8.7 |
+| 4, 25% | all, evenly; as many whole as fit, the others nearly empty | 755 / 9.8; 215 / 4.8 |
+
+With the slots empty at the start the prompt read at 553 tok/s on three cards, 469 at 50% and 360 at 25%, decode level with the evenly filled slots.
+The old rule, the most picked experts over all layers, gave 2171 / 33.6 on four cards with a profile of 60k tokens, and 1454 / 25.5 on three.
+A layer that goes without more than about a third of its experts pulls again what the last chunk evicted, which is where `kPartialLoss` is set.
+
+## One stage with a profile keeps the spread (2026-12-13, record)
+
+Whole layers first on one MI50 with Qwen4-35B-A3B Q8_0 at int8 and a routing profile left three layers a third short, and decoded at 91 to 101 tok/s against 104 to 107 with the most picked experts of every layer, the placement main had.
+On one device no other device waits for a layer short of experts, so the launches of a partly homed layer cost less than the pulls the most picked experts save; on a split the stage that waits holds up every device after it.
+Qwen3.8-Flash-Next Q8_0 at int8 on one MI50 at 135 W, `--cpu-moe`, a 2143-token prompt and 128 generated tokens, two rounds, prompt / decode tok/s, the same ids in every row:
+
+| Rule | With a profile | `--expert-cache 130G` |
+|---|---|---|
+| the most picked of every layer | 238 / 15.7, 251 / 14.4 | 222 / 14.6, 222 / 14.4 |
+| whole layers first | 239 / 15.3, 237 / 15.5 | 245 / 15.3, 234 / 15.4 |
+| whole layers first, one stage with a profile keeping the spread | 255 / 14.3, 239 / 15.4 | 245 / 14.5, 250 / 14.5 |
+
+On this model and prompt the three are level within the rounds' spread; the rule keeps main's one-device placement with a profile, which the one-card measurements above were taken on.
 
 ## Planned: the rest of the host hand-off
 

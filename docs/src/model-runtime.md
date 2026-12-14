@@ -44,7 +44,7 @@ delegated to a `backend::Backend`.
   weights and the rest on the host through its own row, with a crossing
   each way. `expert_slots` (`--expert-cache`) gives each such layer an `ExpertCache` instead: slot stacks of that many experts on the mixer's device (`row`), the state the backend's `ExpertSlots` keeps, each stack's host source with the file the loader adopted it with, and the ring reader's counts (`RingCounts`); `expert_cache_report` prints each layer's hits, pulls, waves, reader wait, read time and bytes at exit, and their sum. A layer's `ExpertSlots::cover` is its `Placement::home_cover` where it has homes, else its slots over its experts, and the report's lines end with the one-row steps the lookup found in slots and those it gave back.
   A layer with a slot for every expert is `whole`: each stack goes to the slots in one run, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
-  Where `Placement::homes` names a layer's experts, they go to its first slots and the cache's state names them, so a step finds them without a pull; past them the slots start empty.
+  Where `Placement::homes` names a layer's experts, they go to its first slots and the cache's state names them, so a step finds them without a pull.
   `home_stacks` gives each such stack as the runs of its bytes the slots take (`HomeStack`), which the loader puts through its stream, and `fill_homes` writes the stacks it is given from the host's bytes and then every layer's state.
   Under `Placement::kept_experts`, `keep_experts` gives a layer's experts without a home memory of the backend that holds its slots, a buffer a stack, and `home_stacks` lists their runs into it beside the slots', so the same stream fills both; `expert_cache_report` counts the pulls copied from it.
   The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty, and a whole layer there refuses its passes.
@@ -194,7 +194,7 @@ delegated to a `backend::Backend`.
     `pipelined()` say whether that can pay: several stages, the embedding on
     the first stage's device, the head on the last's and every feed-forward
     block beside its mixer or served on the mixer's device by slots that hold
-    every expert or that a routing profile filled (`layer_cached`,
+    every expert or that the load filled (`layer_cached`,
     [expert homes](../MOE-OFFLOAD.md#expert-homes)). Where such slots are
     fewer than the experts, `prefill` cuts slices of the whole ubatch, since
     a slice more pulls evicted experts again. `default_passes()` is how many

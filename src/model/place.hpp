@@ -452,11 +452,11 @@ struct PlacementRequest {
 // Whether the request puts routed layer l's feed-forward block on the CPU beside its devices: the first `cpu_moe` routed layers, or every one, whichever device runs their mixers.
 inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l);
 
-// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding and the layers whose feed-forward blocks run on the host.
+// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding and the layers whose feed-forward blocks run on the host, none where device slots hold their experts (PlacementRequest::expert_cache).
 inline Footprint fit_footprint(const ModelWeights& weights, const ModelPlan& plan, const ModelOptions& options, const PlacementRequest& request) {
     Footprint fp = footprint(weights, plan, options, request.width);
     fp.encoder = request.encoder;
-    for (size_t l = 0; request.cpu_moe && l < plan.layers.size(); ++l) fp.host_ffn.push_back(ffn_on_host(request, plan.layers, l));
+    for (size_t l = 0; request.cpu_moe && !request.expert_cache && l < plan.layers.size(); ++l) fp.host_ffn.push_back(ffn_on_host(request, plan.layers, l));
     return fp;
 }
 
@@ -611,9 +611,9 @@ inline std::string host_experts_line(const Placement& place) {
     if (!place.homes.empty()) {
         size_t homes = 0, layers = 0;
         for (const std::vector<uint32_t>& h : place.homes) homes += h.size(), layers += h.empty() ? 0 : 1;
-        char share[16];
-        std::snprintf(share, sizeof(share), "%.1f", 100.0 * place.home_picks);
-        s += "expert homes: " + std::to_string(homes) + " experts of " + std::to_string(layers) + " of those layers in device slots from the load, " + share + "% of the routing profile's picks";
+        char share[64] = "";
+        if (!place.home_cover.empty()) std::snprintf(share, sizeof(share), ", %.1f%% of the routing profile's picks", 100.0 * place.home_picks);
+        s += "expert homes: " + std::to_string(homes) + " experts of " + std::to_string(layers) + " of those layers in device slots from the load" + share;
         if (place.kept_experts) {
             char gib[24];
             std::snprintf(gib, sizeof(gib), "%.2f", double(place.kept_experts) / double(size_t(1) << 30));
@@ -759,23 +759,21 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
     return slots;
 }
 
-// Whether `slots` (cached_slots) hold every expert of every layer of experts on the CPU, so those layers run on their devices whole (ExpertCache::whole) and nothing crosses to the host.
-inline bool holds_every_expert(const ModelPlan& plan, const PlacementRequest& request, const std::vector<size_t>& slots) {
-    for (size_t l = 0; l < plan.layers.size(); ++l)
-        for (const Role& role : plan.layers[l].roles)
-            if (ffn_on_host(request, plan.layers, l) && role.stream == Stream::window && slots[l] < (size_t)role.experts) return false;
-    return true;
-}
+// The most experts a layer goes without where its device's missing experts go to few layers (expert_homes): one in kPartialLoss (docs/MOE-OFFLOAD.md, Whole layers first).
+inline constexpr size_t kPartialLoss = 3;
 
-// The experts each cached layer's slots hold from the load (Placement::homes), most picked first, where the request carries a routing profile's picks; nothing without one.
-// A device's slots, which cached_slots spread evenly, go to its layers' most picked experts instead, a slot a layer at the least, so `slots` changes with them; `share` takes the picks the homes hold of all the profile's.
-inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& request, const LayerSplit& split, std::vector<size_t>& slots, double& share, std::vector<double>& cover) {
-    std::vector<std::vector<uint32_t>> homes;
-    cover.clear();
-    if (request.expert_picks.empty()) return homes;
-    homes.resize(slots.size());
-    cover.resize(slots.size(), 0.0);
-    std::vector<uint64_t> layer_all(slots.size(), 0);
+// The experts each cached layer's slots hold from the load (Placement::homes): whole layers first, the rest in as few layers as kPartialLoss lets, or for one stage with a profile the most picked of every layer (docs/src/model-place.md).
+// `slots` is spread anew with them; `share` takes the picks they hold of the routing profile's and `cover` those of each layer's own, empty without a profile.
+inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, std::vector<size_t>& slots, double& share,
+                                                       std::vector<double>& cover) {
+    const std::vector<std::vector<uint32_t>>& picks = request.expert_picks;
+    std::vector<std::vector<uint32_t>> homes(slots.size());
+    cover.assign(picks.empty() ? 0 : slots.size(), 0.0);
+    const auto picked = [&](size_t l, uint32_t e) { return l < picks.size() && e < picks[l].size() ? picks[l][e] : 0; };
+    struct Layer {
+        size_t layer, experts, gives;   // the most experts it goes without as a partial layer
+        uint64_t loss;                  // the picks of its `gives` least picked
+    };
     struct Pick {
         uint32_t count;
         size_t layer;
@@ -783,33 +781,64 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& r
     };
     uint64_t held = 0, all = 0;
     for (const LayerSplit::Stage& st : split.stages) {
-        std::vector<Pick> ranked;
-        size_t left = 0;
+        std::vector<Layer> layers;
+        size_t left = 0, experts = 0;
         for (const auto& [f, c] : st.runs)
             for (size_t l = (size_t)f; l < (size_t)(f + c) && l < slots.size(); ++l) {
-                if (!slots[l] || l >= request.expert_picks.size() || request.expert_picks[l].empty()) continue;
-                left += slots[l];
-                slots[l] = 0;
-                for (uint32_t e = 0; e < request.expert_picks[l].size(); ++e) ranked.push_back({request.expert_picks[l][e], l, e});
+                if (!slots[l]) continue;
+                size_t n = 0;
+                for (const Role& role : plan.layers[l].roles)
+                    if (role.stream == Stream::window) n = std::max<size_t>(n, role.experts);
+                std::vector<uint32_t> counts(n);
+                for (uint32_t e = 0; e < n; ++e) counts[e] = picked(l, e);
+                std::sort(counts.begin(), counts.end());
+                const size_t gives = n / kPartialLoss;
+                layers.push_back({l, n, gives, std::accumulate(counts.begin(), counts.begin() + (std::ptrdiff_t)gives, uint64_t(0))});
+                left += slots[l], experts += n;
             }
-        // An expert's bytes are one size in a model, so the most picked a byte is the most picked; a tie goes to the earlier layer and expert.
-        std::stable_sort(ranked.begin(), ranked.end(), [](const Pick& a, const Pick& b) { return a.count > b.count; });
+        std::sort(layers.begin(), layers.end(), [](const Layer& a, const Layer& b) { return a.loss != b.loss ? a.loss < b.loss : a.layer > b.layer; });
+        size_t partial = 0, gone = left;
+        while (partial < layers.size() && gone < experts) gone += layers[partial++].gives;
+        if (gone < experts || (split.stages.size() == 1 && !picks.empty())) partial = layers.size();
+        std::vector<Pick> ranked;
+        for (size_t i = 0; i < layers.size(); ++i) {
+            const size_t l = layers[i].layer;
+            slots[l] = 0;
+            if (i >= partial) slots[l] = layers[i].experts, left -= layers[i].experts;
+            for (uint32_t e = 0; e < layers[i].experts; ++e) {
+                const uint32_t n = picked(l, e);
+                all += n;
+                if (i < partial) {
+                    ranked.push_back({n, l, e});
+                    continue;
+                }
+                homes[l].push_back(e);
+                held += n;
+            }
+            if (i >= partial && !picks.empty()) cover[l] = 1.0;
+        }
+        // The partial layers' most picked experts take the slots left, one a layer at the least; a tie goes to the lower expert and then the earlier layer, so equal counts spread evenly.
+        std::sort(ranked.begin(), ranked.end(), [](const Pick& a, const Pick& b) {
+            return a.count != b.count ? a.count > b.count : a.expert != b.expert ? a.expert < b.expert : a.layer < b.layer;
+        });
         std::vector<char> taken(ranked.size(), 0);
         for (size_t i = 0; i < ranked.size() && left; ++i)
             if (!slots[ranked[i].layer]) taken[i] = 1, ++slots[ranked[i].layer], --left;
         for (size_t i = 0; i < ranked.size() && left; ++i)
             if (!taken[i]) taken[i] = 1, ++slots[ranked[i].layer], --left;
         for (size_t i = 0; i < ranked.size(); ++i) {
-            all += ranked[i].count;
-            layer_all[ranked[i].layer] += ranked[i].count;
             if (!taken[i]) continue;
-            held += ranked[i].count;
-            cover[ranked[i].layer] += (double)ranked[i].count;
             homes[ranked[i].layer].push_back(ranked[i].expert);
+            held += ranked[i].count;
+            if (!picks.empty()) cover[ranked[i].layer] += (double)ranked[i].count;
+        }
+        for (size_t i = 0; i < partial && !picks.empty(); ++i) {
+            uint64_t own = 0;
+            for (uint32_t e = 0; e < layers[i].experts; ++e) own += picked(layers[i].layer, e);
+            cover[layers[i].layer] = own ? cover[layers[i].layer] / (double)own : 0.0;
         }
     }
     share = all ? (double)held / (double)all : 0.0;
-    for (size_t l = 0; l < cover.size(); ++l) cover[l] = layer_all[l] ? cover[l] / (double)layer_all[l] : 0.0;
     return homes;
 }
 
@@ -833,7 +862,7 @@ inline double missed_bytes(const ModelWeights& weights, const ModelPlan& plan, c
     expert_slots(weights, plan, request, &expert);
     double share = 0, missed = 0;
     std::vector<double> cover;
-    expert_homes(request, split, slots, share, cover);
+    expert_homes(plan, request, split, slots, share, cover);
     for (size_t l = 0; l < slots.size(); ++l) {
         if (!slots[l]) continue;
         size_t experts = 0;
@@ -1748,19 +1777,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
         }
         if (!split) std::rethrow_exception(refused);
-        // Offloaded layers whose slots hold every expert cross nothing, so the split is made again as one with no layer on the host, which may take stage rounds, and kept where the slots still hold them all.
-        if (experts_host && request.expert_cache) {
-            const std::vector<DeviceBudget> at = group_budgets(budgets, request.width, sum_width(plan));
-            const auto whole = [&](const LayerSplit& s) { return holds_every_expert(plan, request, cached_slots(weights, plan, request, s, at)); };
-            if (whole(*split)) {
-                fp.host_ffn.clear();
-                try {
-                    const LayerSplit served = split_at(false);
-                    if (whole(served)) split = served;
-                } catch (const std::runtime_error&) {
-                }
-            }
-        }
         placed.placement = placement_for(*split, request.width);
         placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
         // Beside the CPU added at index 0 every device moves up one, and the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.
@@ -1776,7 +1792,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 for (size_t d = 0; d < backends.size(); ++d)
                     if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
                 place.expert_slots = cached_slots(weights, plan, request, *split, group_budgets(budgets, request.width, sum_width(plan)));
-                place.homes = expert_homes(request, *split, place.expert_slots, place.home_picks, place.home_cover);
+                place.homes = expert_homes(plan, request, *split, place.expert_slots, place.home_picks, place.home_cover);
                 if (experts_mapped) place.kept_experts = keeps_experts(weights, plan, request, place, split_room(), split->host);
             }
         }
@@ -1804,7 +1820,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                                              request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
                                                              request.rounds, one_sequence(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
-            place.homes = expert_homes(request, split, place.expert_slots, place.home_picks, place.home_cover);
+            place.homes = expert_homes(plan, request, split, place.expert_slots, place.home_picks, place.home_cover);
             if (experts_mapped) place.kept_experts = keeps_experts(weights, plan, request, place, split_room(), split.host);
         }
         placed.placement = std::move(place);

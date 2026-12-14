@@ -507,6 +507,41 @@
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
+## The split pair: experts in device slots on a layer split (2026-12-13, branch perf/expert-split-pair on main bd8fc268e)
+
+- **Goal:** `--cpu-moe` or `--n-cpu-moe` with `--expert-cache` or a routing profile uses the slots of every card of a layer split, and fills them at the load with or without a profile.
+- **Cause:** `fit_footprint` marked every offloaded layer as one whose feed-forward block runs on the host, though slots run it on the device, so the split saw no layer on any device, balanced the other weights alone and could leave the last device without layers.
+  Qwen3.8-Flash-Next Q8_0 on four MI50s took 9, 15, 15 and 9 layers, whose slots hold 20946 of the 24576 experts against 23532 at 12 each.
+  Without a profile the slots started empty, so the split read the prompt while pulling every expert, and with one the slots spread over all layers, so every layer paid the cache's launches and pulls.
+- **Layer and owner:** placement (`src/model/place.hpp`): `fit_footprint` counts a layer with device slots as its device's own, and `expert_homes` gives the slots their experts; `Model::layer_cached` (`src/model/runtime.hpp`) pipelines through slots the load filled. No kernel, no flag.
+- **Done:** a layer with device slots is its device's own in the split, which may then take stage rounds; the second split for slots that hold every expert is gone with it.
+  `expert_homes` makes as many of a device's layers whole as its slots hold and leaves the missing experts to a few layers, none short by more than a third (`kPartialLoss`), else to all of them, with and without a profile, so `--expert-cache SIZE` fills its slots too; one stage with a profile keeps the most picked experts of every layer, as main placed them (docs/MOE-OFFLOAD.md, One stage with a profile keeps the spread).
+- **Tests:** `placement` (`host_ffn_balances_on_card` with less memory on the last device and with a drafter beside the head, `whole_layers_first`, `cached_experts_pipeline`), `moe` and `server` on a device; `placement` fails on main.
+- **Measured on a second Linux host with MI50s** (Qwen3.8-Flash-Next Q8_0 at int8, MI50s at 135 W, layer split, a 17141-token prompt and 128 generated tokens, prompt / decode tok/s, ids equal within each pair, one run each): main 5bd2f49d9 against the pair at 4f5e31623, which sat on PR 1067's held queue (not landed), so its decode figures include that change too.
+
+  | Cell | main 5bd2f49d9 | pair 4f5e31623 |
+  |---|---|---|
+  | 4 cards, `--cpu-moe --expert-cache 130G` | 844 / 31.8 | 2509 / 46.0 |
+  | 3 cards, `--cpu-moe` with a profile | 642 / 25.8 | 1457 / 25.1 |
+  | 4 cards, `--cpu-moe` with a profile, a 484-token chat prompt, 256 tokens | 370 / 38.9 | 667 / 56.6 |
+  | 4 cards, `--n-cpu-moe 2` | 1287 / 41.4 | 1287 / 44.7 |
+
+- **Measured on another Linux host** (Qwen3.8-Flash-Next UD-Q4_K_XL at int8, four MI50s at default clocks in a timing lane, layer split, `--cpu-moe`, a 17858-token prompt and 128 generated tokens, prompt / decode tok/s, 2 rounds rotated, ids equal in all 12 runs): main 858d19dc2, a layout control of main with one unused function in `place.hpp`, and the pair at 4d14cb768, the code of 0f315e3cb before its rebase onto bd8fc268e, whose placement changes count a Windows commit room only.
+
+  | Cell | main 858d19dc2 | control | pair 4d14cb768 |
+  |---|---|---|---|
+  | a routing profile taken by main over another text | 2424, 2463 / 55.1, 56.9 | 2460, 2464 / 57.3, 55.9 | 2960, 2826 / 58.4, 57.6 |
+  | `--expert-cache 100G` | 2463, 2463 / 55.9, 52.4 | 2462, 2464 / 57.2, 56.2 | 2965, 2965 / 58.6, 58.0 |
+
+  The pair reads the prompt 18% faster than main with the profile and 20% faster with the cache, against the control too; it decodes 2 to 3% above the control at the median, inside the code layout band.
+- **Checked:** at 0f315e3cb a fresh MSVC build passes CTest `placement`, `load-progress` and `prefill-placement` and the `docs` and `dead-code` components; `load-progress` timed out once at 30 s with no output on the first run after the build and passed in 3.6 s on the rerun.
+  Qwen4-35B-A3B Q8_0 gives main bd8fc268e's ids on one MI50 with a profile and with `--expert-cache 8G` at 0f315e3cb, and the ids of main 858d19dc2 in 8 cells on one and two MI50s and on the CPU at 4d14cb768.
+  The `--expert-cache` help line and its CLI.md row say the load fills the slots whole layers first; that build passes `cli-output`, `load-progress`, `docs` and `dead-code`.
+  At 4d14cb768 the suite passes on one MI50 but for `docs`, run there without a git history, and `moe`, whose expected homes line the test commit now matches; `moe` and `server` pass on one and two MI50s with it.
+- **Trade:** one sequence takes stage rounds now where slots hold fewer than every expert, which on four MI50s read a 17141-token prompt 19% faster with three rounds than with one, and decodes 3 to 6% slower on three cards, since a token crosses three times as often.
+- **Left:** the stack's gates.
+- **Gotchas:** the two halves land together: the split change alone leaves the slots of `--expert-cache` without a profile empty, where four cards read the prompt slower than before (935 against 670 tok/s).
+
 ## Experts without a slot kept in host memory from the load (2026-12-13, branch perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first; landed with land-20261213d by fast-forward)
 
 - **Goal:** a cold first prompt of a cached MoE layer whose slots a routing profile filled reads the experts outside the slots from memory rather than from the file one wave at a time.

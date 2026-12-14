@@ -12,6 +12,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
+- `--expert-cache` without a profile fills its slots at load: 20% faster long prompts on four MI50s ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
 - A load warns when the device expert slots hold under half of a routing profile's picks ([MoE offload](docs/MOE-OFFLOAD.md)).
 - With a routing profile (`llmx route-profile`), `--n-cpu-moe` layers run on the cards from the first token ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
@@ -88,6 +89,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Loads on Windows near the commit limit retry a refused read in smaller pieces ([file reader](docs/src/format-file_reader.md)).
 - A ROCm or CUDA build with tests configures without Python ([build](docs/BUILD.md#requirements-on-every-platform)).
 - On Windows `--lookup-storage auto` counts the commit that device memory takes too ([CLI](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
+- `--cpu-moe` with a profile gives every card layers: 18% faster long prompts on four MI50s ([split](docs/src/model-layer_split.md)).
 - A Vulkan device that cannot keep an expert cache refuses `--expert-cache` at load instead of at each request ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A model with a routing profile loads about 5 times faster from a cold disk ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/models` gives as `context_length` what a request can hold on this server, not the model file's context ([usage](docs/CLI.md#llmx-serve)).

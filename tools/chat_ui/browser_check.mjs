@@ -3753,6 +3753,18 @@ try {
   await click('[data-tab="activity"]');
   await evaluate("healthSample(1000,'prefill',0,0)");
   assert.equal(await evaluate("document.querySelector('.live-phase').textContent"), 'Processing prompt');
+  async function checkLiveAlignment(wide) {
+    const {dot, reply, columns} = await evaluate(`(() => {
+      const row = document.querySelector('.live-state');
+      const message = row.previousElementSibling;
+      return {dot:row.querySelector('.status-dot').getBoundingClientRect().left,
+        reply:message.querySelector('.reasoning').getBoundingClientRect().left,
+        columns:getComputedStyle(message).display === 'grid'};
+    })()`);
+    assert.equal(columns, wide, 'expected transcript layout');
+    assert(Math.abs(dot - reply) <= 1, 'live dot at ' + dot + ', reply at ' + reply);
+  }
+  await checkLiveAlignment(true);
   assert(!(await evaluate("document.querySelector('.live-metrics').textContent")).includes('tok/s'), 'one sample invented a rate');
   await evaluate("healthSample(3000,'prefill',200,0)");
   assert((await evaluate("document.querySelector('.live-metrics').textContent")).includes('100 prompt tok/s'));
@@ -3778,6 +3790,7 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   await evaluate("window.dispatchEvent(new Event('resize'));document.querySelector('[data-action=close-drawers]').click()");
   assert.equal(await evaluate("document.documentElement.scrollWidth<=innerWidth"), true, 'live metrics overflow mobile');
+  await checkLiveAlignment(false);
   await screenshot('live-metrics-mobile-dark.png');
   await evaluate("document.documentElement.dataset.theme='light'");
   await screenshot('live-metrics-mobile-light.png');

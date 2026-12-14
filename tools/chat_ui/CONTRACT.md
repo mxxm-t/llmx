@@ -15,6 +15,7 @@ The Python standard-library service owns persisted conversations, branches, runs
 - `GET /api/session`: `{authenticated, password_required}`. All other APIs require a session when a password is configured.
 - `POST /api/login` with `{password}` sets an HttpOnly session cookie. `POST /api/logout` clears it.
 - `GET /api/config`: `{models: [{id}], settings_defaults, tools: [{name, description, inputSchema, server, approval}], upstream_available, upstream_error, tools_error, pdf_reader}`. The boolean `pdf_reader` reports whether the optional local PDF reader is installed. No credentials are returned. A tool discovery failure does not disable a reachable model.
+- `GET /api/chat-thinking?model=ID`: `{options: [...]}` for the selected model. The authenticated settings panel requests it when opened. Options are drawn from `off`, `on`, `low`, `medium` and `xhigh`. The companion checks the rendered token IDs of a fixed example through upstream `/v1/tokenize` for a single llmx-owned model and shares the results for up to 60 seconds by model ID and server start time. Unsupported, duplicate and unconfirmed options are omitted.
 - `GET /api/chats`: `{chats: [{id,title,pinned,archived,folder,created,updated,active_leaf,settings}]}`.
 - `GET /api/chats/run-status`: `{chats: [{id,status}]}` from the durable Store. Includes only latest attempts in `running`, `approval`, `failed`, or `interrupted`. Latest follows run insertion order, independent of the selected branch. The Store derives the list after recovery and updates it after commits. No transcript, settings, error detail or temporary status is included. The signed-in browser polls at three-second intervals while Chat is visible. Each request and its snapshot expire nine seconds after request start. Leaving or hiding Chat cancels the current request.
 - `POST /api/chats/search` with `{query,archived}` returns `{chats: [{id,title,folder,pinned,archived,updated}]}` in pinned-first, newest-first order. The query is trimmed and must contain 1 to 256 characters. `archived` must be a boolean. Search matches a case-folded literal substring of the title, folder or user and assistant message content across saved branches in that archive view. It omits temporary chats, reasoning, attachments, tool payloads, settings and events. A search holds a read-only snapshot on its own WAL connection. Another search receives HTTP 429 while that reader is active.
@@ -80,6 +81,14 @@ catalogue fetch returns 503. Both replies include `code: "model_unavailable"`, `
 `models`, `upstream_available` and `upstream_error`. A successful checked run
 returns those three catalogue fields alongside `run`, without an error code.
 Empty default-model calls retain the ordinary `{run}` response.
+
+Conversation and run settings accept `thinking`, with `default` used for older
+settings. `default` omits both upstream thinking fields. `off` and `on` set
+`chat_template_kwargs.enable_thinking` and the effort choices set `reasoning_effort`.
+An override requires an explicit model and confirmed support at admission.
+An unavailable override returns 409 with `code: "thinking_unavailable"`, `model`,
+`options` and `error` before creating a message or run. The accepted setting is
+used for every model request of that run, including tool continuations.
 
 The browser consumes these snapshots without resetting the composer. A fresh
 catalogue marks a missing selection unavailable. On a catalogue failure it

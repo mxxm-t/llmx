@@ -300,6 +300,8 @@
             <label class="field">Top P<input id="setting-top_p" type="number" min="0" max="1" step="0.05"></label>
             <label class="field">Top K<input id="setting-top_k" type="number" min="0" max="100000" step="1"></label>
           </div>
+          <label class="field">Thinking<select id="setting-thinking" aria-describedby="thinking-help" disabled><option value="default">Server default</option></select></label>
+          <p class="muted fine-print" id="thinking-help" role="status">Thinking options depend on the selected model's chat template.</p>
           <label class="field">Reply limit<select id="setting-reply-limit" aria-describedby="reply-limit-help"><option value="none">No additional cap</option><option value="custom">Custom token limit</option></select></label>
           <label class="field" id="reply-token-limit" hidden>Maximum output tokens<input id="setting-max_tokens" type="number" min="1" max="1000000" step="1" placeholder="Enter a token count" disabled aria-describedby="reply-limit-help"></label>
           <p class="muted fine-print" id="reply-limit-help">Without an additional cap, the reply can continue until the model stops or the request limit is reached. Reasoning counts toward output.</p>

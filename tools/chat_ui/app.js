@@ -9,6 +9,10 @@
       return result;
     } catch (error) {
       if (error.details?.code === 'model_unavailable') updateModelState(error.details);
+      if (error.details?.code === 'thinking_unavailable' && error.details.model === $('model').value) {
+        thinkingCheck = {model: error.details.model, options: error.details.options};
+        renderThinking();
+      }
       throw error;
     }
   }
@@ -30,6 +34,8 @@
   const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted'].includes(status);
   const S = {chats: [], chat: null, messages: [], runs: [], config: {models: [], tools: []}, attachments: [], edit: null, stream: null, cursor: 0, archive: false, tab: 'activity', scheduled: false, fingerprint: new Map(), inspectorKey: '', generation: 0, busy: false};
   let toastTimer, creatingChat = false, menuId = null, composerRevision = 0;
+  let thinkingCheck = null;
+  const thinkingLabels = new Map([['default', 'Server default'], ['off', 'Off'], ['on', 'On'], ['low', 'Low'], ['medium', 'Medium'], ['xhigh', 'Extra high']]);
   const chatSearch = {request: null, timer: null, running: false, chats: [], notice: ''};
   const closedSections = new Set();
   const sidebarRuns = {ready: false, active: false, epoch: 0, request: null, poll: null, expires: null, states: new Map()};
@@ -168,7 +174,7 @@
   });
   function connection(text, offline = false) { const el = $('connection'); el.replaceChildren(node('span', 'status-dot'), document.createTextNode(text)); el.classList.toggle('offline', offline); document.querySelector('.inspector-bottom').replaceChildren(node('span', 'status-dot'), document.createTextNode(offline ? text : 'Connected to the model server')); }
   function settings() {
-    const value = {model: $('model').value, system: $('setting-system').value};
+    const value = {model: $('model').value, system: $('setting-system').value, thinking: $('setting-thinking').value};
     for (const key of ['temperature', 'top_p', 'top_k']) {
       const input = $('setting-' + key);
       if (!input.checkValidity() || input.value.trim() === '') throw new Error('Check the ' + key.replaceAll('_', ' ') + ' setting.');
@@ -249,6 +255,7 @@
     if (typeof value.upstream_available !== 'boolean') return;
     S.config = {...S.config, upstream_available: value.upstream_available, upstream_error: value.upstream_error};
     if (value.upstream_available) { S.config.models = Array.isArray(value.models) ? value.models : []; modelChoices($('model').value); }
+    syncThinkingOptions($('chat-settings-toggle').getAttribute('aria-expanded') === 'true');
     document.dispatchEvent(new CustomEvent('companion:config', {detail: S.config}));
     connection(value.upstream_available ? 'Connected' : 'Unavailable', !value.upstream_available);
     if (!value.upstream_available) retryModelsAt = performance.now() + 2000;
@@ -258,10 +265,46 @@
     const defaults = S.config.settings_defaults; if (!defaults) return;
     const value = {...defaults, ...S.chat?.settings};
     modelChoices(value.model);
+    renderThinking(value.thinking);
+    syncThinkingOptions($('chat-settings-toggle').getAttribute('aria-expanded') === 'true');
     for (const key of ['system', 'temperature', 'top_p', 'top_k']) $('setting-' + key).value = value[key];
     $('setting-reply-limit').value = value.max_tokens === null ? 'none' : 'custom';
     $('setting-max_tokens').value = value.max_tokens === null ? '' : value.max_tokens;
     renderReplyLimit(); renderContextLimits(); renderToolSelections(value.tools || []); renderSettingsState();
+  }
+  function renderThinking(selected = $('setting-thinking').value) {
+    if (!thinkingLabels.has(selected)) selected = 'default';
+    const select = $('setting-thinking'), model = $('model').value;
+    const check = thinkingCheck?.model === model ? thinkingCheck : null;
+    const options = ['default', ...(check?.options || []).filter(value => thinkingLabels.has(value) && value !== 'default')];
+    select.replaceChildren(...options.map(value => new Option(thinkingLabels.get(value), value)));
+    if (!options.includes(selected)) {
+      const stale = new Option(thinkingLabels.get(selected) + (check?.options ? ' (unavailable)' : ''), selected);
+      stale.disabled = true;
+      select.add(stale);
+    }
+    select.value = selected;
+    select.disabled = options.length === 1 && selected === 'default';
+    const text = check?.options?.length ? 'Server default uses the chat template as configured.'
+      : check?.options ? 'No thinking controls detected for this model.'
+      : check ? 'Checking the model\'s thinking options...' : 'Thinking options depend on the selected model\'s chat template.';
+    if ($('thinking-help').textContent !== text) $('thinking-help').textContent = text;
+  }
+  function syncThinkingOptions(open) {
+    const model = $('model').value;
+    if (!open || !S.config.upstream_available || !(S.config.models || []).some(item => item.id === model)) {
+      if (thinkingCheck) { thinkingCheck = null; renderThinking(); }
+      return;
+    }
+    if (thinkingCheck?.model === model) return;
+    const check = thinkingCheck = {model, options: null};
+    renderThinking();
+    const complete = options => {
+      if (thinkingCheck !== check) return;
+      check.options = Array.isArray(options) ? options : [];
+      renderThinking();
+    };
+    api('/chat-thinking?model=' + encodeURIComponent(model)).then(result => complete(result.options), () => complete([]));
   }
   function renderReplyLimit() {
     const custom = $('setting-reply-limit').value === 'custom';
@@ -2144,6 +2187,7 @@
     const open = app.dataset.view === 'chat' && !app.classList.contains('inspector-closed');
     $('details-toggle').setAttribute('aria-expanded', String(open));
     $('chat-settings-toggle').setAttribute('aria-expanded', String(open && S.tab === 'settings'));
+    syncThinkingOptions(open && S.tab === 'settings');
     return open;
   }
   function showTab(name) { S.tab = name; document.querySelectorAll('[data-tab]').forEach(el => { el.setAttribute('aria-selected', String(el.dataset.tab === name)); el.tabIndex = el.dataset.tab === name ? 0 : -1; }); for (const tab of ['activity', 'stats', 'settings']) $('panel-' + tab).hidden = tab !== name; reflectDetailsState(); syncLiveMetrics(); renderContextLimits(); }
@@ -2404,7 +2448,12 @@
     if (width > 0) requestAnimationFrame(resizeDraft);
   });
   composerSize.observe($('composer'));
-  $('model').addEventListener('change', () => { showContextDetails(false); snapshotBanner(); render(); });
+  $('model').addEventListener('change', () => {
+    showContextDetails(false);
+    renderThinking('default');
+    syncThinkingOptions($('chat-settings-toggle').getAttribute('aria-expanded') === 'true');
+    snapshotBanner(); render();
+  });
   $('setting-reply-limit').addEventListener('change', () => { renderReplyLimit(); if (!$('setting-max_tokens').disabled) $('setting-max_tokens').focus(); });
   $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); send().catch(error => banner(error.message)); } });
   $('draft').addEventListener('paste', event => { const files = Array.from(event.clipboardData?.files || []); if (files.length) { event.preventDefault(); attach(files).catch(error => toast(error.message)); } });

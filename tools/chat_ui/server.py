@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import mimetypes
@@ -18,11 +19,11 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from engine import Engine, TERMINAL
+from engine import Engine, TERMINAL, THINKING_EFFORTS, THINKING_FIELDS, THINKING_SWITCHES
 from store import Store, encoded
 from temporary import TemporaryChats
 from tools import ToolRegistry
-from upstream import Connection
+from upstream import Connection, UpstreamHTTPError
 from monitor import ASSETS, Monitor
 from optional_features import OptionalFeatures
 import pdf_reader
@@ -36,7 +37,7 @@ MAX_LOGIN_BODY = 16 * 1024
 MAX_BACKUP = 256 * 1024 * 1024
 MAX_CONNECTIONS = 64
 MAX_LOGIN_CLIENTS = 1024
-DEFAULTS = dict(model="", system="", temperature=0.7, top_p=0.95, top_k=40, max_tokens=None, tools=[])
+DEFAULTS = dict(model="", system="", temperature=0.7, top_p=0.95, top_k=40, max_tokens=None, thinking="default", tools=[])
 
 
 def settings_of(value):
@@ -46,6 +47,9 @@ def settings_of(value):
     for name, limit in (("model", 512), ("system", 100000)):
         if not isinstance(settings[name], str) or len(settings[name]) > limit:
             raise ValueError(f"Invalid {name}")
+    thinking = settings["thinking"]
+    if not isinstance(thinking, str) or (thinking != "default" and (thinking not in THINKING_FIELDS or not settings["model"])):
+        raise ValueError("Invalid thinking setting")
     for name, lo, hi in (("temperature", 0, 5), ("top_p", 0, 1), ("top_k", 0, 100000), ("max_tokens", 1, 1000000)):
         number = settings[name]
         if name == "max_tokens" and number is None:
@@ -129,6 +133,8 @@ class Application:
         self.lock = threading.Lock()
         self.config_lock = threading.Lock()
         self.cached_config, self.config_time = None, 0
+        self.thinking_lock = threading.Lock()
+        self.thinking_cache = None
         self.monitor = Monitor(upstream, api_key)
         self.features = OptionalFeatures()
         self.previews = {}
@@ -189,18 +195,76 @@ class Application:
         result["tool_servers"] = self.tools.connections()
         return result
 
-    def model_state(self):
+    def model_state(self, thinking_model=None):
         result = dict(models=[], upstream_available=False, upstream_error=None)
+        if thinking_model is not None:
+            result["thinking_options"] = []
         try:
             models = Connection(self.upstream, timeout=8, key=self.api_key).json("/models")
-            for model in models.get("data", []):
+            data = models.get("data", [])
+            for model in data:
                 if not isinstance(model, dict) or not isinstance(model.get("id"), str):
                     continue
                 result["models"].append({"id": model["id"]})
             result["upstream_available"] = True
         except Exception as exc:
             result["upstream_error"] = f"Unable to reach llmx: {type(exc).__name__}"
+            return result
+        # llmx tokenizes against its one loaded model and does not route this endpoint by model id.
+        if thinking_model and isinstance(data, list) and len(data) == 1:
+            model = data[0]
+            if (isinstance(model, dict) and model.get("id") == thinking_model and
+                    model.get("owned_by") == "llmx" and type(model.get("created")) is int):
+                result["thinking_options"] = self.thinking_options((thinking_model, model["created"]))
         return result
+
+    def thinking_options(self, identity):
+        with self.thinking_lock:
+            cached = self.thinking_cache
+            if cached and cached[0] == identity and time.monotonic() < cached[1]:
+                return cached[2]
+            try:
+                options = self.probe_thinking()
+            except (OSError, ValueError, http.client.HTTPException):
+                return []
+            self.thinking_cache = (identity, time.monotonic() + 60, options)
+            return options
+
+    def probe_thinking(self):
+        messages = [{"role": "user", "content": "Hello"}]
+        deadline = time.monotonic() + 3
+
+        def ids(fields):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Thinking check timed out")
+            try:
+                result = Connection(self.upstream, timeout=min(1.5, remaining), key=self.api_key).json(
+                    "/tokenize", dict(fields, messages=messages))
+            except UpstreamHTTPError as exc:
+                if exc.status == 400:
+                    return None
+                raise
+            tokens = result.get("tokens") if isinstance(result, dict) else None
+            if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
+                raise ValueError("Invalid tokenizer response")
+            return tuple(tokens)
+
+        baseline = ids({})
+        if baseline is None:
+            return []
+        off, on = (ids(fields) for fields in THINKING_SWITCHES.values())
+        options = list(THINKING_SWITCHES) if off is not None and on is not None and off != on else []
+        rendered = set()
+        efforts = []
+        for value, fields in THINKING_EFFORTS.items():
+            tokens = ids(fields)
+            if tokens is not None and tokens not in rendered:
+                efforts.append(value)
+                rendered.add(tokens)
+        if rendered - {baseline}:
+            options.extend(efforts)
+        return options
 
     def config(self):
         with self.config_lock:
@@ -459,6 +523,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(result)
         if path == "/api/config" and method == "GET":
             return self._json(self.app.config())
+        if path == "/api/chat-thinking" and method == "GET":
+            query = parse_qs(parsed.query)
+            models = query.get("model", [])
+            if set(query) != {"model"} or len(models) != 1 or len(models[0]) > 512:
+                raise ValueError("Choose a model to check thinking settings")
+            catalog = self.app.model_state(thinking_model=models[0])
+            return self._json({"options": catalog["thinking_options"]})
         if path == "/api/features" and method == "GET" and not parsed.query:
             return self._json(self.app.features.snapshot())
         if path.startswith("/api/features/") and path.endswith("/install") and method == "POST" and not parsed.query:
@@ -606,7 +677,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.app.temporary.check_settings(settings)
                 catalog = None
                 if settings["model"]:
-                    catalog = self.app.model_state()
+                    thinking = settings["thinking"]
+                    catalog = self.app.model_state(thinking_model=settings["model"] if thinking != "default" else None)
                     if not catalog["upstream_available"]:
                         return self._json({"code": "model_unavailable",
                                            "error": "The model server is unavailable. Try again when it is available.",
@@ -615,6 +687,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"code": "model_unavailable",
                                            "error": "This model is not available on the connected server. Choose another model before sending.",
                                            **catalog}, 409)
+                    options = catalog.pop("thinking_options", [])
+                    if thinking != "default" and thinking not in options:
+                        return self._json({"code": "thinking_unavailable", "model": settings["model"], "options": options,
+                                           "error": "This thinking setting is unavailable for the selected model. Choose another thinking setting or Server default."}, 409)
                 result = {"run": engine.start(cid, body, settings)}
                 if catalog is not None:
                     result.update(catalog)

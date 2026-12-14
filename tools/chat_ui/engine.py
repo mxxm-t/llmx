@@ -12,6 +12,12 @@ from upstream import Cancelled, Connection, UpstreamHTTPError
 
 
 TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
+THINKING_SWITCHES = {
+    "off": {"chat_template_kwargs": {"enable_thinking": False}},
+    "on": {"chat_template_kwargs": {"enable_thinking": True}},
+}
+THINKING_EFFORTS = {value: {"reasoning_effort": value} for value in ("low", "medium", "xhigh")}
+THINKING_FIELDS = dict(THINKING_SWITCHES, **THINKING_EFFORTS)
 CAPPED_PROMPT_REFUSAL = re.compile(
     r"the prompt is ([0-9]+) tokens and asks for ([0-9]+) more, and a request may hold ([0-9]+)"
 )
@@ -158,6 +164,7 @@ class Engine:
     @staticmethod
     def _payload(messages, settings, available):
         payload = {k: settings[k] for k in ("model", "temperature", "top_p", "top_k", "max_tokens") if k in settings and settings[k] is not None}
+        payload.update(THINKING_FIELDS.get(settings.get("thinking"), {}))
         payload.update(messages=messages,
                        stream=True, stream_options={"include_usage": True})
         selected = [t for t in available if t["name"] in settings.get("tools", [])]

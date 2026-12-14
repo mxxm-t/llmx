@@ -9,6 +9,7 @@ const [url, executable, profile, artifacts, fixture, imageFixture, originalDashb
   textRaceAFixture, textRaceBFixture] = process.argv.slice(2);
 const pdfMode = process.argv.find(arg => arg.startsWith('--pdf-only='))?.split('=')[1];
 const featuresMode = process.argv.includes('--features-only');
+const thinkingMode = process.argv.includes('--thinking-only');
 const homeContextMode = process.argv.includes('--home-context-only');
 const searchResultsMode = process.argv.includes('--image-results-only');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1536,6 +1537,36 @@ async function checkWorkspaceFlow() {
   await pointerClick('#project-context-cancel');
   await wait("!document.querySelector('#project-context-dialog').open && document.querySelector('#app').dataset.view==='chat'", 'close project picker in the same Chat');
 }
+async function checkThinking() {
+  const requests = () => browserRequests.filter(request => new URL(request.url).pathname === '/api/chat-thinking');
+  const chooser = 'document.querySelector("#setting-thinking")';
+  assert.equal(requests().length, 0, 'boot checked thinking without opening Conversation settings');
+  await send('Use the server default');
+  await wait("document.querySelector('#messages').textContent.includes('Default answer.')", 'default thinking reply');
+  await idle();
+  assert.equal(requests().length, 0, 'default send checked thinking');
+
+  await cdp('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await wait("document.documentElement.dataset.compact==='true'", 'narrow thinking settings viewport');
+  await pointerClick('#chat-settings-toggle');
+  await wait(`${chooser}.options.length===4 && !${chooser}.disabled`, 'template-specific thinking choices');
+  assert.deepEqual(await evaluate(`Array.from(${chooser}.options, option => option.value)`), ['default', 'low', 'medium', 'xhigh']);
+  assert.equal(await evaluate(`${chooser}.labels[0].firstChild.textContent.trim()`), 'Thinking');
+  assert.equal(await evaluate(`${chooser}.getAttribute('aria-describedby')`), 'thinking-help');
+  await evaluate(`${chooser}.value='low';${chooser}.dispatchEvent(new Event('change',{bubbles:true}))`);
+  await click('#save-conversation-settings');
+  await wait("fetch('/api/chats/'+localStorage.getItem('llmx-chat')).then(r=>r.json()).then(data=>data.chat.settings.thinking==='low')", 'saved thinking selection');
+  await reloadDocument();
+  await wait("document.querySelector('#messages').textContent.includes('Default answer.')", 'reload thinking conversation');
+  await pointerClick('#chat-settings-toggle');
+  await wait(`${chooser}.options.length===4 && ${chooser}.value==='low'`, 'restored thinking selection');
+  await pointerClick('#details-close');
+  await send('Use low effort');
+  await wait("document.querySelector('#messages').textContent.includes('Thinking answer.')", 'explicit thinking reply');
+  await idle();
+  assert.deepEqual(errors, [], 'thinking browser exceptions');
+  console.log('PASS: lazy thinking choices, mobile settings, save and reload, default and explicit replies');
+}
 async function checkOptionalFeatures() {
   const workerFixture = process.argv.find(arg => arg.startsWith('--fixture-upstream=')).slice('--fixture-upstream='.length);
   const featureCalls = () => browserRequests.filter(request => /^\/api\/features(?:\/|$)/.test(new URL(request.url).pathname));
@@ -1824,7 +1855,7 @@ try {
     if (data.method === 'Network.requestWillBeSent' && new URL(data.params.request.url).pathname === '/api/workspace/files') {
       savedFileReads.push(new URL(data.params.request.url).searchParams.getAll('path'));
     }
-    if ((pdfMode || featuresMode || homeContextMode || searchResultsMode) && data.method === 'Network.requestWillBeSent') browserRequests.push(data.params.request);
+    if ((pdfMode || featuresMode || thinkingMode || homeContextMode || searchResultsMode) && data.method === 'Network.requestWillBeSent') browserRequests.push(data.params.request);
     if (pdfMode && data.method === 'Target.attachedToTarget') {
       const {sessionId, targetInfo} = data.params;
       pdfWorkers.push(targetInfo.url);
@@ -3088,6 +3119,9 @@ try {
     await checkWorkspaceFlow();
     assert.deepEqual(errors, [], 'workflow browser exceptions');
     console.log('PASS: keyboard Home, Workspace Sections, narrow Attach menu, saved file confirmation and deduplication, and saved project entry from Chat');
+  } else if (thinkingMode) {
+    await signIn();
+    await checkThinking();
   } else if (featuresMode) {
     await signIn();
     await checkOptionalFeatures();

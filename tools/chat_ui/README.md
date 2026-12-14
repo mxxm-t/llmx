@@ -397,6 +397,22 @@ keeps **Browse saved files** available and loads the list when you open it.
 - A companion process restart marks unfinished runs interrupted. It never
   retries a tool automatically after losing its outcome.
 
+## Thinking
+
+Open **Conversation settings** and choose **Thinking**. **Server default** uses
+the loaded chat template's defaults. Depending on the template, Chat can offer
+**On** and **Off** or the template's **Low**, **Medium** and **Extra high** effort
+levels. These settings steer the generated reply through the template and do
+not set a reasoning token budget. Send, retry or use **Save for this chat** to
+keep the selection for that conversation.
+
+Chat checks which options affect a short example prompt when you open the
+settings. It sends a fixed sample to the connected llmx server's tokenizer
+without generating a reply. The check uses neither your draft nor your
+conversation. If no controls are detected, **Server default** is available.
+If the server changes and a saved option is no longer available, select another
+option or **Server default** before sending.
+
 ## Reply limits and context
 
 The ring beside Send follows the selected branch and model. Live context

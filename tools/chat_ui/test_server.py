@@ -20,6 +20,8 @@ from server import Application, Server
 class FakeUpstream(BaseHTTPRequestHandler):
     models = ["test-model"]
     model_error = False
+    created = None
+    renderings = {}
     posts = []
 
     def log_message(self, format, *args):
@@ -30,7 +32,11 @@ class FakeUpstream(BaseHTTPRequestHandler):
             payload = json.dumps({"error": "model server unavailable"}).encode("utf-8")
             self.send_response(503)
         else:
-            payload = json.dumps({"data": [{"id": model} for model in type(self).models]}).encode("utf-8")
+            data = [{"id": model} for model in type(self).models]
+            if type(self).created is not None:
+                for model in data:
+                    model.update(owned_by="llmx", created=type(self).created)
+            payload = json.dumps({"data": data}).encode("utf-8")
             self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -39,7 +45,19 @@ class FakeUpstream(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        type(self).posts.append((self.path, json.loads(raw) if raw else {}))
+        request = json.loads(raw) if raw else {}
+        type(self).posts.append((self.path, request))
+        if self.path.endswith("/tokenize"):
+            choice = request.get("reasoning_effort", request.get("chat_template_kwargs", {}).get("enable_thinking"))
+            tokens = type(self).renderings.get(choice)
+            data = {"error": "unsupported choice"} if tokens is None else {"tokens": tokens}
+            payload = json.dumps(data).encode("utf-8")
+            self.send_response(400 if tokens is None else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         payload = (b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
                    b"data: [DONE]\n\n")
         self.send_response(200)
@@ -231,6 +249,8 @@ class RouteTests(unittest.TestCase):
     def setUp(self):
         FakeUpstream.models = ["test-model"]
         FakeUpstream.model_error = False
+        FakeUpstream.created = None
+        FakeUpstream.renderings = {}
         FakeUpstream.posts = []
         self.temp = tempfile.TemporaryDirectory()
         upstream_url = "http://127.0.0.1:%d/v1" % self.upstream.server_address[1]
@@ -279,8 +299,51 @@ class RouteTests(unittest.TestCase):
         self.assertIsNone(response["settings_defaults"]["max_tokens"])
         missing = chat_server.settings_of({"model": "test-model"})
         self.assertIsNone(missing["max_tokens"])
+        self.assertEqual(missing["thinking"], "default")
         explicit = chat_server.settings_of({"model": "test-model", "max_tokens": 2048})
         self.assertEqual(explicit["max_tokens"], 2048)
+
+    def test_thinking_options_follow_rendered_tokens_and_the_catalog_generation(self):
+        path = "/api/chat-thinking?model=test-model"
+        self.assertEqual(self.request("GET", path)[0], 401)
+        cookie = self.login()
+        FakeUpstream.created = 1
+        FakeUpstream.renderings = {None: [1, 2], False: [1, 3], True: [1, 2],
+                                   "low": [1, 4], "medium": [1, 4], "xhigh": [1, 2]}
+        self.assertEqual(self.request("GET", "/api/config", cookie=cookie)[0], 200)
+        self.assertEqual(FakeUpstream.posts, [])
+        self.assertEqual(self.json_body(self.request("GET", path, cookie=cookie)),
+                         {"options": ["off", "on", "low", "xhigh"]})
+        self.assertEqual(self.json_body(self.request("GET", path, cookie=cookie)),
+                         {"options": ["off", "on", "low", "xhigh"]})
+        self.assertEqual(len(FakeUpstream.posts), 6)
+        self.assertEqual({entry[0] for entry in FakeUpstream.posts}, {"/v1/tokenize"})
+        self.assertTrue(all(entry[1]["messages"] == [{"role": "user", "content": "Hello"}]
+                            for entry in FakeUpstream.posts))
+
+        chat = self.json_body(self.request("POST", "/api/chats", {}, cookie=cookie))
+        run_path = f"/api/chats/{chat['id']}/runs"
+        body = {"content": "My draft", "settings": {"model": "test-model", "thinking": "off"}}
+        FakeUpstream.created = 2
+        FakeUpstream.renderings = {None: [1, 9], False: [1, 9], True: [1, 9], "low": [1, 9]}
+        denied = self.request("POST", run_path, body, cookie=cookie)
+        self.assertEqual(denied[0], 409)
+        self.assertEqual(self.json_body(denied)["code"], "thinking_unavailable")
+        self.assertEqual(self.json_body(denied)["options"], [])
+        self.assertEqual(len(FakeUpstream.posts), 12)
+        snapshot = self.json_body(self.request("GET", f"/api/chats/{chat['id']}", cookie=cookie))
+        self.assertEqual(snapshot["messages"], [])
+        self.assertEqual(snapshot["runs"], [])
+
+        body["settings"].pop("thinking")
+        started = self.request("POST", run_path, body, cookie=cookie)
+        self.assertEqual(started[0], 201)
+        rid = self.json_body(started)["run"]["id"]
+        self.assertIn(b'"status":"completed"', self.request("GET", f"/api/runs/{rid}/events", cookie=cookie)[2])
+        self.assertEqual(len(FakeUpstream.posts), 13)
+        self.assertEqual(FakeUpstream.posts[-1][0], "/v1/chat/completions")
+        self.assertNotIn("chat_template_kwargs", FakeUpstream.posts[-1][1])
+        self.assertNotIn("reasoning_effort", FakeUpstream.posts[-1][1])
 
     def test_optional_feature_install_requires_owner_and_serializes_visible_retries(self):
         url = "/api/features"

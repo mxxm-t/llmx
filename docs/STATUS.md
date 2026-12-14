@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Chat thinking controls (2026-12-14, branch feat/xdev-thinking-dec14 on main bd8fc268e)
+
+- **Goal.** Expose thinking controls the selected llmx template supports in Conversation settings.
+- **Done.** Conversation settings now offer Server default and thinking options verified through the loaded llmx template's token output. The companion checks explicit overrides before storing a new turn. Its existing request builder carries the choice through regeneration, tool continuations and reply-cap retries.
+- **Checks.** Windows companion server tests (32), engine tests (28) and the dedicated narrow Chrome check passed. The browser check covers lazy discovery, default and explicit requests, and selection restored after reload.
+- **Left.** Integration and the scoped landing checks on the combined Chat branch.
+- **Gotchas.** The catalogue has no template capabilities. Discovery uses a fixed sample, caches by model ID and server start time, and omits unconfirmed and redundant values.
+
 ## Chat reconnects during model startup (2026-12-14, fix/xdev-chat-reconnect-dec14)
 
 - **Goal:** Let a signed-in user prepare a draft before the model is ready and send it without reloading.

@@ -436,7 +436,7 @@ class EngineTests(unittest.TestCase):
         self.reply(dict(text_event("Continued"), id="r-refit"),
                    {"choices": [], "usage": {"prompt_tokens": 4108, "completion_tokens": 1},
                     "context": {"tokens": 4109, "limit": 8192}})
-        settings = dict(self.settings(["echo"]), max_tokens=4096, system="Retain all context.")
+        settings = dict(self.settings(["echo"]), max_tokens=4096, system="Retain all context.", thinking="medium")
         run = self.start({"content": "Use echo", "attachments": [{"name": "note.txt", "text": "Keep the attachment."}]}, settings)
         finished = self.wait_run(run["id"], {"completed", "failed"})
         self.assertEqual(finished["status"], "completed", finished.get("error"))
@@ -444,6 +444,8 @@ class EngineTests(unittest.TestCase):
         first, refusal, retry = FakeUpstream.requests
         self.assertEqual(first["max_tokens"], 4096)
         self.assertEqual(refusal["max_tokens"], 4096)
+        self.assertEqual(first["reasoning_effort"], "medium")
+        self.assertEqual(refusal["reasoning_effort"], "medium")
         self.assertEqual(retry, dict(refusal, max_tokens=4084))
         self.assertEqual(refusal["messages"][:-2], first["messages"])
         self.assertEqual(refusal["messages"][-1]["role"], "tool")
@@ -601,13 +603,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.wait_run(first["id"], {"completed", "failed"})["status"], "completed")
         original = next(m for m in self.snapshot()["messages"] if m["role"] == "assistant")
         user = next(m for m in self.snapshot()["messages"] if m["role"] == "user")
-        second = self.start({"regenerate": True, "parent_id": user["id"]})
+        second = self.start({"regenerate": True, "parent_id": user["id"]}, dict(self.settings(), thinking="off"))
         self.assertEqual(self.wait_run(second["id"], {"completed", "failed"})["status"], "completed")
         assistants = [m for m in self.snapshot()["messages"] if m["role"] == "assistant"]
         self.assertEqual(len(assistants), 2)
         self.assertEqual(original["content"], "old answer")
         self.assertEqual([m["content"] for m in assistants], ["old answer", "new answer"])
         self.assertEqual({m["parent_id"] for m in assistants}, {user["id"]})
+        self.assertNotIn("chat_template_kwargs", FakeUpstream.requests[0])
+        self.assertEqual(FakeUpstream.requests[1]["chat_template_kwargs"], {"enable_thinking": False})
 
     def test_cancel_stops_a_blocked_upstream_stream(self):
         gate = threading.Event()

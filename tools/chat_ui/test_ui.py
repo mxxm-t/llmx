@@ -33,12 +33,15 @@ class StepGate(threading.Event):
 
 class BrowserUpstream(FakeUpstream):
     models = [{"id": "qwen3-local", "context_length": 8192}]
+    thinking = False
 
     def do_POST(self):
         if self.path == "/v1/tokenize":
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             refused = any("Reject image test" in str(m.get("content")) for m in payload.get("messages", []))
-            data = json.dumps({"error": {"message": "can only concatenate str (not list) to str"}} if refused else {"tokens": [1], "count": 1}).encode()
+            effort = payload.get("reasoning_effort")
+            tokens = [1, {"low": 2, "medium": 3}.get(effort, 4)] if type(self).thinking else [1]
+            data = json.dumps({"error": {"message": "can only concatenate str (not list) to str"}} if refused else {"tokens": tokens, "count": len(tokens)}).encode()
             self.send_response(400 if refused else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -61,7 +64,11 @@ class BrowserUpstream(FakeUpstream):
             return
         health = {"status": "ok", "server": {"uptime_s": 30, "model": "qwen3-local", "version": "browser-fixture", "devices": ["cpu"], "context_tokens": 40960, "request_tokens": 8192},
                   "requests": {"now": {"active": 1, "queued": 0}, "since_start": {"finished": 4}}}
-        data = json.dumps(health if self.path.endswith('/health') else {"data": self.models}).encode()
+        models = [dict(model) for model in self.models]
+        if type(self).thinking:
+            for model in models:
+                model.update(owned_by="llmx", created=1)
+        data = json.dumps(health if self.path.endswith('/health') else {"data": models}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -358,6 +365,16 @@ class BrowserTests(unittest.TestCase):
             with BrowserUpstream.lock:
                 self.assertEqual([request["messages"][-1] for request in BrowserUpstream.requests],
                                  [{"role": "user", "content": "Browser plain-text prompt"}])
+
+    def test_thinking_in_chrome(self):
+        node, chrome = self.browser_executables()
+        with tempfile.TemporaryDirectory() as temporary, patch.object(BrowserUpstream, "thinking", True):
+            self.run_focused_browser(node, chrome, Path(temporary), "thinking", ("--thinking-only",),
+                                     [[text_event("Default answer.")], [text_event("Thinking answer.")]])
+        with BrowserUpstream.lock:
+            self.assertEqual(len(BrowserUpstream.requests), 2)
+            self.assertNotIn("reasoning_effort", BrowserUpstream.requests[0])
+            self.assertEqual(BrowserUpstream.requests[1]["reasoning_effort"], "low")
 
     def run_focused_browser(self, node, chrome, root, name, arguments, replies, node_options=(), tools=None):
         with BrowserUpstream.lock:

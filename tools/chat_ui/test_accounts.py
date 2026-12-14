@@ -124,12 +124,16 @@ class AccountRoutesTests(unittest.TestCase):
         self.assertIn(b"Alice preview", self.request("GET", preview, self.alice)[0])
         for username, cookie in (("operator", self.owner), ("bob", self.bob)):
             prefix = f"/account/{username}/api"
+            self.request("POST", prefix + "/import", cookie, {"version": 1, "messages": [],
+                         "compacted_from": {"id": saved["id"], "leaf": "foreign"}}, status=404)
             self.assertEqual(self.request("GET", prefix + "/chats", cookie)[0], {"chats": []})
             self.assertEqual(self.request("POST", prefix + "/chats/search", cookie,
                                           {"query": "Alice", "archived": False})[0], {"chats": []})
             self.assertEqual(self.request("GET", prefix + "/chats/run-status", cookie)[0], {"chats": []})
             for chat in (saved, temp):
                 self.request("GET", prefix + "/chats/" + chat["id"], cookie, status=404)
+                self.request("POST", prefix + "/chats/" + chat["id"] + "/context-size", cookie,
+                             {"leaf": "foreign", "original": True}, status=404)
             for run in runs:
                 route = prefix + "/runs/" + run["id"]
                 self.request("GET", route + "/events", cookie, status=404)
@@ -140,6 +144,42 @@ class AccountRoutesTests(unittest.TestCase):
             self.request("GET", preview.replace("/alice/", f"/{username}/"), cookie, status=404)
         self.assertTrue((self.root / "chat.sqlite3").is_file())
         self.assertTrue((self.root / "accounts" / "user-alice" / "chat.sqlite3").is_file())
+
+    def test_compacted_history_stays_in_the_signed_in_account(self):
+        from test_engine import FakeUpstream as Model, tool_event, text_event
+        model = self.start_server(ThreadingHTTPServer(("127.0.0.1", 0), Model))
+        state = self.app.accounts["alice"]
+        state.engine.upstream = f"http://127.0.0.1:{model.server_address[1]}"
+        base = "/account/alice/api"
+        original = {"version": 1, "chat": {"active_leaf": "b"}, "messages": [
+            {"id": "a", "role": "user", "content": "Write a haiku"},
+            {"id": "b", "role": "assistant", "parent_id": "a", "content": "Alice's private verse"}]}
+        source = self.request("POST", base + "/import", self.alice, original, 201)[0]
+        compact = {"version": 1, "chat": {"active_leaf": "c"},
+                   "messages": [{"id": "c", "role": "user", "content": "We discussed poetry."}],
+                   "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}}
+        copy = self.request("POST", base + "/import", self.alice, compact, 201)[0]
+        for account, cookie in (("operator", self.owner), ("bob", self.bob)):
+            prefix = f"/account/{account}/api"
+            self.request("POST", prefix + "/import", cookie, compact, 404)
+            self.request("GET", prefix + "/chats/" + copy["id"], cookie, status=404)
+            self.assertEqual(self.request("GET", prefix + "/chats", cookie)[0]["chats"], [])
+        self.addCleanup(setattr, Model, "replies", Model.replies)
+        self.addCleanup(setattr, Model, "requests", Model.requests)
+        Model.replies = [[tool_event(name="search_chat_history", arguments='{"query":"haiku","order":"first"}')],
+                         [text_event("Found the poem.")]]
+        Model.requests = []
+        path = base + "/chats/" + copy["id"]
+        payload = {"content": "Find the first poem.",
+                   "settings": {"model": "test-model", "tools": ["search_chat_history"]}}
+        run = self.request("POST", path + "/runs", self.alice, payload, 201)[0]["run"]
+        self.request("GET", base + "/runs/" + run["id"] + "/events", self.alice)
+        self.assertEqual(len(Model.requests), 2)
+        self.assertNotIn("Alice's private verse", str(Model.requests[0]))
+        result = Model.requests[-1]["messages"][-1]
+        self.assertEqual(result["role"], "tool")
+        self.assertIn("Alice's private verse", result["content"])
+        self.assertNotIn("compacted_from", self.request("GET", path + "/export", self.alice)[0]["chat"])
 
     def test_member_thinking_options_follow_the_account_route(self):
         for key in ("created", "renderings", "posts"):

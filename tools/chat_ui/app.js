@@ -1007,6 +1007,8 @@
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
       summary.readOnly = submit.disabled = true;
       generate.textContent = 'Stop summary';
+      summary.setAttribute('aria-busy', 'true');
+      status.classList.add('generating');
       status.textContent = 'Generating summary' + (model ? ' with ' + model : '') + '...';
       errorText.textContent = '';
       let generated;
@@ -1026,6 +1028,8 @@
         generated = null;
       } finally {
         controller = null;
+        status.classList.remove('generating');
+        summary.removeAttribute('aria-busy');
         generate.textContent = 'Generate summary';
         generate.disabled = summary.readOnly = submit.disabled = false;
       }

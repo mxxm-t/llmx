@@ -1666,7 +1666,34 @@ dialog {
 #find-message-dialog .dialog-content :is(h2,p) { margin:0 }
 #compact-context-dialog .dialog-content { padding:clamp(14px,2.5vw,24px); gap:10px }
 #compact-context-dialog .dialog-content :is(h2,p) { margin:0 }
+#compact-context-status:empty { display:none }
+#compact-context-status.generating {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  color:var(--text);
+  font-weight:600;
+  overflow-wrap:anywhere
+}
+#compact-context-status.generating::before {
+  content:"";
+  width:14px;
+  height:14px;
+  flex:none;
+  border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);
+  border-top-color:var(--accent);
+  border-right-color:var(--accent);
+  border-radius:50%
+}
+@media(prefers-reduced-motion:no-preference) {
+  #compact-context-status.generating::before { animation:summary-spin .8s linear infinite }
+}
+@keyframes summary-spin { to { transform:rotate(1turn) } }
 #compact-context-summary { min-height:5rem; max-height:40dvh; resize:vertical }
+@media(max-width:480px) and (max-height:740px) {
+  #compact-context-dialog .dialog-content { gap:7px; padding-block:10px }
+  #compact-context-summary { height:16dvh }
+}
 #compact-context-source:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; color:var(--muted) }
 #compact-preview-size, #compact-current-size { font-size:12px; font-variant-numeric:tabular-nums; line-height:1.55 }
 #compact-preview-size, #compact-current-size { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--muted) }

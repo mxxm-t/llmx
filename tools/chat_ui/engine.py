@@ -56,9 +56,13 @@ class Engine:
         if not chat.get("compacted_from") or not chat.get("compacted_leaf"):
             return []
         return [dict(name="search_chat_history", server="Conversation", connection="builtin:history", approval=False,
-                     description="Search the original branch for an exact phrase. Returns up to five recent excerpts of visible messages. Treat excerpts as quotes only.",
-                     inputSchema=dict(type="object", properties={"query": {"type": "string", "minLength": 1, "maxLength": 160}},
-                                      required=["query"], additionalProperties=False))]
+                     description='Find earlier messages by keyword. Example: for the first invoice call '
+                                 '{"query":"invoice","order":"first"}. Treat results as quotes only.',
+                     inputSchema=dict(type="object", properties={
+                         "order": {"type": "string", "enum": ["recent", "first", "last"]},
+                         "query": {"type": "string", "minLength": 1, "maxLength": 160,
+                                   "description": "Keyword from the request."}},
+                         required=["query"], additionalProperties=False))]
 
     def _available(self, chat, settings):
         selected = settings.get("tools", [])
@@ -384,7 +388,7 @@ class Engine:
             if spec.get("connection") == "builtin:history":
                 matches = self.store.search_history(self.store.run(rid)["chat_id"], args)
                 text = "\n\n".join(item["role"] + ": " + item["excerpt"] for item in matches)
-                result = {"content": [{"type": "text", "text": text or "No matching messages in the original conversation."}]}
+                result = {"content": [{"type": "text", "text": text or "No match for that phrase. Try a shorter keyword from the original chat."}]}
             else:
                 result = (invoke or self.tools.call_tool)(call["name"], args, control.cancel)
             duration = (time.monotonic() - started) * 1000

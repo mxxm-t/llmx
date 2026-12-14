@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Compaction feedback and ordered recall (2026-12-14)
+
+- **Goal.** Make generation visible and retrieve the first or last matching exchange on request.
+- **Done.** The review shows a progress ring while the model writes. Search order is separate from the phrase. Tests cover literal terms and final replies across tool calls. With order before the keyword and an example, Qwen3-0.6B Q8_0 chose and quoted the first and last poem and recipe in four local CPU trials.
+- **Left.** Review the integration with the comparison and history tool.
+- **Gotchas.** Only the original saved branch may supply excerpts. The summary can be stopped.
+
 ## Compaction token comparison (2026-12-14)
 
 - **Goal.** Show the rendered token counts before and after compaction with the percentage change.

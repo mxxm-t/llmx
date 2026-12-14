@@ -1930,6 +1930,21 @@ try {
       assert.equal(await evaluate(`fetch('/account/alice/api/chats/${privateChat.id}').then(r=>r.status)`), 401);
       assert.equal(await evaluate("document.querySelector('.global-nav [data-view=monitor]').hidden && document.querySelector('#backup-restore').hidden"), true);
     } finally { await cdp('Target.closeTarget', {targetId}); }
+    const thread = await evaluate(`ChatShell.api('/import', 'POST', {
+      version: 1, chat: {title: 'Bob notes', active_leaf: 'a4', settings: {model: 'qwen3-local'}},
+      messages: [
+        {id:'q1', role:'user', content:'Notes to summarize'},
+        {id:'a1', parent_id:'q1', role:'assistant', content:'Bob notes. '.repeat(40)},
+        {id:'q4', parent_id:'a1', role:'user', content:'Last question'},
+        {id:'a4', parent_id:'q4', role:'assistant', content:'Most recent reply'}
+      ]
+    })`);
+    await navigateDocument(url + '/?chat=' + encodeURIComponent(thread.id));
+    await wait("document.querySelector('#messages').innerText.includes('Most recent reply')", 'member conversation');
+    await pointerClick('.topbar [data-action="chat-menu"]');
+    await pointerClick('#action-menu [data-action="compact-context"]');
+    await wait("document.querySelector('#compact-context-summary').value==='Bob summary.'", 'member summary stream');
+    assert(accountNetwork.some(({url, status}) => status === 200 && new URL(url).pathname.startsWith('/account/bob/api/runs/')));
     assert.deepEqual(errors, [], 'account browser exceptions');
     console.log('PASS: shared-browser account change reloads stale tabs and isolates drafts and history');
   } else if (searchResultsMode) {
@@ -3178,11 +3193,25 @@ try {
     await pointerClick('#compact-context-generate');
     const temporaryRuns = () => apiMutations.filter(request => request.method === 'POST' && /\/api\/chats\/tmp_.*\/runs$/.test(new URL(request.url).pathname));
     await wait(() => temporaryRuns().length === 3, 'temporary summary run admission');
+    const summaryBusy = "document.querySelector('#compact-context-summary').getAttribute('aria-busy')";
+    const progress = "document.querySelector('#compact-context-status')";
+    assert.equal(await evaluate(summaryBusy), 'true');
+    const animation = "getComputedStyle(" + progress + ", '::before').animationName";
+    for (const [value, name] of [['no-preference', 'summary-spin'], ['reduce', 'none']]) {
+      await cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value}]});
+      assert.equal(await evaluate(animation), name);
+    }
+    await cdp('Emulation.setEmulatedMedia', {features: []});
+    assert.equal(await evaluate("getComputedStyle(" + progress + ", '::before').width"), '14px');
+    assert.equal(await evaluate(progress + ".textContent.startsWith('Generating summary')"), true);
+    assert.equal(await evaluate(progress + ".getBoundingClientRect().bottom <= document.querySelector('#compact-context-summary').getBoundingClientRect().top"), true);
     const inProgress = new URL(temporaryRuns().at(-1).url).pathname.slice('/api'.length, -'/runs'.length);
     await wait(`ChatShell.api(${JSON.stringify(inProgress)}).then(data=>data.messages.some(message=>message.reasoning==='Cancellation test'))`,
       'summary output before cancellation');
     await pointerClick('#compact-context-generate');
     await wait("document.querySelector('#compact-context-status').textContent==='Summary stopped.'", 'cancelled summary leaves earlier edit');
+    assert.equal(await evaluate(summaryBusy), null);
+    assert.equal(await evaluate(progress + ".classList.contains('generating')"), false);
     assert.equal(await evaluate("document.querySelector('#compact-context-summary').value"), summary);
     assert.equal((await fetch(upstream + '/browser-step')).status, 204);
     assert.equal(apiMutations.filter(request => request.method === 'POST' && /\/api\/runs\/tmp_.*\/cancel$/.test(new URL(request.url).pathname)).length, 1);

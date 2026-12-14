@@ -421,28 +421,47 @@ class Store:
 
     def search_history(self, chat_id, arguments):
         query = arguments.get("query")
-        if set(arguments) != {"query"} or not isinstance(query, str) or not 1 <= len(query.strip()) <= 160:
+        order = arguments.get("order", "recent")
+        if set(arguments) - {"query", "order"} or not isinstance(query, str) or not 1 <= len(query.strip()) <= 160:
             raise ValueError("Provide one search phrase of 1 to 160 characters.")
+        if order not in ("recent", "first", "last"):
+            raise ValueError("Choose recent, first or last.")
+        query = query.strip()
         chat = self.chat(chat_id)
         source, leaf = chat.get("compacted_from"), chat.get("compacted_leaf")
         if not source or not leaf:
             raise ValueError("This conversation has no searchable original.")
-        pattern = re.compile(re.escape(query.strip()), re.IGNORECASE)
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
         results = []
+        reply = None
         try:
             # Follow the saved branch from newest to oldest, even if the original has moved on.
             for message in self._ancestors(leaf):
                 if message["chat_id"] != source:
                     raise ValueError("Invalid original conversation.")
-                if message["role"] not in ("user", "assistant") or message["status"] != "completed":
+                role = message["role"]
+                # Tool rounds sit between a request and its final reply in the reverse walk.
+                if role == "tool" or (role == "assistant" and message.get("tool_calls") and not message["content"]):
+                    continue
+                if role not in ("user", "assistant") or message["status"] != "completed":
+                    reply = None
                     continue
                 text = message["content"]
                 match = pattern.search(text)
                 if match:
                     start = max(0, min(match.start() - 100, len(text) - 360))
-                    results.append(dict(role=message["role"], excerpt=text[start:start + 360]))
-                    if len(results) == 5:
+                    if order == "first":
+                        results.clear()
+                    results.append(dict(role=role, excerpt=text[start:start + 360]))
+                    # A poem or code sample may never repeat the keyword from the request.
+                    if role == "user" and reply and len(results) < 5:
+                        results.append(dict(role="assistant", excerpt=reply))
+                    if order == "last" or len(results) == 5:
                         break
+                if role == "user":
+                    reply = None
+                elif not message.get("tool_calls"):
+                    reply = text[:360] if not match or order == "first" else None
         except KeyError:
             raise ValueError("The original conversation is no longer available.") from None
         return results

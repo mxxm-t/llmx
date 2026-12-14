@@ -200,7 +200,8 @@ Image link checks cover descriptions, empty labels, parentheses in the URL, lite
 The browser holds a real terminal snapshot after an attachment reply. Releasing it must preserve the focused Retry button and its tooltip. Reopened statistics must show the newly reported measurements.
 When there are two reply branches, the browser focuses Next before completing a reply and checks that both control labels, glyphs, positions, and targets remain correct even though they share the same target.
 The companion browser check also delays a successful Send response while editing its original draft or switching to another active conversation. It verifies captured request content, branch parent and files, preservation of newer composer state, and no duplicate subscription to the other reply.
-The history tool checks cover opt-in, a later reply, an alternate branch, hidden fields, query and result limits, deletion and export.
+The history tool checks cover opt-in, literal phrases, ordered retrieval, final replies after tool calls, a later reply,
+an alternate branch, hidden fields, query and result limits, deletion and export.
 The context comparison checks use the saved branch and the proposed text, reject stale leaves and invalid counts, and check the edited preview and saved copy in Chrome.
 The compact-context browser check covers temporary model generation, review and one-click save, context-limit refusal, cancel and retry, and exact upstream prompts with the retained recent exchange. The source branches and draft are preserved, and short and temporary conversations do not start a summary run.
 It also holds Retry admission and snapshot responses across navigation, checking that another active chat keeps its stream and a reopened chat keeps its newer snapshot.

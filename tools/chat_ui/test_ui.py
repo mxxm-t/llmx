@@ -173,7 +173,8 @@ class BrowserTests(unittest.TestCase):
     def test_account_switch_in_chrome(self):
         node, chrome = self.browser_executables()
         with tempfile.TemporaryDirectory() as root:
-            self.run_focused_browser(node, chrome, Path(root), "accounts", ["--accounts-only"], [], accounts=ACCOUNTS)
+            self.run_focused_browser(node, chrome, Path(root), "accounts", ["--accounts-only"],
+                                     [[text_event("Bob summary.")]], accounts=ACCOUNTS)
 
     def test_workspace_file_import_in_chrome(self):
         node, chrome = self.browser_executables()

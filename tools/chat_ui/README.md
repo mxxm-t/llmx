@@ -405,8 +405,12 @@ keeps **Browse saved files** available and loads the list when you open it.
   model server manages its caches separately.
 - For a newly compacted chat, open **Chat settings** and enable
   `search_chat_history` under **Conversation**. This optional read-only tool
-  searches only the branch saved at compaction. It returns up to five recent
-  matching excerpts of 360 characters each. It skips reasoning, tool data,
+  searches only the branch saved at compaction. Try asking for "the first
+  haiku" or "the last recipe". The tool keeps the literal search phrase
+  separate from the order. For the first haiku, the model can send
+  `{"query":"haiku","order":"first"}`. A match can include the final reply
+  even after a tool call or when the answer omits the search words. The tool returns
+  at most five excerpts of 360 characters each. It skips reasoning, tool data,
   attachments, other branches and later messages. The model receives matches
   as tool results and they remain in this chat even if you turn the tool off
   or delete the original. Older copies without a saved branch use manual search.

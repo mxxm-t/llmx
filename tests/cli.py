@@ -79,6 +79,24 @@ def check_threads_note(directory, model):
     return gpu_only
 
 
+def check_vulkan_notes(model):
+    """On a Vulkan device, --kernels generic and a --numerics relaxed its device has no relaxed path for change nothing, and each is noted once rather than accepted silently (docs/VULKAN.md).
+    A device whose f16 path names the matrix unit has the relaxed tiles and takes --numerics relaxed without a note; the notes are reached only where the configured device is one Vulkan device."""
+    configured = os.environ.get("LLMX_DEVICE", "cpu")
+    if not configured.startswith("vulkan:") or "," in configured:
+        return False
+    base = ["generate", model, "a", "-n", "1", "--dtype", "f16"]
+    p = common.run_process(base, text=True, timeout=120)
+    assert p.returncode == 0 and "note: --kernels" not in p.stderr and "note: --numerics" not in p.stderr, (p.returncode, p.stderr)
+    has_relaxed = "f16-mma" in p.stderr
+    for flags, note, noted in ((["--kernels", "generic"], "note: --kernels generic changes nothing on Vulkan device ", True),
+                               (["--numerics", "relaxed"], "note: --numerics relaxed changes nothing on Vulkan device ", not has_relaxed),
+                               (["--kernels", "default", "--numerics", "exact"], "note: --", False)):
+        p = common.run_process(base + flags, text=True, timeout=120)
+        assert p.returncode == 0 and p.stderr.count(note) == (1 if noted else 0), (flags, p.returncode, p.stderr)
+    return True
+
+
 def check_info(directory):
     """`info` names the architecture and the layer count, and lists every tensor written with its type, shape and size."""
     weights = moe.tensors()
@@ -696,6 +714,7 @@ def run():
         check_dtype(model)
         devices = check_expert_flags(model)
         noted = check_threads_note(directory, model)
+        vulkan_noted = check_vulkan_notes(model)
         check_info(directory)
         check_known_storage(directory)
         check_alias_values(directory, model)
@@ -705,12 +724,12 @@ def run():
     check_usage_errors()
     taken, switches, refused, twice = check_help()
     print("cli: a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
-          "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
+          "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, Vulkan's kernel and numerics flags %s, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
           "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
-          % (devices, "noted" if noted else "not reached", budget[0], budget[1], live, taken, switches, refused, twice))
+          % (devices, "noted" if noted else "not reached", "noted" if vulkan_noted else "not reached", budget[0], budget[1], live, taken, switches, refused, twice))
     return True
 
 

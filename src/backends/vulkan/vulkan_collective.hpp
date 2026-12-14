@@ -45,8 +45,8 @@ inline size_t VulkanBackend::two_shot_crossover(size_t members) {
     return members < 3 ? SIZE_MAX : 327680;
 }
 
-// The largest sum the tagged route takes (docs/STATUS.md, Vulkan collective route); zero until the size switch is frozen, so the sync-file path stays the default.
-inline size_t VulkanBackend::tagged_crossover(size_t) { return 0; }
+// The largest sum the tagged route takes: 8192 floats at widths 2 to 4, the size switch frozen on four MI50 (docs/STATUS.md, Vulkan collective route).
+inline size_t VulkanBackend::tagged_crossover(size_t) { return 8192; }
 
 // One tagged sum's sender on this member (flag_push mode 16 | 8, lag 1) and the gate after it (mode 8, lag 0), which holds the stream until its own receiver acked the epoch.
 // The receiver on the other queue wrote `rows` in place, so the main stream forgets it was written here.
@@ -453,12 +453,9 @@ private:
         return n <= tagged_limit_;
     }
 
-    // One sum by the tagged route, in place or with a host exchange added to `residual`, recorded on every member and left in the open batch; consecutive sums of one n extend one receiver run.
+    // One sum by the tagged route, in place or added to `residual`, recorded on every member and left in the open batch; consecutive sums of one n extend one receiver run.
+    // Without a gate the receivers sum in place and each member then adds its partial rows to `residual` (sum_rows of one source), which gives sum_into's bits.
     void tagged_sum(size_t n, const std::vector<Slice>* residual) {
-        if (residual && !inline_) {
-            ++fenced_sums_;
-            return summed(*residual, n, false);
-        }
         const size_t W = members_.size();
         const uint32_t e = ++epoch_;
         if (runs_.empty() || runs_.back().n != n) runs_.push_back({n, e - 1, 0});
@@ -474,6 +471,11 @@ private:
             members_[m]->tagged_push(partial(m), *ctl_[m], peers, n, e, m, W, gen_, slots_, cap_, inline_ ? recv : nullptr, residual ? (*residual)[m] : Slice{});
         }
         for (VulkanBackend* m : members_) m->defer_chunk = false;
+        if (residual && !inline_)
+            for (size_t m = 0; m < W; ++m) {
+                const CSlice own{partial_[m].get(), 0};
+                members_[m]->sum_rows((*residual)[m], &own, 1, n, nullptr, false);
+            }
         std::vector<VulkanCollective*>& open = submitter_->open_batches;
         if (std::find(open.begin(), open.end(), this) == open.end()) open.push_back(this);
         ++tagged_sums_;

@@ -44,6 +44,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The server warms its passes before it serves, so its first request no longer waits for a Vulkan device's kernel builds ([SERVER](docs/SERVER.md#warm-up)).
 - Qwen4-35B Q8_0 served 16 requests 5.9% faster on two MI50s with grouped expert and wide decode kernels ([measurements](docs/DEVICE-TUNING.md)).
 - ROCm speeds up Q8_0 decode at two to eight columns on MI50 while keeping all 16 activation bits ([timings](docs/DEVICE-TUNING.md)).
+- On Linux a Vulkan tensor group replies about a third faster, its small sums into a residual taking the tagged route ([tensor split](docs/TENSOR-SPLIT.md)).
 - The usage guide walks through the common tasks; every command and flag is on a new page ([USAGE](docs/USAGE.md), [CLI](docs/CLI.md)).
 - Vectorized `llmx_gated_delta_rule` LDS staging with `float4` and fused its output/state ILP loop for faster hybrid prompts ([ROCm](docs/ROCM.md)).
 - Prompt KV index selection uses a 3-pass LDS radix histogram, wave-scanned prefix sums and single-launch chunks ([ROCm](docs/ROCM.md)).

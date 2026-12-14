@@ -387,6 +387,20 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
 - **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 
+## Vulkan tensor group's sums into a residual by the tagged route on Linux (2026-12-14, branch fix/vulkan-tagged-engage on main c07ef6d9f)
+
+- **Goal:** a Vulkan tensor group on Linux decodes with its small sums on the tagged route, so a busy host no longer halves its reply rate on the fenced route (issues 1185 and 1186).
+- **Cause:** `tagged_crossover` was 0, so the route was off on Linux, and with it on, `tagged_sum` still sent every sum into a residual to the fences where the group has no host exchange; a decode pass makes all its sums into a residual (`group sums: tagged 0, fenced 10240` over 128 tokens of Qwen3.5-35B-A3B at tensor width 2).
+- **Done:** layer backends, owner `VulkanCollective` (`src/backends/vulkan/vulkan_collective.hpp`): the receivers on the receive queue sum in place and each member then adds its summed rows to the residual with `sum_rows` of one source, the fenced route's order, and `tagged_crossover` takes the frozen 8192 floats (Vulkan collective route, below).
+  vulkan-sum `check_route` reads the limit the route takes, which the join's size switch now sets, joins 16384 rows so the limit and one float past it fit, and expects the 16 sums at or below it, in place and into a residual, by the route.
+- **Test:** vulkan-sum on two MI50s: `check_route` of 8e2591443 built on the base fails ("the tagged route did not take every sum into a residual and in place below its limit, or took one past it", rc 1), and on the change passes with "2 devices, 128 sums by the tagged route, 20 past it by sync files" and rc 0; the change's llmx there is byte-identical to the timed one.
+  On the Radeon VII, CTest at d01d09d18 passes 129 of 129 with `format-output-link` skipped, as it skips on main 412e7f47b, and landing_gate's greedy ids on Qwen3-0.6B and Qwen3-8B at `vulkan:0` equal main's; d01d09d18 differs from the head in docs and in the rebase onto c07ef6d9f, whose main commits give the Vulkan and group sum code its log lines through `core::note` and halve a host exchange's tile counter memory, so vulkan-sum and the greedy ids at tensor width 2 rerun at the stack head.
+- **Measured:** Qwen3.5-35B-A3B UD-Q8_K_XL f16 over two MI50s at tensor width 2, three rotated rounds: the reply of 128 tokens after 512 at 95.09 tok/s at the median against main's 70.34 and a layout control's 70.18 (+35.5%), and with two busy loops on each of the job's CPUs at 80.60 and 47.92 against the control's 41.57 and 37.99; the prompt is level; greedy ids of 128 tokens equal main's and the control's at tensor width 2 and main's at the layer split (docs/DEVICE-TUNING.md, Vulkan tensor group's sums into a residual on Linux).
+  The measured change binary is 9966d2c7a's code: its llmx is byte-identical to the build of 14ebb7eaf the timing ran, which differs from it only in the test.
+- **Hand check:** no hosted runner has two Vulkan devices, so vulkan-sum's route checks and the timing run on two MI50s; the Radeon VII, one device, never joins a group.
+- **Left:** the landing gates at the stack head.
+- **Gotchas:** `tag()` makes the route's state once, at the join where `tagged_crossover` or a host exchange sets a limit, and a later call does not change it, so a test reads the limit it got rather than the one it asked for.
+
 ## Q8_0 four-row decode for two to eight columns (2026-12-14)
 
 - **Goal:** Keep the file layout and all 16 activation bits while reducing register use in ROCm decode.

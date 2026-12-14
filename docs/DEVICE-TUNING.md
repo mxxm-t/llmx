@@ -2970,3 +2970,21 @@ e51e77d1e5c97e86 and 40d0712d8d696fb7 respectively.
 | base | 412e7f47b110 | 401d840e7687d019f654d499e70ae1f92ef68d72e6a8958db13b8f4f38c3e671 |
 | trial | 6a77b4f36707 | 4e39af02bf42b19c40dafb61036360442909f58a572c0513bd6fa7a5ddd145e6 |
 | layout | 2f1a8e6e0ba3 | 5d1211754151ab8908534f4f364d56a3e90c35f9e062e905a8446ae65fb220fe |
+
+## Vulkan tensor group's sums into a residual on Linux (2026-12-14, fix/vulkan-tagged-engage on 412e7f47b)
+
+Qwen3.5-35B-A3B UD-Q8_K_XL at f16 over two MI50s under RADV, tensor width 2, `bench -p 512 -n 128`, three runs a cell, on main, the change and a layout control whose code is the change's with `tagged_crossover` left at 0.
+The fenced route spent 2.4 ms a pass in the host on the sums' tickets and 4.4 ms waiting for a command slot, and each card stood idle 4.9 ms a token, so a busy host cut the group's reply rate in half; the tagged route had been on only for sums in place, and a decode pass makes all its 80 sums a token into a residual (`group sums: tagged 0, fenced 10240` over 128 tokens).
+With the receivers summing in place and each member adding its summed rows to the residual after them, the same run makes `tagged 10160, fenced 80`, the 80 being the prompt's sums past 8192 floats, and the greedy ids of 128 tokens equal main's and the control's at tensor width 2 and main's at the layer split.
+
+| Reply, 128 tokens after 512, tok/s | main | control | change |
+|---|---|---|---|
+| round 1 | 73.57 | 74.57 | 100.76 |
+| round 2 | 70.34 | 70.18 | 95.09 |
+| round 3 | 67.73 | 67.52 | 83.24 |
+| median | 70.34 | 70.18 | 95.09 (+35.5% on the control) |
+| two busy loops on each of the job's CPUs, round 1 | 38.96 | 41.57 | 80.60 |
+| the same, round 2 | 44.90 | 37.99 | 47.92 +- 12.77 |
+
+The arms ran rotated within each round, each in a container held to the job's four CPUs, while other jobs held the machine's other cards and CPUs at a load average of 28 to 45.
+The 512-token prompt read at 1346 to 1388 tok/s in every arm, as its sums past 8192 floats keep the fenced route.

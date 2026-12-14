@@ -1023,11 +1023,16 @@ kbd {
   max-width:100%
 }
 @container (min-width:620px) {
-  .message {
+  .message,.live-state {
     --speaker-width:76px;
+    --speaker-gap:16px;
+    --message-inset:12px
+  }
+  .messages .live-state { padding-inline-start:calc(var(--message-inset) + var(--speaker-width) + var(--speaker-gap)) }
+  .message {
     display:grid;
     grid-template-columns:var(--speaker-width) minmax(0,1fr);
-    column-gap:16px;
+    column-gap:var(--speaker-gap);
     align-items:start
   }
   .message > * { grid-column:2; min-width:0 }
@@ -1040,10 +1045,10 @@ kbd {
     padding-block:2px
   }
   .message-time { line-height:1.4 }
-  .message.user { padding-block:12px 3px; padding-inline:12px }
-  .message.assistant { padding-inline:12px }
+  .message.user { padding-block:12px 3px; padding-inline:var(--message-inset) }
+  .message.assistant { padding-inline:var(--message-inset) }
   .message.user > .message-actions { margin-top:4px }
-  .message.assistant:is(.continuation,:has(+ .message.assistant.continuation)) { padding-inline-start:12px }
+  .message.assistant:is(.continuation,:has(+ .message.assistant.continuation)) { padding-inline-start:var(--message-inset) }
   .message.assistant:is(.continuation,:has(+ .message.assistant.continuation))::before { inset-inline-start:calc(var(--speaker-width) + 18px) }
 }
 .markdown>:first-child {

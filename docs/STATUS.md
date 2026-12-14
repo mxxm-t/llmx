@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Chat live indicator (issue 1173, 2026-12-14)
+
+- **Goal.** Align the live status with the reply on wide screens and keep narrow screens flush.
+- **Done.** Chrome showed a 104 px offset in the wide transcript. The shared speaker inset passed the wide and mobile checks within one pixel.
+- **Left.** Include in the companion review and landing checks.
+- **Gotchas.** The layout depends on the transcript width, which changes when a side panel opens.
+
 ## Private owner stack and optional Search (2026-12-14, feat/xdev-chat-stack-dec14)
 
 - **Goal:** Start Chat, Monitor and llmx from a model path with private services and generated credentials. Provide search through the existing HTTP tool interface.

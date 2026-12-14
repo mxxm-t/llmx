@@ -890,10 +890,10 @@ def reasoning_tensors():
 WEATHER_TOOLS = [{"type": "function", "function": {"name": "get_weather", "description": "The weather in a city.",
                                                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
                                                                   "required": ["city"]}}}]
-# Pinned templates whose call format the server does not read, so it refuses their tools with its reason (DeepSeek's DSML calls, issue 1228).
-TOOLS_UNREAD = {"DeepSeek-V4.1-Flash-1214"}
-# Replies of calls to it in the two formats the pinned templates write, each cut into pieces that become tokens of their own, so a stream's chunks split tags and arguments.
-# The JSON reply opens with the empty reasoning the Qwen3 template writes back for a last turn; the function reply follows the <think> the Qwen 3.8 template opens.
+# DeepSeek-V4.1's DSML marker, before each spaced tag name of its calls block.
+DSML = "\uff5cDSML\uff5c"
+# Replies of calls to it in the formats the pinned templates write, each cut into pieces that become tokens of their own, so a stream's chunks split tags and arguments.
+# The JSON reply opens with the empty reasoning the Qwen3 template writes back for a last turn; the function reply follows the <think> the Qwen 3.8 template opens, and the DSML reply the one the 1214 template opens.
 TOOL_REPLIES = {
     "Qwen3 (official repositories)": ["<think>\n\n</think>\n\n<tool", "_call>\n{\"na", "me\": \"get_", "weather\", \"argu", "ments\": {\"ci", "ty\": \"Par",
                                       "is\", \"days\": 3}", "}\n</tool_", "call>"],
@@ -901,13 +901,20 @@ TOOL_REPLIES = {
                 "ys>\n3\n</param", "eter>\n</function>\n</tool", "_call>"],
     "Inkling-2-Mini (unsloth GGUF)": ["<|message_model|><|content_thinking|>Ch", "eck.<|end_mes", "sage|><|message_model|>get_", "weather<|content_invoke_",
                                       "tool_json|>{\"name\": \"get_weather\", \"ar", "gs\": {\"ci", "ty\": \"Par", "is\", \"days\": 3}", "}<|end_mes", "sage|>"],
+    "DeepSeek-V4.1-Flash-1214": ["Check.</th", "ink>\n\n<" + DSML + " cal", "ls>\n<" + DSML + " invoke name=\"get_", "weather\">\n<" + DSML + " parameter name=\"ci",
+                                 "ty\" string=\"true\">Par", "is</" + DSML + " parameter>\n<" + DSML + " parameter name=\"days\" string=\"fal", "se\">3</" + DSML + " param",
+                                 "eter>\n</" + DSML + " invoke>\n</" + DSML, " calls>"],
 }
 # The last byte of the prompt each reply follows: the line feed ending the generation prompt, or the user message's own end under Inkling-2-Mini, which has none.
-PROMPT_ENDS = {"Inkling-2-Mini (unsloth GGUF)": ">"}
+PROMPT_ENDS = {"Inkling-2-Mini (unsloth GGUF)": ">", "DeepSeek-V4.1-Flash-1214": ">"}
 WEATHER_ARGUMENTS = "{\"city\": \"Paris\", \"days\": 3}"
 # A reply of two calls under the Qwen3 template, the token that closes the first also opening the second.
 TWO_CALLS = ["<think>\n\n</think>\n\n<tool_call>\n{\"name\": \"get_", "weather\", \"arguments\": {\"city\": \"Par", "is\"}}\n</tool_",
              "call>\n<tool_call>\n{\"name\": \"get_weather\", \"argu", "ments\": {\"city\": \"Tok", "yo\"}}\n</tool_call>"]
+# A reply of two DSML calls in one block under the 1214 template, the token that closes the first also opening the second.
+DSML_TWO = ["Check.</think>\n\n<" + DSML + " calls>\n<" + DSML + " invoke name=\"get_weather\">\n<" + DSML + " parameter name=\"city\" string=\"true\">Par",
+            "is</" + DSML + " parameter>\n</" + DSML + " invoke>\n<" + DSML + " invoke name=\"get_", "weather\">\n<" + DSML + " parameter name=\"city\" string=\"true\">Tok",
+            "yo</" + DSML + " parameter>\n</" + DSML + " invoke>\n</" + DSML + " calls>"]
 # A function call under the Qwen 3.8 template whose one parameter is a list of objects, as a task checklist tool takes it.
 TASK_VALUE = "[{\"content\": \"Plan\", \"status\": \"pending\"}, {\"content\": \"Build\"}]"
 TASK_REPLY = ["\n</think>\n\n<tool_call>\n<function=create_tasks>\n<parameter=tasks>\n", TASK_VALUE[:20], TASK_VALUE[20:], "\n</parameter>\n</function>\n</tool_call>"]
@@ -940,6 +947,7 @@ def check_tool_calls(directory):
     The loop's second request, the call sent back as the reply gave it with the tool's result, reuses the first request's history past its reply, which the server read again as the client sends it back.
     The tools of the chat fixture render through /v1/tokenize as the reference renders them under every pinned template, and what the server cannot honour is refused with its reason.
     parallel_tool_calls false ends a reply of two calls at the first call's close, the compatible reply holding one call and /v1/chat's text ending with the token that closes it.
+    Under DeepSeek-V4.1-Flash-1214's template, two DSML calls in one block are two calls whole and streamed, their results render alike in either order, and parallel_tool_calls false keeps the first.
     A function call's list of objects is that list, whole and streamed, under a schema declaring it an array, through anyOf, through $ref, by its items, with no type and for a tool the request leaves out, and a string under one declaring a string."""
     with open(os.path.join(os.path.dirname(__file__), "data", "baseline_chat_template.json"), encoding="utf-8") as f:
         fixture = json.load(f)
@@ -949,7 +957,6 @@ def check_tool_calls(directory):
     byte = build_byte_vocab()
     ask = [{"role": "user", "content": "Weather in Paris?"}]
     rendered = 0
-    unread = set()
     for name, pieces in TOOL_REPLIES.items():
         vocab = byte + ["".join(byte[b] for b in p.encode()) for p in pieces] + ["<|endoftext|>"]
         eos = len(vocab) - 1
@@ -1036,10 +1043,6 @@ def check_tool_calls(directory):
                 if "expected" not in case:
                     assert status == 400, (t["name"], case["name"], got)
                     continue
-                if t["name"] in TOOLS_UNREAD:
-                    assert status == 400 and "writes no tool-call format the server reads" in got["error"], (t["name"], case["name"], got)
-                    unread.add(t["name"])
-                    continue
                 status, text = srv.post("/v1/detokenize", {"tokens": got["tokens"]})
                 assert status == 200 and text["text"] == case["expected"], (t["name"], case["name"], text)
                 rendered += 1
@@ -1069,6 +1072,47 @@ def check_tool_calls(directory):
         assert events[-2]["choices"][0]["finish_reason"] == "tool_calls" and events[-1] is None, events[-2:]
         status, native = srv.post("/v1/chat", dict(body, parallel_tool_calls=False))
         assert status == 200 and native["text"] == "".join(TWO_CALLS[:4]) and native["tokens"] == 4, native
+    finally:
+        srv.close()
+    # Two DSML calls in one block under the 1214 template: both whole and streamed, each with its index, sent back with their results in either order, and one with parallel_tool_calls false.
+    vocab = byte + ["".join(byte[b] for b in p.encode()) for p in DSML_TWO] + ["<|endoftext|>"]
+    eos = len(vocab) - 1
+    f32.write_model(model, chain_tensors([ord(">")] + list(range(256, eos)) + [eos], len(vocab), config), templates["DeepSeek-V4.1-Flash-1214"]["template"], eos,
+                    config=config, tokens=vocab)
+    srv = Server(model)
+    try:
+        body = {"messages": ask, "tools": WEATHER_TOOLS, "temperature": 0, "max_tokens": 64}
+        status, both = srv.post("/v1/chat/completions", body)
+        message = both["choices"][0]["message"]
+        calls = message.get("tool_calls") or []
+        assert status == 200 and both["choices"][0]["finish_reason"] == "tool_calls" and message["content"] is None and message["reasoning_content"] == "Check.", both
+        assert [c["function"] for c in calls] == [{"name": "get_weather", "arguments": "{\"city\": \"%s\"}" % city} for city in ("Paris", "Tokyo")], calls
+        assert len({c["id"] for c in calls}) == 2, calls
+        events = srv.stream("/v1/chat/completions", dict(body, stream=True))
+        pieces = [t for e in events if e and e.get("choices") for t in e["choices"][0]["delta"].get("tool_calls", [])]
+        assert [t["index"] for t in pieces] == sorted(t["index"] for t in pieces) and {t["index"] for t in pieces} == {0, 1}, pieces
+        for index, city in enumerate(("Paris", "Tokyo")):
+            mine = [t for t in pieces if t["index"] == index]
+            assert mine[0]["id"].startswith("call_") and mine[0]["function"]["name"] == "get_weather" and all("id" not in t for t in mine[1:]), mine
+            assert "".join(t["function"]["arguments"] for t in mine) == "{\"city\": \"%s\"}" % city, mine
+        assert events[-2]["choices"][0]["finish_reason"] == "tool_calls", events[-2]
+        # The template orders tool results by their calls, so results sent in either order render alike, and the second request reuses the first's history.
+        back = {"role": "assistant", "content": None, "reasoning_content": "Check.", "tool_calls": calls}
+        results = [{"role": "tool", "tool_call_id": c["id"], "content": str(21 + k)} for k, c in enumerate(calls)]
+        ids = []
+        for order in (results, results[::-1]):
+            status, got = srv.post("/v1/tokenize", dict(body, messages=ask + [back] + order))
+            assert status == 200, got
+            ids.append(got["tokens"])
+        assert ids[0] == ids[1], "tool results render by their calls' order"
+        srv.wait(lambda h: h["reread"]["since_start"]["jobs"] >= 1, "the reply of calls was not read again", 60)
+        status, again = srv.post("/v1/chat/completions", dict(body, messages=ask + [back] + results))
+        assert status == 200 and again["timings"]["cache_n"] > both["usage"]["prompt_tokens"], (both["usage"], again["timings"])
+        status, one = srv.post("/v1/chat/completions", dict(body, parallel_tool_calls=False))
+        assert status == 200 and [c["function"]["arguments"] for c in one["choices"][0]["message"]["tool_calls"]] == ["{\"city\": \"Paris\"}"], one
+        assert one["choices"][0]["finish_reason"] == "tool_calls" and one["usage"]["completion_tokens"] == 2, one
+        status, native = srv.post("/v1/chat", dict(body, parallel_tool_calls=False))
+        assert status == 200 and native["text"] == "".join(DSML_TWO[:2]) and native["tokens"] == 2, native
     finally:
         srv.close()
     # A function call's array value is the array however the request's schema declares it, and where the request leaves the tool out, as a client that gives large tools' schemas on request does.
@@ -3470,8 +3514,8 @@ def run(require=False):
         print("server: conversations with tool calls as a client sends them, %d renders under the pinned templates, are the reference's as the server hands them on, "
               "a refusal where the reference raises, answered on the chat routes, malformed calls refused with 400, and a template variable written 1.0 a float  [ok]" % checked)
         rendered = check_tool_calls(directory)
-        print("server: a reply of a tool call in the JSON and the function format given in the compatible shape whole and streamed with finish_reason tool_calls, as text on /v1/chat, "
-              "tool_choice none the request without tools, the loop's second request reusing the reply, the refusals, a list argument as a list under six schemas and a string under a string's, and %d renders with tools as the reference's  [ok]" % rendered)
+        print("server: a reply of a tool call in the JSON, the function, the segment and the DSML format given in the compatible shape whole and streamed with finish_reason tool_calls, as text on /v1/chat, "
+              "tool_choice none the request without tools, the loop's second request reusing the reply, the refusals, two DSML calls in one block, a list argument as a list under six schemas and a string under a string's, and %d renders with tools as the reference's  [ok]" % rendered)
         print("server: an assistant turn with its reasoning in the content, in reasoning_content or null beside it renders as chat renders its own reply, "
               "and whole in both under a template without reasoning; two chat turns under a Qwen 3.8 template are the reference's renders; "
               "/v1/tokenize counts each as the chat routes read it; a bad reasoning_content and a conversation the template raises on answer 400  [ok]")

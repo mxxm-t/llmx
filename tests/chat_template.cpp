@@ -106,6 +106,21 @@ std::string read_file(const std::filesystem::path& path) {
     return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
 }
 
+// A call as the test expects it: its function's name and its arguments.
+struct Call {
+    std::string name, arguments;
+    bool operator==(const Call& o) const { return name == o.name && arguments == o.arguments; }
+};
+
+std::string calls_text(const std::vector<Call>& calls) {
+    std::string out;
+    for (const Call& c : calls) out += "[" + c.name + " " + c.arguments + "]";
+    return out;
+}
+
+// The end of sentence DeepSeek-V4.1's template writes after a reply.
+const char* const deepseek_eos = "<\xef\xbd\x9c" "end\xe2\x96\x81of\xe2\x96\x81sentence" "\xef\xbd\x9c>";
+
 // DeepSeek's encoding cases of a model directory, read as encoding.py's load_cases reads them, against the text it writes (docs/src/inference-chat.md, Checks).
 size_t check_encoding_cases(const std::filesystem::path& dir, const std::map<std::string, std::string>& sources, Tally& tally) {
     const std::string source = read_file(dir / "chat_template.jinja");
@@ -129,6 +144,11 @@ size_t check_encoding_cases(const std::filesystem::path& dir, const std::map<std
         }
         jmini::Value messages = field(c, "messages");
         if (const auto* tools = c.get("tools")) messages.arr.at(0).obj.emplace_back("tools", *tools);
+        // Each message's calls as the case gives them, a name and arguments as JSON text, which encoding.py's parse gives back.
+        std::vector<std::vector<Call>> given(messages.arr.size());
+        for (size_t i = 0; i < messages.arr.size(); ++i)
+            if (const auto* calls = messages.arr[i].get("tool_calls"))
+                for (const auto& call : calls->arr) given[i].push_back({ field(field(call, "function"), "name").str, field(field(call, "function"), "arguments").str });
         // chat::arguments_value's rule, on the JSON: a text that holds an object is that object.
         for (auto& m : messages.arr)
             for (auto& kv : m.obj)
@@ -150,6 +170,37 @@ size_t check_encoding_cases(const std::filesystem::path& dir, const std::map<std
         if (const auto* effort = c.get("reasoning_effort"); effort && effort->t != jmini::Value::T::Null) context.obj->set("reasoning_effort", chat::template_value(*effort));
         const std::string where = input.string();
         check_render(where, [&] { return format.program->render(context); }, expected, tally);
+        // Each turn of calls, cut from the render as the model writes it, reads back as the case's calls, and its turn read back renders the same bytes (encoding.py's parse and re-encode).
+        const Value all = chat::template_value(messages);
+        const auto render_to = [&](size_t count, bool prompt, const Value* last) {
+            std::vector<Value> list(all.seq->begin(), all.seq->begin() + (std::ptrdiff_t)count);
+            if (last) list.back() = *last;
+            Value upto = chat::context({}, prompt, "", "", {});
+            upto.obj->set("messages", Value::list(std::move(list)));
+            for (const char* var : { "thinking_mode", "reasoning_effort" })
+                if (const Value* v = context.obj->find(var)) upto.obj->set(var, *v);
+            return format.program->render(upto);
+        };
+        for (size_t i = 0; i < given.size(); ++i) {
+            if (given[i].empty()) continue;
+            ++tally.cases;
+            const std::string at = where + " / the calls of message " + std::to_string(i);
+            try {
+                const std::string prompt = render_to(i, true, nullptr), whole = render_to(i + 1, false, nullptr);
+                const size_t end = whole.rfind(deepseek_eos);
+                if (whole.compare(0, prompt.size(), prompt) != 0 || end == std::string::npos || end < prompt.size()) { tally.fail(at + ": the turn's render does not begin with the prompt"); continue; }
+                bool open = true;
+                const chat::Message back = chat::reply_message(format, chat::opens_reasoning(prompt), format.tool_format, {}, false, whole.substr(prompt.size(), end - prompt.size()), true, &open);
+                std::vector<Call> got;
+                for (const chat::ToolCall& call : back.tool_calls) got.push_back({ call.name, call.arguments.str });
+                if (open || !(got == given[i])) { tally.fail(at + ": read back as calls " + calls_text(got) + " where the case gives " + calls_text(given[i])); continue; }
+                const Value turn = (*chat::context({ back }, false, "", "", {}).obj->find("messages")->seq)[0];
+                const std::string again = render_to(i + 1, false, &turn);
+                if (again != whole) tally.fail(at + ": read back, it renders\n" + again + "\nwhere the turn renders\n" + whole);
+            } catch (const chat::TemplateError& e) {
+                tally.fail(at + ": fails with \"" + e.what() + "\"");
+            }
+        }
         // A conversation chat::Message holds, read as the server reads it, with its images as parts under the loader's FlatParts for deepseek41's -vl files.
         std::vector<chat::Message> held;
         for (const auto& m : messages.arr) {
@@ -394,18 +445,6 @@ void check_reply_split(const std::string& what, bool opened, const std::string& 
     }
 }
 
-// A call as the test expects it: its function's name and its arguments.
-struct Call {
-    std::string name, arguments;
-    bool operator==(const Call& o) const { return name == o.name && arguments == o.arguments; }
-};
-
-std::string calls_text(const std::vector<Call>& calls) {
-    std::string out;
-    for (const Call& c : calls) out += "[" + c.name + " " + c.arguments + "]";
-    return out;
-}
-
 // A reply's content split into its text and its tool calls in `format`: the whole text at once and cut at every byte and every pair of bytes give the same content and calls, and each call's name comes with its first piece.
 void check_tool_split(const std::string& what, chat::ToolFormat format, const chat::ToolTypes& typed, const std::string& text, const std::string& content,
                       const std::vector<Call>& calls, Tally& tally, bool single = false) {
@@ -543,6 +582,36 @@ void check_tool_splits(Tally& tally) {
                      open + "f" + tag + "{\"name\":\"f\",\"arguments\":{}}" + end, {}, tally);
     check_tool_split("a call segment cut short", ToolFormat::segment, typed, open + "f" + tag + "{\"name\":\"f\",\"args\":{\"a\":1", "", { { "f", "{\"a\":1" } }, tally);
     check_tool_split("two call segments, one a reply", ToolFormat::segment, typed, seg + noop, "", { { "get_weather", "{\"city\":\"Paris\",\"days\":3}" } }, tally, true);
+
+    // DeepSeek-V4.1's DSML calls as its encoding.py writes and parses them: one calls block of invokes, each value a string where marked string="true" and JSON otherwise.
+    const std::string M = "\xef\xbd\x9c" "DSML" "\xef\xbd\x9c";
+    const auto invoke = [&](const std::string& name, const std::string& params) { return "<" + M + " invoke name=\"" + name + "\">\n" + params + "\n</" + M + " invoke>"; };
+    const auto param = [&](const std::string& key, bool text, const std::string& v) {
+        return "<" + M + " parameter name=\"" + key + "\" string=\"" + (text ? "true" : "false") + "\">" + v + "</" + M + " parameter>";
+    };
+    const auto block = [&](const std::string& invokes) { return "\n\n<" + M + " calls>\n" + invokes + "\n</" + M + " calls>"; };
+    const std::string weather = invoke("get_weather", param("city", true, "Paris") + "\n" + param("days", false, "3")), dnoop = invoke("noop", "");
+    const Call paris_call = { "get_weather", "{\"city\": \"Paris\", \"days\": 3}" }, noop_call = { "noop", "{}" };
+    check_tool_split("a DSML call", ToolFormat::dsml, typed, block(weather), "", { paris_call }, tally);
+    check_tool_split("text and two DSML calls in one block", ToolFormat::dsml, typed, "Let me check." + block(weather + "\n" + dnoop), "Let me check.", { paris_call, noop_call }, tally);
+    check_tool_split("text after a DSML block", ToolFormat::dsml, typed, block(weather) + "\n\nDone.", "Done.", { paris_call }, tally);
+    check_tool_split("DSML values of every kind", ToolFormat::dsml, typed,
+                     block(invoke("f", param("s", true, "a \"b\"\n\nc\\d") + "\n" + param("n", true, "3") + "\n" + param("o", false, "{\"a\": [1, 2]}") + "\n" + param("b", false, "true") + "\n" +
+                                       param("z", false, "null") + "\n" + param("x", false, "-1.5") + "\n" + param("w", false, "three"))),
+                     "", { { "f", "{\"s\": \"a \\\"b\\\"\\u000a\\u000ac\\\\d\", \"n\": \"3\", \"o\": {\"a\": [1, 2]}, \"b\": true, \"z\": null, \"x\": -1.5, \"w\": \"three\"}" } }, tally);
+    check_tool_split("a namespaced DSML call", ToolFormat::dsml, typed, block(invoke("search::lookup", param("query", true, "value"))), "", { { "search::lookup", "{\"query\": \"value\"}" } }, tally);
+    check_tool_split("a DSML opening that is no call", ToolFormat::dsml, typed, "Look: <" + M + " calls>\nhello\n</" + M + " calls> end", "Look: <" + M + " calls>\nhello\n</" + M + " calls> end", {}, tally);
+    check_tool_split("an unspaced DSML block", ToolFormat::dsml, typed, "\n\n<" + M + "tool_calls>\n<" + M + "invoke name=\"f\">\n</" + M + "invoke>\n</" + M + "tool_calls>",
+                     "\n\n<" + M + "tool_calls>\n<" + M + "invoke name=\"f\">\n</" + M + "invoke>\n</" + M + "tool_calls>", {}, tally);
+    check_tool_split("a DSML opening cut short", ToolFormat::dsml, typed, "x <" + M + " calls>\n<" + M + " inv", "x <" + M + " calls>\n<" + M + " inv", {}, tally);
+    check_tool_split("a DSML call cut inside a parameter", ToolFormat::dsml, typed,
+                     "<" + M + " calls>\n<" + M + " invoke name=\"f\">\n" + param("a", false, "1") + "\n<" + M + " parameter name=\"b\" string=\"true\">x", "", { { "f", "{\"a\": 1}" } }, tally);
+    check_tool_split("a DSML block cut after a call", ToolFormat::dsml, typed, "<" + M + " calls>\n" + weather + "\n", "", { paris_call }, tally);
+    check_tool_split("a DSML call without its closing tag", ToolFormat::dsml, typed, "<" + M + " calls>\n<" + M + " invoke name=\"f\">\n" + param("a", false, "1") + "\n</" + M + " calls>", "",
+                     { { "f", "{\"a\": 1}" } }, tally);
+    check_tool_split("text inside a DSML block", ToolFormat::dsml, typed, block(invoke("f", "junk\n" + param("a", false, "1")) + "\nmore\n" + dnoop), "",
+                     { { "f", "{\"a\": 1}" }, noop_call }, tally);
+    check_tool_split("two DSML calls, one a reply", ToolFormat::dsml, typed, block(weather + "\n" + dnoop) + "\nDone.", "", { paris_call }, tally, true);
 }
 
 // A tokenizer of one token a byte and the Qwen templates' special tokens, <|im_end|> its end of text.
@@ -576,7 +645,7 @@ bpe::Tokenizer qwen_byte_tokenizer() {
 // Under a pinned template: chat_format reads the tool-call format Jinja's parse gives, a turn of calls read back as a reply and sent back renders the same bytes, and the next turn begins a tool result's ids.
 // The end tokens place each message's end where its render ends, trailing whitespace aside, wherever that render begins the prompt.
 void check_tool_template(const std::string& name, const chat::ChatFormat& format, const jmini::Value& t, const bpe::Tokenizer& tok, Tally& tally) {
-    static const char* const names[] = { "none", "json", "xml", "segment" };
+    static const char* const names[] = { "none", "json", "xml", "segment", "dsml" };
     ++tally.cases;
     if (names[(int)format.tool_format] != field(t, "tool_format").str)
         tally.fail(name + ": reads the tool-call format " + names[(int)format.tool_format] + " where the fixture records " + field(t, "tool_format").str);
@@ -596,8 +665,8 @@ void check_tool_template(const std::string& name, const chat::ChatFormat& format
             const std::string where = name + " / a turn of calls" + (content.empty() ? "" : " after text");
             try {
                 const std::string prompt = format.render(ask, true), whole = format.render({ ask[0], turn }, false);
-                // The reply ends at the end token: Qwen's, or the one a segment template writes after a reply.
-                const size_t end = whole.rfind(format.segments ? "<|content_model_end_sampling|>" : "<|im_end|>");
+                // The reply ends at the end token: Qwen's, the one a segment template writes after a reply, or DeepSeek's after a DSML template's.
+                const size_t end = whole.rfind(format.segments ? "<|content_model_end_sampling|>" : format.tool_format == chat::ToolFormat::dsml ? deepseek_eos : "<|im_end|>");
                 if (whole.compare(0, prompt.size(), prompt) != 0 || end == std::string::npos || end < prompt.size()) {
                     tally.fail(where + ": the turn's render does not begin with the prompt");
                     continue;

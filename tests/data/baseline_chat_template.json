@@ -31003,7 +31003,7 @@
         }
       ],
       "split_turns": true,
-      "tool_format": "none",
+      "tool_format": "dsml",
       "reference_keeps": "split",
       "first": {
         "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c><think>"

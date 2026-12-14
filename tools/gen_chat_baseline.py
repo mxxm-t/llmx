@@ -210,6 +210,9 @@ TURN_TEXTS = ["Plain reply.", "<think>\nplan\n</think>\n\nreply", "plan\n</think
 
 # The tags of a reply written as segments (chat::tagged_segments), each the open tag, a name, a content tag and a body up to the close, and the end token after a reply, as the Inkling-2 template writes them.
 SEGMENT_OPEN, SEGMENT_REASONING, SEGMENT_CALL, SEGMENT_END = "<|message_model|>", "<|content_thinking|>", "<|content_invoke_tool_json|>", "<|content_model_end_sampling|>"
+# DeepSeek-V4.1's DSML calls block and invoke closing tags (chat::dsml_tags), the marker U+FF5C DSML U+FF5C before a spaced name.
+DSML_CALLS = "<\uff5cDSML\uff5c calls>"
+DSML_INVOKE_END = "</\uff5cDSML\uff5c invoke>"
 # Assistant turns a segment template writes, each with what follows it: a plain reply, reasoning and a reply, a call and its result, and reasoning, text and two calls with their results.
 SEGMENT_TURNS = [
     ("plain", m("assistant", "Plain reply."), [m("user", "b")]),
@@ -502,12 +505,15 @@ def writes_segments(parse, template):
 
 
 def tool_format(parse, template):
-    """The tool-call format a template writes: "xml" where a text or string constant holds `<function=`, "json" where one holds `<tool_call>` otherwise, "segment" where it writes segments and one holds their call tag, else "none"."""
+    """The tool-call format a template writes, from its texts and string constants: "xml" for `<function=`, "json" for `<tool_call>`, "dsml" for the DSML calls and invoke closing tags.
+    "segment" where it writes segments and one holds their call tag, else "none"."""
     texts = template_texts(parse, template)
     if any("<function=" in t for t in texts):
         return "xml"
     if any("<tool_call>" in t for t in texts):
         return "json"
+    if any(DSML_CALLS in t for t in texts) and any(DSML_INVOKE_END in t for t in texts):
+        return "dsml"
     return "segment" if writes_segments(parse, template) and any(SEGMENT_CALL in t for t in texts) else "none"
 
 

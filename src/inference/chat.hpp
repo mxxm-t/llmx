@@ -3524,50 +3524,98 @@ struct FlatParts {
     std::string join, image;
 };
 
-// The variables a chat render reads, as the reference renderer passes them for a conversation without tools or documents, then `vars`.
-// Parts with no image are the content's text, and with `flat` every message's parts are one text.
+// The two noncharacters a marked render puts around each control text of a request string (LiteralText), which no request string may hold.
+inline constexpr char kLiteralOpen[] = "\xef\xb7\x90", kLiteralClose[] = "\xef\xb7\x91";
+
+// How a model whose reference reads the control-token text of a request as plain text takes it (ModelPlan::literal_text): every such text but the `kept` ones of the assistant's own text.
+// Its texts are those of `controls`, the tokenizer's specials, matched longest first as the tokenizer matches them.
+struct LiteralText {
+    bpe::Specials controls;
+    std::vector<std::string> kept;
+
+    // `s` with each control text in it between the markers, a kept one left bare where `keep`; a string holding a marker is refused.
+    std::string mark(const std::string& s, bool keep) const {
+        if (s.find(kLiteralOpen) != std::string::npos || s.find(kLiteralClose) != std::string::npos)
+            throw TemplateError("a request's text holds U+FDD0 or U+FDD1, which this model's prompt reserves");
+        std::string out;
+        for (size_t i = 0; i < s.size();) {
+            const bpe::SpecialToken* sp = controls.longest(s, i, s.size());
+            if (!sp) { out += s[i++]; continue; }
+            const bool bare = keep && std::find(kept.begin(), kept.end(), sp->text) != kept.end();
+            out += bare ? sp->text : kLiteralOpen + sp->text + kLiteralClose;
+            i += sp->text.size();
+        }
+        return out;
+    }
+    // `v` with every string in it marked, a dict's keys among them.
+    jj::Value mark(const jj::Value& v, bool keep) const {
+        using jj::Value;
+        if (v.k == Value::STR) return Value::str(mark(v.s, keep));
+        if (v.sequence()) {
+            std::vector<Value> items;
+            for (const Value& x : *v.seq) items.push_back(mark(x, keep));
+            return Value::list(std::move(items), v.k == Value::TUPLE);
+        }
+        if (v.k != Value::DICT) return v;
+        auto o = std::make_shared<jj::Object>();
+        for (const auto& kv : v.obj->items) o->set(mark(kv.first, keep), mark(kv.second, keep));
+        return Value::dict(o);
+    }
+};
+
+// A rendered prompt and the byte ranges of it that its tokenizer reads as plain text (Tokenizer::encode), none but under LiteralText.
+struct Prompt {
+    std::string text;
+    std::vector<std::pair<size_t, size_t>> literal;
+};
+
+// The variables a chat render reads, as the reference renderer passes them for a conversation without tools or documents, then `vars`; parts with no image are the content's text, and with `flat` every message's parts are one text.
+// With `literal` every string a request gives is marked (LiteralText::mark), the assistant's content, reasoning and call arguments keeping its kept texts.
 inline jj::Value context(const std::vector<Message>& messages, bool add_generation_prompt,
                          const std::string& bos_token, const std::string& eos_token, const std::vector<TemplateVar>& vars = {},
-                         const std::optional<FlatParts>& flat = std::nullopt) {
+                         const std::optional<FlatParts>& flat = std::nullopt, const LiteralText* literal = nullptr) {
     using jj::Value;
+    const auto text = [&](const std::string& s, bool keep = false) { return literal ? literal->mark(s, keep) : s; };
+    const auto value = [&](const Value& v, bool keep = false) { return literal ? literal->mark(v, keep) : v; };
     std::vector<Value> list;
     for (const auto& m : messages) {
+        const bool own = m.role == "assistant";
         auto o = std::make_shared<jj::Object>();
-        o->set("role", Value::str(m.role));
+        o->set("role", Value::str(text(m.role)));
         const bool image = std::any_of(m.parts.begin(), m.parts.end(), [](const ContentPart& p) { return p.image; });
         if (flat && !m.parts.empty()) {
-            std::string text;
-            for (size_t i = 0; i < m.parts.size(); ++i) text += (i ? flat->join : "") + (m.parts[i].image ? flat->image : m.parts[i].text);
-            o->set("content", Value::str(text));
+            std::string joined;
+            for (size_t i = 0; i < m.parts.size(); ++i) joined += (i ? flat->join : "") + (m.parts[i].image ? flat->image : text(m.parts[i].text, own));
+            o->set("content", Value::str(joined));
         } else if (!image) {
-            o->set("content", Value::str(m.content));
+            o->set("content", Value::str(text(m.content, own)));
         } else {
             // As the reference renderer passes them: {"type": "image"} and {"type": "text", "text": ...}.
             std::vector<Value> parts;
             for (const ContentPart& part : m.parts) {
                 auto item = std::make_shared<jj::Object>();
                 item->set("type", Value::str(part.image ? "image" : "text"));
-                if (!part.image) item->set("text", Value::str(part.text));
+                if (!part.image) item->set("text", Value::str(text(part.text, own)));
                 parts.push_back(Value::dict(item));
             }
             o->set("content", Value::list(std::move(parts)));
         }
-        if (m.reasoning_content) o->set("reasoning_content", Value::str(*m.reasoning_content));
+        if (m.reasoning_content) o->set("reasoning_content", Value::str(text(*m.reasoning_content, own)));
         if (!m.tool_calls.empty()) {
             std::vector<Value> calls;
             for (const ToolCall& c : m.tool_calls) {
                 auto function = std::make_shared<jj::Object>(), call = std::make_shared<jj::Object>();
-                function->set("name", Value::str(c.name));
-                function->set("arguments", arguments_value(c.arguments));
-                if (!c.id.empty()) call->set("id", Value::str(c.id));
+                function->set("name", Value::str(text(c.name)));
+                function->set("arguments", value(arguments_value(c.arguments), own));
+                if (!c.id.empty()) call->set("id", Value::str(text(c.id)));
                 call->set("type", Value::str("function"));
                 call->set("function", Value::dict(function));
                 calls.push_back(Value::dict(call));
             }
             o->set("tool_calls", Value::list(std::move(calls)));
         }
-        if (m.tool_call_id) o->set("tool_call_id", Value::str(*m.tool_call_id));
-        if (m.name) o->set("name", Value::str(*m.name));
+        if (m.tool_call_id) o->set("tool_call_id", Value::str(text(*m.tool_call_id)));
+        if (m.name) o->set("name", Value::str(text(*m.name)));
         list.push_back(Value::dict(o));
     }
     auto c = std::make_shared<jj::Object>();
@@ -3577,8 +3625,30 @@ inline jj::Value context(const std::vector<Message>& messages, bool add_generati
     c->set("add_generation_prompt", Value::boolean(add_generation_prompt));
     c->set("bos_token", Value::str(bos_token));
     c->set("eos_token", Value::str(eos_token));
-    for (const auto& [name, value] : vars) c->set(name, value);
+    for (const auto& [name, v] : vars) c->set(name, value(v));
     return Value::dict(c);
+}
+
+// A marked render's text without its markers, each marked span a literal range; unbalanced markers are refused.
+inline Prompt unmark(const std::string& marked) {
+    Prompt p;
+    size_t open = std::string::npos;
+    for (size_t i = 0; i < marked.size();) {
+        const size_t at = std::min(marked.find(kLiteralOpen, i), marked.find(kLiteralClose, i));
+        if (at == std::string::npos) { p.text.append(marked, i, std::string::npos); break; }
+        p.text.append(marked, i, at - i);
+        i = at;
+        const bool opens = marked.compare(i, 3, kLiteralOpen) == 0;
+        if (opens == (open != std::string::npos)) throw TemplateError("the template split a request's control-token text");
+        if (opens) open = p.text.size();
+        else {
+            if (p.text.size() > open) p.literal.push_back({open, p.text.size()});
+            open = std::string::npos;
+        }
+        i += 3;
+    }
+    if (open != std::string::npos) throw TemplateError("the template split a request's control-token text");
+    return p;
 }
 
 // How a model's conversations are written: its template parsed, or why it is refused, and the text of the start and end tokens a template may name.
@@ -3594,6 +3664,8 @@ struct ChatFormat {
     bool reasoning_effort = false;
     // Where the model declares it, how a message given as parts becomes one text (FlatParts).
     std::optional<FlatParts> flat;
+    // Where the model declares it, how its prompt reads the control-token text of a request (LiteralText); null reads all of a prompt as one string.
+    std::shared_ptr<const LiteralText> literal;
     // The segment grammar the replies are written in, where the template writes one; null for replies of text and <think>.
     const Segments* segments = nullptr;
 
@@ -3643,7 +3715,8 @@ struct ChatFormat {
     void refuse_image_text(const std::string& text) const {
         if (flat && text.find(flat->image) != std::string::npos) throw TemplateError("the text holds " + flat->image + ", which only an image part gives");
     }
-    std::string render(const std::vector<Message>& messages, bool add_generation_prompt, const std::vector<TemplateVar>& vars = {}) const {
+    // The prompt with the ranges its tokenizer reads as plain text (Tokenizer::encode), which only `literal` gives.
+    Prompt prompt(const std::vector<Message>& messages, bool add_generation_prompt, const std::vector<TemplateVar>& vars = {}) const {
         require();
         for (const Message& m : messages) {
             refuse_image_text(m.content);
@@ -3651,7 +3724,16 @@ struct ChatFormat {
             for (const ContentPart& part : m.parts) refuse_image_text(part.text);
         }
         // A template that writes the image's text itself takes the parts as they come, as DeepSeek-V4.1-Flash-1214's does.
-        return program->render(context(messages, add_generation_prompt, bos, eos, vars, flat && !program->writes(flat->image) ? flat : std::nullopt));
+        const std::string text = program->render(context(messages, add_generation_prompt, bos, eos, vars, flat && !program->writes(flat->image) ? flat : std::nullopt, literal.get()));
+        return literal ? unmark(text) : Prompt{text, {}};
+    }
+    std::string render(const std::vector<Message>& messages, bool add_generation_prompt, const std::vector<TemplateVar>& vars = {}) const {
+        return prompt(messages, add_generation_prompt, vars).text;
+    }
+    // The ids of `messages`' prompt.
+    std::vector<uint32_t> encode(const bpe::Tokenizer& tok, const std::vector<Message>& messages, bool add_generation_prompt, const std::vector<TemplateVar>& vars = {}) const {
+        const Prompt p = prompt(messages, add_generation_prompt, vars);
+        return tok.encode(p.text, p.literal);
     }
 };
 
@@ -3679,7 +3761,7 @@ inline ChatFormat chat_format(const std::string& source, std::string bos, std::s
 inline size_t stable_prefix(const ChatFormat& format, const bpe::Tokenizer& tok, const std::vector<Message>& messages, const std::vector<uint32_t>& prompt,
                             const std::vector<TemplateVar>& vars = {}) {
     std::vector<uint32_t> ids;
-    try { ids = tok.encode(format.render(messages, false, vars)); }
+    try { ids = format.encode(tok, messages, false, vars); }
     catch (const std::exception&) { return 0; }
     size_t n = 0;
     while (n < ids.size() && n < prompt.size() && ids[n] == prompt[n]) ++n;
@@ -3699,7 +3781,7 @@ inline std::vector<uint32_t> stable_prefix(const ChatFormat& format, const bpe::
             std::vector<Message> m = messages;
             if (writing) m.back().content += more[i];
             m.push_back({messages.back().tool_calls.empty() ? "user" : "tool", next[i], std::nullopt});
-            ids[i] = tok.encode(format.render(m, true, vars));
+            ids[i] = format.encode(tok, m, true, vars);
         }
     } catch (const std::exception&) {
         return {};
@@ -3751,7 +3833,7 @@ inline size_t own_end_tokens(const ChatFormat& format, const bpe::Tokenizer& tok
     std::vector<Message> probe(messages.begin(), messages.begin() + (!messages.empty() && messages[0].role == "system" ? 1 : 0));
     probe.push_back({"user", "x", std::nullopt});
     try {
-        const std::vector<uint32_t> ids = tok.encode(format.render(probe, false, vars));
+        const std::vector<uint32_t> ids = format.encode(tok, probe, false, vars);
         const size_t found = (size_t)std::count_if(ids.begin(), ids.end(), [&](uint32_t id) { return tok.is_eos(id); });
         return found > probe.size() ? found - probe.size() : 0;
     } catch (const std::exception&) {

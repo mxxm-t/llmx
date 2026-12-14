@@ -322,6 +322,8 @@ The rest of the table's handling is the cache plan's, unchanged:
 - Chat renders the file's own template, as for every model; the fork-layout file's is the converter's and the upstream files carry none.
   Its renders are compared with DeepSeek's `encoding.py` on its five official cases and the differences recorded, not gated, since the template is not DeepSeek's (decision 1.3).
   A file without a template is refused by `chat` and `serve` as today.
+- A file carrying the 1214 release's own chat template, byte for byte, reads the control-token text a request gives as plain text, as that release's `encoding.py` `tokenize_prompt` does: control ids come only from the template's own text, and the eight grounding markers stay control in the assistant's content, reasoning and call arguments (`chat::LiteralText`, [inference/chat](src/inference-chat.md)).
+  The trigger is the template's SHA-256 (`deepseek4::kLiteralTemplate`), since the 1214 GGUF files carry no `general.version` and all carry that template, while the 1017 files carry several templates and the 1017 `encoding.py` tokenizes the whole string, as every other file does.
 
 ### 4.7 DSpark
 

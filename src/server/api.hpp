@@ -849,7 +849,7 @@ private:
         return rows;
     }
     // A prompt's ids with its images' pad runs, `runs` taking each image's run where given; a body holding no image gives its ids as encode does.
-    std::vector<uint32_t> prompt_ids(const jmini::Value& body, const std::string& prompt, const RequestImages& images, std::vector<infer::MediaRun>* runs = nullptr) const {
+    std::vector<uint32_t> prompt_ids(const jmini::Value& body, const chat::Prompt& prompt, const RequestImages& images, std::vector<infer::MediaRun>* runs = nullptr) const {
         std::vector<uint32_t> ids = encode(prompt);
         const std::vector<std::string> urls = image_urls(body);
         if (urls.empty()) return ids;
@@ -1087,15 +1087,15 @@ private:
     }
 
     // A render the template itself fails, such as its raise_exception on a conversation it does not take, is the request's fault.
-    std::string render_messages(const jmini::Value& body, Route route) {
+    chat::Prompt render_messages(const jmini::Value& body, Route route) {
         const std::vector<chat::Message> messages = messages_of(body, route);
         const std::vector<chat::TemplateVar> vars = template_vars(body);
-        try { return format_.render(messages, true, vars); }
+        try { return format_.prompt(messages, true, vars); }
         catch (const chat::TemplateError& e) { throw BadRequest(400, std::string("the chat template refused the messages: ") + e.what()); }
     }
 
     // The prompt text of a request on each route.
-    std::string prompt_of(const jmini::Value& body, Route route) {
+    chat::Prompt prompt_of(const jmini::Value& body, Route route) {
         if (route == Route::chat || route == Route::chat_completions) return render_messages(body, route);
         const jmini::Value* p = body.get("prompt");
         if (route == Route::completions && p && p->isArray() && p->asArray().size() == 1) p = &p->asArray()[0];
@@ -1103,7 +1103,7 @@ private:
         if (!p || !p->isString() || p->asString().empty()) throw BadRequest(400, "prompt must be a non-empty string");
         try { format_.refuse_image_text(p->asString()); }
         catch (const chat::TemplateError& e) { throw BadRequest(400, std::string("prompt: ") + e.what()); }
-        return p->asString();
+        return chat::Prompt{p->asString(), {}};
     }
 
     // The fields of a compatible request that llmx cannot honour, refused by name; fields with a harmless default are not read (docs/SERVER.md).
@@ -1339,8 +1339,8 @@ private:
     }
 
     // A prompt's ids, a text the tokenizer cannot encode refused with 400 on every route that reads one.
-    std::vector<uint32_t> encode(const std::string& text) const {
-        try { return tok_.encode(text); }
+    std::vector<uint32_t> encode(const chat::Prompt& prompt) const {
+        try { return tok_.encode(prompt.text, prompt.literal); }
         catch (const std::exception& e) { throw BadRequest(400, e.what()); }
     }
 
@@ -1352,7 +1352,7 @@ private:
         const jmini::Value* text = body.get("text");
         if (chat && text) throw BadRequest(400, "give text or messages, not both");
         if (!chat && (!text || !text->isString())) throw BadRequest(400, "text must be a string");
-        std::vector<uint32_t> ids = encode(chat ? render_messages(body, Route::chat_completions) : text->asString());
+        std::vector<uint32_t> ids = encode(chat ? render_messages(body, Route::chat_completions) : chat::Prompt{text->asString(), {}});
         // An image counts the rows its size gives, without being encoded.
         const std::vector<std::string> urls = image_urls(body);
         if (!urls.empty()) {
@@ -1443,7 +1443,7 @@ private:
 
     // A prompt that does not fit what a request may hold is refused with its numbers, or, with --context-overflow shift, cut at a cut point in steps of half of that (docs/SERVER.md, A prompt larger than the context).
     // With `reply`, the rows a reply holds after its prompt as it reaches the limit, the history is cut alike (docs/SERVER.md, A reply that reaches the context); `body`, `prompt` and `ids` are the cut request's afterwards.
-    Fitted fit(jmini::Value& body, Route route, const SampleParams& params, std::string& prompt, std::vector<uint32_t>& ids, const RequestImages& images,
+    Fitted fit(jmini::Value& body, Route route, const SampleParams& params, chat::Prompt& prompt, std::vector<uint32_t>& ids, const RequestImages& images,
                const std::vector<uint32_t>& reply = {}) {
         // The rows the prompt may take beside its reply, the scheduler's rule, and the step a cut drops in.
         const size_t limit = sched_.token_limit(), n = ids.size() + reply.size(), room = sched_.prompt_room(params), step = limit / kCutTo;
@@ -1529,7 +1529,7 @@ private:
     }
 
     // The images a prompt holds after any cut, which the scheduler encodes from their resized pixels wherever a sequence reads their rows, a recompute among them.
-    Scheduler::Images images_given(const jmini::Value& body, const std::string& prompt, const RequestImages& images) const {
+    Scheduler::Images images_given(const jmini::Value& body, const chat::Prompt& prompt, const RequestImages& images) const {
         Scheduler::Images given;
         if (image_rows_of(body, images).empty()) return given;
         (void)prompt_ids(body, prompt, images, &given.runs);
@@ -1560,7 +1560,7 @@ private:
         const Request::Clock::time_point received = Request::Clock::now();
         jmini::Value body = body_of(req);
         if (compat(route)) refuse_unsupported(body, route);
-        std::string prompt = prompt_of(body, route);
+        chat::Prompt prompt = prompt_of(body, route);
         const SampleParams params = params_of(body, route);
         const bool stream = flag(body, "stream");
         const jmini::Value* so = body.get("stream_options");
@@ -1579,7 +1579,7 @@ private:
         const auto parts_of = [&](const std::vector<uint32_t>& history) {
             Parts p;
             p.stable = stable_of(body, route, history);
-            p.start = message_start_of(body, route, prompt, history);
+            p.start = message_start_of(body, route, prompt.text, history);
             p.given = images_given(body, prompt, images);
             if (route == Route::chat || route == Route::chat_completions) p.spans = message_spans(messages_of(body, route), history);
             return p;
@@ -1601,13 +1601,13 @@ private:
         const std::string id = request_id(r->id());
         // A chat reply gives its reasoning as reasoning_content, apart from its content, as clients show a reasoning model's: inside the <think> its template opened or it opened itself, or in its reasoning segments.
         const bool split = route == Route::chat_completions;
-        chat::ReplySplit splitter(format_.opens_reasoning(prompt), format_.segments);
+        chat::ReplySplit splitter(format_.opens_reasoning(prompt.text), format_.segments);
         // With tools, its content's tool calls apart from its text, as calls in the compatible shape.
         const Tools tools = route == Route::chat || split ? tools_of(body) : Tools{};
         chat::ToolCallSplit caller(split && tools.on ? format_.tool_format : chat::ToolFormat::none, tools.typed, tools.single);
         // With one call a reply, on either chat route, the request is cancelled at the first call's close and what it draws after is left out.
         const bool single = tools.on && tools.single;
-        chat::ReplySplit watch_reasoning(format_.opens_reasoning(prompt), format_.segments);
+        chat::ReplySplit watch_reasoning(format_.opens_reasoning(prompt.text), format_.segments);
         chat::ToolCallSplit watch(single ? format_.tool_format : chat::ToolFormat::none, tools.typed, true);
         bool cut = false;
 
@@ -1627,7 +1627,7 @@ private:
         // A chat reply's next turn goes to the scheduler as it is written and, once, as it has ended, before the reply's last words go out, so its job knows them before a client can answer; nothing where the reply did not end as a reply.
         bool following = (route == Route::chat || route == Route::chat_completions) && sched_.follows();
         const auto close_follow = [&](bool ended) {
-            if (following) sched_.follow(r, ended ? next_turn(body, route, prompt, text, false, image_rows) : std::vector<uint32_t>{}, true);
+            if (following) sched_.follow(r, ended ? next_turn(body, route, prompt.text, text, false, image_rows) : std::vector<uint32_t>{}, true);
             following = false;
         };
         // An uncapped reply that reached what a request may hold goes on under --context-overflow shift (docs/SERVER.md, A reply that reaches the context): its history is cut as a prompt is, and the reply continues on what is kept as one reply.
@@ -1687,7 +1687,7 @@ private:
                     r->cancel();
                     cut = true;
                 }
-                if (following && gen.size() % kFollowEvery == 0) sched_.follow(r, next_turn(body, route, prompt, text, true, image_rows), false);
+                if (following && gen.size() % kFollowEvery == 0) sched_.follow(r, next_turn(body, route, prompt.text, text, true, image_rows), false);
                 Sampled s;
                 if (params.logprobs) {
                     s = Sampled{std::move(tok), std::move(bytes), chars};

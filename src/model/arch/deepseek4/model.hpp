@@ -287,6 +287,7 @@ public:
             p.text_position_images = c.image_id;
             p.parts_join = "\n\n";
         }
+        if (c.literal_text) p.literal_text = grounding_texts();
         return p;
     }
 

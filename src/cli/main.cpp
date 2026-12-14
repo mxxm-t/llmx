@@ -893,15 +893,15 @@ std::vector<float> prefill_turn(infer::Model& model, const ExecOptions& exec, co
     return logits;
 }
 
-// The text `--chat` makes of a prompt: one user message through the model's chat template with the assistant's header after it, as the server's chat routes render a conversation of that one message.
+// The ids `--chat` makes of a prompt: one user message through the model's chat template with the assistant's header after it, as the server's chat routes render a conversation of that one message.
 // With `images` the message's content is that many images, then the text, as parts.
-std::string chat_prompt(const chat::ChatFormat& format, const std::string& text, size_t images = 0) {
+std::vector<uint32_t> chat_ids(const chat::ChatFormat& format, const bpe::Tokenizer& tok, const std::string& text, size_t images = 0) {
     chat::Message m{ "user", text, std::nullopt };
     if (images) {
         m.parts.assign(images, chat::ContentPart{ true, "" });
         m.parts.push_back(chat::ContentPart{ false, text });
     }
-    return format.render({ m }, true);
+    return format.encode(tok, { m }, true);
 }
 
 // --mmproj, --image and --image-max-tokens, which generate and logits take with --chat: the vision encoder's file and the images the one user message holds before its text (docs/VISION.md, section 6).
@@ -954,7 +954,7 @@ bool images_flag(int argc, char** argv, int& i, const std::string& a, std::strin
 // The prompt `--chat` makes of `text` with `images`: the rendered message's ids with each image's pad run, and the runs its rows are read from, the encoder opened on the model's embedding device at the model's dtype.
 infer::ImagePrompt image_turn(const infer::LoadedModel& loaded, const Images& images, const std::vector<std::string>& bytes, const std::string& text) {
     const auto vision = infer::open_vision(images.mmproj, *loaded.model, *loaded.tok, loaded.dtype.effective, images.max_tokens);
-    return infer::image_prompt(*vision, loaded.tok->encode(chat_prompt(loaded.chat, text, bytes.size())), bytes);
+    return infer::image_prompt(*vision, chat_ids(loaded.chat, *loaded.tok, text, bytes.size()), bytes);
 }
 
 // The sources a `--drafter` value lists, in the order they are tried: lookup, embedded or a drafter file, or off alone.
@@ -1066,7 +1066,7 @@ void Drafts::attach(const infer::LoadedModel& loaded, const ExecOptions& exec, b
 std::function<size_t(const infer::LoadedModel&)> prompt_history(const std::string& prompt, bool as_chat, bool images, size_t more, std::vector<uint32_t>& ids) {
     if (images) return {};
     return [&prompt, as_chat, more, &ids](const infer::LoadedModel& l) {
-        ids = l.tok->encode(as_chat ? chat_prompt(l.chat, prompt) : prompt);
+        ids = as_chat ? chat_ids(l.chat, *l.tok, prompt) : l.tok->encode(prompt);
         return ids.size() + more;
     };
 }
@@ -1368,8 +1368,7 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
         if (!std::getline(std::cin, line)) break;
         messages.push_back({ "user", line, std::nullopt });
 
-        std::string gen = format.render(messages, true);
-        std::vector<uint32_t> gen_ids = tok.encode(gen);
+        std::vector<uint32_t> gen_ids = format.encode(tok, messages, true);
         if (gen_ids.empty()) throw std::runtime_error("chat: template produced an empty prompt");
         // Templates can rewrite previous turns or change token boundaries.
         // Reuse only an exact prefix; an unchanged prompt also needs fresh logits because generate() does not retain its final distribution.

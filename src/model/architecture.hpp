@@ -213,6 +213,8 @@ struct ModelPlan {
     std::optional<uint32_t> text_position_images;
     // Where the chat format reads a message given as parts as one text, the separator its texts are joined with, an image part being the text of that id (docs/VISION.md, section 6).
     std::optional<std::string> parts_join;
+    // Where the model's reference reads the control-token text a request gives as plain text, the texts the assistant's own text keeps as control (chat::LiteralText).
+    std::optional<std::vector<std::string>> literal_text;
     // How many copies of an embedding row a residual row holds, side by side, as a model of several residual streams embeds a token into each.
     size_t embed_copies = 1;
     // The width of an embedding row where it fills only the start of a residual row, the rest zero, as a bundle of streams of which the token enters one; 0 for residual / embed_copies.

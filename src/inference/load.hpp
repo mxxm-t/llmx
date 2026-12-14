@@ -821,6 +821,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     loaded->model = std::move(placed.model);
     warn_few_homes(*loaded->model);
     if (const auto join = loaded->model->parts_join()) loaded->chat.flat = chat::FlatParts{join->first, loaded->tok->vocab.at(join->second)};
+    if (const auto& kept = loaded->model->literal_text()) loaded->chat.literal = std::make_shared<const chat::LiteralText>(chat::LiteralText{loaded->tok->specials, *kept});
     // The model filled its tables from the sources as it was built and keeps no view of them.
     for (size_t i : source_tensors) weights.tensors[i].data = nullptr;
     sources.clear();

@@ -922,11 +922,15 @@ size_t control_ids(const jmini::Value& fixture, const std::vector<uint32_t>& ids
 }
 
 // encoding.py's ids, and HF's for the whole string, for conversations whose request text holds control-token text (tests/data/deepseek41_control_text.json, tools/gen_baseline.py control-text-deepseek41).
-// Each renders under the fixture's template as encoding.py writes it and must give encoding.py's ids, which differ from HF's wherever a request gives a control id.
+// Each renders under the fixture's template as encoding.py writes it and gives encoding.py's ids with the fixture's kept texts as the loader's LiteralText, and HF's without them.
 void check_control_text(const std::string& where, const jmini::Value& fixture, Tally& tally) {
     const bpe::Tokenizer tok = fixture_tokenizer(fixture);
-    const chat::ChatFormat format = chat::chat_format(field(fixture, "template").str, field(fixture, "bos_token").str, field(fixture, "eos_token").str);
-    if (!format.program) { tally.fail(where + ": refused: " + format.refusal); return; }
+    const chat::ChatFormat whole_string = chat::chat_format(field(fixture, "template").str, field(fixture, "bos_token").str, field(fixture, "eos_token").str);
+    if (!whole_string.program) { tally.fail(where + ": refused: " + whole_string.refusal); return; }
+    chat::LiteralText literal{tok.specials, {}};
+    for (const auto& text : field(fixture, "kept").arr) literal.kept.push_back(text.str);
+    chat::ChatFormat format = whole_string;
+    format.literal = std::make_shared<const chat::LiteralText>(literal);
     const auto want = [](const jmini::Value& list) {
         std::vector<uint32_t> ids;
         for (const auto& id : list.arr) ids.push_back(uint32_t(id.num));
@@ -938,9 +942,12 @@ void check_control_text(const std::string& where, const jmini::Value& fixture, T
         tally.cases += 2;
         try {
             const std::vector<chat::Message> messages = client_messages(format, field(c, "messages"));
-            const std::string text = format.render(messages, true);
+            const chat::Prompt prompt = format.prompt(messages, true);
+            const std::string& text = prompt.text;
             if (text != field(c, "text").str) { tally.fail(name + ": renders\n" + text + "\nwhere encoding.py writes\n" + field(c, "text").str); continue; }
-            const std::vector<uint32_t> got = tok.encode(text);
+            ++tally.cases;
+            if (whole_string.render(messages, true) != text) tally.fail(name + ": the render's text differs without LiteralText");
+            const std::vector<uint32_t> got = format.encode(tok, messages, true);
             if (got != ids)
                 tally.fail(name + ": " + std::to_string(got.size()) + " ids, " + std::to_string(control_ids(fixture, got)) + " of them control, where encoding.py gives " +
                            std::to_string(ids.size()) + ", " + std::to_string(control_ids(fixture, ids)) + " control");
@@ -949,6 +956,26 @@ void check_control_text(const std::string& where, const jmini::Value& fixture, T
             tally.fail(name + ": " + e.what());
         }
     }
+    // A variable's control text is plain, a kept one too; the assistant's own text keeps it, and a request text holding a marker is refused.
+    chat::ChatFormat probe = chat::chat_format("{{ x }}|{{ messages[0].content }}", "", "");
+    probe.literal = format.literal;
+    const std::string grounding = literal.kept.at(0);
+    const std::vector<chat::TemplateVar> vars{{"x", chat::jj::Value::str(grounding)}};
+    tally.cases += 3;
+    try {
+        const chat::Prompt p = probe.prompt({{"assistant", grounding, std::nullopt}}, false, vars);
+        const std::vector<std::pair<size_t, size_t>> want{{0, grounding.size()}};
+        if (p.text != grounding + "|" + grounding || p.literal != want) tally.fail(where + ": a variable's kept text is not plain, or the assistant's is not kept");
+    } catch (const std::exception& e) {
+        tally.fail(where + ": " + e.what());
+    }
+    try {
+        (void)probe.prompt({{"user", "a \xef\xb7\x90 b", std::nullopt}}, false, vars);
+        tally.fail(where + ": a request text holding U+FDD0 is not refused");
+    } catch (const chat::TemplateError&) {
+    }
+    probe.literal = nullptr;
+    if (!probe.prompt({{"user", grounding, std::nullopt}}, false, vars).literal.empty()) tally.fail(where + ": a format without LiteralText gives plain ranges");
 }
 
 int main(int argc, char** argv) {

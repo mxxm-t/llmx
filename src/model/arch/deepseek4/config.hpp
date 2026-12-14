@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/bf16.hpp"
+#include "core/sha.hpp"
 #include "format/gguf.hpp"
 #include "model/arch/blocks.hpp"
 #include "model/arch/metadata.hpp"
@@ -56,7 +57,19 @@ struct Config {
     // A file of the -vl release carries each MoE layer's exp_probs_b_vl and takes images at text positions, every row of an image's block holding `image_id` (docs/VISION.md, section 11).
     bool vision = false;
     uint32_t image_id = 0;
+    // Whether the file carries the 1214 release's chat template, whose encoding.py reads the control-token text a request gives as plain text (docs/DEEPSEEK4.md, section 4.6).
+    bool literal_text = false;
 };
+
+// The SHA-256 of the chat_template.jinja of deepseek-ai/DeepSeek-V4.1-Flash-1214 at revision 8108c1f, which that release's GGUF files carry byte for byte.
+inline constexpr char kLiteralTemplate[] = "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910";
+
+// The grounding markers encoding.py keeps as control in the assistant's content, reasoning and call arguments (_GROUNDING_TOKENS).
+inline std::vector<std::string> grounding_texts() {
+    std::vector<std::string> texts;
+    for (const char* name : {"/polygon", "polygon", "/point", "point", "/box", "box", "/ref", "ref"}) texts.push_back(std::string("<\xef\xbd\x9c") + name + "\xef\xbd\x9c>");
+    return texts;
+}
 
 // Ascending distinct block ids, each below the block count.
 inline bool layer_ids(const std::vector<int>& ids, int n_layer) {
@@ -320,6 +333,11 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, uint32
         const std::optional<uint32_t> id = metadata::token_id(m, marker);
         if (!id) throw std::runtime_error("inference: a file with exp_probs_b_vl has no " + marker + " in its vocabulary");
         c.image_id = *id;
+    }
+    if (const gguf::MetaValue* t = m.find("tokenizer.chat_template"); t && t->vtype == gguf::V_STRING) {
+        core::Sha sha(true);
+        sha.update(t->s.data(), t->s.size());
+        c.literal_text = sha.hex() == kLiteralTemplate;
     }
     check_config(c);
     return c;

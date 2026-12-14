@@ -104,6 +104,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - ROCm serving keeps more KV tokens, most with a drafter: prompt rows no longer reserve attention scratch ([GPU backend](docs/src/backends-gpu.md)).
 - The [Chat](tools/chat_ui/README.md) live status now lines up with the reply on wide screens.
+- DeepSeek-V4.1-Flash-1214 reads control-token text in a request as plain text ([DeepSeek-V4.1](docs/DEEPSEEK4.md#46-tokenizer-and-chat)).
 - ROCm on Windows no longer reads back a stale output, at about 2% of decode speed ([GPU backend](docs/src/backends-gpu.md#seen-allocations)).
 - A drafted row's attention with terms on ROCm and CUDA no longer depends on its call's other rows ([GPU backend](docs/src/backends-gpu.md)).
 - Load messages no longer run into the progress line; group sum timings need `--verbose` ([output](docs/CLI.md#interactive-console-output)).

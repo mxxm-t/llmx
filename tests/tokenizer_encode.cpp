@@ -79,7 +79,7 @@ std::vector<uint32_t> walked(const bpe::Tokenizer& tok, const std::string& text)
     for (size_t i = 0; i < text.size();) {
         const bpe::SpecialToken* match = nullptr;
         size_t best = 0;
-        for (const auto& sp : tok.specials)
+        for (const auto& sp : tok.specials.list)
             if (sp.text.size() > best && text.compare(i, sp.text.size(), sp.text) == 0) { match = &sp; best = sp.text.size(); }
         if (match) { flush(); ids.push_back(match->id); i += best; }
         else plain += text[i++];

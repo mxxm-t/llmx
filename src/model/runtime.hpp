@@ -1628,6 +1628,8 @@ public:
         if (!plan_.parts_join || !text_position_images()) return std::nullopt;
         return std::pair<std::string, uint32_t>{*plan_.parts_join, *plan_.text_position_images};
     }
+    // The control texts an assistant's own text keeps, where the architecture reads a request's control-token text as plain text (ModelPlan::literal_text).
+    const std::optional<std::vector<std::string>>& literal_text() const { return plan_.literal_text; }
     // The rows of a sequence's images, [first, end) in order, which a drafter does not draft from; the CLI's own sequence without one.
     std::vector<std::pair<size_t, size_t>> image_rows(const Sequence& s) const {
         std::vector<std::pair<size_t, size_t>> rows;

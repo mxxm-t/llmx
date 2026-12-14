@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -517,6 +518,26 @@ void layouts() {
 }
 
 // The tiny file's eight layers against the table of the review of 2026-11-05 16:01, and the plan of each.
+// The 1214 release's chat template, byte for byte, gives the plan the grounding texts as kept (ModelPlan::literal_text); a file without it, or with a byte more, gives none.
+void literal_text(const std::filesystem::path& data) {
+    std::ifstream in(data / "deepseek41-1214" / "chat_template.jinja", std::ios::binary);
+    require(bool(in), "tests/data/deepseek41-1214/chat_template.jinja opens");
+    const std::string source{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const auto with = [](const std::string& text) {
+        return fork([&](gguf::GGUFModel& m) {
+            gguf::MetaValue v;
+            v.vtype = gguf::V_STRING;
+            v.s = text;
+            put(m, "tokenizer.chat_template", v);
+        });
+    };
+    const auto kept = [](const gguf::GGUFModel& m) { return built(infer::gguf_weights(m)).literal_text; };
+    require(!kept(fork()), "a file without a chat template reads control text whole");
+    const auto texts = kept(with(source));
+    require(texts && *texts == infer::deepseek4::grounding_texts() && texts->size() == 8, "the 1214 template keeps the eight grounding texts");
+    require(!kept(with(source + "\n")), "a template differing from the 1214 one by a byte reads control text whole");
+}
+
 void plan() {
     const gguf::GGUFModel m = fork();
     const infer::ModelWeights w = infer::gguf_weights(m);
@@ -2594,6 +2615,7 @@ int main(int argc, char** argv) {
             early_reads(argv[3]);
         } else {
             removed_keys();
+            literal_text(std::filesystem::path(argv[1]).parent_path());
             held_values();
             rules();
             tensors();

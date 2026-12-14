@@ -47,6 +47,23 @@ struct SpecialToken {
     uint32_t id;
 };
 
+// The control and user-defined tokens, which a text gives whole wherever their text stands, the longest at a position first.
+struct Specials {
+    std::vector<SpecialToken> list;   // ordered by their first byte
+    std::array<uint32_t, 257> at{};   // where those beginning with each byte start in `list`, so a position visits only its candidates
+
+    // The longest special whose text stands at `i` of `text` and ends by `end`, or null.
+    const SpecialToken* longest(const std::string& text, size_t i, size_t end) const {
+        const SpecialToken* match = nullptr;
+        const unsigned char lead = (unsigned char)text[i];
+        for (uint32_t k = at[lead]; k < at[lead + 1]; k++) {
+            const SpecialToken& sp = list[k];
+            if ((!match || sp.text.size() > match->text.size()) && sp.text.size() <= end - i && text.compare(i, sp.text.size(), sp.text) == 0) match = &sp;
+        }
+        return match;
+    }
+};
+
 // The split regex a pretokenizer runs, named by the pattern rather than by a model.
 enum class Split : uint8_t { qwen2, joyai, o200k };
 
@@ -71,8 +88,7 @@ public:
     std::unordered_map<std::string, uint32_t> merge_rank;
     std::unordered_map<uint8_t, std::string> byte_to_char;
     std::unordered_map<std::string, uint8_t> char_to_byte;
-    std::vector<SpecialToken> specials;     // control / user-defined tokens, ordered by their first byte
-    std::array<uint32_t, 257> special_at{}; // where the specials beginning with each byte start in `specials`, so a position visits only its candidates
+    Specials specials;                      // control / user-defined tokens
     Pre pre = kPres[0];                     // the file's pretokenizer; a file naming none is read as qwen2
     int32_t bos_id = -1;
     int32_t eos_id = -1;
@@ -149,16 +165,16 @@ public:
         // special tokens: control(3) and user-defined(4)
         for (size_t i = 0; i < vocab.size(); i++) {
             if ((types[i] == 3 || types[i] == 4) && !vocab[i].empty())
-                specials.push_back({ vocab[i], (uint32_t)i });
+                specials.list.push_back({ vocab[i], (uint32_t)i });
         }
-        std::stable_sort(specials.begin(), specials.end(), [](const SpecialToken& a, const SpecialToken& b) {
+        std::stable_sort(specials.list.begin(), specials.list.end(), [](const SpecialToken& a, const SpecialToken& b) {
             return (unsigned char)a.text[0] < (unsigned char)b.text[0];
         });
         for (size_t i = 0, b = 0; b < 256; b++) {
-            special_at[b] = (uint32_t)i;
-            while (i < specials.size() && (unsigned char)specials[i].text[0] == b) i++;
+            specials.at[b] = (uint32_t)i;
+            while (i < specials.list.size() && (unsigned char)specials.list[i].text[0] == b) i++;
         }
-        special_at[256] = (uint32_t)specials.size();
+        specials.at[256] = (uint32_t)specials.list.size();
 
         // ids
         if (const gguf::MetaValue* v = m.find("tokenizer.ggml.bos_token_id"))
@@ -453,9 +469,9 @@ public:
         return sym;
     }
 
-    // Encode text, handling special tokens as single ids: the longest special token at a byte one can begin with, and BPE over the pretokenized text between them.
+    // Encode text, handling special tokens as single ids: the longest special token at a byte one can begin with and overlapping none of the sorted, disjoint byte ranges `plain`, and BPE over the pretokenized text between them.
     // A word merged once is not merged again within the call, since BPE gives a word the same ids wherever it stands; the map lives for one call, so calls share nothing.
-    std::vector<uint32_t> encode(const std::string& text) const {
+    std::vector<uint32_t> encode(const std::string& text, const std::vector<std::pair<size_t, size_t>>& plain = {}) const {
         std::vector<uint32_t> ids;
         std::unordered_map<std::string, std::vector<uint32_t>> merged;
         auto flush = [&](size_t from, size_t to) {
@@ -468,8 +484,10 @@ public:
                 if (known == merged.end()) {
                     std::vector<uint32_t> word;
                     const std::string mapped = byte_encode(tok);
-                    // A piece is never a special token's text, which the scan below takes first, so a whole piece is an ordinary token.
-                    if (const auto whole = pre.whole_pieces ? token_to_id.find(mapped) : token_to_id.end(); whole != token_to_id.end())
+                    // Outside `plain` a piece is never a special token's text, which the scan below takes first; inside, such a piece goes to BPE, as for a file without the special.
+                    const SpecialToken* at_start = plain.empty() ? nullptr : specials.longest(mapped, 0, mapped.size());
+                    const bool special = at_start && at_start->text.size() == mapped.size();
+                    if (const auto whole = pre.whole_pieces && !special ? token_to_id.find(mapped) : token_to_id.end(); whole != token_to_id.end())
                         word.push_back(whole->second);
                     else for (const auto& sym : bpe(mapped)) {
                         auto it = token_to_id.find(sym);
@@ -482,17 +500,12 @@ public:
                 ids.insert(ids.end(), known->second.begin(), known->second.end());
             }
         };
-        size_t start = 0;
+        size_t start = 0, next = 0;
         for (size_t i = 0; i < text.size();) {
-            const SpecialToken* match = nullptr; size_t best_len = 0;
-            const unsigned char lead = (unsigned char)text[i];
-            for (uint32_t k = special_at[lead]; k < special_at[lead + 1]; k++) {
-                const SpecialToken& sp = specials[k];
-                if (sp.text.size() > best_len && text.compare(i, sp.text.size(), sp.text) == 0) {
-                    match = &sp; best_len = sp.text.size();
-                }
-            }
-            if (match) { flush(start, i); ids.push_back(match->id); i += best_len; start = i; }
+            while (next < plain.size() && plain[next].second <= i) ++next;
+            if (next < plain.size() && plain[next].first <= i) { i = plain[next].second; continue; }
+            const SpecialToken* match = specials.longest(text, i, next < plain.size() ? plain[next].first : text.size());
+            if (match) { flush(start, i); ids.push_back(match->id); i += match->text.size(); start = i; }
             else ++i;
         }
         flush(start, text.size());

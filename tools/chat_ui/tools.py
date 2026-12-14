@@ -33,12 +33,17 @@ class _NoRedirect(HTTPRedirectHandler):
 class ToolRegistry:
     """Discovers and invokes tools from an optional JSON server config file."""
 
-    def __init__(self, config_path=None):
+    def __init__(self, config_path=None, *, groups=None):
         self._lock = threading.RLock()
         self._discovery_lock = threading.Lock()
         self._aliases = {}
         self._opener = build_opener(_NoRedirect())
         self._servers = self._read_config(config_path) if config_path else []
+        self._read_only = groups is not None
+        if groups is not None:
+            if set(groups) - {server["name"] for server in self._servers}:
+                raise ValueError("Account grants an unknown tool group")
+            self._servers = [server for server in self._servers if server["name"] in groups]
         self._tools = None
         self._tools_time = 0
         self.last_error = None
@@ -256,6 +261,10 @@ class ToolRegistry:
                             len(item.get("description", "")) > 16000 or
                             not isinstance(item.get("inputSchema", {}), dict)):
                         continue
+                    if self._read_only:
+                        annotations = item.get("annotations")
+                        if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True:
+                            continue
                     if any(tool["_remote_name"] == item["name"] for tool in result_tools):
                         continue
                     result_tools.append({

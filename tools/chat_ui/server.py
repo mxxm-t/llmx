@@ -1,4 +1,4 @@
-"""Serve the owner chat workspace without adding dependencies to llmx."""
+"""Serve the chat workspace without adding dependencies to llmx."""
 
 import argparse
 import base64
@@ -37,7 +37,41 @@ MAX_LOGIN_BODY = 16 * 1024
 MAX_BACKUP = 256 * 1024 * 1024
 MAX_CONNECTIONS = 64
 MAX_LOGIN_CLIENTS = 1024
+MAX_ACCOUNTS = 32
 DEFAULTS = dict(model="", system="", temperature=0.7, top_p=0.95, top_k=40, max_tokens=None, thinking="default", tools=[])
+
+
+def load_accounts(path):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate account configuration field")
+        return fields
+
+    try:
+        with path.open("rb") as source:
+            data = source.read(512 * 1024 + 1)
+        if len(data) > 512 * 1024:
+            raise ValueError
+        accounts = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+        if not isinstance(accounts, dict) or not 1 <= len(accounts) <= MAX_ACCOUNTS:
+            raise ValueError
+        for name, account in accounts.items():
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name) or not isinstance(account, dict):
+                raise ValueError
+            password, role = account.get("password"), account.get("role")
+            groups = account.get("tool_groups", [])
+            if (set(account) - {"password", "role", "tool_groups"} or role not in ("owner", "member")
+                    or not isinstance(password, str) or not 12 <= len(password) <= 1024
+                    or not isinstance(groups, list) or not all(isinstance(group, str) and group for group in groups)
+                    or len(set(groups)) != len(groups) or role == "owner" and "tool_groups" in account):
+                raise ValueError
+            password.encode("utf-8")
+        if sum(account["role"] == "owner" for account in accounts.values()) != 1:
+            raise ValueError
+        return accounts
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("Invalid account file. See Chat README for the required accounts and roles.") from None
 
 
 def settings_of(value):
@@ -119,71 +153,23 @@ def chat_values(body, patch=False):
     return values
 
 
-class Application:
-    def __init__(self, database, upstream, tool_config=None, password=None, api_key=None, sandbox_image=None, docker_host=None):
-        self.store = Store(database)
+class ChatState:
+    def __init__(self, database, upstream, remote_tools, api_key, *, username=None,
+                 role="owner", authentication="local-only", sandbox_image=None, docker_host=None):
         self.upstream, self.api_key = upstream, api_key
         self.workspace = Workspace(Path(database).parent / "workspace", sandbox_image, docker_host)
-        self.tools = WorkspaceTools(ToolRegistry(tool_config), self.workspace)
+        self.store = Store(database)
+        self.tools = WorkspaceTools(remote_tools, self.workspace)
         self.engine = Engine(self.store, upstream, self.tools, api_key)
         self.temporary = TemporaryChats(upstream, api_key)
-        self.salt = secrets.token_bytes(32)
-        self.password = self.digest(password) if password else None
-        self.sessions, self.failures = {}, {}
+        self.username, self.role, self.authentication = username, role, authentication
+        self.prefix = f"/account/{username}" if username else ""
         self.lock = threading.Lock()
         self.config_lock = threading.Lock()
         self.cached_config, self.config_time = None, 0
         self.thinking_lock = threading.Lock()
         self.thinking_cache = None
-        self.monitor = Monitor(upstream, api_key)
-        self.features = OptionalFeatures()
         self.previews = {}
-
-    def digest(self, password):
-        return hashlib.pbkdf2_hmac("sha256", password.encode(), self.salt, 200000)
-
-    def authenticated(self, raw):
-        if self.password is None:
-            return True
-        try:
-            jar = cookies.SimpleCookie(raw)
-            token = jar["llmx_chat"].value
-        except (KeyError, cookies.CookieError):
-            return False
-        with self.lock:
-            now = time.time()
-            self.sessions = {k: v for k, v in self.sessions.items() if v > now}
-            return self.sessions.get(token, 0) > now
-
-    def login(self, password, client):
-        if not isinstance(password, str) or len(password) > 1024:
-            raise ValueError("Invalid password")
-        with self.lock:
-            now = time.monotonic()
-            self.failures = {key: active for key, times in self.failures.items()
-                             if (active := [t for t in times if t > now - 60])}
-            failures = self.failures.get(client, [])
-            if len(failures) >= 10 or (client not in self.failures and len(self.failures) >= MAX_LOGIN_CLIENTS):
-                raise ValueError("Too many attempts. Try again in one minute.")
-            if self.password and not hmac.compare_digest(self.digest(password), self.password):
-                self.failures.setdefault(client, []).append(now)
-                raise PermissionError("Incorrect password")
-            token = secrets.token_urlsafe(32)
-            if len(self.sessions) > 64:
-                self.sessions.pop(next(iter(self.sessions)))
-            self.sessions[token] = time.time() + 12 * 3600
-            return token
-
-    def logout(self, raw):
-        try:
-            token = cookies.SimpleCookie(raw)["llmx_chat"].value
-        except (KeyError, cookies.CookieError):
-            return
-        with self.lock:
-            self.sessions.pop(token, None)
-            self.previews.clear()
-        with self.monitor.collector.changed:
-            self.monitor.collector.changed.notify_all()
 
     def tool_state(self, discover=True):
         result = dict(tools=[], tools_error=None)
@@ -270,9 +256,15 @@ class Application:
         with self.config_lock:
             if not self.cached_config or time.monotonic() - self.config_time >= 10:
                 result = dict(tools=[], tools_error=None)
-                result["monitor"] = dict(url="/monitor/view", interval_s=self.monitor.collector.interval_s)
-                result["authentication"] = "owner-password" if self.password else "local-only"
-                result["upstream"] = self.upstream
+                if self.role == "owner":
+                    result["monitor"] = dict(url=self.prefix + "/monitor/view", interval_s=self.monitor.collector.interval_s)
+                    result["upstream"] = self.upstream
+                else:
+                    result["monitor"] = dict(enabled=False, error="Runtime monitoring is available to the companion owner.")
+                result["authentication"] = self.authentication
+                if self.username:
+                    result["account"] = dict(username=self.username, role=self.role)
+                result["permissions"] = dict(install_features=self.role == "owner", restore_database=self.role == "owner")
                 result["backup_max_bytes"] = MAX_BACKUP
                 result["temporary"] = dict(enabled=True, ttl_seconds=self.temporary.TTL_SECONDS,
                                            tools=False, max_chats=self.temporary.MAX_CHATS)
@@ -284,6 +276,137 @@ class Application:
         result["settings_defaults"] = dict(DEFAULTS)
         result["pdf_reader"] = pdf_reader.installed(pdf_reader.READER_DIRECTORY)
         return result
+
+    def close(self):
+        self.temporary.close()
+        self.workspace.close()
+        self.engine.shutdown()
+        with self.engine.lock:
+            threads = list(self.engine.threads)
+        if not threads:
+            self.store.close()
+            return
+
+        def finish():
+            for thread in threads:
+                thread.join()
+            self.store.close()
+
+        threading.Thread(target=finish, name="chat-close-store", daemon=True).start()
+
+
+class Application(ChatState):
+    def __init__(self, database, upstream, tool_config=None, password=None, api_key=None,
+                 sandbox_image=None, docker_host=None, accounts=None):
+        if accounts is not None and password is not None:
+            raise ValueError("Choose either an owner password or an account file")
+        self.salt = secrets.token_bytes(32)
+        self.password = self.digest(password) if password else None
+        self.sessions, self.failures = {}, {}
+        self.auth_lock = threading.Lock()
+        self.accounts, self.account_digests = {}, {}
+        self.unknown_digest = secrets.token_bytes(32)
+        owner_tools = ToolRegistry(tool_config)
+        owner = None
+        if accounts:
+            owner = next(name for name, account in accounts.items() if account["role"] == "owner")
+            member_tools = {name: ToolRegistry(tool_config, groups=account.get("tool_groups", []))
+                            for name, account in accounts.items() if account["role"] == "member"}
+            self.account_digests = {name: self.digest(account["password"], name) for name, account in accounts.items()}
+            root = Path(database).parent / "accounts"
+            root.mkdir(parents=True, exist_ok=True)
+            binding = root / "owner"
+            try:
+                with binding.open("x", encoding="ascii") as marker:
+                    marker.write(owner + "\n")
+            except FileExistsError:
+                if binding.read_bytes().strip() != owner.encode("ascii"):
+                    raise ValueError("This data directory is bound to a different owner username")
+        authentication = "accounts" if owner else "owner-password" if self.password else "local-only"
+        super().__init__(database, upstream, owner_tools, api_key, username=owner, authentication=authentication,
+                         sandbox_image=sandbox_image, docker_host=docker_host)
+        self.monitor = Monitor(upstream, api_key)
+        self.features = OptionalFeatures()
+        if owner:
+            self.accounts[owner] = self
+            try:
+                for name, registry in member_tools.items():
+                    directory = root / ("user-" + name)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    self.accounts[name] = ChatState(directory / "chat.sqlite3", upstream, registry, api_key,
+                                                    username=name, role="member", authentication=authentication)
+            except BaseException:
+                self.close()
+                raise
+
+    def digest(self, password, username=""):
+        return hashlib.pbkdf2_hmac("sha256", password.encode(), self.salt + username.encode(), 200000)
+
+    @staticmethod
+    def session_token(raw):
+        try:
+            return cookies.SimpleCookie(raw)["llmx_chat"].value
+        except (KeyError, cookies.CookieError):
+            return None
+
+    def account_for(self, raw):
+        if not self.password and not self.accounts:
+            return self
+        token = self.session_token(raw)
+        with self.auth_lock:
+            expires, account = self.sessions.get(token, (0, None))
+            if expires > time.monotonic():
+                return account
+            self.sessions.pop(token, None)
+            return None
+
+    def login(self, password, client, username=None):
+        if not isinstance(password, str) or len(password) > 1024:
+            raise ValueError("Invalid password")
+        if self.accounts and (not isinstance(username, str) or len(username) > 32):
+            raise ValueError("Enter your username and password")
+        with self.auth_lock:
+            now = time.monotonic()
+            self.failures = {key: active for key, times in self.failures.items()
+                             if (active := [t for t in times if t > now - 60])}
+            failures = self.failures.get(client, [])
+            if len(failures) >= 10 or (client not in self.failures and len(self.failures) >= MAX_LOGIN_CLIENTS):
+                raise ValueError("Too many attempts. Try again in one minute.")
+            if self.accounts:
+                account = self.accounts.get(username)
+                expected = self.account_digests.get(username, self.unknown_digest)
+                valid = hmac.compare_digest(self.digest(password, username), expected)
+            else:
+                account = self
+                valid = not self.password or hmac.compare_digest(self.digest(password), self.password)
+            if account is None or not valid:
+                self.failures.setdefault(client, []).append(now)
+                raise PermissionError("Incorrect username or password" if self.accounts else "Incorrect password")
+            token = secrets.token_urlsafe(32)
+            self.sessions = {key: session for key, session in self.sessions.items() if session[0] > now}
+            if len(self.sessions) >= 64:
+                self.sessions.pop(next(iter(self.sessions)))
+            self.sessions[token] = (time.monotonic() + 12 * 3600, account)
+            return token
+
+    def logout(self, raw):
+        token = self.session_token(raw)
+        with self.auth_lock:
+            _, account = self.sessions.pop(token, (0, None))
+        if account is None:
+            return
+        with account.lock:
+            account.previews.clear()
+        for condition in (account.store.changed, account.temporary.store.changed, self.monitor.collector.changed):
+            with condition:
+                condition.notify_all()
+
+    def close(self):
+        self.monitor.stop()
+        for account in self.accounts.values():
+            if account is not self:
+                account.close()
+        super().close()
 
 
 class Server(ThreadingHTTPServer):
@@ -297,8 +420,8 @@ class Server(ThreadingHTTPServer):
                     or parsed.path not in ("", "/") or parsed.query or parsed.fragment
                     or parsed.username is not None or (parsed.port is not None and not 1 <= parsed.port <= 65535)):
                 raise ValueError("Public origin must be an HTTP(S) origin without path or credentials")
-        if address[0] not in ("127.0.0.1", "localhost") and (not app.password or not parsed or parsed.scheme != "https"):
-            raise ValueError("Non-loopback listening needs an owner password and an HTTPS public origin")
+        if address[0] not in ("127.0.0.1", "localhost") and (not (app.password or app.accounts) or not parsed or parsed.scheme != "https"):
+            raise ValueError("Non-loopback listening needs browser authentication and an HTTPS public origin")
         self.app = app
         self._started = False
         self._connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -336,9 +459,7 @@ class Server(ThreadingHTTPServer):
         try:
             if self._started:
                 self._started = False
-                self.app.temporary.close()
-                self.app.monitor.stop()
-                self.app.workspace.close()
+                self.app.close()
         finally:
             super().server_close()
 
@@ -349,10 +470,6 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-
-    @property
-    def app(self):
-        return self.server.app
 
     def log_message(self, _format, *_args):
         pass
@@ -450,20 +567,36 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self):
         parsed = urlsplit(self.path)
         path, method = parsed.path, self.command
+        service = self.server.app
         raw_cookie = self.headers.get("Cookie", "")
-        authenticated = self.app.authenticated(raw_cookie)
+        self.app = service.account_for(raw_cookie)
         if path == "/api/session" and method == "GET":
-            return self._json(dict(authenticated=authenticated, password_required=self.app.password is not None))
+            result = dict(authenticated=self.app is not None, password_required=bool(service.password or service.accounts))
+            if service.accounts:
+                result.update(username_required=True, username=self.app.username if self.app else None,
+                              role=self.app.role if self.app else None)
+            return self._json(result)
         if path == "/api/login" and method == "POST":
-            token = self.app.login(self._body(MAX_LOGIN_BODY).get("password"), self.client_address[0])
+            body = self._body(MAX_LOGIN_BODY)
+            token = service.login(body.get("password"), self.client_address[0], body.get("username"))
+            if service.accounts:
+                service.logout(raw_cookie)
             cookie = f"llmx_chat={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200" + ("; Secure" if self.server.secure else "")
             return self._json({"ok": True}, extra={"Set-Cookie": cookie})
+        if service.accounts:
+            prefix = self.app.prefix if self.app else ""
+            if prefix and path.startswith(prefix + "/"):
+                path = path[len(prefix):]
+            elif path.startswith(("/account/", "/api/", "/preview/")) or path == "/monitor/view":
+                self.close_connection = True
+                return self._json({"error": "Sign in to this account to continue"}, 401)
         if path == "/api/logout" and method == "POST":
             self._body()
-            self.app.logout(raw_cookie)
-            return self._json({"ok": True}, extra={"Set-Cookie": "llmx_chat=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"})
+            service.logout(raw_cookie)
+            cookie = "llmx_chat=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" + ("; Secure" if self.server.secure else "")
+            return self._json({"ok": True}, extra={"Set-Cookie": cookie})
         if path.startswith("/pdf-reader/"):
-            if not authenticated:
+            if self.app is None:
                 return self._json({"error": "Sign in to continue"}, 401)
             if method != "GET" or parsed.query:
                 raise KeyError()
@@ -473,11 +606,13 @@ class Handler(BaseHTTPRequestHandler):
             self._headers(200, mime, len(data), {"Cross-Origin-Resource-Policy": "same-origin"}, policy=policy)
             return self.wfile.write(data)
         protected_document = path == "/monitor/view" or path.startswith("/preview/")
-        if protected_document and not authenticated:
+        if protected_document and self.app is None:
             return self._json({"error": "Sign in to continue"}, 401)
+        if path == "/monitor/view" and self.app.role != "owner":
+            raise PermissionError("Runtime monitoring is available to the companion owner")
         if protected_document and method == "GET":
             if path == "/monitor/view":
-                data = self.app.monitor.document()
+                data = service.monitor.document(self.app.prefix)
                 policy = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
             else:
                 with self.app.lock:
@@ -490,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(data)
         if not path.startswith("/api/"):
             if path.startswith("/") and path[1:] in ASSETS and method == "GET" and not parsed.query:
-                data, mime = self.app.monitor.asset(path[1:])
+                data, mime = service.monitor.asset(path[1:])
                 self._headers(200, mime, len(data))
                 return self.wfile.write(data)
             if method != "GET" or path not in ("/", "/index.html", "/app.js", "/render.js", "/app.css", "/shell.js", "/shell.css", "/artifacts.js", "/monitor.css", "/workspace.js", "/project_context.js", "/pdf_attachment.js"):
@@ -503,9 +638,12 @@ class Handler(BaseHTTPRequestHandler):
             mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}.get(file.suffix, mimetypes.guess_type(name)[0] or "application/octet-stream")
             self._headers(200, mime + "; charset=utf-8", len(data))
             return self.wfile.write(data)
-        if not authenticated:
+        if self.app is None:
             self.close_connection = True
             return self._json({"error": "Sign in to continue"}, 401)
+        if self.app.role != "owner" and (path.startswith(("/api/monitor/", "/api/features/"))
+                                        or path in ("/api/features", "/api/restore")):
+            raise PermissionError("This operation is available to the companion owner")
         if path == "/api/tools" and method == "GET":
             return self._json(self.app.tool_state(discover=False))
         if path == "/api/tools/test" and method == "POST":
@@ -572,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid monitor cursor")
             return self._json(self.app.monitor.collector.snapshot(int(raw[0])))
         if path == "/api/monitor/stream" and method == "GET" and not parsed.query:
-            return self.app.monitor.stream(self, lambda: self.app.authenticated(raw_cookie))
+            return self.app.monitor.stream(self, lambda: service.account_for(raw_cookie) is self.app)
         if path == "/api/previews" and method == "POST":
             body = self._body()
             html = body.get("html")
@@ -591,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                 while len(self.app.previews) >= 16:
                     self.app.previews.pop(next(iter(self.app.previews)))
                 self.app.previews[token] = (time.monotonic(), data, project)
-            return self._json({"url": "/preview/" + token, **metadata})
+            return self._json({"url": self.app.prefix + "/preview/" + token, **metadata})
         if path == "/api/chats/run-status" and method == "GET":
             return self._json({"chats": self.app.store.sidebar_run_status()})
         if path == "/api/chats/search" and method == "POST":
@@ -708,6 +846,7 @@ class Handler(BaseHTTPRequestHandler):
                 engine.cancel(rid)
                 return self._json({"ok": True})
             if action == "approve" and method == "POST":
+                store.run(rid)
                 body = self._body()
                 if not isinstance(body.get("call_id"), str) or not isinstance(body.get("allow"), bool) or not isinstance(body.get("remember", False), bool):
                     raise ValueError("Invalid approval")
@@ -718,6 +857,8 @@ class Handler(BaseHTTPRequestHandler):
     def _workspace(self, path, method, query):
         workspace = self.app.workspace
         parts = path.split("/")[3:]
+        if parts and parts[0] == "jobs" and self.app.role != "owner":
+            raise PermissionError("Workspace commands are available to the companion owner")
         if not parts and method == "GET":
             return self._json(workspace.snapshot())
         if parts == ["files"] and method == "POST" and not query:
@@ -787,13 +928,20 @@ class Handler(BaseHTTPRequestHandler):
         store.run(rid)
         self.close_connection = True
         self._headers(200, "text/event-stream", extra={"Connection": "close", "X-Accel-Buffering": "no"})
+        raw_cookie = self.headers.get("Cookie", "")
+
+        def authorized():
+            return self.server._started and self.server.app.account_for(raw_cookie) is self.app
+
         try:
-            while True:
+            while authorized():
                 with store.changed:
                     events = store.events(rid, after)
                     run = store.run(rid)
                     if not events and run["status"] not in TERMINAL:
                         store.changed.wait(10)
+                if not authorized():
+                    return
                 for event in events:
                     self.wfile.write(f"id: {event['seq']}\nevent: update\ndata: {encoded(event)}\n\n".encode())
                     after = event["seq"]
@@ -812,34 +960,47 @@ def main():
     parser.add_argument("--port", type=int, default=8183)
     parser.add_argument("--data-dir", type=Path, default=Path.home() / ".llmx-chat")
     parser.add_argument("--tools", type=Path, help="Operator-managed MCP HTTP server configuration")
-    parser.add_argument("--password-file", type=Path, help="Owner password file, required for non-loopback listening")
+    authentication = parser.add_mutually_exclusive_group()
+    authentication.add_argument("--password-file", type=Path, help="Owner password file")
+    authentication.add_argument("--accounts-file", type=Path, help="Operator-managed Chat account file")
     parser.add_argument("--api-key-file", type=Path, help="Optional upstream API key file")
     parser.add_argument("--public-origin", help="Browser-facing origin, for example https://chat.example.com")
     parser.add_argument("--sandbox-image", help="Existing Linux container image for isolated workspace commands")
     parser.add_argument("--sandbox-docker-host", help="Optional Docker endpoint, for example ssh://user@host")
     args = parser.parse_args()
-    password = args.password_file.read_text(encoding="utf-8").strip() if args.password_file else None
+    try:
+        accounts = load_accounts(args.accounts_file) if args.accounts_file else None
+        password = args.password_file.read_text(encoding="utf-8").strip() if args.password_file else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    except OSError:
+        parser.error("Could not read the owner password file")
     if password is not None and not 12 <= len(password) <= 1024:
         parser.error("Use an owner password of 12 to 1024 characters")
-    if args.host not in ("127.0.0.1", "localhost") and (not password or not args.public_origin):
-        parser.error("Non-loopback listening needs --password-file and --public-origin")
+    if args.host not in ("127.0.0.1", "localhost") and (not (password or accounts) or not args.public_origin):
+        parser.error("Non-loopback listening needs --password-file or --accounts-file, and --public-origin")
     Connection(args.upstream).close()
     args.data_dir.mkdir(parents=True, exist_ok=True)
     key = args.api_key_file.read_text(encoding="utf-8").strip() if args.api_key_file else None
-    app = Application(args.data_dir / "chat.sqlite3", args.upstream, args.tools, password, key, args.sandbox_image, args.sandbox_docker_host)
+    try:
+        app = Application(args.data_dir / "chat.sqlite3", args.upstream, args.tools, password, key,
+                          args.sandbox_image, args.sandbox_docker_host, accounts)
+    except ValueError as exc:
+        parser.error(str(exc))
+    del accounts, password
     try:
         server = Server((args.host, args.port), app, args.public_origin)
     except ValueError as exc:
+        app.close()
         parser.error(str(exc))
     print(f"llmx chat: http://{args.host}:{server.server_address[1]}", flush=True)
-    print("Owner workspace. Conversation data stays in the configured data directory.", flush=True)
+    print("Account workspaces." if app.accounts else "Owner workspace.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
-        app.engine.shutdown()
 
 
 if __name__ == "__main__":

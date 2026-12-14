@@ -2,6 +2,23 @@
 
 The Python standard-library service owns persisted conversations, branches, runs and tools. The static browser application owns presentation. All JSON APIs are same-origin under `/api`. Mutations require `X-Chat-Request: 1`, and JSON bodies use `Content-Type: application/json`. Errors use `{error: string}` with an HTTP error status.
 
+With `--accounts-file`, `GET /api/session` also returns
+`{username_required: true, username, role}`, with null identity fields before
+sign-in. `POST /api/login` also requires `username`. The current cookie's
+session is revoked after successful sign-in with a replacement cookie.
+Prefix all other API routes, event streams, preview documents and monitor
+documents with `/account/<username>`. The session must match the prefix.
+Missing or mismatched account access returns 401, including calls from a
+stale tab. Public shell assets and authenticated PDF reader assets use the
+same paths in both modes.
+
+All account APIs use that account's own conversations, run events, temporary
+state and saved files. A resource absent from that state returns the usual
+404. Member requests for monitor, optional feature administration, SQLite
+restore or workspace execution routes return 403. The tools catalogue shows
+only the account's workspace tools and permitted MCP tools. In account mode,
+`GET /api/config` gives the authenticated `account` with username and role.
+
 ## Routes
 
 - `GET /api/features` returns `{features: [...]}` for the companion's supported
@@ -183,7 +200,7 @@ managed workspace. It blocks file edits until its files return or it is cancelle
 Container files return only after all entries pass validation. Cancellation or
 an invalid returned file leaves the saved project unchanged.
 
-Project definitions use the same owner authentication and mutation request
+Project definitions use the same authentication and mutation request
 header as other Workspace routes. Workspace holds up to 32 definitions.
 Names are trimmed and may contain 1 to 120 characters. Instructions default
 to empty text and have a 16 KiB UTF-8 limit. Each definition has up to eight
@@ -192,7 +209,7 @@ distinct managed file paths in the selected order. Version conflicts return
 and stay outside the chat database backup. Creating, editing or deleting a
 definition leaves the file revision, commands and checkpoints unchanged.
 Deleting a file can leave a reference unavailable until the file is saved
-again or the definition is edited. A temporary chat can use owner-selected
+again or the definition is edited. A temporary chat can use user-selected
 file text through the same explicit draft attachment action.
 
 ## Data

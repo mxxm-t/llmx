@@ -5,6 +5,9 @@ window.ChatShell = (() => {
   const $ = id => document.getElementById(id);
   const labels = {chat: 'Chat', monitor: 'Monitor', workbench: 'Saved files', preferences: 'Settings'};
   let config = null;
+  let accountPrefix = '';
+  function setAccount(username) { accountPrefix = username ? '/account/' + encodeURIComponent(username) : ''; }
+  function accountPath(path) { return accountPrefix + path; }
   const toolTestErrors = new Map();
   function fitViewport() {
     const zoom = Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
@@ -13,7 +16,8 @@ window.ChatShell = (() => {
     document.documentElement.dataset.compact = String(width <= 720);
   }
   async function api(path, method = 'GET', body, signal) {
-    const response = await fetch('/api' + path, {method, credentials: 'same-origin', headers: method === 'GET' ? {} : {'Content-Type': 'application/json', 'X-Chat-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body), signal});
+    const url = '/api' + path;
+    const response = await fetch(path === '/session' || path === '/login' ? url : accountPath(url), {method, credentials: 'same-origin', headers: method === 'GET' ? {} : {'Content-Type': 'application/json', 'X-Chat-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body), signal});
     let data;
     try { data = await response.json(); } catch (_) { data = {}; }
     signal?.throwIfAborted();
@@ -144,7 +148,7 @@ window.ChatShell = (() => {
   document.addEventListener('companion:view', syncFeatures);
   document.addEventListener('visibilitychange', syncFeatures);
   document.addEventListener('companion:ready', () => {
-    if (featuresAuthorized) return;
+    if (featuresAuthorized || config?.permissions?.install_features === false) return;
     featuresAuthorized = true; syncFeatures();
   });
   document.addEventListener('companion:unauthorized', () => {
@@ -158,7 +162,7 @@ window.ChatShell = (() => {
     const frame = $('monitor-frame'); const notice = $('monitor-notice');
     if (config?.monitor?.enabled === false || !config?.monitor?.url) { notice.textContent = config?.monitor?.error || 'Runtime monitoring is not available. The monitor uses the configured inference server health endpoint.'; notice.hidden = false; frame.hidden = true; return; }
     notice.hidden = true; frame.hidden = false;
-    if (!frame.getAttribute('src') || force) frame.src = '/monitor/view';
+    if (!frame.getAttribute('src') || force) frame.src = config.monitor.url;
   }
   function viewFocusTarget() {
     if ($('app').dataset.view !== 'chat') return $('shell-title');
@@ -185,9 +189,12 @@ window.ChatShell = (() => {
   function configure(value) {
     config = value;
     $('preferences-upstream').textContent = (config.upstream_available ? 'Connected' : 'Unavailable') + (config.upstream ? ' / ' + config.upstream : '') + (config.upstream_error ? '\n' + config.upstream_error : '');
-    $('preferences-auth').textContent = config.authentication === 'owner-password' ? 'Owner password is enabled for this companion.' : config.authentication === 'local-only' ? 'Local access. No owner password is configured.' : 'Authentication details were not reported.';
+    $('preferences-auth').textContent = config.account ? 'Signed in as ' + config.account.username + ' (' + config.account.role + ').' : config.authentication === 'owner-password' ? 'Owner password is enabled for this companion.' : 'Local access. No owner password is configured.';
     $('preferences-models').replaceChildren(...(config.models || []).map(model => node('span', 'model-chip', model.id)));
     const monitor = config.monitor || {};
+    for (const control of document.querySelectorAll('a[data-view="monitor"], #preferences-monitor-card')) control.hidden = monitor.enabled === false;
+    $('preferences-features-card').hidden = config.permissions?.install_features === false;
+    $('backup-restore').hidden = config.permissions?.restore_database === false;
     $('preferences-monitor').textContent = monitor.url && monitor.enabled !== false ? 'Monitoring the configured inference server.' + (typeof monitor.interval_s === 'number' ? ' Samples refresh every ' + monitor.interval_s + ' seconds.' : '') : monitor.error || 'Monitoring is not available for the configured inference server.';
     renderToolConnections();
     if ($('app').dataset.view === 'monitor') loadMonitor();
@@ -196,6 +203,7 @@ window.ChatShell = (() => {
   function renderToolConnections() {
     const out = $('preferences-tools'); out.replaceChildren();
     const servers = config?.tool_servers || [];
+    const unavailable = config?.account?.role === 'member' ? 'No external tools are available to this account.' : 'No external tool connections are configured. Start the companion with --tools PATH to add MCP servers.';
     if (!servers.length) {
       if (config?.tools?.length) {
         const card = node('section', 'tool-connection');
@@ -207,10 +215,10 @@ window.ChatShell = (() => {
           card.append(row);
         });
         out.append(card);
-      } else out.append(node('p', 'muted', config?.tools_error || 'No external tool connections are configured. Start the companion with --tools PATH to add MCP servers.'));
+      } else out.append(node('p', 'muted', config?.tools_error || unavailable));
       return;
     }
-    if (!servers.some(server => server.kind === 'mcp')) out.append(node('p', 'muted', 'No external tool connections are configured. Start the companion with --tools PATH to add MCP servers.'));
+    if (!servers.some(server => server.kind === 'mcp')) out.append(node('p', 'muted', unavailable));
     servers.forEach(server => {
       const card = node('section', 'tool-connection');
       const heading = node('div', 'tool-connection-heading');
@@ -359,7 +367,7 @@ window.ChatShell = (() => {
   function backupStatus(text, failed = false) { $('backup-status').textContent = text; $('backup-status').hidden = false; $('backup-status').classList.toggle('error-text', failed); }
   $('backup-download').addEventListener('click', async () => {
     $('backup-download').disabled = true;
-    try { const response = await fetch('/api/backup', {credentials: 'same-origin'}); if (!response.ok) { if (response.status === 401) document.dispatchEvent(new CustomEvent('companion:unauthorized')); const data = await response.json(); throw new Error(data.error || 'Backup failed.'); } window.ChatArtifacts.downloadBlob(await response.blob(), 'llmx-chat-' + new Date().toISOString().slice(0, 10) + '.sqlite3'); backupStatus('Conversation backup downloaded.'); }
+    try { const response = await fetch(accountPath('/api/backup'), {credentials: 'same-origin'}); if (!response.ok) { if (response.status === 401) document.dispatchEvent(new CustomEvent('companion:unauthorized')); const data = await response.json(); throw new Error(data.error || 'Backup failed.'); } window.ChatArtifacts.downloadBlob(await response.blob(), 'llmx-chat-' + new Date().toISOString().slice(0, 10) + '.sqlite3'); backupStatus('Conversation backup downloaded.'); }
     catch (error) { backupStatus(error.message, true); } finally { $('backup-download').disabled = false; }
   });
   $('backup-restore').addEventListener('click', () => $('backup-file').click());
@@ -370,7 +378,7 @@ window.ChatShell = (() => {
     await conversationForm({title: 'Restore conversation backup?', description: 'Replace every conversation and branch with this backup. Workspace files and checkpoints are not affected.', destructive: true, submit: 'Restore'}, async () => {
       $('backup-restore').disabled = true;
       try {
-        const response = await fetch('/api/restore', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/vnd.sqlite3', 'X-Chat-Request': '1'}, body: file});
+        const response = await fetch(accountPath('/api/restore'), {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/vnd.sqlite3', 'X-Chat-Request': '1'}, body: file});
         if (!response.ok) {
           if (response.status === 401) document.dispatchEvent(new CustomEvent('companion:unauthorized'));
           let data; try { data = await response.json(); } catch (_) { data = {}; }
@@ -381,5 +389,5 @@ window.ChatShell = (() => {
       catch (error) { backupStatus(error.message, true); throw error; } finally { $('backup-restore').disabled = false; }
     });
   });
-  return {show, followInPlace, renderView, viewFocusTarget, api, menu, closeMenu, conversationForm, get config() { return config; }};
+  return {show, followInPlace, renderView, viewFocusTarget, api, setAccount, accountPath, menu, closeMenu, conversationForm, get config() { return config; }};
 })();

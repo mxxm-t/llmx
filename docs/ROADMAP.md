@@ -336,11 +336,12 @@ The Qwen image path reads a separate GGUF `mmproj`, decodes PNG and JPEG, and ru
 - **The chat routes** accept PNG and JPEG data URLs. They do not fetch remote image URLs; the exact limits and supported commands are in [CLI](CLI.md).
 - **Audio input and output remain planned**, with an audio encoder using the encoder contract, an in-tree decoder, and the omni models' output side after that.
 
-## 11. Owner chat and workspace companion [implemented; follow-ups]
-The standard-library companion is the lightweight self-hosted owner interface
+## 11. Chat and workspace companion [implemented; follow-ups]
+The standard-library companion is the lightweight self-hosted interface
 for chat, runtime monitoring, request inspection and managed workspace tasks.
-It complements other chat clients and does not add multi-user accounts or
-replace the inference server's authentication and scheduling owners.
+It complements other chat clients. Operator-managed accounts have private
+Chat data and basic permissions. The inference server continues to own its
+own authentication and scheduling.
 Non-loopback deployment requires an HTTPS public origin. Login bodies,
 per-client failure records and handler connections have bounded admission in
 the companion's existing transport owner; its usage page describes the limits.

@@ -19,9 +19,9 @@ class Monitor:
         headers = {"Authorization": "Bearer " + key} if key else None
         self.collector = health.Collector(base + "/health", headers=headers)
 
-    def document(self):
+    def document(self, prefix=""):
         html = (DASHBOARD / "index.html").read_text(encoding="utf-8")
-        html = html.replace('<html lang="en">', '<html lang="en" data-api-root="/api/monitor" data-embedded="true">', 1)
+        html = html.replace('<html lang="en">', f'<html lang="en" data-api-root="{prefix}/api/monitor" data-embedded="true">', 1)
         return html.replace("</head>", '<link rel="stylesheet" href="/monitor.css"></head>', 1).encode()
 
     def stream(self, handler, authorized):

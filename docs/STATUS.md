@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Chat accounts (2026-12-14, branch feat/xdev-accounts-dec14 on main bd8fc268e)
+
+- **Goal.** Support operator-managed Chat logins with private conversations, temporary chats, workspaces and basic permissions.
+- **Done.** Added account-scoped HTTP routes and browser storage, per-account databases and workspaces, member tool permissions, and a startup binding that preserves the existing owner's data. Local HTTP tests cover concurrent sessions, permissions, revoked streams and stale requests. Windows Chrome covers sign-in and the two-tab account change. The Chat workspace workflow discovers these checks on Windows and Linux.
+- **Left.** Review and run the applicable checks at the integrated head before landing.
+- **Gotchas.** Monitoring, companion feature installation, raw SQLite restore and sandbox execution are owner operations. A member can use explicitly granted read-only MCP tools. The companion retains one collector and shares the upstream model connection settings.
+
 ## Chat thinking controls (2026-12-14, branch feat/xdev-thinking-dec14 on main bd8fc268e)
 
 - **Goal.** Expose thinking controls the selected llmx template supports in Conversation settings.

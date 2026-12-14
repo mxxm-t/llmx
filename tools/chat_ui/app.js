@@ -43,7 +43,9 @@
     ['running', ['', 'Reply in progress']], ['approval', ['?', 'Waiting for tool approval']],
     ['failed', ['!', 'Latest reply failed']], ['interrupted', ['~', 'Latest reply interrupted']],
   ]);
-  const drafts = new Map(), changedDrafts = new Set(), volatileDrafts = new Set(), draftPrefix = 'llmx-draft:';
+  const drafts = new Map(), changedDrafts = new Set(), volatileDrafts = new Set();
+  let accountName = null, accountMode = false, sessionChannel = null, draftPrefix = 'llmx-draft:';
+  const storageKey = name => accountName ? 'llmx-account:' + accountName + ':' + name : 'llmx-' + name;
   const admissions = new Map(), settingsWrites = new Map();
   let draftTimer, draftReady = false;
   const draftNotice = node('p', 'muted fine-print'); draftNotice.hidden = true; draftNotice.setAttribute('role', 'status'); draftNotice.id = 'draft-notice'; $('attachments').after(draftNotice);
@@ -171,6 +173,7 @@
   document.addEventListener('companion:unauthorized', () => {
     sessionReady = navigationReady = false; pendingView = null; ++routeEpoch;
     closeStream(); closePassages(); closeDrawers(false); renderLandingDrafts(false);
+    if (accountMode && accountName) location.reload();
   });
   function connection(text, offline = false) { const el = $('connection'); el.replaceChildren(node('span', 'status-dot'), document.createTextNode(text)); el.classList.toggle('offline', offline); document.querySelector('.inspector-bottom').replaceChildren(node('span', 'status-dot'), document.createTextNode(offline ? text : 'Connected to the model server')); }
   function settings() {
@@ -500,7 +503,7 @@
     sidebarRuns.request = request;
     const timeout = setTimeout(() => request.abort(), maxAge);
     try {
-      const response = await fetch('/api/chats/run-status', {credentials: 'same-origin', signal: request.signal});
+      const response = await fetch(window.ChatShell.accountPath('/api/chats/run-status'), {credentials: 'same-origin', signal: request.signal});
       if (!sidebarRuns.active || epoch !== sidebarRuns.epoch || request.signal.aborted || performance.now() >= deadline) return;
       if (response.status === 401) document.dispatchEvent(new CustomEvent('companion:unauthorized'));
       if (!response.ok) return;
@@ -578,9 +581,9 @@
     if (chatDestination.link.search !== chatSearch) chatDestination.link.href = chatSearch;
     const search = view === 'chat' ? chatSearch : viewRoutes.find(route => route.view === view).search;
     const previous = history.state?.llmxChat, same = search === location.search;
-    if (same && previous?.temporary === temporary) { shownEntry = previous; return; }
+    if (same && previous?.temporary === temporary && (previous?.account ?? null) === accountName) { shownEntry = previous; return; }
     const push = !replace && !same;
-    shownEntry = {position: (previous?.position ?? 0) + Number(push), temporary};
+    shownEntry = {position: (previous?.position ?? 0) + Number(push), temporary, account: accountName};
     history[push ? 'pushState' : 'replaceState']({llmxChat: shownEntry}, '', location.pathname + search);
   }
   function selectView(view) {
@@ -597,8 +600,8 @@
     const view = query.has('chat') ? 'chat' : viewRoutes.find(route => route.slug === slug)?.view || 'chat';
     window.ChatShell.closeMenu(false);
     if (view !== 'chat') { window.ChatShell.renderView(view); saveRoute(true); return; }
-    const temporary = entry?.temporary || legacy ? sessionStorage.getItem('llmx-temporary-chat') : null;
-    const lastSelected = legacy || temporary ? localStorage.getItem('llmx-chat') : null;
+    const temporary = entry?.temporary && (entry.account ?? null) === accountName || legacy ? sessionStorage.getItem(storageKey('temporary-chat')) : null;
+    const lastSelected = legacy || temporary ? localStorage.getItem(storageKey('chat')) : null;
     const recent = S.chats.some(chat => chat.id === lastSelected) ? lastSelected : null;
     const restorePrevious = () => {
       if (epoch !== routeEpoch) return;
@@ -625,7 +628,7 @@
         }
       }
       if (id === temporary) {
-        sessionStorage.removeItem('llmx-temporary-chat');
+        sessionStorage.removeItem(storageKey('temporary-chat'));
         toast('Your temporary chat has ended or expired.');
       } else {
         refreshChats().catch(error => toast(error.message));
@@ -659,7 +662,7 @@
     S.chat = data.chat; S.messages = data.messages || []; S.runs = data.runs || []; S.edit = null; S.fingerprint.clear(); S.inspectorKey = '';
     snapshotBanner();
     restoreDraft();
-    if (S.chat.temporary) sessionStorage.setItem('llmx-temporary-chat', id); else localStorage.setItem('llmx-chat', id);
+    if (S.chat.temporary) sessionStorage.setItem(storageKey('temporary-chat'), id); else localStorage.setItem(storageKey('chat'), id);
     loadSettings(); renderSidebar(); render();
     window.ChatShell.renderView('chat'); closeDrawers();
     if (record) saveRoute();
@@ -706,7 +709,7 @@
     const old = S.chat;
     if (keepDraft) { rememberDraft(); flushDrafts(); } else forgetDraft(draftKey());
     draftReady = false; closeStream(); ++S.generation;
-    if (old?.temporary) sessionStorage.removeItem('llmx-temporary-chat'); else localStorage.removeItem('llmx-chat');
+    if (old?.temporary) sessionStorage.removeItem(storageKey('temporary-chat')); else localStorage.removeItem(storageKey('chat'));
     S.chat = null; S.messages = []; S.runs = []; S.edit = null; S.attachments = []; S.fingerprint.clear(); S.inspectorKey = '';
     restoreDraft(); loadSettings(); render();
   }
@@ -1667,7 +1670,7 @@
     const message = run?.status === 'running' ? path().findLast(m => m.role === 'assistant' && m.status === 'running' && m.run_id === run.id) : null;
     const visible = $('app').dataset.view === 'chat' && !document.hidden;
     const id = visible ? message?.request?.id || null : null;
-    const needed = Boolean(id || visible && S.tab === 'settings' && !$('app').classList.contains('inspector-closed'));
+    const needed = Boolean(S.config.monitor?.url && (id || visible && S.tab === 'settings' && !$('app').classList.contains('inspector-closed')));
     if (id === liveMetrics.id && Boolean(liveMetrics.stream) === needed) return;
     liveMetrics.stream?.close();
     Object.assign(liveMetrics, {id, stream: null, history: [], row: null, collector: null});
@@ -1684,7 +1687,7 @@
       renderContextLimits();
       clearSample();
     }
-    const stream = new EventSource('/api/monitor/stream'); liveMetrics.stream = stream;
+    const stream = new EventSource(window.ChatShell.accountPath('/api/monitor/stream')); liveMetrics.stream = stream;
     stream.addEventListener('history', event => {
       if (liveMetrics.stream !== stream) return;
       try {
@@ -1939,7 +1942,7 @@
   }
   function subscribe(run) {
     closeStream(); S.cursor = Number(run.last_seq || 0); const chatId = S.chat?.id;
-    const stream = new EventSource('/api/runs/' + encodeURIComponent(run.id) + '/events?after=' + S.cursor); S.stream = stream;
+    const stream = new EventSource(window.ChatShell.accountPath('/api/runs/' + encodeURIComponent(run.id) + '/events?after=' + S.cursor)); S.stream = stream;
     stream.onopen = () => connection('Connected');
     stream.onerror = () => { if (S.stream === stream) connection('Reconnecting', true); };
     stream.addEventListener('update', event => {
@@ -2010,7 +2013,7 @@
         S.chats.unshift(chat);
         if (S.generation === generation && S.chat === originalChat && epoch === routeEpoch) {
           rememberDraft(); const value = drafts.get('new'); forgetDraft('new');
-          S.chat = chat; localStorage.setItem('llmx-chat', chat.id); saveRoute();
+          S.chat = chat; localStorage.setItem(storageKey('chat'), chat.id); saveRoute();
           if (value) { drafts.set(chat.id, value); changedDrafts.add(chat.id); }
         }
         renderSidebar();
@@ -2308,7 +2311,7 @@
       sidebarRuns.ready = false; stopSidebarRuns();
       try { await api('/logout', 'POST', {}); }
       catch (error) { if (error.status !== 401) { sidebarRuns.ready = true; syncSidebarRuns(); } throw error; }
-      clearDrafts(); closeStream(); location.reload(); return;
+      sessionChannel?.postMessage('changed'); clearDrafts(); closeStream(); location.reload(); return;
     }
     if (name === 'cancel-edit') { S.edit = null; $('edit-note').hidden = true; $('draft').value = ''; S.attachments = []; composerRevision++; renderAttachments(); resizeDraft(); return; }
     if (name === 'save-settings') return saveConversationSettings();
@@ -2337,7 +2340,7 @@
         await api('/import', 'POST', data); await refreshChats(); toast('Conversation duplicated.');
       }
       if (name === 'export') {
-        const response = await fetch('/api/chats/' + encodeURIComponent(chat.id) + '/export');
+        const response = await fetch(window.ChatShell.accountPath('/api/chats/' + encodeURIComponent(chat.id) + '/export'));
         if (!response.ok) throw new Error('Export failed.');
         window.ChatArtifacts.downloadBlob(await response.blob(), (chat.title || 'conversation').replace(/[^a-z0-9_-]/gi, '_') + '.json');
       }
@@ -2406,7 +2409,20 @@
     sidebarRuns.ready = false; syncSidebarRuns();
     try {
       const session = await api('/session'); $('logout-button').hidden = !session.password_required;
-      if (!session.authenticated && session.password_required) { pendingView = null; $('login-dialog').showModal(); $('password').focus(); return; }
+      accountMode = Boolean(session.username_required);
+      accountName = session.username || null;
+      window.ChatShell.setAccount(accountName);
+      draftPrefix = accountName ? storageKey('draft:') : 'llmx-draft:';
+      $('login-username').hidden = $('username').disabled = !accountMode;
+      $('username').required = accountMode;
+      $('login-description').textContent = accountMode ? 'Enter your username and password to continue.' : 'Enter your companion password to continue.';
+      if (accountMode && !sessionChannel && typeof BroadcastChannel === 'function') {
+        sessionChannel = new BroadcastChannel('llmx-chat-session');
+        sessionChannel.onmessage = () => location.reload();
+      }
+      if (!session.authenticated && session.password_required) {
+        pendingView = null; $('login-dialog').showModal(); $(accountMode ? 'username' : 'password').focus(); return;
+      }
       sessionReady = true;
       if (pendingView) { const view = pendingView; pendingView = null; selectView(view); }
       S.config = await api('/config');
@@ -2489,7 +2505,20 @@
   const transcriptSize = new ResizeObserver(syncJump);
   transcriptSize.observe($('scroll-region')); transcriptSize.observe($('messages'));
   $('login-dialog').addEventListener('cancel', event => event.preventDefault());
-  $('login-form').addEventListener('submit', async event => { event.preventDefault(); const submit = event.target.querySelector('button'); submit.disabled = true; try { await api('/login', 'POST', {password: $('password').value}); $('password').value = ''; $('login-error').textContent = ''; $('login-dialog').close(); await initialize(); } catch (error) { $('login-error').textContent = error.message; } finally { submit.disabled = false; } });
+  $('login-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const submit = event.target.querySelector('button');
+    submit.disabled = true;
+    const credentials = {password: $('password').value};
+    if (accountMode) credentials.username = $('username').value;
+    try {
+      await api('/login', 'POST', credentials);
+      sessionChannel?.postMessage('changed');
+      $('password').value = ''; $('login-error').textContent = ''; $('login-dialog').close();
+      await initialize();
+    } catch (error) { $('login-error').textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f' &&
@@ -2544,7 +2573,7 @@
   document.addEventListener('visibilitychange', syncSidebarRuns);
   document.addEventListener('companion:unauthorized', () => { sidebarRuns.ready = false; stopSidebarRuns(); });
   window.addEventListener('pagehide', stopSidebarRuns);
-  window.addEventListener('pageshow', syncSidebarRuns);
+  window.addEventListener('pageshow', event => { if (accountMode && event.persisted) location.reload(); else syncSidebarRuns(); });
   window.addEventListener('pagehide', () => { rememberDraft(); flushDrafts(); liveMetrics.stream?.close(); liveMetrics.stream = null; liveMetrics.id = null; });
   window.addEventListener('pageshow', syncLiveMetrics);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && currentRun() && !S.stream) syncSnapshot(S.chat.id).then(() => { const run = currentRun(); if (run) subscribe(run); }).catch(error => toast(error.message)); });

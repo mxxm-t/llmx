@@ -95,7 +95,7 @@ class ServerAdmissionTests(unittest.TestCase):
                                        ("127.0.0.1", "hash", "https://chat.example:invalid"),
                                        ("127.0.0.1", "hash", "https://chat.example/path")):
             with self.subTest(host=host, origin=origin):
-                app = mock.MagicMock(password=password)
+                app = mock.MagicMock(password=password, accounts={})
                 with mock.patch.object(ThreadingHTTPServer, "__init__", autospec=True) as init:
                     with self.assertRaises(ValueError):
                         Server((host, 0), app, origin)
@@ -182,7 +182,7 @@ class ServerAdmissionTests(unittest.TestCase):
             entered.put(threading.current_thread())
             release.wait(3)
 
-        app = mock.MagicMock()
+        app = mock.MagicMock(accounts={})
         server = None
         thread = None
         clients = []

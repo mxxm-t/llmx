@@ -18,6 +18,7 @@ import install_pdf_reader
 import pdf_reader
 from server import Application, Server
 from monitor import DASHBOARD, health
+from test_accounts import ACCOUNTS
 from test_engine import FakeTools, FakeUpstream, text_event, tool_event
 
 
@@ -164,6 +165,11 @@ class BrowserTests(unittest.TestCase):
                 self.fail("Hosted workspace checks require Node and Chrome/Chromium/Edge")
             self.skipTest("Real browser check requires Node 22+ and Chrome/Chromium/Edge")
         return node, chrome
+
+    def test_account_switch_in_chrome(self):
+        node, chrome = self.browser_executables()
+        with tempfile.TemporaryDirectory() as root:
+            self.run_focused_browser(node, chrome, Path(root), "accounts", ["--accounts-only"], [], accounts=ACCOUNTS)
 
     def test_workspace_file_import_in_chrome(self):
         node, chrome = self.browser_executables()
@@ -376,7 +382,8 @@ class BrowserTests(unittest.TestCase):
             self.assertNotIn("reasoning_effort", BrowserUpstream.requests[0])
             self.assertEqual(BrowserUpstream.requests[1]["reasoning_effort"], "low")
 
-    def run_focused_browser(self, node, chrome, root, name, arguments, replies, node_options=(), tools=None):
+    def run_focused_browser(self, node, chrome, root, name, arguments, replies, node_options=(), tools=None,
+                            accounts=None):
         with BrowserUpstream.lock:
             BrowserUpstream.requests = []
             BrowserUpstream.replies = replies
@@ -386,7 +393,7 @@ class BrowserTests(unittest.TestCase):
         try:
             upstream_url = "http://127.0.0.1:%d" % upstream.server_address[1]
             app = Application(str(root / f"{name}.sqlite"),
-                              upstream_url, password="browser-test")
+                              upstream_url, password=None if accounts else "browser-test", accounts=accounts)
             if tools is not None:
                 app.tools = app.engine.tools = tools
             server = Server(("127.0.0.1", 0), app)

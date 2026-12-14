@@ -108,7 +108,7 @@
     button.setAttribute('aria-disabled', 'true');
     setProjectStatus('');
     try {
-      const response = await fetch('/api/workspace/projects/' + encodeURIComponent(project.id) + '/archive', {credentials: 'same-origin'});
+      const response = await fetch(window.ChatShell.accountPath('/api/workspace/projects/' + encodeURIComponent(project.id) + '/archive'), {credentials: 'same-origin'});
       if (!response.ok) {
         if (response.status === 401) document.dispatchEvent(new CustomEvent('companion:unauthorized'));
         const problem = await response.json().catch(() => null);
@@ -331,7 +331,7 @@
   function applySnapshot(snapshot) {
     state.snapshot = snapshot; revisionLabel.textContent = 'Revision ' + snapshot.revision;
     executionBadge.textContent = snapshot.execution?.enabled ? 'Isolated container' : 'Execution unavailable'; executionBadge.classList.toggle('error', !snapshot.execution?.enabled);
-    const executionDescription = snapshot.execution?.description || (snapshot.execution?.enabled ? 'Commands use a disposable container with networking disabled and no host directory mounts.' : 'Configure a sandbox image to enable isolated command execution. File editing and checkpoints remain available.');
+    const executionDescription = window.ChatShell.config?.account?.role === 'member' ? 'Workspace execution is available to the companion owner.' : snapshot.execution?.description || (snapshot.execution?.enabled ? 'Commands use a disposable container with networking disabled and no host directory mounts.' : 'Configure a sandbox image to enable isolated command execution. File editing and checkpoints remain available.');
     executionNote.textContent = snapshot.execution?.enabled ? 'Commands use saved workspace files. ' + executionDescription : executionDescription;
     const policy = snapshot.execution?.limits || {}; const parts = [];
     for (const [key, label, suffix] of [['file_bytes', 'Per file', ''], ['project_bytes', 'Workspace', ''], ['files', 'Files', ''], ['command_seconds', 'Command time', ''], ['output_chars', 'Retained output', ' characters'], ['checkpoints', 'Checkpoints', '']]) if (typeof policy[key] === 'number') parts.push(label + ': ' + (key.endsWith('_bytes') ? bytes(policy[key]) : key === 'command_seconds' ? seconds(policy[key]) : number(policy[key], suffix)));

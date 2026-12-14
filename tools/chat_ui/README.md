@@ -134,19 +134,20 @@ browser-facing origin:
 python tools/chat_ui/server.py --upstream http://127.0.0.1:8080 --host 0.0.0.0 --port 8183 --password-file /run/secrets/chat-password --public-origin https://chat.example.com
 ```
 
-Non-loopback listening requires an HTTPS public origin and an owner password.
+Non-loopback listening requires an HTTPS public origin and either an owner
+password or an accounts file.
 Put HTTPS in front of that deployment with a reverse proxy. The proxy must pass
 the browser's Host header and disable buffering for `/api/runs/*/events` and
-`/api/monitor/stream`.
+`/api/monitor/stream`, including their `/account/<username>` forms when accounts
+are enabled.
 The password must contain 12 to 1024 characters. The owner session cookie is
 HttpOnly and SameSite=Strict; an HTTPS public origin also sets Secure. An optional
 `--api-key-file PATH` supplies one raw upstream bearer key without placing it in
 the command line or browser. Use a separate file containing only one key, not an
 upstream key database with multiple keys or comment lines. The file is read once
 at startup; restart the companion after rotating the key. This key is sent only
-to the configured upstream and does not authenticate browser users;
-the companion's owner password controls browser access. The files and data
-directory belong to the operator.
+to the configured upstream. The companion controls browser access separately.
+The files and data directory belong to the operator.
 
 Login bodies are limited to 16 KiB before they are read. Ten failed logins in
 one minute block further attempts from that socket's source address until the
@@ -160,8 +161,52 @@ This bounds resources, but does not guarantee availability against clients
 that keep connections occupied. Configure request deadlines and connection
 limits at the reverse proxy for a public deployment.
 
-This is one owner workspace. Everyone who knows its password can access its
-conversations and tools. There is no multi-user account or role system.
+### Multi-user accounts
+
+Use `--accounts-file PATH` in place of `--password-file` when people need
+separate Chat logins. The operator creates the JSON file with one `owner`
+record and up to 31 `member` records. Replace the password placeholders before
+using this example.
+
+```json
+{
+  "lee": {"role": "owner", "password": "<owner password>"},
+  "sam": {"role": "member", "password": "<member password>"}
+}
+```
+
+Usernames are 1 to 32 lowercase ASCII letters, digits, underscores or hyphens
+and start with a letter or digit. Set distinct passwords of 12 to 1024
+characters. Keep the file outside the repository and readable only by the
+companion operator. Chat reads it at startup. Restart to apply account changes
+and invalidate existing sessions. Keep each username assigned to the same person
+for as long as that username's data directory exists.
+
+The owner account uses the existing chat database and workspace under
+`--data-dir`. The first accounts startup binds that data directory to the
+owner username. Use a separate data directory for a different owner.
+Each member has their own database and workspace under
+`accounts/user-<username>` inside that directory. Conversation history, search,
+attachments, temporary chats, runs and previews are private to each account
+through Chat. Account holders can download their own conversation backups and
+import or export conversation JSON. The service operator has filesystem access.
+
+The owner account can view the shared runtime monitor, install optional
+features, restore a SQLite backup and use the configured sandbox and MCP tools.
+Members can read and write their own managed workspace and use its file tools.
+They can use an optional feature after the owner has installed it.
+
+To grant a member access to a shared read-only MCP service, add
+`"tool_groups": ["public-search"]` to that member's record, using the
+`name` field of a service in the `--tools` file. Chat exposes only tools that
+the MCP service marks with `annotations.readOnlyHint: true` to members.
+Use operator-approved endpoints and credentials limited to member-safe
+operations and data. A tool annotation is a claim from the MCP service, so
+enforce read-only behavior at that service.
+
+The browser keeps drafts under the signed-in account and reloads other open
+Chat tabs after a browser sign-in or sign-out. Use separate browser profiles on
+a shared machine to keep browser-local storage private.
 
 ### In containers
 
@@ -764,7 +809,8 @@ silently inserting the whole project into the prompt.
 
 `store.py` owns persistence and replay. `engine.py` owns model/tool turns and
 permissions. `upstream.py` owns bounded compatible HTTP transport. `tools.py`
-owns the MCP connection. `server.py` owns HTTP routes and owner authentication.
+owns MCP connections and the member tool allowlist. `server.py` owns HTTP
+routes, authentication and the mapping from a session to private Chat state.
 `workspace.py` owns managed files and isolated execution. `monitor.py` connects
 the existing dashboard owner to the workspace without another collector.
 `pdf_reader.py` owns the optional asset layout. `pdf_attachment.js` owns

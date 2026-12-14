@@ -41,7 +41,13 @@ class FakeMCP(BaseHTTPRequestHandler):
             result = {"protocolVersion": version, "capabilities": {"tools": {}},
                       "serverInfo": {"name": "fake", "version": "1"}}
         elif method == "tools/list":
-            if type(self).mode == "invalid_metadata":
+            if type(self).mode == "account_permissions":
+                result = {"tools": [
+                    {"name": "lookup", "annotations": {"readOnlyHint": True}},
+                    {"name": "update", "annotations": {"readOnlyHint": False}},
+                    {"name": "unclassified"},
+                ]}
+            elif type(self).mode == "invalid_metadata":
                 result = {"tools": [
                     {"name": "bad_schema", "description": "bad schema", "inputSchema": []},
                     {"name": "bad_description", "description": {"unexpected": True}, "inputSchema": {"type": "object"}},
@@ -126,6 +132,23 @@ class ToolRegistryTests(unittest.TestCase):
         for label in (None, 123, "  "):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 self.registry(label=label)
+
+    def test_account_tool_groups_expose_only_explicitly_read_only_tools(self):
+        FakeMCP.mode = "account_permissions"
+        owner = self.registry()
+        member = ToolRegistry(self.config, groups=["local"])
+        self.assertEqual({tool["name"] for tool in owner.list_tools()},
+                         {"local__lookup", "local__update", "local__unclassified"})
+        self.assertEqual([tool["name"] for tool in member.list_tools()], ["local__lookup"])
+        self.assertEqual(member.call_tool("local__lookup", {"text": "allowed"})["content"][0]["text"], "allowed")
+        for name in ("local__update", "local__unclassified"):
+            self.assertTrue(member.call_tool(name, {})["isError"])
+        self.assertEqual([request["params"]["name"] for request, _, _ in FakeMCP.requests
+                          if request["method"] == "tools/call"], ["lookup"])
+        self.assertEqual(sum(request["method"] == "initialize" for request, _, _ in FakeMCP.requests), 2)
+        self.assertEqual(ToolRegistry(self.config, groups=[]).connections(), [])
+        with self.assertRaisesRegex(ValueError, "unknown tool group"):
+            ToolRegistry(self.config, groups=["unconfigured"])
 
     def test_discovery_invocation_session_and_public_shape(self):
         registry = self.registry()

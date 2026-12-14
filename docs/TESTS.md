@@ -215,6 +215,11 @@ entry intact. Cancelling Back from a temporary chat keeps its draft and entry.
 Reconnecting the Monitor iframe leaves the top-level history index unchanged.
 Held session and configuration responses verify that early clicks survive
 startup while private views still wait for authentication.
+The account tests cover independent owner and member sessions, private search,
+attachments, saved files, previews and active reply streams. The account-switch
+browser fixture signs in as a second member in the same profile and verifies
+that another open tab reloads without showing the previous member's draft or
+conversation history.
 The wide Chat fixture measures the landing page and active transcript at 1440,
 1920 and 2560 pixels with Conversation details open and closed. It checks
 composer and reading-control alignment, bounded prose and expanded reasoning,

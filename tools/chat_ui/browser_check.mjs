@@ -10,6 +10,7 @@ const [url, executable, profile, artifacts, fixture, imageFixture, originalDashb
 const pdfMode = process.argv.find(arg => arg.startsWith('--pdf-only='))?.split('=')[1];
 const featuresMode = process.argv.includes('--features-only');
 const thinkingMode = process.argv.includes('--thinking-only');
+const accountsMode = process.argv.includes('--accounts-only');
 const homeContextMode = process.argv.includes('--home-context-only');
 const searchResultsMode = process.argv.includes('--image-results-only');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -50,6 +51,7 @@ const apiMutations = [];
 const imageLinkRequests = [];
 const savedFileReads = [];
 const browserRequests = [];
+const accountNetwork = [];
 const pdfWorkers = [];
 async function cdp(method, params = {}, sessionId) {
   const id = ++nextId;
@@ -60,8 +62,8 @@ async function cdp(method, params = {}, sessionId) {
     socket.send(JSON.stringify({id, method, params, sessionId}));
   });
 }
-async function evaluate(expression) {
-  const result = await cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+async function evaluate(expression, sessionId) {
+  const result = await cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, sessionId);
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.text + ': ' + JSON.stringify(result.exceptionDetails.exception));
   return result.result.value;
 }
@@ -1856,6 +1858,11 @@ try {
       savedFileReads.push(new URL(data.params.request.url).searchParams.getAll('path'));
     }
     if ((pdfMode || featuresMode || thinkingMode || homeContextMode || searchResultsMode) && data.method === 'Network.requestWillBeSent') browserRequests.push(data.params.request);
+    if (accountsMode && data.method === 'Network.responseReceived') {
+      const {url, status} = data.params.response;
+      accountNetwork.push({url, status});
+    }
+    if (accountsMode && data.method === 'Network.loadingFailed') accountNetwork.push({error: data.params.errorText});
     if (pdfMode && data.method === 'Target.attachedToTarget') {
       const {sessionId, targetInfo} = data.params;
       pdfWorkers.push(targetInfo.url);
@@ -1880,7 +1887,52 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
   await navigateDocument(url);
-  if (searchResultsMode) {
+  if (accountsMode) {
+    await wait("document.querySelector('#login-dialog').open && !document.querySelector('#username').disabled", 'account login');
+    await fill('#username', 'alice'); await fill('#password', 'alice-test-password');
+    await evaluate("document.querySelector('#login-form').requestSubmit()");
+    await wait("history.state?.llmxChat?.account === 'alice' && !document.querySelector('[data-action=new]').disabled", 'Alice workspace ready');
+    const privateChat = await evaluate("ChatShell.api('/chats','POST',{title:'Alice saved conversation'})");
+    await fill('#draft', 'Alice unsent draft');
+    await wait("sessionStorage.getItem('llmx-account:alice:draft:new')?.includes('Alice unsent draft')", 'Alice draft saved in this tab');
+    const aliceDocument = await documentIdentity();
+    const {targetId} = await cdp('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await cdp('Target.attachToTarget', {targetId, flatten: true});
+    const otherTab = expression => evaluate(expression, sessionId);
+    async function otherTabReady(expression) {
+      try { return await otherTab(expression); }
+      catch (error) {
+        if (!/Cannot find (?:default execution )?context|Execution context was destroyed|Inspected target navigated/i.test(error.message)) throw error;
+        return false;
+      }
+    }
+    try {
+      await cdp('Network.enable', {}, sessionId);
+      await cdp('Page.navigate', {url}, sessionId);
+      await cdp('Target.activateTarget', {targetId});
+      await wait(() => otherTabReady("window.ChatShell?.config?.account?.username === 'alice'"), 'same browser second tab signed in');
+      const otherAliceDocument = await otherTab('performance.timeOrigin');
+      await otherTab("document.querySelector('#logout-button').click()");
+      await cdp('Target.activateTarget', {targetId: target.id});
+      await waitForDocument(aliceDocument, 'reload other open Alice tab after sign-out');
+      await wait("document.querySelector('#login-dialog').open", 'first tab cleared after sign-out');
+      assert.equal(await evaluate("document.querySelector('#draft').value"), '');
+      const signedOutDocument = await documentIdentity();
+      await cdp('Target.activateTarget', {targetId});
+      await wait(() => otherTabReady(`performance.timeOrigin !== ${otherAliceDocument} && document.querySelector('#login-dialog')?.open && !document.querySelector('#username').disabled`), 'second tab sign-in prompt after logout reload');
+      await otherTab("document.querySelector('#username').value='bob';document.querySelector('#password').value='bob-test-password';document.querySelector('#login-form').requestSubmit()");
+      await wait(() => otherTabReady("window.ChatShell?.config?.account?.username === 'bob'"), 'Bob signed in on second tab');
+      await cdp('Target.activateTarget', {targetId: target.id});
+      await waitForDocument(signedOutDocument, 'reload first tab after signing in as Bob');
+      await wait("history.state?.llmxChat?.account === 'bob' && !document.querySelector('[data-action=new]').disabled", 'Bob workspace ready');
+      assert.equal(await evaluate("document.querySelector('#draft').value"), '');
+      assert.deepEqual(await evaluate("ChatShell.api('/chats')"), {chats: []});
+      assert.equal(await evaluate(`fetch('/account/alice/api/chats/${privateChat.id}').then(r=>r.status)`), 401);
+      assert.equal(await evaluate("document.querySelector('.global-nav [data-view=monitor]').hidden && document.querySelector('#backup-restore').hidden"), true);
+    } finally { await cdp('Target.closeTarget', {targetId}); }
+    assert.deepEqual(errors, [], 'account browser exceptions');
+    console.log('PASS: shared-browser account change reloads stale tabs and isolates drafts and history');
+  } else if (searchResultsMode) {
     await signIn();
     const origin = 'https://pictures.example.invalid';
     const title = 'Northern lights <b>in winter</b>';
@@ -5810,6 +5862,7 @@ try {
 } catch (error) {
   const diagnostic = launchDiagnostic('Browser fixture failed after ' + (Date.now() - startupStarted) + ' ms').message;
   const failure = {error: error.stack || String(error), diagnostic, pending: [...pending.values()].map(call => call.method)};
+  if (accountsMode) Object.assign(failure, {accountNetwork, browserExceptions: errors});
   console.error(failure.error + '\n' + diagnostic);
   try { await mkdir(artifacts, {recursive: true}); await writeFile(path.join(artifacts, 'failure.json'), JSON.stringify(failure, null, 2)); }
   catch (writeError) { console.error('Could not save browser failure evidence: ' + writeError.message); }

@@ -16,11 +16,11 @@ struct VulkanSumTest {
     static void dispatch(VulkanBackend& b, KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers, const void* push, size_t bytes, uint32_t groups) {
         b.dispatch(id, buffers, push, bytes, groups);
     }
-    // The tagged route forced on below `limit` floats, as the frozen size switch would set it; false where a member lacks what it needs.
-    static bool tag(Collective& c, size_t limit) {
+    // The tagged route forced on below `limit` floats where the join left it off; the limit the route takes, which the join's own size switch may have set, zero where a member lacks what it needs.
+    static size_t tag(Collective& c, size_t limit) {
         auto& v = static_cast<VulkanCollective&>(c);
         v.tag(limit);
-        return v.tagged_limit_ != 0;
+        return v.tagged_limit_;
     }
     static size_t tagged_sums(Collective& c) { return static_cast<VulkanCollective&>(c).tagged_sums_; }
     // A queue-thread failure on the member's submitter, given out at the next hand-over.
@@ -516,7 +516,7 @@ size_t check_sources(backend::VulkanBackend& b) {
 // The tagged route of VulkanCollective over 2 and 4 devices: group_sums::check's sums in place go by it below the limit and by sync files past it, then 128 sums in place in one batch of mixed n, every eighth past the limit.
 // Each member's rows must be the oracle's bits in member order, and the route's count must show which sums it took.
 size_t check_route(const std::vector<std::unique_ptr<backend::VulkanBackend>>& devices) {
-    constexpr size_t limit = 3072, rows = 4096;
+    constexpr size_t asked = 3072, rows = 16384;
     size_t checks = 0;
     for (size_t W : {size_t(2), size_t(4)}) {
         if (devices.size() < W) continue;
@@ -524,13 +524,14 @@ size_t check_route(const std::vector<std::unique_ptr<backend::VulkanBackend>>& d
         for (size_t m = 0; m < W; ++m) group.push_back(devices[m].get());
         auto c = devices[0]->join(group, rows, 1);
         require(c != nullptr, "no Vulkan collective over devices that share memory");
-        if (!backend::VulkanSumTest::tag(*c, limit)) {
+        const size_t limit = backend::VulkanSumTest::tag(*c, asked);
+        if (!limit) {
             std::cout << "vulkan-sum: no tagged route over " << W << " devices, a member lacking a receive queue, a clock or uncached memory\n";
             return checks;
         }
         checks += group_sums::check(group, *c, 1, {1, 3, 766, limit, limit + 1}, uint32_t(9000 + W), [](bool ok, const std::string& what) { require(ok, what.c_str()); });
         const size_t before = backend::VulkanSumTest::tagged_sums(*c);
-        require(before == 8, "the tagged route did not take every sum in place below its limit, or took one past it");
+        require(before == 16, "the tagged route did not take every sum into a residual and in place below its limit, or took one past it");
         const group_sums::Case k = group_sums::make(W, rows, uint32_t(9100 + W));
         std::vector<std::vector<float>> want = k.partial;
         for (size_t m = 0; m < W; ++m) {
@@ -558,7 +559,7 @@ size_t check_route(const std::vector<std::unique_ptr<backend::VulkanBackend>>& d
             ++checks;
         }
         require(backend::VulkanSumTest::tagged_sums(*c) == before + 128 - past, "the tagged route's count is not the batch's sums below its limit");
-        std::cout << "vulkan-sum: " << W << " devices, " << backend::VulkanSumTest::tagged_sums(*c) << " sums by the tagged route, " << 2 * 5 - 8 + past << " past it by sync files\n";
+        std::cout << "vulkan-sum: " << W << " devices, " << backend::VulkanSumTest::tagged_sums(*c) << " sums by the tagged route, " << 4 + past << " past it by sync files\n";
     }
     return checks;
 }

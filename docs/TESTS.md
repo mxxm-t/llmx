@@ -34,6 +34,10 @@ gaps and the independently buffered chart timeline. Startup checks distinguish m
 information that is pending, a failed startup and a ready server that omits a field.
 Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views. Expert cache browser fixtures exercise cache and homes modes, counter resets and idle intervals, decode and prompt copy ratios, per-card coverage and low-estimate warnings at desktop and mobile widths.
 
+The Chat workspace workflow runs `python -X utf8 docker/owner/test_search.py`
+on Windows and Linux. Local HTTP fixtures cover the search service, its
+private key, response filtering, failure reports and redirect refusal.
+
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with
 `python -X utf8 -m unittest discover -s tools/chat_ui -v`. A browser test opens Chat before a model is available, types a draft and checks that Chat recovers without a reload, stops retrying and never submits the draft.
 The Workspace checks

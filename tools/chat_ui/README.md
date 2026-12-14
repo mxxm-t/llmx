@@ -212,6 +212,8 @@ a shared machine to keep browser-local storage private.
 
 To connect Chat to a server you already run, start the published `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` image. [Container commands](../../docs/RELEASE.md#the-images).
 
+The [private owner stack](../../docker/owner/README.md) starts Chat, Monitor, inference and Search with one Linux command. It generates separate credentials and publishes only a loopback HTTPS gateway. The browser needs to trust the local certificate.
+
 On Linux, [docker/compose.yaml](../../docker/compose.yaml) runs `llmx serve` from the release image beside this companion, built from this directory and the monitor's `tools/health_dashboard` on `python:3.12-slim` ([README](../../README.md#server-and-chat-companion-in-containers) gives the commands).
 Both containers use the host's network and listen on `127.0.0.1` alone, so the companion keeps its loopback rules and needs no password, and the server is reachable from this machine only.
 One file, `docker/api-key`, holds a single key: the server reads it as its key file and the companion sends it upstream.

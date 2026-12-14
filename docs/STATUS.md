@@ -1,5 +1,17 @@
 # llmx - Development Status
 
+## Private owner stack and optional Search (2026-12-14, feat/xdev-chat-stack-dec14)
+
+- **Goal:** Start Chat, Monitor and llmx from a model path with private services and generated credentials. Provide search through the existing HTTP tool interface.
+- **Done:** Confirmed the companion requires an HTTPS origin and a password on a non-loopback listener. Reviewed the local image, video and reverse search tools.
+- **Checked:** Compose rendered both provider modes on Vulkan and ROCm. Each configuration published only the loopback gateway and isolated Chat and inference. A launcher test with a stub Docker command checked repeat startup and key separation. The real Chat tool client passed the three searches and error tests against a local provider fixture.
+- **Checked:** A six-service Linux Compose smoke test verified the local CA, owner login, authenticated model discovery, all three search tools and a 16-token Qwen3-0.6B reply. It used the release images with this branch's Chat files mounted read-only and a CPU override. The provider had no Internet access for the test.
+- **Live:** Vulkan served a Qwen3 reply. Image and video search returned three links each. Web engines timed out on the first cold query. Distinguish incomplete searches from an empty result and check reverse search separately.
+- **Checked:** On Linux with one scheduled MI50, the six-service stack served a Qwen3 reply on Vulkan and returned three valid links each for a real web, image and video query. All three reported partial engine failures. The run mounted Chat from this branch in a release image, restricted the model to one GPU and capped service memory. The hosted Chat job has no GPU or search provider.
+- **Checked:** With the Chat account changes from 3065d26c8, an isolated Compose run verified three logins. The owner and one member granted Search saw its three read-only tools. A second member saw none. Member monitoring and cross-account requests were denied.
+- **Left:** Account mode depends on the Chat account branch. Check the combined release images when landing.
+- **Gotchas:** Search hits are not a page reader. Sending an attached photo needs separate permission and browser support.
+
 ## Chat accounts (2026-12-14, branch feat/xdev-accounts-dec14 on main bd8fc268e)
 
 - **Goal.** Support operator-managed Chat logins with private conversations, temporary chats, workspaces and basic permissions.

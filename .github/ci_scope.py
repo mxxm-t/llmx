@@ -10,9 +10,10 @@ def companion_only(before, after):
     if diff.returncode or not diff.stdout.endswith(b"\0"):
         return False
     paths = diff.stdout[:-1].split(b"\0")
-    docs = {b"docs/STATUS.md", b"docs/TESTS.md"}
-    return (any(path.startswith(b"tools/chat_ui/") for path in paths)
-            and all(path.startswith(b"tools/chat_ui/") or path in docs for path in paths))
+    docs = {b"CHANGELOG.md", b"docs/STATUS.md", b"docs/TESTS.md"}
+    companion = (b"tools/chat_ui/", b"docker/owner/")
+    return (any(path.startswith(companion) for path in paths)
+            and all(path.startswith(companion) or path in docs for path in paths))
 
 
 if __name__ == "__main__":

@@ -56,6 +56,18 @@ class MainPushScope(unittest.TestCase):
             write("tools/chat_ui/new")
             sibling = commit()
             check(mixed, sibling, False)
+            write("docker/owner/search.py")
+            owner = commit()
+            check(sibling, owner, True)
+            write("CHANGELOG.md")
+            write("tools/chat_ui/app.js")
+            companion = commit()
+            check(sibling, companion, True)
+            write("docker/owner_extra/test.py")
+            check(sibling, commit(), False)
+            write(".github/workflows/chat-workspace.yml")
+            write("docker/owner/test_search.py")
+            check(companion, commit(), False)
 
 
 if __name__ == "__main__":

@@ -810,7 +810,7 @@ Its budget is in `docs/PRECISION.md`.
 This record contains the effective `dtype`, a `devices` list of the matrix paths actually dispatched, and a `kernels` list of each device's kernel plan record in the same order.
 The correctness tools use the first two to select their precision bound; the startup capability description is not execution evidence.
 Numerical stdout is unchanged.
-A device's kernel plan record (`docs/src/backends-gpu.md`, Kernel selection) holds `live`, the plan's rows live on the device as `op:rule` (`prompt_tile:4`), `took`, the calls each row took, `launches`, each row's launches as `op:rule kernel` (`hyper_mix:1 llmx_hc_mix_q8c`), and `fallbacks`, the calls a set or fused op would have taken and could not, by kind (`set_row_major`, `set_wide`, `hc_resident`, `repack_memory`, `copy_memory`).
+A device's kernel plan record (`docs/src/backends-gpu.md`, Kernel selection) holds `live`, the plan's rows live on the device as `op:rule` (`prompt_tile:4`), `took`, the calls each row took, `launches`, each row's launches as `op:rule kernel` (`hyper_mix:1 llmx_hc_mix_q8c`), and `fallbacks`, the calls a set or fused op would have taken and could not, by kind (`set_row_major`, `set_wide`, `hc_resident`, `repack_memory`, `copy_memory`, and `look_miss`, an expert lookup that gave its step back to the cache's step).
 The counts cover the work since the model loaded, a draft model's on the same device included.
 A ROCm or CUDA device names its live rows by default and none under `--kernels generic`; the CPU and Vulkan have no plan, so their records are empty.
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:

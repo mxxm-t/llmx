@@ -36,6 +36,10 @@ op | rows_steps | Q8_0 matrix product of one decode row at --dtype int8, builds 
 op | rows_columns | Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
 op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
 op | routed_tile | Expert product of prompt rows | rows=picked experts of all rows, nin=input width, nout=output width, cols=projections
+op | conv_rows | Q8_0 matrix product of one decode row whose result a ring convolution reads | cols=input rows
+op | routed_glu | Expert gate and up products of generated rows with their activation in one launch | nin=input width
+op | route_step | MoE router of generated rows, its norm included | rows=input rows, nout=experts, cols=experts picked a row
+op | expert_slots | Experts streamed from the host: a step that looks its picks up in their slots |
 
 pick | q4_k_place | decodes the file's rows where they lie
 pick | q8_walk1 | four output rows a wave, each read in one pass
@@ -95,6 +99,12 @@ pick | q8_four_rows | four output rows a wave, each twin load serving all four
 pick | mxfp4_quad | four lanes an output row, the input staged in shared memory
 pick | column_builds | each weight read once for every row, the few-row or the many-row build by the rows
 pick | routed_mat_tile | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201
+pick | q8_conv | the row build runs the ring convolution in its store
+pick | q8_walk_add | the walk adds the entries' weighted sum in its launch
+pick | q8_add_conv | the adding walk also runs the ring convolution in its store
+pick | q8_walk_glu | gate and up walked together, the activation in the same launch
+pick | route_fused | scores, picks and weights in one launch, the norm included
+pick | expert_look | the picks' slots looked up in one launch, without the marks and rounds
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
@@ -117,6 +127,10 @@ flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 ro
 flag | kTwoRowOutputs | at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) |
 flag | kFourStepRow | a row of at least the profile's q8_decode_four_steps_from blocks (256) |
 flag | kColumnsUpto | at most the profile's exact_cols_upto input rows (4 on an MI50) |
+flag | kCombine | adding the entries' weighted sum in the launch |
+flag | kConvStore | a sum a ring convolution reads in its store |
+flag | kShortRow | fewer blocks than a wave has lanes |
+flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
 flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
 
 family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>
@@ -166,7 +180,6 @@ form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}
 form | Matrix products | two calls of one input row of 16-bit Q8_0 in one launch | llmx_q8_0_rows16_1_pair llmx_q8_0_rows16_1_walk{2,3,5}_pair
-form | Matrix products | one input row of Q8_0 whose result also goes through a ring convolution | llmx_q8_0_rows{16,8}_1_conv
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 form | Rotary positions | the same with the write into the cache, in one launch | llmx_norm_rope_kv llmx_norm_rope_kv_aux
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
@@ -194,13 +207,8 @@ form | Linear attention (gated delta) | the whole step split for several rows of
 base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
 form | Convolutions over past rows | the ring split by rows, or joined with the sum or the mix beside it | llmx_conv_ring_parts llmx_conv_ring_sum llmx_conv_ring_mix4
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
-form | MoE: routing and combining | the combine four values a thread, and the router with its norm in one launch | llmx_moe_combine4 llmx_route_step_{f32,bf16}
-form | Expert product, generated rows | 16-bit Q8_0 experts whose width takes 2, 3 or 5 passes | llmx_q8_0_routed16_walk{2,3,5}
-form | Expert product, generated rows | the product also adds into its result, and with _conv runs the ring convolution after it | llmx_q8_0_routed16_walk{2,3,5}_add{,_conv} llmx_q8_0_routed_half8_walk_add{,_conv}
-form | Expert product, generated rows | the gate and up products with their activation in one launch | llmx_q8_0_routed16_walk{3,5}_glu llmx_q8_0_routed_half8_walk3_glu
-form | Expert product, generated rows | 8-bit Q8_0 experts with short rows | llmx_q8_0_routed_half8s1
+form | MoE: routing and combining | the combine four values a thread | llmx_moe_combine4
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
-form | Experts streamed from the host | one generated row whose experts are all in slots takes their slots in one launch, without the marks and rounds | llmx_expert_look
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
 form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | llmx_hc_mix{,8}{,_q4_k,_q4_k16}
 form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k{,16}

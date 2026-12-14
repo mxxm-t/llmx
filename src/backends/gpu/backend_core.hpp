@@ -4097,28 +4097,24 @@ public:
         constexpr size_t kWalkEntries = 8, kWalkOut = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
         const size_t k = routing.k, entries = size_mul(nrows, k);
         if (k > kWalkEntries || nrows > kGridY || weight.type != quant::GGML_TYPE_Q8_0 || !integer(weight, dtype)) return false;
-        const bool int8 = dtype == Dtype::int8;
+        const bool int8 = dtype == Dtype::int8, conv = combine_store_ && nrows == 1 && nout == combine_store_->C;
         const TypeKernels& kinds = check_weight(weight, nin, "expert matrix", routing.n_expert);
         const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[1][int8]) return false;
+        // The int8 build holds one half-block step a lane, an entry an expert, the calls routed_runs gives llmx_q8_0_routed_half8s1; the 16-bit walk takes the calls the grouped builds leave.
+        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.n_expert : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.n_expert, false) && routing.n_expert <= kGroupExperts)) return false;
+        const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | gpu_plan::kCombine | (conv ? gpu_plan::kConvStore : 0) | (outputs(size_mul(nout, entries)) & gpu_plan::kManyOutputs) |
+                               (nin / 32 < dev_.caps.subgroup_size ? gpu_plan::kShortRow : 0);
+        const Ruled rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{kQ8T, kAnyT, kAnyT}, entries, nin, nout, 1, flags});
+        if (rule.pick != gpu_plan::Pick::q8_walk_add && rule.pick != gpu_plan::Pick::q8_add_conv) return false;
         const unsigned* ids = (const unsigned*)f32(routing.ids);
         const Projection one{weight, Y, nout};
         RoutedCall c = routed_call(&one, 1, nin, rk, ids, 1, routing.n_expert);
         const Kernel adds[4] = {kRouted16Walk2Add, kRouted16Walk3Add, kRouted16Walk5Add, kRoutedHalf8WalkAdd},
                      conv_adds[4] = {kRouted16Walk2AddConv, kRouted16Walk3AddConv, kRouted16Walk5AddConv, kRoutedHalf8WalkAddConv};
-        int h = 3;
-        if (int8) {
-            // The int8 build holds one half-block step a lane: the calls routed_runs gives llmx_q8_0_routed_half8s1, an entry an expert, at an even block count of at most half a wave.
-            const size_t nb = nin / 32;
-            if (rk.routed[2] != kRoutedHalf8 || nb % 2 || dev_.caps.subgroup_size != 64 || 2 * nb > dev_.caps.subgroup_size || entries > routing.n_expert) return false;
-        } else {
-            if (rk.routed[0] != kRouted16 || (rk.groups(entries, routing.n_expert, false) && routing.n_expert <= kGroupExperts)) return false;
-            Kernel kernel = kRouted16;
-            (void)block_rows(kernel, rk.two_rows[0][0], c.c.cluster, nin, size_mul(nout, entries));
-            h = kernel == kRouted16Walk2 ? 0 : kernel == kRouted16Walk3 ? 1 : kernel == kRouted16Walk5 ? 2 : -1;
-            if (h < 0) return false;
-        }
+        const unsigned passes = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin);
+        const int h = int8 ? 3 : passes == 2 ? 0 : passes == 3 ? 1 : 2;
         check_grid(weight, nin, nout, routing.n_expert);
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, size_mul(routing.n_expert, nout)));
         span(*routing.ids.buffer, routing.ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
@@ -4132,12 +4128,11 @@ public:
         unsigned kk = (unsigned)k;
         const Args args(c, q, d, ni, y, w, y0, y0s, kk);
         const unsigned blocks = (unsigned)((nout + kWalkOut - 1) / kWalkOut), threads = unsigned(64 * kWalkEntries);
-        if (combine_store_ && nrows == 1 && nout == combine_store_->C) {
-            launch_writing({{y, nout}, {combine_store_->out, nout}}, conv_adds[h], blocks, 1, Args(c, q, d, ni, y, w, y0, y0s, kk, *combine_store_), 1,
-                           threads);
+        if (rule.pick == gpu_plan::Pick::q8_add_conv) {
+            launch_writing(took(rule), {{y, nout}, {combine_store_->out, nout}}, conv_adds[h], blocks, 1, Args(c, q, d, ni, y, w, y0, y0s, kk, *combine_store_), 1, threads);
             conv_stored_ = true;
         } else
-            launch_writing({{y, size_mul(nrows, nout)}}, adds[h], blocks, (unsigned)nrows, args, 1, threads);
+            launch_writing(took(rule), {{y, size_mul(nrows, nout)}}, adds[h], blocks, (unsigned)nrows, args, 1, threads);
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         return true;
     }
@@ -4150,34 +4145,27 @@ public:
     // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16.gpu, q8_0_walk_glu).
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
     bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
-        constexpr size_t kGluOut = 32, kGluWaves = 8, kGluWalk = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
+        constexpr size_t kGluOut = 32, kGluWaves = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
         const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, entries = size_mul(nrows, k), ff = gate.rows;
         const char* what = routing ? "expert matrix" : "matrix";
         const Projection gu[2] = {gate, up};
         const bool int8 = dtype == Dtype::int8;
-        if (!entries || entries > kGridY || !ff || ff % kGluOut || up.rows != ff || want_twin_ != (int8 ? 2 : 1) || !integer(gu, 2, dtype)) return false;
-        if (gate.weight.type != quant::GGML_TYPE_Q8_0 || up.weight.type != quant::GGML_TYPE_Q8_0) return false;
+        if (!entries || entries > kGridY || !ff || ff % kGluOut || up.rows != ff || !integer(gu, 2, dtype)) return false;
         for (const Buffer* b : {h.buffer, (const Buffer*)act_s.buffer, (const Buffer*)gate.out.buffer, (const Buffer*)up.out.buffer})
             if (as_gpu<Api>(*b).host_ptr()) return false;
         const TypeKernels& kinds = check_weight(gate.weight, nin, what, n_expert);
         const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[0][int8]) return false;
+        // The int8 build is a routed call's, an entry an expert, which reads each expert's rows once as the grouped build would; the 16-bit walk takes the calls the grouped builds leave.
+        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > n_expert : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, n_expert, false) && n_expert <= kGroupExperts)) return false;
+        // The 16-bit build holds eight rows a wave, so its call states kManyOutputs where its outputs at eight a wave give each compute unit row_walk_waves_per_cu waves.
+        const uint32_t flags = int8 ? gpu_plan::kInt8 : outputs(size_mul(ff, entries)) & gpu_plan::kManyOutputs;
+        const Ruled rule = ask(gpu_plan::Op::routed_glu, kGluRows, {{(int)gate.weight.type, (int)up.weight.type, kAnyT}, entries, nin, 2 * ff, 1, flags});
+        if (rule.pick != gpu_plan::Pick::q8_walk_glu) return false;
+        const Kernel kernel = int8 ? kRoutedHalf8Walk3Glu : gpu_shape::walk_passes(dev_.caps.subgroup_size, nin) == 3 ? kRouted16Walk3Glu : kRouted16Walk5Glu;
         const unsigned* ids = routing ? (const unsigned*)f32(routing->ids) : nullptr;
         RoutedCall c = routed_call(gu, 2, nin, rk, ids, k, n_expert);
-        Kernel kernel = kRouted16;
-        if (int8) {
-            // The int8 build holds three half-block steps a lane: a routed call of an even block count of at most 96, an entry an expert, which reads each expert's rows once as the grouped build would.
-            const size_t nb = nin / 32;
-            if (!routing || rk.routed[2] != kRoutedHalf8 || nb % 2 || dev_.caps.subgroup_size != 64 || nb > 3 * dev_.caps.subgroup_size / 2 || entries > n_expert) return false;
-            kernel = kRoutedHalf8Walk3Glu;
-        } else {
-            if (rk.routed[0] != kRouted16 || (routing && rk.groups(entries, n_expert, false) && n_expert <= kGroupExperts)) return false;
-            // The build holds eight rows a wave, so it takes only a call the walk takes at eight.
-            if (block_rows(kernel, rk.two_rows[0][0], c.c.cluster, nin, size_mul(c.c.total, entries)) != kGluWalk * rows_per_block_) return false;
-            if (kernel != kRouted16Walk3 && kernel != kRouted16Walk5) return false;
-            kernel = kernel == kRouted16Walk3 ? kRouted16Walk3Glu : kRouted16Walk5Glu;
-        }
         const float limit = glu.limit, up_limit = glu.up_limit;
         const int form = glu_form(glu);
         check_runs(nrows, runs);
@@ -4192,14 +4180,13 @@ public:
         half_span(int8 ? 2 : 0, nrows, nin);
         auto [q, d, xs] = twin_of(h, nrows, nin, int8, twin_map({}, nrows, nin), false);
         (void)xs;
-        // The act's twin goes to the slot h's twin does not hold, as silu_mul's would.
+        // The act's twin goes to the slot h's twin does not hold, as silu_mul's would, in the call's class.
         float* act = f32(act_s);
         const size_t n = entries * ff;
-        const TwinOut t = twin_out(act_s, n, twin_map({}, 1, n));
-        if (!t.q || t.int8 != int8) throw std::logic_error(Api::prefix + "walk_glu without a twin of its act in the call's class");
+        const TwinOut t = twin_out(act_s, n, twin_map({}, 1, n), (int8 ? 2 : 1) | (want_sums_ ? 4 : 0));
         unsigned long long ni = nin;
         const Args args(c, q, d, ni, act, t.q, t.d, t.s, limit, form, up_limit);
-        launch_writing({{act, n}}, kernel, (unsigned)(ff / kGluOut), (unsigned)entries, args, 1, unsigned(64 * kGluWaves));
+        launch_writing(took(rule), {{act, n}}, kernel, (unsigned)(ff / kGluOut), (unsigned)entries, args, 1, unsigned(64 * kGluWaves));
         keep(t, act, n);
         for (const Projection& p : gu) forget_written(f32(p.out), n);
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
@@ -5070,14 +5057,14 @@ public:
     }
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.
-    const unsigned* look_slots(const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width) {
+    const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width) {
         if (!look_hand_) look_hand_ = alloc(sizeof(uint64_t), Memory::host_coherent);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
         if (!look_y_ || look_y_->size() < width * sizeof(float)) look_y_ = alloc(width * sizeof(float), Memory::device);
         unsigned* out = (unsigned*)as_gpu<Api>(*expert_ids_).data();
         unsigned* state = (unsigned*)f32(c.state);
         float* save = (float*)as_gpu<Api>(*look_y_).data();
-        launch_writing({{out, entries}, {save, width}, {state, c.words()}}, kExpertLook, 1, 1,
+        launch_writing(rule, {{out, entries}, {save, width}, {state, c.words()}}, kExpertLook, 1, 1,
                        Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at()));
         return out;
     }
@@ -5100,17 +5087,21 @@ public:
         }
         return hit;
     }
-    // Whether a cache's step takes the lookup and the fused kernels: only where it is expected to find every row's picks in slots three times in four (ExpertSlots::cover), since one that does not runs twice.
+    // The expert_slots row where a cache's step takes the lookup and the fused kernels: it states kSlotsCover where it expects every row's picks in slots kLookCover of the time (ExpertSlots::cover), since one that does not runs twice.
     // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots.
-    bool lookup_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        return std::pow(m.slots->cover, (double)rows * (double)m.k) >= 0.75 && fused_step(m, h, nin, rows, runs, dtype) &&
-               (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
+    Ruled lookup_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+        const uint32_t flags = (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0) | (std::pow(m.slots->cover, (double)rows * (double)m.k) >= gpu_plan::kLookCover ? gpu_plan::kSlotsCover : 0);
+        const Ruled look = ask(gpu_plan::Op::expert_slots, kSlotRows, {{(int)m.gate.weight.type, kAnyT, kAnyT}, rows, nin, m.gate.rows, m.k, flags});
+        const bool fits = look.pick == gpu_plan::Pick::expert_look && fused_step(m, h, nin, rows, runs, dtype) &&
+                          (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
+        return fits ? look : Ruled{};
     }
     // Where fused_step holds, a step is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step.
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override {
         const bool cached = m.slots != nullptr;
-        if (cached && !lookup_step(m, h, nin, rows, runs, dtype)) return cached_step(m, h, y, nin, rows, runs, dtype);
+        const Ruled look = cached ? lookup_step(m, h, nin, rows, runs, dtype) : Ruled{};
+        if (cached && !look.id) return cached_step(m, h, y, nin, rows, runs, dtype);
         if (!cached && !fused_step(m, h, nin, rows, runs, dtype)) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
         moe_input(m, h, nin, rows, runs);
         check_runs(rows, runs);
@@ -5214,7 +5205,7 @@ public:
         if (bf16) r.w = rh, r.gw = gh;
         launch_step(route, bf16 ? kMoeStepRouteJ4BF16 : j4 ? kMoeStepRouteJ4 : step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
         // A cache's products read each entry's slot, and the step is given back if an entry had none (look_slots).
-        const unsigned* pick = cached ? look_slots(*m.slots, ids, entries, ne, f32(y), rows * nin) : ids;
+        const unsigned* pick = cached ? look_slots(took(look), *m.slots, ids, entries, ne, f32(y), rows * nin) : ids;
         const TypeKernels& gk = *type_kernels(gt);
         const Projection gu[2] = {m.gate, m.up};
         // The shared expert's rows of h take the first block rows, so the routed entries start rows block rows on.
@@ -5257,7 +5248,8 @@ public:
                                                            {f32(s.act), rows * ff}, {f32(y), rows * nin}};
         for (const auto& [p, n] : written) forget_written(p, n);
         if (!cached || look_hit(m, entries, rows == 1)) return;
-        // An entry without a slot: the step's output goes back to what it was, and the cache's step runs in its place.
+        // An entry without a slot: the step's output goes back to what it was, and the cache's step runs in its place, counted as a fallback (look_miss).
+        fell_back(Fallback::look_miss, [] { return std::string(); });
         copy(*y.buffer, y.offset * sizeof(float), *look_y_, 0, rows * nin * sizeof(float));
         cached_step(m, h, y, nin, rows, runs, dtype);
     }
@@ -5271,9 +5263,11 @@ public:
         const size_t ne = m.router.rows, k = m.k;
         const uint32_t t = m.router.weight.type;
         const bool sig = m.rule.score == RouteRule::Score::sigmoid;
-        if (rows != 1 || m.rule.bias_stride || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || !ne || ne > kRouteStepExperts || !k || k > ne || k > 256 ||
-            (t != quant::GGML_TYPE_F32 && t != quant::GGML_TYPE_BF16) || !std::isfinite(m.rule.scale))
+        if (m.rule.bias_stride || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
+            !std::isfinite(m.rule.scale))
             return Backend::moe_router(m, h, nin, rows, runs);
+        const Ruled step = ask(gpu_plan::Op::route_step, kRouteStepRows, {{(int)t, kAnyT, kAnyT}, rows, nin, ne, k});
+        if (step.pick != gpu_plan::Pick::route_fused) return Backend::moe_router(m, h, nin, rows, runs);
         if (!sig) m.rule.factory_eps(Api::prefix);
         check_weight(m.router.weight, nin, "router matrix");
         span(*m.router.weight.data.buffer, m.router.weight.data.offset * sizeof(float), quant::row_bytes(t, nin, ne));
@@ -5305,7 +5299,7 @@ public:
         const int score = sig;
         const Args args(wt, x, sc, n, o, bias, id, w, kk, norm, scale, score, eps, step_counter(), nw, neps, hd, tq, td, level);
         const size_t blocks = (ne + rows_per_block_ - 1) / rows_per_block_;
-        launch_writing({{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
+        launch_writing(took(step), {{sc, ne}, {id, k}, {w, k}, {hd, held ? nin : 0}}, t == quant::GGML_TYPE_F32 ? kRouteStepF32 : kRouteStepBF16, u32(blocks), 1, args);
         if (held) keep(tw, hd, nin);
     }
 
@@ -7050,13 +7044,22 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                     launch(rk.grouped[form][width], (unsigned)((c.c.total + wave_rows - 1) / wave_rows), (unsigned)std::min<size_t>(kGridY, groups - first), args);
                 }
             } else {
-                // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's, the half-block build taking the dense one-column build's steps by row width (product_twin).
-                Kernel kernel = rk.routed[form] == kRoutedHalf8 && blocks < sub ? kRoutedHalf8s1 : rk.routed[form];
-                Ruled quad;
-                const size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &quad);
-                const Ruled rule = kernel == kRouted16 && nproj == 1 && per == 1
-                    ? plan(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total}) : took(quad);
-                if (rule.pick == gpu_plan::Pick::q8_routed_short) kernel = kRoutedQ8Short;
+                // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's; a Q8_0 one asks routed_rows for the walk, the half-block build's single steps and the short rows of one projection an input row.
+                Kernel kernel = rk.routed[form];
+                Ruled rule;
+                size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &rule);
+                if (kernel == kRouted16 || kernel == kRoutedHalf8) {
+                    const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | (outputs(size_mul(c.c.total, entries)) & gpu_plan::kManyOutputs) | (blocks < sub ? gpu_plan::kShortRow : 0);
+                    rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total, 1, flags});
+                    if (rule.pick == gpu_plan::Pick::q8_routed_short && (nproj != 1 || per != 1)) rule = {};
+                    if (rule.pick == gpu_plan::Pick::q8_routed_short) kernel = kRoutedQ8Short;
+                    if (rule.pick == gpu_plan::Pick::q8_step1) kernel = kRoutedHalf8s1;
+                    if (rule.pick == gpu_plan::Pick::q8_walk) {
+                        const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin);
+                        kernel = h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5, wave_rows = walk_rows(size_mul(c.c.total, entries));
+                    }
+                }
+                (void)took(rule);
                 for (size_t first = 0; first < entries; first += kGridY) {
                     c.first = first;
                     const Args args(c, q, d, ni);
@@ -7306,8 +7309,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             }
             return;
         }
-        if (conv_store_ && c.nproj == 1 && !add && rows == 1 && (rb.kernel == kRows16x1 || rb.kernel == kRows8x1)) {
-            launch(rb.kernel == kRows16x1 ? kRows16x1Conv : kRows8x1Conv, (unsigned)((c.total + per - 1) / per), 1, Args(c, q, d, ni, ncols, add, *conv_store_));
+        const Ruled conv = conv_store_ && c.nproj == 1 && !add && rows == 1 && (rb.kernel == kRows16x1 || rb.kernel == kRows8x1)
+                               ? ask(gpu_plan::Op::conv_rows, kConvRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, (uint32_t)(form ? gpu_plan::kInt8 : 0)})
+                               : Ruled{};
+        if (conv.pick == gpu_plan::Pick::q8_conv) {
+            launch(took(conv), rb.kernel == kRows16x1 ? kRows16x1Conv : kRows8x1Conv, (unsigned)((c.total + per - 1) / per), 1, Args(c, q, d, ni, ncols, add, *conv_store_));
             conv_stored_ = true;
         } else {
             // At a short input each wave holds its twin in one pass, so it walks four rows; a long input with few outputs gives each row a whole wave.
@@ -7365,13 +7371,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 return kThreads / gpu_shape::kQuadLanes;
             }
         }
-        // A one-column 16-bit Q8_0 row rows_place's q8_walk takes, or a routed one a walk build holds, walks eight rows a wave where `rows` still give each compute unit row_walk_waves_per_cu waves, else four (int16.gpu, q8_0_walk).
-        const size_t waves = size_t(dev_.profile.row_walk_waves_per_cu) * dev_.caps.compute_units;
+        // A one-column 16-bit Q8_0 row rows_place's q8_walk takes walks its rows (walk_rows; int16.gpu, q8_0_walk).
         const gpu_plan::Choice walk = k == kRows16x1 ? gpu_plan::plan(kPlaceRows, live_[(size_t)gpu_plan::Op::rows_place], {{kQ8T, kAnyT, kAnyT}, 1, nin, rows, 1, outputs(rows)}) : gpu_plan::Choice{};
-        if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && (walk.pick == gpu_plan::Pick::q8_walk || (k == kRouted16 && rows / 4 >= waves))) {
-            if (walk.pick == gpu_plan::Pick::q8_walk && rule) *rule = named(gpu_plan::Op::rows_place, walk);
-            k = k == kRows16x1 ? (h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5) : (h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5);
-            return (rows / 8 >= waves ? 8 : 4) * rows_per_block_;
+        if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && walk.pick == gpu_plan::Pick::q8_walk) {
+            if (rule) *rule = named(gpu_plan::Op::rows_place, walk);
+            k = h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5;
+            return walk_rows(rows);
         }
         // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
         if (const Ruled place = k == kRowsQ4K8x1 ? ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
@@ -7381,6 +7386,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         return R * rows_per_block_ * (dev_.caps.subgroup_size / cluster);
     }
+    // The output rows a block of a walk build takes: eight rows a wave where `rows` still give each compute unit row_walk_waves_per_cu waves, else four.
+    size_t walk_rows(size_t rows) const { return (rows / 8 >= size_t(dev_.profile.row_walk_waves_per_cu) * dev_.caps.compute_units ? 8 : 4) * rows_per_block_; }
     // A decode row's output flags (kernel_plan.hpp): many where at four a wave they give each compute unit row_walk_waves_per_cu waves, few at 8 a compute unit or less.
     uint16_t outputs(size_t total) const {
         const size_t units = dev_.caps.compute_units;
@@ -7391,9 +7398,34 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The plan's rows, a table an op (kernel_plan.hpp); a needed kernel is written as its id plus one, and each box's measurement is in docs/DEVICE-TUNING.md (Regime table).
     static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K, kMXFP4T = (int)quant::GGML_TYPE_MXFP4;
     // At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
+    // Then 16-bit Q8_0's walk of 2, 3 or 5 passes on many outputs, int8's half-block build in single steps below a wave's lanes of blocks, and the walks that add the weighted sum (walk_combine), alone or with a convolution in their store.
     static constexpr gpu_plan::Row kRoutedRows[] = {
-        {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule | gpu_plan::kSetModule, 0, 0, {}, {256, 256}, {2048, 2048}},
+        {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule | gpu_plan::kSetModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {256, 256}, {2048, 2048}},
         {gpu_plan::Pick::mxfp4_quad, {kMXFP4T, kAnyT, kAnyT}, {kQuadRoutedMXFP48 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, 8192}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width},
+        {gpu_plan::Pick::q8_walk, {kQ8T, kAnyT, kAnyT}, {kRouted16Walk2 + 1, kRouted16Walk3 + 1, kRouted16Walk5 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs | gpu_plan::kCombine, gpu_plan::kManyOutputs, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
+        {gpu_plan::Pick::q8_step1, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8s1 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kShortRow | gpu_plan::kCombine, gpu_plan::kInt8 | gpu_plan::kShortRow, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_walk_add, {kQ8T, kAnyT, kAnyT}, {kRouted16Walk2Add + 1, kRouted16Walk3Add + 1, kRouted16Walk5Add + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kManyOutputs | gpu_plan::kCombine, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
+        {gpu_plan::Pick::q8_walk_add, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8WalkAdd + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kInt8 | gpu_plan::kCombine, {}, {64, 1024}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_add_conv, {kQ8T, kAnyT, kAnyT}, {kRouted16Walk2AddConv + 1, kRouted16Walk3AddConv + 1, kRouted16Walk5AddConv + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kManyOutputs | gpu_plan::kCombine | gpu_plan::kConvStore, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
+        {gpu_plan::Pick::q8_add_conv, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8WalkAddConv + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, {}, {64, 1024}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+    };
+    // A one-column Q8_0 product a ring convolution reads runs the convolution in its store, the 16-bit or the 8-bit row build's (conv_in_store).
+    static constexpr gpu_plan::Row kConvRows[] = {
+        {gpu_plan::Pick::q8_conv, {kQ8T, kAnyT, kAnyT}, {kRows16x1Conv + 1, kRows8x1Conv + 1}, 0, 0, 0, {}, {}, {}, {1, 1}},
+    };
+    // Gate and up of Q8_0 with their GLU in one launch (walk_glu): int8's half-block build up to 96 blocks, then the 16-bit walk of 3 or 5 passes where it takes eight rows a wave.
+    static constexpr gpu_plan::Row kGluRows[] = {
+        {gpu_plan::Pick::q8_walk_glu, {kQ8T, kQ8T, kAnyT}, {kRoutedHalf8Walk3Glu + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {64, 3072}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_walk_glu, {kQ8T, kQ8T, kAnyT}, {kRouted16Walk3Glu + 1, kRouted16Walk5Glu + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs, gpu_plan::kManyOutputs, {}, {1025, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
+    };
+    // One token row's router of up to kRouteStepExperts experts and 256 picks in one launch, its norm included, by the router's type (moe_router).
+    static constexpr gpu_plan::Row kRouteStepRows[] = {
+        {gpu_plan::Pick::route_fused, {kF32T, kAnyT, kAnyT}, {kRouteStepF32 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
+        {gpu_plan::Pick::route_fused, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRouteStepBF16 + 1}, 0, 0, 0, {1, 1}, {}, {1, kRouteStepExperts}, {1, 256}},
+    };
+    // An int8 expert cache's step that expects its picks in slots (lookup_step) looks them up in one launch and gives a step with a pick outside them back to the cache's step.
+    static constexpr gpu_plan::Row kSlotRows[] = {
+        {gpu_plan::Pick::expert_look, {kAnyT, kAnyT, kAnyT}, {kExpertLook + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kSlotsCover, gpu_plan::kInt8 | gpu_plan::kSlotsCover},
     };
     // One decode row: Q4_K's in-place 8-bit rows by the matrix's weights, then 16-bit Q8_0's walk of four rows a wave at a short input, its wave a row at a long one, and its walk builds of 2, 3 or 5 passes between.
     // Last, MXFP4's 8-bit rows at four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
@@ -7570,6 +7602,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);
         table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);
         table<kHalfRows>(gpu_plan::Op::rows_half, f), table<kStepRows>(gpu_plan::Op::rows_steps, f), table<kColumnBuildRows>(gpu_plan::Op::rows_columns, f), table<kExactColRows>(gpu_plan::Op::exact_columns, f), table<kRoutedTileRows>(gpu_plan::Op::routed_tile, f);
+        table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {
@@ -7614,13 +7647,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory"};
+    // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
-    // `line` gives the kind's line, which is built only the first time.
+    // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>
     void fell_back(Fallback f, const Line& line) {
-        if (!(said_ >> (unsigned)f & 1)) std::fprintf(stderr, "%s%s\n", std::string(Api::prefix).c_str(), line().c_str());
+        if (!(said_ >> (unsigned)f & 1))
+            if (const std::string l = line(); !l.empty()) std::fprintf(stderr, "%s%s\n", std::string(Api::prefix).c_str(), l.c_str());
         said_ |= 1u << (unsigned)f;
         ++fell_[(size_t)f];
     }

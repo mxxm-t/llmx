@@ -193,8 +193,14 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q8_0_routed16_short` | each half of a wave gives one output row | Q8_0 weights, input width 256, output width 2048 | exact | gfx906 |
+| `llmx_q8_0_routed16_short` | each half of a wave gives one output row | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 256, output width 2048 | exact | gfx906 |
 | `llmx_mxfp4_quad_routed8` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
+| `llmx_q8_0_routed16_walk2`<br>`llmx_q8_0_routed16_walk3`<br>`llmx_q8_0_routed16_walk5` | four or eight output rows a wave, each read in 2, 3 or 5 passes | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), not adding the entries' weighted sum in the launch, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+| `llmx_q8_0_routed_half8s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, fewer blocks than a wave has lanes, not adding the entries' weighted sum in the launch, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_routed16_walk2_add`<br>`llmx_q8_0_routed16_walk3_add`<br>`llmx_q8_0_routed16_walk5_add` | the walk adds the entries' weighted sum in its launch | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), adding the entries' weighted sum in the launch, not a sum a ring convolution reads in its store, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+| `llmx_q8_0_routed_half8_walk_add` | the walk adds the entries' weighted sum in its launch | Q8_0 weights, at --dtype int8, adding the entries' weighted sum in the launch, not a sum a ring convolution reads in its store, input width 64 to 1024, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
+| `llmx_q8_0_routed16_walk2_add_conv`<br>`llmx_q8_0_routed16_walk3_add_conv`<br>`llmx_q8_0_routed16_walk5_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+| `llmx_q8_0_routed_half8_walk_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, at --dtype int8, adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 64 to 1024, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
 
 ### Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks (`rows_half`)
 
@@ -271,6 +277,32 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q4_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+
+### Q8_0 matrix product of one decode row whose result a ring convolution reads (`conv_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_rows16_1_conv`<br>`llmx_q8_0_rows8_1_conv` | the row build runs the ring convolution in its store | Q8_0 weights, input rows 1 | exact | all |
+
+### Expert gate and up products of generated rows with their activation in one launch (`routed_glu`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_routed_half8_walk3_glu` | gate and up walked together, the activation in the same launch | Q8_0 weights, at --dtype int8, input width 64 to 3072, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
+| `llmx_q8_0_routed16_walk3_glu`<br>`llmx_q8_0_routed16_walk5_glu` | gate and up walked together, the activation in the same launch | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width 1025 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+
+### MoE router of generated rows, its norm included (`route_step`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_route_step_f32` | scores, picks and weights in one launch, the norm included | F32 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
+| `llmx_route_step_bf16` | scores, picks and weights in one launch, the norm included | BF16 weights, input rows 1, experts 1 to 512, experts picked a row 1 to 256 | exact | all |
+
+### Experts streamed from the host: a step that looks its picks up in their slots (`expert_slots`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_expert_look` | the picks' slots looked up in one launch, without the marks and rounds | at --dtype int8, every pick expected in a slot at least three times in four (kLookCover) | exact | AMD gfx9 |
 
 ## Kernels each weight type has
 
@@ -391,7 +423,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}` | build | the same for two calls, or a list of up to four, in one launch | all |
 | `llmx_q8_0_rows16_1_pair`<br>`llmx_q8_0_rows16_1_walk{2,3,5}_pair` | build | two calls of one input row of 16-bit Q8_0 in one launch | all |
-| `llmx_q8_0_rows{16,8}_1_conv` | build | one input row of Q8_0 whose result also goes through a ring convolution | all |
 
 ### Rotary positions
 
@@ -464,14 +495,13 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_moe_route`<br>`llmx_moe_group`<br>`llmx_moe_combine`<br>`llmx_route_biased` | own | picks each row's experts, groups rows by expert and adds the picked experts' results | all |
-| `llmx_moe_combine4`<br>`llmx_route_step_{f32,bf16}` | build | the combine four values a thread, and the router with its norm in one launch | all |
+| `llmx_moe_combine4` | build | the combine four values a thread | all |
 
 ### Experts streamed from the host
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round` | own | marks the experts a step needs, gives them slots, copies them in and opens each round | all |
-| `llmx_expert_look` | build | one generated row whose experts are all in slots takes their slots in one launch, without the marks and rounds | all |
 
 ### Hyper-connections
 
@@ -502,12 +532,3 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_group_sum`<br>`llmx_group_push`<br>`llmx_group_take`<br>`llmx_group_chain`<br>`llmx_group_shares`<br>`llmx_group_copies` | own | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | all |
 | `llmx_group_arm`<br>`llmx_group_add_check` | own | prepares the buffers and checks how the card adds | all |
 | `llmx_group_sum_norm{16,8}` | build | the sum and the next norm, with its integer blocks, in one launch | all |
-
-### Expert product, generated rows: other builds
-
-| Kernel | Kind | What it does, or when it is chosen | Cards |
-|---|---|---|---|
-| `llmx_q8_0_routed16_walk{2,3,5}` | build | 16-bit Q8_0 experts whose width takes 2, 3 or 5 passes | all |
-| `llmx_q8_0_routed16_walk{2,3,5}_add{,_conv}`<br>`llmx_q8_0_routed_half8_walk_add{,_conv}` | build | the product also adds into its result, and with _conv runs the ring convolution after it | all |
-| `llmx_q8_0_routed16_walk{3,5}_glu`<br>`llmx_q8_0_routed_half8_walk3_glu` | build | the gate and up products with their activation in one launch | all |
-| `llmx_q8_0_routed_half8s1` | build | 8-bit Q8_0 experts with short rows | all |

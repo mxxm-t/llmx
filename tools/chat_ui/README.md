@@ -392,6 +392,13 @@ keeps **Browse saved files** available and loads the list when you open it.
   Use **Find in conversation** there to recover details omitted from the summary. Deleting the
   original leaves the compacted copy intact. Exports omit the link. The
   model server manages its caches separately.
+- For a newly compacted chat, open **Chat settings** and enable
+  `search_chat_history` under **Conversation**. This optional read-only tool
+  searches only the branch saved at compaction. It returns up to five recent
+  matching excerpts of 360 characters each. It skips reasoning, tool data,
+  attachments, other branches and later messages. The model receives matches
+  as tool results and they remain in this chat even if you turn the tool off
+  or delete the original. Older copies without a saved branch use manual search.
 - The header actions menu appears when a saved or temporary conversation is open.
   Each sidebar row has a compact anchored actions menu for rename, pin/unpin,
   move to folder, duplicate, archive/restore, export and delete. Actions target

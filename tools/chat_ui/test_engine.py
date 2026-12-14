@@ -134,6 +134,60 @@ class EngineTests(unittest.TestCase):
             self.store.close()
         self.temp.cleanup()
 
+    def test_compacted_history_tool_is_opt_in_and_pinned(self):
+        source = self.store.import_chat({"version": 1, "chat": {"active_leaf": "c"}, "messages": [
+            {"id": "a", "role": "user", "content": "The release code is Mica-17.",
+             "attachments": [{"name": "file", "text": "Mica-private"}]},
+            {"id": "b", "role": "assistant", "parent_id": "a", "content": "Mica-other-branch"},
+            {"id": "c", "role": "assistant", "parent_id": "a", "content": "Recorded.", "reasoning": "Mica-hidden"}]})
+        copy = self.store.import_chat({"version": 1, "chat": {"active_leaf": "x"},
+                                       "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]},
+                                       "messages": [{"id": "x", "role": "user", "content": "A code was agreed."}]})
+        self.chat = source
+        self.reply(text_event("Mica-later"))
+        self.wait_run(self.start({"content": "Another turn"})["id"], {"completed"})
+        self.chat = copy
+        self.reply(text_event("Please enable history."))
+        self.wait_run(self.start()["id"], {"completed"})
+        self.assertNotIn("tools", FakeUpstream.requests[-1])
+        self.assertNotIn("Mica", str(FakeUpstream.requests[-1]))
+        self.reply(tool_event(name="search_chat_history", arguments='{"query":"mica"}'))
+        self.reply(text_event("Mica-17"))
+        run = self.start({"content": "Which code?"}, self.settings(["search_chat_history"]))
+        self.assertEqual(self.wait_run(run["id"], {"completed", "failed"})["status"], "completed")
+        first, second = FakeUpstream.requests[-2:]
+        self.assertEqual([x["function"]["name"] for x in first["tools"]], ["search_chat_history"])
+        self.assertNotIn("Mica-17", str(first))
+        result = second["messages"][-1]
+        self.assertEqual(result["role"], "tool")
+        self.assertIn("Mica-17", result["content"])
+        for secret in ("Mica-private", "Mica-other-branch", "Mica-hidden", "Mica-later"):
+            self.assertNotIn(secret, result["content"])
+        self.assertEqual(self.tools.calls, [])
+        self.store.delete_chat(source["id"])
+        with self.assertRaises(ValueError):
+            self.store.search_history(copy["id"], {"query": "mica"})
+
+    def test_history_search_limits_and_refuses_other_chats(self):
+        for args in ({"query": ""}, {"query": " "}, {"query": "x" * 161}, {"query": 1},
+                     {"query": "x", "chat_id": self.chat["id"]}, {"query": "x"}):
+            with self.assertRaises(ValueError):
+                self.store.search_history(self.chat["id"], args)
+        messages = [{"id": str(i), "parent_id": str(i-1) if i else None, "role": "user",
+                     "content": "x" * 1000 + "Needle-" + str(i) + "y" * 800} for i in range(10)]
+        source = self.store.import_chat({"version": 1, "chat": {"active_leaf": "9"}, "messages": messages})
+        copy = self.store.import_chat({"version": 1, "messages": [],
+                                      "compacted_from": {"id": source["id"], "leaf": source["active_leaf"]}})
+        search = lambda args: self.store.search_history(copy["id"], args)
+        for args in ({"query": " "}, {"query": "x" * 161}, {"query": "needle", "chat_id": self.chat["id"]}):
+            with self.assertRaises(ValueError):
+                search(args)
+        result = search({"query": "NEEDLE"})
+        self.assertEqual(len(result), 5)
+        self.assertIn("Needle-9", result[0]["excerpt"])
+        self.assertTrue(all(len(item["excerpt"]) <= 360 for item in result))
+        self.assertEqual(search({"query": "unrelated"}), [])
+
     def test_expired_approval_leaves_no_waiting_sidebar_state(self):
         run = self.store.start(self.chat["id"], {"content": "Use echo"}, {})
         message = self.store.message(run["message_id"])

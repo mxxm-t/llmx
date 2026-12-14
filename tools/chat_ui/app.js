@@ -137,6 +137,7 @@
   async function chatSnapshot(id, signal) {
     let epoch, data;
     do { epoch = admissions.get(id); data = await api('/chats/' + encodeURIComponent(id), 'GET', undefined, signal); } while (epoch !== admissions.get(id));
+    if (data.chat_tools) data.chat.chat_tools = data.chat_tools;
     return data;
   }
   function admitted(id) { admissions.set(id, (admissions.get(id) || 0) + 1); }
@@ -386,7 +387,7 @@
   function renderToolSelections(selected = []) {
     const out = $('tool-settings'); out.replaceChildren();
     if (S.chat?.temporary) { out.append(node('p', 'muted fine-print', 'Tools are disabled in temporary chats.')); return; }
-    const tools = S.config.tools || [], groups = new Map();
+    const tools = [...(S.chat?.chat_tools || []), ...(S.config.tools || [])], groups = new Map();
     tools.forEach(tool => {
       const connectionId = typeof tool.connection === 'string' ? tool.connection : '';
       const server = (S.config.tool_servers || []).find(item => item.id === connectionId);

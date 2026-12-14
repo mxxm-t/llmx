@@ -3204,6 +3204,8 @@ try {
     assert.equal(compacted.chat.title, 'Field survey (compacted)');
     assert.equal(compacted.chat.folder, 'Projects');
     assert.deepEqual(compacted.chat.settings.tools, []);
+    await wait("document.querySelector('#tool-settings input[value=search_chat_history]')");
+    assert.equal(await evaluate("document.querySelector('#tool-settings input[value=search_chat_history]').checked"), false);
     assert.deepEqual(compacted.runs, []);
     assert.deepEqual(compacted.messages.map(m => [m.role, m.content, m.attachments, m.tool_calls]), [
       ['user', summary, [], []],

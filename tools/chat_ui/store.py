@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -404,17 +405,47 @@ class Store:
                 self.db.execute("DELETE FROM chats WHERE id=?", (key,))
             self._latest_runs.pop(key, None)
 
+    def _ancestors(self, leaf):
+        seen = set()
+        while leaf:
+            if leaf in seen:
+                raise ValueError("Invalid conversation branch")
+            seen.add(leaf)
+            message = self.message(leaf)
+            yield message
+            leaf = message["parent_id"]
+
     def path(self, leaf):
         with self.lock:
-            chain, seen = [], set()
-            while leaf:
-                if leaf in seen:
-                    raise ValueError("Invalid conversation branch")
-                seen.add(leaf)
-                m = self.message(leaf)
-                chain.append(m)
-                leaf = m["parent_id"]
-            return list(reversed(chain))
+            return list(self._ancestors(leaf))[::-1]
+
+    def search_history(self, chat_id, arguments):
+        query = arguments.get("query")
+        if set(arguments) != {"query"} or not isinstance(query, str) or not 1 <= len(query.strip()) <= 160:
+            raise ValueError("Provide one search phrase of 1 to 160 characters.")
+        chat = self.chat(chat_id)
+        source, leaf = chat.get("compacted_from"), chat.get("compacted_leaf")
+        if not source or not leaf:
+            raise ValueError("This conversation has no searchable original.")
+        pattern = re.compile(re.escape(query.strip()), re.IGNORECASE)
+        results = []
+        try:
+            # Follow the saved branch from newest to oldest, even if the original has moved on.
+            for message in self._ancestors(leaf):
+                if message["chat_id"] != source:
+                    raise ValueError("Invalid original conversation.")
+                if message["role"] not in ("user", "assistant") or message["status"] != "completed":
+                    continue
+                text = message["content"]
+                match = pattern.search(text)
+                if match:
+                    start = max(0, min(match.start() - 100, len(text) - 360))
+                    results.append(dict(role=message["role"], excerpt=text[start:start + 360]))
+                    if len(results) == 5:
+                        break
+        except KeyError:
+            raise ValueError("The original conversation is no longer available.") from None
+        return results
 
     def start(self, chat_id, body, settings):
         with self.changed:
@@ -579,6 +610,7 @@ class Store:
             chat = self.create_chat(source)
             if link is not None:
                 chat["compacted_from"] = link["id"]
+                chat["compacted_leaf"] = link["leaf"]
             for m in converted:
                 m.update(chat_id=chat["id"])
                 self._save_message(m)

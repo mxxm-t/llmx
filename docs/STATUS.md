@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Search the source of a compacted chat (2026-12-14)
+
+- **Goal.** Let a user opt in to retrieving short excerpts from the saved branch that was summarized.
+- **Done.** The source leaf is pinned. The opt-in tool returns short excerpts of visible messages from that branch alone. The two initial engine checks failed on the base. The updated engine, server, store and focused browser checks passed (82 tests).
+- **Left.** Review the combined preview before landing.
+- **Gotchas.** Depends on the compacted conversation link in 56313d455. No automatic access to other chats, later turns or attachments.
+
 ## Chat live indicator (issue 1173, 2026-12-14)
 
 - **Goal.** Align the live status with the reply on wide screens and keep narrow screens flush.

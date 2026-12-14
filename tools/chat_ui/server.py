@@ -782,7 +782,10 @@ class Handler(BaseHTTPRequestHandler):
             store, engine = self.app.temporary.access(cid) if temporary else (self.app.store, self.app.engine)
             if len(bits) == 3:
                 if method == "GET":
-                    return self._json(store.snapshot(cid))
+                    snapshot = store.snapshot(cid)
+                    if not temporary:
+                        snapshot["chat_tools"] = engine.chat_tools(snapshot["chat"])
+                    return self._json(snapshot)
                 if method == "PATCH":
                     values = chat_values(self._body(), True)
                     if temporary:
@@ -794,7 +797,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True})
             if len(bits) == 4 and bits[3] == "export" and method == "GET":
                 snapshot = store.snapshot(cid)
-                snapshot["chat"].pop("compacted_from", None)
+                chat = snapshot["chat"]
+                local = {tool["name"] for tool in engine.chat_tools(chat)}
+                if local:
+                    chat["settings"]["tools"] = [name for name in chat["settings"].get("tools", []) if name not in local]
+                chat.pop("compacted_from", None)
+                chat.pop("compacted_leaf", None)
                 return self._json(dict(version=1, chat=snapshot["chat"], messages=snapshot["messages"]), extra={"Content-Disposition": 'attachment; filename="conversation.json"'})
             if len(bits) == 4 and bits[3] == "runs" and method == "POST":
                 body = self._body()

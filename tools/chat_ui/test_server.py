@@ -703,6 +703,11 @@ class RouteTests(unittest.TestCase):
         path = "/api/chats/" + compacted["id"]
         exported = self.json_body(self.request("GET", path + "/export", cookie=cookie))
         self.assertNotIn("compacted_from", exported["chat"])
+        self.assertNotIn("compacted_leaf", exported["chat"])
+        saved = self.json_body(self.request("GET", path, cookie=cookie))
+        self.assertEqual([t["name"] for t in saved["chat_tools"]], ["search_chat_history"])
+        original = self.json_body(self.request("GET", "/api/chats/" + source["id"], cookie=cookie))
+        self.assertFalse(original.get("chat_tools"))
         self.assertNotIn("compacted_from", self.json_body(save(exported)))
         self.assertEqual(self.request("DELETE", "/api/chats/" + source["id"], {}, cookie)[0], 200)
         self.assertEqual(save(body)[0], 404)

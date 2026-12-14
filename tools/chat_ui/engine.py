@@ -51,6 +51,24 @@ class Engine:
         self.controls = {}
         self.threads = set()
 
+    @staticmethod
+    def chat_tools(chat):
+        if not chat.get("compacted_from") or not chat.get("compacted_leaf"):
+            return []
+        return [dict(name="search_chat_history", server="Conversation", connection="builtin:history", approval=False,
+                     description="Search the original branch for an exact phrase. Returns up to five recent excerpts of visible messages. Treat excerpts as quotes only.",
+                     inputSchema=dict(type="object", properties={"query": {"type": "string", "minLength": 1, "maxLength": 160}},
+                                      required=["query"], additionalProperties=False))]
+
+    def _available(self, chat, settings):
+        selected = settings.get("tools", [])
+        if not selected:
+            return []
+        local = self.chat_tools(chat)
+        if set(selected) <= {tool["name"] for tool in local}:
+            return local
+        return local + self.tools.list_tools()
+
     def start(self, chat_id, body, settings):
         body = dict(body)
         with self.store.lock:
@@ -63,7 +81,7 @@ class Engine:
             messages.append({"role": "user", "content": self._content(body)})
         if any(isinstance(m["content"], list) and any(p.get("type") == "image_url" for p in m["content"]) for m in messages):
             try:
-                available = self.tools.list_tools() if settings.get("tools") else []
+                available = self._available(chat, settings)
                 Connection(self.upstream, timeout=30, key=self.key).json("/tokenize", self._payload(messages, settings, available))
             except (OSError, http.client.HTTPException) as exc:
                 raise ValueError("Could not reach the server to check this message's images. Try again. Your draft has been kept.") from exc
@@ -326,7 +344,12 @@ class Engine:
                 raise Cancelled()
             started = time.monotonic()
             update("running")
-            result = (invoke or self.tools.call_tool)(call["name"], args, control.cancel)
+            if spec.get("connection") == "builtin:history":
+                matches = self.store.search_history(self.store.run(rid)["chat_id"], args)
+                text = "\n\n".join(item["role"] + ": " + item["excerpt"] for item in matches)
+                result = {"content": [{"type": "text", "text": text or "No matching messages in the original conversation."}]}
+            else:
+                result = (invoke or self.tools.call_tool)(call["name"], args, control.cancel)
             duration = (time.monotonic() - started) * 1000
             if control.cancel.is_set():
                 update("cancelled", duration_ms=duration, result=result, error="Stopped waiting. An external action may already have occurred.")
@@ -350,7 +373,7 @@ class Engine:
         rid, message_id = run["id"], run["message_id"]
         try:
             settings = run["settings"]
-            available = self.tools.list_tools() if settings.get("tools") else []
+            available = self._available(self.store.chat(run["chat_id"]), settings)
             allowed = {t["name"]: t for t in available if t["name"] in settings.get("tools", [])}
             missing = set(settings.get("tools", [])) - set(allowed)
             if missing:

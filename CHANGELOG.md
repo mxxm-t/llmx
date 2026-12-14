@@ -24,6 +24,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - User pages for GPUs, several GPUs and MoE offload ([GPUS](docs/GPUS.md), [SEVERAL-GPUS](docs/SEVERAL-GPUS.md), [EXPERT-OFFLOAD](docs/EXPERT-OFFLOAD.md)).
 - A user page for choosing `--dtype`, with what `int8` gives up ([Precision](docs/DTYPES.md)).
 - User pages for drafting ([Faster replies](docs/FASTER-REPLIES.md)) and for image input ([Images](docs/IMAGES.md)).
+- User pages for the browser chat ([Chat UI](docs/CHAT-UI.md)), speed ([Tuning](docs/TUNING.md)) and errors ([Troubleshooting](docs/TROUBLESHOOTING.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
 - `--expert-cache` without a profile fills its slots at load: 20% faster long prompts on four MI50s ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).

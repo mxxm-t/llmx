@@ -159,7 +159,7 @@ On a model file with an MTP block, use `--drafter lookup,embedded` ([Faster repl
 The server turns drafting off by itself while many requests run, where it would not pay.
 
 **In Docker, with a chat UI.**
-On Linux, `docker/compose.yaml` starts the server and the browser chat companion together:
+On Linux, `docker/compose.yaml` starts the server and the browser [chat companion](CHAT-UI.md) together:
 
 ```sh
 head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > docker/api-key && chmod 600 docker/api-key

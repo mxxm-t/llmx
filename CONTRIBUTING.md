@@ -100,7 +100,7 @@ Use a real text of about 2,000 tokens as `prompt.txt`, and one of about 16,000 i
 ## Bug reports
 
 Open a "Bug report" issue with the command, its full output, `llmx --version`, the model file and the GPU, driver and operating system.
-The common errors are in [README](README.md#something-went-wrong).
+The common errors are in [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## License
 

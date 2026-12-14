@@ -104,7 +104,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
 
 - The server speaks the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), streamed or whole, with tool calls, so editors and agents that take an OpenAI endpoint work with it ([SERVING](docs/SERVING.md)).
   It needs a key file, `--api-key-file`, whose keys requests send as `Authorization: Bearer KEY`, or `--no-auth` to serve every client; it has no TLS, so put a reverse proxy in front of one that faces a network.
-- The [chat companion](tools/chat_ui/README.md) is a browser interface for a running server, with conversations, file workspaces and live request metrics: `python tools/chat_ui/server.py --upstream http://127.0.0.1:8080`, then open `http://127.0.0.1:8183`.
+- The [chat companion](docs/CHAT-UI.md) is a browser interface for a running server, with conversations, file workspaces and live request metrics: `python tools/chat_ui/server.py --upstream http://127.0.0.1:8080`, then open `http://127.0.0.1:8183`.
   It needs only Python 3 and comes in the release archives, so the command runs from the extracted directory as from a checkout; add `--api-key-file FILE` with one of the server's keys.
   The [health dashboard](tools/health_dashboard/README.md) alone charts a server's `/v1/health` on `http://127.0.0.1:8182`: `python tools/health_dashboard/server.py --upstream http://127.0.0.1:8080/v1/health --api-key-file FILE`.
 - Faster answers: `--drafter` drafts tokens ahead, with the same text as without ([Faster replies](docs/FASTER-REPLIES.md)).
@@ -139,17 +139,13 @@ Qwen3.8-Flash-Next on four MI50s with ROCm, as two groups of two GPUs, 8-bit act
 
 ## Something went wrong
 
+[Troubleshooting](docs/TROUBLESHOOTING.md) lists the messages llmx prints, what each means and what to do.
+The ones seen most:
+
 - **`Illegal instruction` at start:** the CPU lacks AVX2, FMA or F16C, which llmx needs.
-- **`cannot open file: PATH`:** check the path; `llmx pull` prints where it saved a model.
-- **`inference: unsupported metadata general.architecture`:** the file is a model family llmx does not run yet (Models, above).
-- **`--device vulkan: this build has no Vulkan backend`** (or `rocm`): the binary was built without it; use the release download or rebuild with the backend on.
-- **`vulkan: libvulkan.so.1 is not installed` or `vulkan: no device`:** install the GPU's Vulkan driver (on Linux, `libvulkan1` and `mesa-vulkan-drivers`) and add your user to the `render` group.
-- **`rocm: no HIP runtime (libamdhip64.so) could be opened` or `rocm: the HIP runtime sees no device`:** install the ROCm 7 or 10 runtime and add your user to the `render` group ([ROCM](docs/ROCM.md)).
 - **`placement: the model does not fit the devices' free memory`:** add GPUs to `--device`, lower `--ctx-size`, or use `--cpu-moe` on a mixture-of-experts model.
-- **`... of type X, which the backend of device N does not support`:** that backend lacks the weight format ([Models](docs/MODELS.md#weight-types)); pick another file of the model.
 - **`serve needs --api-key-file PATH, or --no-auth to serve every client`:** give the server a key file, or `--no-auth` on a machine only you reach.
-- **`http: bind to 127.0.0.1:8080 failed`:** the port is in use; `--port 8081`.
-- Anything else: open an issue with the command, its full output and the first line of `llmx --help`, which names the version.
+- Anything else: open an issue with the command, its full output and the version line ([Troubleshooting](docs/TROUBLESHOOTING.md#reporting-a-problem)).
 
 ## Support
 
@@ -176,6 +172,9 @@ For users:
 - [Precision](docs/DTYPES.md): which `--dtype` to use, what each value runs on each device, and what `int8` gives up.
 - [Faster replies](docs/FASTER-REPLIES.md): drafters, which one fits your model, and how to turn it on.
 - [Images](docs/IMAGES.md): sending images to a model that reads them.
+- [Chat UI](docs/CHAT-UI.md): a browser chat for your server, with reply statistics and a live monitor.
+- [Tuning](docs/TUNING.md): measuring one user and many, and the settings that change speed.
+- [Troubleshooting](docs/TROUBLESHOOTING.md): what a message means and what to do.
 - [CLI](docs/CLI.md): every command and flag.
 - [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
 - [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.
@@ -189,7 +188,7 @@ How each feature works and why it was built that way, the design records:
 - [PRECISION](docs/PRECISION.md): what each part computes in, and `--dtype`.
 - [SPECULATIVE](docs/SPECULATIVE.md): drafting and checkpoints.
 - [VISION](docs/VISION.md): image input.
-- [CHAT-LIVE-METRICS](docs/CHAT-LIVE-METRICS.md): the chat companion's live request metrics.
+- [CHAT-LIVE-METRICS](docs/CHAT-LIVE-METRICS.md): how the chat companion joins live rates to a request.
 - [VULKAN](docs/VULKAN.md) and [ROCM](docs/ROCM.md): the GPU backends.
 - [QWEN35](docs/QWEN35.md) and [QWEN38-FLASH](docs/QWEN38-FLASH.md): the model families; [Q1](docs/Q1.md): Q1_0 files.
 - [ASSETS](docs/ASSETS.md): the models llmx is checked with.

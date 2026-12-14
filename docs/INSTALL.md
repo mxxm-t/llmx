@@ -58,7 +58,7 @@ llmx 0.3.0+g38aa58b5c205 numerics c2487a66583726df
 ```
 
 Run on 2026-12-14 on Windows 10 with the 0.3.0 release files.
-The folder holds `llmx.exe`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and `tools/`, which has the [chat companion](../tools/chat_ui/README.md) and the [health dashboard](../tools/health_dashboard/README.md).
+The folder holds `llmx.exe`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and `tools/`, which has the [chat companion](CHAT-UI.md) and the [health dashboard](../tools/health_dashboard/README.md).
 
 On Linux:
 

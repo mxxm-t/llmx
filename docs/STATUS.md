@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## Outdated claims in the user docs (2026-12-14, branch docs/outdated-claims on main bd8fc268e)
+
+- **Goal:** the docs a user reads say what the code does today, the first step of the user docs rewrite.
+- **Done:** the disk cache's exit is a bound of 20 s or longer, not a duration, in CLI.md and OPERATING.md; DISK-TIER.md says `serve` handles SIGTERM and SIGINT; OPERATING.md gives `--passes`' default as one more than the split's stages, points to API.md for health fields and to CLI.md for `--ubatch`, heads the tensor group paragraph in place of an unlabelled speed figure, moves the full-queue advice from 415 to 503 and quotes the not-adopted line with its ending.
+  KV blocks are 64 tokens on every GPU backend, in CLI.md, KV-CACHE.md, MULTI-DEVICE.md and OPERATING.md.
+  MULTI-DEVICE.md, TENSOR-SPLIT.md, VISION.md and DEEPSEEK4.md open as design records of built features, TENSOR-SPLIT.md says `--tensor-split` is the reference runtime's flag and `--group-width` became `--tensor-width`, CHAT-LIVE-METRICS.md opens with what it does in place of a status line, and MOE-OFFLOAD.md and DISK-TIER.md point users to the how-to first.
+  README.md lists the design records apart from the user pages and says the Windows ROCm zip and the `rocm10` image are out since 0.3.0; API.md's health reply and CLI.md's `--version` example are real output of a CPU run at bd8fc268e.
+- **Left:** `serve --help` still says the `--disk-cache-keep` exit takes 20 s or more (`print_usage`, src/cli/main.cpp), for a CLI change of its own; the user pages of the rewrite follow in their own branches.
+- **Gates:** docs only: the `docs` and `dead-code` components pass on this tree; lands by fast-forward.
+
 ## A walk's own rows through its own slot (2026-12-14, branch perf/q27-own-slot on main bd8fc268e, measured on 858d19dc2)
 
 - **Goal:** take the pushed flag off the walk's end in plain decode at tensor width 4, toward 85 tok/s on Qwen3.8-27B Q8_0 over four MI50s with no drafter.

@@ -1,6 +1,7 @@
 # Tensor split and the staged tensor split
 
-Plan for phases 6 and 7 of [MULTI-DEVICE](MULTI-DEVICE.md), written on 2026-10-03 before any code and open for review.
+The design record of phases 6 and 7 of [MULTI-DEVICE](MULTI-DEVICE.md), the tensor group and the staged tensor split, both built and run with `--tensor-width` ([CLI](CLI.md), Several devices).
+It was written on 2026-10-03, before the code; the sections headed "as built" in section 8 record where building changed it.
 It refines that page's Tensor split section and its Three splits, one placement description with research, a measurement and an order of work.
 It is a separate page because the research, the skew analysis, serving and speculative decoding over a group do not fit inside a section of the multi-device design; MULTI-DEVICE keeps the placement model all splits share and points here.
 
@@ -59,7 +60,7 @@ What must hold, from MULTI-DEVICE's gates and AGENTS.md:
 
 - **Per-op rules** (upstream's meta backend, `ggml/src/ggml-backend-meta.cpp`, weights in `src/llama-model.cpp`): weights AXIS_1 (output rows) for Q, K, V, gate, up, the Qwen3.5 gate and the head; AXIS_0 (input) for the attention output, down and `ssm_out`, whose products come out PARTIAL; norms, embedding and router MIRRORED; KV by whole KV heads; the recurrent projections and state split by heads with Qwen3.5's interleaved V heads segmented at K scale; MoE experts split inside each expert, the reduction delayed past the expert weighting so a MoE block costs one sum.
   Two sums a layer: about 129 a token on the dense Qwen3.6-27B and 81 on Qwen3.6-35B-A3B.
-- **Uneven work:** card shares from `--tensor-split` rounded to whole KV-head groups and quant blocks, the last card taking the remainder; a card can get nothing (Qwen3-235B's 4 KV heads at width 8) and joins the sum with zeros.
+- **Uneven work:** card shares from that runtime's `--tensor-split` flag rounded to whole KV-head groups and quant blocks, the last card taking the remainder; a card can get nothing (Qwen3-235B's 4 KV heads at width 8) and joins the sum with zeros.
 - **The all-reduce** (`ggml/src/ggml-cuda/tp-allreduce.cu`, a port of vLLM's adapted to gfx906): one-shot broadcast of F32 partials by peer stores with flags in fine-grained memory below 32768 to 262144 elements, RCCL in BF16 above; on gfx906 peer stores need fine-grained memory or they sit in the source card's L2 until the kernel ends; the sum `0 + p0 + ... + p(N-1)` is the same on every rank, but the algorithm and the wire precision follow the message size, which grows with the batch, so results depend on the batch and the card count.
 - **Bugs met:** a warp race on the release flag, missing system-scope ordering at the end barrier, a two-shot scatter overrunning a slower peer's region, relaxed atomics giving garbage, and a silent fallback to a slow path from a wrong build flag (`tp-notes/car_audit_findings.md`, commits `093f2a38f`, `6d82eb5f8`, `92607b5d1`).
 - **Measured decode, tg128, Q8_0** (`tp-notes/BENCH_RESULTS.md`): Qwen3-14B 40.7 tok/s on one card, 63.2 / 74.9 / 76.5 at width 2 / 3 / 4, 54.3 at 8 and 30.2 at 10; Qwen3.6-27B 21.0 on one card, 31.8 at width 2, 40.9 at 4 (48.7 to 51.7 later with whole-token graphs), 16.7 at 9.
@@ -553,7 +554,7 @@ The coordinator proposed answers in the shared development log (PROPOSAL re:tens
    No exact mode now; it stays written in 4.4 as the fallback if a gate fails.
 2. **The Vulkan collective:** step 0 runs before it is chosen; flags only with a passing probe and a documented driver or platform contract for cross-device visibility and ordering, otherwise sync files; whether step 3 is built now, or steps 1 and 2 land alone for a later ROCm backend to reuse, is decided on step 0's numbers.
 3. **Width:** at most 4 per group, staged beyond it; head, KV-head, V-head and quant-block legality checked at load; wider groups refused until measured on one root complex.
-4. **Flag:** `--group-width N`.
+4. **Flag:** `--group-width N`, later named `--tensor-width N` (Built on Vulkan now, below).
 5. **MoE:** deferred to step 8, where the routed and the shared expert's partials accumulate into one cleared partial slot before one sum, and width 1 keeps today's order of the two residual adds.
 6. **`runtime.hpp`:** a separate, minimal, move-only split by concern first, with its own gates (byte identity on the CPU and a device, CTest, the hosted run, and code-layout scrutiny of the hot path), so the group's bookkeeping lands in a file of its own.
 7. **The merge gate** is the reference's ROCm tensor split on the same cards, width, models and loads, with its best environment (the user, 2026-10-04; section 8, Built on Vulkan now): single-request decode, prompt speed, server output at 1 to 64 users, and inter-token p99, as measured in section 2.8; beating the layer split or one card is reported but is not the gate. A reference cell not met stays visibly open under the first-support policy of AGENTS.md, with the recovery work (the fast Vulkan transport) named and following at once, never called passed because the layer split is beaten.

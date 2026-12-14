@@ -1,5 +1,7 @@
 # Disk tier
 
+To use the disk cache, see [OPERATING](OPERATING.md) (The disk cache, kept across restarts) and the `--disk-cache-*` flags in [CLI](CLI.md); this page is the design record.
+
 A third tier for the server's saved histories, below the device tier and the host tier ([SPECULATIVE](SPECULATIVE.md), section 2, Host tier; [SERVER](SERVER.md)).
 What host memory can no longer hold goes to a local disk instead of being dropped, so a conversation that comes back after the host tier has filled reads its history from disk in about half a second rather than recomputing it for tens of seconds.
 This page is the plan the tier was built from, kept as agreed; where building changed the design it says so in place (Demotion; Keeping entries across a restart; Entries written as what changed, which replaced the whole copy as the unit on disk), and `docs/STATUS.md` records each step and the figures it was measured with.
@@ -118,7 +120,7 @@ The host tier stays the window of the newest entries and the disk tier keeps wha
 With `--disk-cache-keep`, a restart of the same model on a build of the same numerics (Identity, above) should find the conversations it was serving, the newest included, which until then live only on the devices and in host memory.
 A request a restarted server takes before its disk tier has taken in what the server before kept waits for it, at most `kWaitBound` (15 s) from the server's start, so a turn sent as the server listens reads its history back rather than computing it.
 
-**Clean exit.** Today `serve` has no handler for SIGTERM or SIGINT, so either ends the process at once; the plan adds one (on Windows the console's control events), which makes a clean exit:
+**Clean exit.** `serve` handles SIGTERM and SIGINT, and on Windows the console's control events, with a clean exit:
 1. stop accepting connections and admitting requests;
 2. cancel the requests in flight once their pass has retired, as a cancelled client is today: a request keeps what its earlier turns left in the tiers, and its partial turn is not kept, which the stop says; under `--disk-cache-keep` each job still active, reading a reply again or waiting to, and each request mid-reply, is first parked as a donor at its checkpoint (a job's between passes, a hybrid request's at its prompt's whole blocks), since one that took its conversation's donor over is the only holder of those rows, and each one parked at the stop is said;
 3. with `--disk-cache-keep`, flush (below), then mark the directory kept and unlock it; without it, remove the directory;

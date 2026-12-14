@@ -1,10 +1,10 @@
-# DeepSeek-V4.1-Flash-1017 support (planned, 2026-10-27)
+# DeepSeek-V4.1-Flash-1017 support: design record (2026-10-27)
 
-This page is the plan for running DeepSeek-V4.1-Flash-1017 in llmx (GGUF architecture `deepseek41`).
+This page is the design record for running DeepSeek-V4.1-Flash-1017 in llmx (GGUF architecture `deepseek41`), which is built; the [README](../README.md) model table says which backends run it.
 DeepSeek-V4-Flash (the April and 0731 releases) was dropped from the plan on 2026-11-24 because V4.1 supersedes it; the V4 notes below are history.
 It replaces the plan of 2026-09-26, which the owner decided on that day and which was kept outside the tree; its decisions still hold and are carried in section 1.3, and only what 1017 and llmx's growth since then change is new here.
-The owner decided its questions on 2026-10-27 (section 9); building starts only when the coordinator assigns a developer to its first building step.
-Written by a developer, read at main dd4163407; revised by a developer on 2026-11-04 at main 840b96ec7 for the owner's requirements of that day (section 0), and the coordinator assigned a developer to build it; the reviewer's review of that revision (20:16) folded in by a developer the same day (section 10).
+The owner decided its questions on 2026-10-27 (section 9).
+It was written at main dd4163407 and revised on 2026-11-04 at main 840b96ec7 for the owner's requirements of that day (section 0), with that revision's review folded in the same day (section 10).
 
 ## 0. What the revision of 2026-11-04 changes
 

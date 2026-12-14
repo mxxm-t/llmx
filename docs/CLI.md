@@ -183,7 +183,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 llmx --version
 ```
 
-Print the release, the build identifier and the numerics fingerprint, for example `llmx 0.1.0+g0123456789ab numerics 3fa9c1d2e07b4a15`.
+Print the release, the build identifier and the numerics fingerprint, for example `llmx 0.3.0+gbd8fc268eec5 numerics d4d1aa5a35f57577`.
 The fingerprint changes only when a source that can change a result's bits does (`docs/BUILD.md`, The build identifier).
 It takes nothing after it.
 Tracked changes add `.dirty`; untracked files are excluded.
@@ -696,7 +696,7 @@ Defaults: `127.0.0.1:8080`, 16 sequences, a queue of 64.
 `--max-seqs` is how many requests decode at once, the rest wait in the queue, and past `--max-queue` queued requests a new one is refused with 503.
 Paused requests wait apart and are not counted.
 `--ctx-size` (`-c`) is the most tokens one request may hold, prompt and reply together: at most the model's context, which is its default, and a value past it is refused as the server starts, once the file has been read.
-`--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a Vulkan device).
+`--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
 Without it the pool is every whole block the devices' free memory holds beside the weights, backed whole at load, so no request grows the cache, and it follows their free memory at each start.
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.

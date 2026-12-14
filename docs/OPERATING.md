@@ -21,7 +21,7 @@ On Linux, [docker/compose.yaml](../docker/compose.yaml) runs this server from th
 [README](../README.md#server-and-chat-companion-in-containers) gives the commands; the companion is then at `http://127.0.0.1:8183`.
 
 **Two GPUs as a layer split.**
-The model is split into a first and a second half of its layers, fitted to each device's free memory, and `--passes` defaults to one batch per device of the split so both devices work at once.
+The model is split into a first and a second half of its layers, fitted to each device's free memory, and `--passes` defaults to one more than the split's stages so both devices work at once.
 `--layer-shares 1,1` forces equal halves.
 
 ```
@@ -61,7 +61,8 @@ A request that is already writing its reply keeps writing while a long prompt is
 There is no setting; `service` in `/v1/health` shows each stage's measured and predicted times and the gaps between tokens, and `passes.since_start` the passes of replies and of chunks formed while both waited.
 With nothing writing, a prompt is read at full speed.
 
-Alone, that request writes about 60 tokens a second.
+**Two GPUs as a tensor group.**
+`--tensor-width 2` splits every layer over both devices, so one request decodes faster than on a layer split ([MULTI-DEVICE](MULTI-DEVICE.md)).
 `passes.since_start` in health shows it at work (Reading health, below).
 
 ```
@@ -80,7 +81,7 @@ llmx serve model.gguf --device vulkan:0,vulkan:1 --max-seqs 32 --max-queue 128 -
 ## Reading health
 
 `GET /v1/health` returns groups of numbers; every group that counts things has `now`, what is true at this moment, and `since_start`, counters that only rise from zero when the server starts.
-USAGE (`/v1/health` and `/v1/live`) lists every field with its unit and meaning.
+[API](API.md) (The health reply in full) lists every field with its unit and meaning.
 Look at these five first:
 
 1. `requests.now.queued` against `requests.limits.queued`, and `requests.now.active` against `requests.limits.active`.
@@ -106,11 +107,11 @@ A server that answers `/v1/live` and not `/v1/health` within a long timeout has 
 2. If it is not queued, the prompt is being read.
    A prompt is read in slices of `--ubatch` tokens, beside the other requests' decode rows, so a long prompt takes as many passes as it has slices.
 3. Is the prompt new each time?
-   A request starts from a kept history only for the whole KV blocks its prompt shares with it from the first token on (blocks of 128 tokens on the CPU, 64 on a Vulkan or ROCm device).
+   A request starts from a kept history only for the whole KV blocks its prompt shares with it from the first token on (blocks of 128 tokens on the CPU, 64 on a GPU).
    A client that changes the first part of the prompt every turn (a timestamp or a request id near the top, a system message that varies) shares nothing after the change.
    Send one request twice and read `reused_tokens` in the reply (`timings.cache_n` on the compatible routes); it is 0 when nothing was shared, and `reuse.since_start.forks` rises by one when something was.
 4. After a restart, did the server adopt what the old one kept?
-   The start line `disk cache in DIR, ..., N entries adopted` says how many; a line `a kept directory was not adopted, its X differing from this server's; its N entries, M MiB, computed again where a turn needs them` names what differed and what it costs, among `model`, `numerics`, `compiler`, `flags`, `shaders`, `libm` and `layout`.
+   The start line `disk cache in DIR, ..., N entries adopted` says how many; a line `a kept directory was not adopted, its X differing from this server's; its N entries, M MiB, computed again where a turn needs them; it is kept until its age limit` names what differed and what it costs, among `model`, `numerics`, `compiler`, `flags`, `shaders`, `libm` and `layout`.
    With `--disk-cache-adopt proved` a difference in `numerics`, `compiler`, `flags`, `shaders` or `libm` alone does not stop adoption: the start line then says how many of the entries are another build's, and `reuse.disk.now.unproved` counts them down as conversations come back, but does not fall to zero on its own: a file a path uses in part is not claimed and stays unproved until it ages out.
    `layout` covers the devices, precision, cache types, KV block sizes and placement, so a different `--device`, `--dtype`, `--layer-shares`, `--cache-type-k` or `--cache-type-v` stops adoption.
    A different `--ctx-size`, or a pool below the model's context, changes it only when what a request may hold crosses a point where the server's row classes change, so raising a budget usually keeps the cache, and a pool past the context always does.
@@ -119,7 +120,7 @@ A server that answers `/v1/live` and not `/v1/health` within a long timeout has 
 
 **Generation slows while another request's long prompt is read.**
 A decoding request's row rides the same pass as the prompt slice, and its token comes when that pass has left the last stage, so the longest gap between its tokens is about one pass of `--ubatch` prompt rows.
-A smaller `--ubatch` shortens the gap and reads prompts slower; USAGE (Physical batch) has the measured trade.
+A smaller `--ubatch` shortens the gap and reads prompts slower; [CLI](CLI.md) (Physical batch) gives the flag.
 Check `requests.now.active` to see how many are sharing the pass.
 If `pressure.since_start.stalls` or `pauses` rise too, requests are also waiting for KV room, and the cure is `--kv-tokens`.
 
@@ -134,11 +135,11 @@ A server without `--disk-cache-keep` removes its directory when it exits and the
 
 **The server refuses requests.**
 - 503: the queue is full, or more connections wait with their request not yet with the scheduler than the seats, the queue and 16 more; the body says which.
+  A full queue shows as `requests.now.queued` equal to `requests.limits.queued`.
+  Raise `--max-queue`, raise `--max-seqs` if the devices have the room, or send fewer requests.
 - 408: the request did not arrive within its deadline, 15 s for the head and 30 s plus 4 s a MiB for the body ([SERVER](SERVER.md), Protocol).
 - 401: the request sent no key the server holds; send `Authorization: Bearer KEY` with a key of `--api-key-file`, or start the server with `--no-auth` ([SERVER](SERVER.md), Authentication).
-- 415: under `--no-auth` a request body was not sent as `Content-Type: application/json`.
-  `requests.now.queued` equals `requests.limits.queued`.
-  Raise `--max-queue`, raise `--max-seqs` if the devices have the room, or send fewer requests.
+- 415: under `--no-auth` a request body was not sent as `Content-Type: application/json`; send that header.
 - 413: the prompt plus `max_tokens` is more than what a request may hold (`server.request_tokens`: the smallest of `--ctx-size`, the model's context and the pool), or a prompt sent without `max_tokens` leaves its reply less than an eighth of that; the message gives the prompt's tokens and the limit. For a chat front end that sends the whole conversation every turn and does not trim it, start the server with `--context-overflow shift`: it drops the oldest turns in steps of half the limit, before a reply would run out of room and not only when the prompt overflows, says so in each reply's `context` object and counts it in health (`requests.since_start.shifts`), and the turn that drops them waits for the kept window to be read again.
   Shorten the prompt, lower `max_tokens`, or raise `--ctx-size` up to the model's context.
 - 400: the body is not valid; the reply's `error` names the problem.

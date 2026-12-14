@@ -1,6 +1,7 @@
 # MoE offload: expert homes, a host tier and the host hand-off
 
 A mixture-of-experts model larger than its cards keeps part of its experts in host memory.
+To run one, see [USAGE](USAGE.md) (Large mixture-of-experts models) and [CLI](CLI.md) (Expert offload); this page is the design record.
 This page is the design for doing that at expert granularity with the host's work beside the cards', and the record of the steps built from it.
 It continues `--n-cpu-moe`, which keeps whole layers' experts on the CPU ([MULTI-DEVICE](MULTI-DEVICE.md), Expert tiers; [CLI](CLI.md)), and the device expert cache ([backends-expert_ring](src/backends-expert_ring.md)).
 ROCm is first; the interfaces are the GPU core's, so Vulkan and CUDA follow from the same owners.
@@ -10,7 +11,7 @@ Three parts make one architecture:
 - **Misses beside hits.** A decode step's picks whose home is the host are computed by the CPU while the card computes the rest; the card decides which are which and the host is woken only for a step that has one.
 - **Hand-off at the floor.** Whatever crosses between a card and the host inside a pass is ordered on the device's own queue and costs about one host round trip, 37 us measured, not a host wait for a submission.
 
-Nothing on this page is built yet: every section below the record is a plan, and `docs/STATUS.md` records each step with its figures as it lands.
+The sections headed Planned are not built yet; the others describe what runs today, and `docs/STATUS.md` records each step with its figures.
 
 ## Why: measured 2026-12-11 and 2026-12-12 (record)
 

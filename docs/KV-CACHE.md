@@ -225,7 +225,7 @@ the identity fields are compared before two sequences alias a block.
 
 ## The KV budget (`--kv-tokens`)
 
-`--kv-tokens` is the KV pool's total token budget, shared by every request of a server, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a Vulkan device).
+`--kv-tokens` is the KV pool's total token budget, shared by every request of a server, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
 Without it a server's pool is every whole block the devices' free memory holds beside the weights, a pass's activations, a recurrent state for each of the `--max-seqs` requests, the state checkpoints and an embedded drafter with its first mark; on the CPU, or over devices among which one's free memory is the host's or unknown, it is the model's context, and the start line says why.
 Beside experts on the CPU with a routing profile or `--expert-cache`, the pool first leaves the experts their slots: those that hold 99% of the profile's picks, at most the SIZE, as far as they fit beside a pool of 8192 tokens for each of the `--max-seqs` requests (the model's context where that is fewer) and at least 32768 in all; the pool then takes the rest.
 A server whose prompts are longer than that names its pool with `--kv-tokens`.

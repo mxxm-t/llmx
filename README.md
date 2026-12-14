@@ -11,7 +11,7 @@ It is one program: `llmx pull` needs curl 8.4 or later, and a GPU needs its driv
 ## Quick start
 
 Download the archive for your system from the [releases page](https://github.com/mxxm-t/llmx/releases): `llmx-X.Y.Z-linux-x86_64.tar.gz` (CPU, Vulkan and ROCm) or `llmx-X.Y.Z-windows-x64.zip` (CPU and Vulkan).
-`llmx-X.Y.Z-windows-x64-rocm.zip` (CPU, Vulkan and ROCm on the AMD driver's HIP runtime, experimental) ships from 0.3.0 on; the [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) has the newest build.
+`llmx-X.Y.Z-windows-x64-rocm.zip` (CPU, Vulkan and ROCm on the AMD driver's HIP runtime, experimental) is there too since 0.3.0; the [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) has the newest build.
 The CPU must be x86-64 with AVX2, FMA and F16C: Intel Haswell (2013), AMD Excavator (2015) or later.
 
 On Linux:
@@ -91,10 +91,10 @@ Run `llmx bench --model FILE` to measure your own machine.
 
 ## Install
 
-- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases) and check it against `SHA256SUMS`; the Windows ROCm zip ships from 0.3.0 on.
+- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases) and check it against `SHA256SUMS`; releases since 0.3.0 also hold the Windows ROCm zip.
   The [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) holds the same files built from the newest `main`, unchecked by a release's smoke runs ([RELEASE](docs/RELEASE.md#the-nightly-channel)).
   The Linux binary needs glibc 2.35 or later; GPUs need the Vulkan driver or the ROCm 7 or 10 runtime the system already has.
-- **Docker:** the `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` and `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` images run `llmx`, and `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` the chat companion ([RELEASE](docs/RELEASE.md#the-images)); `X.Y.Z-rocm10`, on the ROCm 10.2 runtime, ships from 0.3.0 on, and `nightly-rocm10` is the newest build. These examples make the API available locally at `http://127.0.0.1:8080/v1`. For clients on other machines, see the [key-file example](docs/RELEASE.md#what-a-release-holds).
+- **Docker:** the `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` and `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` images run `llmx`, and `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` the chat companion ([RELEASE](docs/RELEASE.md#the-images)); `X.Y.Z-rocm10`, on the ROCm 10.2 runtime, is published since 0.3.0, and `nightly-rocm10` is the newest build. These examples make the API available locally at `http://127.0.0.1:8080/v1`. For clients on other machines, see the [key-file example](docs/RELEASE.md#what-a-release-holds).
 
   ```sh
   docker run --rm --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" -v /path/to/models:/models -p 127.0.0.1:8080:8080 \
@@ -245,8 +245,10 @@ For users:
 - [CLI](docs/CLI.md): every command and flag.
 - [OPERATING](docs/OPERATING.md): running a server, reading its health, fixing problems.
 - [API](docs/API.md): the server's HTTP routes, fields, replies and errors.
-- [SERVER](docs/SERVER.md): how the server schedules users, and its cache.
 - [BUILD](docs/BUILD.md): building on each platform; [RELEASE](docs/RELEASE.md): what the downloads and images hold.
+
+How each feature works and why it was built that way, the design records:
+- [SERVER](docs/SERVER.md): how the server schedules users, and its cache.
 - [MULTI-DEVICE](docs/MULTI-DEVICE.md) and [TENSOR-SPLIT](docs/TENSOR-SPLIT.md): running one model on several devices.
 - [PRECISION](docs/PRECISION.md): what each part computes in, and `--dtype`.
 - [SPECULATIVE](docs/SPECULATIVE.md): drafting and checkpoints.

@@ -1,13 +1,7 @@
 # Chat live request metrics
 
-Status: implementation and qualification are complete. CPU byte identity,
-companion/dashboard checks, real runtime-to-companion correlation, the MI50 server
-component and hosted Chat on both operating systems passed. The runtime and Chat workflows passed all
-ten jobs on `2ed3d9c2c`; the optional MI50 real-model section skipped because no
-model fixture was mounted. The feature landed on main in `09da32700` and
-`222388611`. No local preview or production deployment status is asserted here.
-Owner: CHATUI.
-Development base: `431dae029`.
+The chat companion shows, while a reply is being made, the request's phase, its prompt progress and its measured prompt and generation rates.
+This page is the contract between the server and the companion that does it.
 
 ## Contract
 

@@ -1,6 +1,6 @@
 # llmx - Development Status
 
-## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730)
+## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730; landed with land-20261214c by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.
 - **Done:** docs/GPUS.md, docs/SEVERAL-GPUS.md and docs/EXPERT-OFFLOAD.md; every command's output is unedited from runs on one and two MI50s at f9effbcde in the 0.3.0 `rocm7` and `vulkan` images, with Qwen3-14B Q8_0 and Qwen3.5-35B-A3B UD-Q8_K_XL.
@@ -8,10 +8,10 @@
   README.md's Backends and Several devices tables move to the new pages, and README, USAGE, INSTALL, MODELS and SERVING link them.
   The speed figures on the pages were taken while the machine ran other jobs, and the pages say so and quote the 0.3.0 benchmark record for measured speeds.
   Every GPU run was taken again with each container given only the render nodes its card lock held, with the host load and each card's clients logged every 5 s; no other client used the locked cards, and the pages carry those runs.
-- **Left:** the remaining user pages, a few per branch, in the plan's reader order: Precision, Faster replies and Images next.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order: Precision, Faster replies and Images next; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 - **Gates:** docs and the docs check: the `docs` and `dead-code` components pass, the planted faults included; lands by fast-forward after docs/install-first-run-models.
 
-## Install, first run and models user pages (2026-12-14, branch docs/install-first-run-models on docs/serving-pages 2beffb076)
+## Install, first run and models user pages (2026-12-14, branch docs/install-first-run-models on docs/serving-pages 2beffb076; landed with land-20261214c by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.
 - **Done:** docs/INSTALL.md, docs/MODELS.md, and docs/USAGE.md rewritten as the first-run page; the install output is unedited from the 0.3.0 release files on Windows and in an Ubuntu 24.04 container, and the other output and the `error:` lines from CPU runs of Qwen3-0.6B Q8_0 at bd8fc268e on a Ryzen 7 5800X.
@@ -20,29 +20,29 @@
   The USAGE.md sections that MOE-OFFLOAD.md and MULTI-DEVICE.md named are gone, so those pages point to CLI.md.
   The GPU and build commands show real output too: the Docker, Compose and GPU chat lines from the 0.3.0 images and release binary on one MI50, the build lines from CMake builds of bd8fc268e on Linux and Windows, and the GPU error rows from the release files in containers without the devices.
   Running them corrected two claims: `compose down` needs the same two variables as `up`, and without GPUs passed in the messages are the `llvmpipe` and `did not initialise` ones the table now gives.
-- **Left:** the remaining user pages, a few per branch, in the plan's reader order: GPUs, Several GPUs and MoE offload next.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order: GPUs, Several GPUs and MoE offload next; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 - **Gates:** docs and the docs check: the `docs` and `dead-code` components pass, the planted faults included; lands by fast-forward after docs/serving-pages.
 
-## Serving and conversation cache user pages (2026-12-14, branch docs/serving-pages on docs/outdated-claims 247b46d20)
+## Serving and conversation cache user pages (2026-12-14, branch docs/serving-pages on docs/outdated-claims 247b46d20; landed with land-20261214c by fast-forward)
 
 - **Goal:** the first two user pages of the user docs rewrite, in the approved style: what it is for, real commands and output, options, common problems.
 - **Done:** docs/SERVING.md and docs/CONVERSATION-CACHE.md; their example output is unedited from CPU runs of Qwen3-0.6B Q8_0 at bd8fc268e on a Ryzen 7 5800X, and their MI50 figures are from docs/benchmarks/release-0.3.0.md and this file's records of 2026-10-06 and 2026-10-16.
   OPERATING.md and DISK-TIER.md move to docs/design/ as design records, and every link and comment naming them follows; README, USAGE and CLI send users to the new pages.
   The comments edited on their own lines are in files the numerics fingerprint covers, so the fingerprint changes as with any code landing, and no code or line number does.
-- **Left:** the remaining user pages, a few per branch, in the plan's reader order.
+- **Left:** the remaining user pages, a few per branch, in the plan's reader order; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 - **Gates:** docs only, comments in source: the `docs` and `dead-code` components; lands by fast-forward after the branch it stands on, docs/outdated-claims.
 
-## Outdated claims in the user docs (2026-12-14, branch docs/outdated-claims on main bd8fc268e)
+## Outdated claims in the user docs (2026-12-14, branch docs/outdated-claims on main bd8fc268e; landed with land-20261214c by fast-forward)
 
 - **Goal:** the docs a user reads say what the code does today, the first step of the user docs rewrite.
 - **Done:** the disk cache's exit is a bound of 20 s or longer, not a duration, in CLI.md and OPERATING.md; DISK-TIER.md says `serve` handles SIGTERM and SIGINT; OPERATING.md gives `--passes`' default as one more than the split's stages, points to API.md for health fields and to CLI.md for `--ubatch`, heads the tensor group paragraph in place of an unlabelled speed figure, moves the full-queue advice from 415 to 503 and quotes the not-adopted line with its ending.
   KV blocks are 64 tokens on every GPU backend, in CLI.md, KV-CACHE.md, MULTI-DEVICE.md and OPERATING.md.
   MULTI-DEVICE.md, TENSOR-SPLIT.md, VISION.md and DEEPSEEK4.md open as design records of built features, TENSOR-SPLIT.md says `--tensor-split` is the reference runtime's flag and `--group-width` became `--tensor-width`, CHAT-LIVE-METRICS.md opens with what it does in place of a status line, and MOE-OFFLOAD.md and DISK-TIER.md point users to the how-to first.
   README.md lists the design records apart from the user pages and says the Windows ROCm zip and the `rocm10` image are out since 0.3.0; API.md's health reply and CLI.md's `--version` example are real output of a CPU run at bd8fc268e.
-- **Left:** `serve --help` still says the `--disk-cache-keep` exit takes 20 s or more (`print_usage`, src/cli/main.cpp), for a CLI change of its own; the user pages of the rewrite follow in their own branches.
+- **Left:** the user pages of the rewrite follow in their own branches; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 - **Gates:** docs only: the `docs` and `dead-code` components pass on this tree; lands by fast-forward.
 
-## A walk's own rows through its own slot (2026-12-14, branch perf/q27-own-slot on main bd8fc268e, measured on 858d19dc2)
+## A walk's own rows through its own slot (2026-12-14, branch perf/q27-own-slot on main bd8fc268e, measured on 858d19dc2; landed with land-20261214c by fast-forward)
 
 - **Goal:** take the pushed flag off the walk's end in plain decode at tensor width 4, toward 85 tok/s on Qwen3.8-27B Q8_0 over four MI50s with no drafter.
 - **Done:** layer backends, owner `q8_0_half_walk` and the group take (`src/backends/gpu/kernels/int16.gpu`, `kernels/group.h`), no second path.
@@ -54,11 +54,11 @@
   The prompt rate is 1060.7 against 1070.2 at the median with overlapping rounds; prefill does not reach the walk.
   backend-rocm passes on four MI50s; rocm-isa and rocm-isa-loops pass on gfx906 with the updated table, and only the 16 held `1h*p` and `1h*w` builds change.
   Qwen4-35B-A3B Q8_0 at tensor width 2, where `held_push_members` (3) keeps the walk off, gives main's 128 greedy ids after a 269-token and a 1499-token prompt.
-- **Left:** the landing gates of the stack it joins.
+- **Left:** The gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
   Toward 85: removal arms bound hiding the norm's launch under the walk's wait at 86.3 tok/s and adding silu to gate and up at 82.5, 88.7 together; both are kernel work offered on.
 - **Gotchas:** the own-slot store relies on staging being uncached memory; a staging buffer in cached memory would need a fence before the take.
   A block-owned 16-byte push without the tile count lost 3.2% (V3), as D2's push did, so the count stays.
-## Load messages beside the status line (2026-12-14, branch fix/cli-load-output on main bd8fc268e)
+## Load messages beside the status line (2026-12-14, branch fix/cli-load-output on main bd8fc268e; landed with land-20261214c by fast-forward)
 
 - **Goal.** A terminal's default load output is one short line a tensor group, and no load message runs into the live status line.
 - **Cause.** On main a Qwen4-35B-A3B Q8_0 load over two MI50s at tensor width 2 printed `Allocating modeldevice 0: 80 of 230 marked matrices repacked in place`, since the backends, the model and the loader wrote to stderr with `fprintf` past `cli::TransferLine`, which draws its row without a newline; the member order and the group's sum times by transport and form filled about fifteen rows.
@@ -71,7 +71,7 @@
 - **Gates.** Windows MSVC build and CTest 100 of 100 (2 skipped), `dead-code` and `docs` pass; the CPU suite passes 56 of 57 components, and `reference-generator` fails the same way on main's tree on this PC (`HF indexer top-k no longer scores one query after its visible keys`, the installed torch), which no llmx change reaches.
   Qwen3-0.6B Q8_0 on the CPU, greedy 128 tokens raw and `--chat` with `--verbose`: text, ids and stderr identical to main's source (the test commit's build); only the `pp:` and `tg:` times differ.
   Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
-- **Left.** The hosted run at landing.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 
 ## gfx12 routed matrix tile for a prompt's Q4_K expert products (2026-12-13, branch perf/rocm-gfx12-routed-mat-p on main 38342f90c, measured on PR 1068's head ac9732897)
 
@@ -565,7 +565,7 @@
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
-## The split pair: experts in device slots on a layer split (2026-12-13, branch perf/expert-split-pair on main bd8fc268e)
+## The split pair: experts in device slots on a layer split (2026-12-13, branch perf/expert-split-pair on main bd8fc268e; landed with land-20261214c by fast-forward)
 
 - **Goal:** `--cpu-moe` or `--n-cpu-moe` with `--expert-cache` or a routing profile uses the slots of every card of a layer split, and fills them at the load with or without a profile.
 - **Cause:** `fit_footprint` marked every offloaded layer as one whose feed-forward block runs on the host, though slots run it on the device, so the split saw no layer on any device, balanced the other weights alone and could leave the last device without layers.
@@ -597,7 +597,7 @@
   The `--expert-cache` help line and its CLI.md row say the load fills the slots whole layers first; that build passes `cli-output`, `load-progress`, `docs` and `dead-code`.
   At 4d14cb768 the suite passes on one MI50 but for `docs`, run there without a git history, and `moe`, whose expected homes line the test commit now matches; `moe` and `server` pass on one and two MI50s with it.
 - **Trade:** one sequence takes stage rounds now where slots hold fewer than every expert, which on four MI50s read a 17141-token prompt 19% faster with three rounds than with one, and decodes 3 to 6% slower on three cards, since a token crosses three times as often.
-- **Left:** the stack's gates.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 - **Gotchas:** the two halves land together: the split change alone leaves the slots of `--expert-cache` without a profile empty, where four cards read the prompt slower than before (935 against 670 tok/s).
 
 ## Experts without a slot kept in host memory from the load (2026-12-13, branch perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first; landed with land-20261213d by fast-forward)
@@ -2876,6 +2876,60 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261214c (2026-12-14, 12 commits on main 412e7f47b, lands by fast-forward)
+
+**What lands.** In order, each in its block above or in its own record: load messages on their own rows beside the status line (PR 1130), the split pair, whose layer split counts a layer with device expert slots as its device's own and fills the slots whole layers first (PR 1124), a walk's own rows through its own slot (PR 1123), the chat UI's model selector ending a long name with an ellipsis (PR 1125), an MTP draft head over a vocabulary prefix recorded as a null result in `docs/DEVICE-TUNING.md` (PR 1126), 16 outdated claims in the user docs corrected (PR 1127), and the user pages for serving and the conversation cache (PR 1128), for installing, a first run and models (PR 1129), and for GPUs, several GPUs and MoE offload (PR 1131).
+One commit of records follows: `tests/data/known_findings.txt` lists `core::note_detail`, which in a build without ROCm or CUDA only `cli-output` reaches, so the Vulkan job's linked check saw it as kept only by a test.
+Before it, hosted run 49262968473 of 042e6c4a1 failed in that job's "Dead code in the linked binaries" on that finding alone.
+This record is a 13th commit of Markdown only.
+
+**Builds.** The code head is cdaafae01; every rig and Windows gate ran at 042e6c4a1, from which it differs in that one line of `tests/data/known_findings.txt`.
+The timing arms are the stack's 042e6c4a1, main 412e7f47b and a layout control, main with an unused function at the end of `backend_core.hpp`, all built the same way.
+
+**Gates.** Greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| SenseNova-Loop-9B BF16 | one MI50, ROCm | f16 |
+| Qwen3-0.6B Q8_0 | CPU | f16 and f32 |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+| Qwen3.8-27B Q8_0 | four MI50s, tensor width 2 and 4 | int8 |
+
+CTest passes 115 of 115 on ROCm, `rocm-isa` included, and 128 of 128 on Vulkan, and `backend-rocm plan` passes, 80 of the family's 89 rows running with the generic path's bits; the CPU build's CTest and suite pass.
+The suite on ROCm passes as four parts on a card each, every skip listed, but `server`, whose paused-prefill check saw no pause; that check is a known flake on main, and run alone on one MI50 `server` passed twice on the stack and once on main.
+`moe` and `server` pass on two MI50s, `server` passes on `vulkan:0`, and over the tree that lands `dead-code` and `docs` pass on the PC.
+Hosted run 49278225763 of cdaafae01 is the landing gate.
+
+**Windows.** The Windows build at 042e6c4a1 passes CTest 126 of 126, and on the Radeon VII `backend-vulkan`, `server-spec-vulkan`, `vulkan-quantization` and the device suite pass.
+Its CPU suite passes 55 of 57 components: `docs` fails on the in-tree build directory of that machine, and `reference-generator` with main's errors there (`HF indexer top-k no longer scores one query after its visible keys`), as in the previous stack's run.
+
+**Flags.** The stack adds, renames and removes no flag; the help text of `--expert-cache` and `--disk-cache-keep` changes, and `docs/CLI.md` follows it.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/design/OPERATING.md`, `docs/design/DISK-TIER.md`, `docs/EXPERT-OFFLOAD.md`, `docs/SERVER.md`, `README.md` and `CHANGELOG.md`.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated with the control on one timing lane with its own CPUs and other cards' work going on beside them, tok/s, medians of 3 rounds; ids equal across the arms).
+
+| model and cell | devices | pp main / stack | tg main / stack |
+|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt, round x | two, tensor width 2 | 2164.1 / 2170.4 (+0.3%) | 150.26 / 148.90 (-0.9%) |
+| the same, round y | two, tensor width 2 | 2167.9 / 2167.8 (-0.0%) | 148.29 / 148.65 (+0.2%) |
+| the same, 17449-token prompt | two, tensor width 2 | 3133.4 / 3134.0 (+0.0%) | 138.18 / 137.88 (-0.2%) |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | 2434.1 / 2429.6 (-0.2%) | 132.33 / 132.48 (+0.1%) |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1067.9 / 1065.0 (-0.3%) | 78.83 / 79.83 (+1.3%) |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1348.7 / 1348.0 (-0.0%) | 88.41 / 88.38 (-0.0%) |
+| Qwen3.8-Flash-Next UD-Q4_K_XL, `generate`, 8k prompt, 32 tokens, `--cpu-moe --expert-cache 12G` on 4 logical CPUs | four, layer split | 17.86 / 17.61 | 0.91 / 0.71 |
+
+The Flash-Next cell is inside its own control spread and shows neither PR 1124's gain nor a loss.
+Its decode rounds were 0.66, 1.01 and 0.91 tok/s on main, 1.02, 0.46 and 0.71 on the stack and 1.19, 1.13 and 0.91 on the control, which runs main's code; the control's median of 1.13 sits 24% over main's, wider than the gap between the stack and main.
+Its prompt rate was 17.86 on main, 17.61 on the stack and 16.5 to 20.6 on the control.
+Issue 1212 rechecks the cell on a quiet host with more rounds, which the MoE stream's rerun against the reference covers.
+
+The 269-token Qwen4-35B-A3B Q8_0 decode was 0.9% below main in round x, lower in every round, with the control at 150.09.
+A bisect round y added the stack without PR 1123 and did not reproduce it: the stack decoded at 148.71, 143.08 and 148.65, main at 149.31, 147.59 and 148.29, the control at 148.59 and the stack without PR 1123 at 149.22, so it is neither placed on a commit nor explained.
+Over the 6 rounds the stack's median is 148.68 against main's 149.53 (-0.6%), its 143.08 round included, and the control's 149.67; PR 1123 stays in the stack for its own cell's +1.3%, and issue 1169 has stack195's timing round recheck this cell.
 
 ## Landing stack land-20261214b (2026-12-14, 26 commits on main bd8fc268e, lands by fast-forward)
 

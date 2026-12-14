@@ -1909,6 +1909,49 @@ int main(int argc, char** argv) {
             }
     }
     {
+        // A striped sum with the next entry norm over a fake collective of two members is one launch a member under group_sum:0, llmx_group_sum_norm8 for an 8-bit twin and llmx_group_sum_norm16 for a 16-bit one.
+        // --kernels generic refuses it, so the caller's chain runs, and no member launches either build.
+        const size_t rows = 32, width = 4096;
+        for (const Dtype dt : {Dtype::f16, Dtype::int8})
+            for (const bool generic : {false, true}) {
+                FakeGroup g(2);
+                GpuCollective<FakeApi> c(g.members, rows, width, {GroupTransport::peer_writes});
+                std::vector<BufferPtr> held;
+                std::vector<Slice> x;
+                EntryNorm e;
+                const RowRun run[1] = {{rows, rows}};
+                e.eps = 1e-6f, e.runs = {run, 1}, e.dtype = dt;
+                for (GpuBackend<FakeApi>* m : g.members) {
+                    m->profile().striped_norm_from[0] = 1;
+                    static_cast<Backend*>(m)->generic_kernels(generic);
+                    for (const size_t floats : {rows * width, width, rows * width}) held.push_back(m->alloc(floats * sizeof(float), Memory::device));
+                    x.push_back({held[held.size() - 3].get(), 0});
+                    e.w.push_back({held[held.size() - 2].get(), 0});
+                    e.dst.push_back({held.back().get(), 0});
+                }
+                held.push_back(g.members[0]->alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, width, 40), Memory::device));
+                e.readers = {{quant::GGML_TYPE_Q8_0, {held.back().get(), 0}}};
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->take_kernel_paths();
+                fake.watched.clear();
+                fake.watching = true;
+                const bool taken = c.sum_norm(x, rows, width, e);
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                fake.watching = false;
+                std::string got;
+                for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+                size_t records = 0;
+                const std::string fast = dt == Dtype::int8 ? "llmx_group_sum_norm8" : "llmx_group_sum_norm16", what = std::string(dt == Dtype::int8 ? "an 8-bit" : "a 16-bit") + " striped sum with its norm of two members";
+                for (GpuBackend<FakeApi>* m : g.members) {
+                    const KernelPaths record = m->take_kernel_paths();
+                    for (const auto& [p, n] : record.launches) got += "[" + p + " " + std::to_string(n) + "] ";
+                    records += record.took.count("group_sum:0") && record.took.at("group_sum:0") == 1 && record.launches.count("group_sum:0 " + fast) && record.launches.at("group_sum:0 " + fast) == 1;
+                    static_cast<Backend*>(m)->generic_kernels(false);
+                }
+                if (!generic) require(taken && records == 2, what + " takes " + fast + " under group_sum:0 on each: " + got);
+                else require(!taken && got.find("llmx_group_sum_norm") == std::string::npos && got.find('[') == std::string::npos, what + " under --kernels generic is refused, with no row and no launch of either build: " + got);
+            }
+    }
+    {
         // The hyper-connection mix's generic builds and the Q4_K join are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.
         // On a width of whole 1280-wide groups the entry rule mixes: its fusions are rows and --kernels generic runs llmx_hc_entry_row, the rule's one-row build, a row at a time.
         fake.wave = 64, fake.units = 64;

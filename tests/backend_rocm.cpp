@@ -9329,12 +9329,24 @@ void striped_sums() {
                     partials();
                     require(!c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt}), what + "a striped sum below its crossover was taken");
                     std::fill(std::begin(profile.striped_norm_from), std::end(profile.striped_norm_from), 1u);
+                    for (Backend* g : group) (void)rocm_take_launches(*g), (void)g->take_kernel_paths();
                     const bool taken = c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt});
                     require(taken, what + "a striped sum was refused");
                     if (!taken) continue;
+                    // Each member's striped sum is one launch of the build its twin's class picks, under group_sum:0 in the record.
+                    const std::string fast = dt == Dtype::int8 ? "llmx_group_sum_norm8" : "llmx_group_sum_norm16";
+                    for (Backend* g : group) {
+                        const std::map<std::string, size_t> l = rocm_take_launches(*g);
+                        const backend::KernelPaths record = g->take_kernel_paths();
+                        require(l.count(fast) && l.at(fast) == 1 && record.took.count("group_sum:0") && record.took.at("group_sum:0") == 1 && record.launches.count("group_sum:0 " + fast) &&
+                                    record.launches.at("group_sum:0 " + fast) == 1,
+                                what + "a striped sum is one " + fast + " launch a member under group_sum:0 in the record");
+                    }
+                    std::vector<std::vector<float>> striped_x(W), striped_y(W);
                     for (size_t i = 0; i < W; ++i) {
                         Buffer* o = buf(*group[i], poison.data(), nout * rows * 4);
                         const std::vector<float> got = product(i, y[i], o), gx = read(*group[i], *x[i], n), gy = read(*group[i], *y[i], n);
+                        striped_x[i] = gx, striped_y[i] = gy;
                         const std::vector<float> rx = read(*group[i], *xr[i], n), ry = read(*group[i], *yr[i], n);
                         bool stripe = true, off = true;
                         for (size_t e = 0; e < n; ++e) {
@@ -9352,7 +9364,33 @@ void striped_sums() {
                     const std::vector<float> whole = group_sums::oracle(k, false);
                     for (size_t i = 0; i < W; ++i)
                         require(std::memcmp(read(*group[i], *x[i], n).data(), whole.data(), n * sizeof(float)) == 0, what + "a gather left a member's residual not the oracle's");
-                    checks += 2;
+                    // --kernels generic refuses the striped sum, so the chain runs: the sum, then the held norm, with no row in the record and no launch of either build.
+                    // Its residual and norm are the reference's bits whole, so they equal the striped arm's on each stripe, and a product of the norm gives the reference's bits.
+                    for (Backend* g : group) g->generic_kernels(true), (void)rocm_take_launches(*g), (void)g->take_kernel_paths();
+                    for (size_t i = 0; i < W; ++i) group[i]->write(*x[i], 0, k.start.data(), n * sizeof(float)), group[i]->write(*y[i], 0, poison.data(), n * sizeof(float));
+                    partials();
+                    require(!c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt}), what + "under --kernels generic a striped sum was taken");
+                    c->sum_into(xs, rows, width);
+                    for (size_t i = 0; i < W; ++i) {
+                        (void)product(i, x[i], buf(*group[i], poison.data(), nout * rows * 4));
+                        group[i]->rms_norm_rows(ys[i], xs[i], ws[i], rows, width, width, eps, runs);
+                    }
+                    for (size_t i = 0; i < W; ++i) {
+                        Backend& g = *group[i];
+                        Buffer* o = buf(g, poison.data(), nout * rows * 4);
+                        const std::vector<float> got = product(i, y[i], o), gx = read(g, *x[i], n), gy = read(g, *y[i], n);
+                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        const backend::KernelPaths record = g.take_kernel_paths();
+                        require(!l.count("llmx_group_sum_norm8") && !l.count("llmx_group_sum_norm16") && record.took.empty() && record.launches.empty(),
+                                what + "under --kernels generic the chain runs with no row and no llmx_group_sum_norm launch");
+                        bool stripe = true;
+                        for (size_t e = 0; e < n; ++e)
+                            if (e % width % 256 / S == i) stripe = stripe && std::memcmp(&gx[e], &striped_x[i][e], 4) == 0 && std::memcmp(&gy[e], &striped_y[i][e], 4) == 0;
+                        require(stripe && std::memcmp(gx.data(), read(g, *xr[i], n).data(), n * 4) == 0 && std::memcmp(gy.data(), read(g, *yr[i], n).data(), n * 4) == 0 && same(got, want[i]),
+                                what + "under --kernels generic the chain's residual, norm and product are not the striped arm's and the reference's bits");
+                    }
+                    for (Backend* g : group) g->generic_kernels(false);
+                    checks += 3;
                 }
         }
         profile = saved;

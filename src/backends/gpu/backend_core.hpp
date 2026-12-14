@@ -7509,9 +7509,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::index_int_tile, {kAnyT, kAnyT, kAnyT}, {kIndexerScoresInt + 1}, 0, gpu_plan::kFp4Keys | gpu_plan::kFills, gpu_plan::kFp4Keys | gpu_plan::kFills, {}, {kIndexIntDim, kIndexIntDim}},
         {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {kIndexerScoresTile + 1}, 0, gpu_plan::kFills, gpu_plan::kFills},
     };
-    // Q8_0's half-block rows' every chunk of more than kColumns columns in one launch (chunk_columns).
+    // Q8_0's half-block rows' every chunk in one launch past kColumns, from kColumns + 9, the fewest chunk_columns gives a launch.
     static constexpr gpu_plan::Row kColumnRows[] = {
-        {gpu_plan::Pick::columns_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x16y + 1, kHalf8x16yr4 + 1}, 0, 0, 0, {}, {}, {}, {kColumns + 1, ~0ull}},
+        {gpu_plan::Pick::columns_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x16y + 1, kHalf8x16yr4 + 1}, 0, 0, 0, {}, {}, {}, {kColumns + 9, ~0ull}},
     };
     // One row's BF16 projections of a shared input in one launch (matmul_group), then up to three exact projections of F32, BF16 or F16 past one row on the type's column builds, as kExactColRows takes one.
     static constexpr gpu_plan::Row kDenseGroupRows[] = {

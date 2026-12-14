@@ -166,7 +166,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q8_0_half8_16y`<br>`llmx_q8_0_half8_16y_r4` | every group of 16 input rows and a last group of 9 to 15 in one launch | Q8_0 weights, input rows one launch takes from 17 | exact | all |
+| `llmx_q8_0_half8_16y`<br>`llmx_q8_0_half8_16y_r4` | every group of 16 input rows and a last group of 9 to 15 in one launch | Q8_0 weights, input rows one launch takes from 25 | exact | all |
 
 ### Up to three matrices that read the same input (`dense_group`)
 

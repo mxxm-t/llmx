@@ -71,12 +71,13 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
     constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
     constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
-    const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint16_t flags = 0, uint8_t layout = 0) {
+    const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint32_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
     };
     constexpr uint16_t TR = gpu_plan::kTwoRowOutputs, FS = gpu_plan::kFourStepRow, FR = gpu_plan::kFourRowOutputs;
     constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
     constexpr uint16_t CU = gpu_plan::kColumnsUpto;
+    constexpr uint32_t CM = gpu_plan::kCombine, CS = gpu_plan::kConvStore, SH = gpu_plan::kShortRow, SC = gpu_plan::kSlotsCover;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680), c(Q8, A, A, 1, 512, 7680, 1, MO | I8)}, "", ""},
@@ -115,7 +116,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1, 1, SR)}, {c(A, A, A, 1, 1, 1)}, "", ""},
-        {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
+        {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048), c(Q8, A, A, 8, 256, 2048, 1, I8), c(Q8, A, A, 8, 256, 2048, 1, CM)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
         {Op::kv_scores, 0, {c(A, A, A, 32, 128, 1), c(A, A, A, 32, 64, 1)}, {c(A, A, A, 31, 128, 1), c(A, A, A, 32, 129, 1)}, "", ""},
         {Op::attention_tile, 1, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
         {Op::attention_tile, 2, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
@@ -171,6 +172,26 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::dense_group, 3, {c(F16, A, A, 2, 2560, 512, 1, CU), c(F16, A, A, 4, 2560, 512, 1, CU), c(F16, A, A, 33, 2560, 512, 1, CU)},
          {c(F16, A, A, 1, 2560, 512, 1, CU), c(F16, A, A, 2, 2560, 512), c(F16, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
         {Op::routed_tile, 0, {c(Q4K, A, A, 4096, 2048, 512, 2), c(Q4K, A, A, 520, 512, 2048), c(Q4K, A, A, 16, 256, 64, 2), c(Q4K, A, A, 3, 256, 64)}, {c(Q4K, A, A, 4096, 2048, 512, 2, I8), c(Q8, A, A, 4096, 2048, 512, 2)}, "llmx_q4_k_routed_tile16_mat", ""},
+        {Op::routed_rows, 2, {c(Q8, A, A, 8, 1024, 1024, 1, MO), c(Q8, A, A, 8, 1536, 1024, 1, MO), c(Q8, A, A, 8, 2560, 1024, 1, MO)},
+         {c(Q8, A, A, 8, 1600, 1024, 1, MO), c(Q8, A, A, 8, 1024, 1024), c(Q8, A, A, 8, 1024, 1024, 1, MO | I8), c(Q8, A, A, 8, 1024, 1024, 1, MO | CM)}, "", ""},
+        {Op::routed_rows, 3, {c(Q8, A, A, 8, 64, 512, 1, I8 | SH), c(Q8, A, A, 8, 512, 512, 1, I8 | SH)},
+         {c(Q8, A, A, 8, 512, 512, 1, I8), c(Q8, A, A, 8, 544, 512, 1, I8 | SH), c(Q8, A, A, 8, 512, 512, 1, SH), c(Q8, A, A, 8, 512, 512, 1, I8 | SH | CM)}, "", ""},
+        {Op::routed_rows, 4, {c(Q8, A, A, 8, 1024, 1024, 1, MO | CM), c(Q8, A, A, 8, 1536, 1024, 1, MO | CM), c(Q8, A, A, 8, 2560, 1024, 1, MO | CM)},
+         {c(Q8, A, A, 8, 1600, 1024, 1, MO | CM), c(Q8, A, A, 8, 1024, 1024, 1, CM), c(Q8, A, A, 8, 1024, 1024, 1, MO | CM | CS)}, "", ""},
+        {Op::routed_rows, 5, {c(Q8, A, A, 8, 64, 512, 1, I8 | CM | SH), c(Q8, A, A, 8, 1024, 512, 1, I8 | CM | SH)},
+         {c(Q8, A, A, 8, 1088, 512, 1, I8 | CM | SH), c(Q8, A, A, 8, 1056, 512, 1, I8 | CM | SH), c(Q8, A, A, 8, 1024, 512, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1024, 512, 1, CM | SH)}, "", ""},
+        {Op::routed_rows, 6, {c(Q8, A, A, 8, 1024, 2304, 1, MO | CM | CS), c(Q8, A, A, 8, 1536, 2304, 1, MO | CM | CS), c(Q8, A, A, 8, 2560, 2304, 1, MO | CM | CS)},
+         {c(Q8, A, A, 8, 1600, 2304, 1, MO | CM | CS), c(Q8, A, A, 8, 1024, 2304, 1, CM | CS), c(Q8, A, A, 8, 1024, 2304, 1, MO | CS)}, "", ""},
+        {Op::routed_rows, 7, {c(Q8, A, A, 8, 512, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1024, 2304, 1, I8 | CM | CS | SH)},
+         {c(Q8, A, A, 8, 1088, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1056, 2304, 1, I8 | CM | CS | SH), c(Q8, A, A, 8, 1024, 2304, 1, I8 | CS | SH)}, "", ""},
+        {Op::conv_rows, 0, {c(Q8, A, A, 1, 256, 128), c(Q8, A, A, 1, 288, 128, 1, I8)}, {c(Q4K, A, A, 1, 256, 128), c(Q8, A, A, 1, 256, 128, 2)}, "", ""},
+        {Op::routed_glu, 0, {c(Q8, Q8, A, 8, 1280, 2304, 1, I8), c(Q8, Q8, A, 8, 2304, 2304, 1, I8), c(Q8, Q8, A, 8, 3072, 2304, 1, I8)},
+         {c(Q8, Q8, A, 8, 3136, 2304, 1, I8), c(Q8, Q8, A, 8, 1312, 2304, 1, I8), c(Q8, Q4K, A, 8, 1280, 2304, 1, I8)}, "", ""},
+        {Op::routed_glu, 1, {c(Q8, Q8, A, 8, 1280, 2304, 1, MO), c(Q8, Q8, A, 8, 2304, 2304, 1, MO)},
+         {c(Q8, Q8, A, 8, 1024, 2304, 1, MO), c(Q8, Q8, A, 8, 1600, 2304, 1, MO), c(Q8, Q8, A, 8, 1280, 2304), c(Q8, Q4K, A, 8, 1280, 2304, 1, MO)}, "", ""},
+        {Op::route_step, 0, {c(F32, A, A, 1, 2048, 256, 8), c(F32, A, A, 1, 1024, 512, 10)}, {c(F32, A, A, 2, 2048, 256, 8), c(F32, A, A, 1, 2048, 513, 8), c(F32, A, A, 1, 2048, 256, 0), c(Q8, A, A, 1, 2048, 256, 8)}, "", ""},
+        {Op::route_step, 1, {c(BF16, A, A, 1, 2048, 256, 8), c(BF16, A, A, 1, 1024, 512, 10)}, {c(BF16, A, A, 2, 2048, 256, 8), c(BF16, A, A, 1, 2048, 513, 8), c(BF16, A, A, 1, 2048, 256, 257)}, "", ""},
+        {Op::expert_slots, 0, {c(Q8, A, A, 1, 2560, 320, 10, I8 | SC), c(Q8, A, A, 3, 2560, 320, 10, I8 | SC)}, {c(Q8, A, A, 1, 2560, 320, 10, I8), c(Q8, A, A, 1, 2560, 320, 10, SC)}, "", ""},
     };
     return rows;
 }

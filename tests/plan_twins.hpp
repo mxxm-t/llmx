@@ -16,6 +16,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -283,6 +284,127 @@ inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout,
     append(all, read(g, *yb, entries * nout));
     return all;
 }
+// One row's product through `k` experts of `ne` at `dt`, each pick's outputs.
+inline Floats experts(Backend& g, uint32_t type, size_t nin, size_t nout, size_t k, size_t ne, Dtype dt) {
+    std::vector<uint32_t> picks(k);
+    for (size_t i = 0; i < k; ++i) picks[i] = uint32_t(k - 1 - i);
+    const BufferPtr w = held(g, matrix(type, nin, nout * ne, 581)), x = held(g, row_classes::values(nin, 582)), ids = g.alloc(k * 4), y = g.alloc(nout * k * 4);
+    g.write(*ids, 0, picks.data(), k * 4);
+    const RowRun run[1] = {{1, 1}};
+    g.matmul_experts({{{type, {w.get(), 0}}, {y.get(), 0}, nout}}, {x.get(), 0}, nin, 1, {{ids.get(), 0}, {}, k, ne}, {run, 1}, dt);
+    return read(g, *y, nout * k);
+}
+// A decode MoE step of one row without a shared expert: 8 picks of 16 Q8_0 experts of `ff` rows under a sigmoid F32 router, the act a capped SiLU.
+struct Routed {
+    BufferPtr h, router, bias, gate_w, up_w, down_w, zero, scores, ids, weights, gate, up, act, y;
+    std::vector<RowRun> scratch;
+    MoeStep m{};
+};
+inline std::unique_ptr<Routed> routed_step(Backend& g, size_t nin, size_t ff) {
+    const size_t ne = 16, k = 8;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    auto s = std::make_unique<Routed>();
+    s->h = held(g, row_classes::values(nin, 541)), s->router = held(g, row_classes::values(ne * nin, 542)), s->bias = held(g, row_classes::values(ne, 543)), s->zero = held(g, Floats(nin, 0.0f));
+    s->gate_w = held(g, matrix(q8, nin, ne * ff, 544)), s->up_w = held(g, matrix(q8, nin, ne * ff, 545)), s->down_w = held(g, matrix(q8, ff, ne * nin, 546));
+    s->scores = g.alloc(ne * 4), s->ids = g.alloc(k * 4), s->weights = g.alloc(k * 4), s->gate = g.alloc(k * ff * 4), s->up = g.alloc(k * ff * 4), s->act = g.alloc(k * ff * 4), s->y = g.alloc(nin * 4);
+    s->m = MoeStep{Projection{{quant::GGML_TYPE_F32, {s->router.get(), 0}}, {s->scores.get(), 0}, ne}, k, backend::RouteRule::sigmoid({s->bias.get(), 0}, 8.0f, true, 1e-20f), {s->ids.get(), 0},
+                   {s->weights.get(), 0}, Projection{{q8, {s->gate_w.get(), 0}}, {s->gate.get(), 0}, ff}, Projection{{q8, {s->up_w.get(), 0}}, {s->up.get(), 0}, ff}, {q8, {s->down_w.get(), 0}},
+                   {s->act.get(), 0}, nullptr, s->zero.get(), &s->scratch, {4.0f, backend::GluForm::softcap, 25.0f}};
+    return s;
+}
+// That step at `dt`: its act and its output.
+inline Floats glu_step(Backend& g, size_t nin, size_t ff, Dtype dt) {
+    const std::unique_ptr<Routed> s = routed_step(g, nin, ff);
+    const RowRun one[1] = {{1, 1}};
+    g.moe_step(s->m, {s->h.get(), 0}, {s->y.get(), 0}, nin, 1, {one, 1}, dt);
+    Floats all = read(g, *s->act, 8 * ff);
+    append(all, read(g, *s->y, nin));
+    return all;
+}
+// A one-row ring convolution of `channels` read from an empty ring, whose input `x` the product `from` forms, its output added to a row of values: the output, x and the ring.
+inline Floats conv(Backend& g, size_t channels, backend::Slice x, const backend::ConvProduct& from) {
+    const size_t K = 4, R = 5, off = 3;
+    const BufferPtr taps = held(g, row_classes::values(channels * K, 551)), o = held(g, row_classes::values(channels, 552));
+    const std::unique_ptr<backend::StateStorage> st = g.state_alloc(1, 1, backend::StateShape{}, {off + R * channels});
+    backend::DepthwiseConv d;
+    d.w = {taps.get(), 0}, d.channels = channels, d.taps = K, d.residual_from = backend::ConvResidual::input, d.divisor = 2.0f;
+    d.history = backend::ConvHistory::ring, d.ring_offset = off, d.ring_rows = R, d.accumulate = true;
+    const backend::StateView v{st.get(), 0, 0, 0, 1};
+    g.depthwise_conv({{{o.get(), 0}, x, d, from}}, 0, &v, 1);
+    Floats all = read(g, *o, channels);
+    append(all, read(g, *x.buffer, channels, x.offset)), append(all, read(g, st->layer(0), st->layer(0).size() / 4));
+    return all;
+}
+// The convolution of a Q8_0 product of 128 outputs at `dt`.
+inline Floats conv_product(Backend& g, size_t nin, Dtype dt) {
+    const BufferPtr w = held(g, matrix(quant::GGML_TYPE_Q8_0, nin, 128, 561)), x = held(g, row_classes::values(nin, 562)), y = g.alloc(128 * 4);
+    return conv(g, 128, {y.get(), 0}, {{quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, {}, dt});
+}
+// The convolution of routed_step's output at `dt`.
+inline Floats conv_step(Backend& g, size_t ff, size_t nin, Dtype dt) {
+    const std::unique_ptr<Routed> s = routed_step(g, nin, ff);
+    const RowRun one[1] = {{1, 1}};
+    backend::ConvProduct p;
+    p.y = {s->y.get(), 0}, p.nin = nin, p.runs = {one, 1}, p.dtype = dt, p.step = &s->m, p.h = {s->h.get(), 0};
+    return conv(g, nin, p.y, p);
+}
+// One row's router of `type` over `ne` experts picking `k` by sigmoid: the scores, the picks and their weights.
+inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k) {
+    const BufferPtr router = held(g, matrix(type, nin, ne, 571)), bias = held(g, row_classes::values(ne, 572)), h = held(g, row_classes::values(nin, 573));
+    const BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4);
+    MoeStep m{};
+    m.router = Projection{{type, {router.get(), 0}}, {scores.get(), 0}, ne}, m.k = k, m.rule = backend::RouteRule::sigmoid({bias.get(), 0}, 8.0f, true, 1e-20f);
+    m.ids = {ids.get(), 0}, m.weights = {weights.get(), 0};
+    const RowRun one[1] = {{1, 1}};
+    g.moe_router(m, {h.get(), 0}, nin, 1, {one, 1});
+    Floats all = read(g, *scores, ne);
+    append(all, read(g, *ids, k)), append(all, read(g, *weights, k));
+    return all;
+}
+// An expert cache's int8 step of `rows` rows under step()'s routing, 10 picks among the first 24 of 512 experts: `loaded` of the 24 in its 24 slots, expected to find every pick in one at `cover` (ExpertSlots::cover).
+inline Floats slots_step(Backend& g, size_t rows, size_t loaded, double cover) {
+    const size_t nin = 2560, ne = 512, k = 10, ff = 320, few = 24, entries = rows * k;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
+    const Floats h = row_classes::values(rows * nin, 591);
+    double hh = 0;
+    for (size_t i = 0; i < nin; ++i) hh += double(h[i]) * h[i];
+    Floats router(ne * nin);
+    for (size_t e = 0; e < ne; ++e)
+        for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h[i] * (e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0) / hh);
+    backend::ExpertSlots slots;
+    slots.slots = few, slots.n_expert = ne, slots.cover = cover;
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    Bytes host[3];
+    BufferPtr dst[3];
+    std::vector<uint32_t> words(slots.words(), 0);
+    for (int i = 0; i < 3; ++i) {
+        const Bytes m = i < 2 ? matrix(q8, nin, few * ff, 592 + uint32_t(i)) : matrix(q8, ff, few * nin, 594);
+        host[i].assign(ne * stride[i], 0);
+        std::memcpy(host[i].data(), m.data(), m.size());
+        dst[i] = g.alloc(few * stride[i]);
+        slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i];
+    }
+    for (size_t e = 0; e < loaded; ++e) {
+        const size_t at = few - 1 - e;
+        words[1 + e] = uint32_t(at) + 1, words[slots.owner_at() + at] = uint32_t(e) + 1;
+        for (int i = 0; i < 3; ++i) g.write(*dst[i], at * stride[i], host[i].data() + e * stride[i], stride[i]);
+    }
+    const BufferPtr state = g.alloc(words.size() * 4);
+    g.write(*state, 0, words.data(), words.size() * 4);
+    slots.state = {state.get(), 0}, slots.state_owner = state;
+    const BufferPtr hb = held(g, h), zero = held(g, Floats(nin, 0.0f)), rb = held(g, router), gb = held(g, row_classes::values(nin, 595, 0.01f));
+    const BufferPtr sg = held(g, matrix(q8, nin, ff, 596)), su = held(g, matrix(q8, nin, ff, 597)), sd = held(g, matrix(q8, ff, nin, 598));
+    const BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4), gate = g.alloc(entries * ff * 4), up = g.alloc(entries * ff * 4), act = g.alloc(entries * ff * 4);
+    const BufferPtr sgate = g.alloc(rows * ff * 4), sup = g.alloc(rows * ff * 4), sact = g.alloc(rows * ff * 4), rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
+    std::vector<RowRun> scratch;
+    const RowRun decode[1] = {{rows, 1}};
+    MoeShared sh{Projection{{q8, {sg.get(), 0}}, {sgate.get(), 0}, ff}, Projection{{q8, {su.get(), 0}}, {sup.get(), 0}, ff}, {q8, {sd.get(), 0}}, {sact.get(), 0}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+    MoeStep m{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+              Projection{{q8, {dst[0].get(), 0}}, {gate.get(), 0}, ff}, Projection{{q8, {dst[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch};
+    m.slots = &slots;
+    g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+    return read(g, *y, rows * nin);
+}
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
 inline Floats attention(Backend& g, size_t dim) {
     const size_t hist = 200, rows = 300;
@@ -340,8 +462,28 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::dense_group: return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32); });
         case Op::exact_columns:
             return within_columns(h, c, [&] { return t == quant::GGML_TYPE_F8_E4M3 ? f8_product(g, nin, nout, rows) : product(g, t, nin, nout, rows, 1, Dtype::f32, false); });
-        // An int8 row's experts are 8 of 64, which the grouped builds leave to a launch an entry.
-        case Op::routed_rows: return c.flags & gpu_plan::kInt8 ? experts_sum(g, t, nin, nout, rows, 64, Dtype::int8) : experts_sum(g, t, nin, nout, rows);
+        // An int8 row's experts are 8 of 64, which the grouped builds leave to a launch an entry; many outputs scale with the compute units as rows_place's.
+        // A walk or a short int8 row runs a product alone, a row that adds and rows 0 and 1 a weighted sum (matmul_experts_add), and a row whose sum a convolution reads a whole step with its convolution.
+        case Op::routed_rows: {
+            const bool int8 = c.flags & gpu_plan::kInt8;
+            const Dtype dt = int8 ? Dtype::int8 : Dtype::f16;
+            const size_t outs = c.flags & gpu_plan::kManyOutputs ? nout * compute_units / 60 : nout, ne = int8 ? 64 : rows;
+            if (c.flags & gpu_plan::kConvStore) return conv_step(g, nin, nout, dt);
+            if (c.flags & (gpu_plan::kManyOutputs | gpu_plan::kShortRow) && !(c.flags & gpu_plan::kCombine)) return experts(g, t, nin, outs, rows, ne, dt);
+            return experts_sum(g, t, nin, outs, rows, ne, dt);
+        }
+        case Op::conv_rows: return conv_product(g, nin, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
+        // The call's outputs are the gate's and the up's rows.
+        case Op::routed_glu: return glu_step(g, nin, nout / 2, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
+        case Op::route_step: return route(g, t, nin, nout, c.cols);
+        // A cache expected to find every pick serves a step from its slots and gives back one with half its experts in them; the lookup needs the fused step's 64-lane wave.
+        case Op::expert_slots: {
+            if (h.caps.subgroup_size != 64) return {};
+            if (!(c.flags & gpu_plan::kSlotsCover)) return slots_step(g, rows, 24, 0.9);
+            Floats all = slots_step(g, rows, 24, 1.0);
+            append(all, slots_step(g, rows, 12, 1.0));
+            return all;
+        }
         // A one-column int8 half-block row wants whole pairs of blocks.
         case Op::rows_half:
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);

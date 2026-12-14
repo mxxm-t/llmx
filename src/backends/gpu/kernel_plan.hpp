@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -87,6 +87,12 @@ enum class Pick : uint8_t {
     mxfp4_quad,
     column_builds,
     routed_mat_tile,
+    q8_conv,
+    q8_walk_add,
+    q8_add_conv,
+    q8_walk_glu,
+    route_fused,
+    expert_look,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
@@ -105,6 +111,13 @@ enum : uint16_t { kTwoRowOutputs = 256, kFourStepRow = 512 };
 enum : uint16_t { kFourRowOutputs = 2048 };
 // An exact call of 2 to the profile's exact_cols_upto input rows, which the column builds take (DeviceProfile::exact_on_columns).
 enum : uint16_t { kColumnsUpto = 4096 };
+// A routed call that adds its entries' weighted sum in its launch (walk_combine), and one whose sum a ring convolution reads in its store.
+enum : uint32_t { kCombine = 1u << 13, kConvStore = 1u << 14 };
+// An int8 half-block routed call of fewer blocks than a wave has lanes.
+enum : uint32_t { kShortRow = 1u << 15 };
+// An expert cache's step expected to find every pick in a slot kLookCover of the time, cover to the power of its picks (ExpertSlots::cover).
+enum : uint32_t { kSlotsCover = 1u << 16 };
+constexpr double kLookCover = 0.75;
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;
 
@@ -112,7 +125,7 @@ constexpr int kAnyType = -1, kMixedTypes = -2;
 struct Call {
     int types[3] = {kAnyType, kAnyType, kAnyType};
     unsigned long long rows = 1, nin = 1, nout = 1, cols = 1;
-    uint16_t flags = 0;
+    uint32_t flags = 0;
     uint8_t layout = 0;
 };
 // One row: a pick, the types and flags it takes, the kernels (each id plus one, 0 for none) and backend properties it needs, spans of the call's numbers, tier, further rule, layout read and budget.
@@ -122,7 +135,7 @@ struct Row {
     int types[3];
     uint16_t need_kernels[8];
     uint8_t needs;
-    uint16_t flags_mask, flags_want;
+    uint32_t flags_mask, flags_want;
     Span rows, nin, nout, cols, weights, outputs;
     Tier tier = Tier::bits;
     bool (*also)(const Call&) = nullptr;

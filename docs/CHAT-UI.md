@@ -92,7 +92,7 @@ Owner workspace. Conversation data stays in the configured data directory.
 
 Run on 2026-12-14 on Linux in the `python:3.12-slim` image.
 The companion has no HTTPS of its own: put a reverse proxy in front of it that serves `https://chat.example.com`, passes the browser's `Host` header and does not buffer `/api/runs/*/events` and `/api/monitor/stream`.
-Everyone with the password shares one workspace, its conversations and its tools; there are no user accounts.
+Everyone with the password shares one workspace, its conversations and its tools; for separate logins, give `--accounts-file` in place of `--password-file` ([README](../tools/chat_ui/README.md#multi-user-accounts)).
 Ten failed logins in a minute from one address block it until they expire.
 
 ## Options
@@ -104,7 +104,8 @@ Ten failed logins in a minute from one address block it until they expire.
 | `--data-dir PATH` | `~/.llmx-chat` | Keep the conversations elsewhere. Back up the whole folder with the companion stopped. |
 | `--host H`, `--port N` | `127.0.0.1`, `8183` | Another port, or other machines with the two flags below. |
 | `--password-file PATH` | none | Needed for any `--host` other than loopback. |
-| `--public-origin URL` | none | Needed with `--password-file`: the `https://` address the browser uses. |
+| `--accounts-file PATH` | none | Separate logins for an owner and up to 31 members, in place of `--password-file` ([README](../tools/chat_ui/README.md#multi-user-accounts)). |
+| `--public-origin URL` | none | Needed with `--password-file` or `--accounts-file`: the `https://` address the browser uses. |
 | `--tools PATH` | none | Tools from MCP servers ([README](../tools/chat_ui/README.md#tools)). |
 | `--sandbox-image IMAGE`, `--sandbox-docker-host URL` | none | Running workspace commands in a container ([README](../tools/chat_ui/README.md#code-and-workspace)). |
 
@@ -114,7 +115,7 @@ Two companions must not share one `--data-dir`.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `server.py: error: Non-loopback listening needs --password-file and --public-origin`, after the usage lines | `--host` is not loopback, and the password or the address is missing. | Give both (Open it to other machines, above), or leave `--host` out. |
+| `server.py: error: Non-loopback listening needs --password-file or --accounts-file, and --public-origin`, after the usage lines | `--host` is not loopback, and the password or the address is missing. | Give both (Open it to other machines, above), or leave `--host` out. |
 | `server.py: error: Use an owner password of 12 to 1024 characters` | The password file holds a shorter or longer password. | Write a longer one, as above. |
 | `Unavailable` at the top right, in place of `Connected` | The companion cannot reach the server. | Check `--upstream`: the server must be running, and its start line names its address. |
 | A saved conversation's model is marked unavailable | The server now runs another model. | Choose the model the server runs, or start a server with the old one. |

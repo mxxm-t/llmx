@@ -1,52 +1,51 @@
 # llmx - Development Status
 
-## Chat UI, tuning and troubleshooting user pages (2026-12-14, branch docs/chat-tuning-troubleshooting on docs/precision-replies-images 26aeebd23)
+## Chat UI, tuning and troubleshooting user pages (2026-12-14, branch docs/chat-tuning-troubleshooting on docs/precision-replies-images 26aeebd23; landed with land-20261215 by fast-forward)
 
 - **Goal:** the last three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: Chat UI, Tuning and Troubleshooting.
 - **Done:** docs/CHAT-UI.md, with the companion's unedited start output on Windows and in the python:3.12-slim image, and four unedited screenshots under docs/images/ of Qwen4-35B-A3B Q8_0 on two MI50s; the copy-task images are labelled the best case for lookup drafting.
 - **Done:** docs/TUNING.md, with unedited `bench`, `generate` and `tools/server_load.py` output from the CPU at 0.3.0+gcdaafae01e58 and from one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 rocm7 image, the container given only its card lock's render node, apart from the table rounds (bd8fc268e) and the `server_load.py` runs (f9effbcde), which are to be taken again.
 - **Done:** docs/TROUBLESHOOTING.md gathers every user page's common problems by stage; README's Something went wrong keeps three and links it, and README, INSTALL.md, SERVING.md and CONTRIBUTING.md link the new pages.
-- **Left:** nothing; the branch lands after docs/precision-replies-images.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gates:** docs only plus the docs check: the `docs` and `dead-code` components; lands by fast-forward after docs/precision-replies-images.
 
-## Precision, faster replies and images user pages (2026-12-14, branch docs/precision-replies-images on docs/gpu-pages d00cba538)
+## Precision, faster replies and images user pages (2026-12-14, branch docs/precision-replies-images on docs/gpu-pages d00cba538; landed with land-20261215 by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: Precision, Faster replies and Images.
 - **Done:** docs/DTYPES.md, the Precision page, with unedited output from the CPU at bd8fc268e and one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 images, apart from the Vulkan `int8` row of the speed table, which f9effbcde produced; README's `--dtype` table moves there, and the docs check's `readme` reads it from there, its planted fault included.
 - **Done:** docs/FASTER-REPLIES.md and docs/IMAGES.md, with unedited output from the CPU at bd8fc268e and from one MI50 at 0.3.0+g042e6c4a1824 in the 0.3.0 rocm7 image, each container given only its card lock's render node, apart from the tables' other rows, which f9effbcde produced and are to be taken again; SPECULATIVE.md and VISION.md stay the design records and point to them, and README.md, MODELS.md, USAGE.md and SERVING.md link them.
-- **Left:** nothing; the branch lands after docs/gpu-pages.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gates:** docs only plus the docs check: the `docs` and `dead-code` components; lands by fast-forward after docs/gpu-pages.
 
-## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730)
-## Compaction feedback and ordered recall (2026-12-14)
+## Compaction feedback and ordered recall (2026-12-14; landed with land-20261215 by fast-forward)
 
 - **Goal.** Make generation visible and retrieve the first or last matching exchange on request.
 - **Done.** The review shows a progress ring while the model writes. Search order is separate from the phrase. Tests cover literal terms and final replies across tool calls. With order before the keyword and an example, Qwen3-0.6B Q8_0 chose and quoted the first and last poem and recipe in four local CPU trials.
-- **Left.** Review the integration with the comparison and history tool.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** Only the original saved branch may supply excerpts. The summary can be stopped.
 
-## Compaction token comparison (2026-12-14)
+## Compaction token comparison (2026-12-14; landed with land-20261215 by fast-forward)
 
 - **Goal.** Show the rendered token counts before and after compaction with the percentage change.
 - **Done.** The tokenizer counts both prompts in review, reuses the original count on edits and supports a later comparison on demand. With Qwen3-0.6B the same three synthetic comparisons agreed before and after saving. No generation runs were created by the counts.
-- **Left.** Review the integrated Chat changes with the source search dependency.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** Depends on the compacted conversation link in c863a4246. A smaller prompt makes room for messages. It does not evict cached entries.
 
-## Search the source of a compacted chat (2026-12-14)
+## Search the source of a compacted chat (2026-12-14; landed with land-20261215 by fast-forward)
 
 - **Goal.** Let a user opt in to retrieving short excerpts from the saved branch that was summarized.
 - **Done.** The source leaf is pinned. The opt-in tool returns short excerpts of visible messages from that branch alone. The two initial engine checks failed on the base. The updated engine, server, store and focused browser checks passed (82 tests).
-- **Left.** Review the combined preview before landing.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** Depends on the compacted conversation link in 56313d455. No automatic access to other chats, later turns or attachments.
 
-## Chat live indicator (issue 1173, 2026-12-14)
+## Chat live indicator (issue 1173, 2026-12-14; landed with land-20261215 by fast-forward)
 
 - **Goal.** Align the live status with the reply on wide screens and keep narrow screens flush.
 - **Done.** Chrome showed a 104 px offset in the wide transcript. The shared speaker inset passed the wide and mobile checks within one pixel.
-- **Left.** Include in the companion review and landing checks.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** The layout depends on the transcript width, which changes when a side panel opens.
 
-## Private owner stack and optional Search (2026-12-14, feat/xdev-chat-stack-dec14)
+## Private owner stack and optional Search (2026-12-14, feat/xdev-chat-stack-dec14; landed with land-20261215 by fast-forward)
 
 - **Goal:** Start Chat, Monitor and llmx from a model path with private services and generated credentials. Provide search through the existing HTTP tool interface.
 - **Done:** Confirmed the companion requires an HTTPS origin and a password on a non-loopback listener. Reviewed the local image, video and reverse search tools.
@@ -55,33 +54,33 @@
 - **Live:** Vulkan served a Qwen3 reply. Image and video search returned three links each. Web engines timed out on the first cold query. Distinguish incomplete searches from an empty result and check reverse search separately.
 - **Checked:** On Linux with one scheduled MI50, the six-service stack served a Qwen3 reply on Vulkan and returned three valid links each for a real web, image and video query. All three reported partial engine failures. The run mounted Chat from this branch in a release image, restricted the model to one GPU and capped service memory. The hosted Chat job has no GPU or search provider.
 - **Checked:** With the Chat account changes from 3065d26c8, an isolated Compose run verified three logins. The owner and one member granted Search saw its three read-only tools. A second member saw none. Member monitoring and cross-account requests were denied.
-- **Left:** Account mode depends on the Chat account branch. Check the combined release images when landing.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** Search hits are not a page reader. Sending an attached photo needs separate permission and browser support.
 
-## Chat accounts (2026-12-14, branch feat/xdev-accounts-dec14 on main bd8fc268e)
+## Chat accounts (2026-12-14, branch feat/xdev-accounts-dec14 on main bd8fc268e; landed with land-20261215 by fast-forward)
 
 - **Goal.** Support operator-managed Chat logins with private conversations, temporary chats, workspaces and basic permissions.
 - **Done.** Added account-scoped HTTP routes and browser storage, per-account databases and workspaces, member tool permissions, and a startup binding that preserves the existing owner's data. Local HTTP tests cover concurrent sessions, permissions, revoked streams and stale requests. Windows Chrome covers sign-in and the two-tab account change. The Chat workspace workflow discovers these checks on Windows and Linux.
-- **Left.** Review and run the applicable checks at the integrated head before landing.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** Monitoring, companion feature installation, raw SQLite restore and sandbox execution are owner operations. A member can use explicitly granted read-only MCP tools. The companion retains one collector and shares the upstream model connection settings.
 
-## Chat thinking controls (2026-12-14, branch feat/xdev-thinking-dec14 on main bd8fc268e)
+## Chat thinking controls (2026-12-14, branch feat/xdev-thinking-dec14 on main bd8fc268e; landed with land-20261215 by fast-forward)
 
 - **Goal.** Expose thinking controls the selected llmx template supports in Conversation settings.
 - **Done.** Conversation settings now offer Server default and thinking options verified through the loaded llmx template's token output. The companion checks explicit overrides before storing a new turn. Its existing request builder carries the choice through regeneration, tool continuations and reply-cap retries.
 - **Checks.** Windows companion server tests (32), engine tests (28) and the dedicated narrow Chrome check passed. The browser check covers lazy discovery, default and explicit requests, and selection restored after reload.
-- **Left.** Integration and the scoped landing checks on the combined Chat branch.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** The catalogue has no template capabilities. Discovery uses a fixed sample, caches by model ID and server start time, and omits unconfirmed and redundant values.
 
-## Chat reconnects during model startup (2026-12-14, fix/xdev-chat-reconnect-dec14)
+## Chat reconnects during model startup (2026-12-14, fix/xdev-chat-reconnect-dec14; landed with land-20261215 by fast-forward)
 
 - **Goal:** Let a signed-in user prepare a draft before the model is ready and send it without reloading.
 - **Done:** Confirmed the live stack returns HTTP 503 for models while llmx fits the model.
 - **Checked:** The focused browser test failed before the change and passed on both the branch and the combined preview after it. Chrome also kept a draft through a real Qwen3-0.6B CPU startup with a password and an API key.
-- **Left:** Review the combined changes and run landing checks.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** Keep the draft and saved model choice. Do not retry sending a prompt or replace an unrelated error.
 
-## Chat request context meter (2026-12-14, branch feat/xdev-chat-context-dec14 on bd8fc268e)
+## Chat request context meter (2026-12-14, branch feat/xdev-chat-context-dec14 on bd8fc268e; landed with land-20261215 by fast-forward)
 
 - **Goal.** Put the active branch's live and final context counts beside the Chat composer, with accessible details for the usage and any server-reported shift.
 - **Done.** Added the composer ring and its keyboard, pointer and touch disclosure. It reads the current request from the shared Monitor stream and the final counts from the saved model call, checking the request and model before displaying them.
@@ -91,110 +90,110 @@
 - **Statistics.** The reply panel, copy action and branch totals use the same live report as the ring. In Chrome on Qwen3-0.6B they showed 18, then 85, then 160 generated tokens with 209 prompt tokens. No additional poll or stored usage record.
 - **Checks.** Browser tests passed on this branch and the combined preview with the companion styling. The focused test passed again after sharing the token field list.
 - **Freshness.** Chrome reproduced 75 processed tokens from a minute-old sample in the run caption after the ring had discarded it. Both use the same model and sample age check now. The combined preview passed the context and startup checks.
-- **Left.** Coordinate review and the final landing checks.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** The reply's context object describes one model request, including the last part of a shifted reply. An in-flight call can leave a preceding report visible. A completed call without usable context or known model provenance shows Unavailable.
 
-## Chat context compaction (2026-12-14, branch feat/xdev-compact-context-int on 5957e55e0)
+## Chat context compaction (2026-12-14, branch feat/xdev-compact-context-int on 5957e55e0; landed with land-20261215 by fast-forward)
 
 - **Goal.** Summarize earlier text on the selected branch, keep the recent exchange verbatim, and start a saved conversation through Review summary or Compact now. Keep the source and its drafts intact.
 - **Done.** The companion generates a draft in a tools-off temporary conversation. Review summary opens an editor, and Compact now saves a completed, shorter result directly. Both preserve the recent visible text and source conversation. The Windows Chrome fixture checks both modes, exact upstream history, context refusal, stop and retry, source navigation after reload, stale and deleted sources, temporary and short-chat guards, and light and dark layout at 320 px. The Chat workspace workflow runs the fixture.
 - **Checked.** In a local Qwen3-0.6B CPU conversation, the note shortened 2334 characters to 85. The next reply identified the correct reviewer from the verbatim exchange. Returning to the original restored the source. Summary accuracy depends on the selected model.
-- **Left.** This branch depends on the context meter. Verify the integrated Chat changes at the landing head.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** The model uses earlier completed user and assistant text. There is a manual fallback if a summary fails, and tools start off in the saved copy. The model server owns its caches.
 
-## Kernel plan rows for the ring convolution's builds (2026-12-14, branch kplan/conv-ring on kplan/rope-kv 2dfce9ac3)
+## Kernel plan rows for the ring convolution's builds (2026-12-14, branch kplan/conv-ring on kplan/rope-kv 2dfce9ac3; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 8 (#39): `llmx_conv_ring_sum`, `llmx_conv_ring_mix4` and `llmx_conv_ring_parts` are chosen by rows of a new op `conv_ring`, so `--kernels generic` runs the sum as its own launch, `llmx_conv_ring` and `query_mix`, and the record of the paths names the rows (ruling on #1183).
 - **Done:** a call's rows are the longest view, its width the channels, its outputs the mix's queries or 0 and its columns the views. Row `conv_ring:0` (pick `ring_sum`, call flag `kWholeSum`, outputs 0) takes a pending whole sum; `conv_ring:1` (pick `ring_mix`) one row of one view with a mix, which takes the sum too where `conv_ring:0` took it; `conv_ring:2` (pick `ring_parts`) views of `kConvPartsFrom` rows or more without the flag. Alignment, coverage, residency, posts, the KV write and in-place items stay the call site's conditions. A member asks its collective to hold sums whole (`conv_sums_`) only where `conv_ring:0` is live, and `plan_rows` clears it otherwise, so under `--kernels generic` the collective takes no whole fold and the chain runs; on the base it still launched `llmx_conv_ring_sum`. A pending whole sum whose grid is not resident is the fallback `conv_resident`, said once. `llmx_conv_ring_mix4` runs `conv_ring_body` and then `query_mix_held` of the item count as `llmx_conv_ring` and `llmx_query_mix` do apart, so all three rows are of the family's bits. plan_twins runs `conv_ring:1` and `:2`; `conv_ring:0`'s twin needs a collective, so its line names backend-rocm `conv_sums` (`FastPath::group`) and plan_twins holds only that one backend takes no call under it. tests/data/kernel_ops.txt names the op, picks and flag and drops the form line, its known_findings line goes, and docs/KERNELS.md is regenerated.
-- **Left:** nothing; #1183's item 10, the collective told at join rather than taught by a first unfused convolution, is #1184.
+- **Left:** nothing; #1183's item 10, the collective told at join rather than taught by a first unfused convolution, is #1184. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+g259898819c9a (the head differs from it in tests/data/rocm_rows.tsv alone) against the base 2dfce9ac3 and a layout control with a dead check at the head of `conv_ring`: ROCm, Vulkan and CUDA builds have 0 errors, and a Windows MSVC Vulkan build has 0 errors and passes gpu-core; tests/data/rocm_rows.tsv is written by rocm-isa from an all-targets ROCm build and its check has 0 FAIL lines; gpu-core and backend-rocm pass on two MI50s with 0 FAIL lines, while the test commit on the base fails gpu-core's 8 new selection cases and backend-rocm `collective` on only the record and `--kernels generic` checks of `conv_sums` (408 lines); on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 the default records `conv_ring:0` 318, `:1` 252 and `:2` 384 took with no fallback and `--kernels generic` records nothing and launches `llmx_group_sum`, `llmx_conv_ring` and `llmx_query_mix` alone, and greedy ids equal the base's in both modes; the default's remaining `llmx_conv_ring` is the k and v call, two items with post steps written in place, `llmx_group_sum` the sums no convolution reads, and `llmx_query_mix` the mixes of more than 4 items. Timing over 3 rounds rotated over the base, the control and the head on two MI50s, medians head against base (control against base): pp512 -0.18% (-0.06%), tg128 +0.42% (+0.14%), tg-forced128 +0.10% (-0.15%), at depth 15872 pp512 -0.05% (-0.03%), tg64 +0.05% (-0.41%) and tg-forced64 +0.37% (-0.07%); pp512 launches the base's kernels and its -0.12% against the control is inside one run's spread, and one base round of tg-forced128 ran at 57.78 tok/s with the other two at 102.32 and 102.67.
 - **Gotchas:** `conv_sums_` persists across collectives on a member, so a test's untaught round must issue its sums before the convolution, as `conv_sums` round 0 does.
 
-## Kernel plan rows for the norm-ropes with the KV write (2026-12-14, branch kplan/rope-kv on kplan/normed-product ad4f35d3f)
+## Kernel plan rows for the norm-ropes with the KV write (2026-12-14, branch kplan/rope-kv on kplan/normed-product ad4f35d3f; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 7 (#38): `llmx_norm_rope_kv` and `llmx_norm_rope_kv_aux` are chosen by rows of new ops `rope_kv` and `rope_kv_aux`, so `--kernels generic` runs `norm_rope_partial` on each part and then `kv_write`, and the record of the paths names the rows.
 - **Done:** row `rope_kv:0` (pick `rope_write`) for heads of 1 to `kThreads` values, its call's outputs the q and k heads; row `rope_kv_aux:0` (pick `rope_write_aux`) for heads, indexer heads and auxiliary widths of at most `kThreads`, its call's outputs the indexer head width or 0 and its columns the auxiliary width. Dense k and v rows, the rope's parity and widths, one stream and no overlapping outputs stay the call sites' conditions. Two ops rather than one table of two rows, since both forms' calls have the same numbers. Both kernels run `norm_rope_held` and `kv_store` as the separate kernels do, which backend-rocm's `fused_norm_rope_kv` and `fused_norm_rope_kv_aux` hold bit for bit against the same calls under `--kernels generic`, so both rows are of the family's bits with that chain as their twin. fast_paths has their lines and plan_twins runs them, comparing q, k, the indexer heads and the cache bytes of the rows written. tests/data/kernel_ops.txt names the ops and picks, the form line and its known_findings line go, and docs/KERNELS.md is regenerated. No kernel source changes.
-- **Left:** nothing.
+- **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+ge622b70a19a3 against the base ad4f35d3f and a layout control: ROCm, Vulkan and CUDA builds have 0 errors; tests/data/rocm_rows.tsv is written by rocm-isa from an all-targets ROCm build and its check has 0 FAIL lines; gpu-core and backend-rocm pass on an MI50 with 0 FAIL lines; the path witness shows `llmx_norm_rope_kv_aux` on Qwen4-35B-A3B Q8_0 and `llmx_norm_rope_kv` on Qwen3-14B Q8_0 by default and `llmx_norm_rope` on both under `--kernels generic`; greedy ids on both at int8 over two MI50s at tensor width 2 equal the base's by default and under `--kernels generic`; timing over 3 rounds rotated over the base, the control and the head on the same two MI50s, medians head against control: Qwen4-35B-A3B Q8_0 pp512 -0.04%, tg128 -0.07%, tg-forced128 -0.20%, at depth 15872 pp512 +2.50%, tg64 +0.09% and tg-forced64 -0.77%, Qwen3-14B Q8_0 pp512 +1.34%, tg128 +0.03% and tg-forced128 +0.08%; the control itself moved Qwen4 pp512 by -3.73% and tg128 by -1.09% against the base, and one head round of tg64 at depth ran at 90.99 tok/s while its tg-forced64 in the same process ran at 139.82, with host load at its peak during the gate's runs on two other cards.
 - **Gotchas:** a cache block's slots past the written rows hold what its memory held, so plan_twins compares only the written rows' bytes.
 
-## Kernel plan row for the grouped norm into an F32 product (2026-12-14, branch kplan/normed-product on kplan/query-norm 11f4dc050)
+## Kernel plan row for the grouped norm into an F32 product (2026-12-14, branch kplan/normed-product on kplan/query-norm 11f4dc050; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 6 (#34): `llmx_matmul_normed_f32` is chosen by a row of a new op `normed_product`, so `--kernels generic` runs the grouped norm and then the product, and the record of the paths names the row.
 - **Done:** row `normed_product:0` (pick `norm_in_product`) for 1 to 3 items of grouped norms of 1 to 8 rows (`kGroupRows`) and at most 8192 values (`kNormWidth`) into F32 products, any wave size, the held form on 64-lane waves a shape of it; `norm_inside`'s fit (rows that `f32_rows_exact` holds, one nout and split, no overlaps) is unchanged. The fused launch has the bits of the norm and then the product, which inkling2_checks holds against the CPU, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one, two and three items at 1, 2 and 8 prompt rows. tests/data/kernel_ops.txt names the op and its pick, the form line and its known_findings line go, and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core on the PC (2 fails at the test commit).
-- **Left:** nothing.
+- **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+g60d6f47f218d against step 5's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.01%, tg128 +0.53%, tg-forced128 -0.30%, and at depth 15872 pp512 +0.02%, tg64 -3.78% from one slow head round, then over 5 more rounds +0.07%, and tg-forced64 +0.19%.
 - **Gotchas:** the fused launch leaves the norm's dst unwritten, so a twin check compares the products only.
 
-## Kernel plan row for the normed query mix (2026-12-14, branch kplan/query-norm on kplan/gate-mix 0889e8511)
+## Kernel plan row for the normed query mix (2026-12-14, branch kplan/query-norm on kplan/gate-mix 0889e8511; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 5 (#33): `llmx_query_mix_norm` is chosen by a row of a new op `query_norm`, so `--kernels generic` runs the mix and then `rms_norm_rows` a query, and the record of the paths names the row.
 - **Done:** row `query_norm:0` (pick `mix_norm`) for a normed mix of one item of 1 to 6 held rows of at most 2304 values (`kQueryMixHeld`) by 1 to 3 queries, any wave size; the fit outside the row (one item, its norms, a flat twin map) is unchanged. The fused launch has the bits of the mix and three `rms_norm_rows`, which backend-rocm's `query_mix_norm_planes` already held, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one, six and three held rows at one and two rows after f16 and int8 products. tests/data/kernel_ops.txt names the op and its pick, the last form line and its known_findings line go, and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core on the PC (2 fails at the test commit).
-- **Left:** nothing.
+- **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+g6d2003d83714 against step 4's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.06%, tg128 +1.15%, tg-forced128 +0.84%, and at depth 15872 pp512 +0.07%, tg64 +0.31%, tg-forced64 +0.00%; against main 858d19dc2 every cell is within -0.08% to +0.82%.
 - **Gotchas:** the queries' bound, `kQueryMixNorms`, lives in backend.hpp, which tools/kernel_guide.py does not read, so the row leaves the columns open and query_mix_args refuses more.
 
-## Kernel plan row for the gate mix with its down steps (2026-12-14, branch kplan/gate-mix on kplan/hc-entry 9db961d70)
+## Kernel plan row for the gate mix with its down steps (2026-12-14, branch kplan/gate-mix on kplan/hc-entry 9db961d70; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 4 (#32): `llmx_normed_gate_mix` and its twin builds are chosen by a row of a new op `gate_mix`, so `--kernels generic` runs the downs, the gate products and the mix apart, and the record of the paths names the row.
 - **Done:** row `gate_mix:0` (pick `gate_steps`) for 1 to 3 items of F32 down weights at rank 64, one generated row, on a 64-lane wave; it launches `llmx_normed_gate_mix`, `_twin16` and `_twin8`, and `gate_steps`' fit (widths, B * n within the compute units, no overlaps) is unchanged. The fused launch has the bits of `group_rms_norm`, `matmul_group` and `tanh_gate_mix` apart, which backend-rocm's `normed_gate_mix_steps` already held, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one item in place and three normed items after f16 and int8 products. tests/data/kernel_ops.txt names the op and its pick, the form line keeps only `llmx_query_mix_norm` (step 5), and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core 522 passes and 0 fails on the PC (4 fails at the test commit).
-- **Left:** nothing.
+- **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+g844d64a9f108 against step 3's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.02%, tg128 +2.17%, tg-forced128 +0.22%, and at depth 15872 pp512 -0.02%, tg64 +0.01%, tg-forced64 +0.67%.
 - **Gotchas:** a normed item's twin class follows the last product read, so a check of the twin builds runs a product first.
 
-## Kernel plan rows for the hyper-connection entry's fusions (2026-12-14, branch kplan/hc-entry on kplan/hc-join-q4k 5466c3f1b)
+## Kernel plan rows for the hyper-connection entry's fusions (2026-12-14, branch kplan/hc-entry on kplan/hc-join-q4k 5466c3f1b; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 3 (#31): the fusions of the entry rule are chosen by rows of a new op `hyper_entry`, so `--kernels generic` issues the held inject and take alone and mixes a row a launch, and the record of the paths names each row.
 - **Done:** the entry rule's order of sums is not the chain's (docs/PRECISION.md), so a row with the chain as its twin could not have its bits; per the rule question's answer, `llmx_hc_entry_row` is the rule's own build on its shapes (a `shape` line) and runs under `--kernels generic` too. Rows `hyper_entry:0` (pick `hc_entry`, one row with its held inject and a pair's take) and `hyper_entry:1` (pick `hc_entry_rows`, 2 to `kEntryColumns` rows a launch), Q8_0 at int8 on a 64-lane wave; the shape's fit (`entry_fits`, all three builds resident) is unchanged. Their `fast_paths` lines, `plan_twins`' entry after a held inject, backend-rocm's `hc_entry_rows` and `hc_take_pair` under `--kernels generic` with the fused bytes, the `kernel_ops.txt` op, picks and shape line in place of the `form` line, and docs/KERNELS.md. No kernel source changes.
-- **Left:** nothing; the owner keeps the entry rule as it is, a hand build as the reference under `--kernels generic`.
+- **Left:** nothing; the owner keeps the entry rule as it is, a hand build as the reference under `--kernels generic`. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+g690493767711 against step 2's: greedy ids on Qwen3.8-Flash-Next UD-Q4_K_XL at int8 over four MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.08%, tg128 -1.21%, tg-forced128 -0.46%, and at depth 15872 pp512 -12.88% and tg-forced64 -17.10% from one slow head round (tg-forced64 also one slow control round) and tg64 -1.61%, then over 5 more rounds pp512 +0.02%, tg64 -0.45% (head equal to the base), tg-forced64 -0.39%.
 - **Gotchas:** Qwen4-35B-A3B (width 2048) never reaches the entry, so its ids say nothing about this step.
 
-## Kernel plan row for the Q4_K hyper-connection join (2026-12-14, branch kplan/hc-join-q4k on kplan/hc-mix-rows f5b9b0bc8)
+## Kernel plan row for the Q4_K hyper-connection join (2026-12-14, branch kplan/hc-join-q4k on kplan/hc-mix-rows f5b9b0bc8; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 2 (#30): `llmx_hc_join_q4_k` is chosen by a row of the kernel plan, so `--kernels generic` issues the held inject and runs the chain in its place, and the record of the paths names the row.
 - **Done:** row `hyper_join:1` (pick `hc_join_q4k`, rule `gpu_plan::hc_join_threads`: a width of whole blocks of 256 up to 2048) for 4 Q4_K streams at int8 on a 64-lane wave, one column; the join launches under it. The clusters, the low rank's lanes and the resident grid stay the call's fit. Its `fast_paths` line, `plan_twins`' join with or without inject gates, backend-rocm's record check, the `kernel_ops.txt` pick and rule in place of the `form` line, and docs/KERNELS.md. No kernel source changes.
-- **Left:** nothing.
+- **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+gf23bdc1a3579 against step 1's: greedy ids on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: within 1.7% on every cell, Q8_0 tg-forced128 -1.69% from one slow head round, and over 5 more rounds Q8_0 pp512 +0.02%, tg128 +0.23%, tg-forced128 +0.06%.
 - **Gotchas:** a join needs the dim the mix before it set (`join_dim_`), so a check of it runs a mix at that dim first.
 
-## Kernel plan rows for the hyper-connection mix's generic builds (2026-12-14, branch kplan/hc-mix-rows on kplan/norm-hc d9161bb9d)
+## Kernel plan rows for the hyper-connection mix's generic builds (2026-12-14, branch kplan/hc-mix-rows on kplan/norm-hc d9161bb9d; landed with land-20261215 by fast-forward)
 
 - **Goal:** F7d step 1 (#29): `llmx_hc_mix`, `llmx_hc_mix8`, `llmx_hc_mix_q4_k` and `llmx_hc_mix8_q4_k` are chosen by rows of the kernel plan, so `--kernels generic` runs the chain of ops they replace and the record of the paths names the rows.
 - **Done:** rows `hyper_mix:3` to `hyper_mix:6` (picks `hc_mix`, `hc_mix8`, `hc_mix_q4k`, `hc_mix8_q4k`) by down type and one column or 2 to `kHcColumns`; `hyper_mix`'s build maps each pick to its kernel, and a call no row takes runs the chain, so `hc_build` goes. Their `fast_paths` lines, `plan_twins`' mix by down type with or without inject gates, backend-rocm's record check, the `kernel_ops.txt` picks in place of the `form` line, and docs/KERNELS.md. No kernel source changes; the default launches the kernels it launched before.
-- **Left:** nothing; the timing confirmation of Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2 after a 15872-token prompt, measured over 4 more rounds rotated over the base, the control and the head on the same binaries: head 135.73 tok/s decode and 2138.95 tok/s prompt at the mean against the control's 134.92 and 2140.04 (+0.60%, -0.05%) and the base's 135.36 and 2141.56 (+0.27%, -0.12%), so the earlier -2.07% was round noise.
+- **Left:** nothing; the timing confirmation of Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2 after a 15872-token prompt, measured over 4 more rounds rotated over the base, the control and the head on the same binaries: head 135.73 tok/s decode and 2138.95 tok/s prompt at the mean against the control's 134.92 and 2140.04 (+0.60%, -0.05%) and the base's 135.36 and 2141.56 (+0.27%, -0.12%), so the earlier -2.07% was round noise. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Checked:** measured, the step's source built as llmx 0.3.0+gbc4b0ae0dee6 against kplan/norm-hc's: greedy ids on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: Q8_0 pp512 +3.16%, tg128 +0.90%, Q4_K_M pp512 -0.04%, tg128 +0.55%, Q8_0 at depth 15872 pp512 -2.23% and tg64 -2.07%, and over the first 2 of 4 confirmation rounds -0.08% and +0.24%.
 - **Gotchas:** the gpu-core fake makes this core at 64 lanes (`fake.wave`), since the rows need `kWave64`; the Q4_K join (`llmx_hc_join_q4_k`) stays outside the plan until step 2 (#30), and the entry builds until step 3 (#31).
 
-## Unreachable f16 hyper-connection builds removed (2026-12-13, branch kplan/norm-hc on kplan/norm-combine)
+## Unreachable f16 hyper-connection builds removed (2026-12-13, branch kplan/norm-hc on kplan/norm-combine; landed with land-20261215 by fast-forward)
 
 - **Goal:** remove the hyper-connection builds no call can take, so the kernel plan's hyper_mix rows stand on what runs.
 - **Done:** `llmx_hc_mix_q4_k16`, `llmx_hc_mix8_q4_k16` and `llmx_hc_join_q4_k16` leave int16.gpu, the kernel enum and names; the mix only fits at int8, so the f16 class never reached them. `hc_per_cu_` drops their two slots and `hc_build` its f16 case. KERNELS.md, kernel_ops.txt and backends-gpu.md follow. gpu-core, docs and dead-code pass on the PC.
-- **Left:** nothing. Gates of the stack's head (kplan/norm-rows, kplan/norm-delta, kplan/norm-combine and this branch) against main 38342f90c, measured: builds for gfx906 and gfx1201 with rocm-isa, CUDA 86 and 120, and Vulkan pass; norm-combine's code objects equal main's in every module on gfx906 and gfx1201, and this branch's lose only the three removed symbols in each int16 and int16dot module; CTest gpu-core and backend-rocm pass on an MI50, with the plan twins of every new row; greedy ids equal main's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2 (logits, generate and a 2154-token prompt) at norm-combine's code and at this branch's; docs and dead-code pass. The stack lands as one by fast-forward. Rechecked on F6 f5d47c014, measured: greedy ids of this head's source (llmx 0.3.0+g96a812e335a6) against F6's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at this head with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: no cell more than 0.19% under the control (Q8_0 pp512 +0.14%, tg128 +0.74%, Qwen3.8-27B pp512 -0.19%, tg128 +0.90%, Q8_0 at depth 15872 pp512 +3.81%, tg64 +0.32%). Rebased with the stack onto main 412e7f47b, read: the merge joined the new ops, picks, tables and lines to the ones main added since F6, the kernel source changes only by the three removed builds, and the gates rerun at the head pass, measured: the ROCm builds of this branch and of the stack's head kplan/normed-product, the head's for every target with its Vulkan and CUDA builds, build without errors, rocm-isa writes the head's rows record and checks it with 0 failures, and CTest gpu-core and backend-rocm pass on an MI50 at both.
+- **Left:** nothing. Gates of the stack's head (kplan/norm-rows, kplan/norm-delta, kplan/norm-combine and this branch) against main 38342f90c, measured: builds for gfx906 and gfx1201 with rocm-isa, CUDA 86 and 120, and Vulkan pass; norm-combine's code objects equal main's in every module on gfx906 and gfx1201, and this branch's lose only the three removed symbols in each int16 and int16dot module; CTest gpu-core and backend-rocm pass on an MI50, with the plan twins of every new row; greedy ids equal main's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2 (logits, generate and a 2154-token prompt) at norm-combine's code and at this branch's; docs and dead-code pass. The stack lands as one by fast-forward. Rechecked on F6 f5d47c014, measured: greedy ids of this head's source (llmx 0.3.0+g96a812e335a6) against F6's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at this head with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: no cell more than 0.19% under the control (Q8_0 pp512 +0.14%, tg128 +0.74%, Qwen3.8-27B pp512 -0.19%, tg128 +0.90%, Q8_0 at depth 15872 pp512 +3.81%, tg64 +0.32%). Rebased with the stack onto main 412e7f47b, read: the merge joined the new ops, picks, tables and lines to the ones main added since F6, the kernel source changes only by the three removed builds, and the gates rerun at the head pass, measured: the ROCm builds of this branch and of the stack's head kplan/normed-product, the head's for every target with its Vulkan and CUDA builds, build without errors, rocm-isa writes the head's rows record and checks it with 0 failures, and CTest gpu-core and backend-rocm pass on an MI50 at both. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** the moe_step `q4_k16`, `q5_k16` and `q6_k16` builds stay: they are the f16 class's held candidates (docs/src/backends-gpu.md). No failing test first, since nothing reached the removed code.
 
-## Kernel plan row for the routed combine (2026-12-13, branch kplan/norm-combine on kplan/norm-delta)
+## Kernel plan row for the routed combine (2026-12-13, branch kplan/norm-combine on kplan/norm-delta; landed with land-20261215 by fast-forward)
 
 - **Goal:** the routed combine's four-wide build is a row of the kernel plan, so `--kernels generic` runs `llmx_moe_combine` in its place and the record of the paths names the row.
 - **Done:** op `moe_combine`, one row (`combine4`, rule `quads`, outputs times entries within 32 bits), asked only where the operands lie on 16 bytes; its `fast_paths` line and a `plan_twins` run through a Q4_K routed down at f16. No kernel source changes.
-- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** `llmx_moe_combine4_shared` stays the expert-grouped step's own kernel (`moe_grouped:0`).
 
-## Kernel plan rows for the delta rule and the fused delta step (2026-12-13, branch kplan/norm-delta on kplan/norm-rows)
+## Kernel plan rows for the delta rule and the fused delta step (2026-12-13, branch kplan/norm-delta on kplan/norm-rows; landed with land-20261215 by fast-forward)
 
 - **Goal:** the gated delta rule's short build and the fused delta step's row build and V split are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_gated_delta_rule` and `llmx_delta_step` in their place and the record of the paths names the rows.
 - **Done:** ops `delta_rule` (one row) and `delta_step` (the row build, needing a 64-lane wave, and the V split under `kFills` and the rule `v_blocks`), `delta_call` as the step's one call, their `fast_paths` lines and `plan_twins` runs (`rules`, `deltas`); `delta_holds` takes a split-shaped step wherever the backend has the split, so `--kernels generic` keeps the fused step there, its twin. tools/kernel_guide.py reads a span edge with a division. No kernel source changes.
-- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc. On an MI50, backend-rocm's plan twin gives the split's and the row's bits equal to `llmx_delta_step`'s, and under `--kernels generic` greedy ids equal main's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc. On an MI50, backend-rocm's plan twin gives the split's and the row's bits equal to `llmx_delta_step`'s, and under `--kernels generic` greedy ids equal main's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** stacked on kplan/norm-rows, since both append to the plan's lists; before the row, `--kernels generic` held back plan rows alone, so a split-shaped step ran `llmx_delta_step_split` under it; it now runs `llmx_delta_step`, whose bits `plan_twins` holds equal to the split's.
 
-## Kernel plan rows for the norm, the clip and the query mixes (2026-12-13, branch kplan/norm-rows on main 412e7f47b)
+## Kernel plan rows for the norm, the clip and the query mixes (2026-12-13, branch kplan/norm-rows on main 412e7f47b; landed with land-20261215 by fast-forward)
 
 - **Goal:** the held norm's 64-thread build, the clip's lanes build and the query mix's row form and four-row build are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_rms_norm_16_twin8`, `llmx_l2_clip` and `llmx_query_mix` in their place and the record of the paths names the rows.
 - **Done:** ops `norm_rows`, `clip_rows`, `query_mix_rows` and `query_mix_few`, one row each, the call flag `gpu_plan::kFills`, their `fast_paths` lines and `plan_twins` runs; `tests/data/kernel_ops.txt` drops the three `form` lines the rows now own, and docs/KERNELS.md is regenerated. No kernel source changes; the default launches the kernels it launched before at the same shapes.
-- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** the held norm's 16 and 32 builds that write a twin stay outside the plan as the op's generic form, since a build that also writes the rounded copy is the op's own kernel (owner's decision on the twin-writing builds); `query_mix_few` is asked once a call with the most rows an item holds, so the row form's items are never counted twice.
 
-## Serve KV room: per-row attention scratch priced for its rows (2026-12-14, branch fix/serve-drafter-kv on main 412e7f47b)
+## Serve KV room: per-row attention scratch priced for its rows (2026-12-14, branch fix/serve-drafter-kv on main 412e7f47b; landed with land-20261215 by fast-forward)
 
 - **Goal:** a server on a nearly full card keeps the KV room the device really has: Qwen3.6-27B-MTP Q8_0 on one MI50 served 1600 KV tokens with its embedded drafter against 14336 without.
 - **Cause (measured with a fit dump on 412e7f47b):** the GPU scratch priced the per-row attention's splits (`attention_parts_bytes`) for every row of a pass at the context's splits, 576 rows x 24 heads x 64 splits x 1032 B = 913 MB with the drafter's 48 draft rows and 528 rows = 837 MB without, though the prompt rows take the tile kernel and only views short of `attention_tile_rows` take the per-row kernel.
@@ -210,10 +209,10 @@
 
   The drafter's 16384 tokens (1 GiB) below the plain serve's room are now its own: weights 451 MB, a state mark 177 MB, its KV 4 KiB a token, 48 more activation rows and 96 more logits rows, and its 64 reply rows' attention splits.
 - **Gates run:** backend-rocm-scratch fails on the base and passes on the fix on one MI50; CPU CTest passes 99 of 99 (1 skipped, server-resume-device) and the CPU suite 56 PASS and 1 SKIP of 57 components; on one MI50 the full ROCm build's gpu-core, backend-rocm, backend-rocm-sixteen, queues, ring, scratch and order pass 8 of 8; the server component passes with `--device rocm:0`; Qwen3-0.6B Q8_0 greedy text of main's source and the fix is equal on the CPU and on rocm:0; the Qwen3.6-27B-MTP Q8_0 serve on one MI50 with an 8004-token prompt beside 3 concurrent short requests ran twice with every request completing and no out-of-memory, the long decode at 45.9 tok/s. The tested code is 772edcfe5, and the head differs from it in CHANGELOG.md and STATUS.md only.
-- **Left:** the Vulkan backend's `scratch_sizes` prices its per-row splits for every row the same way (`vulkan_memory.hpp`); every row's 16 chunk parts stay priced and made at heads 128 and 256 wide, where only the dense chunk kernel and attention with terms read them (about 228 MB at 576 rows of Qwen3.6-27B).
+- **Left:** the Vulkan backend's `scratch_sizes` prices its per-row splits for every row the same way (`vulkan_memory.hpp`); every row's 16 chunk parts stay priced and made at heads 128 and 256 wide, where only the dense chunk kernel and attention with terms read them (about 228 MB at 576 rows of Qwen3.6-27B). The gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** `serve` prints no placement line on one device, so the fit's prices were read from a build with a dump in `fitted_kv` (never committed).
 
-## Page-aligned ROCm kernels (2026-12-14, branch perf/kernel-page-align on main c07ef6d9f)
+## Page-aligned ROCm kernels (2026-12-14, branch perf/kernel-page-align on main c07ef6d9f; landed with land-20261215 by fast-forward)
 
 - **Goal:** a kernel's speed does not depend on which other kernels its module holds, so removing `llmx_attention_terms_g3_512` (PR fix/terms-512-out) no longer costs Qwen3-8B decode 0.9% with no instruction of 8B's kernels changed.
 - **Done:** `LLMX_HIP_FLAGS` take `-falign-functions=4096`, `GPU_CODE_STOP` keeps an alignment of 4 so each stop stays at its kernel's end, and `rocm-isa` holds every kernel of the f32, int16 and int16dot modules on every built target to the page (fails on main: 324 of 339 f32 kernels on gfx906; passes on the aligned build).
@@ -221,10 +220,10 @@
   Qwen3-8B Q8_0, one MI50, int8, bench 512+128, five rotated rounds, tg128 median: main 88.36, aligned 88.97 tok/s (+0.69%), aligned without the 512 build 88.97; prompts level (1354.8 against 1355.5).
   `rocm-isa` counts a row kernel's instructions within its symbol's size, since a symbol's disassembly runs on through the padding to the next page, and `tests/data/rocm_rows.tsv` is written again from a build of every target.
   On main 412e7f47b against this change at e30132226, rotated rounds in one lane, tg median: Qwen3-8B Q8_0 one card 88.09 to 88.56 tok/s (+0.53%), Inkling-2-Mini Q8_0 tw2 98.26 to 98.05 (-0.21%), Qwen3.8-27B Q8_0 tw2 49.07 to 49.13 (+0.12%); greedy ids equal main's on Qwen3-8B and Inkling tw2 (old base bd8fc268e).
-- **Left:** the landing gates at the stack head; the rows record is written again there if another branch of the stack rewrites it.
+- **Left:** nothing; the rows record was written again at the stack head, and the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** the gfx906 code objects grow by 0.7 MB (f32), 1.6 MB (int16) and 1.8 MB (int16dot); a stop function without its own alignment would move to the next page and its prefetch would read the padding.
 
-## Attention with terms by the row alone (2026-12-13, branch fix/terms-512-out on perf/kernel-page-align, on main c07ef6d9f)
+## Attention with terms by the row alone (2026-12-13, branch fix/terms-512-out on perf/kernel-page-align, on main c07ef6d9f; landed with land-20261215 by fast-forward)
 
 - **Goal:** A row of `attend_terms` takes its build and part budget from its own head groups and the device, never from the call's rows (the attention forms review, pair 6 and its part budget finding).
 - **Done:** backend-rocm's `attention_terms_alone_beside` holds a row alone to its bits beside 1, 3 and 7 other rows at 12/4 heads 128 wide and at the DFly2 correction's 16/2 heads 256 wide; `llmx_attention_terms_g3_512` is removed, every terms build runs 256 threads, and the part budget reads `n_head / g` in place of the call's head groups. A row alone keeps main's parts at 256 wide, so a one-row call's bits are main's there.
@@ -234,7 +233,7 @@
   The suite's `inkling2` on rocm:0 holds every logit within 8.06e-06 of HF's (bound 2e-05, 2.5x headroom) and each target's NLL within 4.56e-06 (bound 1e-05), 16 greedy ids HF's; `drafters` passes.
   On main 412e7f47b, rotated rounds in one lane, tg median, main / page-aligned main / this change: Qwen3-8B Q8_0 one card 88.09 / 88.56 / 88.71 tok/s (+0.70% against main), Inkling-2-Mini Q8_0 tw2 98.26 / 98.05 / 98.41 (+0.15%), Qwen3.8-27B Q8_0 tw2 49.07 / 49.13 / 49.13 (+0.12%).
   Inkling runs the changed terms builds; its -1.74% on the old base came from three rounds with one at 87.1 and is not seen in five rounds here, where every arm has a slow round (90.9, 93.5 and 91.4 tok/s).
-- **Left:** the landing gates, after perf/kernel-page-align.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas:** multi-row DFly2 correction calls change their bits once (drafts only; accepted text is the verify's).
 
 ## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730; landed with land-20261214c by fast-forward)
@@ -3115,6 +3114,76 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261215 (2026-12-15, 49 commits on main c07ef6d9f, lands by fast-forward)
+
+**What lands.** In order, each in its block above: every ROCm kernel on a 4096-byte page of its own (PR 1136), attention with terms by the row alone (PR 1103), per-row attention scratch priced for the rows that kernel takes (PR 1139), the kernel plan's part C, the norm, clip, query mix, delta rule, routed combine, hyper-connection, gate mix, normed product, norm-rope and ring convolution builds as plan rows with the unreachable f16 hyper-connection builds removed (PRs 1092 to 1095, 1111 to 1116, 1140 and 1194), seven Chat changes (PRs 1219 to 1225, issue 1173 with 1224), and the user pages' outputs and the Precision, Faster replies, Images, Chat UI, Tuning and Troubleshooting pages (PRs 1198, 1201, 1133, 1202, 1135 and 1203).
+The 49th commit writes `tests/data/rocm_rows.tsv` from an all-targets ROCm build of the code head, since PRs 1136, 1103 and the kernel plan each rewrote it against their own base.
+This record is a 50th commit of Markdown only; it also corrects `docs/CHAT-UI.md` and `docs/TROUBLESHOOTING.md`, which named neither the companion's `--accounts-file` from PR 1222 nor the refusal text it changed.
+
+**What does not land.** PR 1132, the server's warm-up before it serves, moves to the next stack: the `server` component's `check_experts` (`tests/server.py`, `--cpu-moe --expert-cache 172032`) failed on 6 of 6 single-device runs with it, on `rocm:0`, `vulkan:0` and the Windows Radeon VII, and passed on main, since the warm-up evicts slotted experts (issue 1227).
+Its "at most" count was not a fix either: the warm-up's two requests are queued under two lock holds while the scheduler already serves, so the experts the first client prompt pulls change between starts.
+The stack was rebased without its 15 files, so `src/server`, `src/cli` and `tests/server.py` are main's.
+
+**Builds.** The code head is 54fef658e; its card gates, its CPU gate and the serving round ran at that head.
+The ids cells, the four-part suite, the `generate` timing and the Windows run ran at ca30ebeb2, the same stack with PR 1132, and carry: the two differ only in PR 1132's server, scheduler and CLI files, the counter resets it added to the model and backend headers, which only its server called, and the rows record, and of those checks only `server` failed on PR 1132.
+The timing arms are main c07ef6d9f (M), the stack with PR 1132 at ca30ebeb2 (T), the code head 54fef658e (A), the code head without PR 1139 (B) and a layout control, main with an unused function at the end of `backend_core.hpp` (K), all built the same way for every ROCm target.
+
+**Gates.** At 54fef658e: CTest passes 115 of 115 on ROCm, `rocm-isa` included, and 128 of 128 on Vulkan; `backend-rocm plan` passes, 102 of the family's 112 rows running with the generic path's bits; `server` passes on `rocm:0` and `vulkan:0`, `moe` and `server` pass on two MI50s, and the CPU build's CTest and suite pass.
+At ca30ebeb2 greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| SenseNova-Loop-9B BF16 | one MI50, ROCm | f16 |
+| Qwen3-0.6B Q8_0 | CPU | f16 and f32 |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen3-8B Q8_0 and Qwen4-35B-A3B Q8_0 | one and two MI50s, tensor width 2 | int8 with `--kernels generic` |
+| Inkling-2-Mini Q8_0 | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+| Qwen3.8-27B Q8_0 | four MI50s, tensor width 2 and 4 | int8 |
+
+The suite on ROCm passed as four parts on a card each but `server`, PR 1132's failure above; on `vulkan:0` it failed `server` the same way and `tensor-split` and `drafters` on `No module named numpy` in the Vulkan build image, which main fails the same way there.
+Over the tree that lands `dead-code` and `docs` pass on the PC.
+Hosted run 49486035610 of 54fef658e is the landing gate.
+
+**Windows.** The Windows build at ca30ebeb2 passes CTest 126 of 126, and on the Radeon VII `backend-vulkan`, `server-spec-vulkan` and `vulkan-quantization` pass; its device suite failed only `server`, PR 1132's count.
+Its CPU suite passes 55 of 57 components: `docs` fails on the in-tree build directory of that machine, and `reference-generator` with main's errors there, as in the previous stack's run.
+Windows was not run again at 54fef658e, whose server code is main's.
+
+**Flags.** llmx adds, renames and removes no flag: `src/cli` is main's.
+The Chat companion adds `--accounts-file` and `docker/owner/up.sh` adds `--accounts`, described in `tools/chat_ui/README.md`, `docker/owner/README.md` and now `docs/CHAT-UI.md`.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/SERVER.md`, `docs/API.md`, `docs/CHAT-UI.md`, `docs/TROUBLESHOOTING.md`, `tools/chat_ui/README.md`, `docker/owner/README.md` and `CHANGELOG.md`.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated with the control on one timing lane with its own CPUs and other cards' work going on beside them, tok/s, medians of 3 rounds; ids equal across the arms; the stack arm is T).
+
+| model and cell | devices | pp main / stack | tg main / stack | control pp / tg |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | 2238.73 / 2214.27 (-1.1%) | 148.56 / 148.47 (-0.1%) | 2023.19 / 147.29 |
+| Qwen4-35B-A3B Q8_0, `generate`, 17449-token prompt, round x | two, tensor width 2 | 3154.56 / 3136.37 (-0.6%) | 137.34 / 134.29 (-2.2%) | 3154.06 / 137.93 |
+| the same, round y | two, tensor width 2 | 3154.46 / 3152.91 (-0.0%) | 138.02 / 137.94 (-0.1%) | 3153.80 / 136.77 |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | 2516.25 / 2520.31 (+0.2%) | 132.01 / 132.07 (+0.0%) | 2433.48 / 131.52 |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1064.16 / 1063.97 (-0.0%) | 79.47 / 80.01 (+0.7%) | 1062.47 / 79.93 |
+| Inkling-2-Mini Q8_0, `generate`, the same prompt, 291 tokens | two, tensor width 2 | 1815.85 / 1814.47 (-0.1%) | 98.67 / 99.41 (+0.7%) | 1796.23 / 98.42 |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1354.27 / not read | 88.46 / 88.94 (+0.5%) | 1350.39 / 88.47 |
+
+The 17449-token decode of round x, -2.2% with stack rounds of 134.29, 129.55 and 138.06, did not repeat in round y, where the control sat 0.9% below main.
+The 8B prompt rate was read only from main's and the control's first round.
+Issue 1169's cell, old main 412e7f47b against main at the 269-token Qwen4-35B-A3B Q8_0 prompt over 3 rounds, prompt 2163.57 against 2163.56 and decode 150.14 against 148.29 (+1.25%), compares a gfx906-only build with an all-targets one, so it says nothing about a change of code; issue 1267 reruns it with matched builds.
+
+**Serving** (two MI50s, tensor width 2, `--dtype int8`, `--lookup-storage device`, Qwen4-35B-A3B Q8_0, `serve` with 4 requests of 512-token prompts and 256 tokens, aggregate output tok/s and mean prompt tok/s, 4 rotated rounds; the 4 replies' text is identical in every arm and round).
+
+| arm | rounds, aggregate output | median | vs main | prompt median |
+|---|---|---|---|---|
+| M, main c07ef6d9f | 236.6, 233.4, 236.0, 236.1 | 236.05 | | 800.05 |
+| T, ca30ebeb2 with PR 1132 | 236.6, 236.0, 230.2, 235.7 | 235.85 | -0.1% | 798.4 |
+| A, 54fef658e, what lands | 235.8, 238.3, 235.9, 236.0 | 235.95 | -0.0% | 799.0 |
+| B, A without PR 1139 | 236.1, 235.4, 236.0, 234.6 | 235.7 | -0.1% | 799.3 |
+| K, layout control | 235.6, 234.5, 234.9, 235.0 | 234.95 | -0.5% | 798.7 |
+
+The previous night's round of the same cell, 3 rounds, had T at 230.7 against main's 239.1 (-3.5%) with prompt means of 721 to 755 against 827, and K, which runs main's code, at 752.9 in its first round and 826 in the other two.
+That slow mode came and went on main's code too and did not repeat in 4 rounds of any arm here, so it was not a change of code; PR 1139 stays.
 
 ## Landing stack land-20261214c (2026-12-14, 12 commits on main 412e7f47b, lands by fast-forward)
 

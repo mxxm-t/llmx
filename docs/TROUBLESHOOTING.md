@@ -97,7 +97,7 @@ The messages of the conversation cache, such as a kept directory that was not ad
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `server.py: error: Non-loopback listening needs --password-file and --public-origin`, after the usage lines | `--host` is not loopback, and the password or the address is missing. | Give both ([Chat UI](CHAT-UI.md#open-it-to-other-machines)), or leave `--host` out. |
+| `server.py: error: Non-loopback listening needs --password-file or --accounts-file, and --public-origin`, after the usage lines | `--host` is not loopback, and the password or the address is missing. | Give both ([Chat UI](CHAT-UI.md#open-it-to-other-machines)), or leave `--host` out. |
 | `server.py: error: Use an owner password of 12 to 1024 characters` | The password file holds a shorter or longer password. | Write a longer one, as above. |
 | `Unavailable` at the top right, in place of `Connected` | The companion cannot reach the server. | Check `--upstream`: the server must be running, and its start line names its address. |
 | A saved conversation's model is marked unavailable | The server now runs another model. | Choose the model the server runs, or start a server with the old one. |

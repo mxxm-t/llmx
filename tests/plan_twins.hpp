@@ -243,12 +243,20 @@ inline Floats scores(Backend& g, size_t dim, bool fp4) {
     g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
     return read(g, *o, rows * n);
 }
-// Two projections of `rows` input rows at `dt`, the call's outputs and 128, in one group.
-inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, Dtype dt) {
-    const BufferPtr a = held(g, matrix(type, nin, nout, 551)), b = held(g, matrix(type, nin, 128, 552)), x = held(g, row_classes::values(nin * rows, 553)), ya = g.alloc(nout * rows * 4), yb = g.alloc(128 * rows * 4);
-    g.matmul_group({{{type, {a.get(), 0}}, {ya.get(), 0}, nout}, {{type, {b.get(), 0}}, {yb.get(), 0}, 128}}, {x.get(), 0}, nin, rows, {}, dt);
-    Floats all = read(g, *ya, nout * rows);
-    append(all, read(g, *yb, 128 * rows));
+// A group of `count` projections of one input, 2 to 6, of `nout` and then 128 outputs, in one matmul_group call.
+inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, Dtype dt, size_t count) {
+    BufferPtr w[6], y[6];
+    for (size_t i = 0; i < count; ++i) w[i] = held(g, matrix(type, nin, i ? 128 : nout, uint32_t(551 + i))), y[i] = g.alloc((i ? 128 : nout) * rows * 4);
+    const BufferPtr x = held(g, row_classes::values(nin * rows, 558));
+    const auto p = [&](size_t i) { return Projection{{type, {w[i].get(), 0}}, {y[i].get(), 0}, i ? size_t(128) : nout}; };
+    const CSlice in{x.get(), 0};
+    if (count == 2) g.matmul_group({p(0), p(1)}, in, nin, rows, {}, dt);
+    else if (count == 3) g.matmul_group({p(0), p(1), p(2)}, in, nin, rows, {}, dt);
+    else if (count == 4) g.matmul_group({p(0), p(1), p(2), p(3)}, in, nin, rows, {}, dt);
+    else if (count == 5) g.matmul_group({p(0), p(1), p(2), p(3), p(4)}, in, nin, rows, {}, dt);
+    else g.matmul_group({p(0), p(1), p(2), p(3), p(4), p(5)}, in, nin, rows, {}, dt);
+    Floats all;
+    for (size_t i = 0; i < count; ++i) append(all, read(g, *y[i], (i ? 128 : nout) * rows));
     return all;
 }
 // A BF16 decode call at bf16 of `cols` equal projections, one product or one group, its outputs given for 60 compute units and scaled to the device's in whole 16-output blocks.
@@ -737,7 +745,10 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);
         // Past one row, a group of exact projections at f32 that the column rows take in one launch.
-        case Op::dense_group: return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32); });
+        case Op::dense_group: {
+            const size_t count = std::max<size_t>(2, c.cols);
+            return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8, count) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32, count); });
+        }
         case Op::exact_columns:
             return within_columns(h, c, [&] { return t == quant::GGML_TYPE_F8_E4M3 ? f8_product(g, nin, nout, rows) : product(g, t, nin, nout, rows, 1, Dtype::f32, false); });
         // An int8 row's experts are 8 of 64, which the grouped builds leave to a launch an entry; many outputs scale with the compute units as rows_place's.

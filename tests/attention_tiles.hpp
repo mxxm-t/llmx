@@ -306,4 +306,52 @@ inline void gated_layer_bits(Backend& g, backend::Dtype dt, const Launches& laun
     }
 }
 
+// A decode row's per-row attention build writes the twin its output projection reads beside its output: into host-visible memory it writes none, with the same output bits and builds.
+// A product of the output in device memory reads that twin and gives the bits of a product of a copy, after one split and after several merged.
+inline void vec_twin(Backend& g, backend::Dtype dt, const Launches& launches, const Require& require) {
+    using namespace backend;
+    using twin_checks::q8_matrix;
+    using twin_checks::same;
+    const int n_head = 4, n_head_kv = 2, dim = 128;
+    const size_t qw = (size_t)n_head * dim, kvw = (size_t)n_head_kv * dim, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(qw, nout, 111);
+    auto mb = g.adopt(m.data(), m.size());
+    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+    const std::string form = dt == Dtype::int8 ? "8-bit" : "16-bit";
+    for (const size_t hist : {size_t(100), size_t(3000)}) {
+        std::vector<float> k = row_classes::values((hist + 1) * kvw, 112), v = row_classes::values((hist + 1) * kvw, 113);
+        for (float& x : k) x = f16_to_f32(f32_to_f16(x));
+        for (float& x : v) x = f16_to_f32(f32_to_f16(x));
+        const std::vector<float> q = row_classes::values(qw, 114, 4.0f);
+        auto kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
+        auto host = g.alloc(qw * 4, Memory::host_visible), dev = g.alloc(qw * 4), cb = g.alloc(qw * 4), y = g.alloc(nout * 4), yc = g.alloc(nout * 4);
+        auto st = g.kv_alloc(1, n_head_kv, dim, std::max<size_t>(1024, hist + 1), KVType::f16, KVType::f16);
+        infer::BlockPool pool;
+        pool.configure(st->max_blocks());
+        infer::KVSequence s(&pool, g.kv_layout().block_tokens);
+        s.prepare(hist + 1);
+        KVView one = s.view(st.get());
+        g.kv_write(0, &one, 1, {kb.get(), 0}, {vb.get(), 0});
+        one.length = hist, one.nq = 1, one.extent = 1;
+        // A product in the class, so the attention writes its twin.
+        g.matmul(wv, {qb.get(), 0}, {y.get(), 0}, qw, nout, 1, {}, dt);
+        launches(g);
+        g.attention({qb.get(), 0}, 0, &one, 1, {host.get(), 0}, n_head, n_head_kv, dim);
+        const auto plain = launches(g);
+        g.attention({qb.get(), 0}, 0, &one, 1, {dev.get(), 0}, n_head, n_head_kv, dim);
+        const auto twin = launches(g);
+        g.matmul(wv, {dev.get(), 0}, {y.get(), 0}, qw, nout, 1, {}, dt);
+        size_t built = 0;
+        for (const auto& [name, n] : launches(g)) built += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+        g.copy(*cb, 0, *dev, 0, qw * 4);
+        g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, qw, nout, 1, {}, dt);
+        std::string names;
+        for (const auto& [name, n] : twin) names += " " + name + " x" + std::to_string(n);
+        const std::string at = form + ", a decode row after " + std::to_string(hist) + " tokens";
+        require(plain == twin && twin.count("llmx_attention_vec") == 1 && same(read(g, *host, qw), read(g, *dev, qw)), at + ": attention into host-visible memory gives the output and builds of attention writing the twin," + names);
+        require(!built && same(read(g, *y, nout), read(g, *yc, nout)), at + ": a product of attention's output reads its twin with the bits of a product of a copy, " + std::to_string(built) + " twins made");
+        s.abort();
+    }
+}
+
 } // namespace attention_tiles

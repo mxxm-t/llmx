@@ -9919,7 +9919,8 @@ int main(int argc, char** argv) {
         // `twins` runs only the producers' twins and the kept twin's rules, the hyper-connection mix's one launch against its chain and the fused moe_step against the base's.
         if (argc > 1 && std::string(argv[1]) == "twins") {
             for (Dtype dt : {Dtype::f16, Dtype::int8}) {
-                twin_checks::producer_twins(*g, dt, require);
+                twin_checks::producer_twins(*g, rocm_device(used[0]).caps, dt, rocm_take_launches, require);
+                attention_tiles::vec_twin(*g, dt, rocm_take_launches, require);
                 twin_checks::stream_twins(*g, dt, rocm_take_launches, require);
             }
             hyper_mix_bits(*g);
@@ -10035,12 +10036,14 @@ int main(int argc, char** argv) {
         attention(*g, *c);
         classes(*g);
         twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::f16, rocm_take_launches, require);
-        twin_checks::producer_twins(*g, Dtype::f16, require);
+        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::f16, rocm_take_launches, require);
+        attention_tiles::vec_twin(*g, Dtype::f16, rocm_take_launches, require);
         held_twins(*g, Dtype::f16);
         held_twins(*g, Dtype::int8);
         twin_checks::stream_twins(*g, Dtype::f16, rocm_take_launches, require);
         twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::int8, rocm_take_launches, require);
-        twin_checks::producer_twins(*g, Dtype::int8, require);
+        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::int8, rocm_take_launches, require);
+        attention_tiles::vec_twin(*g, Dtype::int8, rocm_take_launches, require);
         twin_checks::stream_twins(*g, Dtype::int8, rocm_take_launches, require);
         hyper_mix_bits(*g);
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());

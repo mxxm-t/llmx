@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Producer twin tests (2026-12-15, branch kplan/producer-tests on kplan/tile-mix caacbe80b)
+
+- **Goal:** F7d's last step, in place of #37: the producers that also write their output's twin stay the ops' own kernels under `--kernels generic`, so the tests hold them instead of plan rows.
+- **Done:** `twin_checks::producer_twins` takes the launches reader and the device caps: after each producer and product the producer's twin build launched once and the product made no twin, the copy's product made its own, a write or a product into the output makes the product build one, a producer after a product of the other class writes that class's twin, which a product of this class does not read, and a norm at 2 rows of 1024 and 5120 and at four rows a compute unit and `silu_mul` give into pinned host memory, where they write no twin, their twin builds' output bit for bit. `attention_tiles::vec_twin` does the same for the per-row attention of a decode row after 100 and 3000 tokens. `backend-rocm` and `backend-cuda` call both. docs/src/backends-gpu.md says why these builds are the ops' own kernels and which tests hold them. No product code changes.
+- **Left:** nothing; ready for its landing stack.
+- **Checked:** measured at 01535dd3f (this commit less this block) on the ROCm image: gpu-core, `backend-rocm twins` and the whole `backend-rocm` pass on two MI50s (renderD130 and renderD131, 0 FAIL), the CUDA build compiles `backend-cuda`, and the MSVC gpu-core builds and passes. A mutant whose `twin_out` writes no producer twin passes every bit check the base had and fails the new ones 110 times (106 in `producer_twins`, 4 in `vec_twin`), the gap the old test left. No source under src/ changes: the all-targets `llmx` differs from the base's (built at ba2c9a821, whose src/ is caacbe80b's) in its 20-byte build id and 12-character revision alone, so greedy ids and timing are the base's by construction and no card timing round was run. dead-code and docs pass.
+- **Gotchas:** a Q4_K or Q6_K tile may make its own twin after a producer of a matching layout, since a producer writes the half sums only after a tiled product that read them, so the witness there asks at most one twin of the product.
+
 ## Kernel plan row for the gate mix formed in the F32 prompt tile (2026-12-15, branch kplan/tile-mix on kplan/sum-norm 930237be6)
 
 - **Goal:** F7d step 10 (#36): `llmx_f32_tile_mix` is chosen by a row of a new op `tile_mix`, so `--kernels generic` runs the gate mix's wide F32 products and then the mix, and the record of the paths names the row.

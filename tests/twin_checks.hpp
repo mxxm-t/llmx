@@ -2390,15 +2390,41 @@ inline void fp8_grids(Backend& g, Backend& c, const DeviceProfile& profile, bool
 }
 
 // The twins producers write beside their outputs, once a product has read one in the class: a product of a norm's or silu_mul's output gives the bits of the same product of a copy of it, whose twin the product makes itself.
-// A write into the output between them, or a product into it, drops the producer's twin.
-inline void producer_twins(Backend& g, Dtype dt, const Require& require) {
+// The launches show the producer's twin build ran and its product made none, a write into the output or a product into it drops the twin, a twin of the other class is not read, and the output is the plain build's, bit for bit.
+inline void producer_twins(Backend& g, const DeviceCaps& caps, Dtype dt, const Launches& launches, const Require& require) {
     const std::string form = dt == Dtype::int8 ? "8-bit" : "16-bit";
+    const Dtype other = dt == Dtype::int8 ? Dtype::f16 : Dtype::int8;
+    const std::string mine = dt == Dtype::int8 ? "_twin8" : "_twin16", theirs = dt == Dtype::int8 ? "_twin16" : "_twin8", own = dt == Dtype::int8 ? "llmx_twin8" : "llmx_twin16";
     const size_t nout = 40;
     bool norms = true, silus = true, dropped = true, parts = true;
+    // The producer builds that wrote a twin of this class or the other since the last call, and the twins products made (llmx_twin*), those of this class apart.
+    struct Seen {
+        size_t mine = 0, theirs = 0, built = 0, own = 0;
+    };
+    const auto seen = [&] {
+        Seen s;
+        for (const auto& [k, v] : launches(g))
+            if (k.rfind("llmx_twin", 0) == 0) s.built += v, s.own += k.rfind(own, 0) == 0 ? v : 0;
+            else if (k.find(mine) != std::string::npos) s.mine += v;
+            else if (k.find(theirs) != std::string::npos) s.theirs += v;
+        return s;
+    };
+    const auto counts = [](const Seen& p, const Seen& c) {
+        return " (the producer's twin builds " + std::to_string(p.mine) + ", of the other class " + std::to_string(p.theirs) + ", its product's twins " + std::to_string(p.built) + ", the copy's " + std::to_string(c.built) + ")";
+    };
+    // A product in each class first, this one last, so the producers write its twins.
+    {
+        const std::vector<uint8_t> m = q8_matrix(1024, nout, 90);
+        const std::vector<float> x = row_classes::values(1024, 90);
+        auto mb = g.adopt(m.data(), m.size()), xb = g.adopt(x.data(), x.size() * 4), y = g.alloc(nout * 4);
+        for (const Dtype d : {other, dt}) g.matmul({quant::GGML_TYPE_Q8_0, {mb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, 1024, nout, 1, {}, d);
+    }
     // Rows of 1024, 4096 and 5120 take the held builds of 16 and 32 values a thread, 9216 the plain one, and a stride past n writes no twin; 1568 runs four parts of 13, 13, 13 and 10 twin blocks.
     struct Case { size_t n, rows, stride, extent; };
     for (const Case cs : {Case{4096, 1, 4096, 1}, Case{4096, 3, 4096, 3}, Case{5120, 2, 5120, 1}, Case{9216, 2, 9216, 2}, Case{1024, 2, 1024, 2}, Case{1568, 1, 1568, 1}, Case{1568, 2, 1568, 2}, Case{4096, 2, 4200, 1}}) {
         const size_t n = cs.n, rows = cs.rows, stride = cs.stride;
+        const std::string at = form + ": " + std::to_string(rows) + " rows of " + std::to_string(n) + (stride != n ? " " + std::to_string(stride) + " apart" : "");
+        const bool writes = stride == n && n <= 32 * 256;
         const std::vector<float> x = row_classes::values(rows * stride, 91), w = row_classes::values(n, 92), up = row_classes::values(rows * stride, 93);
         const std::vector<uint8_t> m = q8_matrix(n, nout, 94);
         auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ub = g.adopt(up.data(), up.size() * 4), mb = g.adopt(m.data(), m.size());
@@ -2408,36 +2434,52 @@ inline void producer_twins(Backend& g, Dtype dt, const Require& require) {
         // The copy is dense, so the product of a strided output reads row 0 alone.
         const size_t prows = stride == n ? rows : 1;
         const RowRun prun[1] = {{prows, prows == 1 ? size_t(1) : cs.extent}};
+        launches(g);
         g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, stride, 1e-6f, {run, 1});
         g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, prows, {prun, 1}, dt);
+        Seen p = seen();
         g.copy(*cb, 0, *ob, 0, prows * n * 4);
         g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, prows, {prun, 1}, dt);
+        Seen c = seen();
         norms = norms && same(read(g, *y, nout * prows), read(g, *yc, nout * prows));
+        require(p.mine == size_t(writes) && !p.theirs && p.built == size_t(!writes) && c.built == 1,
+                at + ": rms_norm_rows " + (writes ? "writes the twin its product reads" : "writes no twin and its product makes one") + ", and a product of its copy makes its own" + counts(p, c));
         if (stride != n) continue;
         // In place the norm runs one part a row, out of place several (rms_norm_rows): the values and the twin a product reads are the same bits.
         g.copy(*cb, 0, *xb, 0, rows * n * 4);
+        launches(g);
         g.rms_norm_rows({cb.get(), 0}, {cb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, {run, 1});
         g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, {run, 1}, dt);
+        p = seen();
         parts = parts && same(read(g, *ob, rows * n), read(g, *cb, rows * n)) && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+        require(p.mine == size_t(writes) && p.built == size_t(!writes), at + ": rms_norm_rows in place " + (writes ? "writes the twin its product reads" : "writes no twin") + counts(p, p));
+        launches(g);
         g.silu_mul({ob.get(), 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, {run, 1});
         g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, {run, 1}, dt);
+        p = seen();
         g.copy(*cb, 0, *ob, 0, rows * n * 4);
         g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, {run, 1}, dt);
+        c = seen();
         silus = silus && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
-        // A write into the norm's output: the product reads the written values.
+        require(p.mine == 1 && !p.theirs && !p.built && c.built == 1, at + ": silu_mul writes the twin its product reads, and a product of its copy makes its own" + counts(p, c));
+        // A write into the norm's output: the product reads the written values and makes their twin.
         g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, stride, 1e-6f);
         g.write(*ob, 0, up.data(), rows * n * 4);
+        launches(g);
         g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, {run, 1}, dt);
+        p = seen();
         g.matmul(wv, {ub.get(), 0}, {yc.get(), 0}, n, nout, rows, {run, 1}, dt);
-        dropped = dropped && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+        dropped = dropped && same(read(g, *y, nout * rows), read(g, *yc, nout * rows)) && p.built == 1;
         // A product into the norm's output, then a product of it.
         if (n >= nout * rows) {
             g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, stride, 1e-6f);
             g.matmul(wv, {ob.get(), 0}, {ob.get(), 0}, n, nout, 1, {}, dt);
+            launches(g);
             g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, {run, 1}, dt);
+            p = seen();
             g.copy(*cb, 0, *ob, 0, rows * n * 4);
             g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, {run, 1}, dt);
-            dropped = dropped && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+            dropped = dropped && same(read(g, *y, nout * rows), read(g, *yc, nout * rows)) && p.built == 1;
         }
     }
     // The producers write the twin as the product's runs lay it out (TwinMap): runs of both kernels side by side, and the same output read by a product of other runs, which makes its own.
@@ -2452,23 +2494,76 @@ inline void producer_twins(Backend& g, Dtype dt, const Require& require) {
         auto ob = g.alloc(rows * n * 4), cb = g.alloc(rows * n * 4), y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
         const WeightView wv{type, {mb.get(), 0}};
         const RowRuns layouts[4][2] = {{{mixed, 3}, {mixed, 3}}, {{mixed, 3}, {prompt, 1}}, {{prompt, 1}, {prompt, 1}}, {{nine, 9}, {nine, 9}}};
-        for (const auto& [produced, read_as] : layouts) {
-            g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, produced);
-            g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, read_as, dt);
+        const char* names[4] = {"mixed runs", "mixed runs read as a prompt", "a prompt", "nine regions"};
+        for (size_t l = 0; l < 4; ++l) {
+            const RowRuns produced = layouts[l][0], read_as = layouts[l][1];
+            // A Q8_0 tile reads no half sums, so its product reads the producer's twin wherever the layouts match; a tile reading them may make its own (above).
+            const bool reads = type == quant::GGML_TYPE_Q8_0 && produced.runs == read_as.runs;
+            const std::string at = form + ": " + quant::storage_type(type)->name + " over " + names[l];
+            for (const bool norm : {true, false}) {
+                launches(g);
+                if (norm) g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, produced);
+                else g.silu_mul({ob.get(), 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, produced);
+                g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, read_as, dt);
+                const Seen p = seen();
+                g.copy(*cb, 0, *ob, 0, rows * n * 4);
+                g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, read_as, dt);
+                const Seen c = seen();
+                (norm ? norms : silus) = (norm ? norms : silus) && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+                require(p.mine == 1 && !p.theirs && (reads ? !p.built : p.built <= 1) && (type != quant::GGML_TYPE_Q8_0 || reads || p.built == 1) && c.built == 1,
+                        at + ": " + (norm ? "rms_norm_rows" : "silu_mul") + " writes a twin, which its product " + (reads ? "reads" : type == quant::GGML_TYPE_Q8_0 ? "does not read" : "may read") + counts(p, c));
+            }
+        }
+    }
+    // A twin of the other class is not read: after a product in that class the producer writes its twin, and a product in this class makes one of its own class, with the bits of a product of a copy.
+    {
+        const size_t n = 4096, rows = 2;
+        const std::vector<float> x = row_classes::values(rows * n, 99), w = row_classes::values(n, 100), up = row_classes::values(rows * n, 101);
+        const std::vector<uint8_t> m = q8_matrix(n, nout, 102);
+        auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ub = g.adopt(up.data(), up.size() * 4), mb = g.adopt(m.data(), m.size());
+        auto ob = g.alloc(rows * n * 4), cb = g.alloc(rows * n * 4), y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
+        const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+        // The runs lay the twin out as the product reads it, so only the class keeps the product from reading it.
+        const RowRun run[1] = {{rows, 1}};
+        for (const bool norm : {true, false}) {
+            g.matmul(wv, {xb.get(), 0}, {y.get(), 0}, n, nout, 1, {}, other);
+            launches(g);
+            if (norm) g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, {run, 1});
+            else g.silu_mul({ob.get(), 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, {run, 1});
+            g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, {run, 1}, dt);
+            const Seen p = seen();
             g.copy(*cb, 0, *ob, 0, rows * n * 4);
-            g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, read_as, dt);
-            norms = norms && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
-            g.silu_mul({ob.get(), 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, produced);
-            g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, read_as, dt);
-            g.copy(*cb, 0, *ob, 0, rows * n * 4);
-            g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, read_as, dt);
-            silus = silus && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+            g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, {run, 1}, dt);
+            const Seen c = seen();
+            require(same(read(g, *y, nout * rows), read(g, *yc, nout * rows)) && p.theirs == 1 && !p.mine && p.built == 1 && p.own == 1 && c.own == 1,
+                    form + ": " + (norm ? "rms_norm_rows" : "silu_mul") + " after a product of the other class writes that class's twin, which a product of this class does not read" + counts(p, c));
+        }
+    }
+    // A producer's output is the plain build's, bit for bit: into host-visible memory, where it writes no twin (twin_out), and into device memory, where it writes one; rows of 1024 and 5120 and the 64-thread build's crossover.
+    for (const auto& [n, rows] : {std::pair<size_t, size_t>{1024, 2}, {5120, 2}, {1024, 4 * std::max<size_t>(1, caps.compute_units)}}) {
+        const std::vector<float> x = row_classes::values(rows * n, 103), w = row_classes::values(n, 104), up = row_classes::values(rows * n, 105);
+        const std::vector<uint8_t> m = q8_matrix(n, nout, 106);
+        auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ub = g.adopt(up.data(), up.size() * 4), mb = g.adopt(m.data(), m.size());
+        auto host = g.alloc(rows * n * 4, backend::Memory::host_visible), dev = g.alloc(rows * n * 4), y = g.alloc(nout * 4);
+        const std::string at = form + ": " + std::to_string(rows) + " rows of " + std::to_string(n);
+        g.matmul({quant::GGML_TYPE_Q8_0, {mb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, n, nout, 1, {}, dt);
+        const auto build = [](const std::map<std::string, size_t>& l) { return l.size() == 1 && l.begin()->second == 1 ? l.begin()->first : std::string("not one launch"); };
+        for (const bool norm : {true, false}) {
+            const auto run = [&](Buffer& out) {
+                launches(g);
+                if (norm) g.rms_norm_rows({&out, 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
+                else g.silu_mul({&out, 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, {});
+                return build(launches(g));
+            };
+            const std::string plain = run(*host), twin = run(*dev);
+            require(plain.find("_twin") == std::string::npos && plain.rfind("llmx_", 0) == 0 && twin.find(mine) != std::string::npos && same(read(g, *host, rows * n), read(g, *dev, rows * n)),
+                    at + ": " + (norm ? "rms_norm_rows" : "silu_mul") + " gives the plain build's output, " + plain + " into host-visible memory, with " + twin + " writing the twin");
         }
     }
     require(norms, form + ": a product of rms_norm_rows' output gives the bits of a product of its copy");
     require(parts, form + ": rms_norm_rows in parts gives the bits and twin of one part a row");
     require(silus, form + ": a product of silu_mul's output gives the bits of a product of its copy");
-    require(dropped, form + ": a write or a product into a producer's output drops its twin");
+    require(dropped, form + ": a write or a product into a producer's output drops its twin, and the product makes its own");
 }
 
 // group_rms_norm takes four values a thread where its operands lie on 16 bytes and one a thread at an offset of one float: both give the same output and twin, at dims 256, 1024 and 2560, generated rows and runs of both kernels.

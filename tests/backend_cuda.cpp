@@ -295,7 +295,8 @@ void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     guarded("twin_products int8", [&] { twin_checks::twin_products(g, d.caps, Dtype::int8, cuda_take_launches, require); });
     for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
         const std::string form = dt == Dtype::int8 ? " int8" : "";
-        guarded("producer_twins" + form, [&] { twin_checks::producer_twins(g, dt, require); });
+        guarded("producer_twins" + form, [&] { twin_checks::producer_twins(g, d.caps, dt, cuda_take_launches, require); });
+        guarded("vec_twin" + form, [&] { attention_tiles::vec_twin(g, dt, cuda_take_launches, require); });
         guarded("stream_twins" + form, [&] { twin_checks::stream_twins(g, dt, cuda_take_launches, require); });
     }
     guarded("imma_tile", [&] { imma_tile(g, d.caps); });

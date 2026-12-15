@@ -8918,6 +8918,19 @@ void inkling2(Backend& g) {
                 const char* k = group == 3 ? decode ? "llmx_attention_rel_lanes_g3" : "llmx_attention_rel_tile_g3" : decode ? "llmx_attention_rel_sink" : "llmx_attention_rel_tile";
                 require(rocm_take_launches(g).count(k) == 1, std::string("attention_rel_sink at 16384 positions takes ") + k);
             }
+        // Three query heads a kv head take rel_tile:0, and --kernels generic the one-head tile, with the same bits (plan_twins::rel_tiles).
+        std::vector<float> tiles[2];
+        for (const bool generic : {false, true}) {
+            g.generic_kernels(generic);
+            rocm_take_launches(g);
+            tiles[generic] = plan_twins::rel_tiles(g, 3);
+            const auto ran = rocm_take_launches(g);
+            const char *k = generic ? "llmx_attention_rel_tile" : "llmx_attention_rel_tile_g3", *other = generic ? "llmx_attention_rel_tile_g3" : "llmx_attention_rel_tile";
+            require(ran.count(k) && !ran.count(other), std::string("the relative tile at three query heads a kv head takes ") + k + (generic ? " under --kernels generic" : " by default"));
+        }
+        g.generic_kernels(false);
+        require(tiles[0].size() == tiles[1].size() && std::memcmp(tiles[0].data(), tiles[1].data(), tiles[0].size() * sizeof(float)) == 0,
+                "the relative tile at three query heads a kv head gives the one-head tile's bits");
         for (const char* k : {"llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms256_g1"})
             require(ran.count(k) == 1, std::string("inkling2's attention terms checks take ") + k);
         std::cout << "backend-rocm: inkling2 ops: " << ink2::checked << " checks passed\n";

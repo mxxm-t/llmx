@@ -157,7 +157,7 @@ struct Moe {
                     const std::vector<float> x = row_classes::values(rows * nin, uint32_t(rows + nin));
                     std::vector<uint32_t> idv(rows * k);
                     for (size_t e = 0; e < idv.size(); ++e) idv[e] = uint32_t((e * 5 + rows) % n_expert);
-                    idv[k + 1] = Backend::kNoExpert;
+                    idv.at(k + 1) = Backend::kNoExpert;
                     const std::vector<float> wts = row_classes::values(rows * k, uint32_t(rows + 11), 0.5f);
                     auto xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(idv.data(), idv.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
                     const Backend::Routing routing{{ib.get(), 0}, {tb.get(), 0}, k, n_expert};

@@ -69,6 +69,13 @@
 - **Gates:** Docs and comments only, no line moved in a kernel source: `docs` and `dead-code` on this tree.
 - **Gotchas:** None.
 
+## Single-row expert test (2026-12-15)
+
+- **Goal.** Keep the missing expert inside the route list for every input size.
+- **Done.** Reproduced the out-of-bounds write with AddressSanitizer.
+- **Left.** Check the single row and both untouched projections.
+- **Gotchas.** Only the test writes this marker. The runtime does not change.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

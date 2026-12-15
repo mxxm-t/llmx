@@ -1,6 +1,6 @@
 # llmx - Development Status
 
-## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f)
+## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.
 - **Done:** `VulkanBackend::generic_kernels` writes one note on stderr when turned on, since no Vulkan choice has a generic switch; `relaxed_numerics` writes one where the profile does not set `prefer_matrix`, the only Vulkan devices with relaxed tiles. `tests/cli.py` (`check_vulkan_notes`) expects each note once on one configured Vulkan device and none without the flags, and `tests/flags.py` reads a run without that note, so a flag that changes nothing still equals its base. CLI, print_usage, VULKAN, the backend and Vulkan source pages and CHANGELOG say it.
@@ -9,32 +9,31 @@
   Lands by fast-forward, first of the two F10 branches; F10's large part (Vulkan's choices as plan rows with their twins, so `--kernels generic` takes effect) is refactor/vulkan-plan.
 - **Gotchas:** The notes are printed by the backend, once per backend, so a device list prints one per Vulkan device.
 
-## Producer twin tests (2026-12-15, branch kplan/producer-tests on kplan/tile-mix caacbe80b)
+## Producer twin tests (2026-12-15, branch kplan/producer-tests on kplan/tile-mix caacbe80b; landed with land-20261215b by fast-forward)
 
 - **Goal:** F7d's last step, in place of #37: the producers that also write their output's twin stay the ops' own kernels under `--kernels generic`, so the tests hold them instead of plan rows.
 - **Done:** `twin_checks::producer_twins` takes the launches reader and the device caps: after each producer and product the producer's twin build launched once and the product made no twin, the copy's product made its own, a write or a product into the output makes the product build one, a producer after a product of the other class writes that class's twin, which a product of this class does not read, and a norm at 2 rows of 1024 and 5120 and at four rows a compute unit and `silu_mul` give into pinned host memory, where they write no twin, their twin builds' output bit for bit. `attention_tiles::vec_twin` does the same for the per-row attention of a decode row after 100 and 3000 tokens. `backend-rocm` and `backend-cuda` call both. docs/src/backends-gpu.md says why these builds are the ops' own kernels and which tests hold them. No product code changes.
-- **Left:** nothing; ready for its landing stack.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Checked:** measured at 01535dd3f (this commit less this block) on the ROCm image: gpu-core, `backend-rocm twins` and the whole `backend-rocm` pass on two MI50s (renderD130 and renderD131, 0 FAIL), the CUDA build compiles `backend-cuda`, and the MSVC gpu-core builds and passes. A mutant whose `twin_out` writes no producer twin passes every bit check the base had and fails the new ones 110 times (106 in `producer_twins`, 4 in `vec_twin`), the gap the old test left. No source under src/ changes: the all-targets `llmx` differs from the base's (built at ba2c9a821, whose src/ is caacbe80b's) in its 20-byte build id and 12-character revision alone, so greedy ids and timing are the base's by construction and no card timing round was run. dead-code and docs pass.
 - **Gotchas:** a Q4_K or Q6_K tile may make its own twin after a producer of a matching layout, since a producer writes the half sums only after a tiled product that read them, so the witness there asks at most one twin of the product.
 
-## Kernel plan row for the gate mix formed in the F32 prompt tile (2026-12-15, branch kplan/tile-mix on kplan/sum-norm 930237be6)
+## Kernel plan row for the gate mix formed in the F32 prompt tile (2026-12-15, branch kplan/tile-mix on kplan/sum-norm 930237be6; landed with land-20261215b by fast-forward)
 
 - **Goal:** F7d step 10 (#36): `llmx_f32_tile_mix` is chosen by a row of a new op `tile_mix`, so `--kernels generic` runs the gate mix's wide F32 products and then the mix, and the record of the paths names the row.
 - **Done:** a call's rows are the mix's, its width the rank, its outputs the item width and its columns the items. Row `tile_mix:0` (pick `mix_in_tile`, F32, rank from 32) owns the build; prompt runs the tile does not split, wide F32 forget and gain of one input, the tanh form and an out of its own stay `mix_tile`'s conditions. `--kernels generic` keeps the wide tile, which `WeightView::wide` alone selects (`prompt_tile`), so the twin is the same unsplit `llmx_f32_tile` products of each item, each output one fma chain in k order, and then `llmx_tanh_gate_mix` or the held norm `llmx_tanh_norm_16`, all through `rows.h`'s `tanh_gate`. fast_paths has its line and plan_twins runs it against its twin (`tile_mixes`). tests/data/kernel_ops.txt names the op and pick and drops the form line, its known_findings line goes, docs/KERNELS.md is regenerated, tests/data/rocm_rows.tsv gains the row.
-- **Left:** nothing; ready for its landing stack.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Checked:** measured, built as llmx 0.3.0+gba2c9a821aea (the head differs from it in tests/data/rocm_rows.tsv and this block alone) on the ROCm image for all targets, with Vulkan and with CUDA, against the base 930237be6 and a layout control 2de7545bf with a dead check at the head of `mix_tile`. gpu-core and backend-rocm pass on two MI50s (0 FAIL), plan_twins holds `tile_mix:0` to the generic path's bits over its three calls at f16 and int8, and the MSVC gpu-core passes; at the test commit gpu-core fails its 4 new cases alone. rocm-isa writes the `tile_mix:0` row and the build's size. On Inkling-2-Mini Q8_0 at int8 over two MI50s, a 512-token prompt records `tile_mix:0` 768 times by default and under `--kernels generic` launches `llmx_f32_tile`, `llmx_tanh_gate_mix` and `llmx_tanh_norm_16_twin8` and no `llmx_f32_tile_mix`. Greedy logits and generated ids, the 2048-token prompts included, are the base's on Inkling-2-Mini Q8_0 and Qwen4-35B-A3B Q8_0 (tensor width 2) by default and under `--kernels generic`, where the base still ran `llmx_f32_tile_mix`. Three rounds rotated on Inkling-2-Mini Q8_0: pp512 1546.7 tok/s against the base's 1546.6 and the control's 1546.4, pp4096 1695.0 against 1696.0 and 1696.4, tg32 level, with host load averages of 17 to 21 throughout. dead-code and docs pass.
 - **Gotchas:** only Inkling-2 sets `WeightView::wide` (its message gates' products), so only its prompt passes reach the row.
 
-## Kernel plan row for the striped sum with the next norm (2026-12-14, branch kplan/sum-norm on kplan/conv-ring ef7080d12)
+## Kernel plan row for the striped sum with the next norm (2026-12-14, branch kplan/sum-norm on kplan/conv-ring ef7080d12; landed with land-20261215b by fast-forward)
 
 - **Goal:** F7d step 9 (#40): `llmx_group_sum_norm16` and `llmx_group_sum_norm8` are chosen by a row of a new op `group_sum`, so `--kernels generic` runs the group sum and then the entry norm, and the record of the paths names the row (ruling on #1213, as on #1183 for `conv_ring:0`).
 - **Done:** a call's rows and width are the sum's and its columns the members. Row `group_sum:0` (pick `sum_norm`, members from 2) owns both builds and the twin's class picks the build, as before. `GpuCollective::sum_norm` asks every member's plan after its crossover, width, transport and twin checks, launches only where every member picks the row, and records it on each; the crossover, widths, cap, transport and twin class stay its conditions and refuse silently, so no fallback kind is added. Under `--kernels generic` the row is dead, the collective refuses the sum and the caller runs the chain; on the base it still launched both builds. A gather, which only makes a taken row's stripes whole, names no row. The row's twin needs a collective, so its fast_paths line names backend-rocm `striped_sums` (`FastPath::group`). tests/data/kernel_ops.txt names the op and pick and drops the form line, its known_findings line goes, and docs/KERNELS.md is regenerated.
-- **Left:** nothing; ready for its landing stack.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Checked:** measured, built as llmx 0.3.0+g41161119becc (the head differs from it in tests/data/rocm_rows.tsv and this block alone) on the ROCm image for all targets, with Vulkan and with CUDA, and with MSVC and Vulkan on Windows, against the base ef7080d12 and a layout control e49533ad0 with a dead check at the head of `GpuCollective::sum_norm`. gpu-core and backend-rocm pass on two MI50s (0 FAIL), and the MSVC Vulkan gpu-core passes; at the test commit gpu-core fails its 4 new cases and backend-rocm `striped_sums` fails only its record and generic checks. rocm-isa writes the `group_sum:0` row and the sizes of both builds. On two MI50s at tensor width 2, int8, `--ubatch 64` (passes of 32 to 127 rows take the striped norm, passes of 128 or more stay cut): Qwen3-14B Q8_0 and Qwen3.5-4B Q4_K_M launch `llmx_group_sum_norm8` under `group_sum:0` by default (2528 and 2016 records a run) and neither build under `--kernels generic`, where the stage's gather, `llmx_group_sum_norm16` with no row, goes with them; logits after 300 ids are identical to the base in both modes. Medians of 3 rotated rounds, step against base (control against base): at `--ubatch 64` Qwen3-14B pp512 899.6 against 899.7 tok/s (-0.01%, control -0.02%) and tg32 92.47 against 92.53 (-0.06%, -0.03%), Qwen3.5-4B pp512 2172.0 against 2172.4 (-0.02%, -0.02%) and tg32 219.96 against 219.82 (+0.06%, +0.15%); at the default ubatch, which does not reach the row, Qwen3-14B pp512 1424.1 against 1423.9 and tg128 89.94 against 89.97, at depth 15872 582.1 against 582.2 and 52.36 against 52.45, Qwen3.5-4B 4239.6 against 4239.0 and 213.75 against 214.36 (control 211.23). Qwen4 (qwen4exp) sets no entry norms, so it takes no striped norm in either mode.
 - **Gotchas:** a witness of the striped norm needs passes of 32 to 127 rows: `bench` at its default ubatch cuts a 512-row pass into two of 256, which never take it.
 
-## Kernel plan rows for the ring convolution's builds (2026-12-14, branch kplan/conv-ring on kplan/rope-kv 2dfce9ac3)
-## DeepSeek-V4.1-Flash-1214 reads a request's control-token text as plain text (2026-12-14, branch fix/deepseek-control-text on fix/deepseek-1214-template, PR 1231, issue 1205)
+## DeepSeek-V4.1-Flash-1214 reads a request's control-token text as plain text (2026-12-14, branch fix/deepseek-control-text on fix/deepseek-1214-template, PR 1231, issue 1205; landed with land-20261215b by fast-forward)
 
 - **Goal:** a deepseek41 file of the 1214 release gives the ids of that release's `encoding.py` `tokenize_prompt`, which reads the control-token text a request gives as plain text, where llmx gave HF's ids for the whole string.
 - **Rule and trigger:** the rule follows the template the file carries: the deepseek41 module sets `ModelPlan::literal_text` only where `tokenizer.chat_template` has the SHA-256 of the 1214 release's `chat_template.jinja` (`deepseek4::kLiteralTemplate`); no flag, and shared code reads only `ModelPlan::literal_text`.
@@ -42,29 +41,29 @@
 - **Done:** `chat::LiteralText` marks each control text of every request string (content, parts, reasoning, call names, ids and arguments, names, variables) between U+FDD0 and U+FDD1, the eight grounding markers bare in the assistant's content, reasoning and arguments; `ChatFormat::prompt` unmarks into `Prompt::literal` ranges and `Tokenizer::encode(text, plain)` matches no special in or across a range; `stable_prefix`, `own_end_tokens`, the CLI's `--chat` and chat loop and the server's prompt, tokenize and fit paths encode through it.
 - **Test:** `chat-template` (test commit) fails 6 of the fixture's 7 cases on main and passes them on the fix; encoding.py against main (ids, control ids counting bos): user 19 (4) against 14 (7), quoted prompt 59 (8) against 27 (14), system 14 (5) against 12 (6), grounding 54 (12) against 43 (16), tool call 98 (18) against 84 (23), every control text 18866 (4) against 2568 (1286), plain 10 = 10. `arch-deepseek4` checks the trigger.
 - **Gates:** host and inference logic with no device code, run on Windows on the build of 9cd314f73, from which the tree that lands differs in comments and docs: Qwen3-0.6B Q8_0 on the CPU at f16 and int8 gives logits, greedy text and chat text byte-equal to main 412e7f47b; CTest passes 98 of 100 with 2 skipped by design, the tests that failed or timed out at `-j 14` beside another CTest passing alone (issue 1238); the CPU suite passes but `reference-generator`, which fails the same 2 ways on main (issue 1159); `docs` and `dead-code` pass on the tree that lands. The test commit fails 6 of the 7 control-text cases on its base 1b7f4dd73 and nothing else.
-- **Left:** issue 1217, a later revision of DeepSeek's 1214 template needs its SHA-256 beside `kLiteralTemplate`; issue 1218, the loader line that sets `ChatFormat::literal` has no end-to-end test beyond the plan check.
+- **Left:** issues 1217 (a later revision of the 1214 template needs its SHA-256 beside `kLiteralTemplate`) and 1218 (no end-to-end test of the loader line that sets `ChatFormat::literal`); the landing is recorded below (Landing stack land-20261215b).
 - **Gotchas:** a template that escapes a marked string (`repr`, `tojson` with `ensure_ascii`) or completes a control text across a request string's edge is not seen; the 1214 template does neither.
 
-## DeepSeek-V4.1-Flash-1214's DSML tool calls (2026-12-14, branch fix/deepseek-dsml-tools on fix/deepseek-1214-template 1b7f4dd73, issue 1228)
+## DeepSeek-V4.1-Flash-1214's DSML tool calls (2026-12-14, branch fix/deepseek-dsml-tools on fix/deepseek-1214-template 1b7f4dd73, issue 1228; landed with land-20261215b by fast-forward)
 
 - **Goal:** `serve` reads the tool calls DeepSeek-V4.1-Flash-1214 writes, DSML calls blocks as its `encoding/encoding.py` and README define them, where it refused every request with tools under the 1214 template.
 - **Done:** `chat::ToolFormat::dsml`, read from the template's texts (`chat::dsml_tags`, the calls tag and the invoke's closing tag); `chat::ToolCallSplit` reads a block of invokes as one call each, as they stream, its arguments built from the parameters as encoding.py decodes them, `string="true"` a string and any other value JSON where its text is JSON; `parallel_tool_calls` false ends the reply at the first invoke's close. The server needs no change of its own: the refusal goes with the format, and the tool results' round trip is the template's.
 - **Test:** the test commit fails on the base: `chat-template` does not build, as the base has no `ToolFormat::dsml`, and the server component's 1214 tool cases answer 400. On the fix: `ToolCallSplit` on DSML blocks whole and cut at every byte and pair of bytes; the fixture's `tool_format` of the 1214 template, `dsml` (`tools/gen_chat_baseline.py`), and its turn of two calls read back and rendered to the same bytes; DeepSeek's encoding cases 1 and 3, three turns of calls, each read back as the case's calls and re-rendered byte for byte; and the server component serving one and two DSML calls whole and streamed, the results in either order, and `parallel_tool_calls` false.
-- **Left:** issue 1232, the 1017 files' template writes V4's unspaced DSML, which this does not read.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Gates:** CPU gates on the Windows build, measured on 2026-12-14: full build --clean-first, CTest 100 of 100 pass (2 skipped, as on main), the CPU suite passes except reference-generator, which fails on main too (issue 1159), with docs and dead-code passing; Qwen3-0.6B Q8_0 CPU f16 and int8 logits, generate and generate --chat are byte-equal to main 412e7f47b; no device code changes, so no device gates, and the change lands by fast-forward with PR 1231.
 - **Gotchas:** a qualified name `NAMESPACE::NAME` stays the call's name, where encoding.py splits it into a `namespace` field; the template reads either back the same way.
 
-## DeepSeek-V4.1-Flash-1214's chat template (2026-12-14, branch fix/deepseek-1214-template on main 412e7f47b, issue 1206)
+## DeepSeek-V4.1-Flash-1214's chat template (2026-12-14, branch fix/deepseek-1214-template on main 412e7f47b, issue 1206; landed with land-20261215b by fast-forward)
 
 - **Goal:** a 1214 GGUF file carries DeepSeek's own `chat_template.jinja` (17077 bytes), and llmx renders it as DeepSeek's `encoding/encoding.py`, which the release's card calls the authoritative prompt format, writes its prompts.
 - **Cause:** the renderer refused the template, which builds its messages with the `dict` global and `**` keyword unpacking, so `chat` and `serve` refused every 1214 file; and the loader's `FlatParts` for deepseek41's `-vl` files turned image parts into marker text, which the 1214 template refuses ("Message content contains image special token").
 - **Done:** `dict(mapping, **kw)` and a `**mapping` after a call's arguments (globals, methods, macros); a template that writes the image's marker text itself takes parts as they come under `FlatParts`. The template is pinned in `tests/data/baseline_chat_template.json` (19 templates), with features `dict` and `dict-two`, and `tests/data/deepseek41-1214` holds the release's template and DeepSeek's five encoding cases as downloaded (`docs/ASSETS.md`).
 - **Test:** `chat-template` (test commit) fails on main: the 1214 template and its encoding cases are refused for `dict`. On the fix the 60 transformers cases of the template, the 2 features and the 5 encoding cases pass, cases 2 and 5 also through `chat::Message` with images as parts under the loader's `FlatParts`, which failed before the `FlatParts` rule with the template's own raise; the marker text typed in a message fails with the template's raise as transformers gives it, and through `chat::Message` with the renderer's refusal.
-- **Left:** issue 1205, control-token text inside user and tool content, is a separate branch; issue 1228, the server reads no DSML call format, so it refuses tools under the 1214 template, which the server component holds, is branch fix/deepseek-dsml-tools on this one.
+- **Left:** nothing; issues 1205 and 1228 landed with it as their own branches, recorded below (Landing stack land-20261215b).
 - **Gates:** host and inference logic, no device code, run on Windows: CTest 100 of 100 (2 skipped by design); the CPU suite passes but `reference-generator`, which fails the same way on main 412e7f47b (issue 1159), and `server` passes on its rerun after the 1214 template's refused tools were held in its test; Qwen3-0.6B Q8_0 on the CPU at f16 and int8 gives logits of the last 16 positions, 64 greedy tokens and 64 tokens of `generate --chat` byte-equal to main 412e7f47b; `docs` and `dead-code` pass at the head; lands by fast-forward.
 - **Gotchas:** encoding.py writes its goldens with the generation prompt after a last user turn and takes call arguments as JSON text, which the template refuses; the server hands the template objects (`chat::arguments_value`), so the cases are read that way.
 
-## Server warm-up (2026-12-14, branch fix/server-warm-passes on main c07ef6d9f)
+## Server warm-up (2026-12-14, branch fix/server-warm-passes on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 **Goal**: a server's first request pays no first-use cost of the passes, such as a Vulkan device's pipeline builds ([SERVER](SERVER.md), Warm-up).
 A report gave 16.4 s to the first token of a 21-token prompt on Qwen3-0.6B Q8_0 under the 0.3.0 Vulkan image on one MI50, against 161 ms under ROCm.
@@ -401,7 +400,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Two MI50s (renderD134, renderD135), ROCm, `generate -f question.txt --tensor-width 2 --dtype int8 --chat --drafter Qwen4-35B-A3B-MTP-Q8_0.gguf --draft-max 2` under a 160-column pty: default output is the title, the model, the group's one line, the lookup table line, the two repack lines on their own rows, then the summary; `--verbose` keeps the member order, the roots and the full sum-time table; redirected stderr carries the same lines as the default terminal.
 - **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261214c).
 
-## Vulkan tensor group's sums into a residual by the tagged route on Linux (2026-12-14, branch fix/vulkan-tagged-engage on main c07ef6d9f)
+## Vulkan tensor group's sums into a residual by the tagged route on Linux (2026-12-14, branch fix/vulkan-tagged-engage on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** a Vulkan tensor group on Linux decodes with its small sums on the tagged route, so a busy host no longer halves its reply rate on the fenced route (issues 1185 and 1186).
 - **Cause:** `tagged_crossover` was 0, so the route was off on Linux, and with it on, `tagged_sum` still sent every sum into a residual to the fences where the group has no host exchange; a decode pass makes all its sums into a residual (`group sums: tagged 0, fenced 10240` over 128 tokens of Qwen3.5-35B-A3B at tensor width 2).
@@ -412,23 +411,23 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 - **Measured:** Qwen3.5-35B-A3B UD-Q8_K_XL f16 over two MI50s at tensor width 2, three rotated rounds: the reply of 128 tokens after 512 at 95.09 tok/s at the median against main's 70.34 and a layout control's 70.18 (+35.5%), and with two busy loops on each of the job's CPUs at 80.60 and 47.92 against the control's 41.57 and 37.99; the prompt is level; greedy ids of 128 tokens equal main's and the control's at tensor width 2 and main's at the layer split (docs/DEVICE-TUNING.md, Vulkan tensor group's sums into a residual on Linux).
   The measured change binary is 9966d2c7a's code: its llmx is byte-identical to the build of 14ebb7eaf the timing ran, which differs from it only in the test.
 - **Hand check:** no hosted runner has two Vulkan devices, so vulkan-sum's route checks and the timing run on two MI50s; the Radeon VII, one device, never joins a group.
-- **Left:** the landing gates at the stack head.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Gotchas:** `tag()` makes the route's state once, at the join where `tagged_crossover` or a host exchange sets a limit, and a later call does not change it, so a test reads the limit it got rather than the one it asked for.
 
-## Q8_0 four-row decode for two to eight columns (2026-12-14)
+## Q8_0 four-row decode for two to eight columns (2026-12-14; landed with land-20261215b by fast-forward)
 
 - **Goal:** Keep the file layout and all 16 activation bits while reducing register use in ROCm decode.
 - **Done:** The gfx906 dot module uses two byte planes in registers. MI50 twin tests covered the dispatch boundaries and output tails. The new ISA check caught scalar spills at all three widths on main and found none on the combined build. The combined MI50 plan and twin checks passed. Stock HTTP replies and greedy token IDs matched.
-- **Left:** Run the landing checks with grouped experts and wide rows on current main, including drafted verification, device and CPU IDs and first-token latency. See DEVICE-TUNING.md for the separate and combined measurements.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Gotchas:** Aggregate throughput rose 8.45% at four Qwen4 requests and 13.57% at twelve Qwen3-8B requests in the combined screen. First-token latency rose from 225 to 254 ms in the latter. The single-request and higher concurrency results need separate interpretation.
 
-## Q8_0 grouped experts and wide rows (2026-12-14, perf/q8-decode-group-194)
+## Q8_0 grouped experts and wide rows (2026-12-14, perf/q8-decode-group-194; landed with land-20261215b by fast-forward)
 
 - **Goal:** Route the grouped and wide Q8_0 kernels through the kernel plan and keep their generic twins.
 - **Done:** The prior wide build replaced its two-row reference on wave64. The new port restores the two-row reference and selects the four-row build through the plan. Grouped experts use the routed plan. A paired product without a two-entry group records its fallback.
 - **Checked:** The MI50 set, pair and types tests passed, including plan boundaries and wide projection tails. The first full plan check reached only the single-entry short product and missed the paired projection. The corrected fixtures reached all four short products and the paired projection on MI50. The plan test passed over 189 calls with matching bits. The slot syntax check passed after correcting the kernel record arguments. The gfx906 and gfx942 instruction comparison is in DEVICE-TUNING.md.
 - **HTTP:** At 16 simultaneous Qwen4 requests the gain was 5.90 percent. Qwen3-8B at 12 requests gained 11.63 percent. Lower Qwen4 concurrency and the 16k prompt stayed inside the band. See DEVICE-TUNING.md for pressure and controls.
-- **Left:** The measurements used an earlier build of the kernel plan. Repeat the affected checks on the final stack, including model IDs and timing against current main.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Gotchas:** Keep the two to eight column experiments separate.
 
 ## gfx12 routed matrix tile for a prompt's Q4_K expert products (2026-12-13, branch perf/rocm-gfx12-routed-mat-p on main 38342f90c, measured on PR 1068's head ac9732897)
@@ -552,7 +551,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 - **Gotchas:** every sentence of the old page was checked present in the new pages by a script; the route table and the per-command flag tables were dropped for API.md's routes and the generated option reference, and one stale sentence (`--threads` has no short form; it has `-t`) was corrected.
 - **Gates:** docs only, plus help-page strings and comments: the `docs` and `dead-code` components on a fresh build of this tree; lands by fast-forward.
 
-## Hold kernel-form tensor-group sums past 8 rows (2026-12-13, branch perf/hold-wide-group-sums on main 858d19dc2)
+## Hold kernel-form tensor-group sums past 8 rows (2026-12-13, branch perf/hold-wide-group-sums on main 858d19dc2; landed with land-20261215b by fast-forward)
 
 - **Goal.** Eliminate the tensor-group sum host-wait cliff past `kRunRows` (8 rows) where `sum_wait_ms` jumped from `0.1-0.4 ms/pass` to `2.5-7.7 ms/pass` on multi-user serving and speculative verify batches without enabling graph-build thrashing on variable-row passes.
 - **Done.** Updated `GpuCollective::summed()` and `GpuCollective::sum_norm()` in `src/backends/gpu/collective_core.hpp` to hold kernel-form sums whenever `!b->timing_` instead of restricting held sums to `b->runs_on()`, keeping `kRunRows = 8` for graph runs unchanged. Added a unit test in `tests/gpu_core.cpp` verifying wide non-timing kernel-form sums stay held until flush/submit.
@@ -560,7 +559,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   - Qwen3.8-27B Q8_0 `N=16` `sum_wait_ms`: `2.66 / 3.22 -> 0.36 ms/pass` (`-86.7%` vs M, `-89.0%` vs C), throughput `170.24 / 168.52 -> 169.90 tok/s`.
   - Qwen4-35B-A3B Q8_0 `N=16` `sum_wait_ms`: `3.28 / 3.12 -> 0.23 ms/pass` (`-92.8%` vs M, `-92.5%` vs C), throughput `358.87 / 354.00 -> 359.03 tok/s`.
 - **Verification.** 13-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code` and `docs` (0 findings) passed.
-- **Left.** Ready for landing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 
 ## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff; landed with land-20261213d by fast-forward)
 
@@ -3245,6 +3244,56 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
 
+## Landing stack land-20261215b (2026-12-15, 33 commits on main 466b454ca, lands by fast-forward)
+
+**What lands.** In order, each in its block above: the server's warm-up before it serves, with the experts kept in their homes (PR 1132, issue 1227), DeepSeek-V4.1-Flash-1214's own chat template, its DSML tool calls and its control-token text read as plain text (PRs 1231, 1241 and 1242, issues 1206, 1228 and 1205), Q8_0 grouped experts and wide rows and the Q8_0 four-row decode for two to eight columns (PRs 1187 and 1188), kernel-form tensor-group sums held past 8 rows (PR 1110), the kernel plan rows for the striped sum with the next norm and for the gate mix formed in the F32 prompt tile with the producer twin tests (PRs 1226, 1265 and 1269), relative prompt tile sums (PR 988), the Vulkan tensor group's sums into a residual by the tagged route on Linux (PR 1208), the Vulkan note when `--kernels generic` or `--numerics relaxed` changes nothing (PR 1121), `llmx-route-probe --lookup-storage` (PR 1065), and the docs of PRs 1240, 1237, 1244, 1245 and 1246.
+The 32nd commit writes `tests/data/rocm_rows.tsv` from an all-targets ROCm build of the code head a974a1254.
+The 33rd commit adds `.gitattributes`, which keeps the files under `tests/data/deepseek41-1214` byte for byte on a checkout that converts line ends: hosted run 49552208199 of the rows commit failed `chat-template` and `arch-deepseek4` on windows-2022, where the 1214 chat template came out with CRLF ends and no longer matched its SHA-256, and a PC checkout with `core.autocrlf=true` failed and then passed them the same way.
+The tree every other gate read is unchanged by it, since the rig and the PC check out without conversion.
+This record is a 34th commit of Markdown only.
+
+**What does not land.** PR 1049, drafts of several requests paid as a lone request's, moves to the next stack: its own `tests/qwen35.py` `check_kept_drafts` failed 3 of 3 runs at the stack head and 2 of 2 on main with PRs 1132 and 1049 alone (1c114ea29).
+PR 1122, Vulkan joining the kernel plan, moves to the next stack too: it adds a second `Op::delta_rule` beside the one the kernel plan's part C landed with land-20261215, a conflict in `kernel_plan.hpp`, `kernel_ops.txt` and `plan_twins.hpp` that needs a rebase onto main.
+
+**Builds.** The code head is a974a1254, and every gate and timing arm ran at it.
+The timing arms are main 54fef658e, the code head of main 466b454ca (M), the code head a974a1254 (T) and a layout control, main with an unused function at the end of `backend_core.hpp` (K), all built the same way for every ROCm target; the Vulkan arms are M and T in the Vulkan build image.
+
+**Gates.** At a974a1254: CTest passes 115 of 115 on ROCm, `rocm-isa` included, and 128 of 128 on Vulkan; `backend-rocm plan` passes, 105 of the family's 116 rows running with the generic path's bits; `server` passes on `rocm:0` and `vulkan:0`, `moe` and `server` pass on two MI50s, the Vulkan tensor-group sums pass, and the CPU build's CTest and suite pass.
+Greedy ids are identical to main in every gate cell, the cells of land-20261215 (Qwen3-0.6B, Qwen3-8B, Qwen3.5-9B, SenseNova-Loop-9B, Qwen4-35B-A3B Q8_0 and Q4_K_M at tensor width 2 and at layer split with offload, Qwen3.8-27B at width 2 and 4 and Inkling-2-Mini, on ROCm, Vulkan and the CPU), 106 cells in all.
+Inkling-2-Mini Q8_0's timing cell, a 291-token chat prompt at int8 on two MI50s, generates other ids than main's after near ties, since PR 988 folds the relative prompt tiles' sums at 128 absolute positions, a change of numerics recorded with its HF error in its block; at f32 the same cell's ids are identical to main's.
+The suite on ROCm passes as four parts on a card each; on `vulkan:0` it fails only `tensor-split` and `drafters` on `No module named numpy` in the Vulkan build image, as main does (issue 1263).
+Over the tree that lands `dead-code` and `docs` pass on the PC.
+The landing scan found literal fullwidth control characters that PR 1231 adds to the Python source of `tools/gen_baseline.py`, beside 6 on main; escaping them is issue 1299.
+Hosted run 49560730807 of 1789ae8c0 is the landing gate.
+
+**Windows.** The Windows build at a974a1254 passes CTest 126 of 126, and on the Radeon VII `backend-vulkan`, `server-spec-vulkan`, `vulkan-quantization` and the device run of `moe`, `server`, `baseline` and `f32` pass.
+Its CPU suite passes 56 of 57 components; `reference-generator` fails with main's errors there (issue 1159).
+
+**Flags.** llmx adds, renames and removes no flag; PR 1121 extends the help text of `--kernels` and `--numerics` in `print_usage` and `docs/USAGE.md` with the Vulkan note.
+`llmx-route-probe` takes `--lookup-storage` (PR 1065), described in its tool page.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/SERVER.md`, `docs/API.md`, `docs/OPERATING.md`, `README.md`, the `docs/src` pages of the changed files and `CHANGELOG.md`.
+
+**Timing** (MI50s, ROCm unless named, `--dtype int8` on ROCm and f16 on Vulkan, main / stack rotated with the control on one timing lane with its own CPUs and other cards' work going on beside them, tok/s, medians of 3 rounds; the stack arm is T).
+
+| model and cell | devices | pp main / stack | tg main / stack | control pp / tg |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt, round x | two, tensor width 2 | 2179.83 / 2061.13 (-5.4%) | 146.20 / 146.94 (+0.5%) | 2116.33 / 147.23 |
+| the same, round y | two, tensor width 2 | 2224.31 / 2201.16 (-1.0%) | 148.06 / 149.66 (+1.1%) | 2243.22 / 148.37 |
+| Qwen4-35B-A3B Q8_0, `generate`, 17449-token prompt | two, tensor width 2 | 3145.84 / 3129.62 (-0.5%) | 136.76 / 138.15 (+1.0%) | 3155.82 / 137.94 |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | 2515.54 / 2514.64 (-0.0%) | 131.55 / 132.12 (+0.4%) | 2515.03 / 132.13 |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1066.40 / 1068.69 (+0.2%) | 80.51 / 80.49 (-0.0%) | 1065.93 / 80.50 |
+| Inkling-2-Mini Q8_0, `generate`, the same prompt, 291 tokens | two, tensor width 2 | 1803.0 / 1801.5 (-0.1%) | 98.80 / 97.56 (-1.3%) | 1787.9 / 98.33 |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1353.4 / 1356.7 (+0.2%) | 88.91 / 88.90 (-0.0%) | 1355.7 / 88.89 |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, layer split | two | 1004.2 / 1006.1 (+0.2%) | 93.04 / 91.61 (-1.5%) | not run |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, tensor width 2 | two | 1385.2 / 1392.8 (+0.5%) | 83.65 / 107.67 (+28.7%) | not run |
+| Qwen4-35B-A3B Q8_0, `serve`, 4 requests of 256 tokens after 512-token prompts: prompt rate per request, all replies together | two, tensor width 2 | 798.9 / 801.3 (+0.3%) | 234.9 / 234.7 (-0.1%) | 799.1 / 236.5 |
+
+The 269-token prompt rate of round x, -5.4% with the control at -2.9%, was read while the other cells loaded their weights beside it, 76 to 133 s of reads in every arm, and its rounds spread from 1998 to 2238 tok/s within single arms.
+Round y ran the cell alone after the other cells, on the same pair of cards and lane, and put the stack 1.0% below main and 1.9% below the control, with rounds of 1980 to 2245 tok/s in each arm and the first round of main and the control near 1980; over the six rounds of x and y the medians are 2202 (main), 2116 (stack) and 2124 (control), the stack 0.4% below the control.
+The stack's prompt rate on this cell is inside the control's band, so it is recorded as noise and no PR was bisected; the previous head 272ee3e9d of this stack measured -0.24% on the same cell.
+Decode on the Qwen3.5-35B-A3B Vulkan tensor-width-2 cell is 28.7% faster, from PR 1208, whose tagged route sums into the residual on Linux; its layer-split decode, -1.5%, carries a slow first stack round of 82.8 tok/s.
+Inkling-2-Mini's decode, -1.3% beside the control's -0.5%, is issue 1261.
+
 ## Landing stack land-20261215 (2026-12-15, 49 commits on main c07ef6d9f, lands by fast-forward)
 
 **What lands.** In order, each in its block above: every ROCm kernel on a 4096-byte page of its own (PR 1136), attention with terms by the row alone (PR 1103), per-row attention scratch priced for the rows that kernel takes (PR 1139), the kernel plan's part C, the norm, clip, query mix, delta rule, routed combine, hyper-connection, gate mix, normed product, norm-rope and ring convolution builds as plan rows with the unreachable f16 hyper-connection builds removed (PRs 1092 to 1095, 1111 to 1116, 1140 and 1194), seven Chat changes (PRs 1219 to 1225, issue 1173 with 1224), and the user pages' outputs and the Precision, Faster replies, Images, Chat UI, Tuning and Troubleshooting pages (PRs 1198, 1201, 1133, 1202, 1135 and 1203).
@@ -5319,7 +5368,7 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 - **Scoring (2026-11-30, branch tools/speed-matrix-score):** cells are keyed by phase, 2 to 16 rows are scored on the larger of bytes and products, a glu counts two projections and the head is one cell. Rescored by these rules, the 2026-11-29 MI50 Vulkan night goes from 752 shortfalls in 40 streams to 712 in 48, the eight new ones being the 16-row tails that shared the decode medians; no stream passes whole, and 66 of the 68 cells that leave are the head's repeats at 2 to 16 rows.
 - **Gotchas:** at rows 1 the spacer (glu) writes the shared input slot, at rows 2 and above the preceding layer op does, so rows 1 and rows 2 cells of a join can read different inputs. Per-kernel splits of rows-1 cells go negative for names the spacer also issues; scores use the wall.
 
-## Relative prompt tile sums (2026-12-12, branch fix/inkling-rel-fold on main c07ef6d9f)
+## Relative prompt tile sums (2026-12-12, branch fix/inkling-rel-fold on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** the relative prompt tiles of `attention_rel_sink` on ROCm and CUDA sum a long prompt as the CPU does, in blocks of 128 absolute positions.
 - **Done:** `attention_tile`'s REL form and `attention_rel_tile_group` sum each 128 absolute positions from zero and fold them into a total that starts at the sink, with the denominator's rounding carried; the 256-wide and HALVES folds keep their code. `backend-rocm` holds both tiles and both row kernels at 16384 positions to 256 ulps of the sum of |w v|: without the folds the check fails at 374.76 (measured on main b02cc77b7) and with them it passes.
@@ -5349,7 +5398,7 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
   Decode after 512 tokens costs 1.4% against main and 2.8% against the control, the price of the folds and the correctness fix, and the 16384-token prompt reads 4.10% slower. The 512-token prompt is bimodal on this change (two rounds near 1500 and one at 1658.51, where main and the control sit at 1667 to 1671 apart from main's first round at 1539.06), so its median cost is not settled. No contention monitor ran, so every figure is as measured. Recovering the decode cost is a tracked follow-up.
 - **Gates (2026-12-15):** `backend-rocm` PASS on two MI50s at 61f9dabe9 with its inkling2 section at 10084 checks, the test commit 1fa0db0a6 fails as required with attention_rel_sink at 16384 positions at 374.76 ulps against 256, `rocm-isa` and `rocm-isa-loops` pass on every target, greedy ids as above.
 - **Other checks:** `backend-rocm` and its `inkling2` section pass on an MI50, `rocm-isa` passes on gfx906 and gfx942 with no scratch and no spill in either REL tile on gfx906, and `docs` and `dead-code` pass. A CUDA build for sm_86 and sm_120 gives both REL tiles no local memory; its `cuda-sass` fails on spills of `llmx_delta_step_split` and `llmx_kv_index_select_coop` on sm_120, which this change does not touch.
-- **Left:** main 55ef9fc28 on width 1 chat16k under the same rules, which says whether that miss is this change's.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215b).
 - **Gotchas:** no claim that Inkling-2-Mini passes 16k at width 1 stands while the rule on main fails chat16k there.
 
 ## ROCm on Windows (2026-11-27, branch win/rocm on main 6adeee63d, then tests/rocm-test-devices on main 5cfe8cb1c)

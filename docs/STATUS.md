@@ -17,15 +17,14 @@
 - **Checked:** measured at 01535dd3f (this commit less this block) on the ROCm image: gpu-core, `backend-rocm twins` and the whole `backend-rocm` pass on two MI50s (renderD130 and renderD131, 0 FAIL), the CUDA build compiles `backend-cuda`, and the MSVC gpu-core builds and passes. A mutant whose `twin_out` writes no producer twin passes every bit check the base had and fails the new ones 110 times (106 in `producer_twins`, 4 in `vec_twin`), the gap the old test left. No source under src/ changes: the all-targets `llmx` differs from the base's (built at ba2c9a821, whose src/ is caacbe80b's) in its 20-byte build id and 12-character revision alone, so greedy ids and timing are the base's by construction and no card timing round was run. dead-code and docs pass.
 - **Gotchas:** a Q4_K or Q6_K tile may make its own twin after a producer of a matching layout, since a producer writes the half sums only after a tiled product that read them, so the witness there asks at most one twin of the product.
 
-## Kernel plan rows for the Q8_0 pair and list launches (2026-12-15, branch kplan/rows-pair on kplan/producer-tests fd42ecb28)
+## Kernel plan rows for the Q8_0 pair and list launches (2026-12-15, branch kplan/rows-pair on kplan/producer-tests fd42ecb28; landed with land-20261215c by fast-forward)
 
 - **Goal:** F7a items 3 and 6: the pair and list launches of one column's calls of a group, `llmx_q8_0_half8_1h{2..9}_{pair,list}` and `llmx_q8_0_rows16_1{,_walk2,_walk3,_walk5}_pair`, are chosen by rows of a new op `rows_pair`, so `--kernels generic` runs each call's own launch and the record of the paths names the row; on the base `llmx_q8_0_rows16_1_pair` still ran under `--kernels generic`.
 - **Done:** a call's columns are the calls and its outputs their summed rows. `rows_pair:0` and `:1` (pick `q8_held_pair`) hold the held pairs in the held rows' widths on 64- and 32-lane waves, `:2` and `:3` (`q8_held_list`) the held lists of three or four calls, and `:4` (`q8_pair16`) the 16-bit build's and its walks' pairs, every row an even block count where held; the summed rows' build picks the row's kernel (`calls_build`, in place of `pair_build` and `list_build`), and the launch counts the row. The inputs' twins stay the call sites' conditions (`inputs_list`, `rows_pair`). fast_paths lists the five rows, plan_twins runs them against their twins (`pairs`), tests/data/kernel_ops.txt names the op and picks and drops the two form lines, their known_findings lines go, docs/KERNELS.md is regenerated, tests/data/rocm_rows.tsv gains the rows.
 - **Checked:** measured, built as llmx 0.3.0+ge9430f832d84 (the head differs from it in tests/data/rocm_rows.tsv and this block alone) on the ROCm image for all targets, with Vulkan and for the CPU, against the base fd42ecb28 and a layout control d67830af8 with a dead check in `pair_build`. gpu-core and backend-rocm pass on two MI50s (0 FAIL), plan_twins holds `rows_pair:0`, `:2` and `:4` to the generic path's bits (`:1` and `:3` are the 32-lane rows, not live on an MI50), and the MSVC gpu-core passes; at the test commit gpu-core fails its 5 new checks alone and backend-rocm passes. rocm-isa writes the 20 new kernels' sizes with 0 FAIL lines. On Inkling-2-Mini Q8_0 over two MI50s, a 512-token prompt and 8 decoded tokens launch `llmx_q8_0_half8_1h3_pair` and `_list` under `rows_pair:0` and `:2` at int8 and `llmx_q8_0_rows16_1_pair` and `_walk5_pair` under `rows_pair:4` at f16; under `--kernels generic` they launch none of them and record no row, running each call's own launch. Greedy logits and generated ids, the 2048-token prompts included, are the base's on Inkling-2-Mini Q8_0 at int8 and f16 and Qwen4-35B-A3B Q8_0 at int8 (tensor width 2) by default and under `--kernels generic`. Three rounds rotated on Inkling-2-Mini Q8_0 over two MI50s, pp512 and tg64 at the median: int8 1574.5 and 67.86 tok/s against the base's 1575.7 and 67.66 and the control's 1574.4 and 67.70, f16 1084.6 and 65.60 against 1085.7 and 66.02 and 1085.1 and 65.56, so every cell is inside the control's band, with host load averages of 11 to 20 and one other process at one core for about 2 minutes. dead-code and docs pass.
-- **Left:** nothing in this branch; it lands after PR 1269.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215c).
 - **Gotchas:** the held pushing and walking builds (`llmx_q8_0_half8_1h{2..9}{p,w}`) still follow the held row with no row of their own (F7a item 3, a tensor group's twin, #1275). `rows_pair:1` and `:3` have not run on a 32-lane device (#1285).
 
-## Kernel plan row for the gate mix formed in the F32 prompt tile (2026-12-15, branch kplan/tile-mix on kplan/sum-norm 930237be6)
 ## Kernel plan row for the gate mix formed in the F32 prompt tile (2026-12-15, branch kplan/tile-mix on kplan/sum-norm 930237be6; landed with land-20261215b by fast-forward)
 
 - **Goal:** F7d step 10 (#36): `llmx_f32_tile_mix` is chosen by a row of a new op `tile_mix`, so `--kernels generic` runs the gate mix's wide F32 products and then the mix, and the record of the paths names the row.
@@ -197,7 +196,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 - **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261215).
 - **Gotchas.** The model uses earlier completed user and assistant text. There is a manual fallback if a summary fails, and tools start off in the saved copy. The model server owns its caches.
 
-## Kernel plan rows for the BF16 decode columns (2026-12-15, branch kplan/bf16-columns on main 466b454ca)
+## Kernel plan rows for the BF16 decode columns (2026-12-15, branch kplan/bf16-columns on main 466b454ca; landed with land-20261215c by fast-forward)
 
 - **Goal:** F7e (items 13, 14): `llmx_bf16_cols1`, `_cols1_half`, `_cols2`, `_cols4` and their wide builds are chosen by rows of a new op `bf16_columns`, with `llmx_twin_bf16` a needed kernel of the twin-reading rows, so `--kernels generic` runs every BF16 decode call at bf16 on `llmx_bf16_tile_bf16`, a launch a projection with the same bits, and the record of the paths names the rows.
 - **Done:** a call's rows are the input rows, its outputs all its projections' and its columns the projections of one launch (`bf16_call`), with `kHalfWave` (one tile over more than 3 and up to 6 16-output blocks a compute unit) and `kWideTwin` (the wide band `brain_columns` had). Rows 0 to 5 are `bf16_cols1_half`, `bf16_cols1`, `bf16_twin_wide` at 9 to 16 and 17 to 32 rows, and `bf16_twin` at the same rows; the default launches the kernels it launched before at the same shapes, and no kernel source changes. The guards of the callers test the BF16 tile, in the same `GPU_FLOAT_MMA` block, so a call under the generic switch still reaches `brain_columns` and takes the tile. fast_paths has a line per row, plan_twins runs them as one product or one group scaled to the device's compute units, `kernel_ops.txt` drops the columns' form line and the twin's base line, `known_findings.txt` its two F7e lines, `rocm_rows.tsv` names the rows with no ROCm target, and docs/KERNELS.md is regenerated. gpu-core passes on Windows MSVC, and fails its 16 new checks on the test commit.
@@ -794,7 +793,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 - **Left:** the module choice is witnessed in the build alone: a launch's record (`take_kernel_paths`) still names the kernel and not its module, which a runtime witness would add.
   Live rows by target (wave, module and profile needs, the loader's skips) are not held here; F2's live mask holds them on the devices in the pool.
 
-## Kernel plan F10: the Vulkan backend joins the plan (2026-12-14, branch refactor/vulkan-plan on fix/vulkan-kernels-flag, PR 1121, rebased onto main 466b454ca)
+## Kernel plan F10: the Vulkan backend joins the plan (2026-12-14, branch refactor/vulkan-plan on fix/vulkan-kernels-flag, PR 1121, rebased onto main 466b454ca; landed with land-20261215c by fast-forward)
 
 - **Goal:** the Vulkan backend chooses its specialized kernels by kernel plan rows, so `--kernels generic` takes effect there, `matrix-paths` names its rows and launches, and the plan twin holds each row to its generic kernel's bits (kernel plan F10, in steps).
 - **Done (step 1):** layer backends, owner the kernel plan (`src/backends/kernel_plan.hpp`, moved from `src/backends/gpu/` since Vulkan reads it too, and the Vulkan tables in `vulkan_backend.cpp`).
@@ -812,7 +811,7 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Timing on one MI50 under Vulkan, 3 rounds rotated with main, PR 1264, a layout control of this commit and PR 1264 under `--kernels generic`, medians against main: Qwen3-0.6B Q8_0 prompt of 512 tokens 8874 tok/s (-0.07%), decode 371.7 (+0.63%); Qwen3.5-0.8B Q4_K_M 7195 (+0.11%), 322.5 (+1.43%); after a 16384-token prompt 4482 (+1.01%) and decode 256.3 (+3.28%). The control against this commit reads -0.73 to +0.02% on the prompt cells, -0.01% on Qwen3-0.6B decode, and -5.99% and +3.60% on the two Qwen3.5 decode cells, whose rounds spread by up to 49 tok/s; no cell is more than 0.07% slower than main.
   Lands by fast-forward after fix/vulkan-kernels-flag.
 
-## Kernel plan F10 step 2: Vulkan's paired Q8_0 decode build is a plan row (2026-12-15, branch refactor/vulkan-plan-q8pair on refactor/vulkan-plan, PR 1122)
+## Kernel plan F10 step 2: Vulkan's paired Q8_0 decode build is a plan row (2026-12-15, branch refactor/vulkan-plan-q8pair on refactor/vulkan-plan, PR 1122; landed with land-20261215c by fast-forward)
 
 - **Goal:** the paired one-column Q8_0 decode build (variant 9) is chosen by kernel plan rows, so `--kernels generic` turns it off, `matrix-paths` names it and the plan twin holds it to the build it replaces, bit for bit.
 - **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp`.
@@ -3297,6 +3296,56 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261215c (2026-12-15, 10 commits on main 72669f0f1, lands by fast-forward)
+
+**What lands.** In order, each in its block above: the Vulkan backend joining the kernel plan with `select_kv:0` and `delta_rule:0` (PR 1122), Vulkan's paired Q8_0 decode build as the rows `rows_place:0` and `rows_place:1` (PR 1264), the Q8_0 pair and list launches as rows of `rows_pair` (PR 1274) and the BF16 decode columns as rows of `bf16_columns` (PR 1296).
+The 9th commit writes `tests/data/rocm_rows.tsv` from an all-targets ROCm build of the code head 5cda2b3b4, since PRs 1274 and 1296 each changed it against their own base; `rocm_isa.py` checks the same build against it with no fault on any target.
+The 10th commit lists in `tests/data/known_findings.txt` the two functions the linked dead-code check finds in the Vulkan plan: `VulkanBackend::take_launches` (PR 1122), the member the test hook `vulkan_take_launches` returns, and `backend::planned` (PR 1264), a constexpr build id the check places in `vulkan_backend.cpp`, where the rows table calls it, so its constexpr exemption misses it (issue 1399).
+Hosted run 49648536251 of the rows commit d0a8f84c9 failed the Vulkan job's linked check on these two alone, with every other job and step passing.
+This record is an 11th commit of Markdown only.
+
+**What does not land.** PR 1049, drafts of several requests paid as a lone request's, moves to the next stack again: its `tests/qwen35.py` raises `check_kept_drafts` from 60 to 600 generated tokens, and at that length the Vulkan verify refuses the model's own draft on main too (issue 1366).
+Measured on `vulkan:0`, one MI50 a run: main a974a1254 with PR 1049's test fails 4 of 6 runs and with its own test passes 7 of 7, main with PR 1049 fails 2 of 4, the same with PR 1122 2 of 4, and the stack head with PR 1049 4 of 7.
+PR 1290 is based on the stack head with PR 1049 and needs a rebase onto this landing; PR 1298 waits for its review; both go to the next stack.
+
+**Builds.** The code head is 5cda2b3b4, this stack's first head 46646b104 less PR 1049's commits, cherry-picked without a conflict onto main 72669f0f1; every gate below ran at it or at the rows commit d0a8f84c9 over it, and the list commit 53d904c04 changes only what the linked dead-code check reads.
+The timing arms ran at 46646b104: main's code head a974a1254 (M), 46646b104 (T) and a layout control, main with an unused function (K, 9a12abb5c), all built the same way for every ROCm target, and M and T in the Vulkan build image.
+5cda2b3b4 differs from 46646b104 by the removal of PR 1049, whose commits change the speculative, server, generate and placement code and `src/cli/main.cpp` and none of the other PRs' files, so the timing is carried and was not rerun.
+
+**Gates.** At 5cda2b3b4 with the rows commit: CTest passes 115 of 115 on ROCm, `rocm-isa` included, and 128 of 128 on Vulkan; `backend-rocm plan` passes, 108 of the 127 rows of the family's bits running with the generic path's bits; `qwen35` passes 4 of 4 runs on `vulkan:0`; the CPU build's CTest and suite pass.
+The suite on `vulkan:0` fails only `tensor-split` and `drafters`, on `No module named numpy` in the Vulkan build image, as main does (issue 1263); that is not a pass of those two components, and its other 55 components pass.
+Carried from 46646b104, whose gates PR 1049's removal does not reach: the suite on ROCm as four parts on a card each, `server` on `rocm:0`, `moe` and `server` on two MI50s, the Vulkan tensor-group sums, and greedy ids identical to main in every gate cell of land-20261215b's list on ROCm, Vulkan and the CPU.
+Over the tree that lands `dead-code` and `docs` pass on the PC.
+Hosted run 49665847842 of 53d904c04 is the landing gate.
+
+**Windows.** The Windows build at 5cda2b3b4 passes CTest 126 of 126 without the three device tests, and on the Radeon VII `backend-vulkan` and `vulkan-quantization` pass.
+`server-spec-vulkan` fails twice there with `VK_ERROR_DEVICE_LOST`, once in a whole rerun of CTest that passes 128 of 129 and once alone.
+That is the device loss of issue 1286, the same test with the same `vkQueueSubmit failed with VK_ERROR_DEVICE_LOST`, which the issue records on main 466b454ca on the same card in 2 of 3 runs; it is carried as main's failure and not counted as a pass.
+This run did not run the Windows CPU suite or the device runs of `moe`, `server`, `baseline` and `f32`.
+
+**Flags.** llmx adds, renames and removes no flag; PR 1122 drops the note that a Vulkan device has no generic switch from the help text of `--kernels` in `print_usage` and from `docs/CLI.md`, since `--kernels generic` now turns off Vulkan's specialized kernels.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/SERVER.md`, `docs/API.md`, `README.md`, the `docs/src` pages of the changed files and `CHANGELOG.md`.
+
+**Timing** (measured at 46646b104 over main a974a1254, MI50s, ROCm unless named, `--dtype int8` on ROCm and f16 on Vulkan, main / stack rotated with the control on one timing lane with other cards' work going on beside them, tok/s, medians of 3 rounds; the stack arm is T).
+
+| model and cell | devices | pp main / stack | tg main / stack | control pp / tg |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | 2233.95 / 2228.33 (-0.3%) | 149.82 / 150.53 (+0.5%) | 2127.74 / 148.75 |
+| Qwen4-35B-A3B Q8_0, `generate`, 16k prompt | two, tensor width 2 | 3119.0 / 3118.5 (-0.0%) | 137.96 / 138.87 (+0.7%) | not read |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | 2429.83 / 2429.82 (-0.0%) | 132.76 / 132.73 (-0.0%) | 2432.40 / 132.10 |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1075.92 / 1076.04 (+0.0%) | 79.33 / 80.46 (+1.4%) | 1076.42 / 80.40 |
+| Inkling-2-Mini Q8_0, `generate`, 291-token prompt | two, tensor width 2 | 1799.47 / 1793.31 (-0.3%) | 97.02 / 97.35 (+0.3%) | 1779.28 / 96.47 |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1356.41 / 1357.37 (+0.1%) | 88.85 / 88.87 (+0.0%) | not read / 88.85 |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, layer split | two | 1005.75 / 1006.57 (+0.1%) | 96.94 / 96.03 (-0.9%) | not run |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, tensor width 2 | two | 1376.25 / 1384.11 (+0.6%) | 99.75 / 105.62 (+5.9%) | not run |
+| Qwen4-35B-A3B Q8_0, `serve`, 4 requests of 256 tokens after 512-token prompts, all replies together | two, tensor width 2 | not read | 233.2 / 230.9 (-1.0%) | not read / 234.2 |
+
+The control's 269-token prompt rate, -4.75%, spread from 2099 to 2222 tok/s over its rounds, and every arm of the cell has one slow round near 2060 to 2090.
+The Vulkan tensor-width-2 decode rounds of Qwen3.5-35B-A3B spread from 85 to 115 tok/s in both arms, on lanes flagged busy, so its +5.9% is noise.
+The serve cell's main arm is the older main 54fef658e, not a974a1254; the stack is 1.0% below it and the control 0.4% above it, so the cell compares the stack with an older tree and is weaker evidence than the rest; the generate cells of the same model are level with main.
+The drafting cells of the round, chat and copy prompts of 1 to 8 requests on Qwen3.8-27B and Qwen4-35B-A3B, measured PR 1049 and are left out with it.
+The Qwen3-8B control's prompt rate was not read from its bench output.
 
 ## Landing stack land-20261215b (2026-12-15, 33 commits on main 466b454ca, lands by fast-forward)
 

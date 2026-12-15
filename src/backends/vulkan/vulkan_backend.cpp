@@ -1937,29 +1937,41 @@ public:
     }
     void generic_kernels(bool on) override { generic_ = on, plan_rows(); }
 
-    // The kernel plan's rows (backends/kernel_plan.hpp), a table an op; a kernel is written as its id plus one.
+    // The kernel plan's rows (backends/kernel_plan.hpp), a table an op; a kernel is written as its build plus one (planned), so a row names the build it launches.
     static constexpr int kAnyT = gpu_plan::kAnyType;
+    // The name of a build a row writes (planned) or a launch counts (launched_).
+    static std::string build_name(size_t build) { return kernel_variant_name(int(build / kVariants), int(build % kVariants)); }
     // The most rows a view of a delta rule call takes for the short build to run it, a call's outputs being the most a view holds.
     static constexpr size_t kShortRows = 8;
     static constexpr gpu_plan::Row kSelectKvRows[] = {
-        {gpu_plan::Pick::select_wide, {kAnyT, kAnyT, kAnyT}, {K_KV_INDEX_SELECT_WIDE + 1}, 0, gpu_plan::kLong, gpu_plan::kLong, {1, kSelectRows}, {}, {}, {}, {}, {}},
+        {gpu_plan::Pick::select_wide, {kAnyT, kAnyT, kAnyT}, {planned(K_KV_INDEX_SELECT_WIDE, 0)}, 0, gpu_plan::kLong, gpu_plan::kLong, {1, kSelectRows}, {}, {}, {}, {}, {}},
     };
     static constexpr gpu_plan::Row kDeltaRows[] = {
-        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {K_DELTA_RULE_SHORT + 1}, 0, 0, 0, {}, {}, {0, kShortRows}, {}, {}, {}},
+        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {planned(K_DELTA_RULE_SHORT, 0)}, 0, 0, 0, {}, {}, {0, kShortRows}, {}, {}, {}},
     };
-    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows));
+    // A one-column chunk of Q8_0 decode rows of an even count of at most 16 blocks takes the paired build, two rows a half of a 64-lane subgroup, at f16 and under int8 (docs/src/backends-vulkan.md, Decode builds).
+    static constexpr int kQ8T = (int)quant::GGML_TYPE_Q8_0;
+    static constexpr gpu_plan::Row kPlaceRows[] = {
+        {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {planned(K_MATMUL_VEC_Q8, kVecPaired)}, gpu_plan::kWave64 | gpu_plan::kQ8PairForms, gpu_plan::kInt8, 0, {}, {64, 512}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {planned(K_MATMUL_VEC_Q8_I8, kVecPaired)}, gpu_plan::kWave64 | gpu_plan::kQ8PairForms, gpu_plan::kInt8, gpu_plan::kInt8, {}, {64, 512}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+    };
+    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
-        f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows);
+        f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows);
     }
-    // Each table's live rows, a bit a row, among those whose wave size the device has: every row is of the family's bits, live unless --kernels generic.
+    // Each table's live rows, a bit a row, among those whose wave size and Q8_0 decode forms the device has: every row is of the family's bits, live unless --kernels generic.
     void plan_rows() {
+        const uint32_t forms = vec_forms(kVecPaired, dev_->profile);
+        const bool pairs = (forms & kQ8Tree) && (forms & kQ8Half);
         tables([&](gpu_plan::Op op, const auto& rows) {
             uint64_t live = 0;
             for (size_t i = 0; i < std::size(rows); ++i) {
                 const gpu_plan::Row& r = rows[i];
-                if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32)) live |= 1ull << i;
+                if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
+                    (!(r.needs & gpu_plan::kQ8PairForms) || pairs))
+                    live |= 1ull << i;
             }
             live_[(size_t)op] = live;
         });
@@ -1991,7 +2003,7 @@ public:
         });
         return row;
     }
-    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took and each row's launches by kernel ("select_kv:0 kv_index_select_wide").
+    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took and each row's launches by build ("select_kv:0 kv_index_select_wide").
     KernelPaths take_kernel_paths() override {
         KernelPaths p;
         const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
@@ -2001,17 +2013,17 @@ public:
                 if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
                 for (size_t at = 0; at < 8; ++at)
                     if (size_t& n = row_launches_[op * gpu_plan::kRuleRows + i][at]) {
-                        p.launches[rule(op, i) + " " + kKernelNames[rule_row(op * gpu_plan::kRuleRows + i)->need_kernels[at] - 1]] = n;
+                        p.launches[rule(op, i) + " " + build_name(rule_row(op * gpu_plan::kRuleRows + i)->need_kernels[at] - 1)] = n;
                         n = 0;
                     }
             }
         return p;
     }
-    // The launches of each kernel since the test last read them (vulkan_take_launches).
+    // The launches of each build since the test last read them, by name (vulkan_take_launches).
     std::map<std::string, size_t> take_launches() {
         std::map<std::string, size_t> m;
-        for (size_t k = 0; k < K_COUNT; ++k)
-            if (launched_[k]) m[kKernelNames[k]] = launched_[k], launched_[k] = 0;
+        for (size_t k = 0; k < std::size(launched_); ++k)
+            if (launched_[k]) m[build_name(k)] += launched_[k], launched_[k] = 0;
         return m;
     }
 
@@ -3012,7 +3024,6 @@ public:
                            size_t nin, size_t nbatch, bool accumulate, Dtype dtype, int kernel_choice = -1, size_t split_tiles = 0, bool own = false);
     size_t column_builds(KernelId id, size_t nin, size_t rows, uint32_t cluster, int (&out)[kVariants]) const;
     int one_column_build(size_t nin, size_t rows, bool x8) const;
-    bool paired_build(KernelId id, size_t nin) const;
     // A decode dispatch's build and the chunks its columns are cut into (filling_build).
     struct Fill {
         int variant;
@@ -3442,7 +3453,7 @@ private:
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};   // each op's live rows, a bit a row (plan_rows)
     size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};   // the calls each row took since take_kernel_paths last read them
     size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][8] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
-    size_t launched_[K_COUNT] = {};   // launches of each kernel since take_launches last read them
+    size_t launched_[K_COUNT * kVariants] = {};   // launches of each build, id times kVariants plus the variant, since take_launches last read them
     gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
@@ -3536,7 +3547,20 @@ std::map<std::string, size_t> vulkan_take_launches(Backend& backend) {
 
 const gpu_plan::Row* vulkan_row_at(gpu_plan::Op op, uint8_t rule) { return rule < gpu_plan::kRuleRows ? VulkanBackend::rule_row((size_t)op * gpu_plan::kRuleRows + rule) : nullptr; }
 
-const char* vulkan_kernel_name(uint16_t kernel) { return kernel && kernel <= K_COUNT ? kKernelNames[kernel - 1] : nullptr; }
+const char* vulkan_kernel_name(uint16_t kernel) {
+    // The names of the builds the rows write, made once.
+    static const std::map<uint16_t, std::string> names = [] {
+        std::map<uint16_t, std::string> m;
+        VulkanBackend::tables([&](gpu_plan::Op, const auto& rows) {
+            for (const gpu_plan::Row& r : rows)
+                for (const uint16_t k : r.need_kernels)
+                    if (k) m[k] = VulkanBackend::build_name(k - 1u);
+        });
+        return m;
+    }();
+    const auto at = names.find(kernel);
+    return at == names.end() ? nullptr : at->second.c_str();
+}
 
 void vulkan_attention_group_from(Backend& backend, size_t tokens) {
     if (auto* v = dynamic_cast<VulkanBackend*>(&backend)) v->attention_group_from(tokens);

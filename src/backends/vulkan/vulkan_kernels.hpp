@@ -2053,6 +2053,9 @@ inline bool row_kernel_builds_one_column(KernelId id) {
 const uint32_t kRowColsWide = 8, kRowColsOne = 1;
 // A kernel's pipelines: the wide build, then the one-column, then for the row kernels the wide build grouped by expert, then the Q8_0 decode kernel's further builds.
 const int kVariants = 13;
+// A build as a kernel plan row writes it, the id times kVariants plus the variant, plus one.
+constexpr uint16_t planned(KernelId id, int variant) { return uint16_t(id * kVariants + variant + 1); }
+static_assert(size_t(K_COUNT) * kVariants < 65535, "every build fits a row's kernel");
 
 // The Q8_0 reduction forms are selected by the device profile so every build gives a column the same bits.
 // The subgroup tree depends on the device's reduction pairs; half-block order is fixed for all builds (docs/src/backends-vulkan.md, Decode builds).

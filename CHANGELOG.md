@@ -58,6 +58,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - GPU MoE grouping caches `moe_tab_` across routed calls on unchanged ids and uses wave-ballot placement in `llmx_moe_group` ([GPU](docs/src/backends-gpu.md)).
 - The `matrix-paths` line names each ROCm, CUDA and Vulkan device's kernel plan rows, their launches and fallbacks ([CLI](docs/CLI.md#precision)).
 - `--kernels generic` also turns off Vulkan's specialized kernels ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
+- `--kernels generic` also turns off Vulkan's paired Q8_0 decode build ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).

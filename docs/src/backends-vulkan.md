@@ -444,11 +444,14 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 ## Kernel plan
 
 The backend chooses its specialized kernels by the kernel plan (`docs/src/backends-kernel_plan.md`), with its tables beside `plan_rows` in the class and listed once in `tables`.
-`select_kv:0` takes `kv_index_select_wide` for a selection of at most 16 rows whose key groups reach the profile's `select_wide_from` (`kLong`), and `delta_rule:0` takes `delta_rule_short` for a delta rule call whose views hold at most 8 rows each (`kShortRows`); both give the generic kernel's bits.
-Both reuse the op, the pick and the call's numbers of the ROCm and CUDA rows: a delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds.
-`plan_rows` resolves each table's live rows when the backend is built and when `generic_kernels` changes: every row is of the generic kernels' bits, so `--kernels generic` turns them all off, and a row that needs a wave size the device lacks is never live.
-A call site asks its table (`took`), which counts the row, and holds its rule id (`Ruled`) over the dispatches the row launches, so `dispatch` counts each launch of a row's own kernel under that row; `take_kernel_paths` gives the live rows, the calls and the launches by name, as the ROCm and CUDA backends do.
-`dispatch` also counts every kernel's launches, which `vulkan_take_launches` hands the plan twin, and `vulkan_row_at` and `vulkan_kernel_name` give it the rows and their kernels' names.
+`rows_place:0` and `rows_place:1` take the paired Q8_0 decode build (variant 9, Decode builds, below) for a one-column chunk of Q8_0 rows of an even count of 2 to 16 blocks (`q8_half_blocks`), `rows_place:0` of `matmul_vec_q8` at f16 and `rows_place:1` of `matmul_vec_q8_i8` under int8 (`kInt8`); they need 64-lane subgroups and a profile whose Q8_0 decode builds take the reduction tree and the half-block order (`kQ8PairForms`), so of the tuned profiles only the MI50's under RADV has them live.
+`select_kv:0` takes `kv_index_select_wide` for a selection of at most 16 rows whose key groups reach the profile's `select_wide_from` (`kLong`), and `delta_rule:0` takes `delta_rule_short` for a delta rule call whose views hold at most 8 rows each (`kShortRows`); every row gives the generic kernel's bits.
+The select and delta rule rows reuse the op, the pick and the call's numbers of the ROCm and CUDA rows: a delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds.
+A row names the build it launches, the kernel's id times `kVariants` plus the variant, plus one (`planned`), since the paired build is a variant of the kernel the generic path launches.
+`plan_rows` resolves each table's live rows when the backend is built and when `generic_kernels` changes: every row is of the generic kernels' bits, so `--kernels generic` turns them all off, and a row that needs a wave size or Q8_0 decode forms the device lacks is never live.
+A call site asks its table (`took`), which counts the row, and holds its rule id (`Ruled`) over the dispatches the row launches, so `dispatch` counts each launch of a row's own build under that row; `take_kernel_paths` gives the live rows, the calls and the launches by build name (`kernel_variant_name`, as `rows_place:0 matmul_vec_q8_1col_paired`), as the ROCm and CUDA backends do.
+`dispatch` also counts every build's launches, which `vulkan_take_launches` hands the plan twin by build name, and `vulkan_row_at` and `vulkan_kernel_name` give it the rows and their builds' names.
+The wide Q8_0 row kernel `matmul_row_q8w`, which `row_plan` gives an even count of at least 8 blocks, is no plan row: it is the generic row kernel's own layout for that shape, chosen from the shape alone as Q4_0's paired lanes are, and it serves the same rows under `--kernels generic` with the same bits, which `backend-vulkan` holds (docs/KERNELS.md).
 
 ## Decode builds
 
@@ -469,9 +472,9 @@ profile's `q8_decode_two_rows_from` and `q8_decode_one_row_below_16bit`.
 Variant 9 is the paired one-column build: two rows a subgroup half, each
 32-lane half taking its own rows, which a plain call (`matmul_group_impl`, not
 a routed one) takes in place of the one-column build `one_column_build` gives
-where `paired_build` holds: the half-block order and the transposed reduction
-on 64-lane subgroups, and an even block count of at most 16, so a half's 32
-lanes cover the row. Lane l works as lane l % 32 does in the other builds, so
+where the plan's `rows_place` rows take the chunk (Kernel plan, above): the
+half-block order and the transposed reduction on 64-lane subgroups, and an
+even block count of at most 16, so a half's 32 lanes cover the row. Lane l works as lane l % 32 does in the other builds, so
 a row's lanes, blocks, products and accumulation order are theirs, and the
 reduction's first five levels pair lanes inside a half as theirs do; their
 sixth level adds the other half's +0, since those lanes have no block, so the

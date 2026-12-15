@@ -5,6 +5,7 @@ llmx has about 1200 of them on ROCm and CUDA, and `bench --profile` prints the n
 This page says how to read a name, then lists every kernel with when it is chosen.
 How the choice is made in the code is in [the GPU backend's page](src/backends-gpu.md), Kernel selection.
 The Vulkan backend's kernels are in [VULKAN](VULKAN.md), and the choices among them that are rows of the kernel plan in [its page](src/backends-vulkan.md), Kernel plan.
+There the wide Q8_0 row `matmul_row_q8w`, taken by an even count of at least 8 blocks, is no row of the plan: it is the generic row kernel's own layout for that shape, so `--kernels generic` keeps it with the same bits.
 
 A few words the tables use:
 

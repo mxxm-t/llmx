@@ -34,6 +34,13 @@
 - **Left:** crossings that hold on the Windows runtime without the host, to recover the split's speed, are issue 1391.
 - **Gotchas:** the broken path's figures are of wrong text and are no target; the host crossing costs the split 11% of one card's decode on Qwen3-8B and 40% on Qwen3-0.6B.
 
+## Vulkan convolution refusals (2026-12-15, branch fix/vulkan-conv-refusals on main 72669f0f1)
+
+- **Goal:** issue 1345 (structure review VULKAN-1, first part): Vulkan refuses the convolution shapes the CPU and the GPU core refuse, instead of running them.
+- **Done:** `depthwise_ring` in `src/backends/vulkan/vulkan_backend.cpp` refuses an output overlapping its weights or dynamic taps and any operand overlapping the state layer, with the CPU's and the core's texts; the tail form refuses `out_stride` and `accumulate` as the core does, since its push block has neither. `dilated-conv` holds both (the failing test commit before this one).
+- **Left:** the landing head's Radeon VII check (device code).
+- **Gotchas:** no caller reaches these shapes today; the refusals are host recording checks, with no shader or launch change.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

@@ -2614,6 +2614,13 @@ public:
         if ((overlaps(outc, oext, x, count) && (strided || !(out.buffer == x.buffer && out.offset == x.offset))) ||
             (given && overlaps(outc, oext, a.residual, count) && (strided || !(out.buffer == a.residual.buffer && out.offset == a.residual.offset))))
             throw std::runtime_error("backend: depthwise convolution output must be disjoint or exactly its input or residual");
+        const size_t wn = size_mul(C, T), dn = dynamic ? size_add(size_mul(rows - 1, a.dyn_stride), size_mul(a.dyn_heads, T)) : 0;
+        if (overlaps(outc, oext, a.w, wn) || (dynamic && overlaps(outc, oext, a.dyn, dn))) throw std::runtime_error("backend: depthwise convolution output overlaps its taps");
+        const CSlice state{&t.storage->layer(layer), 0};
+        const size_t sn = t.storage->layer(layer).size() / sizeof(float);
+        if (overlaps(outc, oext, state, sn) || overlaps(x, count, state, sn) || overlaps(a.w, wn, state, sn) || (given && overlaps(a.residual, count, state, sn)) ||
+            (dynamic && overlaps(a.dyn, dn, state, sn)))
+            throw std::runtime_error("backend: depthwise convolution operands overlap the state layer");
         (void)u32(size_mul(t.storage->slots(), t.storage->slot_floats(layer)));
         (void)u32(oext);
         // Row chunks per view: a power of two up to 16, at least 32 rows a chunk for the longest view.
@@ -2747,7 +2754,7 @@ public:
     // The depthwise conv's tail, SiLU and given-residual subset; its first chunk alone reads recurrent raw-row tails, all later chunks beginning past the full history window.
     void conv_one(Slice out, CSlice x, const DepthwiseConv& a, size_t layer, const StateView* views, size_t n_views) {
         if (a.history == ConvHistory::ring) return depthwise_ring(out, x, a, layer, views, n_views);
-        if (a.history != ConvHistory::tail || a.act != ConvAct::silu || a.residual_from != ConvResidual::given || a.divisor != 1.0f || a.dyn.buffer ||
+        if (a.history != ConvHistory::tail || a.act != ConvAct::silu || a.residual_from != ConvResidual::given || a.divisor != 1.0f || a.dyn.buffer || a.out_stride || a.accumulate ||
             (out.buffer == x.buffer && out.offset == x.offset))
             lacks(Op::depthwise_conv_ring);
         if (!a.residual.buffer || !a.w.buffer) throw std::runtime_error("backend: depthwise_conv without its residual or weights");

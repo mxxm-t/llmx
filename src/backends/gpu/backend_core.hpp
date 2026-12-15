@@ -3597,6 +3597,8 @@ public:
             if (tile_rows && tab[7 * i + 6] >= tile_rows) tiles += (nq + tq - 1) / tq;
             else narrow += nq;
         }
+        // Both tiles read and write a row's output in 16-byte words, and no other build has their bits, so a tile call refuses an output off 16 bytes before anything launches.
+        if (tiles && ((uintptr_t)o & 15)) throw std::runtime_error(Api::prefix + "relative attention's prompt tile needs its output on 16 bytes");
         const unsigned tr = u32(tile_rows);
         // A block takes gq query heads of one kv head, 3 or 4 dividing the kv head's group, in the lanes build where heads are 128 wide with at most 16 relative values; other shapes take the one-head row kernel.
         size_t gq = 1;

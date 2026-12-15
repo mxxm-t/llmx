@@ -3009,3 +3009,19 @@ G = 1 against g3 differs in 0 values in every cell, the three smoke cells too, s
 At one head a block the table's staging needs three values a thread (48 columns of 16 values over 256 threads) against two at three heads; on gfx906 holding all three in registers under the next step's sums took 128 VGPRs with 3 spilled (16 bytes of scratch), two with 2 spilled (12 bytes) and one with 1 (8 bytes), so the one-head build reads all three when the step stores them, at 128 VGPRs with no spill or scratch, and g3 keeps its two in registers at 127.
 The spill cost little: two earlier runs of the same cells on renderD136, with the one-head build holding three and then two values in registers, gave G = 1 within 2.3% of this run and g3 the same lead, 11.5 to 16.1% with a window or at 2048 rows and 1.6 to 3.7% behind at 16384 rows without one; g3 itself ran up to 2.8% slower here than there, so the cards differ by about that much.
 So g3 stays the plan's row: Inkling-2's prompts read keys over a 1024-position window on 40 of its 48 execution layers (docs/INKLING2.md), where it saves 11 to 12%, and it trails only on the full-attention layers of long prompts.
+
+## Exact recovery of the rel tile's fold (2026-12-15, perf/rel-fold-quads on 72669f0f1, issue 1261)
+
+PR 988 made `llmx_attention_rel_tile_g3` fold each block of 128 keys into the row's output, which cost Inkling-2-Mini 3.8% of its 16384-token prompt rate on two MI50s at tensor width 2 (1755.4 to 1689.4 tok/s; a layout control +0.0%), its g3 calls going from 11.1 to 13.1 ms each at that length (rocprofv3).
+On one MI50 at the model's tensor-width-2 shape (12 query heads over 4 kv heads, f32, 9 rotated rounds, ms a call at the median), arms against main's g3, every exact arm 0 differing 32-bit words:
+
+| cell | main g3 | pre-988 body | layout copy | skip the rescale at -inf | fold in 16-byte words | removal: no output read | removal: fold at the end |
+|---|---|---|---|---|---|---|---|
+| 512 | 0.2493 | 0.2153 (-13.6%) | 0.2494 | 0.2498 | 0.2346 (-5.9%) | 0.2417 | 0.2403 |
+| 2048 | 2.9305 | 2.5533 (-12.9%) | 2.9337 | 2.9400 | 2.8206 (-3.7%) | 2.7972 | 2.7165 |
+| 512 after 1536 | 1.5753 | 1.3105 (-16.8%) | 1.5575 | 1.5707 | 1.5027 (-4.6%) | 1.4995 | 1.4347 |
+| 16384 | 173.52 | 151.43 (-12.7%) | 173.60 | 173.80 | 168.81 (-2.7%) | 164.82 | 157.64 |
+
+Reading and writing the output in 16-byte words at each fold and at the final division is the one exact gain, about a fifth to a third of the loss, and it is the change kept; skipping the rescale while a block's maximum is -inf gains nothing.
+The inexact arms bound the rest: not reading the output saves 5% at 16384 and folding once at the end 9.2%, so most of what remains is the fold itself and the rescales after each block restarts at -inf, which the order of operations fixes and the frozen bound forbids changing (the pre-988 order fails `backend-rocm` inkling2 at 374.76 ulps, bound 256).
+Rebased on PR 1317 (e48719a8b), where both tiles build this body, the change reads Inkling-2-Mini's 16384-token prompt 0.83% faster on two MI50s at tensor width 2 (1716.6 against 1702.4 tok/s, control -0.05%, 6 rotated rounds) and its 512-token prompt 0.34% faster (1664.2 against 1658.6, control +0.04%), every round of the change above every round of the base and the control; an earlier round on main 72669f0f1 gave +0.65% and +0.24% (docs/STATUS.md, Exact recovery of PR 988's rel-tile fold cost).

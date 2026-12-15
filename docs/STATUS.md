@@ -181,6 +181,38 @@
 - **Left:** issue 1329, the one-head build's 4 spilled VGPRs on gfx942, which runs only under `--kernels generic` or at a head ratio no shipped model has, unmeasured for want of a gfx942 card.
 - **Gotchas:** on one MI50 g3 is 8 to 12% faster than the one-head build at 2048 rows and with a 1024-row window, and 2 to 4% slower at 16384 rows without one (docs/DEVICE-TUNING.md); the row keeps it on every call of three heads a kv head, since 40 of Inkling-2's 48 execution layers attend over that window.
 
+## Exact recovery of PR 988's rel-tile fold cost (2026-12-15, branch perf/rel-fold-quads on kplan/rel-tile-g1 e48719a8b, issue 1261)
+
+- **Goal:** Issue 1261: win back, without changing a bit, the prompt time PR 988 cost Inkling-2-Mini when it made `llmx_attention_rel_tile_g3` fold each block of 128 keys into the row's output.
+- **Done:** `attention_rel_tile_group` (`kernels/f32.gpu`), the body both `llmx_attention_rel_tile` and `llmx_attention_rel_tile_g3` build, reads and writes a row's output in 16-byte words at each fold and at the final division, in place of 8 scalar loads and stores a row each, with the same operations on each value.
+  Since both tiles take that body and the row kernel `llmx_attention_rel_sink` gives other bits, a tile call whose output is off 16 bytes is refused before anything launches (`backend_core.hpp`) rather than run elsewhere, which review is asked to weigh against the fallback rule (AGENTS.md, Principles); backend-rocm's inkling2 section expects that refusal by default and under `--kernels generic`, and no model run here met it.
+  `rocm-isa` (`rel_quad_finding`) requires both tiles' global stores to be 16-byte words and no 8-byte load on every target that builds them.
+- **Depends on:** PR 1317 (branch kplan/rel-tile-g1, unmerged), which makes both tiles one body; this branch lands after it or stacked on it.
+- **Gates:** measured on the change 9eabebe44 (`0.3.0+g9eabebe44484`) beside its base e48719a8b (`0.3.0+ge48719a8bcd4`, PR 1317's head) and a layout control 0cfb06e8e (`0.3.0+g0cfb06e8e23d`, the base plus an unused copy of g3 placed before the tiles in `f32.gpu`), the three built the same way on the build host from rig worktrees.
+  `rocm-isa` on a build of every ROCm target passes 524 lines, among them both tiles' 16-byte words on gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1151 and gfx1201; on gfx906 the base fails exactly the two new lines, 24 stores narrower than 16 bytes and 8 two-word loads in each tile.
+  On gfx906 g3 has 3317 instructions against the base's 3259 and the plain tile 3343 against 3285, g3 127 VGPRs and 26240 bytes of LDS, the plain tile 128 and 27648, neither with scratch or a spill; on gfx942 both stay at the base's figures, 256 VGPRs, the plain tile with 4 spilled (20 bytes of scratch) and g3 with 2 (12 bytes). `tests/data/rocm_rows.tsv` takes g3's sizes from that build.
+  `backend-rocm` passes on one MI50; the test commit over the base fails exactly its two refusal lines.
+  Greedy ids and logits equal the base's on Inkling-2-Mini Q8_0 on two MI50s, layer split and tensor width 2, each at the default kernels and `--kernels generic`, over the logits, generate, three short prompts and a 2060-token prompt: 24 of 24 lines SAME.
+  The CUDA build compiles, and `cuda-sass` gives the base's result on both: 99 lines pass and one fails, on `llmx_delta_step_split` (sm_120) and `llmx_kv_index_select` (sm_80, sm_120) spilling outside the listed families, kernels this change does not touch.
+  On one MI50 at Inkling-2-Mini's tensor-width-2 shape (12 query heads over 4 kv heads, 9 rotated rounds, on main 72669f0f1 before the rebase) g3 takes 2.7 to 5.9% less time a call than main's with 0 differing 32-bit words, about a fifth to a third of what PR 988 added (12.7 to 16.8%); the arm that only skips the rescale while a block's maximum is -inf gains nothing (DEVICE-TUNING.md, Exact recovery of the rel tile's fold).
+  Inkling-2-Mini Q8_0 at auto (f16) on two MI50s (renderD136/137) at tensor width 2, `bench -r 3` at 512 prompt tokens and 64 generated and at 16384 and 16, 6 rounds rotated over the base, the change and the control, tok/s medians of the rounds and ranges, every round kept:
+
+  | cell | base e48719a8b | change | control | change vs base | control vs base |
+  |---|---|---|---|---|---|
+  | pp16384 | 1702.4 (1701.5-1703.5) | 1716.6 (1709.0-1718.0) | 1701.6 (1696.7-1704.0) | +0.83% | -0.05% |
+  | tg16 after 16384 | 86.12 (85.11-86.18) | 86.06 (85.11-86.17) | 85.61 (84.81-85.71) | -0.07% | -0.59% |
+  | pp512 | 1658.6 (1530.3-1661.2) | 1664.2 (1663.5-1668.0) | 1659.2 (1533.5-1663.0) | +0.34% | +0.04% |
+  | tg64 after 512 | 94.76 (93.22-94.82) | 94.74 (93.57-94.84) | 94.22 (93.96-94.47) | -0.02% | -0.57% |
+
+  Every round of the change reads both prompts faster than every round of the base and the control, and the 16384-token gain is the size the kernel figure predicts for g3's 15% share of the kernel time there (rocprofv3); decode does not run the tiles and moves inside the control's band.
+  The 512-token prompt read near 1530 to 1600 tok/s in two rounds each of the base and the control, the rig's low mode, and in none of the change's.
+  Host activity: a monitor beside the run logged the 1-minute load (8.9 to 34.2, median 15.4) and the cards' use every 10 s, but no disk counters, so the host's disk activity during the run is unknown.
+  An earlier round on main 72669f0f1, before the rebase, gave +0.65% at 16384 and +0.24% at 512 against a control's -0.23% and +0.0%.
+  Remaining landing gates: CPU byte identity against main, the suite on a device and the hosted run, at the stack's head.
+- **Left:** The rest of PR 988's cost stays open on issue 1261: g3 is still 9 to 15% slower than the pre-988 body, and by the two runs' figures (PR 988's 3.8%, this change's 0.83%) about 3% of the 16384-token prompt rate stays lost; the fold itself and the rescales after each block's restart at -inf hold it (DEVICE-TUNING.md, Exact recovery of the rel tile's fold).
+  Lands by fast-forward in a landing stack.
+- **Gotchas:** The relaxed old order is no way back: with every g3 call on the pre-988 order `backend-rocm` inkling2 fails its frozen bound at 374.76 ulps (bound 256) on main 72669f0f1.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

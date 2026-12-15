@@ -3635,7 +3635,7 @@ __device__ inline void attention_rel_tile_group(const float* Q, float* O, const 
     const bool b3 = (L & 8) != 0, b2 = (L & 4) != 0, b1 = (L & 2) != 0, b0 = (L & 1) != 0;
     // After the four exchanges lane L holds key mykey's scores of its rows.
     const int mykey = 4 * (L & 3) + (L >> 2);
-    // Each row sums its keys in blocks of 128 absolute positions from zero and folds them into its total, as the plain tile does, the total's values held in the row's output.
+    // Each row sums its keys in blocks of 128 absolute positions from zero and folds them into its total, as the plain tile does, the total's values held in the row's output, read and written in 16-byte words.
     constexpr int FOLD = 128 / TK;
     bool unfolded = true;
     float q[RQ][8], acc[RQ][8], m[RQ], l[RQ], rs[RQ];
@@ -3798,9 +3798,11 @@ __device__ inline void attention_rel_tile_group(const float* Q, float* O, const 
                 const float2 f = fold_total(mine[3 * r], mine[3 * r + 1], mine[3 * r + 2], m[r], l[r]);
                 if (sok[r] && tile * TQ + pr[r] < nq)
 #pragma unroll
-                    for (int e = 0; e < 8; ++e) {
-                        const unsigned long long o = qb[r] + (e < 4 ? 4 * L + e : 64 + 4 * L + e - 4);
-                        O[o] = fmaf(acc[r][e], f.y, (unfolded ? 0.0f : O[o]) * f.x);
+                    for (int h = 0; h < 2; ++h) {
+                        float4* const op = reinterpret_cast<float4*>(O + qb[r] + 64 * h + 4 * L);
+                        const float4 was = unfolded ? make_float4(0.0f, 0.0f, 0.0f, 0.0f) : *op;
+                        const float* a = acc[r] + 4 * h;
+                        *op = make_float4(fmaf(a[0], f.y, was.x * f.x), fmaf(a[1], f.y, was.y * f.x), fmaf(a[2], f.y, was.z * f.x), fmaf(a[3], f.y, was.w * f.x));
                     }
 #pragma unroll
                 for (int e = 0; e < 8; ++e) acc[r][e] = 0.0f;
@@ -3812,12 +3814,15 @@ __device__ inline void attention_rel_tile_group(const float* Q, float* O, const 
     }
 #pragma unroll
     for (int r = 0; r < RQ; ++r)
-        if (sok[r] && tile * TQ + pr[r] < nq)
+        if (sok[r] && tile * TQ + pr[r] < nq) {
+            const float tl = mine[3 * r + 1];
 #pragma unroll
-            for (int e = 0; e < 8; ++e) {
-                const unsigned long long o = qb[r] + (e < 4 ? 4 * L + e : 64 + 4 * L + e - 4);
-                O[o] = unfolded ? 0.0f : O[o] / mine[3 * r + 1];
+            for (int h = 0; h < 2; ++h) {
+                float4* const op = reinterpret_cast<float4*>(O + qb[r] + 64 * h + 4 * L);
+                const float4 v = unfolded ? make_float4(0.0f, 0.0f, 0.0f, 0.0f) : *op;
+                *op = unfolded ? v : make_float4(v.x / tl, v.y / tl, v.z / tl, v.w / tl);
             }
+        }
 }
 // attention_rel_sink's prompt rows, 128-wide heads, over the views whose prompt's extent reaches rt.tile_rows: a block a tile of a view and a head in view order.
 extern "C" __global__ void __launch_bounds__(gpu_shape::kRelGroupThreads) LLMX_REL_WAVES llmx_attention_rel_tile(const float* Q, float* O, RelTile rt, int nviews, int n_head, int heads_kv, float scale LLMX_SEEN) {

@@ -1,0 +1,8 @@
+# `src/inference/drafts.hpp` - what a command drafts with
+
+`infer::spec::Drafts` holds what `--drafter` and `--draft-max` ask of `generate`, `chat`, `bench --model` and `serve`, which the CLI's `drafts_flag` fills ([main](cli-main.md)): the proposer (`proposer`, a `Lookup` made where the flags give lookup alone), whether the model's embedded drafter drafts (`embedded`), a drafter file beside the model (`file`), whether lookup stands ahead of a drafter that runs a model (`lookup_first`), the sources as given (`sources`, which `/v1/health` reports), the most drafts a verify feeds after the last pick (`draft_max`) and a draft model the file was (`beside`).
+
+- `mark_rows()`: the rows of a verify a mark saves, `spec::verify_rows(draft_max)` with a drafter and none without; `logit_rows()` the logits rows a pass of one sequence keeps, a verify's or the one row a step reads.
+- `shape()`: the `infer::LoadShape` of one sequence that drafts so ([load](inference-load.md)): those rows, the embedded drafter or the drafter file, and argmax draws, which `generate`, `chat` and `bench` of one sequence load with; `serve` and `bench --seqs` take the server's (`server::load_shape`).
+- `attach(loaded, server, open)`: the proposer over what the model was loaded with ([spec](inference-spec.md)): the model's embedded drafter, or the MTP blocks the drafter file held (`DrafterKind::mtp` and `joined`), as `Embedded`; for a draft model (`DrafterKind::model`), `open` opens it for its own shape, a verify's logits rows and one checkpoint slot, and it drafts as `DraftModel`, while a `server` refuses it by name; any other load keeps the proposer the flags made.
+- `drafting(history)`: a request's `Drafting` over the history it continues, or none without a proposer.

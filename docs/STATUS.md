@@ -428,6 +428,13 @@
 - **Gates:** backend-rocm on an MI50 and on the R9700 under Windows, `timing` alone, repeated; `docs` and `dead-code`. Tests only, so no inference gate.
   `timing` passed 3 of 3 on one MI50 at 46c1ecbce (the reading is not coarse there) and, rebased on main deb35dcc5, 2 of 2 on one R9700 (gfx1201, Windows, HIP), where the full run fails only main's `rows_pair:4` (issue 1508); `docs` and `dead-code` pass at 4d57fc541.
 
+## CLI/server load path, step 2: drafting set up in inference (2026-12-15, branch refactor/spec-attach on refactor/load-shape, issue 1347)
+- **Goal:** the choice of proposer, the draft model's load and the verify's rows live in inference, the CLI parsing the flags alone (structure review issue 1347, UPPER-3).
+- **Done:** `infer::spec::Drafts` in the new `src/inference/drafts.hpp` holds what `--drafter` and `--draft-max` ask, its mark and logits rows, the load shape of one drafting sequence and `attach`, which picks the embedded drafter or the draft model and refuses a draft model for a server. The CLI keeps `drafts_flag`, `check_drafts` and `attach_drafts`, whose opener loads a draft model with the CLI's display. No output byte changes.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
+- **Left:** step 3 (`server::prepare`).
+- **Gotchas:** `attach` takes the opener as a function because the draft model's display and its flags (no chat template, automatic lookup storage) are the CLI's.
+
 ## CLI/server load path, step 1: the load shape by name (2026-12-15, branch refactor/load-shape on main deb35dcc5, issue 1347)
 - **Goal:** the CLI fills what a load holds by name and calls down, holding no load-shape or server rules (AGENTS.md, Principles), as structure review issue 1347 (UPPER-1) asks.
 - **Done:** `infer::LoadShape` and `infer::load_shaped` beside `load_model` take the rows, sequences, marks and drafter rules from the CLI's 21-parameter `open_model`; the CLI's `Open` names its display and devices, and `open_model` makes them before the file is read, as it did. `server::load_shape` in `server/api.hpp` gives `serve` and `bench --seqs` their passes, logits rows, draft rows and marks, the one copy of the pre-load bound the `Scheduler` constructor shrinks from, in place of the CLI's two. `open_model` calls no server function. The unused `history_tokens` parameter is gone, every caller having passed 0. No output byte changes.
@@ -22632,7 +22639,7 @@ Step 6, the head split, was measured on 2, 3, 4 and 8 cards and not merged (the 
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
-| CLI/server load path (issue 1347) | In progress: step 1 of 3, the load shape by name, on `refactor/load-shape` (block above) |
+| CLI/server load path (issue 1347) | In progress: steps 1 and 2 of 3 on `refactor/load-shape` and `refactor/spec-attach` (blocks above) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
 | [Find and reuse a sent attachment](../tools/chat_ui/README.md#conversations) | Done on `fa8197474`. Files are listed by turn on the selected branch. Chrome checked text and image reuse, both versions of a filename, conflict handling, focus and zero server writes. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |

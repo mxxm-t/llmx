@@ -51,6 +51,7 @@
 #include "inference/chat.hpp"
 #include "inference/load.hpp"
 #include "inference/media.hpp"
+#include "inference/drafts.hpp"
 #include "model/runtime.hpp"
 #include "model/arch/registry.hpp"
 #include "server/api.hpp"
@@ -963,48 +964,14 @@ std::string join_sources(const std::vector<std::string>& sources) {
     return joined;
 }
 
-// What `--drafter` and `--draft-max` ask of generate, chat and serve: the proposer, none for off, whether it is the file's embedded drafter, which the model is loaded with, and the most drafts a verify feeds after the last pick.
-struct Drafts {
-    std::unique_ptr<infer::spec::Proposer> proposer;
-    bool embedded = false;
-    std::string file;   // a drafter file beside the model, `--drafter PATH`
-    bool lookup_first = false;   // lookup stands ahead of the model drafter, which drafts where the reply's own history does not
-    std::vector<std::string> sources;   // the list as given, off as none
-    size_t draft_max = 3;
-    std::unique_ptr<infer::LoadedModel> beside;   // a draft model the file was, loaded as a model of its own
-    // The rows of a verify a mark must save, none without a proposer.
-    size_t mark_rows() const { return proposer || embedded || !file.empty() ? infer::spec::verify_rows(draft_max) : 0; }
-    // The logits rows a pass of the one sequence keeps: a verify's, or the one row a step reads.
-    size_t logit_rows() const { return std::max<size_t>(1, mark_rows()); }
-    // The load generate, chat and a bench of one sequence ask for: a verify's logits rows and its mark, and the embedded drafter or the drafter file, beside argmax draws.
-    infer::LoadShape shape() const {
-        infer::LoadShape s;
-        s.logit_rows = logit_rows();
-        s.mark_rows = mark_rows();
-        s.drafter = embedded;
-        s.drafter_file = file;
-        s.argmax_passes = true;
-        return s;
-    }
-    // The proposer over what the model was loaded with: its embedded drafter or the MTP blocks the drafter file held, or the draft model the file was, opened on the same devices once the model has taken its room.
-    // A `server` takes no draft model, which drafts on its own history.
-    void attach(const infer::LoadedModel& loaded, const ExecOptions& exec, bool progress, bool server = false);
-    // A request's drafting over the history it continues, or nothing without a proposer.
-    std::unique_ptr<infer::spec::Drafting> drafting(const std::vector<uint32_t>& history) const {
-        if (!proposer) return nullptr;
-        auto d = std::make_unique<infer::spec::Drafting>();
-        d->proposer = proposer.get();
-        d->draft_max = draft_max;
-        d->history = history;
-        return d;
-    }
-    // --draft-max sizes what a drafter drafts, so a line that names no drafter, or only off, is refused rather than ignored.
-    void check(const GivenFlags& given) const { check_draft_max(given, !sources.empty()); }
-    static void check_draft_max(const GivenFlags& given, bool drafting) {
-        const std::string spelled = given.spelling("--draft-max");
-        if (!drafting && !spelled.empty()) throw UsageError(spelled + " is the most drafts a drafter makes; give --drafter");
-    }
-};
+// What `--drafter` and `--draft-max` ask of generate, chat and serve, which the flags fill.
+using Drafts = infer::spec::Drafts;
+
+// --draft-max sizes what a drafter drafts, so a line that names no drafter, or only off, is refused rather than ignored.
+void check_drafts(const GivenFlags& given, const Drafts& drafts) {
+    const std::string spelled = given.spelling("--draft-max");
+    if (drafts.sources.empty() && !spelled.empty()) throw UsageError(spelled + " is the most drafts a drafter makes; give --drafter");
+}
 
 // --drafter and --draft-max, which generate, chat and serve take; true when `f` is one of them.
 bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::string_view f, Drafts& drafts) {
@@ -1033,29 +1000,19 @@ bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::strin
     return false;
 }
 
-void Drafts::attach(const infer::LoadedModel& loaded, const ExecOptions& exec, bool progress, bool server) {
-    if (loaded.drafter == infer::spec::DrafterKind::mtp || loaded.drafter == infer::spec::DrafterKind::joined) embedded = true;
-    if (embedded) {
-        proposer = std::make_unique<infer::spec::Embedded>(*loaded.model, lookup_first);
-        return;
-    }
-    if (loaded.drafter != infer::spec::DrafterKind::model) return;
-    if (server)
-        throw std::runtime_error("serve: " + file + " is a draft model, which drafts in generate and chat; the server drafts with lookup, embedded, or MTP blocks in a file beside the model");
-    // A draft model that keeps a recurrent state keeps one where its drafts begin, so each draft goes back there (infer::spec::DraftModel); it shares the model's devices, so the two take turns on one queue a device.
-    // The draft model renders no template and may have no lookup tables, so the model's --chat-template-file and lookup storage stay the model's.
-    ExecOptions own = exec;
-    own.chat_template_file.clear();
-    own.lookup_storage = infer::LookupStorage::automatic;
-    Open open;
-    open.progress = progress;
-    open.threads = exec.threads;
-    open.shared = loaded.backends;
-    infer::LoadShape shape;
-    shape.logit_rows = infer::spec::kVerifyRows;
-    shape.checkpoints = 1;
-    beside = open_model(file, own, open, shape);
-    proposer = std::make_unique<infer::spec::DraftModel>(*beside->model, loaded.tok ? loaded.tok->eos_id : -1, lookup_first);
+// The drafting over the loaded model (Drafts::attach), a draft model opened on the same devices once the model has taken its room.
+// The draft model renders no template and may have no lookup tables, so the model's --chat-template-file and lookup storage stay the model's.
+void attach_drafts(Drafts& drafts, const infer::LoadedModel& loaded, const ExecOptions& exec, bool progress, bool server = false) {
+    drafts.attach(loaded, server, [&](const infer::LoadShape& shape) {
+        ExecOptions own = exec;
+        own.chat_template_file.clear();
+        own.lookup_storage = infer::LookupStorage::automatic;
+        Open open;
+        open.progress = progress;
+        open.threads = exec.threads;
+        open.shared = loaded.backends;
+        return open_model(drafts.file, own, open, shape);
+    });
 }
 
 // The history a prompt's command holds, which the fit budgets in place of the context (PlacementRequest::histories): the text's tokens, raw or in the chat template, encoded into `ids`, and `more` after them.
@@ -1152,7 +1109,7 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
-    drafts.attach(*loaded, exec, progress);
+    attach_drafts(drafts, *loaded, exec, progress);
     const int decode_threads = model.threads_available();
     infer::RNG rng;
     if (gp.seed) rng.seed(gp.seed);
@@ -1372,7 +1329,7 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
     const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
-    drafts.attach(*loaded, exec, progress);
+    attach_drafts(drafts, *loaded, exec, progress);
     const chat::ChatFormat& format = loaded->chat;
     format.require();
     const int decode_threads = model.threads_available();
@@ -1635,7 +1592,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         loaded = open_model(path, exec, open, shape);
     }
     if (from_text && ids.empty()) take_text(*loaded);
-    drafts.attach(*loaded, exec, false, seqs > 1);
+    attach_drafts(drafts, *loaded, exec, false, seqs > 1);
     infer::Model& model = *loaded->model;
     bpe::Tokenizer& tok = *loaded->tok;
     const size_t vocab = model.n_vocab();
@@ -2099,7 +2056,7 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
     infer::Model& model = *loaded->model;
     // Checkpoints keep recurrent states, so a count above 0 on a model that keeps none would keep nothing.
     if (cfg.state_checkpoints > 0 && !model.keeps_state()) throw std::runtime_error("--state-checkpoints keeps recurrent states, and the model has no recurrent layers");
-    drafts.attach(*loaded, exec, true, true);
+    attach_drafts(drafts, *loaded, exec, true, true);
     // A template the renderer refuses stops the server before it serves, as it stops chat before a turn.
     loaded->chat.require();
     server::Config c = cfg;
@@ -2472,7 +2429,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          draft model). One that runs a model comes last: embedded alone, or\n"
             << "                          lookup,embedded to take the reply's own history first (default: off)\n"
             << "  --draft-max N           Most drafted tokens a draft holds, checked up to " << infer::spec::kVerifyRows - 1 << " a pass, 1 to "
-            << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << "); needs --drafter\n";
+            << infer::spec::kMaxDrafts << " (default: " << infer::spec::Drafts{}.draft_max << "); needs --drafter\n";
         model_options(true);
         if (chat) page << "\nEnter one message per line. Press Ctrl+C or end of input to exit.\n";
         page << "\nExample: llmx " << command << " model.gguf"
@@ -2534,7 +2491,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          file carries) or a file of MTP blocks beside the model. One that runs a\n"
             << "                          model comes last: embedded alone, or lookup,embedded (default: off)\n"
             << "  --draft-max N           Most drafted tokens a draft holds, checked up to " << infer::spec::kVerifyRows - 1 << " a pass, 1 to "
-            << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << "); needs --drafter\n"
+            << infer::spec::kMaxDrafts << " (default: " << infer::spec::Drafts{}.draft_max << "); needs --drafter\n"
             << "\nImages (on the chat routes, as image_url parts holding data: URLs of PNG or JPEG):\n"
             << "  --mmproj PATH           Vision encoder file of the model's images\n"
             << "  --image-max-tokens N    Most tokens of a resized image, 4k = 4096 (default: the encoder's)\n"
@@ -2624,7 +2581,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          the next --prompt-tokens tokens, or the rest, are the prompt\n"
             << "  --drafter D             Draft the tg reply as generate drafts (default: off); with\n"
             << "                          embedded or MTP blocks, also time a rollback and a draft's phases\n"
-            << "  --draft-max N           Most drafts per verify, 1 to " << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << ")\n"
+            << "  --draft-max N           Most drafts per verify, 1 to " << infer::spec::kMaxDrafts << " (default: " << infer::spec::Drafts{}.draft_max << ")\n"
             << "  --verbose               Each timed repetition's graph runs launched and built\n";
         model_options(false);
         page << "\nExecution options other than --device and --threads apply only with --model.\n"
@@ -2791,7 +2748,7 @@ int main(int argc, char** argv) {
                 else { prompt = a; have_prompt = true; }
                 given.take(a, f, i > at);
             }
-            drafts.check(given);
+            check_drafts(given, drafts);
             if (chat) return cmd_chat(argv[2], system, gp, exec, drafts);
             if (!have_prompt) throw UsageError("missing the prompt");
             if (!as_chat && !exec.chat_template_file.empty()) throw UsageError("--chat-template-file renders the one user message --chat sends");
@@ -2951,7 +2908,7 @@ int main(int argc, char** argv) {
             for (const char* flag : {"--disk-cache-dir", "--disk-cache-floor", "--disk-cache-keep", "--disk-cache-max-age", "--disk-cache-adopt"})
                 if (!cfg.disk.bytes && !given.spelling(flag).empty()) throw UsageError(std::string(flag) + " sets the disk cache --disk-cache-bytes sizes, and it is 0; give --disk-cache-bytes");
             if (images.max_tokens && images.mmproj.empty()) throw UsageError("--image-max-tokens sizes the images the encoder --mmproj names reads");
-            drafts.check(given);
+            check_drafts(given, drafts);
             return cmd_serve(argv[2], cfg, exec, drafts, images);
         }
         if (cmd == "bench") {
@@ -2992,7 +2949,7 @@ int main(int argc, char** argv) {
                 const auto specs = backend::device_specs(exec.device);
                 if (std::find(specs.begin(), specs.end(), "cpu") != specs.end()) throw UsageError("--profile times the kernels of Vulkan, ROCm and CUDA devices, not the CPU");
             }
-            drafts.check(given);
+            check_drafts(given, drafts);
             if (!model_path.empty())
                 return cmd_bench_model(model_path, text, exec, text.empty() || p_given ? n.prompt : 0, n.decode, n.repeats, profile, n.seqs, n.depth, drafts);
             return cmd_bench(n.size, n.iters, exec.threads, n.prompt, n.decode, exec.device);

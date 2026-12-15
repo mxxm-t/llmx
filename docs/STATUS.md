@@ -72,8 +72,15 @@
 ## Single-row expert test (2026-12-15)
 
 - **Goal.** Keep the missing expert inside the route list for every input size.
-- **Done.** Reproduced the out-of-bounds write with AddressSanitizer.
-- **Left.** Check the single row and both untouched projections.
+- **Done.** AddressSanitizer caught the write at index 5 of 4 in
+  an extract of the test loop. The checked access threw at that
+  index. All five row counts passed after moving the missing entry
+  into the first row for the one-row case. The test checks both projections.
+  The ROCm expert test passed on an MI50 with this test header and
+  the norm reporting change (21d4dd6d1). The linked device code
+  matched the control (108532d3e). The aligned F16 tile ran in all
+  20 calls. The archive hash starts with e3f9671ce3a7.
+- **Left.** Run the affected checks on the landing stack.
 - **Gotchas.** Only the test writes this marker. The runtime does not change.
 
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)

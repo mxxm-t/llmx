@@ -15,6 +15,9 @@ IQ3_S has read-only CPU and Vulkan inference support. The recorded scope and evi
 
 ```
 cli/           argument parsing, command dispatch, usage text
+hub/           beside cli/: Hugging Face metadata, HTTPS and the download
+               cache for `llmx pull`; only cli/ includes it, and it depends
+               on core/ alone
    |
    v
 server/        HTTP transport, scheduler, native and compatible routes (SERVER.md)
@@ -59,6 +62,7 @@ core/          fp16 and bf16 <-> f32, minimal JSON parser, UTF-8, file hashes, a
 The rule is: **each layer depends only on the layers below it.** Nothing below
 the model layer knows what the model is; nothing below the format layer knows
 what a file is. That is what makes each dimension independently replaceable.
+The suite's `dead-code` component holds every include under `src/` to this order (`docs/TESTS.md`, Suite components).
 
 ### Each concern has one owner
 
@@ -160,7 +164,7 @@ what each header does, its public surface, and its place in the layering. See
 command reference.
 
 `hub/` is a CLI-invoked acquisition path beside the inference stack. It depends
-on core JSON and hashing, never on a model or backend. Curl is an external HTTPS
+on core JSON and hashing alone, never on a model or backend, and only `cli/` includes it. Curl is an external HTTPS
 process; no Python or TLS library is linked. Bounded range downloads write into
 private temporary files; final size/hash verification precedes cache publication.
 The CLI owns credentials, options and status rendering. GGUF shard interpretation

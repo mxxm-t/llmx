@@ -251,7 +251,7 @@ wikitext test set) are documented in `docs/ASSETS.md`.
 
 See `docs/ARCHITECTURE.md` for the layer diagram and rules. The rule that
 matters: **each layer depends only on the layers below it** -
-`cli > server > inference > model > backends > tokenizer > format > quant > core`, with `image/` beside `tokenizer/` on `core/` alone;
+`cli > server > inference > model > backends > tokenizer > format > quant > core`, with `image/` beside `tokenizer/` on `core/` alone and `hub/` beside `cli/` on `core/` alone, which only `cli/` includes;
 `server/` uses the inference layer and adds only scheduling and transport.
 
 | Directory    | Contents                                        |

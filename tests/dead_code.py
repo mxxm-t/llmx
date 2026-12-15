@@ -1,4 +1,4 @@
-"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in the Vulkan job.
+"""Dead code: what no product path reaches, found from the source in every job and from the linked binaries in the Vulkan job, and the includes held to the layer order.
 
 The product is `llmx` and the tools in tools/; code only tests reach is a finding too, since it is kept for nothing the product does.
 Each finding is keyed by its check, file and name, and held to tests/data/known_findings.txt, which a new finding, a count that differs and a listed one that no longer occurs all fail (AGENTS.md, Dead code and stale docs).
@@ -34,7 +34,7 @@ import kernel_tables
 code_of = functools.lru_cache(maxsize=None)(common.cpp_code)
 
 # The checks the source reads, run by the suite in every job.
-SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "macro")
+SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "macro", "include")
 # The checks of the linked binaries, run on their own build (`--linked`).
 LINKED_CHECKS = ("linked-unreached", "linked-test-only")
 
@@ -1174,9 +1174,47 @@ def file_findings(texts):
     return found
 
 
+# The layer order of AGENTS.md (Architecture): a layer of src/ includes only itself and the layers after it here.
+LAYERS = ("cli", "server", "inference", "model", "backends", "tokenizer", "format", "quant", "core")
+
+
+def layer_rule():
+    """What each layer of src/ may include besides itself: the layers after it, image beside tokenizer on core alone, and hub, on core alone, for the CLI."""
+    may = {layer: set(LAYERS[i + 1:]) for i, layer in enumerate(LAYERS)}
+    may["image"] = {"core"}
+    for layer in LAYERS[:LAYERS.index("tokenizer")]:
+        may[layer].add("image")
+    may["hub"] = {"core"}
+    may["cli"].add("hub")
+    return may
+
+
+def include_findings(texts):
+    """`include`: an include of a `src/` file in a layer its own may not include, or a `src/` directory the layer order does not name; files at the root of src/ may be included by every layer."""
+    may, found = layer_rule(), {}
+    for p in sorted(texts):
+        parts = p.split("/")
+        if parts[0] != "src" or len(parts) < 3:
+            continue
+        own = parts[1]
+        if own not in may:
+            found[("include", p, "no layer")] = [p + ": src/%s/ is not in the layer order" % own]
+            continue
+        code = common.cpp_code(texts[p], keep_strings=True)
+        for m in re.finditer(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', code, re.M):
+            target = include_target(texts, p, m.group(1))
+            if not target or target.count("/") < 2:
+                continue
+            other = target.split("/")[1]
+            if other != own and other not in may[own]:
+                line = code.count("\n", 0, m.start()) + 1
+                found.setdefault(("include", p, other), []).append("%s:%d includes %s" % (p, line, target))
+    return found
+
+
 def source_findings(texts):
     found = {}
-    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings):
+    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings, include_findings):
         found.update(check(texts))
     return found
 
@@ -1508,7 +1546,7 @@ def python_nested_self_test():
 
 
 def self_test(texts, found, listed):
-    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, a test object under a path holding src/, and a stale list entry.
+    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, an include of a layer above, one of hub outside the CLI, a directory the layer order does not name, a test object under a path holding src/, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
     # The planted flags go before the --ignore-eos branch, found by its comparison whatever the parser names its spelling.
     anchor = re.search(r'else if \(\w+ == "--ignore-eos"\)', texts[MAIN])
@@ -1587,6 +1625,11 @@ def self_test(texts, found, listed):
         (python_findings, python, [
             ("an unreached Python function", ("python", "tests/version.py", "planted_helper")),
             ("an option only another module's namespace reads", ("python", "tools/fetch_test_models.py", "--model"))]),
+        (include_findings, plant(plant(dict(texts, **{"src/planted/planted.hpp": "#pragma once\n"}), "src/quant/types.hpp", None, '\n#include "format/gguf.hpp"\n'),
+                                 "src/server/policy.hpp", None, '\n#include "hub/manifest.hpp"\n'), [
+            ("an include of a layer above", ("include", "src/quant/types.hpp", "format")),
+            ("an include of hub outside the CLI", ("include", "src/server/policy.hpp", "hub")),
+            ("a directory the layer order does not name", ("include", "src/planted/planted.hpp", "no layer"))]),
         (file_findings, plant(dict(texts, **{"tests/planted.cpp": "int main() { return 0; }\n"}), "docs/STATUS.md", None,
                               "\n`tests/planted.cpp` was built by hand.\n"), [
             ("an unbuilt test source a record names", ("file", "tests/planted.cpp", "unreached"))]),

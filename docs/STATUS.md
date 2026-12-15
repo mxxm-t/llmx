@@ -41,6 +41,13 @@
 - **Left:** the landing head's Radeon VII check (device code).
 - **Gotchas:** no caller reaches these shapes today; the refusals are host recording checks, with no shader or launch change.
 
+## Include-direction check (2026-12-15, branch test/include-direction on main 72669f0f1)
+
+- **Goal:** issue 1346 (structure review LOWER-14): a check holds every include under `src/` to the layer order, which held but which nothing checked.
+- **Done:** the `include` check of the `dead-code` component (`tests/dead_code.py`, `LAYERS` and `layer_rule`), with planted faults for an upward include, an include of `hub/` outside the CLI and a directory the order does not name; it finds nothing on main. AGENTS.md and `docs/ARCHITECTURE.md` give `hub/` its place, beside `cli/` on `core/` alone; `docs/TESTS.md` describes the check.
+- **Left:** nothing.
+- **Gotchas:** `image/` stands beside `tokenizer/`, so the tokenizer may not include it; only the layers above `tokenizer/` may.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

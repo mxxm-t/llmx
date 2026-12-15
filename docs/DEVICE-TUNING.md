@@ -2988,3 +2988,24 @@ With the receivers summing in place and each member adding its summed rows to th
 
 The arms ran rotated within each round, each in a container held to the job's four CPUs, while other jobs held the machine's other cards and CPUs at a load average of 28 to 45.
 The 512-token prompt read at 1346 to 1388 tok/s in every arm, as its sums past 8192 floats keep the fenced route.
+
+## The relative prompt tile at one head a block from the head-group body (2026-12-15, kplan/rel-tile-g1 on 72669f0f1)
+
+`llmx_attention_rel_tile` is now `attention_rel_tile_group` at one head a block, 32 rows of 16 lanes, beside `llmx_attention_rel_tile_g3` at three; the REL form of `attention_tile` (8 lanes a row) is gone.
+Microbench on one MI50 (renderD130), F32, 128-wide heads, 16 relative values, extent 1024, a sink, the call `attention_rel_sink` (store and tile), ms a call at the median of 7 rotated rounds; window 0 reads the pool, window 1024 a ring; measured on the bench tree 3bd84378, whose one-head build is the product's at 8489645d1 (128 VGPRs, no spill), while other jobs held the machine's other cards at a load average of 34 to 41:
+
+| rows, heads / kv heads, window | old `rel_tile` | G = 1 | g3 | g3 again (A/A) | g3 against G = 1 |
+|---|---|---|---|---|---|
+| 2048, 24 / 8, 0 | 7.953 | 6.653 | 6.132 | 6.150 | -7.8% |
+| 2048, 24 / 8, 1024 | 6.134 | 5.420 | 4.831 | 4.833 | -10.9% |
+| 2048, 12 / 4, 0 | 3.991 | 3.317 | 3.045 | 3.052 | -8.2% |
+| 2048, 12 / 4, 1024 | 3.078 | 2.721 | 2.395 | 2.401 | -12.0% |
+| 16384, 24 / 8, 0 | 491.7 | 358.0 | 373.0 | 372.8 | +4.2% |
+| 16384, 24 / 8, 1024 | 62.62 | 56.52 | 50.41 | 50.45 | -10.8% |
+| 16384, 12 / 4, 0 | 245.5 | 175.4 | 178.9 | 178.9 | +2.0% |
+| 16384, 12 / 4, 1024 | 31.27 | 28.09 | 24.77 | 24.77 | -11.8% |
+
+G = 1 against g3 differs in 0 values in every cell, the three smoke cells too, so the one-head build is g3's twin bit for bit; the old 8-lane tile differed in most values by at most 1.8e-7 of outputs near 0.9.
+At one head a block the table's staging needs three values a thread (48 columns of 16 values over 256 threads) against two at three heads; on gfx906 holding all three in registers under the next step's sums took 128 VGPRs with 3 spilled (16 bytes of scratch), two with 2 spilled (12 bytes) and one with 1 (8 bytes), so the one-head build reads all three when the step stores them, at 128 VGPRs with no spill or scratch, and g3 keeps its two in registers at 127.
+The spill cost little: two earlier runs of the same cells on renderD136, with the one-head build holding three and then two values in registers, gave G = 1 within 2.3% of this run and g3 the same lead, 11.5 to 16.1% with a window or at 2048 rows and 1.6 to 3.7% behind at 16384 rows without one; g3 itself ran up to 2.8% slower here than there, so the cards differ by about that much.
+So g3 stays the plan's row: Inkling-2's prompts read keys over a 1024-position window on 40 of its 48 execution layers (docs/INKLING2.md), where it saves 11 to 12%, and it trails only on the full-attention layers of long prompts.

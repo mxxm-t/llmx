@@ -441,6 +441,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_q8_0_half8_1h2w`<br>`llmx_q8_0_half8_1h3w`<br>`llmx_q8_0_half8_1h4w`<br>`llmx_q8_0_half8_1h5w`<br>`llmx_q8_0_half8_1h6w`<br>`llmx_q8_0_half8_1h7w`<br>`llmx_q8_0_half8_1h8w`<br>`llmx_q8_0_half8_1h9w` | the held build that pushes its rows to the other cards of a tensor group and takes their sum too | Q8_0 weights, at --dtype int8, input width 1025 to 9216, members from 2 | exact | AMD gfx9 |
 
+### Prompt attention with relative positions (`rel_tile`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_attention_rel_tile_g3` | a block takes the three query heads of a kv head and reads each staged key once for them | query heads a kv head serves 3 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -582,7 +588,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_attention_rel_lanes_g{3,4}` | shape | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | all |
 | `llmx_attention_rel_tile` | shape | prompt rows in tiles | all |
 | `llmx_attention_terms_g1`<br>`llmx_attention_terms_g3`<br>`llmx_attention_terms256_g1` | shape | decode rows with extra score terms, by query heads that share keys and head width | all |
-| `llmx_attention_rel_tile_g3` | build | prompt rows in tiles where three query heads share keys | all |
 
 ### Sparse attention
 

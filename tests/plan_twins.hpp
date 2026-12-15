@@ -833,6 +833,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
         case Op::rows_pair: return pairs(g, nin, nout, c.cols, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::tile_mix: return c.cols == 1 || c.cols == 3 ? tile_mixes(g, rows, nin, nout, c.cols) : Floats{};
+        case Op::rel_tile: return rel_tiles(g, nin);
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);

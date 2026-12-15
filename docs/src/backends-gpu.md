@@ -214,13 +214,13 @@ A choice that reads the call's rows, or a threshold on a row's own length that e
 | `attend` | a non-causal view of that extent, heads 64 wide | `llmx_attention_tile64` |
 | `attend` | other rows, heads 128 or 256 wide | `llmx_attention_vec`, `llmx_attention_vec256`, merged past one split |
 | `attend` | other rows, other widths | `llmx_attention_chunk` and `llmx_attention_merge` |
-| `attention_rel_sink` | a prompt view of extent at least `attention_tile_rows`, heads 128 wide, at most `kRelTileValues` relative values, three heads a kv head | `llmx_attention_rel_tile_g3` |
-| `attention_rel_sink` | such a view at another head ratio | `llmx_attention_rel_tile` |
+| `attention_rel_sink` | a prompt view of extent at least `attention_tile_rows`, heads 128 wide, at most `kRelTileValues` relative values | `llmx_attention_rel_tile` |
 | `attention_rel_sink` | other rows, heads 128 wide, at most 16 relative values, a head ratio that 4 or else 3 divides | `llmx_attention_rel_lanes_g4`, `llmx_attention_rel_lanes_g3` |
 | `attention_rel_sink` | other rows | `llmx_attention_rel_sink` |
 | `gated_attention_layer` | a decode row below the tile rows | `llmx_attention_gated256`, `llmx_attention_gated_merge256` past one split |
 
-The rows of the plan beside these are fast paths and orders of their own: `attention_tile:0` takes `llmx_attention_tile256_gfx906` with `llmx_attention_tile256_h`'s bits, and `attention_lanes:0` the `_wide` lanes builds under `--numerics relaxed` alone.
+The rows of the plan beside these are fast paths and orders of their own: `attention_tile:0` takes `llmx_attention_tile256_gfx906` with `llmx_attention_tile256_h`'s bits, `rel_tile:0` takes `llmx_attention_rel_tile_g3` where a kv head serves three query heads with `llmx_attention_rel_tile`'s bits, and `attention_lanes:0` the `_wide` lanes builds under `--numerics relaxed` alone.
+Both relative tiles are builds of one body, `attention_rel_tile_group`, at one and at three heads a block: a row's sums are its own 16 lanes' over absolute 16-key steps and 128-position folds, and a row past a tile's own rows or before its window meets only empty steps and folds, which leave its sums as they are, so a row's bits do not depend on the rows a block holds.
 Two choices on this path fail the test: `llmx_attention_gated_shared256`, taken from `gated_shared_from` positions of a row, and the terms builds' threads and parts, which follow the call's head groups (Kernel notes, below).
 
 ## Q4_K repack
@@ -619,8 +619,9 @@ Kernel comment details moved out of the sources:
 - `walk_glu` takes `kGluOut` outputs of an entry a block, and under `own` the projections of one split share a launch; the int8 twin of the routed GLU and of the routed down holds H half-block steps a lane in the order of `llmx_q8_0_routed_half8`, for rows of an even block count of at most 32 H.
 - `silu_mul` form 2 is `L tanh(g / L) sigmoid(g) U tanh(u / U)` with `L` the limit and `U` `up_limit`, clamping nothing.
 - The prompt tile for F32 weights, in its MIX build, sums projections 0 and 1 (forget and gain of equal widths) in one block and writes their `tanh_gate` of `mx`'s h and m into `y[0]`; it never splits.
-- The tile attention's 256-wide heads stage 8 tokens a tile and fold `(m, l, acc)` into a total every 256 tokens, and its REL form, the head-group build included, folds every 128 tokens at absolute positions and takes keys through `rel_key`, a sink logit starting each row's total, the relative bias on each score and the window's keys alone.
+- The tile attention's 256-wide heads stage 8 tokens a tile and fold `(m, l, acc)` into a total every 256 tokens, and the relative tile (`attention_rel_tile_group`, both builds) folds every 128 tokens at absolute positions and takes keys through `rel_key`, a sink logit starting each row's total, the relative bias on each score and the window's keys alone.
   On 64-lane devices both REL tiles are bounded to two waves a SIMD (`LLMX_REL_WAVES`), since unbounded the folded total took them past 128 VGPRs and the compiler gave them one wave.
-  The head-group build keeps a row's folded values in the row's output and the total's maximum, sum and low part in 24 bytes of LDS a thread, its own and touched at a fold alone, so no barrier orders them; on gfx906 it has 127 VGPRs and 26240 bytes of LDS, the plain tile 128 VGPRs, and neither has scratch or a spill, which `rocm-isa` holds (docs/TESTS.md).
+  The head-group build keeps a row's folded values in the row's output and the total's maximum, sum and low part in 24 bytes of LDS a thread, its own and touched at a fold alone, so no barrier orders them; on gfx906 it has 127 VGPRs and 26240 bytes of LDS, the plain tile 128 VGPRs, and neither has scratch or a spill, which `rocm-isa` holds (docs/TESTS.md); the plain tile reads its three table values a thread when the step stores them, since holding any of them spilled it on gfx906.
+  On gfx942, which no check holds, both builds reach 256 VGPRs, the plain tile with 4 spilled (20 bytes of scratch) and g3 with 2 (12 bytes), where the 8-lane tile they replace took 202 with none (#1329).
 - The ring convolution's last R raw rows land at position mod R, and a post step's head of `post_dim` channels is a power of two of whole waves with the host passing one row a view.
 - The biased routing round takes equal floats as equal keys once both zeros read as +0, and weighs more than one pick only under `sqrt_softplus`.

@@ -3587,8 +3587,9 @@ public:
         unsigned nv = u32(n_views), hh = u32(heads), kvh = u32(kv_heads), dd = u32(D), nr = u32(R), ex = u32(extent), wn = u32(window);
         // Views of a prompt whose extent reaches the profile's attention_tile_rows take the tile, the rest the row kernel: by the prompt's extent, its row class (row_class), never by the call's.
         const size_t tile_rows = D == 128 && R <= kRelTileValues ? dev_.profile.attention_tile_rows : 0;
-        // Where a kv head serves gpu_shape::kRelTileGroup query heads, a tile block takes all of them and stages each key once (llmx_attention_rel_tile_g3).
-        const bool tile_group = heads == size_mul(gpu_shape::kRelTileGroup, kv_heads);
+        // Where a kv head serves gpu_shape::kRelTileGroup query heads, the plan's rel_tile:0 takes them all in a block and stages each key once, with the one-head tile's bits (llmx_attention_rel_tile_g3).
+        const Ruled tile_rule = tile_rows ? ask(gpu_plan::Op::rel_tile, kRelTilePlan, {{kAnyT, kAnyT, kAnyT}, 1, heads % kv_heads ? 0 : heads / kv_heads}) : Ruled{};
+        const bool tile_group = tile_rule.pick == gpu_plan::Pick::rel_tile_g3;
         const size_t tq = tile_group ? gpu_shape::kRelGroupRows : gpu_shape::kRelTileRows;
         size_t tiles = 0, narrow = 0;
         for (size_t i = 0; i < n_views; ++i) {
@@ -3627,8 +3628,8 @@ public:
             const size_t blocks = size_mul(tiles, tile_group ? kv_heads : heads);
             if (blocks > UINT32_MAX) throw std::runtime_error(Api::prefix + "relative attention past the launch's grid");
             const RelTile rt{a, f32(rel), f32(table), f32(sink), nr, ex, wn, u32(tile_rows)};
-            if (tile_group) launch(kAttentionRelTileG3, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale), 1, gpu_shape::kRelGroupThreads);
-            else launch(kAttentionRelTile, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale));
+            if (tile_group) launch(took(tile_rule), kAttentionRelTileG3, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale), 1, gpu_shape::kRelGroupThreads);
+            else launch(kAttentionRelTile, u32(blocks), 1, Args(f32(q), o, rt, int(nv), int(hh), int(kvh), scale), 1, gpu_shape::kRelGroupThreads);
         }
         // A ring slot a row stores into holds a position no row reads once nq <= ring_rows + 1 - window; a pooled row past the length is never read from the pool.
         bool in_place = !tiles && heads / gq * kThreads >= row_w;
@@ -7638,6 +7639,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kLaneRows[] = {
         {gpu_plan::Pick::rel_lanes_wide, {kAnyT, kAnyT, kAnyT}, {kAttentionRelLanesG3Wide + 1, kAttentionRelLanesG4Wide + 1}, 0, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
     };
+    // The relative prompt tile by the query heads a kv head serves, a call's width.
+    static constexpr gpu_plan::Row kRelTilePlan[] = {
+        {gpu_plan::Pick::rel_tile_g3, {kAnyT, kAnyT, kAnyT}, {kAttentionRelTileG3 + 1}, 0, 0, 0, {}, {gpu_shape::kRelTileGroup, gpu_shape::kRelTileGroup}},
+    };
     static constexpr gpu_plan::Row kStandInRows[] = {
         {gpu_plan::Pick::wide_stand_in, {kAnyT, kAnyT, kAnyT}, {kBF16Wide + 1}, 0, gpu_plan::kStandInReach, gpu_plan::kStandInReach, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::wide_tile},
     };
@@ -7812,6 +7817,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
         table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);
         table<kBF16ColRows>(gpu_plan::Op::bf16_columns, f), table<kPushRows>(gpu_plan::Op::rows_push, f);
+        table<kRelTilePlan>(gpu_plan::Op::rel_tile, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

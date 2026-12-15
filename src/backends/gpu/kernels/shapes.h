@@ -38,10 +38,9 @@ constexpr unsigned rel_lane_keys(unsigned n, unsigned T) {
 constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_lane_keys(n, T) - 1) / rel_lane_keys(n, T) : 1; }
 // The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, else 32.
 constexpr unsigned attention_tile_queries(unsigned dim) { return dim == 64 ? 64 : 32; }
-// attention_rel_sink's prompt tile (kernels/f32.gpu, attention_tile): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
-constexpr unsigned kRelTileRows = 32, kRelTileGroup = 3;
-// The head-group build's threads, four waves so every SIMD holds one, and its rows: 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.
-constexpr unsigned kRelGroupThreads = 256, kRelGroupRows = kRelGroupThreads / 16 * 2 / kRelTileGroup;
+// attention_rel_sink's prompt tile (kernels/f32.gpu, attention_rel_tile_group): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
+// Its threads are four waves so every SIMD holds one, and 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.
+constexpr unsigned kRelTileGroup = 3, kRelGroupThreads = 256, kRelTileRows = kRelGroupThreads / 16 * 2, kRelGroupRows = kRelTileRows / kRelTileGroup;
 // Attention with terms (kernels/f32.gpu, attention_terms): at most kTermsParts key parts a row, each a whole number of the block's key groups and at least two of them.
 constexpr unsigned kTermsParts = 32;
 constexpr unsigned terms_keys(unsigned n, unsigned parts, unsigned groups) {

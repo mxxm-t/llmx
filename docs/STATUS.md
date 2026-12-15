@@ -162,6 +162,25 @@
 - **Left:** lands after fix/cuda-plan-twins (PR 1373), which holds the plan twins on any unit count and wave width.
 - **Gotchas:** a 32-lane wave's shuffle 32 lanes apart doubles a part's sums and weights alike, which the row's quotient cancels exactly, so only the merge order differs from a 64-lane wave.
 
+## Kernel plan row for the relative prompt tile at three heads a block (2026-12-15, branch kplan/rel-tile-g1 on main 72669f0f1)
+
+- **Goal:** F7c-1's last `known_findings.txt` line: `llmx_attention_rel_tile_g3` is chosen by a row of a new op `rel_tile`, so `--kernels generic` runs the one-head tile, which gives g3's bits.
+- **Done:** `llmx_attention_rel_tile` is `attention_rel_tile_group` at one head a block (32 rows of 16 lanes, 256 threads, two waves a SIMD), the body g3 builds at three, so a row's sums are the same over both and the old 8-lane REL form of `attention_tile` goes. Row `rel_tile:0` (pick `rel_tile_g3`, a call's width the query heads a kv head serves, 3) owns g3; plan_twins and backend-rocm's inkling2 section hold it to the one-head build's bits, and the `known_findings.txt` line goes. At one head a block the table's three values a thread are read when the step stores them, which keeps that build at 128 VGPRs with no spill on gfx906 (docs/DEVICE-TUNING.md, The relative prompt tile at one head a block from the head-group body).
+- **Gates** (code 8489645d1, from which the head differs in docs and `tests/data/rocm_rows.tsv`; main 72669f0f1 `0.3.0+g72669f0f1dea`, change `0.3.0+g8489645d1f6a`, layout control `0.3.0+g8f9a65a389bc`, main with an unused copy of `llmx_attention_rel_tile_g3` in `kernels/f32.gpu`; ROCm builds made the same way on the build host, measured on MI50s, 2026-12-15): backend-rocm's inkling2 section fails on the test commit a0083ad2f and passes on the change, and CTest `backend-rocm`, `gpu-core` and `rocm-isa` pass on two MI50s; `rocm-isa` passes on all 9 targets with the head's rows from an all-targets build.
+  Inkling-2-Mini Q8_0 gives main's greedy ids and logits in 24 of 24 comparisons: one MI50 and two at tensor width 2, auto and f32, default and `--kernels generic`, logits, generate and a 2060-token prompt.
+  One timing round on two MI50s at tensor width 2, Inkling-2-Mini Q8_0 at auto (f16), `bench` at 2048 and 16384 prompt tokens with 3 repetitions in each of 8 runs rotated f h l g g l h f, prompt figures the median of an arm's 6 repetitions and decode figures of its 2 runs' means, host 1-minute load 21 to 45, all samples kept; the change runs `rel_tile:0` (`llmx_attention_rel_tile_g3`) 768 and 1536 times a pass, the same kernel main launches outside the plan.
+
+  | tok/s, median [range] | main | change | layout control | change, `--kernels generic` |
+  |---|---|---|---|---|
+  | prompt 2048 | 1857.2 [1855.3-1861.5] | 1855.3 [1469.1-1858.1] (-0.1%) | 1855.7 [1851.4-1860.3] (-0.1%) | 1750.7 [1749.1-1753.2] |
+  | decode 64 after 2048 | 90.6 [90.4-90.8] | 90.9 [90.7-91.1] (+0.3%) | 90.1 [90.0-90.2] (-0.6%) | 70.8 [69.0-72.6] |
+  | prompt 16384 | 1633.3 [1549.1-1676.8] | 1566.2 [1499.0-1654.9] (-4.1%) | 1554.4 [1499.2-1619.9] (-4.8%) | 1508.7 [1463.4-1590.3] |
+  | decode 64 after 16384 | 81.0 [80.4-81.6] | 81.1 [80.9-81.3] (+0.1%) | 80.7 [80.6-80.7] (-0.4%) | 66.0 [65.8-66.3] |
+
+  The 16384 prompt deficit is the layout control's too, which runs main's code, so the change is level with main within the layout band; one slice of the change's second 2048 run read 1469.1 and is kept. `--kernels generic` turns off every set kernel, not g3 alone, so its column is not g3's gain. The change lands by fast-forward with the next stack.
+- **Left:** issue 1329, the one-head build's 4 spilled VGPRs on gfx942, which runs only under `--kernels generic` or at a head ratio no shipped model has, unmeasured for want of a gfx942 card.
+- **Gotchas:** on one MI50 g3 is 8 to 12% faster than the one-head build at 2048 rows and with a 1024-row window, and 2 to 4% slower at 16384 rows without one (docs/DEVICE-TUNING.md); the row keeps it on every call of three heads a kv head, since 40 of Inkling-2's 48 execution layers attend over that window.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

@@ -49,7 +49,6 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | h
 
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
-kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).
 linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::k(unsigned long, int) const | 1 | the const read of a key block, which kv-cache takes on a storage it holds const; product code holds its storage mutable

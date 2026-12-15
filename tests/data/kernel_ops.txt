@@ -47,6 +47,7 @@ op | rows_pair | One column's Q8_0 calls of a group in one launch, a call up to 
 op | bf16_columns | BF16 decode rows at --dtype bf16 on the tensor cores, with the BF16 tile's bits | rows=input rows, nin=input width, nout=outputs of all projections, cols=projections in the launch
 op | moe_step | MoE step of generated rows, whole | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked a row
 op | rows_push | A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last | nin=input width, nout=summed output rows, cols=members
+op | rel_tile | Prompt attention with relative positions | nin=query heads a kv head serves
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -163,6 +164,7 @@ pick | bf16_twin | two or four 8-row tiles over the BF16 twin, a launch a projec
 pick | prompt_pairs | features paired across eight columns of the CPU prompt dots
 pick | group_dots | every projection of the group in one CPU pool dispatch over one quantized input
 pick | step_three | the CPU step in three pool dispatches
+pick | rel_tile_g3 | a block takes the three query heads of a kv head and reads each staged key once for them
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
@@ -245,7 +247,6 @@ form | Attention | the gated decode row that reads the keys once for several hea
 base | Attention with relative positions | a row over a part of the keys, and the write of its results | llmx_attention_rel_sink llmx_rel_sink_store
 shape | Attention with relative positions | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | llmx_attention_rel_lanes_g{3,4}
 shape | Attention with relative positions | prompt rows in tiles | llmx_attention_rel_tile
-form | Attention with relative positions | prompt rows in tiles where three query heads share keys | llmx_attention_rel_tile_g3
 shape | Attention with relative positions | decode rows with extra score terms, by query heads that share keys and head width | llmx_attention_terms_g1 llmx_attention_terms_g3 llmx_attention_terms256_g1
 base | Sparse attention | attention over the key blocks a row selected, and the sum of its parts | llmx_sparse_attention_chunk llmx_sparse_attention_merge
 shape | Sparse attention | one decode row a head; _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated}

@@ -1799,6 +1799,22 @@ int main(int argc, char** argv) {
             b.group_rms_norm({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 1, 2, 256, 1e-6f, {}, {}, {WeightView{quant::GGML_TYPE_F32, {fw.get(), 0}}, {fy.get(), 0}, 64, Dtype::f16});
         };
         takes("a grouped norm of one row into an F32 product", normed_product, "normed_product:0", "llmx_matmul_normed_f32", "llmx_group_rms_norm");
+        // A gate mix over a prompt run whose F32 forget and gain ask for the wide tile is one launch of both products and the mix, and --kernels generic runs the wide tile's products and then the mix.
+        BufferPtr mix_rows = b.alloc(5 * 16 * 256 * sizeof(float), Memory::device), mix_w = b.alloc(2 * 256 * 64 * sizeof(float), Memory::device), mix_low = b.alloc(16 * 64 * sizeof(float), Memory::device);
+        const auto tile_mix = [&b, &w, &mix_rows, &mix_w, &mix_low](bool normed) {
+            return [&b, &w, &mix_rows, &mix_w, &mix_low, normed] {
+                const size_t E = 256, R = 64, rows = 16, plane = rows * E;
+                const RowRun run{rows, rows};
+                GateMixItem it{{mix_rows.get(), 0}, {mix_rows.get(), plane}, {mix_rows.get(), 2 * plane}, {mix_rows.get(), 3 * plane}, {mix_rows.get(), 4 * plane}, normed ? CSlice{w.get(), 0} : CSlice{}};
+                it.forget = Projection{{quant::GGML_TYPE_F32, {mix_w.get(), 0}}, {mix_rows.get(), 3 * plane}, E}, it.forget.in = {mix_low.get(), 0};
+                it.gain = Projection{{quant::GGML_TYPE_F32, {mix_w.get(), E * R}}, {mix_rows.get(), 4 * plane}, E}, it.gain.in = {mix_low.get(), 0};
+                it.forget.weight.wide = it.gain.weight.wide = true;
+                it.rank = R, it.dtype = Dtype::f16;
+                b.tanh_gate_mix({it}, rows, E, E, E, E, {&run, 1}, 1e-6f);
+            };
+        };
+        takes("a gate mix of 16 prompt rows of 256 whose F32 products ask for the wide tile", tile_mix(false), "tile_mix:0", "llmx_f32_tile_mix", "llmx_f32_tile");
+        takes("a normed gate mix of 16 prompt rows of 256 whose F32 products ask for the wide tile", tile_mix(true), "tile_mix:0", "llmx_f32_tile_mix", "llmx_f32_tile");
         // The norms and rotary positions of q and k with the KV write are one launch, and --kernels generic runs the norm-ropes and then the write.
         const uint32_t rope_pos[2] = {3, 4};
         const int32_t rope_block[1] = {0};

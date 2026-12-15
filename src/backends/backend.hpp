@@ -1060,6 +1060,8 @@ public:
 
     // How the device's queue was chosen, for --verbose; empty where there was no choice.
     virtual std::string queue_report() const { return {}; }
+    // The driver's statistics for every kernel the backend has compiled, one line each, for --profile; empty where the device reports none.
+    virtual std::string kernel_statistics() const { return {}; }
 
     // The class of rows of this RowRun extent: rows of two extents of one class take the same arithmetic in every op of this backend, so they give the same bits.
     // A backend claims only what it proves, so by default every extent is a class of its own (docs/SPECULATIVE.md, section 1).

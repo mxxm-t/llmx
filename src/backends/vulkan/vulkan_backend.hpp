@@ -60,10 +60,6 @@ bool vulkan_may_flush_float32(const Backend& backend);
 // Whether the row kernel the backend picks for `type` at `dtype` reads the activations as F32 rather than their rounded twin, so a test feeds its reference what that row reads.
 bool vulkan_row_reads_float(const Backend& backend, uint32_t type, Dtype dtype);
 
-// The driver's statistics for every kernel the backend has compiled, one line each (registers, scratch, occupancy on AMD), for the test's report.
-// Empty when the device does not report them.
-std::string vulkan_kernel_statistics(const Backend& backend);
-
 // The driver's internal representations (the ISA on AMD) of every kernel a diagnostics backend has compiled, as (kernel name, text), empty for a backend opened without diagnostics or a device that does not serve them.
 // Q8_0 decode builds start with `; q8_decode_build cols=C rows=R steps=S tree=T half=H halves=V`;
 // two-row row builds start with `; row_build cols=C rows=R tree=T repair=P` (docs/VULKAN.md).

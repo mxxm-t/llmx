@@ -103,7 +103,7 @@ Commands and their entry points:
   run on top of an N-token history filled outside the timer, `--profile`
   for device time per kernel, copies, idle and each stage's recordings (`Model::trace_stages`), and the driver's statistics of each kernel
   (registers, occupancy) where it reports them; after `pp` it prints the slices each timed prompt took (`Model::prefill_slices`).
-  Its branch refuses `--profile` where `--device` lists the CPU, before any model is opened, and a profile prints each listed device's times apart, read through `Backend::kernel_times`; the driver's statistics are Vulkan's alone.
+  Its branch refuses `--profile` where `--device` lists the CPU, before any model is opened, and a profile prints each listed device's times apart, read through `Backend::kernel_times` and `Backend::kernel_statistics`, whose driver statistics only Vulkan gives.
   With `--drafter` it also times the rollback and, at each draft count up to `--draft-max`, a chain (asked of `infer::spec::Embedded` over the history, as `generate` asks it) and the verify after it (`Model::step` on a mark), which a profile reads by kernel in one more round.
   Every test starts from a cleared history, batched decode included, so the last prompt's blocks are back in the pool before its sequences take theirs.
   Batched decode (`batched_tg`) runs in the model's own context, whose arena the fit reserved for a ubatch and a row a sequence: each sequence takes its prompt through `Model::prefill` on that sequence, in ubatch-sized passes, and each decode pass goes through `Model::step` with an entry a sequence, so the bench makes no activation arena the fit did not plan.

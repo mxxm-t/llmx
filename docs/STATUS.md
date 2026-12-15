@@ -456,6 +456,13 @@
 - **Left:** steps 2 (`infer::spec` drafting attach) and 3 (`server::prepare`, one host-cache default, one tensor-group check) of issue 1347, each its own branch on this one.
 - **Gotchas:** `serve` and `bench --seqs` count the listed devices before `open_model`, as they did, so a bad `--device` list is still refused before the flags' other refusals.
 
+## The CLI reaches kernel statistics through the Backend (2026-12-15, branch refactor/backend-kernel-stats on main deb35dcc5, issue 1354)
+- **Goal:** the CLI names no concrete backend; the one Vulkan call it made goes through the Backend interface (structure review issue 1354, UPPER-14).
+- **Done:** `Backend::kernel_statistics`, empty by default, which Vulkan overrides; `vulkan_kernel_statistics` and its cast go, and `main.cpp` no longer includes `backends/vulkan/vulkan_backend.hpp`. `bench --profile` prints the same lines.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture), its `qwen35` component, which timed out a request on the loaded build host, passing 3 of 3 alone; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%; on the Radeon VII the ids and the `server` component match main's Windows build, and CTest's one failure, `server-spec-vulkan` losing the device in the full run, is main's issue 1160 (it passes alone 5 of 5).
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** none.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.
@@ -22654,6 +22661,7 @@ Step 6, the head split, was measured on 2, 3, 4 and 8 cards and not merged (the 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
 | CLI/server load path (issue 1347) | In progress: steps 1 and 2 of 3 on `refactor/load-shape` and `refactor/spec-attach` (blocks above) |
+| CLI names no concrete backend (issue 1354) | In progress on `refactor/backend-kernel-stats` (block above) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
 | [Find and reuse a sent attachment](../tools/chat_ui/README.md#conversations) | Done on `fa8197474`. Files are listed by turn on the selected branch. Chrome checked text and image reuse, both versions of a filename, conflict handling, focus and zero server writes. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |

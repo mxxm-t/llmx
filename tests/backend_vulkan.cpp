@@ -1961,7 +1961,7 @@ size_t check_kernels(backend::Backend& vk) {
                     const bool k16 = kt == backend::KVType::f16, v16 = vt == backend::KVType::f16;
                     const std::string build = std::string(head_dim == 256 ? "attention_vec_d256" : "attention_vec") +
                                               (k16 && v16 ? "_kv16" : k16 ? "_k16" : v16 ? "_v16" : "") + "_g" + std::to_string(hg);
-                    const std::string stats = backend::vulkan_kernel_statistics(p.dev);
+                    const std::string stats = p.dev.kernel_statistics();
                     bool seen = stats.empty();
                     std::istringstream lines(stats);
                     for (std::string line; std::getline(lines, line);) seen = seen || line.rfind(build, 0) == 0;
@@ -5933,7 +5933,7 @@ void report_routed_occupancy() {
             }
         }
     }
-    std::istringstream stats(backend::vulkan_kernel_statistics(vk));
+    std::istringstream stats(vk.kernel_statistics());
     for (std::string line; std::getline(stats, line);)
         if (line.find("matmul_tile") != std::string::npos) std::cout << "backend-vulkan: " << line << "\n";
 }
@@ -7014,7 +7014,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_activation_precision(*b, backend::Dtype::bf16) << " BF16 outputs against rounded-input double dots and batch identity\n";
         std::cout << "backend-vulkan: " << check_tq_range(*b) << " TQ edge-scale matrix paths and signed-zero embeddings\n";
         std::cout << "backend-vulkan: " << vk35::check_row_classes(*b) << " pairs of extents of one class with the same bits\n";
-        std::cout << backend::vulkan_kernel_statistics(*b);
+        std::cout << b->kernel_statistics();
         if (!isa_dir.empty()) {
             const auto representations = backend::vulkan_kernel_representations(*b);
             size_t written = 0;

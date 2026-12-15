@@ -104,9 +104,9 @@ The first three come before the class; the others define members the class decla
   `vulkan_attention_group_from` sets a test's backend's `attention_group_from`, so the test takes the same rows through every grouped build and through the one-head build.
   `vulkan_row_reads_float` gives the row plan's rule for whether a type's row reads F32 activations or their rounded twin, so `backend-vulkan` feeds its reference what that row reads (a TQ or lookup row reads floats on a profile without `lookup_integer_dot`).
   `vulkan_may_flush_float32` says a device lacks guaranteed 32-bit denormal preservation, where the range checks accept a zero in place of an exact result below the smallest normal float (docs/TESTS.md).
-- `vulkan_kernel_statistics` returns the driver's per-kernel registers,
-  shared memory and scratch when the device serves them, which the test
-  prints after its checks. With `diagnostics` the backend also captures
+- `kernel_statistics` (`Backend::kernel_statistics`) returns the driver's
+  per-kernel registers, shared memory and scratch when the device serves them,
+  which the test prints after its checks. With `diagnostics` the backend also captures
   the driver's disassembly of each kernel, which
   `vulkan_kernel_representations` returns and `backend-vulkan --isa DIR`
   writes one file per kernel, then holds each row kernel build to its

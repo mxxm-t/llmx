@@ -1096,7 +1096,7 @@ public:
 
     // The driver's statistics for every kernel compiled so far, one line each: on AMD the vector and scalar register counts, scratch, shared memory and occupancy.
     // Empty when the device does not report them.
-    std::string kernel_statistics() const {
+    std::string kernel_statistics() const override {
         std::string out;
         const Device& d = *dev_;
         if (!d.exec_stats) return out;
@@ -3615,11 +3615,6 @@ void vulkan_attention_group_from(Backend& backend, size_t tokens) {
 bool vulkan_abort_tagged(Collective& sum) {
     auto* v = dynamic_cast<VulkanCollective*>(&sum);
     return v && v->abort_tagged();
-}
-
-std::string vulkan_kernel_statistics(const Backend& backend) {
-    const auto* v = dynamic_cast<const VulkanBackend*>(&backend);
-    return v ? v->kernel_statistics() : std::string();
 }
 
 std::vector<std::pair<std::string, std::vector<bool>>> vulkan_kernel_writes() {

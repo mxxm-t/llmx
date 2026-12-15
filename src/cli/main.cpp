@@ -32,9 +32,6 @@
 #endif
 
 #include "config.hpp"
-#if LLMX_HAS_BACKEND_VULKAN
-#include "backends/vulkan/vulkan_backend.hpp"
-#endif
 #include "core/list.hpp"
 #include "cli/console.hpp"
 #include "backends/devices.hpp"
@@ -1953,14 +1950,12 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
                (now.launch_ms - held.launch_ms) / G);
         print_stages(seqs > 1 ? "batched tg" : "tg");
         model.trace_stages(false);
-#if LLMX_HAS_BACKEND_VULKAN
         // And what the driver made of each kernel that ran: registers, shared memory and waves per SIMD, where it reports them.
         for (size_t i = 0; i < devices.size(); ++i) {
-            std::istringstream stats(backend::vulkan_kernel_statistics(*devices[i]));
+            std::istringstream stats(devices[i]->kernel_statistics());
             for (std::string line; std::getline(stats, line);)
                 std::cout << "profile: kernel " << (devices.size() > 1 ? names[i] + " " : std::string()) << line << "\n";
         }
-#endif
     }
     return 0;
 }

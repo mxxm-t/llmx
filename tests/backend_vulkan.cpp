@@ -6507,18 +6507,87 @@ gpu_plan::Choice vulkan_row_of(gpu_plan::Op op, const gpu_plan::Call& c) {
 }
 
 // Every row of the Vulkan backend's plan tables (vulkan_backend.cpp), in table order, with calls inside its box and just past its edges; the table and this list change together.
-// A selection's kLong is its profile's select_wide_from, which 8192 key groups reach and 1024 do not on every profile.
+// A selection's kLong is its profile's select_wide_from, which 8192 key groups reach and 1024 do not on every profile; rows_place takes one column of 2 to 16 blocks, an even count.
 const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     using gpu_plan::Op;
-    constexpr uint16_t LG = gpu_plan::kLong;
+    constexpr uint16_t LG = gpu_plan::kLong, I8 = gpu_plan::kInt8;
     const auto c = [](unsigned long long rows, unsigned long long nin, uint16_t flags = 0) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, 1, 1, flags}; };
     // A delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, as backend_core's list (twin_checks::fast_paths).
     const auto d = [](unsigned long long views, unsigned long long dv, unsigned long long most) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, views, dv, most}; };
+    const auto q8 = [](unsigned long long nin, unsigned long long cols, uint16_t flags = 0) { return gpu_plan::Call{{int(quant::GGML_TYPE_Q8_0), gpu_plan::kAnyType, gpu_plan::kAnyType}, 1, nin, 256, cols, flags}; };
     static const std::vector<twin_checks::FastPath> rows = {
         {Op::select_kv, 0, {c(16, 8192, LG), c(1, 8192, LG)}, {c(16, 1024), c(17, 8192, LG)}, "", ""},
         {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
+        {Op::rows_place, 0, {q8(64, 1), q8(256, 1), q8(512, 1)}, {q8(96, 1), q8(544, 1), q8(256, 2), q8(256, 1, I8)}, "", ""},
+        {Op::rows_place, 1, {q8(64, 1, I8), q8(256, 1, I8), q8(512, 1, I8)}, {q8(96, 1, I8), q8(544, 1, I8), q8(256, 2, I8)}, "", ""},
     };
     return rows;
+}
+
+// One one-column Q8_0 product of 256 outputs `nin` wide at `dt`, by default and under --kernels generic: each arm's outputs and its launches, named by build (kernel_variant_name).
+struct Q8Arms {
+    std::vector<float> y[2];
+    std::map<std::string, size_t> launched[2];
+};
+Q8Arms q8_arms(backend::Backend& vk, size_t nin, backend::Dtype dt) {
+    const size_t rows = 256;
+    const std::vector<uint8_t> w = twin_checks::q8_matrix(nin, rows, 71);
+    std::vector<float> x(nin);
+    for (size_t i = 0; i < nin; ++i) x[i] = float(int(i * 37 % 29) - 14) / 8.0f;
+    auto wb = vk.alloc(w.size()), xb = vk.alloc(x.size() * 4), yb = vk.alloc(rows * 4);
+    vk.write(*wb, 0, w.data(), w.size());
+    vk.write(*xb, 0, x.data(), x.size() * 4);
+    Q8Arms a;
+    for (int generic = 0; generic < 2; ++generic) {
+        vk.generic_kernels(generic != 0);
+        (void)vk.take_kernel_paths(), (void)backend::vulkan_take_launches(vk);
+        vk.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, rows, 1, {}, dt);
+        vk.sync();
+        a.y[generic].resize(rows);
+        vk.read(*yb, 0, a.y[generic].data(), rows * 4);
+        a.launched[generic] = backend::vulkan_take_launches(vk);
+    }
+    vk.generic_kernels(false);
+    require(std::memcmp(a.y[0].data(), a.y[1].data(), rows * 4) == 0, "a one-column Q8_0 product gives the same bits by default and under --kernels generic");
+    return a;
+}
+
+// The launches of a kernel's builds among `launched`: its name, or its name and a build's suffix that does not name another kernel.
+size_t builds_of(const std::map<std::string, size_t>& launched, const std::string& kernel, const std::set<std::string>& others) {
+    size_t n = 0;
+    for (const auto& [k, count] : launched) {
+        bool other = false;
+        for (const std::string& o : others) other = other || k.rfind(o, 0) == 0;
+        n += k.rfind(kernel, 0) == 0 && !other ? count : 0;
+    }
+    return n;
+}
+
+// A one-column Q8_0 decode of 8 blocks launches the paired build at f16 and under int8 by default where its row is live, and under --kernels generic another build of its kernel, with the same bits.
+void check_paired_decode(backend::Backend& vk, bool live) {
+    for (const auto& [dt, kernel] : {std::pair<backend::Dtype, std::string>{backend::Dtype::f16, "matmul_vec_q8"}, {backend::Dtype::int8, "matmul_vec_q8_i8"}}) {
+        const Q8Arms a = q8_arms(vk, 256, dt);
+        const std::string paired = kernel + "_1col_paired", what = std::string(dt == backend::Dtype::f16 ? "at f16" : "under int8") + " a one-column Q8_0 decode of 8 blocks";
+        const std::set<std::string> others = kernel == "matmul_vec_q8" ? std::set<std::string>{"matmul_vec_q8_i8"} : std::set<std::string>{};
+        if (live) require(a.launched[0].count(paired) != 0, (what + " launches " + paired + " by default").c_str());
+        require(!a.launched[1].count(paired), (what + " launches no paired build under --kernels generic").c_str());
+        if (live) require(builds_of(a.launched[1], kernel, others) != 0, (what + " launches a build of " + kernel + " under --kernels generic").c_str());
+        std::cout << "backend-vulkan: paired Q8_0 decode " << (dt == backend::Dtype::f16 ? "f16 " : "int8 ") << (live ? "live" : "not live here") << ", default launched";
+        for (const auto& [k, n] : a.launched[0]) std::cout << " " << k;
+        std::cout << "; generic launched";
+        for (const auto& [k, n] : a.launched[1]) std::cout << " " << k;
+        std::cout << "\n";
+    }
+}
+
+// A one-column Q8_0 row of 16 blocks at f16 takes the row kernel's wide layout where the integer dot is not preferred, which is no plan row (docs/KERNELS.md): both arms launch matmul_row_q8w with the same bits.
+void check_wide_q8_row(backend::Backend& vk) {
+    const bool reached = !backend::vulkan_device_profile(vk).prefer_integer_dot;
+    const Q8Arms a = q8_arms(vk, 512, backend::Dtype::f16);
+    const size_t fast = builds_of(a.launched[0], "matmul_row_q8w", {}), twin = builds_of(a.launched[1], "matmul_row_q8w", {});
+    if (reached) require(fast != 0 && twin != 0, "a one-column Q8_0 row of 16 blocks launches matmul_row_q8w by default and under --kernels generic");
+    require(fast == twin, "matmul_row_q8w launches as often by default as under --kernels generic");
+    std::cout << "backend-vulkan: wide Q8_0 row " << (reached ? "reached" : "not reached here, the integer dot is preferred") << ", matmul_row_q8w launches " << fast << " and " << twin << "\n";
 }
 
 // The kernel plan on Vulkan: the record names the live rows, each row's box ends where its list says, and every row gives its generic twin's bits while launching its own kernels.
@@ -6528,6 +6597,13 @@ void check_plan(backend::Backend& vk) {
     std::set<std::string> live;
     for (const std::string& r : vk.take_kernel_paths().live) live.insert(r);
     for (const char* r : {"select_kv:0", "delta_rule:0"}) require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
+    const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
+    const backend::DeviceProfile& prof = backend::vulkan_device_profile(vk);
+    const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;
+    for (const char* r : {"rows_place:0", "rows_place:1"})
+        require(live.count(r) == size_t(paired), (std::string("the record names ") + r + " live exactly where the device has 64-lane subgroups and the Q8_0 decode tree and half-block forms").c_str());
+    check_paired_decode(vk, paired && prof.prefer_integer_dot);
+    check_wide_q8_row(vk);
     std::cout << "backend-vulkan: " << twin_checks::plan_edges(vulkan_row_of, backend::vulkan_row_at, req, vulkan_fast_paths()) << " calls at the plan's edges\n";
     // No Vulkan row's runner sets the profile, so the twin holds a copy of it.
     backend::DeviceProfile profile = backend::vulkan_device_profile(vk);

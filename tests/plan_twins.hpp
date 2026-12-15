@@ -660,7 +660,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     switch (op) {
         case Op::rows_place: {
             const size_t outs = c.flags & (gpu_plan::kManyOutputs | gpu_plan::kFewOutputs) ? nout * compute_units / 60 : nout;
-            Floats all = product(g, t, nin, outs, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
+            // A Q8_0 row is a 16-bit row unless it wants the int8 flag, which no ROCm or CUDA row of the op does.
+            Floats all = product(g, t, nin, outs, 1, 1, t == quant::GGML_TYPE_Q8_0 && !(c.flags & gpu_plan::kInt8) ? Dtype::f16 : Dtype::int8, false);
             // Q4_K's rows also as four projections, whose pair build is asked before their two launches (rows_pair).
             if (t == quant::GGML_TYPE_Q4_K) append(all, quarters(g, t, nin, outs));
             return all;

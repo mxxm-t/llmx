@@ -149,22 +149,27 @@ inline Floats hyper(Backend& g, uint32_t type, size_t streams, size_t dim, size_
     if (gated) append(all, read(g, *injg, cols * streams));
     return all;
 }
-// The ids select_kv picks for `rows` rows of 4 heads of `dim` values after `count` groups of 4 keys in all, a budget of 512 positions.
-inline Floats select(Backend& g, size_t rows, size_t dim, size_t count) {
-    const size_t heads = 4, tokens = count * 4 - rows, bt = g.kv_layout().block_tokens, blocks = (tokens + rows + bt - 1) / bt;
-    const auto st = g.kv_alloc(1, 1, 4, blocks * bt, KVType::f32, KVType::f32, {dim}, {{4, dim}});
-    std::vector<int32_t> map(blocks);
-    for (size_t i = 0; i < blocks; ++i) map[i] = int32_t(i);
-    const BufferPtr kv = held(g, Floats((tokens + rows) * 4, 0.0f)), keys = held(g, row_classes::values((tokens + rows) * dim, 531)), q = held(g, row_classes::values(rows * heads * dim, 532));
-    const BufferPtr unit = held(g, Floats(dim, 1.0f)), cos = held(g, Floats((tokens + rows) * 2, 1.0f)), sin = held(g, Floats((tokens + rows) * 2, 0.0f));
+// The ids select_kv picks for `rows` rows of 4 heads of `dim` values after `count` groups of 4 keys in all, a budget of 512 positions, the rows split evenly over `views` views of their own keys.
+// More than one view takes the batched selection (run_batch), one the single view's.
+inline Floats select(Backend& g, size_t rows, size_t dim, size_t count, size_t views = 1) {
+    const size_t heads = 4, nq = rows / views, tokens = count * 4 - nq, bt = g.kv_layout().block_tokens, blocks = (tokens + nq + bt - 1) / bt;
+    const auto st = g.kv_alloc(1, 1, 4, views * blocks * bt, KVType::f32, KVType::f32, {dim}, {{4, dim}});
+    std::vector<int32_t> map(views * blocks);
+    for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
+    const BufferPtr kv = held(g, Floats(views * (tokens + nq) * 4, 0.0f)), keys = held(g, row_classes::values(views * (tokens + nq) * dim, 531)), q = held(g, row_classes::values(views * nq * heads * dim, 532));
+    const BufferPtr unit = held(g, Floats(dim, 1.0f)), cos = held(g, Floats((tokens + nq) * 2, 1.0f)), sin = held(g, Floats((tokens + nq) * 2, 0.0f));
     const size_t width = 512 + 3;
-    const BufferPtr ids = held(g, Floats(rows * width, 0.0f));
-    const KVView all{st.get(), map.data(), map.size(), 0, tokens + rows}, before{st.get(), map.data(), map.size(), 0, tokens}, last{st.get(), map.data(), map.size(), tokens, rows};
-    g.kv_write(0, &all, 1, {kv.get(), 0}, {kv.get(), 0}, {keys.get(), 0});
+    const BufferPtr ids = held(g, Floats(views * nq * width, 0.0f));
+    std::vector<KVView> all, before, last;
+    for (size_t v = 0; v < views; ++v) {
+        const int32_t* m = map.data() + v * blocks;
+        all.push_back({st.get(), m, blocks, 0, tokens + nq}), before.push_back({st.get(), m, blocks, 0, tokens}), last.push_back({st.get(), m, blocks, tokens, nq});
+    }
+    g.kv_write(0, all.data(), views, {kv.get(), 0}, {kv.get(), 0}, {keys.get(), 0});
     const Backend::IndexArgs args{heads, dim, 4, 4, 512, 1e-6f};
-    g.pool_kv(0, &before, 1, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
-    g.select_kv({q.get(), 0}, 0, &last, 1, {ids.get(), 0}, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
-    return read(g, *ids, rows * width);
+    g.pool_kv(0, before.data(), views, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
+    g.select_kv({q.get(), 0}, 0, last.data(), views, {ids.get(), 0}, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
+    return read(g, *ids, views * nq * width);
 }
 // Sparse attention with a sink of the call's rows over 1024 F32 rows `nout` wide, without and with a place bias, at the first head count of `nin` to 8 `nin` by 32, then 16 to 1024, giving the call's numbers; empty where none does.
 // From 8 rows the tile pair takes any count; below them the scores ask the heads sparse_few_heads gives by compute units and the values the least of those and 16, two columns a lane where sparse_few_two says (backend_core.hpp).
@@ -722,7 +727,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::attention_tile: return attention(g, nin);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
         case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
-        case Op::select_kv: return select(g, rows, 128, nin);
+        case Op::select_kv: return select(g, rows, 128, nin, c.cols);
         case Op::kv_scores: return select(g, rows, nin, 1028);
         case Op::sparse_rows:
         case Op::sparse_values: return sink(g, h, op, c);
@@ -924,6 +929,12 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             require(record[1].live.empty() && record[1].took.empty(), at + ": no row is live or takes a call under the generic switch");
             for (const auto& [l, n] : record[1].launches) require(false, at + ": no launch records a row under the generic switch, not " + l);
             for (const std::string& k : named) require(!launched[1].count(k), at + ": the generic switch launches none of the row's kernels, not " + k);
+            // Two views or more take the batched selection (run_batch), which scores every view in one launch where single views would launch one each.
+            if (f.op == Op::select_kv && c.cols > 1)
+                for (const auto& l : launched) {
+                    const auto n = l.find("llmx_kv_index_scores");
+                    require(n != l.end() && n->second == 1, at + ": the batched selection scores " + std::to_string(c.cols) + " views in one llmx_kv_index_scores launch, ran " + std::to_string(n == l.end() ? 0 : n->second));
+                }
             size_t first = 0;
             while (first < fast.size() && first < twin.size() && std::memcmp(&fast[first], &twin[first], 4) == 0) ++first;
             require(first == fast.size() && first == twin.size(), at + ": the row gives its twin's bits; value " + std::to_string(first) + " of " + std::to_string(fast.size()) + " differs first");

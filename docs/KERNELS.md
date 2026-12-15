@@ -99,7 +99,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q4_k_tile8_pack`<br>`llmx_q4_k_tile8_rows`<br>`llmx_q4_kt_tile8`<br>`llmx_q4_kt_rows8_2`<br>`llmx_q4_kt_rows8_4`<br>`llmx_q4_kt_rows8_8`<br>`llmx_q4_kt_rows8_16`<br>`llmx_q4_kt_rows8_1` | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it | Q4_K weights, at --dtype int8, whole groups of 8 rows and a width that is a multiple of 1024 | exact | gfx906 |
-| `llmx_pack_bf16_exact` | keeps an exact BF16 copy beside F32 router weights | F32 weights, at --dtype int8, matrix width 2048, a router of 256 experts or a one-row gate | exact | all |
+| `llmx_pack_bf16_exact` | keeps an exact BF16 copy beside F32 router weights | F32 weights, at --dtype int8, matrix width 2048, a router of 256 experts or a one-row gate | exact | gfx906 |
 
 ### MoE step: router scores and the shared expert's gate (`moe_route`)
 

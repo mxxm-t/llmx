@@ -116,8 +116,9 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::hyper_mix, 6, {c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 8, IJ | I8)}, {c(Q4K, A, A, 4, 2048, 256, 9, I8), c(Q4K, A, A, 4, 2048, 256, 2)}, "", ""},
         {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
         {Op::hyper_join, 1, {c(Q4K, A, A, 4, 2048, 256, 1, I8)}, {c(Q4K, A, A, 4, 2304, 256, 1, I8), c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 1), c(Q4K, A, A, 2, 2048, 256, 1, I8)}, "", ""},
-        {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
-        {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},
+        // A select_kv call's columns are the views its rows are split over (plan_twins::select), a count the harness sets: the backend always asks with one column, and these rows have no columns box.
+        {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG), c(A, A, A, 16, 1028, 1, 2, FI)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
+        {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG), c(A, A, A, 16, 5120, 1, 2, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},
         {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 64, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
         {Op::index_scores, 1, {c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 64, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 128, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1)}, "", ""},
         {Op::dense_columns, 0, {c(Q8, A, A, 16, 1024, 1024, 25), c(Q8, A, A, 16, 1024, 3072, 25), c(Q8, A, A, 16, 1024, 3072, 48)}, {c(Q8, A, A, 16, 1024, 1024, 16), c(Q8, A, A, 16, 1024, 1024, 24), c(Q4K, A, A, 16, 1024, 1024, 25)}, "", ""},
@@ -2529,7 +2530,7 @@ inline void producer_twins(Backend& g, const DeviceCaps& caps, Dtype dt, const L
         }
     }
     // The producers write the twin as the product's runs lay it out (TwinMap): runs of both kernels side by side, and the same output read by a product of other runs, which makes its own.
-    // Q4_K and Q6_K tiles read the half sums, which a producer writes only for a layout with a prompt's region after a tiled product that read them, so after Q8_0's tiles or under nine regions the tile makes its own.
+    // Q4_K and Q6_K tiles read the half sums, which a producer writes only after a tiled product that read them (want_sums_), so a tiled product of the type primes each producer and its product reads the twin exactly where the layouts match.
     for (const uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q6_K}) {
         const size_t n = 4096, rows = 13;
         const RowRun mixed[3] = {{3, 1}, {10, 7}, {13, 1}}, prompt[1] = {{13, 13}};
@@ -2543,10 +2544,10 @@ inline void producer_twins(Backend& g, const DeviceCaps& caps, Dtype dt, const L
         const char* names[4] = {"mixed runs", "mixed runs read as a prompt", "a prompt", "nine regions"};
         for (size_t l = 0; l < 4; ++l) {
             const RowRuns produced = layouts[l][0], read_as = layouts[l][1];
-            // A Q8_0 tile reads no half sums, so its product reads the producer's twin wherever the layouts match; a tile reading them may make its own (above).
-            const bool reads = type == quant::GGML_TYPE_Q8_0 && produced.runs == read_as.runs;
+            const bool reads = produced.runs == read_as.runs;
             const std::string at = form + ": " + quant::storage_type(type)->name + " over " + names[l];
             for (const bool norm : {true, false}) {
+                g.matmul(wv, {xb.get(), 0}, {yc.get(), 0}, n, nout, rows, {prompt, 1}, dt);
                 launches(g);
                 if (norm) g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, produced);
                 else g.silu_mul({ob.get(), 0}, {xb.get(), 0}, {ub.get(), 0}, rows * n, {}, produced);
@@ -2556,8 +2557,8 @@ inline void producer_twins(Backend& g, const DeviceCaps& caps, Dtype dt, const L
                 g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, read_as, dt);
                 const Seen c = seen();
                 (norm ? norms : silus) = (norm ? norms : silus) && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
-                require(p.mine == 1 && !p.theirs && (reads ? !p.built : p.built <= 1) && (type != quant::GGML_TYPE_Q8_0 || reads || p.built == 1) && c.built == 1,
-                        at + ": " + (norm ? "rms_norm_rows" : "silu_mul") + " writes a twin, which its product " + (reads ? "reads" : type == quant::GGML_TYPE_Q8_0 ? "does not read" : "may read") + counts(p, c));
+                require(p.mine == 1 && !p.theirs && p.built == size_t(!reads) && c.built == 1,
+                        at + ": " + (norm ? "rms_norm_rows" : "silu_mul") + " writes a twin, which its product " + (reads ? "reads" : "does not read") + counts(p, c));
             }
         }
     }

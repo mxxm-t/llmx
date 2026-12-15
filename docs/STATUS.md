@@ -110,6 +110,14 @@
 - **Gates:** Tests only. Every call of the three writers also ran main's writer and compared the files: the suite on a Linux CPU build (53 components PASS, `baseline` skipped without its models) wrote 361 files, 159.9 MB, all byte-identical, and 104 calls over every option and shard count wrote 273 identical files; `cli`, `roundtrip`, `raw-blocks`, `dead-code` and `docs` PASS on the head.
 - **Gotchas:** `write_gguf` checks a tensor's bytes against its type's payload only for the types `spec_decode` decodes, since `cli`'s storage refusals write types it has no decoder for.
 
+## Kernel plan twins for the batched KV selection and the Q4_K and Q6_K tiles after a producer (2026-12-16, branch kplan/twin-witness on 5cda2b3b4, issues 1279 and 1273)
+
+- **Goal:** the plan twin runs `select_kv`'s batched selection, where it ran only the one-view `run_single`, and `producer_twins` holds a Q4_K or Q6_K tile after a producer to an exact twin count, as it holds Q8_0's; docs/KERNELS.md gives `llmx_pack_bf16_exact` the cards of the rows that read it.
+- **Done:** `plan_twins` adds two views (cols=2) to the listed calls of `select_kv:0` and `:1`, which take `run_batch`; `producer_twins` primes each layout case with a tiled product of the type, so the product after a producer reads the producer's twin exactly where the layouts match and makes exactly one elsewhere, for every type; `tools/kernel_guide.py` gives a repack row the widest cards among the live rows that read its layout, so docs/KERNELS.md prints gfx906 for `llmx_pack_bf16_exact`, which only `moe_route:0` reads. Both arms of a two-view call must score both views in exactly one `llmx_kv_index_scores` launch, the witness that `run_batch` ran, and docs/TESTS.md describes the exact Q4_K and Q6_K twin count and the two-view select. No source under src/ changes.
+- **Checked:** measured, built as llmx 0.3.0+g2d40fc749801 on the ROCm image: gpu-core (0 FAIL) and backend-rocm (PASS, 0 FAIL, with the two-view `select_kv` calls and their one-launch witness, `plan twin select_kv:0: llmx_kv_index_select_coop`) on two MI50s, renderD132 and renderD133; the docs and dead-code components pass on the PC. backend-cuda, which runs the same twins, has not run them (issue 1415).
+- **Left:** the backend-cuda run of the twins (issue 1415); it lands after the stack whose code head is 5cda2b3b4.
+- **Gotchas:** `select_kv:1` prints as shadowed by `select_kv:0` on an MI50, whose row takes the same calls first.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

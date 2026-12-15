@@ -5291,6 +5291,39 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 - **Scoring (2026-11-30, branch tools/speed-matrix-score):** cells are keyed by phase, 2 to 16 rows are scored on the larger of bytes and products, a glu counts two projections and the head is one cell. Rescored by these rules, the 2026-11-29 MI50 Vulkan night goes from 752 shortfalls in 40 streams to 712 in 48, the eight new ones being the 16-row tails that shared the decode medians; no stream passes whole, and 66 of the 68 cells that leave are the head's repeats at 2 to 16 rows.
 - **Gotchas:** at rows 1 the spacer (glu) writes the shared input slot, at rows 2 and above the preceding layer op does, so rows 1 and rows 2 cells of a join can read different inputs. Per-kernel splits of rows-1 cells go negative for names the spacer also issues; scores use the wall.
 
+## Relative prompt tile sums (2026-12-12, branch fix/inkling-rel-fold on main c07ef6d9f)
+
+- **Goal:** the relative prompt tiles of `attention_rel_sink` on ROCm and CUDA sum a long prompt as the CPU does, in blocks of 128 absolute positions.
+- **Done:** `attention_tile`'s REL form and `attention_rel_tile_group` sum each 128 absolute positions from zero and fold them into a total that starts at the sink, with the denominator's rounding carried; the 256-wide and HALVES folds keep their code. `backend-rocm` holds both tiles and both row kernels at 16384 positions to 256 ulps of the sum of |w v|: without the folds the check fails at 374.76 (measured on main b02cc77b7) and with them it passes.
+- **HF rows (2026-12-12, MI50 ROCm, Inkling-2-Mini Q8_0, F32, ubatch 16 at width 2 and 512 at width 1).** The window NLL bound is 0.02; top-1 is 512 of 512 and the last top-5 is 5 of 5 in every row. The router rule on main is a pick within 3072 ulps of HF float32's k-th score. The frozen depth table and the float64 clause are only on fix/router-float64-clause, not on main.
+
+  | row | window NLL error | differing picks | worst pick, ulps | rule on main | depth table alone | table and float64 clause |
+  |---|---|---|---|---|---|---|
+  | width 2 raw, 512 tokens | 1.05e-10 | 0 | - | PASS | PASS | PASS |
+  | width 2 chat, 512 tokens | 6.33e-7 | 0 | - | PASS | PASS | PASS |
+  | width 2 raw, 2048 tokens | 2.08e-7 | 0 | - | PASS | PASS | PASS |
+  | width 2 raw16k | 7.68e-8 | 1 | 1.61 | PASS | PASS | PASS |
+  | width 2 chat16k | 2.04e-6 | 12 | 967.75 | PASS | PASS | PASS |
+  | width 1 raw16k | 1.31e-8 | 2 | 1001 | PASS | PASS | PASS |
+  | width 1 chat16k | 1.55e-5 | 19 | 741182 | FAIL, 7 picks beyond | FAIL, 1 pick beyond | PASS, that pick settled on float64 |
+
+  The pick beyond the table is router call 41 at position 13079, expert 45 on HF float32 and 31 on llmx and on HF float64. The clause was written after this pick had been seen, so width 1 chat16k is not counted as a pass here. The arms ran on the routes of the build before the rebase, and all seven rows' routes and logits are byte-identical on the rebased build.
+- **Identity (2026-12-15, two MI50s, tensor width 2, Inkling-2-Mini Q8_0, candidate 0.3.0+g61f9dabe980f against main 0.3.0+gc07ef6d9f76d):** ids are identical to main in 11 of 12 cells. At dtype f32 logits, generate, three short prompts and the 2060-token prompt are the same; at dtype auto the first five are the same and the 2060-token prompt differs from byte 37 of its text, where main writes "was a minor official in the palace" and this change "was a minor official in the Tang court". The difference is the numerics fix: at 2060 positions main's relative tiles fold their sums another way than the CPU, which this change corrects, and main fails 4 of the 4 HF cells of the acceptance record on the issue while this change passes 3 and leaves width 2 f2 undecided under the fixed rule. Greedy ids of Qwen3.5-9B Q4_K_M and Qwen3-0.6B Q8_0 at auto, f16 and f32 were main's on 2026-12-12; Inkling-2-Mini's bits change past 128 keys by design.
+- **Timing (2026-12-15, two MI50s, tensor width 2, Inkling-2-Mini Q8_0, default dtype, `bench --r 3`, tok/s per round 0, 1, 2 and the median, main c07ef6d9f, this change 61f9dabe9, layout control 753bad832 = main with an unused copy of the REL tile; every round kept):**
+
+  | tok/s | main | this change | layout control |
+  |---|---|---|---|
+  | prompt, 512 tokens | 1539.06, 1670.61, 1666.96 (1666.96) | 1487.94, 1511.11, 1658.51 (1511.11, -9.35%) | 1668.53, 1668.60, 1670.77 (1668.60, +0.10%) |
+  | prompt, 16384 tokens | 1767.75, 1769.57, 1770.13 (1769.57) | 1697.21, 1697.22, 1694.90 (1697.21, -4.10%) | 1760.62, 1769.07, 1768.74 (1768.74, -0.05%) |
+  | decode after 512 tokens | 93.27, 94.10, 90.14 (93.27) | 92.87, 91.97, 91.29 (91.97, -1.40%) | 94.15, 94.61, 94.83 (94.61, +1.44%) |
+  | decode after 16384 tokens | 74.09, 80.51, 81.03 (80.51) | 80.64, 80.93, 79.98 (80.64, +0.16%) | 81.57, 82.06, 80.58 (81.57, +1.32%) |
+
+  Decode after 512 tokens costs 1.4% against main and 2.8% against the control, the price of the folds and the correctness fix, and the 16384-token prompt reads 4.10% slower. The 512-token prompt is bimodal on this change (two rounds near 1500 and one at 1658.51, where main and the control sit at 1667 to 1671 apart from main's first round at 1539.06), so its median cost is not settled. No contention monitor ran, so every figure is as measured. Recovering the decode cost is a tracked follow-up.
+- **Gates (2026-12-15):** `backend-rocm` PASS on two MI50s at 61f9dabe9 with its inkling2 section at 10084 checks, the test commit 1fa0db0a6 fails as required with attention_rel_sink at 16384 positions at 374.76 ulps against 256, `rocm-isa` and `rocm-isa-loops` pass on every target, greedy ids as above.
+- **Other checks:** `backend-rocm` and its `inkling2` section pass on an MI50, `rocm-isa` passes on gfx906 and gfx942 with no scratch and no spill in either REL tile on gfx906, and `docs` and `dead-code` pass. A CUDA build for sm_86 and sm_120 gives both REL tiles no local memory; its `cuda-sass` fails on spills of `llmx_delta_step_split` and `llmx_kv_index_select_coop` on sm_120, which this change does not touch.
+- **Left:** main 55ef9fc28 on width 1 chat16k under the same rules, which says whether that miss is this change's.
+- **Gotchas:** no claim that Inkling-2-Mini passes 16k at width 1 stands while the rule on main fails chat16k there.
+
 ## ROCm on Windows (2026-11-27, branch win/rocm on main 6adeee63d, then tests/rocm-test-devices on main 5cfe8cb1c)
 - **Goal:** the ROCm backend builds and runs on Windows with AMD's HIP runtimes, gfx906 (Radeon VII) on the display driver's HIP 5.7 runtime included, shipped as a separate `windows-x64-rocm` release zip with no AMD DLL; the owner chose the separate zip, the driver's runtime and the experimental label on 2026-11-27.
 - **Done:** `rocm_runtime.hpp` opens `amdhip64_<major>.dll`, `amdhip64_7.dll`, `amdhip64_6.dll` or `amdhip64.dll` from the executable's directory and System32 only (`hip_library`, `hip_symbol`), and reads device properties in the HIP 5 layout where `hipGetDevicePropertiesR0600` is missing; gfx906 compiles at code object version 4, which the HIP 5.7 runtime alone loads (launch test in [ROCM](ROCM.md), Windows); the kernel modules embed through a COFF object the ROCm clang assembles; tensor groups are refused on Windows. CI job `rocm-build-windows` builds with TheRock `rocm[devel]==10.0.0` wheels and uploads `llmx-windows-rocm`; the release build's Windows job is a matrix that adds the ROCm zip. `llmx-backend-rocm-test` runs on the HIP devices the backend opens and skips, naming it, one this build has no kernels for, so the R9700 box, whose HIP device 0 is the gfx1036 integrated GPU, runs it on the R9700.

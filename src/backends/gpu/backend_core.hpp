@@ -2002,7 +2002,7 @@ public:
         }
         for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
     }
-    // Items whose forget and gain are wide F32 weights of one input take f32_tile's mix build on prompt runs the tile cannot split, without writing f or g.
+    // Items whose forget and gain are wide F32 weights of one input take f32_tile's mix build under tile_mix:0 on prompt runs the tile cannot split, without writing f or g; under --kernels generic the products and then the mix run.
     // Their norms then run in place in item order after every mix, so the k and v twins take the two slots as the held pair's do (kernels/int16.gpu, llmx_f32_tile_mix).
     bool mix_tile(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) {
         const RowRun whole[1] = {{rows, 2}};
@@ -2018,6 +2018,8 @@ public:
                    split_blocks(dev_.profile, dev_.caps, 1, nblk, dev_.profile.float_tile_split_per_cu) == nblk && !overlaps(it.out, packed, f.in, size_mul(rows, it.rank));
         }
         if (!tile) return false;
+        const Ruled rule = ask(gpu_plan::Op::tile_mix, kTileMixPlan, {{kF32T, kAnyT, kAnyT}, rows, items.begin()->rank, width, items.size()});
+        if (rule.pick != gpu_plan::Pick::mix_in_tile) return false;
         for (const GateMixItem& it : items) {
             for (const Projection* p : {&it.forget, &it.gain}) {
                 check_weight(p->weight, it.rank, "matrix", 1);
@@ -2030,7 +2032,7 @@ public:
             c.kper = (unsigned)(it.rank / 32), c.parts = 1;
             const TileMix mx{f32(it.h), f32(it.m), h_stride, m_stride};
             const Args args(c, (const float*)f32(it.forget.in), mx);
-            launch_writing({{c.y[0], packed}}, kF32TileMix, u32((width + kTileOut - 1) / kTileOut), u32((rows + kTileRows - 1) / kTileRows), args);
+            launch_writing(took(rule), {{c.y[0], packed}}, kF32TileMix, u32((width + kTileOut - 1) / kTileOut), u32((rows + kTileRows - 1) / kTileRows), args);
         }
         for (const GateMixItem& it : items)
             if (it.norm.buffer) rms_norm_rows(it.out, it.out, it.norm, rows, width, out_stride, eps, runs);
@@ -7673,6 +7675,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::ring_mix, {kAnyT, kAnyT, kAnyT}, {kConvRingMix4 + 1}, 0, 0, 0, {1, 1}, {}, {1, ~0ull}, {1, 1}},
         {gpu_plan::Pick::ring_parts, {kAnyT, kAnyT, kAnyT}, {kConvRingParts + 1}, 0, gpu_plan::kWholeSum, 0, {kConvPartsFrom, ~0ull}, {}, {0, 0}},
     };
+    // A gate mix's wide F32 forget and gain products and the mix in one launch an item with the bits of the products and then the mix, a call's width its rank, its outputs the item width and its columns the items.
+    // Prompt runs the tile does not split, the wide weights, one input an item and the mix's form stay the call site's conditions (mix_tile).
+    static constexpr gpu_plan::Row kTileMixPlan[] = {
+        {gpu_plan::Pick::mix_in_tile, {kF32T, kAnyT, kAnyT}, {kF32TileMix + 1}, 0, 0, 0, {}, {32, ~0ull}, {1, ~0ull}, {1, ~0ull}},
+    };
     // A tensor group's striped sum with the next entry norm, a call's rows and width the sum's and its columns the members; the twin's class picks the build (group_sum_norm).
     // Its twin, the sum and then the held norm, needs a collective, so backend-rocm's striped_sums holds it; crossover, widths, transport and the twin's class stay the collective's conditions (collective_core.hpp, sum_norm).
     static constexpr gpu_plan::Row kGroupSumPlan[] = {
@@ -7758,7 +7765,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
-        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f);
+        table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
+        table<kTileMixPlan>(gpu_plan::Op::tile_mix, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

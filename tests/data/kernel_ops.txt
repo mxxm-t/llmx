@@ -42,6 +42,7 @@ op | rope_kv | q's and k's norms and rotary positions with the KV write | rows=r
 op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary rows | rows=rows, nin=head width, nout=indexer head width or 0, cols=auxiliary width
 op | conv_ring | A ring convolution with its pending sum, the mix after it or a long view | rows=longest view, nin=channels, nout=mix queries, cols=views
 op | group_sum | A tensor group's striped sum with the next entry norm | rows=rows, nin=width, cols=members
+op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them | rows=rows, nin=rank, nout=item width, cols=items
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -109,6 +110,7 @@ pick | ring_sum | the blocks push their channels of the pending whole sum to eve
 pick | ring_mix | a one-row convolution of whole 256-channel blocks, then the query mix of the rows it wrote after a grid barrier, in one launch
 pick | ring_parts | a thread a channel over parts of 8 rows of a view, a part's lags the input rows before it
 pick | sum_norm | member k adds its stripe of every member's partials into its residual, norms it with its twin and sends the twin stripe to every peer, in one launch
+pick | mix_in_tile | one F32 prompt tile launch an item sums both products in one block and writes the mix in place of f and g
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -216,7 +218,6 @@ shape | Rounding activations to integer blocks | the norm_row64 row's build wher
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
-form | Matrix products | F32 prompt rows whose input is a gated mix, formed as it is loaded | llmx_f32_tile_mix
 form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}

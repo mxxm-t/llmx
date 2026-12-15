@@ -46,7 +46,6 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | h
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
 kernel | tests/data/kernel_ops.txt | llmx_twin_bf16 | 1 | kernel plan follow-ups, F7e (items 13, 14): the BF16 rounding of a row for the tensor cores, which only NVIDIA from sm_80 builds, as a base line; it goes into the BF16 column rows with the products that read it
 kernel | tests/data/kernel_ops.txt | llmx_matmul_group_f32 | 1 | kernel plan follow-ups, F7d (item 35): up to three F32 matrices of one row in one launch, which dense_group's rows take
-kernel | tests/data/kernel_ops.txt | llmx_f32_tile_mix | 1 | kernel plan follow-ups, F7d (item 36): the gated mix formed as an F32 prompt tile loads its input
 kernel | tests/data/kernel_ops.txt | llmx_bf16_cols1{,_half} | 1 | kernel plan follow-ups, F7e (items 13, 14): the BF16 tensor-core column builds and their half and wide forms, picked by input rows and blocks a unit
 kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w} | 1 | kernel plan follow-ups, F7a (item 3): the held builds that also send or take a tensor group's sum
 kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list} | 1 | kernel plan follow-ups, F7a (item 3): the held builds for two calls or a list in one launch

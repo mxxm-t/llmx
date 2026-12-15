@@ -576,6 +576,39 @@ inline Floats gates(Backend& g, size_t n, size_t E) {
     }
     return all;
 }
+// A gate mix of `rows` prompt rows, n items of width E with wide F32 forget and gain of rank R, one mixed in place or more normed into one out, at f16 and int8.
+// It returns the outs and the normed outs' products.
+inline Floats tile_mixes(Backend& g, size_t rows, size_t R, size_t E, size_t n) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
+    const size_t nout = 64, plane = rows * E;
+    const bool normed = n > 1;
+    const RowRun run[1] = {{rows, rows}};
+    const BufferPtr m = held(g, row_classes::values(n * plane, 641)), low = held(g, row_classes::values(n * rows * R, 642)), fw = held(g, row_classes::values(n * E * R, 643, 0.1f));
+    const BufferPtr gw = held(g, row_classes::values(n * E * R, 644, 0.1f)), norm = held(g, row_classes::values(n * E, 645)), w = held(g, matrix(q8, E, nout, 646));
+    const BufferPtr fg = g.alloc(2 * n * plane * 4), out = g.alloc(n * plane * 4), p = g.alloc(n * rows * nout * 4);
+    Floats all;
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        const BufferPtr h = held(g, row_classes::values(n * plane, 640));
+        g.matmul({q8, {w.get(), 0}}, {m.get(), 0}, {p.get(), 0}, E, nout, rows, {run, 1}, dt);
+        std::vector<GateMixItem> its;
+        for (size_t i = 0; i < n; ++i) {
+            const Slice o = normed ? Slice{out.get(), i * plane} : Slice{h.get(), i * plane};
+            const CSlice hs = normed ? CSlice{h.get(), i * plane} : CSlice(o);
+            GateMixItem it{o, hs, {m.get(), i * plane}, {fg.get(), 2 * i * plane}, {fg.get(), (2 * i + 1) * plane}, normed ? CSlice{norm.get(), i * E} : CSlice{}};
+            it.forget = Projection{{f32, {fw.get(), i * E * R}}, {fg.get(), 2 * i * plane}, E}, it.forget.in = {low.get(), i * rows * R};
+            it.gain = Projection{{f32, {gw.get(), i * E * R}}, {fg.get(), (2 * i + 1) * plane}, E}, it.gain.in = {low.get(), i * rows * R};
+            it.forget.weight.wide = it.gain.weight.wide = true;
+            it.rank = R, it.dtype = dt;
+            its.push_back(it);
+        }
+        if (normed) g.tanh_gate_mix({its[0], its[1], its[2]}, rows, E, E, E, E, {run, 1}, 1e-6f);
+        else g.tanh_gate_mix({its[0]}, rows, E, E, E, E, {run, 1}, 1e-6f);
+        for (size_t i = 0; normed && i < n; ++i) g.matmul({q8, {w.get(), 0}}, {out.get(), i * plane}, {p.get(), i * rows * nout}, E, nout, rows, {run, 1}, dt);
+        append(all, read(g, normed ? *out : *h, n * plane));
+        if (normed) append(all, read(g, *p, n * rows * nout));
+    }
+    return all;
+}
 // The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state.
 inline Floats rules(Backend& g, size_t views, size_t nq, size_t dv) {
     const StateShape sh{4, 8, 128, dv};
@@ -712,6 +745,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
         case Op::query_norm: return normed_mixes(g, rows, nin, nout, c.cols);
         case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
+        case Op::tile_mix: return c.cols == 1 || c.cols == 3 ? tile_mixes(g, rows, nin, nout, c.cols) : Floats{};
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);

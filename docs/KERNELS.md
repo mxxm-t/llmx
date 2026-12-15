@@ -405,6 +405,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_group_sum_norm16`<br>`llmx_group_sum_norm8` | member k adds its stripe of every member's partials into its residual, norms it with its twin and sends the twin stripe to every peer, in one launch | members from 2 | exact | all |
 
+### A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them (`tile_mix`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_f32_tile_mix` | one F32 prompt tile launch an item sums both products in one block and writes the mix in place of f and g | F32 weights, rank from 32, item width from 1, items from 1 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -516,7 +522,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_tile_reduce` | own | adds the parts of a prompt product that was split along its width | all |
 | `llmx_matmul_at_ids` | own | scores given token ids against the output matrix | all |
 | `llmx_matmul_group_f32` | build | up to three F32 matrices that read one row | all |
-| `llmx_f32_tile_mix` | build | F32 prompt rows whose input is a gated mix, formed as it is loaded | all |
 | `llmx_bf16_cols1{,_half}`<br>`llmx_bf16_cols{2,4}{,_wide}` | build | BF16 rows at --dtype bf16 on the tensor cores, by input rows | NVIDIA from sm_80 |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}` | build | the same for two calls, or a list of up to four, in one launch | all |

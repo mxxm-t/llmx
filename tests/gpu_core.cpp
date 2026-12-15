@@ -2068,6 +2068,48 @@ int main(int argc, char** argv) {
         takes("a gate mix item with its down step mixed in place", 1, "llmx_normed_gate_mix");
         takes("three normed gate mix items with their down steps after an int8 product", 3, "llmx_normed_gate_mix_twin8");
     }
+    {
+        // Two calls of one column's group are a pair launch and three or four a list launch under a rows_pair row on a 64-lane wave, and --kernels generic launches each call's own product and no row.
+        fake.wave = 64, fake.units = 64;
+        auto core_p = make_core();
+        fake.wave = 32, fake.units = 4;
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t nin = 2048, rows = 64, wq = quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, rows) / sizeof(float);
+        BufferPtr w = b.alloc(8 * wq * sizeof(float), Memory::device), x = b.alloc(2 * nin * sizeof(float), Memory::device), y = b.alloc(8 * rows * sizeof(float), Memory::device);
+        const auto p = [&](size_t i, size_t in) {
+            Projection q{{quant::GGML_TYPE_Q8_0, {w.get(), i * wq}}, {y.get(), i * rows}, rows};
+            q.in = {x.get(), in * nin};
+            return q;
+        };
+        const RowRun run{1, 1};
+        const auto ran = [&](bool generic, size_t calls, Dtype dt) {
+            b.generic_kernels(generic);
+            b.wait(b.submit());
+            (void)core.take_kernel_paths().launches;
+            fake.watched.clear();
+            fake.watching = true;
+            if (calls == 2) b.matmul_group({p(0, 0), p(1, 1)}, {x.get(), 0}, nin, 1, {&run, 1}, dt);
+            else if (calls == 3) b.matmul_group({p(0, 0), p(1, 0), p(2, 0), p(3, 0), p(4, 1)}, {x.get(), 0}, nin, 1, {&run, 1}, dt);
+            else b.matmul_group({p(0, 0), p(1, 0), p(2, 0), p(3, 0), p(4, 1), p(5, 1), p(6, 1), p(7, 1)}, {x.get(), 0}, nin, 1, {&run, 1}, dt);
+            b.wait(b.submit());
+            fake.watching = false;
+            std::string got;
+            for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+            for (const auto& [path, n] : core.take_kernel_paths().launches) got += "[" + path + "] ";
+            return got;
+        };
+        const auto takes = [&](const std::string& what, size_t calls, Dtype dt, const std::string& row, const std::string& fast, const std::string& generic) {
+            const std::string f = ran(false, calls, dt), g = ran(true, calls, dt);
+            require(f.find("[" + row + " " + fast + "]") != std::string::npos, what + " takes " + fast + " under " + row + ": " + f);
+            require(g.find(generic + " ") != std::string::npos && g.find("_pair") == std::string::npos && g.find("_list") == std::string::npos && g.find('[') == std::string::npos,
+                    what + " under --kernels generic takes " + generic + " and no row: " + g);
+        };
+        takes("two int8 calls of 2048 of a group", 2, Dtype::int8, "rows_pair:0", "llmx_q8_0_half8_1h2_pair", "llmx_q8_0_half8_1");
+        takes("three int8 calls of 2048 of a group", 3, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
+        takes("four int8 calls of 2048 of a group", 4, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
+        takes("two 16-bit calls of 2048 of a group", 2, Dtype::f16, "rows_pair:4", "llmx_q8_0_rows16_1_pair", "llmx_q8_0_rows16_1");
+    }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
     for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {

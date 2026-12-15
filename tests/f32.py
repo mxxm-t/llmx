@@ -8,7 +8,8 @@ import tempfile
 
 import common
 from common import run_f32_cache as cli
-from tokenizer import build_byte_vocab, w_str
+from spec_decode import ARRAY, STRING, write_gguf
+from tokenizer import build_byte_vocab
 
 
 CONFIG = {"block_count": 2, "embedding_length": 37, "feed_forward_length": 19,
@@ -92,14 +93,14 @@ def golden(name, config=CONFIG):
 
 
 def metadata_value(value):
-    """A config value as the converter types it in a GGUF: an int as uint32, a float as float32, a string as a string, and a list of ints as an int32 array, as rope.dimension_sections is."""
+    """A config value as the converter types it in a GGUF, as spec_decode.write_gguf takes it: an int as uint32, a float as float32, a string as a string, and a list of ints as an int32 array, as rope.dimension_sections is."""
     if isinstance(value, str):
-        return struct.pack("<IQ", 8, len(value.encode())) + value.encode()
+        return (STRING, value)
     if isinstance(value, float):
-        return struct.pack("<If", 6, value)
+        return (6, value)
     if isinstance(value, list):
-        return struct.pack("<IIQ", 9, 5, len(value)) + struct.pack("<%di" % len(value), *value)
-    return struct.pack("<II", 4, value)
+        return (ARRAY, (5, value))
+    return (4, value)
 
 
 def write_model(path, weights, chat_template=None, eos_id=None, shards=1, config=CONFIG, arch="qwen3", tokens=None, quantized=(), control=()):
@@ -109,62 +110,30 @@ def write_model(path, weights, chat_template=None, eos_id=None, shards=1, config
     entries += [(name, shape, 0, struct.pack("<%df" % len(v), *v))
                 for name, _, shape, v in weights]
     entries += list(quantized)
-    def write_part(filename, subset, index):
-        with open(filename, "wb") as f:
-            named = arch != "qwen3"
-            nmeta = (len(config) + 1 + named + (chat_template is not None) + (eos_id is not None) + bool(control)) if index == 0 else 0
-            f.write(struct.pack("<IIQQ", 0x46554747, 3, len(subset), nmeta + (3 if shards > 1 else 0)))
-            if shards > 1:
-                for key, value in (("split.no", index), ("split.count", shards)):
-                    w_str(f, key)
-                    f.write(struct.pack("<IH", 2, value))
-                w_str(f, "split.tensors.count")
-                f.write(struct.pack("<Ii", 5, len(entries)))
-            if index == 0 and named:
-                w_str(f, "general.architecture")
-                f.write(struct.pack("<I", 8))
-                w_str(f, arch)
-            for name, value in (config.items() if index == 0 else []):
-                w_str(f, arch + "." + name)
-                f.write(metadata_value(value))
-            if index == 0 and chat_template is not None:
-                w_str(f, "tokenizer.chat_template")
-                f.write(struct.pack("<I", 8))
-                w_str(f, chat_template)
-            if index == 0 and eos_id is not None:
-                w_str(f, "tokenizer.ggml.eos_token_id")
-                f.write(struct.pack("<II", 4, eos_id))
-            if index == 0:
-                vocab = build_byte_vocab() + ["<|endoftext|>"] if tokens is None else tokens
-                w_str(f, "tokenizer.ggml.tokens")
-                f.write(struct.pack("<IIQ", 9, 8, len(vocab)))
-                for token in vocab:
-                    w_str(f, token)
-                if control:
-                    # The ids `control` names are control tokens, whose text in a prompt reads as the token, as a model's end of text does.
-                    w_str(f, "tokenizer.ggml.token_type")
-                    f.write(struct.pack("<IIQ", 9, 4, len(vocab)))
-                    f.write(struct.pack("<%dI" % len(vocab), *[3 if i in control else 1 for i in range(len(vocab))]))
-            offset = 0
-            for name, shape, kind, data in subset:
-                w_str(f, name)
-                f.write(struct.pack("<I", len(shape)))
-                f.write(struct.pack("<%dQ" % len(shape), *shape))
-                f.write(struct.pack("<IQ", kind, offset))
-                offset += (len(data) + 31) // 32 * 32
-            f.write(b"\0" * (-f.tell() % 32))
-            for _, _, _, data in subset:
-                f.write(data)
-                f.write(b"\0" * (-len(data) % 32))
+    metadata = {}
+    if arch != "qwen3":
+        metadata["general.architecture"] = (STRING, arch)
+    for name, value in config.items():
+        metadata[arch + "." + name] = metadata_value(value)
+    if chat_template is not None:
+        metadata["tokenizer.chat_template"] = (STRING, chat_template)
+    if eos_id is not None:
+        metadata["tokenizer.ggml.eos_token_id"] = (4, eos_id)
+    vocab = build_byte_vocab() + ["<|endoftext|>"] if tokens is None else tokens
+    metadata["tokenizer.ggml.tokens"] = (ARRAY, (STRING, vocab))
+    if control:
+        # The ids `control` names are control tokens, whose text in a prompt reads as the token, as a model's end of text does.
+        metadata["tokenizer.ggml.token_type"] = (ARRAY, (4, [3 if i in control else 1 for i in range(len(vocab))]))
     if shards == 1:
-        write_part(path, entries, 0)
+        write_gguf(path, metadata, entries)
         return path
     assert shards >= 2
     first = None
     for index in range(shards):
         filename = os.path.splitext(path)[0] + "-%05d-of-%05d.gguf" % (index + 1, shards)
         subset = [] if index == 0 else entries[(index - 1) * len(entries) // (shards - 1):index * len(entries) // (shards - 1)]
-        write_part(filename, subset, index)
+        split = {"split.no": (2, index), "split.count": (2, shards), "split.tensors.count": (5, len(entries))}
+        write_gguf(filename, dict(split, **metadata) if index == 0 else split, subset)
         first = first or filename
     return first
 

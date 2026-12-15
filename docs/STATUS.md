@@ -103,6 +103,13 @@
 - **Left:** the hosted run at the head that lands.
 - **Gotchas:** The f32 sources in `docs/src/backends-gpu.md` name the new wrappers in the `port.h` entry.
 
+## One GGUF writer in the tests (2026-12-16, branch refactor/test-write-gguf on main 72669f0f1, issue 1360)
+
+- **Goal:** The structure review's SUPPORT-6: the test fixtures are written by one GGUF writer, `spec_decode.write_gguf`.
+- **Done:** `f32.write_model`, every shard of it included, `tokenizer.build_tokenizer_gguf` and `perplexity.build_model` build their metadata and tensors and hand them to `spec_decode.write_gguf`, in place of three writers of their own; `tokenizer.w_str` goes with them. Every file they write is byte for byte the one main's writers wrote.
+- **Gates:** Tests only. Every call of the three writers also ran main's writer and compared the files: the suite on a Linux CPU build (53 components PASS, `baseline` skipped without its models) wrote 361 files, 159.9 MB, all byte-identical, and 104 calls over every option and shard count wrote 273 identical files; `cli`, `roundtrip`, `raw-blocks`, `dead-code` and `docs` PASS on the head.
+- **Gotchas:** `write_gguf` checks a tensor's bytes against its type's payload only for the types `spec_decode` decodes, since `cli`'s storage refusals write types it has no decoder for.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

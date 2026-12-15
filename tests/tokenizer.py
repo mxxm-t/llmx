@@ -2,16 +2,15 @@ import io
 import json
 import os
 import sys
-import struct
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import run as cli, tokenize_failures
+from spec_decode import ARRAY, STRING, write_gguf
 
-# Tokenizer round-trip gate: builds a minimal GGUF with a tiny GPT-2-style BPE vocab and merges, written directly since going through the CLI's quantize path is overkill, then exercises encode/decode incl. unicode and specials.
+# Tokenizer round-trip gate: builds a minimal GGUF with a tiny GPT-2-style BPE vocab and merges, written by spec_decode.write_gguf rather than through the CLI, then exercises encode/decode incl. unicode and specials.
 # It also refuses a file naming another tokenizer or pretokenizer, and holds the qwen35, joyai-llm, minimax-m2 and inkling2 pretokenizers to HF's ids and the Unicode class table and NFC to unicodedata (docs/TESTS.md, Suite components).
 
-ALIGN = 32
 QWEN35_GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "baseline_tokenizer_qwen35.json")
 # The goldens of tokenizers GGUF files name, each with the pretokenizer its files name (tools/gen_baseline.py, FILE_TOKENIZERS).
 FILE_GOLDENS = {family: (os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "baseline_tokenizer_%s.json" % family), pre)
@@ -23,15 +22,9 @@ WHITE_SPACE = set(range(0x9, 0xE)) | {0x20, 0x85, 0xA0, 0x1680} | set(range(0x20
 UNICODE_MOVED = {"15.0.0": {}, "15.1.0": {}, "16.0.0": {}}
 
 
-def w_str(f, s):
-    b = s.encode()
-    f.write(struct.pack("<Q", len(b)))
-    f.write(b)
-
-
 def build_byte_vocab():
     # Mirrors the C++ GPT-2 bytes_to_unicode() in tokenizer.hpp.
-    # The C++ utf8::encode(cp) returns the UTF-8 bytes of codepoint cp, which as a Python string is simply chr(cp) (w_str then encodes it back to those bytes).
+    # The C++ utf8::encode(cp) returns the UTF-8 bytes of codepoint cp, which as a Python string is simply chr(cp) (the GGUF writer then encodes it back to those bytes).
     m = {}
     for b in range(33, 127):
         m[b] = chr(b)
@@ -47,45 +40,15 @@ def build_byte_vocab():
 
 
 def build_tokenizer_gguf(path, tokens, merges, specials, strings=()):
-    # Header with 0 tensors and 3 kv pairs, plus one per (key, value) in `strings`.
-    with open(path, "wb") as f:
-        f.write(struct.pack("<IIQQ", 0x46554747, 3, 0, 3 + len(strings)))  # magic, ver, 0 tensors, kv count
-
-        for key, value in strings:
-            w_str(f, key)
-            f.write(struct.pack("<I", 8))  # STRING
-            w_str(f, value)
-
-        # tokenizer.ggml.tokens (array of string)
-        w_str(f, "tokenizer.ggml.tokens")
-        f.write(struct.pack("<I", 9))  # V_ARRAY
-        f.write(struct.pack("<I", 8))  # element type = STRING
-        f.write(struct.pack("<Q", len(tokens)))
-        for t in tokens:
-            w_str(f, t)
-
-        # tokenizer.ggml.token_type (array of u32)
-        types = [1] * len(tokens)
-        for t, tt in specials:
-            types[t] = tt
-        w_str(f, "tokenizer.ggml.token_type")
-        f.write(struct.pack("<I", 9))
-        f.write(struct.pack("<I", 4))  # UINT32
-        f.write(struct.pack("<Q", len(types)))
-        for t in types:
-            f.write(struct.pack("<I", t))
-
-        # tokenizer.ggml.merges (array of string)
-        w_str(f, "tokenizer.ggml.merges")
-        f.write(struct.pack("<I", 9))
-        f.write(struct.pack("<I", 8))
-        f.write(struct.pack("<Q", len(merges)))
-        for m in merges:
-            w_str(f, m)
-
-        # align to 32
-        while f.tell() % ALIGN:
-            f.write(b"\0")
+    # No tensors, the string pairs of `strings`, then the tokens, their types (1, or the type `specials` gives an id) and the merges.
+    types = [1] * len(tokens)
+    for t, tt in specials:
+        types[t] = tt
+    metadata = {key: (STRING, value) for key, value in strings}
+    metadata["tokenizer.ggml.tokens"] = (ARRAY, (STRING, list(tokens)))
+    metadata["tokenizer.ggml.token_type"] = (ARRAY, (4, types))
+    metadata["tokenizer.ggml.merges"] = (ARRAY, (STRING, list(merges)))
+    write_gguf(path, metadata, [])
     return path
 
 

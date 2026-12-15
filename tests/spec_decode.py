@@ -1561,14 +1561,15 @@ def _pack_value(vtype, value):
 
 
 def write_gguf(path, metadata, tensors):
-    """Write a GGUF v3 file: `metadata` as GGUF.metadata holds it, and `tensors` as (name, shape, type, data) with data padded to general.alignment (32 when absent)."""
+    """Write a GGUF v3 file: `metadata` as GGUF.metadata holds it, and `tensors` as (name, shape, type, data) with data padded to general.alignment (32 when absent).
+    A tensor of a type this file decodes must hold that type's payload; another type's bytes are written as given, as a storage refusal test needs."""
     alignment = metadata.get("general.alignment", (4, 32))[1]
     header = [struct.pack("<IIQQ", GGUF_MAGIC, 3, len(tensors), len(metadata))]
     for key, (vtype, value) in metadata.items():
         header.append(_pack_string(key) + struct.pack("<I", vtype) + _pack_value(vtype, value))
     offset = 0
     for name, shape, type_id, data in tensors:
-        if len(data) != payload_bytes(type_id, math.prod(shape)):
+        if type_id in TYPES and len(data) != payload_bytes(type_id, math.prod(shape)):
             raise ValueError("tensor %s: %d bytes for %s %s" % (name, len(data), type_name(type_id), shape))
         header.append(_pack_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape)
                       + struct.pack("<IQ", type_id, offset))

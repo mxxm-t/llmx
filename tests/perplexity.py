@@ -7,7 +7,8 @@ import tempfile
 import common
 
 from common import run as cli, perplexity_fields
-from tokenizer import build_byte_vocab, w_str
+from spec_decode import ARRAY, STRING, write_gguf
+from tokenizer import build_byte_vocab
 
 
 def build_model(path):
@@ -29,25 +30,9 @@ def build_model(path):
                                      for i in range(0, len(data), 32)))
         else:
             payloads.append(struct.pack("<%df" % len(data), *data))
-    with open(path, "wb") as f:
-        f.write(struct.pack("<IIQQ", 0x46554747, 3, len(tensors), len(config) + 1))
-        for key, value in config.items():
-            w_str(f, "qwen3." + key)
-            f.write(struct.pack("<II", 4, value))
-        w_str(f, "tokenizer.ggml.tokens")
-        f.write(struct.pack("<IIQ", 9, 8, 256))
-        for token in build_byte_vocab():
-            w_str(f, token)
-        offset = 0
-        for i, (name, shape, _) in enumerate(tensors):
-            w_str(f, name)
-            f.write(struct.pack("<I", len(shape)))
-            f.write(struct.pack("<%dQ" % len(shape), *shape))
-            f.write(struct.pack("<IQ", 8 if len(shape) == 2 else 0, offset))
-            offset += len(payloads[i])
-        f.write(b"\0" * (-f.tell() % 32))
-        for data in payloads:
-            f.write(data)
+    metadata = {"qwen3." + key: (4, value) for key, value in config.items()}
+    metadata["tokenizer.ggml.tokens"] = (ARRAY, (STRING, build_byte_vocab()))
+    write_gguf(path, metadata, [(name, shape, 8 if len(shape) == 2 else 0, data) for (name, shape, _), data in zip(tensors, payloads)])
 
 
 def run():

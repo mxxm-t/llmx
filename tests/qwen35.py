@@ -332,6 +332,41 @@ def check_kept_drafts(directory):
         assert int(k) == 16 or counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)
 
 
+def check_masked_end_drafts(directory):
+    """The Hv = 3 Hk model with its end token's output row twice the row of its greedy pick after the prompt's first pick, as its own draft model under --ignore-eos.
+    The end token is then the raw argmax of the first row a verify drafts from, which the draw masks, so the model's own drafts are all kept, at each of 1, 4, 8 and 16 drafts, only where the draft model passes over the end token as the draw does; the output is the unchanged file's."""
+    spec = FIXTURES[1]
+    config = dict(gguf_config(spec), context_length=1024)
+    prompt = "abcabcabcabcabcabc xyz abcabcabcabc"
+    raw = raw_weights(spec)
+    plain = write_model(os.path.join(directory, "tiny-qwen35-end-plain.gguf"), gguf_tensors(spec, raw), eos_id=EOS, config=config, arch="qwen35")
+    base = ["-n", "24", "--ignore-eos", "--temp", "0", "--verbose"]
+    off = common.run_process(["generate", plain, prompt] + base + ["--drafter", "off"])
+    assert off.returncode == 0, off.stderr.decode("utf-8", "replace")
+    ids = [int(t) for t in re.search(rb"^ids:(.*)$", common.cli_stdout(off.stdout), re.M)[1].replace(b",", b" ").split()]
+    # The output row of the pick after the first pick, doubled, as the end token's: no other id's logit passes it where that pick leads with a positive logit.
+    width = next(shape[1] for name, shape, _ in raw if name == "lm_head.weight")
+    end_raw = []
+    for name, shape, values in raw:
+        if name == "lm_head.weight":
+            values = list(values)
+            values[EOS * width:(EOS + 1) * width] = [2 * v for v in values[ids[1] * width:(ids[1] + 1) * width]]
+        end_raw.append((name, shape, values))
+    model = write_model(os.path.join(directory, "tiny-qwen35-end-leads.gguf"), gguf_tensors(spec, end_raw), eos_id=EOS, config=config, arch="qwen35")
+    first = os.path.join(directory, "end-leads-first.txt")
+    with open(first, "w") as f:
+        f.write(str(ids[0]))
+    rc, out = cli(["logits", model, prompt, "--then-ids", first, "--top", "1"])
+    assert rc == 0 and out.split()[-2] == str(EOS), "the end token does not lead the first drafted row: " + out
+    for k in ("1", "4", "8", "16"):
+        run = common.run_process(["generate", model, prompt] + base + ["--drafter", model, "--draft-max", k])
+        assert run.returncode == 0, "generate with the model as its own draft model failed: " + run.stderr.decode("utf-8", "replace")
+        assert common.generate_text(run.stdout) == common.generate_text(off.stdout), "at --draft-max %s the output with a leading masked end token differs from the file's" % k
+        line = re.search(rb"^drafts kept:((?: \d+/\d+)+)$", common.cli_stdout(run.stdout), re.M)
+        counts = [tuple(int(n) for n in c.split(b"/")) for c in line[1].split()] if line else []
+        assert counts and all(kept == fed for kept, fed in counts), "at --draft-max %s the draft model drafted the end token the draw masks: %s" % (k, counts)
+
+
 def check_serve(directory):
     """The Hv = 3 Hk model served with a context of 1024: greedy ids through /v1/generate alone, four at once and from the CLI are the same; served with drafts, the MTP block's file with its embedded drafter and this model with lookup, each reply alone and at once is its reply without drafts, greedy and seeded; a follow-up turn forks the state its first turn kept at its prompt's last whole block and gives the CLI's text for its whole prompt, on this model and on a qwen35moe one, and on the chat route a regenerate of a message after a reply, read whole, keeps a message boundary where that message starts, which an edit of the message then forks; and uncapped requests on a pool too small for them together are paused and resumed with the text each gives alone, with and without checkpoints, those without recomputing from their start; growth takes the paused requests' donors here, so the take-back of a kept state is `server-resume`'s."""
     # Imported here, since the server test imports the baseline checks, which import this module.
@@ -655,6 +690,7 @@ def run(require=False):
             return common.SKIPPED
         check_serve(directory)
         check_kept_drafts(directory)
+        check_masked_end_drafts(directory)
         check_wide_drafter(directory, require)
         if os.environ.get("LLMX_DEVICE", "cpu") == "cpu":
             check_streams(directory, FIXTURES[1], models["hv3"], require)

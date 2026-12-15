@@ -2183,15 +2183,9 @@ LLMX_EXACT(f32, ExactF32)
 // The host takes it only at that width, on 16-byte aligned rows whose byte offsets fit 31 bits (backend_core.hpp, rows_launch); elsewhere the module lacks it and every call takes exact_rows.
 #if defined(__gfx906__)
 // A buffer resource bounded to `bytes`, so loads past a call's last row or output read 0 and need no clamp.
-__device__ __forceinline__ __amdgpu_buffer_rsrc_t staged_rsrc(const void* p, size_t bytes) {
-    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), (short)0, (int)(bytes > 0x7fffffffu ? 0x7fffffffu : bytes), 0x00020000);
-}
-__device__ __forceinline__ uint4 staged_load128(__amdgpu_buffer_rsrc_t r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b128(r, v, 0, 0); return make_uint4(q[0], q[1], q[2], q[3]); }
-__device__ __forceinline__ uint2 staged_load64(__amdgpu_buffer_rsrc_t r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b64(r, v, 0, 0); return make_uint2(q[0], q[1]); }
+__device__ __forceinline__ buffer_rsrc staged_rsrc(const void* p, size_t bytes) { return buffer_resource(p, (int)(bytes > 0x7fffffffu ? 0x7fffffffu : bytes)); }
 __device__ __forceinline__ float4 staged_f4(uint4 u) { return make_float4(__uint_as_float(u.x), __uint_as_float(u.y), __uint_as_float(u.z), __uint_as_float(u.w)); }
 __device__ __forceinline__ float4 staged_bf4(uint2 u) { return make_float4(__uint_as_float(u.x << 16), __uint_as_float(u.x & 0xffff0000u), __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xffff0000u)); }
-// The value of the lane N places along this lane's row of 16, by DPP row_ror.
-template <int N> __device__ __forceinline__ float row_ror(float v) { return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), 0x120 + N, 0xf, 0xf, false)); }
 // A block of 2x2 waves takes 8 rows by 8 outputs, a lane 4 by 4; phase m stages k = 256 i + 64 m + c (i < 8) of the 8 X rows and 8 weight rows in shared memory.
 // Lane c sums chains c, c + 128, c + 64 and c + 192 in that pairing, as exact_rows' level 64 does, then exchanges halves for levels 32 and 16 and rotates rows for 8 to 1.
 template <bool BF>
@@ -2201,14 +2195,14 @@ __device__ inline void staged_rows(const void* Wv, const float* X, float* Y, int
     const int r0 = blockIdx.y * 8, o0 = blockIdx.x * 8;
     const int s = t & 127, fi = s >> 4, c4 = (s & 15) * 4, vb = t >> 7;
     constexpr int ES = BF ? 2 : 4;
-    const __amdgpu_buffer_rsrc_t rx = staged_rsrc(X, (size_t)nrows * nin * 4), rw = staged_rsrc(Wv, (size_t)nout * nin * ES);
+    const buffer_rsrc rx = staged_rsrc(X, (size_t)nrows * nin * 4), rw = staged_rsrc(Wv, (size_t)nout * nin * ES);
     const int xo = ((r0 + vb) * nin + 256 * fi + c4) * 4, wo = ((o0 + vb) * nin + 256 * fi + c4) * ES, xs = 2 * nin * 4, ws = 2 * nin * ES;
     float4 R[8];
     auto gload = [&](int m) {
 #pragma unroll
-        for (int j = 0; j < 4; ++j) R[j] = staged_f4(staged_load128(rx, xo + j * xs + 256 * m));
+        for (int j = 0; j < 4; ++j) R[j] = staged_f4(buffer_load128(rx, xo + j * xs + 256 * m));
 #pragma unroll
-        for (int j = 0; j < 4; ++j) R[4 + j] = BF ? staged_bf4(staged_load64(rw, wo + j * ws + 128 * m)) : staged_f4(staged_load128(rw, wo + j * ws + 256 * m));
+        for (int j = 0; j < 4; ++j) R[4 + j] = BF ? staged_bf4(buffer_load64(rw, wo + j * ws + 128 * m)) : staged_f4(buffer_load128(rw, wo + j * ws + 256 * m));
     };
     auto stash = [&]() {
 #pragma unroll
@@ -2227,7 +2221,7 @@ __device__ inline void staged_rows(const void* Wv, const float* X, float* Y, int
             for (int a = 0; a < 4; ++a)
 #pragma unroll
                 for (int b = 0; b < 4; ++b) acc[a * 4 + b] = fmaf(ws_[b], xs_[a], acc[a * 4 + b]);
-            __builtin_amdgcn_sched_barrier(0);
+            schedule_barrier();
         }
     };
     // The next phase's loads are issued before this phase's products, so they land while it runs.
@@ -4915,8 +4909,7 @@ extern "C" __global__ void __launch_bounds__(512) llmx_attention_gated_shared256
     // Each wave reads its q back as scalars; the scalar cache is not coherent with the store. A kv head's blocks store the same q to one slot, so whichever store a load sees holds its value.
     __threadfence();
     __syncthreads();
-    __builtin_amdgcn_s_dcache_inv();
-    asm volatile("" ::: "memory");
+    scalar_cache_inv();
     SharedWord2 nk = 0, nv = 0;
     if (last_tile % parts == part) {
         float* sq = (float*)lds;
@@ -4975,7 +4968,7 @@ extern "C" __global__ void __launch_bounds__(512) llmx_attention_gated_shared256
                 for (int j = 0; j < 4; ++j) y[j] = *(const SharedWord4*)(buf + lane * 256 + ((cc + j + lane) & 31) * 8);
                 const unsigned long long a = (unsigned long long)(slot + cc * 8);
                 unsigned lo = first_lane((unsigned)a), hi = first_lane((unsigned)(a >> 32));
-                asm volatile("" : "+s"(lo), "+s"(hi));
+                pin_scalar(lo, hi);
                 const __attribute__((address_space(4))) SharedQuery* sp = (const __attribute__((address_space(4))) SharedQuery*)((unsigned long long)hi << 32 | lo);
                 const SharedQuery g0 = sp[0], g1 = sp[1];
 #pragma unroll

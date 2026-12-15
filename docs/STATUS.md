@@ -93,6 +93,16 @@
 - **Left:** the Radeon VII check at landing (no device code changes); the embedded and device-fed chains still draft the end token (issue 1387), which wastes verify rows but changes no output and no check asserts against it.
 - **Gotchas:** the prompt path differs from decode steps in bits at every row on Vulkan by design (row classes), with no top-1 change over this run, so a drafter fed through it is right by construction only up to such rounding.
 
+## Vendor intrinsics behind port.h (2026-12-15, branch refactor/gpu-port-intrinsics on main 72669f0f1, issue 1357)
+
+- **Goal:** `kernels/port.h` is again the one kernel file naming vendor intrinsics (structure review GPUKERN-4).
+- **Done:** The sites in `f32.gpu` and `int16.gpu` call wrappers: `schedule_barrier` and `first_lane`, which existed, and new ones in `port.h` under the same target guards as their callers: `pin_scalar`, `scalar_cache_inv` (gfx9), gfx906's `buffer_rsrc`, `buffer_resource`, `buffer_load128`, `buffer_load64` and `row_ror`, gfx12's `mat_iu8` with its vector types, and CUDA's `copy16_async`, `copies_commit`, `copies_wait` and `copies_wait_but` (from sm_80). Each wrapper is the code its caller held before.
+  Three sites keep HIP's own calls, because a wrapper there changed the code object although it expands to the same call (issue 1384): `__shfl_xor` in `llmx_matmul_rows_staged_f32` and `__shfl_up` in the routed expert steps changed 15 kernels on the gfx9 targets through `shuffle_xor` and `shuffle_up`, and a `lane_index` wrapper over `v_mbcnt` changed `llmx_matmul_rows_staged_f32` on gfx906 by one instruction (1719 to 1720: an `and` with 64 for one with 0xffffffc0, a logical for an arithmetic shift and one `s_nop`), also when it returned `int`, while the builtin in place gives main's code.
+- **Gates:** At 345de1a71 every kernel of the f32, int16, int16dot, gfx906-set and tile256 code objects has main's code on all 13 ROCm targets (offload cmpisa, 0 changed).
+  On CUDA, int16.gpu's PTX of main compiled twice differs in 5 tile16, mid16 and narrow16 kernels on sm_70, and main against this head in 4 such kernels on sm_70 and 8 on sm_89, the family the 9 SASS differences were in, so those are the compiler's run-to-run variation (issue 1413); f32 SASS was equal.
+- **Left:** the hosted run at the head that lands.
+- **Gotchas:** The f32 sources in `docs/src/backends-gpu.md` name the new wrappers in the `port.h` entry.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

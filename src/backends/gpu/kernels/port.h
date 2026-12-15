@@ -1,4 +1,4 @@
-// The only file naming vendor intrinsics: the kernels reach every lane exchange, byte operation, integer dot, scoped atomic, fence and clock through these wrappers.
+// The only file naming vendor intrinsics, but for three f32.gpu sites docs/src/backends-gpu.md names: the kernels reach every lane exchange, byte operation, integer dot, scoped atomic, fence and clock through these wrappers.
 // Under HIP each wrapper expands to exactly the builtin or inline assembly the kernels called before it, so moving a call behind one changes no code object.
 #pragma once
 
@@ -183,6 +183,31 @@ __device__ __forceinline__ float dot2_f16(unsigned a, unsigned b, float s) {
 __device__ __forceinline__ void schedule_barrier() { __builtin_amdgcn_sched_barrier(0); }
 // A pause of the wave in a spin wait, about 64 clocks.
 __device__ __forceinline__ void spin_pause() { __builtin_amdgcn_s_sleep(1); }
+// Two values the compiler keeps in scalar registers from here on, by an empty asm that ties them to the s constraint.
+__device__ __forceinline__ void pin_scalar(unsigned& a, unsigned& b) { asm volatile("" : "+s"(a), "+s"(b)); }
+#if defined(__GFX9__)
+// The scalar data cache invalidated (s_dcache_inv), and no memory access the compiler moves across the call.
+__device__ __forceinline__ void scalar_cache_inv() {
+    __builtin_amdgcn_s_dcache_inv();
+    asm volatile("" ::: "memory");
+}
+#endif
+#if defined(__gfx906__)
+// A buffer resource of `bytes` from p, whose loads past the end read 0, and its 16- and 8-byte loads at a byte offset.
+using buffer_rsrc = __amdgpu_buffer_rsrc_t;
+__device__ __forceinline__ buffer_rsrc buffer_resource(const void* p, int bytes) { return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), (short)0, bytes, 0x00020000); }
+__device__ __forceinline__ uint4 buffer_load128(buffer_rsrc r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b128(r, v, 0, 0); return make_uint4(q[0], q[1], q[2], q[3]); }
+__device__ __forceinline__ uint2 buffer_load64(buffer_rsrc r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b64(r, v, 0, 0); return make_uint2(q[0], q[1]); }
+// The value of the lane N places along this lane's row of 16, by DPP row_ror.
+template <int N> __device__ __forceinline__ float row_ror(float v) { return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), 0x120 + N, 0xf, 0xf, false)); }
+#endif
+#if defined(__gfx1200__) || defined(__gfx1201__)
+// The gfx12 matrix unit's 8-bit integer product, 16 by 16 over 16 values added to c (v_wmma_i32_16x16x16_iu8): lane 16 * (k / 8) + i holds a's row i, or b's column i, at byte k % 8 of its two words.
+// c[v] at lane 16 * h + j is the sum of a's row v + 8 * h and b's column j; the sums wrap in 32 bits, so they are exact wherever the dot builds' are.
+typedef int mat_i2 __attribute__((ext_vector_type(2)));
+typedef int mat_i8 __attribute__((ext_vector_type(8)));
+template <bool A_SIGNED, bool B_SIGNED> __device__ __forceinline__ mat_i8 mat_iu8(mat_i2 a, mat_i2 b, mat_i8 c) { return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(A_SIGNED, a, B_SIGNED, b, c, false); }
+#endif
 // A clock at a constant rate whatever the shader clock, for deadlines.
 __device__ __forceinline__ auto wall_clock() { return wall_clock64(); }
 
@@ -427,6 +452,15 @@ __device__ __forceinline__ float dot2_f16(unsigned a, unsigned b, float s) {
 #define GPU_WORD_ALIGN 1
 // From sm_80 the targets have TF32 and BF16 tensor cores: BF16 weights and binary16 activations both reach TF32 exactly, and BF16 weights are BF16 inputs as stored; older targets' modules lack the tiles.
 #define GPU_FLOAT_MMA (__CUDA_ARCH__ >= 800)
+#if GPU_FLOAT_MMA
+// 16 bytes from global to shared memory without passing through registers, and the waits on them (cp.async, which every target with GPU_FLOAT_MMA has).
+__device__ __forceinline__ void copy16_async(void* s, const void* g) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory");
+}
+__device__ __forceinline__ void copies_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+__device__ __forceinline__ void copies_wait() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
+template <int N> __device__ __forceinline__ void copies_wait_but() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }
+#endif
 // d = the 16 by 8 product of a (16 rows by 8 TF32 values) and b (8 values by 8 columns), summed from zero in F32 (mma m16n8k8 tf32).
 // Lane l holds a's rows l / 4 and l / 4 + 8 at columns l % 4 (a[0], a[1]) and l % 4 + 4 (a[2], a[3]), b's column l / 4 at rows l % 4 and l % 4 + 4, and d as mma_s8's.
 __device__ __forceinline__ void mma_tf32(float (&d)[4], const unsigned (&a)[4], const unsigned (&b)[2]) {

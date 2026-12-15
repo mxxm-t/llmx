@@ -205,6 +205,7 @@ struct FakeApi {
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
     static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
+    static inline bool crossing_words = true;   // cleared by the check that plays HIP's Windows handoff
     static constexpr bool seen_args = false;
     static inline const std::string prefix = "fake: ";
     static constexpr const char* arch_option = "FAKE_ARCHS";
@@ -1692,6 +1693,14 @@ int main(int argc, char** argv) {
         }
         fake.blocks_bound = false;
         require(error.empty() && same, "a handoff's sender and reader streams both take its counts where a driver binds a small pinned block to the device that made it: " + error);
+    }
+    {
+        // Where stream word waits do not hold another device's stream, as HIP's on Windows, a handoff serves no reader and the crossings go through the host.
+        auto sender = make_core(0), reader = make_core(1);
+        FakeApi::crossing_words = false;
+        const bool refused = sender->handoff({reader.get()}) == nullptr;
+        FakeApi::crossing_words = true;
+        require(refused && sender->handoff({reader.get()}) != nullptr, "a handoff serves no reader exactly where stream word waits do not cross devices");
     }
     // The pick of a member order names a time only where the group was timed.
     require(order_times(1.25, 2.5, 8) == "1.250 ms of sums of 8 floats in all against 2.500 as listed", "a timed pick names both times: " + order_times(1.25, 2.5, 8));

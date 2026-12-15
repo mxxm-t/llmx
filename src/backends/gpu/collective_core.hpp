@@ -1515,7 +1515,8 @@ private:
     std::atomic<uint64_t> sends_{0};   // sent calls so far, read on the readers' threads
 };
 
-// Every reader of this backend is served, since it copies from the sender's host memory and needs no peer access.
+// Every reader of this backend is served, since it copies from the sender's host memory and needs no peer access, where stream word waits hold another device's stream.
+// Where they do not (Api::crossing_words, HIP on Windows) none is, and the crossings go through the host.
 template <class Api>
 std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& readers) {
     std::vector<GpuBackend<Api>*> to;
@@ -1525,7 +1526,7 @@ std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& r
         to.push_back(r);
         any = any || r;
     }
-    if (!any) return nullptr;
+    if (!any || !Api::crossing_words) return nullptr;
     return std::make_unique<GpuHandoff<Api>>(*this, std::move(to));
 }
 

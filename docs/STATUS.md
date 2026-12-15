@@ -26,6 +26,14 @@
 - **Left:** review and landing; the R9700, the other 32-lane device and the only ROCm one, has not run this branch's plan twin (issue 1372).
 - **Gotchas:** 60 units leave the MI50's shapes unchanged, so an MI50 cannot show a unit-scaling fault; a device of another unit count or lane width is the check.
 
+## Windows ROCm layer split reads the rows it was sent (2026-12-15, branch fix/rocm-windows-handoff on main 72669f0f1, issue 1381)
+
+- **Goal:** a layer split over two ROCm cards on Windows gives the one-card text; on two R9700s Qwen3-0.6B decoded garbage over `rocm:0,rocm:2`.
+- **Done:** the first commit makes `backend-rocm handoffs` and its busy times expect a ROCm handoff on Windows to serve no reader, failing on main there. The fix adds `Api::crossing_words` (false for HIP on Windows, true for HIP elsewhere and for CUDA), and `GpuBackend::handoff` returns null where it is false, so the crossings take the host path; `gpu-core` checks both values on its fake Api. docs/ROCM.md (Windows), docs/TESTS.md and docs/src/backends-gpu.md describe it.
+- **Gates:** measured on two R9700s (gfx1201, Windows, HIP): `backend-rocm handoffs` fails on the test commit (3 FAIL lines) and passes with the fix, `gpu-core` passes, and Qwen3-0.6B's 200 greedy tokens over the two cards equal one card's (garbage before). Timing, `bench -p 512 -n 128 -r 3`, two interleaved rounds, mean: Qwen3-0.6B reads 7457 tok/s and decodes 294.8 over the two cards against one card's 11111 and 490.3 and the broken path's 8262 and 315.8; Qwen3-8B Q8_0 reads 780.7 and decodes 60.66 against one card's 859.3 and 68.42 and the broken path's 1260 and 61.80. Linux is unchanged, as `crossing_words` is true there. No hosted runner has two ROCm devices under Windows, so the R9700 runs are the hand check.
+- **Left:** crossings that hold on the Windows runtime without the host, to recover the split's speed, are issue 1391.
+- **Gotchas:** the broken path's figures are of wrong text and are no target; the host crossing costs the split 11% of one card's decode on Qwen3-8B and 40% on Qwen3-0.6B.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

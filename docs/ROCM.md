@@ -305,6 +305,7 @@ gfx906 on Windows is experimental: it runs on a runtime AMD no longer maintains,
 The Windows exit keeps HIP's own teardown: the CRT has no exit hook that sees the status, and whether the Windows runtime has the race of the Process exit section (below) is not known.
 A Windows build's kernels take trailing pointers naming every allocation their call structs reach, since the Windows runtime orders and flushes work only for allocations passed as top-level pointer arguments (docs/src/backends-gpu.md, Seen allocations).
 Tensor groups are refused on Windows, in `member_order` and `join` of `collective_core.hpp`: their stream word waits (`hipStreamWaitValue64`, `hipStreamWriteValue64`) are reported broken on the Windows runtime and peer access under WDDM is generally unavailable.
+For the same reason a ROCm handoff serves no reader on Windows (`Api::crossing_words`), so a layer split's crossings between two cards go through the host: on an R9700 pair a reader's copy behind the sender's stream word ran before the sender's work ended and read the previous round's rows in 5 of 5 runs of `llmx-backend-rocm-test handoffs`.
 
 ## Process exit
 

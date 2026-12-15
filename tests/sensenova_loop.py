@@ -6,7 +6,6 @@ Greedy `generate` after the golden's prompt gives HF's ids, and no greedy pick o
 """
 import hashlib
 import json
-import math
 import os
 import re
 import tempfile
@@ -15,45 +14,9 @@ import common
 import fixture_sensenova_loop
 
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "sensenova_loop_reference.json")
-F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
-LOGIT_BOUND = 2e-5
-NLL_BOUND = 1e-5
-
-
-def rows(path, directory, ids, flags=()):
-    """The logits rows `logits` prints for `ids`, read through --then-ids after an empty text, every position with the whole vocabulary."""
-    vocab = fixture_sensenova_loop.VOCAB
-    text = os.path.join(directory, "empty.txt")
-    open(text, "w").close()
-    tail = os.path.join(directory, "sequence.ids")
-    with open(tail, "w") as f:
-        f.write(" ".join(str(i) for i in ids))
-    p = common.run_process(["logits", path, "--file", text, "--then-ids", tail, "--last", str(len(ids)), "--top", str(vocab)] + F32 + list(flags), text=True)
-    assert p.returncode == 0, "sensenova_loop: logits %s gave exit %d, stderr %r" % (" ".join(flags), p.returncode, p.stderr[-400:])
-    lines = p.stdout.splitlines()
-    assert lines[0] == "tokens: %d" % len(ids), lines[0]
-    result = []
-    for position, line in enumerate(lines[1:]):
-        fields = line.split()
-        assert int(fields[0]) == position and len(fields) == 1 + 2 * vocab, "sensenova_loop: row %d of %s: %r" % (position, flags, line[:80])
-        result.append({int(i): float(v) for i, v in zip(fields[1::2], fields[2::2])})
-    assert len(result) == len(ids), (flags, len(result))
-    return result
-
-
-def nll(row, target):
-    peak = max(row.values())
-    return peak + math.log(sum(math.exp(v - peak) for v in row.values())) - row[target]
-
-
-def held(name, got, golden):
-    """The largest logit and NLL errors of `got`, rows from position 0, against the golden, each asserted within its bound."""
-    sequence, logits = golden["sequence"], golden["logits"]
-    logit_error = max(abs(row[i] - logits[t][i]) for t, row in enumerate(got) for i in range(len(logits[t])))
-    nll_error = max([abs(nll(got[t], sequence[t + 1]) - golden["nll"][t]) for t in range(len(got) - 1)] or [0.0])
-    assert logit_error <= LOGIT_BOUND, "sensenova_loop: %s logits differ from HF's by %.3g (bound %g)" % (name, logit_error, LOGIT_BOUND)
-    assert nll_error <= NLL_BOUND, "sensenova_loop: %s NLL differs from HF's by %.3g (bound %g)" % (name, nll_error, NLL_BOUND)
-    return logit_error, nll_error
+F32 = common.F32_SIDES
+LOGIT_BOUND = common.F32_HF_LOGIT_BOUND
+NLL_BOUND = common.F32_HF_NLL_BOUND
 
 
 def run():
@@ -76,11 +39,11 @@ def run():
                  ("ubatch 16", sequence, ["--ubatch", "16"]), ("threads 1", sequence, ["--threads", "1"]), ("threads 3", sequence, ["--threads", "3"])]
         worst, whole = [0.0, 0.0], None
         for label, ids, flags in runs:
-            got = rows(path, directory, ids, flags)
+            got = common.sequence_rows("sensenova_loop", path, directory, ids, fixture_sensenova_loop.VOCAB, flags)
             if len(ids) == len(sequence) and not flags:
                 whole = got
-            worst = [max(a, b) for a, b in zip(worst, held(label, got, golden))]
-        mean = sum(nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
+            worst = [max(a, b) for a, b in zip(worst, common.held_to_golden("sensenova_loop", label, got, golden))]
+        mean = sum(common.nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
         assert abs(mean - golden["mean_nll"]) <= NLL_BOUND, "sensenova_loop: mean NLL %.9f against HF's %.9f" % (mean, golden["mean_nll"])
         p = common.run_process(["generate", path, golden["prompt"], "-n", str(len(golden["greedy"])), "--temp", "0", "--ignore-eos", "--verbose"] + F32)
         assert p.returncode == 0, "sensenova_loop: generate failed: %s" % p.stderr.decode("utf-8", "replace")

@@ -31,7 +31,7 @@ def fixture(tied, moe, seed=12345, context=16):
 
 def run(require=False):
     if common.f32_cache_skip("mxfp4"):
-        return True
+        return common.SKIPPED
     if common.tensor_width_skip("mxfp4"):
         return common.SKIPPED
     path = os.path.join(os.path.dirname(__file__), "data", "baseline_mxfp4.json")

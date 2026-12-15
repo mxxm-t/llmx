@@ -55,6 +55,13 @@
 - **Left:** the issue's other parts, in their own branches: the five test-only overloads, `image::prepare`, `forced_queue_plan` and the ROCm and CUDA test hooks.
 - **Gotchas:** the default of the test's `Share` stays `oldest_first`, which the replay's alone runs take.
 
+## Shared test helpers and one cache-type skip list (2026-12-15, branch tidy/test-helpers on main 72669f0f1, issue 1360)
+
+- **Goal:** The structure review's SUPPORT-5 and SUPPORT-7: one copy of the HF row helpers, and one list of the components that skip under another cache type.
+- **Done:** `common.sequence_rows`, `common.nll` and `common.held_to_golden`, with `common.F32_SIDES` and `common.F32_HF_NLL_BOUND`, replace the copies in `minimax`, `sensenova_loop`, `deepseek4` and `inkling2`, whose messages now name their own component. `docs/TESTS.md` (The skip rule) holds the one list, AGENTS.md points there, and `skips`' `test_the_cache_type_skips_are_the_documented_list` holds it to the components whose module calls `common.f32_cache_skip`. `mxfp4` reports SKIP there instead of PASS, as every other component does.
+- **Gates:** Tests and docs only: see the PR for the components run.
+- **Gotchas:** The skip list is derived from `tests/run_tests.py`'s table and each module's text, so a component that skips only a sub-case counts only when its module also skips whole, as `k-tile` does.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

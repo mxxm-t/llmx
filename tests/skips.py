@@ -474,6 +474,30 @@ class SkipRule(unittest.TestCase):
         for gate in list(SUITE_GATES) + list(CTEST_GATES):
             read_expected(gate)
 
+    def test_the_cache_type_skips_are_the_documented_list(self):
+        self.assertEqual(documented_cache_skips(), cache_skipping_components())
+
+
+def cache_skipping_components():
+    """The suite components whose module calls the cache-type skip of `common`, itself or through `block_fixture.run_family`."""
+    tests = os.path.join(common.ROOT, "tests")
+    with open(os.path.join(tests, "run_tests.py"), encoding="utf-8") as f:
+        table = re.findall(r'\("([a-z0-9-]+)", (?:lambda: )?(\w+)\.\w+', f.read())
+    found = set()
+    for name, module in table:
+        with open(os.path.join(tests, module + ".py"), encoding="utf-8") as f:
+            text = f.read()
+        if "common.f32_cache" + "_skip(" in text or re.search(r"^from block_fixture import .*\brun_family\b", text, re.M):
+            found.add(name)
+    return found
+
+
+def documented_cache_skips():
+    """The components docs/TESTS.md (The skip rule) lists as skipping under another cache type."""
+    with open(os.path.join(common.ROOT, "docs", "TESTS.md"), encoding="utf-8") as f:
+        line = next(l for l in f if l.startswith("Under `--cache-type` with a type other than f32"))
+    return set(re.findall(r"`([a-z0-9-]+)`", line.split(":", 1)[1].split(";", 1)[0]))
+
 
 def run():
     sys.path.insert(0, os.path.join(common.ROOT, "tools"))

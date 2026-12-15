@@ -510,6 +510,44 @@ def perplexity_fields(out):
 
 
 F32_HF_LOGIT_BOUND = 2e-5
+F32_HF_NLL_BOUND = 1e-5
+F32_SIDES = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
+
+
+def sequence_rows(component, path, directory, ids, vocab, flags=(), cache=F32_SIDES):
+    """The logits rows `logits` prints for `ids`, read through --then-ids after an empty text, every position with `vocab` ids, as a list of id-to-logit maps."""
+    text = os.path.join(directory, "empty.txt")
+    open(text, "w").close()
+    tail = os.path.join(directory, "sequence.ids")
+    with open(tail, "w") as f:
+        f.write(" ".join(str(i) for i in ids))
+    p = run_process(["logits", path, "--file", text, "--then-ids", tail, "--last", str(len(ids)), "--top", str(vocab)] + list(cache) + list(flags), text=True)
+    assert p.returncode == 0, "%s: logits %s gave exit %d, stderr %r" % (component, " ".join(flags), p.returncode, p.stderr[-400:])
+    lines = p.stdout.splitlines()
+    assert lines[0] == "tokens: %d" % len(ids), lines[0]
+    result = []
+    for position, line in enumerate(lines[1:]):
+        fields = line.split()
+        assert int(fields[0]) == position and len(fields) == 1 + 2 * vocab, "%s: row %d of %s: %r" % (component, position, flags, line[:80])
+        result.append({int(i): float(v) for i, v in zip(fields[1::2], fields[2::2])})
+    assert len(result) == len(ids), (flags, len(result))
+    return result
+
+
+def nll(row, target):
+    """The negative log-likelihood of `target` under an id-to-logit row."""
+    peak = max(row.values())
+    return peak + math.log(sum(math.exp(v - peak) for v in row.values())) - row[target]
+
+
+def held_to_golden(component, name, got, golden, reference="HF's"):
+    """The largest logit and NLL errors of `got`, rows from position 0, against the golden, each asserted within the f32 HF bounds."""
+    sequence, logits = golden["sequence"], golden["logits"]
+    logit_error = max(abs(row[i] - logits[t][i]) for t, row in enumerate(got) for i in range(len(logits[t])))
+    nll_error = max([abs(nll(got[t], sequence[t + 1]) - golden["nll"][t]) for t in range(len(got) - 1)] or [0.0])
+    assert logit_error <= F32_HF_LOGIT_BOUND, "%s: %s logits differ from %s by %.3g (bound %g)" % (component, name, reference, logit_error, F32_HF_LOGIT_BOUND)
+    assert nll_error <= F32_HF_NLL_BOUND, "%s: %s NLL differs from %s by %.3g (bound %g)" % (component, name, reference, nll_error, F32_HF_NLL_BOUND)
+    return logit_error, nll_error
 
 
 def hf_bounds(dtype, devices, family=None, fixture=None):

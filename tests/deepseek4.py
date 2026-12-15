@@ -14,7 +14,6 @@ The vision golden's -vl file and mmproj hold a prompt with an image to DeepSeek'
 import base64
 import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -32,10 +31,10 @@ MARKER = "which only an image part gives"
 UPSTREAM = "inference: unsupported metadata deepseek41.ple.layers"
 DFLY2_GROUP = "does not run this model's drafter"
 DEVICE = common.DEVICE_REFUSAL
-F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
+F32 = common.F32_SIDES
 NATIVE = ["--cache-type-k", "native", "--cache-type-v", "native"]
-LOGIT_BOUND = 2e-5
-NLL_BOUND = 1e-5
+LOGIT_BOUND = common.F32_HF_LOGIT_BOUND
+NLL_BOUND = common.F32_HF_NLL_BOUND
 
 
 def tool_path(name="llmx-arch-deepseek4-test"):
@@ -67,42 +66,6 @@ def refused(path, text, flags=()):
         "deepseek4: logits on %s gave exit %d, stdout %r, stderr %r" % (os.path.basename(path), p.returncode, p.stdout, p.stderr)
 
 
-def rows(path, directory, ids, flags=(), cache=F32):
-    """The logits rows `logits` prints for `ids`, read through --then-ids after an empty text, every position with all 128 ids, as a list of id-to-logit maps."""
-    text = os.path.join(directory, "empty.txt")
-    open(text, "w").close()
-    tail = os.path.join(directory, "sequence.ids")
-    with open(tail, "w") as f:
-        f.write(" ".join(str(i) for i in ids))
-    args = ["logits", path, "--file", text, "--then-ids", tail, "--last", str(len(ids)), "--top", "128"] + cache + list(flags)
-    p = common.run_process(args, text=True)
-    assert p.returncode == 0, "deepseek4: logits %s gave exit %d, stderr %r" % (" ".join(flags), p.returncode, p.stderr[-400:])
-    lines = p.stdout.splitlines()
-    assert lines[0] == "tokens: %d" % len(ids), lines[0]
-    result = []
-    for position, line in enumerate(lines[1:]):
-        fields = line.split()
-        assert int(fields[0]) == position and len(fields) == 1 + 2 * 128, "deepseek4: row %d of %s: %r" % (position, flags, line[:80])
-        result.append({int(i): float(v) for i, v in zip(fields[1::2], fields[2::2])})
-    assert len(result) == len(ids), (flags, len(result))
-    return result
-
-
-def nll(row, target):
-    peak = max(row.values())
-    return peak + math.log(sum(math.exp(v - peak) for v in row.values())) - row[target]
-
-
-def held(name, got, document):
-    """The largest logit and NLL errors of `got`, rows from position 0, against the golden, each asserted within its bound."""
-    sequence, logits = document["sequence"], document["logits"]
-    logit_error = max(abs(row[i] - logits[t][i]) for t, row in enumerate(got) for i in range(len(logits[t])))
-    nll_error = max([abs(nll(got[t], sequence[t + 1]) - document["nll"][t]) for t in range(len(got) - 1)] or [0.0])
-    assert logit_error <= LOGIT_BOUND, "deepseek4: %s logits differ from the reference's by %.3g (bound %g)" % (name, logit_error, LOGIT_BOUND)
-    assert nll_error <= NLL_BOUND, "deepseek4: %s NLL differs from the reference's by %.3g (bound %g)" % (name, nll_error, NLL_BOUND)
-    return logit_error, nll_error
-
-
 def gate(path, directory, document):
     """The reference's runs, then the whole sequence over passes and threads; returns the largest errors."""
     sequence = document["sequence"]
@@ -114,17 +77,17 @@ def gate(path, directory, document):
     worst = [0.0, 0.0]
     whole = None
     for name, ids, flags in runs:
-        got = rows(path, directory, ids, flags)
+        got = common.sequence_rows("deepseek4", path, directory, ids, 128, flags)
         if len(ids) == len(sequence) and not flags:
             whole = got
-        errors = held(name, got, document)
+        errors = common.held_to_golden("deepseek4", name, got, document, "the reference's")
         worst = [max(a, b) for a, b in zip(worst, errors)]
         # The packed cache reads back the bits f32 stores, so its logits print as the f32 run's; the default is native when no cache type is configured.
         if name in ("whole %d" % len(sequence), "decode", "ubatch 3"):
-            assert rows(path, directory, ids, flags, NATIVE) == got, "deepseek4: %s under native differs from f32" % name
+            assert common.sequence_rows("deepseek4", path, directory, ids, 128, flags, NATIVE) == got, "deepseek4: %s under native differs from f32" % name
             if not os.environ.get("LLMX_CACHE_TYPE"):
-                assert rows(path, directory, ids, flags, []) == got, "deepseek4: %s at the default cache type differs from f32" % name
-    mean = sum(nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
+                assert common.sequence_rows("deepseek4", path, directory, ids, 128, flags, []) == got, "deepseek4: %s at the default cache type differs from f32" % name
+    mean = sum(common.nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
     assert abs(mean - document["mean_nll"]) <= NLL_BOUND, "deepseek4: mean NLL %.9f against the reference's %.9f" % (mean, document["mean_nll"])
     print("deepseek4: %d runs, every position's 128 logits within %.3g of the reference (bound %g), each target's NLL within %.3g (bound %g), mean NLL %.9f against %.9f, no selection nearer a tie than %.3g"
           % (len(runs), worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, mean, document["mean_nll"], closest))
@@ -410,7 +373,7 @@ def vision(directory, fork, document):
         with open(files[key], "rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == doc["files"][key]["sha256"], "deepseek4 vision: the %s writer's file is not the golden's" % key
     vl, mmproj = files["vl"], files["mmproj"]
-    assert rows(vl, directory, document["sequence"]) == rows(fork, directory, document["sequence"]), "deepseek4 vision: the -vl file's text-only rows differ from the fork file's"
+    assert common.sequence_rows("deepseek4", vl, directory, document["sequence"], 128) == common.sequence_rows("deepseek4", fork, directory, document["sequence"], 128), "deepseek4 vision: the -vl file's text-only rows differ from the fork file's"
     print("deepseek4: the -vl file reads the golden's %d text ids to the fork file's logits, byte for byte" % len(document["sequence"]))
     prompt = doc["prompt"]
     n, bound = len(prompt["ids"]), prompt["logit_bound"]

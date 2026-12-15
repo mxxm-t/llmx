@@ -19,28 +19,17 @@ import tempfile
 import common
 import decode_probe
 import fixture_inkling2
-from minimax import nll, rows
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import check_device  # noqa: E402
 
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "inkling2_reference.json")
 DEVICE = "which the backend of its device does not implement"
-F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
-LOGIT_BOUND = 2e-5
-NLL_BOUND = 1e-5
+F32 = common.F32_SIDES
+LOGIT_BOUND = common.F32_HF_LOGIT_BOUND
+NLL_BOUND = common.F32_HF_NLL_BOUND
 SERVED = ["helloworld", "abc", "thequickbrownfox", "0123456789"]
 CUT_ROWS = 320   # a pass a group of two GPU backends cuts: two parts of at least 128 rows each (kBesideRows)
-
-
-def held(label, got, golden):
-    """The largest logit and NLL errors of `got` against the golden's rows from position 0, each asserted within its bound."""
-    sequence, logits = golden["sequence"], golden["logits"]
-    logit_error = max(abs(row[i] - logits[t][i]) for t, row in enumerate(got) for i in range(len(logits[t])))
-    nll_error = max([abs(nll(got[t], sequence[t + 1]) - golden["nll"][t]) for t in range(len(got) - 1)] or [0.0])
-    assert logit_error <= LOGIT_BOUND, "inkling2: %s logits differ from HF's by %.3g (bound %g)" % (label, logit_error, LOGIT_BOUND)
-    assert nll_error <= NLL_BOUND, "inkling2: %s NLL differs from HF's by %.3g (bound %g)" % (label, nll_error, NLL_BOUND)
-    return logit_error, nll_error
 
 
 def gate(path, directory, golden, floor):
@@ -55,11 +44,11 @@ def gate(path, directory, golden, floor):
     runs += [("ubatch %d" % u, sequence, ["--ubatch", str(u)]) for u in (1, 3, golden["chunk"], 16)]
     worst, whole = [0.0, 0.0], None
     for label, ids, flags in runs:
-        got = rows(path, directory, ids, vocab, flags)
+        got = common.sequence_rows("inkling2", path, directory, ids, vocab, flags)
         if len(ids) == len(sequence) and not flags:
             whole = got
-        worst = [max(a, b) for a, b in zip(worst, held(label, got, golden))]
-    mean = sum(nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
+        worst = [max(a, b) for a, b in zip(worst, common.held_to_golden("inkling2", label, got, golden))]
+    mean = sum(common.nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
     assert abs(mean - golden["mean_nll"]) <= NLL_BOUND, "inkling2: mean NLL %.9f against HF's %.9f" % (mean, golden["mean_nll"])
     p = common.run_process(["generate", path, golden["prompt"], "-n", str(len(golden["greedy"])), "--temp", "0", "--ignore-eos", "--verbose"] + F32)
     assert p.returncode == 0, "inkling2: generate failed: %s" % p.stderr.decode("utf-8", "replace")
@@ -92,7 +81,7 @@ def grouped(path, directory, golden, require):
     worst = [0.0, 0.0]
     for phase in ("batched", "decode"):
         got = [list(r) for r in check_device.captured_rows(prefix, phase, len(sequence), vocab)]
-        worst = [max(a, b) for a, b in zip(worst, held("group of two " + phase, [dict(enumerate(r[:golden["config"]["unpadded_vocab_size"]])) for r in got], golden))]
+        worst = [max(a, b) for a, b in zip(worst, common.held_to_golden("inkling2", "group of two " + phase, [dict(enumerate(r[:golden["config"]["unpadded_vocab_size"]])) for r in got], golden))]
     print("inkling2: a tensor group of two CPU backends, batched and per token, every logit within %.3g of HF's (bound %g), each target's NLL within %.3g (bound %g), %d positions of %d logits"
           % (worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, len(logits), len(logits[0])))
 
@@ -120,7 +109,7 @@ def cut(path, directory, golden, require):
     vocab = os.path.getsize(prefix + ".batched.bin") // (4 * CUT_ROWS)
     batched, decode = ([list(r) for r in check_device.captured_rows(prefix, phase, CUT_ROWS, vocab)] for phase in ("batched", "decode"))
     unpadded, n = golden["config"]["unpadded_vocab_size"], len(golden["sequence"])
-    worst = held("cut pass", [dict(enumerate(r[:unpadded])) for r in batched[:n]], golden)
+    worst = common.held_to_golden("inkling2", "cut pass", [dict(enumerate(r[:unpadded])) for r in batched[:n]], golden)
     apart = max(abs(a - b) for x, y in zip(batched, decode) for a, b in zip(x[:unpadded], y[:unpadded]))
     assert apart <= LOGIT_BOUND, "inkling2: the cut pass's rows differ from the per-token rows by %.3g (bound %g)" % (apart, LOGIT_BOUND)
     print("inkling2: a %d-row pass cut on the group of %s, its first %d rows within %.3g of HF's logits and %.3g of the NLL, every row within %.3g of the per-token rows (bound %g)"

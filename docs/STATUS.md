@@ -48,6 +48,13 @@
 - **Left:** nothing.
 - **Gotchas:** `image/` stands beside `tokenizer/`, so the tokenizer may not include it; only the layers above `tokenizer/` may.
 
+## Share rule candidates move to the replay (2026-12-15, branch refactor/share-rules-to-tests on main 72669f0f1)
+
+- **Goal:** issue 1349, first part (structure review SUPPORT-2): `src/server/policy.hpp` keeps only the share rule the server runs; the candidate rules only the replay of `server-passes` measures live in the test.
+- **Done:** `next_prompt(p, wait_ms)` is the server's rule, least priced work left with a prompt idle for the bound first, and `Share`, its seven rules, `share_parts` and `charge_share` moved to `tests/server_passes.cpp`, whose least remaining without aging calls the server's `next_prompt`; the scheduler's order is unchanged, and the known-findings line for `charge_share` goes.
+- **Left:** the issue's other parts, in their own branches: the five test-only overloads, `image::prepare`, `forced_queue_plan` and the ROCm and CUDA test hooks.
+- **Gotchas:** the default of the test's `Share` stays `oldest_first`, which the replay's alone runs take.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

@@ -58,9 +58,85 @@ struct Prices {
     static size_t row_class(size_t extent) { return extent <= 1 ? 0 : (std::min<size_t>(extent, 512) + 63) / 64; }
 };
 
+// The share rules the replay measures against the server's, a rule that orders the ready prompts or one that gives each a part (docs/SERVER.md, Prompt shares).
+// `part` is the oldest's part or floor, `age` and `wait_ms` least remaining's aging and idle bound, and `short_rows` what today's order reads first.
+struct Share {
+    enum class Rule { today, oldest_first, oldest_keeps, equal, least_remaining, least_remaining_floor, least_attained };
+    Rule rule = Rule::oldest_first;
+    double part = 0.75;
+    double age = 0;
+    double wait_ms = 10000;
+    size_t short_rows = 0;
+};
+// Each ready prompt's part of prompt time under a rule that divides it, by index into `p` in arrival order; empty for a rule that orders.
+std::vector<double> share_parts(const Share& s, const std::vector<server::ReadyPrompt>& p) {
+    using R = Share::Rule;
+    if (s.rule != R::oldest_keeps && s.rule != R::equal && s.rule != R::least_remaining_floor) return {};
+    std::vector<double> parts(p.size(), 0.0);
+    if (p.size() == 1) parts[0] = 1;
+    if (p.size() < 2) return parts;
+    if (s.rule == R::equal) {
+        std::fill(parts.begin(), parts.end(), 1.0 / (double)p.size());
+        return parts;
+    }
+    size_t other = 1;
+    if (s.rule == R::least_remaining_floor)
+        for (size_t i = 2; i < p.size(); ++i)
+            if (p[i].remaining_ms < p[other].remaining_ms) other = i;
+    parts[0] = s.part;
+    parts[other] = 1 - s.part;
+    return parts;
+}
+// The prompt the next chunk goes to, an index into `p` (in arrival order): by the rule's order, or under a rule that divides, the largest credit (charge_share), the oldest of equals.
+size_t next_prompt(const Share& s, const std::vector<server::ReadyPrompt>& p, const std::vector<double>& credit) {
+    using R = Share::Rule;
+    if (p.empty()) return 0;
+    const auto least = [&](auto key) {
+        size_t best = 0;
+        for (size_t i = 1; i < p.size(); ++i)
+            if (key(i) < key(best)) best = i;
+        return best;
+    };
+    switch (s.rule) {
+    case R::today:
+        for (size_t i = 0; i < p.size(); ++i)
+            if (p[i].remaining_rows <= s.short_rows) return i;
+        return 0;
+    case R::oldest_first:
+        return 0;
+    case R::least_remaining: {
+        if (s.age == 0) return server::next_prompt(p, s.wait_ms);
+        size_t idle = p.size();
+        for (size_t i = 0; i < p.size(); ++i)
+            if (p[i].idle_ms >= s.wait_ms && (idle == p.size() || p[i].idle_ms > p[idle].idle_ms)) idle = i;
+        if (idle < p.size()) return idle;
+        return least([&](size_t i) { return p[i].remaining_ms - s.age * p[i].idle_ms; });
+    }
+    case R::least_attained:
+        return least([&](size_t i) { return p[i].attained_ms; });
+    default: {
+        // The largest credit among the prompts the rule gives a part, so one it gives none is never read by a rounding of the others' credits.
+        const std::vector<double> parts = share_parts(s, p);
+        const auto of = [&](size_t i) { return i < credit.size() ? credit[i] : 0.0; };
+        size_t best = p.size();
+        for (size_t i = 0; i < p.size(); ++i)
+            if (parts[i] > 0 && (best == p.size() || of(i) > of(best))) best = i;
+        return best < p.size() ? best : 0;
+    }
+    }
+}
+// A chunk of `ms` given to prompt `served`: under a rule that divides, every ready prompt's credit grows by its part of it and the served one's falls by all of it.
+void charge_share(const Share& s, const std::vector<server::ReadyPrompt>& p, std::vector<double>& credit, size_t served, double ms) {
+    const std::vector<double> parts = share_parts(s, p);
+    if (parts.empty()) return;
+    credit.resize(p.size(), 0.0);
+    for (size_t i = 0; i < p.size(); ++i) credit[i] += parts[i] * ms;
+    credit[served] -= ms;
+}
+
 // A replay's rule (docs/SERVER.md, The service rule) and what it measures: the share rule, the reply objective, the decode columns, each stage's price table and each prompt's credit.
 struct Service {
-    server::Share share{server::Share::Rule::least_remaining, 0.75, 0, server::kPromptWaitMs};
+    Share share{Share::Rule::least_remaining, 0.75, 0, server::kPromptWaitMs};
     double rate = server::kReplyTokensPerSecond;
     size_t met = 0, unmet = 0;   // passes formed while replies and prompt work both waited, by whether the objective left a chunk room
     size_t columns = 16;
@@ -966,7 +1042,7 @@ struct Sim {
                 while (!views.empty() && budget) {
                     std::vector<double> credit;
                     for (const Req* r : prompts) credit.push_back(v.credit[r->id]);
-                    const size_t i = server::next_prompt(v.share, views, credit);
+                    const size_t i = next_prompt(v.share, views, credit);
                     Req& r = *prompts[i];
                     const bool continued = !r.in.empty();
                     // A prompt in flight continues only in a pass of its own.
@@ -999,7 +1075,7 @@ struct Sim {
                     const double ms = service ? stage_ms(one) : (double)n;
                     r.attained += ms;
                     ++r.chunks;
-                    server::charge_share(v.share, views, credit, i, ms);
+                    charge_share(v.share, views, credit, i, ms);
                     for (size_t j = 0; j < prompts.size(); ++j) v.credit[prompts[j]->id] = credit.empty() ? 0.0 : credit[j];
                     v.chunk_rows += n;
                     continued_passes += continued;
@@ -2304,29 +2380,30 @@ void service_by_hand() {
 
     // The share rules over three ready prompts in arrival order: an old long one, a newer short one and a newest middle one.
     std::vector<server::ReadyPrompt> p{{9000, 0, 500, 150000}, {300, 0, 0, 327}, {3000, 0, 0, 3334}};
-    using R = server::Share::Rule;
-    const auto pick = [&](server::Share s, const std::vector<double>& credit = {}) { return server::next_prompt(s, p, credit); };
+    using R = Share::Rule;
+    const auto pick = [&](Share s, const std::vector<double>& credit = {}) { return next_prompt(s, p, credit); };
     require(pick({R::oldest_first}) == 0, "oldest first did not take the oldest");
-    server::Share today{R::today};
+    Share today{R::today};
     today.short_rows = 128;
     require(pick(today) == 0, "today's rule read a prompt past its short rows ahead of the oldest");
     today.short_rows = 512;
     require(pick(today) == 1, "today's rule did not read the short prompt first");
     require(pick({R::least_remaining}) == 1, "least remaining did not take the least work left");
-    server::Share aged{R::least_remaining};
+    Share aged{R::least_remaining};
     aged.age = 1;
     p[2].idle_ms = 2800;
     require(pick(aged) == 2, "least remaining with aging did not move a prompt that waited ahead");
     p[0].idle_ms = 10000;
     require(pick(aged) == 0, "a prompt idle for the bound did not go first");
+    require(server::next_prompt(p, 10000) == 0 && server::next_prompt(p, 10001) == 1, "the server's rule did not put a prompt idle for the bound first, or the least remaining first below it");
     p[0].idle_ms = p[2].idle_ms = 0;
     require(pick({R::least_attained}) == 1, "least attained did not take the first that had none, the oldest of equals");
     // A rule that divides gives each its part over many chunks of equal time, a chunk at a time.
-    const auto parts = [&](server::Share s) {
+    const auto parts = [&](Share s) {
         std::vector<double> credit(p.size(), 0.0), got(p.size(), 0.0);
         for (int c = 0; c < 400; ++c) {
-            const size_t i = server::next_prompt(s, p, credit);
-            server::charge_share(s, p, credit, i, 1.0);
+            const size_t i = next_prompt(s, p, credit);
+            charge_share(s, p, credit, i, 1.0);
             got[i] += 1.0;
         }
         for (double& g : got) g /= 400.0;
@@ -2336,7 +2413,7 @@ void service_by_hand() {
     require(std::fabs(keeps[0] - 0.75) < 0.01 && std::fabs(keeps[1] - 0.25) < 0.01 && keeps[2] == 0, "the oldest did not keep its part, the next in arrival order the rest");
     require(std::fabs(equal[0] - 1.0 / 3) < 0.01 && std::fabs(equal[2] - 1.0 / 3) < 0.01, "equal shares were not equal");
     require(std::fabs(floor[0] - 0.25) < 0.01 && std::fabs(floor[1] - 0.75) < 0.01 && floor[2] == 0, "the oldest's floor was not kept, the least remaining of the others taking the rest");
-    require(server::share_parts({R::oldest_keeps, 0.75}, {p[2]}) == std::vector<double>{1.0} && server::share_parts({R::least_remaining}, p).empty(), "a lone prompt did not take all the time, or an ordering rule divided it");
+    require(share_parts({R::oldest_keeps, 0.75}, {p[2]}) == std::vector<double>{1.0} && share_parts({R::least_remaining}, p).empty(), "a lone prompt did not take all the time, or an ordering rule divided it");
 }
 
 // A request of a load: when it arrives, or the request it follows and the client's time after that one ends, its prompt, the history its first admission forks and the tokens it generates.
@@ -2454,12 +2531,12 @@ double percentile(std::vector<double> v, double q) {
 // The candidate share rules A0 to A7 as the replay names them (docs/SERVER.md, Prompt shares).
 struct Candidate {
     std::string name;
-    server::Share share;
+    Share share;
 };
 std::vector<Candidate> candidates(size_t ubatch) {
-    using R = server::Share::Rule;
+    using R = Share::Rule;
     std::vector<Candidate> c;
-    server::Share today{R::today};
+    Share today{R::today};
     today.short_rows = ubatch / 4;
     c.push_back({"A0", today});
     c.push_back({"A1", {R::oldest_first}});
@@ -2468,7 +2545,7 @@ std::vector<Candidate> candidates(size_t ubatch) {
     c.push_back({"A4", {R::equal}});
     for (const double k : {1.0, 2.0, 4.0, 0.0})
         for (const double wait_s : {5.0, 10.0, 30.0}) {
-            server::Share s{R::least_remaining};
+            Share s{R::least_remaining};
             s.age = k > 0 ? 1.0 / k : 0.0;
             s.wait_ms = wait_s * 1000;
             c.push_back({"A5(k=" + (k > 0 ? std::to_string((int)k) : std::string("inf")) + ",W=" + std::to_string((int)wait_s) + "s)", s});
@@ -2709,7 +2786,7 @@ int replay_main(int argc, char** argv) {
             const auto it = alone.find(key);
             if (it != alone.end()) return it->second;
             Service one = rule;
-            one.share = server::Share{};
+            one.share = Share{};
             const Outcome o = replay(Load{"alone", {{0, prompt, base, 1}}}, b, one);
             const double ms = o.done.empty() ? 0.0 : o.done[0].first_at - o.done[0].arrived;
             alone[key] = ms;
@@ -2792,7 +2869,7 @@ void replay_smoke() {
     Service rule;
     const Load load{"smoke", {{0, 1000, 0, 400}, {500, 20000, 0, 50}, {1500, 327, 0, 20}, {1500, 3334, 0, 20}}};
     double ttft[3] = {0, 0, 0};
-    const server::Share rules[] = {{server::Share::Rule::today}, {server::Share::Rule::oldest_first}, {server::Share::Rule::least_remaining}};
+    const Share rules[] = {{Share::Rule::today}, {Share::Rule::oldest_first}, {Share::Rule::least_remaining}};
     for (size_t i = 0; i < 3; ++i) {
         Service r = rule;
         r.share = rules[i];

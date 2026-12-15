@@ -802,79 +802,15 @@ struct ReadyPrompt {
     double remaining_ms = 0, idle_ms = 0, attained_ms = 0;
     size_t remaining_rows = 0;
 };
-// How prompt time is divided among the ready prompts: a rule that orders them or one that gives each a part (docs/SERVER.md, Prompt shares).
-// `part` is the oldest's part or floor, `age` and `wait_ms` least remaining's aging and idle bound, and `short_rows` what today's order reads first.
-struct Share {
-    enum class Rule { today, oldest_first, oldest_keeps, equal, least_remaining, least_remaining_floor, least_attained };
-    Rule rule = Rule::oldest_first;
-    double part = 0.75;
-    double age = 0;
-    double wait_ms = 10000;
-    size_t short_rows = 0;
-};
-// Each ready prompt's part of prompt time under a rule that divides it, by index into `p` in arrival order; empty for a rule that orders.
-inline std::vector<double> share_parts(const Share& s, const std::vector<ReadyPrompt>& p) {
-    using R = Share::Rule;
-    if (s.rule != R::oldest_keeps && s.rule != R::equal && s.rule != R::least_remaining_floor) return {};
-    std::vector<double> parts(p.size(), 0.0);
-    if (p.size() == 1) parts[0] = 1;
-    if (p.size() < 2) return parts;
-    if (s.rule == R::equal) {
-        std::fill(parts.begin(), parts.end(), 1.0 / (double)p.size());
-        return parts;
-    }
-    size_t other = 1;
-    if (s.rule == R::least_remaining_floor)
-        for (size_t i = 2; i < p.size(); ++i)
-            if (p[i].remaining_ms < p[other].remaining_ms) other = i;
-    parts[0] = s.part;
-    parts[other] = 1 - s.part;
-    return parts;
-}
-// The prompt the next chunk goes to, an index into `p` (in arrival order): by the rule's order, or under a rule that divides, the largest credit (charge_share), the oldest of equals.
-inline size_t next_prompt(const Share& s, const std::vector<ReadyPrompt>& p, const std::vector<double>& credit) {
-    using R = Share::Rule;
-    if (p.empty()) return 0;
-    const auto least = [&](auto key) {
-        size_t best = 0;
-        for (size_t i = 1; i < p.size(); ++i)
-            if (key(i) < key(best)) best = i;
-        return best;
-    };
-    switch (s.rule) {
-    case R::today:
-        for (size_t i = 0; i < p.size(); ++i)
-            if (p[i].remaining_rows <= s.short_rows) return i;
-        return 0;
-    case R::oldest_first:
-        return 0;
-    case R::least_remaining: {
-        size_t idle = p.size();
-        for (size_t i = 0; i < p.size(); ++i)
-            if (p[i].idle_ms >= s.wait_ms && (idle == p.size() || p[i].idle_ms > p[idle].idle_ms)) idle = i;
-        if (idle < p.size()) return idle;
-        return least([&](size_t i) { return p[i].remaining_ms - s.age * p[i].idle_ms; });
-    }
-    case R::least_attained:
-        return least([&](size_t i) { return p[i].attained_ms; });
-    default: {
-        // The largest credit among the prompts the rule gives a part, so one it gives none is never read by a rounding of the others' credits.
-        const std::vector<double> parts = share_parts(s, p);
-        const auto of = [&](size_t i) { return i < credit.size() ? credit[i] : 0.0; };
-        size_t best = p.size();
-        for (size_t i = 0; i < p.size(); ++i)
-            if (parts[i] > 0 && (best == p.size() || of(i) > of(best))) best = i;
-        return best < p.size() ? best : 0;
-    }
-    }
-}
-// A chunk of `ms` given to prompt `served`: under a rule that divides, every ready prompt's credit grows by its part of it and the served one's falls by all of it.
-inline void charge_share(const Share& s, const std::vector<ReadyPrompt>& p, std::vector<double>& credit, size_t served, double ms) {
-    const std::vector<double> parts = share_parts(s, p);
-    if (parts.empty()) return;
-    credit.resize(p.size(), 0.0);
-    for (size_t i = 0; i < p.size(); ++i) credit[i] += parts[i] * ms;
-    credit[served] -= ms;
+// The prompt the next chunk goes to, an index into `p` (in arrival order): the least remaining time, but a prompt ready without rows for `wait_ms` first, the longest idle of those (docs/SERVER.md, Prompt shares).
+inline size_t next_prompt(const std::vector<ReadyPrompt>& p, double wait_ms) {
+    size_t idle = p.size(), best = 0;
+    for (size_t i = 0; i < p.size(); ++i)
+        if (p[i].idle_ms >= wait_ms && (idle == p.size() || p[i].idle_ms > p[idle].idle_ms)) idle = i;
+    if (idle < p.size()) return idle;
+    for (size_t i = 1; i < p.size(); ++i)
+        if (p[i].remaining_ms < p[best].remaining_ms) best = i;
+    return best;
 }
 
 // The logits rows of a context reserved for passes, a region of `per_pass` rows a pass slot, so a pass's rows are its slot's however the passes in flight retire.

@@ -326,8 +326,9 @@ The disk's work takes only what nothing waits on (`Scheduler::write_turn`): a tu
 
 ### Prompt shares
 
-A share rule divides prompt time among the ready prompts, which `next_prompt` picks by from what each has left at the table's prices, how long it has waited without rows and the time it has had (`ReadyPrompt`, `Share`).
-The server reads the least priced work left first, and any prompt without rows for `kPromptWaitMs` (10 s) first of all, the earliest admitted of equals, the rule the replays below chose (docs/STATUS.md, the serving rework).
+A share rule divides prompt time among the ready prompts by what each has left at the table's prices, how long it has waited without rows and the time it has had (`ReadyPrompt`).
+The server's rule, `next_prompt`, reads the least priced work left first, and any prompt without rows for `kPromptWaitMs` (10 s) first of all, the earliest admitted of equals, the rule the replays below chose (docs/STATUS.md, the serving rework).
+The other rules are candidates of the replay alone, kept in `tests/server_passes.cpp` (`Share`), whose least remaining without aging runs the server's `next_prompt`.
 An ordering rule takes the first by its order: today's order (a prompt of at most a quarter of a ubatch left first, else the oldest), the oldest first, the least priced work left first with any prompt idle for a bound first and waiting weighed against work, or the least time had first.
 A dividing rule gives each prompt a part of the time (the oldest a fixed part and the next in arrival order the rest, equal parts, or the oldest a floor and the least remaining of the others the rest) as credit over the chunks given (`charge_share`), the next chunk going to the largest credit among the prompts given a part.
 

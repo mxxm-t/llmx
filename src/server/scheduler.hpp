@@ -1148,10 +1148,8 @@ private:
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
             views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), 0.0, left});
         }
-        Share share{Share::Rule::least_remaining};
-        share.wait_ms = kPromptWaitMs;
         while (!views.empty()) {
-            const size_t i = next_prompt(share, views, {});
+            const size_t i = next_prompt(views, kPromptWaitMs);
             // With the objective unmet a prompt takes a chunk only once the wait bound makes it due, but the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
             // A prompt longer than a pass cannot run whole, so it is never quick.
             const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (cost[i] == 0 || quick_prompt(cost[i], p.replies_ms)) &&

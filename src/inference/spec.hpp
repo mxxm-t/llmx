@@ -195,11 +195,11 @@ private:
     std::vector<Model::DraftAsk> batch_;
 };
 
-// A draft model (docs/SPECULATIVE.md, step 6): a model of its own sharing the target's tokenizer, drafting greedily, ties to the lowest id, on its own history, which follows the one it is given.
+// A draft model (docs/SPECULATIVE.md, step 6): a model of its own sharing the target's tokenizer, drafting greedily, ties to the lowest id and never the end token `end`, on its own history, which follows the one it is given.
 // A draft takes that history back to what it shares with the given one, feeds the rest in one pass (keeping the state there on a model that keeps one), then drafts a token a step.
 class DraftModel final : public Proposer {
 public:
-    explicit DraftModel(Model& model, bool after_lookup = false) : model_(model), after_lookup_(after_lookup) {}
+    DraftModel(Model& model, int32_t end, bool after_lookup) : model_(model), after_lookup_(after_lookup), end_(end >= 0 ? (size_t)end : SIZE_MAX) {}
     void draft(Sequence* seq, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const ImageRows& = {}) override {
         out.clear();
         if (seq) throw std::logic_error("inference: a draft model drafts for one history, not a sequence of another model");
@@ -224,7 +224,7 @@ public:
         fed_ = h;
         if (model_.keeps_state()) model_.keep();
         for (;;) {
-            const uint32_t d = (uint32_t)(std::max_element(logits, logits + n_vocab) - logits);
+            const uint32_t d = (uint32_t)infer::detail::argmax(logits, n_vocab, end_);
             out.push_back(d);
             if (out.size() == k) return;
             logits = model_.step((int)d);
@@ -237,6 +237,7 @@ public:
 private:
     Model& model_;
     const bool after_lookup_;
+    const size_t end_;            // the end token its picks pass over, SIZE_MAX for none
     std::vector<uint32_t> fed_;   // the tokens the model's history holds
 };
 

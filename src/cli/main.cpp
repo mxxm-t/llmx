@@ -1058,7 +1058,7 @@ void Drafts::attach(const infer::LoadedModel& loaded, const ExecOptions& exec, b
     own.chat_template_file.clear();
     own.lookup_storage = infer::LookupStorage::automatic;
     beside = open_model(file, own, progress, exec.threads, infer::spec::kVerifyRows, 0, false, nullptr, 0, 0, false, 1, 0, false, {}, loaded.backends);
-    proposer = std::make_unique<infer::spec::DraftModel>(*beside->model, lookup_first);
+    proposer = std::make_unique<infer::spec::DraftModel>(*beside->model, loaded.tok ? loaded.tok->eos_id : -1, lookup_first);
 }
 
 // The history a prompt's command holds, which the fit budgets in place of the context (PlacementRequest::histories): the text's tokens, raw or in the chat template, encoded into `ids`, and `more` after them.

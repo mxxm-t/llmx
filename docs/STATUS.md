@@ -83,6 +83,16 @@
 - **Left.** Run the affected checks on the landing stack.
 - **Gotchas.** Only the test writes this marker. The runtime does not change.
 
+## A draft model passes over the end token (2026-12-15, branch fix/draft-model-end-token on main 72669f0f1; issue 1366)
+
+- **Goal:** the model as its own draft model keeps every draft at temperature 0, which `tests/qwen35.py` `check_kept_drafts` over 600 tokens (PR 1049) failed 4 of 6 runs on Vulkan and on main.
+- **Done:** the cause is not a verify's numerics: `spec::DraftModel` drafted the raw argmax, so where the end token leads a row (row 359 of the Hv = 3 Hk fixture's 600-token greedy run, 0.757252 over 0.578701 on the CPU and on an MI50) it drafted the end token that `--ignore-eos` masks, and the verify refused it; whether a draft covered that row followed the rests, so runs differed, the CPU too (1 of 3 runs at 16 drafts, measured on main a974a1254).
+  On an MI50 under Vulkan, verify-shaped passes of 2, 4, 5, 8 and 9 rows at every offset give logits bit-identical to one-row steps at all 635 rows of that run (measured with a probe build of main).
+  The draft model's argmax is now the sampler's (`infer::detail::argmax`), passing over the target tokenizer's end token, since a pick of the end token ends the reply whatever was drafted; `check_masked_end_drafts` makes the end token lead the first drafted row and fails on main at the first verify for every draft count.
+- **Checked** (fix built at 5da13fb46 plus this commit's one-line call, against main a974a1254's binary): `check_masked_end_drafts` fails on main and passes on the fix on the CPU and on an MI50 under Vulkan; PR 1049's 600-token `check_kept_drafts` passes on the fix on both and fails on main on the CPU at 8 drafts; the `qwen35` component with that check passes 10 of 10 runs on four MI50s; Qwen3-0.6B Q8_0 greedy ids over 256 tokens equal main's on the CPU and under Vulkan, by default and with `--kernels generic`, and with the model as its own drafter; CTest 128 of 128 under Vulkan; `docs` and `dead-code` pass.
+- **Left:** the Radeon VII check at landing (no device code changes); the embedded and device-fed chains still draft the end token (issue 1387), which wastes verify rows but changes no output and no check asserts against it.
+- **Gotchas:** the prompt path differs from decode steps in bits at every row on Vulkan by design (row classes), with no top-1 change over this run, so a drafter fed through it is right by construction only up to such rounding.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

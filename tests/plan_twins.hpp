@@ -86,6 +86,23 @@ inline Floats product(Backend& g, uint32_t type, size_t nin, size_t nout, size_t
     g.matmul(weight, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, {run, 1}, dt);
     return read(g, *y, nout * rows);
 }
+// One column's group of Q8_0 projections on two own inputs, `nout` summed rows in equal parts: two calls one an input, three a run of four and one, four two runs of four (Backend::matmul_group).
+inline Floats pairs(Backend& g, size_t nin, size_t nout, size_t calls, Dtype dt) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t n = calls == 2 ? 2 : calls == 3 ? 5 : 8, rows = nout / n, bytes = quant::row_bytes(q8, nin, rows);
+    if (calls < 2 || calls > 4 || rows * n != nout || bytes % 4) return {};
+    const BufferPtr w = held(g, matrix(q8, nin, nout, 531)), x = held(g, row_classes::values(2 * nin, 532)), y = g.alloc(nout * 4);
+    const auto p = [&](size_t i, size_t in) {
+        Projection q{{q8, {w.get(), i * bytes / 4}}, {y.get(), i * rows}, rows};
+        q.in = {x.get(), in * nin};
+        return q;
+    };
+    const RowRun run[1] = {{1, 1}};
+    if (calls == 2) g.matmul_group({p(0, 0), p(1, 1)}, {x.get(), 0}, nin, 1, {run, 1}, dt);
+    else if (calls == 3) g.matmul_group({p(0, 0), p(1, 0), p(2, 0), p(3, 0), p(4, 1)}, {x.get(), 0}, nin, 1, {run, 1}, dt);
+    else g.matmul_group({p(0, 0), p(1, 0), p(2, 0), p(3, 0), p(4, 1), p(5, 1), p(6, 1), p(7, 1)}, {x.get(), 0}, nin, 1, {run, 1}, dt);
+    return read(g, *y, nout);
+}
 // A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
 // The router favours 24 experts of the first row by steps of 0.17, and every value of the router and the row gate is a bf16 one.
 inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark) {
@@ -747,6 +764,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
         case Op::query_norm: return normed_mixes(g, rows, nin, nout, c.cols);
         case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
+        case Op::rows_pair: return pairs(g, nin, nout, c.cols, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::tile_mix: return c.cols == 1 || c.cols == 3 ? tile_mixes(g, rows, nin, nout, c.cols) : Floats{};
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
@@ -759,7 +777,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
 }
 
 // The rows whose call launches one of their own kernels in place of each, by outputs, rows or the twin the next product reads: dense_columns' chunked builds, the exact column builds, and the held norm's and gate mix's twin builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0"};
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
 // A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.

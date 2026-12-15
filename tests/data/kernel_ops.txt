@@ -43,6 +43,7 @@ op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary 
 op | conv_ring | A ring convolution with its pending sum, the mix after it or a long view | rows=longest view, nin=channels, nout=mix queries, cols=views
 op | group_sum | A tensor group's striped sum with the next entry norm | rows=rows, nin=width, cols=members
 op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them | rows=rows, nin=rank, nout=item width, cols=items
+op | rows_pair | One column's Q8_0 calls of a group in one launch, a call up to three projections of one input | nin=input width, nout=summed output rows, cols=calls
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -132,6 +133,9 @@ pick | vec_g4 | 4 heads a block that share keys
 pick | q8_walk | four or eight output rows a wave, each read in 2, 3 or 5 passes
 pick | q8_held | one output row a wave, every load of its 2 to 9 spans of blocks issued at once
 pick | q8_paired | the two halves of a 64-lane wave each give one output row
+pick | q8_held_pair | two calls of a held build in one launch, the grid's y the call
+pick | q8_held_list | three or four calls of a held build in one launch, each call's blocks one after another
+pick | q8_pair16 | two calls of the 16-bit one-row build or its walk in one launch, the grid's y the call
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
@@ -220,8 +224,6 @@ base | Matrix products | scores given token ids against the output matrix | llmx
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
 form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
-form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}
-form | Matrix products | two calls of one input row of 16-bit Q8_0 in one launch | llmx_q8_0_rows16_1_pair llmx_q8_0_rows16_1_walk{2,3,5}_pair
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
 base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge

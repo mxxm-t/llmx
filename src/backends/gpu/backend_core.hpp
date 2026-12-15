@@ -1628,7 +1628,7 @@ public:
         const TwinKernels& rk = row_form(tk, nin, int8);
         size_t total = 0;
         for (size_t i = 0; i < n; ++i) total += p[i].rows;
-        const auto [build, per] = calls == 2 ? pair_build(rk, form, nin, total) : list_build(rk, form, nin, total);
+        const auto [build, per, rule] = calls_build(rk, form, nin, total, calls);
         if (build == kKernels) return false;
         const TwinMap map = twin_map(all, 1, nin);
         if (inputs == 3)
@@ -1673,7 +1673,7 @@ public:
                 blocks += (unsigned)((l.c[c].total + per - 1) / per);
             }
             for (size_t c = calls; c < kListCalls; ++c) l.start[c - 1] = blocks;
-            launch(build, blocks, 1, Args(l, ni, add));
+            launch(took(rule), build, blocks, 1, Args(l, ni, add));
         }
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         for (size_t i = 0; i < n; ++i) forget_written(proj[i].y, proj[i].nout);
@@ -7412,19 +7412,21 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         for (size_t i = 0; i < kHeldSpans - 1; ++i)
             if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, kHeldPush[i], kHeldWalk[i], c.y[0], c.total};
     }
-    // The pair build of one column's `total` summed rows and the rows a block of it takes, kKernels where no pair build holds them.
-    std::pair<Kernel, size_t> pair_build(const TwinKernels& rk, int form, size_t nin, size_t total) {
+    // The pair build (two calls) or list build (three or four) of one column's `total` summed rows under the rows_pair row that takes them, and the rows a block of it takes; kKernels where no row does.
+    // The summed rows' build picks the row's kernel: a held build's spans its pair or list (int16.gpu, LLMX_HELD_PAIR, LLMX_HELD_LIST), the 16-bit row and its walks their pairs (LLMX_PAIR).
+    std::tuple<Kernel, size_t, Ruled> calls_build(const TwinKernels& rk, int form, size_t nin, size_t total, size_t calls) {
         const auto [rb, per] = rows_build(rk, form, nin, 1, total);
+        size_t held = kHeldSpans - 1;
         for (size_t i = 0; i < kHeldSpans - 1; ++i)
-            if (rb.kernel == kHeld[i]) return {kHeldPair[i], per};
-        return {rb.kernel == kRows16x1 ? kRows16x1Pair : rb.kernel == kRows16x1Walk2 ? kRows16x1Walk2Pair : rb.kernel == kRows16x1Walk3 ? kRows16x1Walk3Pair : rb.kernel == kRows16x1Walk5 ? kRows16x1Walk5Pair : kKernels, per};
-    }
-    // The list build of one column's `total` summed rows and the rows a block of it takes: the held builds' (int16.gpu, LLMX_HELD_LIST), kKernels for any other build.
-    std::pair<Kernel, size_t> list_build(const TwinKernels& rk, int form, size_t nin, size_t total) {
-        const auto [rb, per] = rows_build(rk, form, nin, 1, total);
-        for (size_t i = 0; i < kHeldSpans - 1; ++i)
-            if (rb.kernel == kHeld[i]) return {kHeldList[i], per};
-        return {kKernels, per};
+            if (rb.kernel == kHeld[i]) held = i;
+        const Kernel pair16 = rb.kernel == kRows16x1 ? kRows16x1Pair : rb.kernel == kRows16x1Walk2 ? kRows16x1Walk2Pair : rb.kernel == kRows16x1Walk3 ? kRows16x1Walk3Pair : rb.kernel == kRows16x1Walk5 ? kRows16x1Walk5Pair : kKernels;
+        if (held == kHeldSpans - 1 && pair16 == kKernels) return {kKernels, per, Ruled{}};
+        const Ruled r = ask(gpu_plan::Op::rows_pair, kPairRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, calls, (uint32_t)(form ? gpu_plan::kInt8 : 0)});
+        const Kernel k = held == kHeldSpans - 1 ? (r.pick == gpu_plan::Pick::q8_pair16 ? pair16 : kKernels)
+                         : r.pick == gpu_plan::Pick::q8_held_pair ? kHeldPair[held]
+                         : r.pick == gpu_plan::Pick::q8_held_list ? kHeldList[held]
+                                                                  : kKernels;
+        return {k, per, k == kKernels ? Ruled{} : r};
     }
     // Two to six projections of one column in one launch where their summed rows' build has a pair build (int16.gpu, LLMX_PAIR, LLMX_HELD_PAIR): the first `split` and the rest as two calls over the grid's y, the second on twin (qb, db).
     // Every row build keeps the one-row build's bits, so the summed rows choosing the build change no bits; false where no pair build holds the call.
@@ -7432,10 +7434,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                    unsigned long long ni, int add) {
         if (rows != 1 || split > 3 || nproj - split > 3) return false;
         const RowCall a = row_call(proj, split, at, rk, nin), b = row_call(proj + split, nproj - split, at, rk, nin);
-        const auto [pair, per] = pair_build(rk, form, nin, a.total + b.total);
+        const auto [pair, per, rule] = calls_build(rk, form, nin, a.total + b.total, 2);
         if (pair == kKernels) return false;
         int ncols = 1;
-        launch(pair, (unsigned)((std::max(a.total, b.total) + per - 1) / per), 2, Args(a, b, q, d, ni, ncols, add, qb, db));
+        launch(took(rule), pair, (unsigned)((std::max(a.total, b.total) + per - 1) / per), 2, Args(a, b, q, d, ni, ncols, add, qb, db));
         return true;
     }
     // The output rows a block of a one-column or dense row launch takes, R rows a cluster, where MXFP4's one-column 8-bit builds become the quad rows' builds and gpu_shape::kQuadLanes lanes a row by gpu_shape::quad_rows.
@@ -7726,6 +7728,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::q8_held, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2 + 1, kHalf8x1h3 + 1, kHalf8x1h4 + 1, kHalf8x1h5 + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}},
         {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {kHalf8x1p + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {0, 512}},
     };
+    // One column's calls of a group in one launch, a call's columns the calls and its outputs their summed rows: a held build's pair or list in the held rows' boxes, then the 16-bit build's pair.
+    // Every call keeps the bits of its own launch, and the summed rows' build picks the kernel (calls_build); the inputs' twins stay the call site's conditions (inputs_list, rows_pair).
+    static constexpr gpu_plan::Row kPairRows[] = {
+        {gpu_plan::Pick::q8_held_pair, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2Pair + 1, kHalf8x1h3Pair + 1, kHalf8x1h4Pair + 1, kHalf8x1h5Pair + 1, kHalf8x1h6Pair + 1, kHalf8x1h7Pair + 1, kHalf8x1h8Pair + 1, kHalf8x1h9Pair + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}, {}, {2, 2}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_held_pair, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2Pair + 1, kHalf8x1h3Pair + 1, kHalf8x1h4Pair + 1, kHalf8x1h5Pair + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}, {}, {2, 2}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_held_list, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2List + 1, kHalf8x1h3List + 1, kHalf8x1h4List + 1, kHalf8x1h5List + 1, kHalf8x1h6List + 1, kHalf8x1h7List + 1, kHalf8x1h8List + 1, kHalf8x1h9List + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}, {}, {3, kListCalls}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_held_list, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2List + 1, kHalf8x1h3List + 1, kHalf8x1h4List + 1, kHalf8x1h5List + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}, {}, {3, kListCalls}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_pair16, {kQ8T, kAnyT, kAnyT}, {kRows16x1Pair + 1, kRows16x1Walk2Pair + 1, kRows16x1Walk3Pair + 1, kRows16x1Walk5Pair + 1}, 0, gpu_plan::kInt8, 0, {}, {}, {}, {2, 2}},
+    };
     // The same row's stepped builds: two rows a wave from the profile's output count, a step at a time under a wave's blocks and four from q8_decode_four_steps_from blocks, then one row a wave a step at a time.
     // Two rows a wave of the plain build are reached only on a 32-lane wave, as the held builds take its widths on 64; a 32-lane row comes first, as its widths are the narrower.
     static constexpr gpu_plan::Row kStepRows[] = {
@@ -7766,7 +7777,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
         table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
-        table<kTileMixPlan>(gpu_plan::Op::tile_mix, f);
+        table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

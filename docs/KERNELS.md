@@ -413,6 +413,16 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_f32_tile_mix` | one F32 prompt tile launch an item sums both products in one block and writes the mix in place of f and g | F32 weights, rank from 32, item width from 1, items from 1 | exact | all |
 
+### One column's Q8_0 calls of a group in one launch, a call up to three projections of one input (`rows_pair`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_half8_1h2_pair`<br>`llmx_q8_0_half8_1h3_pair`<br>`llmx_q8_0_half8_1h4_pair`<br>`llmx_q8_0_half8_1h5_pair`<br>`llmx_q8_0_half8_1h6_pair`<br>`llmx_q8_0_half8_1h7_pair`<br>`llmx_q8_0_half8_1h8_pair`<br>`llmx_q8_0_half8_1h9_pair` | two calls of a held build in one launch, the grid's y the call | Q8_0 weights, at --dtype int8, input width 1025 to 9216, calls 2, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
+| `llmx_q8_0_half8_1h2_pair`<br>`llmx_q8_0_half8_1h3_pair`<br>`llmx_q8_0_half8_1h4_pair`<br>`llmx_q8_0_half8_1h5_pair` | two calls of a held build in one launch, the grid's y the call | Q8_0 weights, at --dtype int8, input width 513 to 2560, calls 2, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_half8_1h2_list`<br>`llmx_q8_0_half8_1h3_list`<br>`llmx_q8_0_half8_1h4_list`<br>`llmx_q8_0_half8_1h5_list`<br>`llmx_q8_0_half8_1h6_list`<br>`llmx_q8_0_half8_1h7_list`<br>`llmx_q8_0_half8_1h8_list`<br>`llmx_q8_0_half8_1h9_list` | three or four calls of a held build in one launch, each call's blocks one after another | Q8_0 weights, at --dtype int8, input width 1025 to 9216, calls 3 to 4, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
+| `llmx_q8_0_half8_1h2_list`<br>`llmx_q8_0_half8_1h3_list`<br>`llmx_q8_0_half8_1h4_list`<br>`llmx_q8_0_half8_1h5_list` | three or four calls of a held build in one launch, each call's blocks one after another | Q8_0 weights, at --dtype int8, input width 513 to 2560, calls 3 to 4, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_rows16_1_pair`<br>`llmx_q8_0_rows16_1_walk2_pair`<br>`llmx_q8_0_rows16_1_walk3_pair`<br>`llmx_q8_0_rows16_1_walk5_pair` | two calls of the 16-bit one-row build or its walk in one launch, the grid's y the call | Q8_0 weights, not at --dtype int8, calls 2 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -526,8 +536,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_matmul_group_f32` | build | up to three F32 matrices that read one row | all |
 | `llmx_bf16_cols1{,_half}`<br>`llmx_bf16_cols{2,4}{,_wide}` | build | BF16 rows at --dtype bf16 on the tensor cores, by input rows | NVIDIA from sm_80 |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
-| `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}` | build | the same for two calls, or a list of up to four, in one launch | all |
-| `llmx_q8_0_rows16_1_pair`<br>`llmx_q8_0_rows16_1_walk{2,3,5}_pair` | build | two calls of one input row of 16-bit Q8_0 in one launch | all |
 
 ### Rotary positions
 

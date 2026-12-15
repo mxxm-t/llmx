@@ -96,7 +96,7 @@ struct ExecOptions {
     std::string expert_profile;   // the routing profile whose most picked experts those slots hold from the load; empty takes the model's own `.routes` where it has one
     infer::RouteHook routes;      // route-profile's counter, which no flag sets
     infer::LoadMode load_mode{};  // how weights are read; the default is the loader's first mode
-    bool generic_kernels = false; // --kernels generic: the generic kernels on every device in place of its kernel set
+    bool generic_kernels = false; // --kernels generic: the generic kernels on every device in place of the kernel plan's faster kernels
     bool relaxed_numerics = false; // --numerics relaxed: permit reordered prompt tiles with their own frozen HF budget
     infer::LookupStorage lookup_storage = infer::LookupStorage::automatic; // bounded lookup table storage policy
     bool verbose = false;         // the prompt token count, the thread counts, a split's plan, progress, generate's KV line and perplexity's per-window lines
@@ -2387,8 +2387,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          Auto tries host memory, then device memory, then the file. If all devices use host\n"
             << "                          memory in place, auto tries device first. Independent of --load-mode.\n"
             << "  --load-mode M           How weights are read: auto, mapped or direct (default: " << infer::load_mode_name(defaults.load_mode) << ")\n"
-            << "  --kernels K             default or generic: generic runs the generic kernels on every device in place\n"
-            << "                          of its kernel set, the reference; both give the same bits (default: default)\n"
+            << "  --kernels K             default or generic: generic runs the generic kernels on every device in place of the\n"
+            << "                          kernel plan's faster kernels, the reference; both give the same bits (default: default)\n"
             << "  --numerics WHICH        exact or relaxed: exact (default) keeps the reference sum order bit for bit;\n"
             << "                          relaxed enables reordered prompt tiles with their own frozen HF budget and,\n"
             << "                          on an R9700 under Vulkan, routed Q4_K and all Q6_K prompts on the matrix unit;\n"

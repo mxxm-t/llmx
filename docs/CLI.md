@@ -87,7 +87,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--expert-profile PATH` | `-ep` | the model's own .routes file beside it, if any | Routing profile (llmx route-profile) whose most picked experts of those layers fill their devices' room from the load. | model commands |
 | `--lookup-storage S` | `-lks` | auto | Bounded lookup tables: auto, device, file or host. Device keeps the whole table on the devices, giving up KV room if it must. File reads each pass's rows from the model file. Host holds the whole table in host memory and copies each pass's rows from it. Auto tries host memory, then device memory, then the file. If all devices use host memory in place, auto tries device first. Independent of --load-mode. | model commands |
 | `--load-mode M` | `-lm` | auto | How weights are read: auto, mapped or direct | model commands |
-| `--kernels K` | `-k` | default | default or generic: generic runs the generic kernels on every device in place of its kernel set, the reference; both give the same bits | model commands |
+| `--kernels K` | `-k` | default | default or generic: generic runs the generic kernels on every device in place of the kernel plan's faster kernels, the reference; both give the same bits | model commands |
 | `--numerics WHICH` | `-num` | exact | exact or relaxed: exact (default) keeps the reference sum order bit for bit; relaxed enables reordered prompt tiles with their own frozen HF budget and, on an R9700 under Vulkan, routed Q4_K and all Q6_K prompts on the matrix unit; another Vulkan device has no relaxed path and says so | model commands |
 | `--ctx-size N` | `-c` | serve/perplexity: model context; route-profile: 4096 | `serve`: Tokens one request may hold, prompt and reply, at most the model's context; `perplexity`: Window tokens; `route-profile`: Tokens a window, each read from an empty history | `serve`, `perplexity`, `route-profile` |
 
@@ -1022,7 +1022,7 @@ A draft model beside the model (`--drafter`) keeps its own.
 
 ## Kernels and numerics (`--kernels`, `--numerics`)
 
-`--kernels default|generic`: by default each device runs its kernel set where it has one (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels elsewhere.
+`--kernels default|generic`: by default each device runs the faster kernels of the kernel plan's rows that give the generic kernels' bits (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels for every call no row holds ([KERNELS](KERNELS.md)).
 `generic` runs the generic kernels and the file's weight layouts on every device, the reference.
 Both give the same bits; a fallback other than a shape the set leaves to the generic kernels is reported once on stderr (`docs/src/backends-rocm.md`).
 

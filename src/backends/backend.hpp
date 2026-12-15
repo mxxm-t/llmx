@@ -996,7 +996,7 @@ public:
     // While on, the ops recorded need not run in order, the caller's promise that none of them reads or writes what another writes; turned off, everything recorded before runs before what follows.
     // A rerun of many independent state layers records them so (docs/SPECULATIVE.md, section 7); a backend that computes as it records ignores it.
     virtual void unordered(bool on) { (void)on; }
-    // Whether a device runs the generic kernels and the file's weight layouts in place of its kernel set (--kernels generic), the reference path; a set gives its bits.
+    // Whether a device runs the generic kernels and the file's weight layouts in place of the kernel plan's faster kernels (--kernels generic), the reference path; a plan row gives its bits.
     virtual void generic_kernels(bool on) { (void)on; }
     // Whether a device may run reordered prompt tiles and attention lanes with their own frozen HF budget (--numerics relaxed); default exact keeps the exact sum order.
     virtual void relaxed_numerics(bool on) { (void)on; }

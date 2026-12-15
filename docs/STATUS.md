@@ -428,6 +428,13 @@
 - **Gates:** backend-rocm on an MI50 and on the R9700 under Windows, `timing` alone, repeated; `docs` and `dead-code`. Tests only, so no inference gate.
   `timing` passed 3 of 3 on one MI50 at 46c1ecbce (the reading is not coarse there) and, rebased on main deb35dcc5, 2 of 2 on one R9700 (gfx1201, Windows, HIP), where the full run fails only main's `rows_pair:4` (issue 1508); `docs` and `dead-code` pass at 4d57fc541.
 
+## CLI/server load path, step 3: the server's start in server/ (2026-12-15, branch refactor/server-prepare on refactor/spec-attach, issue 1347)
+- **Goal:** the checks and defaults of a server's start live in the server, the CLI keeping flags, listener and printing (structure review issue 1347, UPPER-2).
+- **Done:** `server::prepare` in `server/api.hpp` takes the start from the CLI's `serve_loaded`, with `vision_identity`; `server::serve` takes the host cache `prepare` set, the one default. The tensor-group refusals are `infer::tensor_group_refusal` in `inference/load.hpp`, which the CLI throws as a usage error (UPPER-12). No output byte changes.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** the disk tier's default directory is the CLI's (hub paths), passed as a function so it is asked at the same point as before.
+
 ## CLI/server load path, step 2: drafting set up in inference (2026-12-15, branch refactor/spec-attach on refactor/load-shape, issue 1347)
 - **Goal:** the choice of proposer, the draft model's load and the verify's rows live in inference, the CLI parsing the flags alone (structure review issue 1347, UPPER-3).
 - **Done:** `infer::spec::Drafts` in the new `src/inference/drafts.hpp` holds what `--drafter` and `--draft-max` ask, its mark and logits rows, the load shape of one drafting sequence and `attach`, which picks the embedded drafter or the draft model and refuses a draft model for a server. The CLI keeps `drafts_flag`, `check_drafts` and `attach_drafts`, whose opener loads a draft model with the CLI's display. No output byte changes.

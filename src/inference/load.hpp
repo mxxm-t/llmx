@@ -1070,6 +1070,22 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, options, report, mode, directory);
 }
 
+// What refuses `width` devices a tensor group over the device `specs` and `shares` layer shares (docs/TENSOR-SPLIT.md, section 4.6), empty where they form groups.
+// The groups are whole, at most backend::kMaxTensorWidth devices of one kind each, and a share list, where given, has one share a group.
+inline std::string tensor_group_refusal(size_t width, const std::vector<std::string>& specs, size_t shares) {
+    if (width == 1) return {};
+    const std::string flag = "--tensor-width " + std::to_string(width);
+    if (width > backend::kMaxTensorWidth) return flag + ": at most " + std::to_string(backend::kMaxTensorWidth) + " devices a group; list more devices to form stages";
+    if (specs.size() % width) return flag + " needs a device list of whole groups: " + std::to_string(specs.size()) + " devices listed";
+    if (shares && shares != specs.size() / width)
+        return "--layer-shares gives one share a group: " + std::to_string(specs.size() / width) + " groups, " + std::to_string(shares) + " shares";
+    const auto kind = [](const std::string& spec) { return spec.substr(0, spec.find(':')); };
+    for (size_t g = 0; g < specs.size(); g += width)
+        for (size_t m = g + 1; m < g + width; ++m)
+            if (kind(specs[m]) != kind(specs[g])) return flag + ": " + specs[g] + " and " + specs[m] + " cannot form a group";
+    return {};
+}
+
 // What a command asks a load to hold beside its devices and flags, by name (docs/src/inference-load.md, LoadShape).
 struct LoadShape {
     size_t logit_rows = 0;    // logits rows a pass keeps (PlacementRequest::logit_rows)

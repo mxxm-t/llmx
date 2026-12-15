@@ -599,10 +599,6 @@ std::vector<int> layer_shares(const std::string& value) {
     return shares;
 }
 
-// A device spec's kind: cpu, or the backend before its index.
-std::string kind_of(const std::string& spec) { return spec.substr(0, spec.find(':')); }
-
-// --tensor-width over the listed devices (docs/TENSOR-SPLIT.md, section 4.6), refused as the command line gives it: whole groups of at most backend::kMaxTensorWidth devices of one kind, and one layer share a group.
 // Each group's devices with their PCI roots on stderr, and infer::one_root_order's order where it finds one and no backend times its groups (docs/TENSOR-SPLIT.md, section 4.5).
 void report_groups(const std::vector<std::string>& specs, const std::vector<backend::BackendPtr>& backends, size_t w) {
     std::vector<std::string> roots;
@@ -620,21 +616,6 @@ void report_groups(const std::vector<std::string>& specs, const std::vector<back
     std::string order;
     for (size_t d : infer::one_root_order(roots, w)) order += (order.empty() ? "" : ",") + specs[d];
     if (!order.empty()) std::fprintf(stderr, "tensor groups: --device %s puts every group under one root\n", order.c_str());
-}
-
-void tensor_groups(const ExecOptions& exec, const std::vector<std::string>& specs) {
-    const size_t w = (size_t)exec.tensor_width;
-    if (w == 1) return;
-    const std::string flag = "--tensor-width " + std::to_string(w);
-    if (w > backend::kMaxTensorWidth)
-        throw UsageError(flag + ": at most " + std::to_string(backend::kMaxTensorWidth) + " devices a group; list more devices to form stages");
-    if (specs.size() % w) throw UsageError(flag + " needs a device list of whole groups: " + std::to_string(specs.size()) + " devices listed");
-    const size_t shares = layer_shares(exec.layer_shares).size();
-    if (shares && shares != specs.size() / w)
-        throw UsageError("--layer-shares gives one share a group: " + std::to_string(specs.size() / w) + " groups, " + std::to_string(shares) + " shares");
-    for (size_t g = 0; g < specs.size(); g += w)
-        for (size_t m = g + 1; m < g + w; ++m)
-            if (kind_of(specs[m]) != kind_of(specs[g])) throw UsageError(flag + ": " + specs[g] + " and " + specs[m] + " cannot form a group");
 }
 
 // The load mode after `flag`, checked as it is read, so an unknown name is refused before any model file is read.
@@ -737,7 +718,8 @@ std::vector<std::string> exec_specs(const ExecOptions& exec) {
     if (exec.yarn_original && !exec.yarn) throw UsageError("--yarn-original-ctx is the length --yarn scales from; give --yarn");
     if (exec.expert_cache && !exec.cpu_moe) throw UsageError("--expert-cache caches the experts on the CPU; give --n-cpu-moe or --cpu-moe");
     const auto specs = backend::device_specs(exec.device);
-    tensor_groups(exec, specs);
+    const std::string refusal = infer::tensor_group_refusal((size_t)exec.tensor_width, specs, layer_shares(exec.layer_shares).size());
+    if (!refusal.empty()) throw UsageError(refusal);
     return specs;
 }
 
@@ -1985,13 +1967,6 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
 
 void serve_loaded(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images, size_t listed, server::Front& front);
 
-// llmx serve: the multi-user server of docs/SERVER.md over one model.
-// The identity an image's digest begins with, the encoder file's SHA-256 (docs/VISION.md, section 5): cached under the disk tier's digests where a disk tier is given, else read once at start.
-std::array<uint8_t, 32> vision_identity(const std::string& path, const server::DiskOptions& disk) {
-    const std::string digest = disk.bytes ? format::cached_file_sha256((std::filesystem::u8path(disk.dir) / "digests").u8string(), path) : format::file_sha256(path);
-    return infer::sha256_bytes({{digest.data(), digest.size()}});
-}
-
 // The keys the server admits, from the flags: auth is on unless --no-auth says otherwise, so a server without a key and without that flag does not start (docs/SERVER.md, Authentication).
 // A bad key is a usage error naming the flag; a key file that cannot be opened fails as a missing model does.
 server::Auth serve_auth(const server::Config& cfg) {
@@ -2009,6 +1984,7 @@ server::Auth serve_auth(const server::Config& cfg) {
     }
 }
 
+// llmx serve: the multi-user server of docs/SERVER.md over one model.
 int cmd_serve(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images) {
     const size_t listed = backend::device_specs(exec.device).size();
     // The flags' own refusals and a model path with nothing there, as the load would refuse it, come before the server listens, so a mistyped line fails at once.
@@ -2054,42 +2030,12 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
     const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
-    // Checkpoints keep recurrent states, so a count above 0 on a model that keeps none would keep nothing.
-    if (cfg.state_checkpoints > 0 && !model.keeps_state()) throw std::runtime_error("--state-checkpoints keeps recurrent states, and the model has no recurrent layers");
-    attach_drafts(drafts, *loaded, exec, true, true);
-    // A template the renderer refuses stops the server before it serves, as it stops chat before a turn.
-    loaded->chat.require();
-    server::Config c = cfg;
-    // The path is UTF-8, as the loader reads it, so the name is read back as UTF-8 rather than in the system code page.
-    c.model_name = std::filesystem::u8path(model_path).filename().u8string();
-    c.dtype = loaded->dtype;
-    c.load_mode = infer::load_mode_name(loaded->times.mode);
-    // A request's limit is at most the model's context, which only the file gives.
-    if (c.ctx_size > (size_t)model.context_length())
-        throw std::runtime_error("--ctx-size " + std::to_string(c.ctx_size) + " is past the model's context of " + std::to_string(model.context_length()) +
-                                 " tokens; the pool shared by every request is --kv-tokens");
-    const size_t limit = server::Scheduler::request_limit(model, c.ctx_size);
-    // Read once the model and its caches are in memory, so the default takes what they leave.
-    const bool host_given = c.host_cache_bytes.has_value();
-    // The donors take what the lookup tables' hot rows leave of the one host budget (infer::host_shares).
-    const size_t rows = model.lookup_store_bytes();
-    c.host_cache_bytes = host_given ? infer::host_shares(c.host_cache_bytes, std::nullopt, rows).donors : server::default_host_cache(model, c.max_seqs, limit);
-    if (c.disk.bytes) {
-        c.disk.model_path = model_path;
-        if (c.disk.dir.empty()) c.disk.dir = (hub::default_cache("--disk-cache-dir") / "kv").u8string();
-        server::check_disk_cache(c.disk, *c.host_cache_bytes);
-    }
-    c.proposer = drafts.proposer.get();
-    c.drafter_sources = drafts.sources;
-    c.draft_max = drafts.draft_max;
-    // The vision encoder on the model's embedding device, which the chat routes encode a request's images with.
-    std::unique_ptr<infer::Vision> vision;
-    if (!images.mmproj.empty()) {
-        startup.begin("vision");
-        vision = infer::open_vision(images.mmproj, model, tok, loaded->dtype.effective, images.max_tokens);
-        c.vision = vision.get();
-        c.vision_identity = vision_identity(images.mmproj, c.disk);
-    }
+    server::Prepared prepared = server::prepare(cfg, model_path, *loaded, drafts, images.mmproj, images.max_tokens,
+                                                [] { return (hub::default_cache("--disk-cache-dir") / "kv").u8string(); }, startup);
+    server::Config& c = prepared.config;
+    const size_t limit = prepared.limit, rows = prepared.lookup_rows;
+    const bool host_given = prepared.host_given;
+    const std::unique_ptr<infer::Vision>& vision = prepared.vision;
     // A split's plan, what each device was given, so a lopsided placement shows in the log.
     std::cerr << loaded->plan;
     const auto [kv_k, kv_v] = model.cache_types();

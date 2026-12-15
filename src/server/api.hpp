@@ -22,7 +22,9 @@
 #include "core/json.hpp"
 #include "config.hpp"
 #include "core/utf8.hpp"
+#include "format/file_digest.hpp"
 #include "inference/chat.hpp"
+#include "inference/drafts.hpp"
 #include "inference/load.hpp"
 #include "inference/media.hpp"
 #include "model/place.hpp"
@@ -2049,6 +2051,66 @@ private:
     std::thread thread_;
 };
 
+// The identity an image's digest begins with, the encoder file's SHA-256 (docs/VISION.md, section 5): cached under the disk tier's digests where a disk tier is given, else read once at start.
+inline std::array<uint8_t, 32> vision_identity(const std::string& path, const DiskOptions& disk) {
+    const std::string digest = disk.bytes ? format::cached_file_sha256((std::filesystem::u8path(disk.dir) / "digests").u8string(), path) : format::file_sha256(path);
+    return infer::sha256_bytes({{digest.data(), digest.size()}});
+}
+
+// A server's start once its model is loaded (docs/src/server.md, prepare): its configuration completed from the model, and what its start line reports.
+struct Prepared {
+    Config config;
+    size_t limit = 0;          // the most one request holds (Scheduler::request_limit)
+    bool host_given = false;   // whether --host-cache-bytes gave the donors' host memory
+    size_t lookup_rows = 0;    // host bytes of the lookup tables' hot rows
+    std::unique_ptr<infer::Vision> vision;   // the encoder the chat routes read a request's images with
+};
+
+// The refusals the loaded model decides, the drafting attached, and `cfg` completed: the model's name, dtype and load mode, the host cache, the disk tier, the drafting and the vision encoder `mmproj` names.
+// `disk_dir` gives the disk tier's directory where `cfg` names none, asked only then.
+inline Prepared prepare(const Config& cfg, const std::string& model_path, const infer::LoadedModel& loaded, infer::spec::Drafts& drafts, const std::string& mmproj,
+                        std::optional<uint64_t> image_max_tokens, const std::function<std::string()>& disk_dir, Startup& startup) {
+    infer::Model& model = *loaded.model;
+    // Checkpoints keep recurrent states, so a count above 0 on a model that keeps none would keep nothing.
+    if (cfg.state_checkpoints > 0 && !model.keeps_state()) throw std::runtime_error("--state-checkpoints keeps recurrent states, and the model has no recurrent layers");
+    drafts.attach(loaded, true);
+    // A template the renderer refuses stops the server before it serves, as it stops chat before a turn.
+    loaded.chat.require();
+    Prepared p;
+    Config& c = p.config;
+    c = cfg;
+    // The path is UTF-8, as the loader reads it, so the name is read back as UTF-8 rather than in the system code page.
+    c.model_name = std::filesystem::u8path(model_path).filename().u8string();
+    c.dtype = loaded.dtype;
+    c.load_mode = infer::load_mode_name(loaded.times.mode);
+    // A request's limit is at most the model's context, which only the file gives.
+    if (c.ctx_size > (size_t)model.context_length())
+        throw std::runtime_error("--ctx-size " + std::to_string(c.ctx_size) + " is past the model's context of " + std::to_string(model.context_length()) +
+                                 " tokens; the pool shared by every request is --kv-tokens");
+    p.limit = Scheduler::request_limit(model, c.ctx_size);
+    // Read once the model and its caches are in memory, so the default takes what they leave.
+    p.host_given = c.host_cache_bytes.has_value();
+    // The donors take what the lookup tables' hot rows leave of the one host budget (infer::host_shares).
+    p.lookup_rows = model.lookup_store_bytes();
+    c.host_cache_bytes = p.host_given ? infer::host_shares(c.host_cache_bytes, std::nullopt, p.lookup_rows).donors : default_host_cache(model, c.max_seqs, p.limit);
+    if (c.disk.bytes) {
+        c.disk.model_path = model_path;
+        if (c.disk.dir.empty()) c.disk.dir = disk_dir();
+        check_disk_cache(c.disk, *c.host_cache_bytes);
+    }
+    c.proposer = drafts.proposer.get();
+    c.drafter_sources = drafts.sources;
+    c.draft_max = drafts.draft_max;
+    // The vision encoder on the model's embedding device, which the chat routes encode a request's images with.
+    if (!mmproj.empty()) {
+        startup.begin("vision");
+        p.vision = infer::open_vision(mmproj, model, *loaded.tok, loaded.dtype.effective, image_max_tokens);
+        c.vision = p.vision.get();
+        c.vision_identity = vision_identity(mmproj, c.disk);
+    }
+    return p;
+}
+
 // Serve the routes on `front` until its listener is closed, or a signal stops it (detail::StopOnSignal): the scheduler on its own thread.
 // The passes are warmed (Scheduler::warm) before the routes are served, and `serving` is written once they are, so a client that reads it is served at once.
 inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::ChatFormat& format,
@@ -2056,7 +2118,7 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
                   Scheduler::CompletionReport completion = nullptr) {
     front.startup().begin("warm");
     Scheduler sched(model, tok, cfg.max_seqs, cfg.max_queue, cfg.passes, cfg.timing,
-                    cfg.host_cache_bytes.value_or(default_host_cache(model, cfg.max_seqs, Scheduler::request_limit(model, cfg.ctx_size))), cfg.proposer, cfg.draft_max, true, cfg.disk,
+                    cfg.host_cache_bytes.value(), cfg.proposer, cfg.draft_max, true, cfg.disk,
                     cfg.ctx_size, {}, completion);
     const Scheduler::Stats started = sched.stats();
     if (!ready)

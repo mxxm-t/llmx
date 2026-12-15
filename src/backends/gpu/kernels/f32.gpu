@@ -7875,7 +7875,7 @@ __device__ void hc_coeffs_row(unsigned long long r, float* pre, float* post, flo
 }
 
 // A block a row: u = sum over k in order of pre[k] X_k, a thread a channel, then its RMS norm with the CPU's sums and products, so the row is the CPU's bits.
-// The norm's last step for llmx_hc_collapse_norm: u = us * (rs * w), S channels a lane a round, each value's twin beside it at element at + d when tlevel is set.
+// The norm's last step for hc_collapse_row: u = us * (rs * w), S channels a lane a round, each value's twin beside it at element at + d when tlevel is set.
 template <unsigned S, unsigned T>
 __device__ inline void collapse_scale(float* u, const float* us, const float* w, float rs, unsigned dim, unsigned long long at, void* tq, float* td, void* ts, int tlevel,
                                       const TwinMap& tm, int major) {

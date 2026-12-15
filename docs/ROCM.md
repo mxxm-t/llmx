@@ -131,7 +131,7 @@ The first probe must establish the communication gain before full backend work.
 | Placement and shared-memory accounting | Existing model fit consumes backend facts; the CLI does not calculate a second budget |
 | Builds and packaging | CMake/config owners; add the ROCm option only with the implementation, and update both generated and fallback config |
 
-The host core and the kernels live in `src/backends/gpu/` ([backends-gpu](src/backends-gpu.md)), shared with the planned CUDA backend: `backend_core.hpp` and `collective_core.hpp` are class templates over a vendor's `Api` of static calls, and the kernel sources in `gpu/kernels/` name a vendor intrinsic only through `port.h`.
+The host core and the kernels live in `src/backends/gpu/` ([backends-gpu](src/backends-gpu.md)), shared with the CUDA backend ([CUDA](CUDA.md)): `backend_core.hpp` and `collective_core.hpp` are class templates over a vendor's `Api` of static calls, and the kernel sources in `gpu/kernels/` name a vendor intrinsic only through `port.h`.
 `src/backends/rocm/` holds what is HIP's alone ([backends-rocm](src/backends-rocm.md)): the runtime table (`rocm_runtime.hpp`), the device facts (`rocm_device.hpp`), and `rocm_backend.cpp`, which embeds the code objects, defines `HipApi` and instantiates the core once.
 
 The backend is compiled only with `LLMX_HAS_BACKEND_ROCM`, off by default, like

@@ -1,6 +1,6 @@
 #pragma once
 // The GPU backend's host core (docs/src/backends-gpu.md), a class template over a vendor's Api: one stream a device, every op an asynchronous launch on it, a ticket an event recorded on the stream.
-// The host never waits inside a pass: it waits only where a caller asks for a ticket, a read, or a ring of host memory it reuses; a vendor's translation unit instantiates it once (rocm/rocm_backend.cpp).
+// The host never waits inside a pass: it waits only where a caller asks for a ticket, a read, or a ring of host memory it reuses; each vendor's translation unit instantiates it once (rocm/rocm_backend.cpp, cuda/cuda_backend.cpp).
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/expert_ring.hpp"

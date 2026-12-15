@@ -62,6 +62,13 @@
 - **Gates:** Tests and docs only: see the PR for the components run.
 - **Gotchas:** The skip list is derived from `tests/run_tests.py`'s table and each module's text, so a component that skips only a sub-case counts only when its module also skips whole, as `k-tile` does.
 
+## Stale names in the GPU and CLI docs (2026-12-15, branch docs/stale-gpu-cli-names on main 72669f0f1, issues 1357 and 1360)
+
+- **Goal:** The structure review's stale names (GPUHOST-10, GPUKERN-11, UPPER-18) say what the tree holds.
+- **Done:** `backend_core.hpp`'s opening comment names both vendor translation units that instantiate the core, `docs/ROCM.md` names the CUDA backend as shipped, the collapse norm's comment in `f32.gpu` names `hc_collapse_row`, its caller, in place of a kernel that does not exist, and `docs/src/cli-main.md` drops `bench_drafter`, `show_progress` and `prompt_logit_rows`, which exist nowhere.
+- **Gates:** Docs and comments only, no line moved in a kernel source: `docs` and `dead-code` on this tree.
+- **Gotchas:** None.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

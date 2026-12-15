@@ -7615,8 +7615,8 @@ void held_sums() {
     std::cout << "backend-rocm: sums held under graph runs issue every member together\n";
 }
 
-// The held rows' push (GpuCollective, push_rows): a sum whose rows a held 8-bit product wrote last is the walking build alone, with the bits of the same sum after a copy.
-// Both parity halves are taken, at the widths of 3 and 4, at a tile-exact and a ragged row count, on the two- and five-span held builds, and with one member's sum left to llmx_group_sum while its peers walk (docs/TESTS.md).
+// The held rows' push (GpuCollective, push_rows): a sum whose rows a held 8-bit product wrote last is the walking build alone under rows_push:0, with the bits of the same sum after a copy and under --kernels generic.
+// Both parity halves, widths 3 and 4, a tile-exact and a ragged row count, the two- and five-span builds, one member left to llmx_group_sum and a lane's later row are taken (docs/TESTS.md).
 void held_push() {
     std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
     if (d.size() < 3 || rocm_profile(*d[0]).held_push_members == 0 || d.size() < rocm_profile(*d[0]).held_push_members) {
@@ -7643,10 +7643,13 @@ void held_push() {
                 xb.push_back(d[m]->adopt(x.data(), x.size() * 4));
                 other.push_back(d[m]->alloc(8, Memory::device));
             }
-            // A copy after the product leaves the sum its push, so the sum is the one llmx_group_sum launch the product cannot reach.
-            const auto summed = [&](unsigned copies) {
+            // A copy after the product leaves the sum its push, so the sum is the one llmx_group_sum launch the product cannot reach; under --kernels generic the product is no held build.
+            const std::string walk = std::string("rows_push:0 ") + s.kernel;
+            const auto summed = [&](unsigned copies, bool generic = false) {
                 for (size_t m = 0; m < W; ++m) {
                     (void)rocm_take_launches(*d[m]);
+                    d[m]->generic_kernels(generic);
+                    (void)d[m]->take_kernel_paths();
                     d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
                     if (copies >> m & 1) d[m]->copy(*other[m], 0, *other[m], 4, 4);
                 }
@@ -7656,10 +7659,18 @@ void held_push() {
                     d[m]->sync();
                     out.push_back(read(*d[m], *c->partial(m).buffer, s.nout));
                     const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
+                    const backend::KernelPaths record = d[m]->take_kernel_paths();
+                    d[m]->generic_kernels(false);
                     const auto count = [&](const char* name) { return k.count(name) ? k.at(name) : size_t(0); };
                     const std::string at = " at width " + std::to_string(W) + ", " + std::to_string(s.nin) + " x " + std::to_string(s.nout) + ", member " + std::to_string(m);
-                    if (copies >> m & 1) require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel), "a sum after a copy is one llmx_group_sum launch" + at);
-                    else require(count(s.kernel) == 1 && !count("llmx_group_take") && !count("llmx_group_sum"), std::string("a sum after a held product is ") + s.kernel + " alone" + at);
+                    if (generic)
+                        require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel) && record.took.empty() && record.launches.empty(),
+                                "under --kernels generic a sum after a product is one llmx_group_sum launch and no row" + at);
+                    else if (copies >> m & 1) require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel), "a sum after a copy is one llmx_group_sum launch" + at);
+                    else
+                        require(count(s.kernel) == 1 && !count("llmx_group_take") && !count("llmx_group_sum") && record.took.size() == 1 && record.took.count("rows_push:0") && record.launches.size() == 1 &&
+                                    record.launches.count(walk) && record.launches.at(walk) == 1,
+                                std::string("a sum after a held product is ") + s.kernel + " alone, under rows_push:0 and no other row" + at);
                 }
                 return out;
             };
@@ -7675,7 +7686,43 @@ void held_push() {
                 for (size_t m = 0; m < W; ++m)
                     require(same(got[m], want[0]), "a sum member " + std::to_string(one % W) + (one < W ? " leaves to llmx_group_sum" : " walks again") + " has llmx_group_sum's bits at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
             }
+            {
+                const std::vector<std::vector<float>> got = summed(0, true);
+                for (size_t m = 0; m < W; ++m) require(same(got[m], want[0]), "under --kernels generic a sum after a product has the pushed sum's bits at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
+            }
             if (&s != &shapes[0]) continue;
+            // A lane's sum of the second row after a held product of the first sums the second row's own values in its own launch, as after a copy; no build pushes the product's rows for it.
+            {
+                std::unique_ptr<Collective> c2 = rocm_collective(group, 2, s.nout, GpuSumForm::one_shot);
+                std::vector<std::vector<float>> second;
+                for (size_t m = 0; m < W; ++m) second.push_back(row_classes::values(s.nout, 91 + (uint32_t)m));
+                std::string push = s.kernel;
+                push.back() = 'p';
+                const auto lane = [&](bool copied) {
+                    for (size_t m = 0; m < W; ++m) {
+                        (void)rocm_take_launches(*d[m]);
+                        d[m]->write(*c2->partial(m).buffer, s.nout * sizeof(float), second[m].data(), s.nout * sizeof(float));
+                        d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c2->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
+                        if (copied) d[m]->copy(*other[m], 0, *other[m], 4, 4);
+                    }
+                    c2->send(1, 1, 1, s.nout, nullptr);
+                    c2->finish(1, 1, 1, s.nout);
+                    std::vector<std::vector<float>> out;
+                    for (size_t m = 0; m < W; ++m) {
+                        d[m]->sync();
+                        std::vector<float> v(s.nout);
+                        d[m]->read(*c2->partial(m).buffer, s.nout * sizeof(float), v.data(), v.size() * sizeof(float));
+                        out.push_back(v);
+                        const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
+                        const auto count = [&](const char* name) { return k.count(name) ? k.at(name) : size_t(0); };
+                        require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel) && !count(push.c_str()), "a lane's sum of the second row is one llmx_group_sum launch at width " + std::to_string(W) + ", member " + std::to_string(m));
+                    }
+                    return out;
+                };
+                const std::vector<std::vector<float>> plain = lane(true), got = lane(false);
+                for (size_t m = 0; m < W; ++m)
+                    require(same(got[m], plain[0]) && same(plain[m], plain[0]), "a lane's sum of the second row after a held product has the bits of the same sum after a copy at width " + std::to_string(W) + ", member " + std::to_string(m));
+            }
             // Decode steps of 32 adds, the held product and its walk, and 8 adds more: the first 32 adds go out as their own run at the first-chunk flush (Runs).
             // The walk's arguments follow only the parity half, so after four steps the walk and the adds after it are a second run on each member and none is built.
             {
@@ -7732,7 +7779,7 @@ void held_push() {
             sum_calls(*c, W, false);
             std::cout << "backend-rocm: a sum whose first held product failed to launch at width " << W << " was cancelled; later sums conservative\n";
         }
-    std::cout << "backend-rocm: a sum after a held 8-bit product is its walking build alone, with llmx_group_sum's bits, at both halves\n";
+    std::cout << "backend-rocm: a sum after a held 8-bit product is its walking build alone under rows_push:0, with llmx_group_sum's bits, at both halves\n";
 }
 
 // The collective over 2 up to kMaxTensorWidth devices where they open, fast and conservative, a sum that gives up and the epochs' wrap (docs/TESTS.md, backend-rocm).

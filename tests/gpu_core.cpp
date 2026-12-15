@@ -2139,6 +2139,58 @@ int main(int argc, char** argv) {
         takes("four int8 calls of 2048 of a group", 4, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
         takes("two 16-bit calls of 2048 of a group", 2, Dtype::f16, "rows_pair:4", "llmx_q8_0_rows16_1_pair", "llmx_q8_0_rows16_1");
     }
+    {
+        // In a group the profile's held builds push, a one-shot sum of the rows a held int8 Q8_0 launch wrote last is its walking build under rows_push:0 on every member.
+        // A lane's sum of the second row after a held product of the first launches the held build and its own sum, no build that pushes; under --kernels generic both run apart with no row.
+        fake.wave = 64, fake.units = 64;
+        const size_t W = 3, nin = 1536, nout = 5120;
+        const auto ran = [&](bool generic, bool lane) {
+            FakeGroup g(W);
+            for (GpuBackend<FakeApi>* m : g.members) m->profile().held_push_members = (uint32_t)W;
+            GpuCollective<FakeApi> c(g.members, 2, nout, {GroupTransport::peer_writes}, false, GpuSumPick{GroupTransport::peer_writes, GpuSumForm::one_shot});
+            std::vector<BufferPtr> bufs;
+            for (GpuBackend<FakeApi>* m : g.members) {
+                static_cast<Backend*>(m)->generic_kernels(generic);
+                bufs.push_back(m->alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, nout), Memory::device));
+                bufs.push_back(m->alloc(nin * sizeof(float), Memory::device));
+                (void)m->take_kernel_paths();
+            }
+            fake.watched.clear();
+            fake.watching = true;
+            for (size_t m = 0; m < W; ++m) static_cast<Backend*>(g.members[m])->matmul({quant::GGML_TYPE_Q8_0, {bufs[2 * m].get(), 0}}, {bufs[2 * m + 1].get(), 0}, c.partial(m), nin, nout, 1, {}, Dtype::int8);
+            if (lane) c.send(1, 1, 1, nout, nullptr), c.finish(1, 1, 1, nout);
+            else c.sum_in_place(1, nout);
+            for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+            fake.watching = false;
+            std::set<std::string> launched;
+            std::string got;
+            for (const GroupLaunch& l : fake.watched) launched.insert(l.name), got += l.name + " ";
+            std::vector<std::map<std::string, size_t>> records;
+            for (GpuBackend<FakeApi>* m : g.members) {
+                const KernelPaths record = m->take_kernel_paths();
+                records.push_back(record.launches);
+                for (const auto& [p, n] : record.launches) {
+                    got += "[" + p + " " + std::to_string(n) + "] ";
+                    require(launched.count(p.substr(p.find(' ') + 1)), "a record names a row's launch of a kernel that launched, not " + p);
+                }
+                static_cast<Backend*>(m)->generic_kernels(false);
+            }
+            return std::make_pair(records, got);
+        };
+        for (const bool lane : {false, true}) {
+            const std::string fast = lane ? "llmx_q8_0_half8_1h2" : "llmx_q8_0_half8_1h2w", row = lane ? "rows_half:0" : "rows_push:0";
+            const std::string what = lane ? "a lane's sum of the second row after a held product of the first" : "a sum after a held product";
+            const auto [records, got] = ran(false, lane);
+            size_t members = 0;
+            for (const auto& r : records) members += r.size() == 1 && r.count(row + " " + fast) && r.at(row + " " + fast) == 1;
+            require(members == W && (got.find("llmx_group_sum ") != std::string::npos) == lane && got.find("llmx_group_take ") == std::string::npos && got.find("1h2p") == std::string::npos,
+                    what + " of three members takes " + fast + " under " + row + " alone on each: " + got);
+            const auto [plain, gen] = ran(true, lane);
+            require(gen.find("llmx_group_sum ") != std::string::npos && gen.find("1h2p") == std::string::npos && gen.find("1h2w") == std::string::npos && gen.find('[') == std::string::npos,
+                    what + " of three members under --kernels generic takes the product and llmx_group_sum and no row: " + gen);
+        }
+        fake.wave = 32, fake.units = 4;
+    }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
     for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {

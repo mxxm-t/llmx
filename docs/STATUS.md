@@ -14,6 +14,18 @@
   The numerics fingerprint changes, since the moved file's path and comments are among its sources.
 - **Gotchas:** The plan rows that pick the set's kernels (`attention_tile:0`, `set_tile`) are tables of the shared GPU core, reached through `Api::tile_module` and `Api::set_module`, which only the ROCm backend fills.
 
+## The plan twin on a CUDA card (2026-12-15, branch fix/cuda-plan-twins on main 72669f0f1, issue 1295)
+
+- **Goal:** backend-cuda's `plan twins` passes on an RTX 3090 (sm_86, 82 SMs, 32-lane warps), where main's fails 20 lines in `routed_rows`, `rows_half`, `sparse_rows`, `sparse_values` and `sparse_vec` (issue 1295).
+- **Done:** test only, no product change. Three causes, each a listed call or rule that held only for an MI50 (60 units, 64-lane waves).
+  The sink runner and the sparse decode runner ran fixed shapes whose heads a block, which the backend chooses by the compute units, are the call's only at 60 units: the sink runner now takes the first head count from the call's, in steps of 32, whose `sparse_few_heads` and `sparse_few_two` give the call's numbers on the device, and the sparse decode runner scales the call's rows by the compute units over 60.
+  A routed call that adds its entries (`kCombine`) and that no live row takes, `routed_rows:5` and `7` on a 32-lane device, runs as its product, which asks `routed_rows` without the add, and the combine, so the twin lets it count the row the plan picks for that product.
+  `rows_half:1`, the 32-lane held builds of 2 to 5 spans, listed only calls of 2 spans, so its 3- to 5-span builds never ran; it now lists one call of each span count.
+  Measured on one rented RTX 3090 (82 SMs, driver 595.99.02, builds for sm_86): `llmx-backend-cuda-test` at main 72669f0f1 has 136367 PASS and 20 FAIL, the 20 lines of issue 1295, and at this branch 0 FAIL, with `rows_half:1` running `llmx_q8_0_half8_1h2` to `1h5` and each of its calls of 576 to 2560 inputs taken by the row with its twin's bits.
+  Measured on one MI50 (gfx906 builds): `llmx-backend-rocm-test plan` passes at main and at this branch, with the same 105 of 116 rows and 163 kernels, and the branch runs 247 calls against main's 244, the 3 added `rows_half:1` calls, which `rows_half:0` takes on a 64-lane device.
+- **Left:** review and landing; the R9700, the other 32-lane device and the only ROCm one, has not run this branch's plan twin (issue 1372).
+- **Gotchas:** 60 units leave the MI50's shapes unchanged, so an MI50 cannot show a unit-scaling fault; a device of another unit count or lane width is the check.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

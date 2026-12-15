@@ -166,19 +166,20 @@ inline Floats select(Backend& g, size_t rows, size_t dim, size_t count) {
     g.select_kv({q.get(), 0}, 0, &last, 1, {ids.get(), 0}, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
     return read(g, *ids, rows * width);
 }
-// Sparse attention with a sink of the call's rows of `nin` heads `nout` wide over 1024 F32 rows, without and with a place bias, at the first named count of 16 to 1024 for which the backend asks the call's numbers; empty where none does.
-// From 8 rows the tile pair takes any count; below them the scores ask the heads sparse_few_heads gives and the values the least of those and 16, with two columns a lane where sparse_few_two says (backend_core.hpp, kSparseFew*).
+// Sparse attention with a sink of the call's rows over 1024 F32 rows `nout` wide, without and with a place bias, at the first head count of `nin` to 8 `nin` by 32, then 16 to 1024, giving the call's numbers; empty where none does.
+// From 8 rows the tile pair takes any count; below them the scores ask the heads sparse_few_heads gives by compute units and the values the least of those and 16, two columns a lane where sparse_few_two says (backend_core.hpp).
 inline Floats sink(Backend& g, const Hooks& h, Op op, const Call& c) {
-    const size_t rows = c.rows, heads = c.nin, dim = c.nout, kv_rows = 1024, wide = 16, most = 16, least = 2, per_unit = 3, wide_rows = 8;
-    size_t k = 0;
-    for (const size_t n : {16, 64, 128, 256, 512, 1024}) {
-        const size_t th = backend::sparse_few_heads(h.caps, rows, heads, n, dim, wide, most, least), want = std::min(th, most);
-        const bool two = backend::sparse_few_two(h.caps, rows, heads, dim, wide, want, most, per_unit);
-        if (rows >= wide_rows ? op == Op::sparse_rows : op == Op::sparse_rows ? th == c.cols : want == c.cols && two == ((c.flags & gpu_plan::kFills) != 0)) {
-            k = n;
-            break;
+    const size_t rows = c.rows, dim = c.nout, kv_rows = 1024, wide = 16, most = 16, least = 2, per_unit = 3, wide_rows = 8;
+    size_t k = 0, heads = c.nin;
+    for (size_t at = c.nin; !k && at <= 8 * c.nin; at += 32)
+        for (const size_t n : {16, 64, 128, 256, 512, 1024}) {
+            const size_t th = backend::sparse_few_heads(h.caps, rows, at, n, dim, wide, most, least), want = std::min(th, most);
+            const bool two = backend::sparse_few_two(h.caps, rows, at, dim, wide, want, most, per_unit);
+            if (rows >= wide_rows ? op == Op::sparse_rows : op == Op::sparse_rows ? th == c.cols : want == c.cols && two == ((c.flags & gpu_plan::kFills) != 0)) {
+                k = n, heads = at;
+                break;
+            }
         }
-    }
     if (!k) return {};
     const BufferPtr kv = held(g, row_classes::values(kv_rows * dim, 581)), q = held(g, row_classes::values(rows * heads * dim, 582)), sk = held(g, row_classes::values(heads, 583));
     const BufferPtr bias = held(g, row_classes::values(heads * kv_rows, 584)), out = g.alloc(rows * heads * dim * 4);
@@ -725,7 +726,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::kv_scores: return select(g, rows, nin, 1028);
         case Op::sparse_rows:
         case Op::sparse_values: return sink(g, h, op, c);
-        case Op::sparse_vec: return sparse_vec(g, rows, nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
+        // The heads a block that fill the units follow the compute units, so the call's rows scale with them as rows_place's outputs do, rounded to the nearest.
+        case Op::sparse_vec: return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);
@@ -908,8 +910,13 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             if (is_live && p != f.rule && p != 0xff) require(record[0].took.count(twin_checks::rule_id(f.op, p)) != 0, at + ": the row shadowing it, " + twin_checks::rule_id(f.op, p) + ", takes the call by default");
             counted_ran(record[0].took, record[0].launches, require, at);
             // The call counts the row of its op the plan picks under the live rows, which is another row where this one is not live or is shadowed, and no other row of its op.
+            // A routed call that adds its entries and that no live row takes runs as its product, which asks the op without the add, and moe_combine (walk_combine), so it may count the product's row.
             const std::string op_rows = id.substr(0, id.find(':') + 1), picked_id = p == 0xff ? std::string() : twin_checks::rule_id(f.op, p);
-            for (const auto& [r, n] : record[0].took) require(r == picked_id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row the plan picks");
+            Call product = c;
+            product.flags &= ~uint32_t(gpu_plan::kCombine | gpu_plan::kConvStore);
+            const uint8_t q = f.op == Op::routed_rows && p == 0xff && (c.flags & gpu_plan::kCombine) ? pick(h, f.op, live, product) : 0xff;
+            const std::string product_id = q == 0xff ? std::string() : twin_checks::rule_id(f.op, q);
+            for (const auto& [r, n] : record[0].took) require(r == picked_id || r == product_id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row the plan picks");
             if (!is_live) {
                 require(!record[0].took.count(id), at + ": a row not live here takes no call");
                 for (const std::string& k : named) require(!launched[0].count(k) || under_rows.count(k), at + ": a row not live here launches none of its kernels by default, not " + k);

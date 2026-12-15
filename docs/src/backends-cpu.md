@@ -241,3 +241,21 @@ F8_E4M3 weights run one path at every row count, so a row computes the same howe
 TQ1_0 and TQ2_0 have read-only CPU decoders in `quant/tq.hpp`. Their registered rows use the existing generic float product path, with no TQ-specific dot or activation policy. The native `tq-format` check covers packed-byte mapping and CPU matmul; it does not establish Vulkan inference or released-model qualification.
 
 Weight operands carry optional F32 scalar/per-expert scales in `WeightView`. The CPU validates that association and uses the effective scaled weight through embedding and the six matrix entry points, including mixed grouped and routed residual calls; callers do not issue a separate scaling pass. Independent scaled controls cover dtype requests, overflow-before-product/residual behavior and invalid grouped operands before writes.
+
+## Kernel plan
+
+The CPU's fast paths are kernel plan rows (`backends/kernel_plan.hpp`, `docs/src/backends-kernel_plan.md`), each beside the generic op whose bits it gives, so `--kernels generic` (`generic_kernels`) turns them all off and `take_kernel_paths` names them in the `matrix-paths` record (`docs/CLI.md`, Precision).
+Every row needs only the build's baseline, so all are live unless the generic switch is on; a call's row is counted as taken where the plan picks it (`take`) and its routine as run where it runs (`ran`), the record naming each as `op:rule routine`.
+
+- `prompt_tile:0` and `prompt_tile:1` (`kPromptRows`, `prompt_pairs_q4_k` and `prompt_pairs_q5_k`): a Q4_K or Q5_K call of the prompt dots of 8 or more columns takes `PromptPairs`, its twin `dot_block`.
+- `dense_group:0` (`kGroupRows`, `group_dots`): a decode group of two or more projections, every one on the decode dots, quantizes its input once and runs one pool dispatch over all their rows; its twin is `Backend::matmul_group`, each projection's own `matmul`.
+- `moe_step:0` (`kStepRows`, `moe_step_three`): a decode step `decode_step` takes runs in three pool dispatches; its twin is `Backend::moe_step`.
+
+The other choices of the backend are not rows.
+Which products meet quantized activations, the decode dots and the K-quant prompt dots from `kPromptDotsFrom`, is the F16 policy (`dtype_path`): it sets a product's precision, so no generic twin gives its bits.
+The three-, two- and one-column float dots, the 32-, 8- and 1-column delta rule and `DOT_ROWS` are the op's own blocking, which gives every column the same bits by construction.
+`dot_mxfp4_wide` and the K-quant row dots' fall back to `dot_row_dequant` are chosen by the values, to keep their range, and the Windows prefill placement (`prefill_placement.hpp`) places threads and changes no kernel.
+The float decode row dots (`row_dot`), which a decode row of a type or dtype without quantized dots takes, are the decode and prompt row contract (`RowRuns`): for Q4_K, Q5_K and Q6_K they apply the block scale after the sum, another order than the batched float path a prompt row takes, so no twin gives their bits and they are not a row.
+A row's plan is asked only for the calls its routine serves, and a call outside them runs the generic op uncounted, by choice: a Q4_K or Q5_K prompt call of fewer than 8 columns, a group with its own inputs or scaled weights, and a step that is not `decode_step`'s (a dtype other than f16, expert slots, or a routed or shared product without a row dot).
+Those are shapes the rows leave to the generic op, which may stay silent as a set's do (AGENTS.md, Device kernel sets), so the CPU record's `fallbacks` stays empty.
+`backend-group` holds the rows to their twins through the plan twin (`tests/plan_twins.hpp`).

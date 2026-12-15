@@ -45,6 +45,7 @@ op | group_sum | A tensor group's striped sum with the next entry norm | rows=ro
 op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them | rows=rows, nin=rank, nout=item width, cols=items
 op | rows_pair | One column's Q8_0 calls of a group in one launch, a call up to three projections of one input | nin=input width, nout=summed output rows, cols=calls
 op | bf16_columns | BF16 decode rows at --dtype bf16 on the tensor cores, with the BF16 tile's bits | rows=input rows, nin=input width, nout=outputs of all projections, cols=projections in the launch
+op | moe_step | MoE step of generated rows, whole | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked a row
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -157,6 +158,9 @@ pick | bf16_cols1_half | one 8-row tile on F32 activations, half-width blocks
 pick | bf16_cols1 | one 8-row tile on F32 activations, one launch for all projections
 pick | bf16_twin_wide | two or four 8-row tiles over the BF16 twin, one launch for all projections
 pick | bf16_twin | two or four 8-row tiles over the BF16 twin, a launch a projection
+pick | prompt_pairs | features paired across eight columns of the CPU prompt dots
+pick | group_dots | every projection of the group in one CPU pool dispatch over one quantized input
+pick | step_three | the CPU step in three pool dispatches
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |

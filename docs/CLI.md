@@ -819,7 +819,7 @@ If grouping is off or the group exceeds two entries, `pair_group` counts the ord
 When a Q8_0 column group exceeds the four-row kernel's offset range, `row_offset` counts the two-row product.
 The counts cover the work since the model loaded, a draft model's on the same device included.
 
-A ROCm, CUDA or Vulkan device names its live rows by default and none under `--kernels generic`; the CPU has no plan, so its record is empty.
+Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths (`docs/src/backends-cpu.md`, Kernel plan).
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:
 ```
 matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{}}]}

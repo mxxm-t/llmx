@@ -17,6 +17,7 @@
 #include <atomic>
 
 #include "backends/backend.hpp"
+#include "backends/kernel_plan.hpp"
 #include "core/bf16.hpp"
 #include "backends/kv_storage.hpp"
 #include "backends/cpu/prefill_placement.hpp"
@@ -171,6 +172,62 @@ public:
     // A generated token takes the decode dots and every longer extent the prompt path, whose rows compute the same however they are batched (each_run).
     size_t row_class(size_t extent) const override { return extent <= 1 ? 1 : 2; }
     bool implements(Op) const override { return true; }
+
+    // The kernel plan (backends/kernel_plan.hpp): each fast path is a row beside the generic op whose bits it gives, so --kernels generic turns it off and the record names it (docs/src/backends-cpu.md, Kernel plan).
+    // A row's kernel is its id plus one; every row needs only the build's baseline, so each is live unless the generic switch is on.
+    enum : uint16_t { kPromptPairsQ4K, kPromptPairsQ5K, kGroupDots, kStepThree, kCpuKernels };
+    static constexpr const char* kCpuKernelNames[] = {"prompt_pairs_q4_k", "prompt_pairs_q5_k", "group_dots", "moe_step_three"};
+    static_assert(std::size(kCpuKernelNames) == kCpuKernels);
+    static constexpr int kAnyT = gpu_plan::kAnyType;
+    // Q4_K and Q5_K prompt dots of 8 or more columns pair features across eight columns (q8::prompt_pairs), with dot_block's sums; a call's rows are its columns.
+    static constexpr gpu_plan::Row kPromptRows[] = {
+        {gpu_plan::Pick::prompt_pairs, {(int)quant::GGML_TYPE_Q4_K, kAnyT, kAnyT}, {kPromptPairsQ4K + 1}, 0, 0, 0, {8, ~0ull}},
+        {gpu_plan::Pick::prompt_pairs, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {kPromptPairsQ5K + 1}, 0, 0, 0, {8, ~0ull}},
+    };
+    // Two or more decode projections on the decode dots in one pool dispatch over one quantized input, with the bits of each one's matmul; a call's columns are its projections.
+    static constexpr gpu_plan::Row kGroupRows[] = {
+        {gpu_plan::Pick::group_dots, {kAnyT, kAnyT, kAnyT}, {kGroupDots + 1}, 0, 0, 0, {}, {}, {}, {2, ~0ull}},
+    };
+    // A decode MoE step that decode_step takes, in three pool dispatches with the base step's bits.
+    static constexpr gpu_plan::Row kStepRows[] = {
+        {gpu_plan::Pick::step_three, {kAnyT, kAnyT, kAnyT}, {kStepThree + 1}, 0, 0, 0},
+    };
+    static_assert(gpu_plan::sound(kPromptRows) && gpu_plan::sound(kGroupRows) && gpu_plan::sound(kStepRows));
+    // Every table with its op, the one list the plan, row_at and the record walk.
+    template <class F>
+    static void tables(F&& f) {
+        f(gpu_plan::Op::prompt_tile, kPromptRows), f(gpu_plan::Op::dense_group, kGroupRows), f(gpu_plan::Op::moe_step, kStepRows);
+    }
+    // The row at a rule's place in an op's table, null past its end, and a kernel's name by its id plus one, null for none.
+    static const gpu_plan::Row* row_at(gpu_plan::Op op, uint8_t rule) {
+        const gpu_plan::Row* row = nullptr;
+        tables([&](gpu_plan::Op o, const auto& rows) {
+            if (o == op && rule < std::size(rows)) row = &rows[rule];
+        });
+        return row;
+    }
+    static const char* kernel_name(uint16_t kernel) { return kernel && kernel <= kCpuKernels ? kCpuKernelNames[kernel - 1] : nullptr; }
+    void generic_kernels(bool on) override { generic_ = on; }
+    // The record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took and each row's launches by kernel ("prompt_tile:0 prompt_pairs_q4_k").
+    KernelPaths take_kernel_paths() override {
+        KernelPaths p;
+        tables([&](gpu_plan::Op op, const auto& rows) {
+            for (uint8_t i = 0; i < std::size(rows); ++i) {
+                const std::string id = std::string(gpu_plan::kOpNames[(size_t)op]) + ":" + std::to_string(i);
+                if (!generic_) p.live.push_back(id);
+                if (size_t& n = took_[(size_t)op][i]) p.took[id] = n, n = 0;
+                if (size_t& n = row_launches_[(size_t)op][i]) p.launches[id + " " + kernel_name(row_at(op, i)->need_kernels[0])] = n, n = 0;
+            }
+        });
+        return p;
+    }
+    // The runs of each kernel by name since the last call, which the plan twin reads beside the record (tests/plan_twins.hpp).
+    std::map<std::string, size_t> kernel_launches() {
+        std::map<std::string, size_t> m;
+        for (uint16_t k = 0; k < kCpuKernels; ++k)
+            if (launched_[k]) m[kCpuKernelNames[k]] = launched_[k], launched_[k] = 0;
+        return m;
+    }
 
     void run_prefill(const std::function<void()>& work) override {
         if (prefill_active_) throw std::runtime_error("Nested CPU prefill is unsupported");
@@ -524,7 +581,8 @@ public:
     void matmul_q8_prompt(uint32_t type, const uint8_t* data, const float* X, float* Y, size_t nin, size_t nout, size_t ncols) {
         xq8_.reset(X, ncols, nin);
         prepare_x();
-        const bool paired = ncols >= 8 && (type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K);
+        const gpu_plan::Choice pairs = ncols && nout ? take(gpu_plan::Op::prompt_tile, kPromptRows, {{(int)type, kAnyT, kAnyT}, ncols, nin, nout}) : gpu_plan::Choice{};
+        const bool paired = pairs.rule != 0xff;
         if (paired) prompt_pairs_.reset(xq8_.x16, ncols);
         if (ncols && nout) record_matrix_path(MatrixPath::block_int16);
         const size_t rb = quant::row_bytes(type, nin), R = 16, tasks = (nout + R - 1) / R;
@@ -549,6 +607,7 @@ public:
         held();
         if (threads_ <= 1 || tasks < 2) work(0);
         else run_parallel(work);
+        if (paired) ran(gpu_plan::Op::prompt_tile, pairs);
     }
 
     // The matmul on host addresses, which an expert's matrix inside a stacked tensor needs; `decode` picks the decode dots, and otherwise a type with quantized dots takes the prompt dots and the rest the batched float path.
@@ -689,9 +748,10 @@ public:
         }
         bool decode = nbatch > 0;
         each_run(nbatch, runs, [&](size_t, size_t, bool d) { decode = decode && d; });
-        bool q8 = decode && projections.size() > 1 && !own_inputs(projections);
+        bool q8 = decode && !own_inputs(projections);
         for (const auto& p : projections) q8 = q8 && !p.weight.scales.buffer && quantized_dots(p.weight.type, nin, dtype);
-        if (!q8) { Backend::matmul_group(projections, X_s, nin, nbatch, runs, dtype); return; }
+        const gpu_plan::Choice group = q8 ? take(gpu_plan::Op::dense_group, kGroupRows, {{kAnyT, kAnyT, kAnyT}, nbatch, nin, 1, projections.size()}) : gpu_plan::Choice{};
+        if (group.rule == 0xff) { Backend::matmul_group(projections, X_s, nin, nbatch, runs, dtype); return; }
         // One quantized X for every projection, and one pool dispatch over all their rows.
         xq8_.reset(at(X_s), nbatch, nin);
         for (const auto& p : projections) {
@@ -714,7 +774,23 @@ public:
                 }
             }
         });
+        ran(gpu_plan::Op::dense_group, group);
     }
+
+    // The row of an op's table that takes a call, counted as taken, or the family under the generic switch or where no row holds the call.
+    template <size_t N>
+    gpu_plan::Choice take(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) {
+        const gpu_plan::Choice ch = gpu_plan::plan(rows, generic_ ? 0 : ~0ull, c);
+        if (ch.rule != 0xff) ++took_[(size_t)op][ch.rule];
+        return ch;
+    }
+    // Counts a run of the kernel of the row that took a call, where it ran.
+    void ran(gpu_plan::Op op, const gpu_plan::Choice& ch) {
+        const uint16_t k = row_at(op, ch.rule)->need_kernels[0];
+        ++row_launches_[(size_t)op][ch.rule], ++launched_[k - 1];
+    }
+    bool generic_ = false;   // --kernels generic: no row is live
+    size_t took_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {}, row_launches_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {}, launched_[kCpuKernels] = {};
 
     // Rows fused per activation load: the width dot_f32_x4 handles.
     static constexpr int DOT_ROWS = 4;
@@ -3437,7 +3513,9 @@ public:
     // A step of generated rows alone in three pool dispatches instead of six, keeping the base bits (docs/src/backends-cpu.md, moe_step).
     // A dense product whose op has no row dot runs that op itself, in its place in the order.
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override {
-        if (!decode_step(m, nin, rows, runs, dtype)) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+        const gpu_plan::Call call{{(int)m.gate.weight.type, (int)m.down.type, m.shared ? (int)m.shared->gate.weight.type : kAnyT}, rows, nin, m.gate.rows, m.k};
+        const gpu_plan::Choice fused = decode_step(m, nin, rows, runs, dtype) ? take(gpu_plan::Op::moe_step, kStepRows, call) : gpu_plan::Choice{};
+        if (fused.rule == 0xff) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
         moe_input(m, h, nin, rows, runs);
         const MoeShared* s = m.shared;
         check_glu(m.glu);
@@ -3596,6 +3674,7 @@ public:
                 for (size_t o = 0; o < nin; ++o) yr[o] += PS[r * nin + o];
         }
         if (s && !shared_in) matmul_add(s->down, s->act, y, sff, nin, rows, runs, dtype);
+        ran(gpu_plan::Op::moe_step, fused);
     }
 
 private:

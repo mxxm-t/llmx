@@ -126,6 +126,29 @@
 - **Left:** nothing in the change; it lands after the stack whose code head is 5cda2b3b4.
 - **Gotchas:** quantized files do not reach the row, since their projections are quantized: on the two quantized models `dense_group:4` is live with no takes and the base launches no `llmx_matmul_group_f32` either. Any F32 file on a ROCm or CUDA device does, one row a decode step through `matmul_group` (qwen3.hpp, qwen35.hpp, blocks.hpp), so there `--kernels generic` now runs each projection's own product where it ran the group launch before.
 
+## Kernel plan F12: the CPU backend joins the plan (2026-12-15, branch kplan/cpu-plan on stack land-20261215c's code head 5cda2b3b4)
+
+- **Goal:** the CPU's fast paths are kernel plan rows with generic twins, so `--kernels generic` takes effect on the CPU and `take_kernel_paths` names its live rows in `matrix-paths` (kernel plan F12).
+- **Done:** layer backends, owner the CPU plan tables in `cpu_backend.hpp` (`docs/src/backends-cpu.md`, Kernel plan).
+  Rows `prompt_tile:0` and `prompt_tile:1` (Q4_K and Q5_K prompt dots of 8 or more columns on `PromptPairs`, twin `dot_block`), `dense_group:0` (a decode group on the decode dots in one dispatch, twin `Backend::matmul_group`) and `moe_step:0` (the three-dispatch decode step, twin `Backend::moe_step`, a new op); the picks `prompt_pairs`, `group_dots` and `step_three` are new.
+  The F16 activation policy, the op's own column blocking, the value-driven range repairs and the Windows prefill placement are not rows (the page says why).
+  `backend-group` runs `plan_edges` and the plan twin on the CPU list; the twin's hooks name the decode dtype (f16 on the CPU).
+  `tools/kernel_guide.py` leaves out an op no GPU row has, so `docs/KERNELS.md` is unchanged.
+- **Gates (rig CPU, EPYC 7262, 4 threads pinned to one lane in a capped container at normal priority, head a0671989e, base 5cda2b3b4, layout control 090ae78fd, all built on one image):** CTest `backend-group` and `q8-dots` pass on all three builds, and the suite's `docs`, `cli`, `flags` and `bench-parity` pass.
+  Greedy ids over 64 tokens are equal between base and head, default and `--kernels generic`, on Qwen3-0.6B Q8_0, Qwen3.5-0.8B Q4_K_M, Qwen3-8B Q4_K_M, Qwen3.5-9B Q4_K_M and Qwen3.6-35B-A3B Q4_K_M; the record names `dense_group:0` on all but the 0.6B, `prompt_tile:0` on the 8B, 9B and 35B, `prompt_tile:1` on the 9B and `moe_step:0` on the 35B, and none under the generic switch.
+  Timing (tok/s, medians and ranges of every run of an arm, the lower middle run where an arm has an even number, rounds rotated over the arms; the PR records each run's host activity):
+  Qwen3-0.6B Q8_0, which takes no row, over 11 runs in 5 takes (10 of the base), 6 of them in one take cycling the arms: pp512 base 122.4, head 115.2, control 126.3, best run 129.0 / 127.9 / 128.9, tg128 33.9 / 31.3 / 35.0, best 36.5 / 36.2 / 36.6, and in the cycling take pp 121.7 / 124.8 / 123.2, tg 34.7 / 35.1 / 35.6.
+  The 0.6B's decode runs fall in two modes, near 35 tok/s or 13 to 25, in every arm; all ten slow-mode runs have other-CPU load of 6.1 or more, while fast runs reach 36 with the host reading its disks at 1935 to 2110 MB/s (r1 and y65 base), so other-CPU load, not disk reads, is the activity flag, though some fast runs carry it too.
+  Head's best runs equal the base's, so the earlier 3-round deficit (tg 25.0 against 33.3) was the slow mode drawn more often, not a cost of the change.
+  The cells that take a row are unresolved at this load, not level: their same-behaviour spread is wider than any difference.
+  Qwen3.5-0.8B Q4_K_M (`dense_group:0`) pp512 base 105.3 (96.8-107.2, 5 runs), head 116.8 (93.6-119.8, 5 runs), control 95.6 (91.7-102.5, 4 runs), tg128 24.7 (24.3-26.6) / 26.1 (21.5-26.8) / 23.7 (22.4-25.5), a band of about 20% in prompt between builds that run the same prompt code.
+  Qwen3-8B Q4_K_M (`prompt_tile:0`) over 3 runs an arm: pp256 base 9.21 (8.43-9.65), head 9.08 (8.42-9.59), control 9.32 (8.70-9.62), tg16 3.69 (2.70-3.75) / 3.28 (2.93-3.45) / 3.30 (3.21-3.58); the control's third run was taken an hour after the round, its first attempt having hit the lane limit, and only its first run has a host activity row.
+  Qwen3.5-9B and Qwen3.6-35B-A3B (`prompt_tile:1`, `moe_step:0`) have ids and no timing.
+  Nothing shows a loss, and the per-call cost, one span test and two counters, is negligible by reading; a probe moving the plan counters after the pool's state ran level with head and the base, so the counters stay where they are.
+  The landing's CPU timing round runs a cycling take with the control on Qwen3.5-0.8B tg, Qwen3-8B pp256 and, if the lane allows, a Qwen3.6-35B-A3B decode cell.
+  The change lands by fast-forward with its stack.
+- **Gotchas:** the base must have F10's `src/backends/kernel_plan.hpp`; rebase on main once stack land-20261215c lands.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

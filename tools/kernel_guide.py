@@ -105,6 +105,8 @@ class Guide:
                                        "A pick with several boxes lists them all, and a call in none of them runs the op's generic kernel.", ""]
         for op in t.ops:
             rows = [r for r in t.rows if r["op"] == op]
+            if not rows:
+                continue
             out += ["### %s (`%s`)" % (self.words("op", op)[0], op), "", "| Kernel | What it does | When it is chosen | Result | Cards |", "|---|---|---|---|---|"]
             picks = []
             for r in rows:

@@ -478,10 +478,30 @@ inline Floats slots_step(Backend& g, size_t rows, size_t loaded, double cover) {
     g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
     return read(g, *y, rows * nin);
 }
+// The cache side a call names as its first or second type, F32 or F16, an f16 side where it names none.
+inline backend::KVType cache_side(int type) { return type == int(quant::GGML_TYPE_F32) ? backend::KVType::f32 : backend::KVType::f16; }
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
-inline Floats attention(Backend& g, size_t dim) {
-    const size_t hist = 200, rows = 300;
-    return attention_tiles::run(g, row_classes::values(rows * 8 * dim, 561, 4.0f), row_classes::values((hist + rows) * 2 * dim, 562), row_classes::values((hist + rows) * 2 * dim, 563), hist, rows, 8, 2, int(dim), false);
+// A call that names its cache sides, Vulkan's rows, runs at --dtype int8 exactly where it wants kInt8, and one that wants kFills with 32 query heads over 8 kv heads, whose paired workgroups fill every device.
+inline Floats attention(Backend& g, const Call& c) {
+    const size_t hist = 200, rows = 300, dim = c.nin;
+    const bool typed = c.types[0] != gpu_plan::kAnyType, fills = c.flags & gpu_plan::kFills;
+    const int heads = fills ? 32 : 8, kv = heads / 4;
+    if (typed && !(c.flags & gpu_plan::kInt8)) g.set_run_dtype(Dtype::f16, true);
+    const Floats out = attention_tiles::run(g, row_classes::values(rows * heads * dim, 561, 4.0f), row_classes::values((hist + rows) * kv * dim, 562), row_classes::values((hist + rows) * kv * dim, 563),
+                                            hist, rows, heads, kv, int(dim), false, cache_side(c.types[0]), cache_side(c.types[1]), true);
+    g.set_run_dtype(Dtype::int8, true);
+    return out;
+}
+// One decode row of `cols` query heads a kv head over two kv heads of `nin` values, at --dtype int8 where it wants kInt8; with kFills after the profile's attention_group_from tokens, else after 64.
+inline Floats attention_group(Backend& g, const Call& c, const backend::DeviceProfile& profile) {
+    const size_t hist = c.flags & gpu_plan::kFills ? std::max<size_t>(1, profile.attention_group_from) : 64, dim = c.nin;
+    if (hist > 65536) return {};
+    const int heads = int(2 * c.cols);
+    if (!(c.flags & gpu_plan::kInt8)) g.set_run_dtype(Dtype::f16, true);
+    const Floats out = attention_tiles::run(g, row_classes::values(heads * dim, 564, 4.0f), row_classes::values((hist + 1) * 2 * dim, 565), row_classes::values((hist + 1) * 2 * dim, 566),
+                                            hist, 1, heads, 2, int(dim), false, cache_side(c.types[0]), cache_side(c.types[1]), true);
+    g.set_run_dtype(Dtype::int8, true);
+    return out;
 }
 
 // Norms of `rows` rows of n values: one writing no twin, its rows padded, then one after a 16-bit and one after an int8 product, each read by a product of that class: every output.
@@ -776,7 +796,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             append(all, step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, gpu_plan::kRouteBF16Experts, true));
             return all;
         }
-        case Op::attention_tile: return attention(g, nin);
+        case Op::attention_tile: return attention(g, c);
+        case Op::attention_group: return attention_group(g, c, h.profile);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
         case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
         case Op::select_kv: return select(g, rows, 128, nin, c.cols);

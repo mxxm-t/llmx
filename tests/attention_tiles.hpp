@@ -52,13 +52,13 @@ inline std::vector<float> host(const std::vector<float>& q, const std::vector<fl
     return o;
 }
 
-// Attention of `rows` prompt rows after `hist` tokens through the backend, the view's extent `rows`, from keys and values of (hist + rows) tokens in a cache of type `kt`, causal or not.
+// Attention of `rows` prompt rows after `hist` tokens through the backend, the view's extent `rows`, from keys and values of (hist + rows) tokens in a cache whose sides are of types `kt` and `vt`, causal or not.
 inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v, size_t hist, size_t rows, int n_head,
-                              int n_head_kv, int dim, bool alone, KVType kt = KVType::f16, bool causal = true) {
+                              int n_head_kv, int dim, bool alone, KVType kt, KVType vt, bool causal) {
     const size_t qw = (size_t)n_head * dim;
     auto kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
     auto ob = g.alloc(rows * qw * 4);
-    auto st = g.kv_alloc(1, n_head_kv, dim, std::max<size_t>(1024, hist + rows), kt, kt);
+    auto st = g.kv_alloc(1, n_head_kv, dim, std::max<size_t>(1024, hist + rows), kt, vt);
     infer::BlockPool pool;
     pool.configure(st->max_blocks());
     infer::KVSequence s(&pool, g.kv_layout().block_tokens);
@@ -84,6 +84,11 @@ inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std
     std::vector<float> out = read(g, *ob, rows * qw);
     s.abort();
     return out;
+}
+// The same over a cache of one type `kt`.
+inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v, size_t hist, size_t rows, int n_head,
+                              int n_head_kv, int dim, bool alone, KVType kt = KVType::f16, bool causal = true) {
+    return run(g, q, k, v, hist, rows, n_head, n_head_kv, dim, alone, kt, kt, causal);
 }
 
 // One prompt of a call over several sequences: its history and its rows.

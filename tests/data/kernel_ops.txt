@@ -40,6 +40,7 @@ op | query_norm | A normed query mix of one held row | rows=rows, nin=width, nou
 op | normed_product | Grouped norms each into an F32 product | rows=rows, nin=width, nout=outputs, cols=items in one launch
 op | rope_kv | q's and k's norms and rotary positions with the KV write | rows=rows, nin=head width, nout=q and k heads
 op | rope_kv_aux | The partial form with strided q, indexer heads and auxiliary rows | rows=rows, nin=head width, nout=indexer head width or 0, cols=auxiliary width
+op | attention_group | Decode attention, the query heads of one KV head a workgroup | nin=head width, cols=query heads a workgroup
 op | conv_ring | A ring convolution with its pending sum, the mix after it or a long view | rows=longest view, nin=channels, nout=mix queries, cols=views
 op | group_sum | A tensor group's striped sum with the next entry norm | rows=rows, nin=width, cols=members
 op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them | rows=rows, nin=rank, nout=item width, cols=items
@@ -144,6 +145,8 @@ pick | q8_pair16 | two calls of the 16-bit one-row build or its walk in one laun
 pick | q8_held_walk | the held build that pushes its rows to the other cards of a tensor group and takes their sum too
 pick | wide_float | a 128-square float tile for an unsplit product that fills the card
 pick | step_four | the Vulkan fused routed step in four dispatches
+pick | tile_paired | two 32-row tiles a workgroup, each key and value read serving two rows
+pick | heads_grouped | 2, 3 or 4 query heads of one KV head a workgroup, sharing each key and value read
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
@@ -190,7 +193,7 @@ flag | kInject | the mix has an inject matrix |
 flag | kFp4Keys | keys stored in 4-bit floats |
 flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |
 flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
-flag | kFills | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on |
+flag | kFills | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from |
 flag | kLong | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) |
 flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) |
 flag | kTwoRowOutputs | at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) |

@@ -6193,7 +6193,7 @@ MoeIsa check_moe_step_isa(const std::vector<std::pair<std::string, std::string>>
     return result;
 }
 
-// The fused routed step (Backend::moe_step): a decode step of each type combination in four dispatches, none an unfused routing, combine or gate kernel, and a prompt's step and an f32 step unfused and counted as fallbacks.
+// The fused routed step (Backend::moe_step): a decode step of each type combination in four dispatches, none an unfused routing, combine or gate kernel, and each step it refuses counted by kind.
 size_t check_moe_step_dispatches(backend::Backend& vk) {
     const moe::Shape shapes[] = {{2560, 16, 10, 640, moe::kFlash, true}, {2048, 16, 8, 512, moe::k35b, false}, {2048, 16, 8, 768, moe::k30b, false}};
     size_t steps = 0;
@@ -6234,8 +6234,45 @@ size_t check_moe_step_dispatches(backend::Backend& vk) {
                 moe::run(vk, w, h, y0, 1, moe::decode_runs(1), backend::Dtype::f32, moe::How::op);
                 require(vk.take_kernel_paths().fallbacks == dtype_fell, "an f32 routed decode step the row holds is not counted as a step_dtype fallback");
             }
+            if (s.t.sh_gate) {
+                moe::run(vk, w, h, y0, 1, moe::decode_runs(1), dtype, moe::How::apart);
+                require(vk.take_kernel_paths().fallbacks == std::map<std::string, size_t>{{"step_layout", 1}},
+                        "a routed decode step whose shared outputs are apart from the routed ones is not counted as a step_layout fallback");
+            }
             ++steps;
         }
+    // A cached decode step the fused build takes, with a routing the fused route does not run (sigmoid), runs the unfused route and is counted as step_route.
+    if (vk.caches_experts()) {
+        moe::Shape s{256, 64, 8, 64, moe::k30b, false};
+        s.score = backend::RouteRule::Score::sigmoid;
+        const moe::Weights w = moe::weights(vk, s, matrix, 41);
+        const size_t n_slots = 16;
+        const std::vector<uint8_t> stacks[3] = {matrix(s.t.gate, s.E, s.n_expert * s.ff, 42), matrix(s.t.gate, s.E, s.n_expert * s.ff, 43), matrix(s.t.down, s.ff, s.n_expert * s.E, 44)};
+        const size_t strides[3] = {quant::row_bytes(s.t.gate, s.E, s.ff), quant::row_bytes(s.t.gate, s.E, s.ff), quant::row_bytes(s.t.down, s.ff, s.E)};
+        backend::ExpertSlots slots;
+        slots.slots = n_slots, slots.n_expert = s.n_expert;
+        const std::vector<uint32_t> empty(slots.words(), 0);
+        const backend::BufferPtr state = vk.alloc(empty.size() * sizeof(uint32_t));
+        vk.write(*state, 0, empty.data(), empty.size() * sizeof(uint32_t));
+        slots.state = {state.get(), 0}, slots.state_owner = state;
+        backend::BufferPtr at[3];
+        for (int i = 0; i < 3; ++i) at[i] = vk.alloc(n_slots * strides[i]), slots.stack[i] = {at[i].get(), stacks[i].data(), strides[i]};
+        const std::vector<float> in = moe::inputs(1, s.E, 45);
+        const backend::BufferPtr hb = vk.alloc(s.E * sizeof(float)), out = vk.alloc(s.E * sizeof(float)), scores = vk.alloc(s.n_expert * sizeof(float)),
+                                 ids = vk.alloc(s.k * sizeof(float)), wts = vk.alloc(s.k * sizeof(float)), g = vk.alloc(s.k * s.ff * sizeof(float)),
+                                 u = vk.alloc(s.k * s.ff * sizeof(float)), act = vk.alloc(s.k * s.ff * sizeof(float));
+        vk.write(*hb, 0, in.data(), in.size() * sizeof(float));
+        std::vector<backend::RowRun> scratch;
+        const backend::MoeStep m{backend::Projection{{s.router, {w.router.get(), 0}}, {scores.get(), 0}, s.n_expert}, s.k, backend::RouteRule::sigmoid({w.bias.get(), 0}, 2.0f, true),
+                                 {ids.get(), 0}, {wts.get(), 0}, backend::Projection{{s.t.gate, {at[0].get(), 0}}, {g.get(), 0}, s.ff},
+                                 backend::Projection{{s.t.gate, {at[1].get(), 0}}, {u.get(), 0}, s.ff}, {s.t.down, {at[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, &slots};
+        const std::vector<backend::RowRun> runs = moe::decode_runs(1);
+        (void)vk.take_kernel_paths();
+        vk.moe_step(m, {hb.get(), 0}, {out.get(), 0}, s.E, 1, {runs.data(), runs.size()}, backend::Dtype::f16);
+        vk.sync();
+        require(vk.take_kernel_paths().fallbacks == std::map<std::string, size_t>{{"step_route", 1}}, "a cached step whose routing the fused route does not run is not counted as a step_route fallback");
+        ++steps;
+    }
     return steps;
 }
 
@@ -6548,8 +6585,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         {Op::rows_staged, 4, {w(F16, 1024, 1024, FI | BF)}, {w(F16, 1024, 127, FI | BF), w(F16, 1024, 1024, BF), w(F16, 1024, 1024, FI | BF, 64)}, "", ""},
         {Op::rows_staged, 5, {w(B16, 1024, 1024, FI | BF)}, {w(B16, 127, 1024, FI | BF), w(B16, 1024, 1024, BF), w(B16, 1024, 1024, FI | BF, 64)}, "", ""},
         {Op::index_scores, 0, {c(640, 128, FI), c(640, 64, FI)}, {c(640, 128), c(640, 132, FI), c(640, 126, FI)}, "", ""},
-        // The fused routed step takes every decode step the backend fuses (moe_build): one of Q8_0 experts at one row, and one of Q4_K experts, Q6_K downs and a Q4_K shared expert at two.
-        {Op::moe_step, 0, {s(Q8, 1, 256, 64, 8, Q8, Q8), s(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {}, "", ""},
+        // The fused routed step takes every decode step the backend fuses (moe_build): one of Q8_0 experts at one row, and one of Q4_K experts, Q6_K downs and a Q4_K shared expert at two; 65 rows, 257 picks and widths of 48 and 240 are past its box.
+        {Op::moe_step, 0, {s(Q8, 1, 256, 64, 8, Q8, Q8), s(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {s(Q8, 65, 256, 64, 8, Q8, Q8), s(Q8, 1, 256, 64, 257, Q8, Q8), s(Q8, 1, 256, 48, 8, Q8, Q8), s(Q8, 1, 240, 64, 8, Q8, Q8)}, "", ""},
     };
     return rows;
 }

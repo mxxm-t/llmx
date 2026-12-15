@@ -134,14 +134,15 @@ enum class Pick : uint8_t {
     rel_tile_g3,
     step_fused,
     wide_float,
+    step_four,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
 // The budget a row of another order is held to (docs/PRECISION.md, 9b): none for a twin, the wide prompt tile's frozen HF budget, or a measurement by hand against HF with no frozen budget.
 enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built; kCoopSelect is a device profile that runs the shared selection (select_coop_from) with two of its blocks resident.
-// kQ8PairForms is a Vulkan profile whose Q8_0 decode builds take the reduction tree and the half-block order (q8_decode_forms).
-enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16, kCoopSelect = 32, kQ8PairForms = 64 };
+// kQ8PairForms is a Vulkan profile whose Q8_0 decode builds take the reduction tree and the half-block order (q8_decode_forms), and kStepRoute a Vulkan device that routes by its last workgroup under a profile preferring the integer dot.
+enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16, kCoopSelect = 32, kQ8PairForms = 64, kStepRoute = 128 };
 // What a call says of itself beyond its spans; a decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
 // kFills says the work fills the card by the op's own measure, for select_kv and index_scores its first bound in the device profile, and kLong is past their second (docs/src/backends-gpu.md, Kernel selection).
 enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };
@@ -222,6 +223,8 @@ constexpr bool v_blocks(const Call& c) { return c.nout % 32 == 0; }
 constexpr bool quads(const Call& c) { return c.nout % 4 == 0; }
 // Keys in whole groups of four values.
 constexpr bool key_quads(const Call& c) { return c.nin % 4 == 0; }
+// A step whose input and feed-forward widths are whole blocks of 32 values.
+constexpr bool step_blocks32(const Call& c) { return c.nin % 32 == 0 && c.nout % 32 == 0; }
 // A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).
 constexpr bool q8_walk_width(const Call& c) { return gpu_shape::walk_passes(64, c.nin) != 0; }
 // An int8 Q8_0 row of an even count of blocks takes the half-block builds, one of an odd count the 8-bit ones.

@@ -1109,6 +1109,27 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   With the second review's fixes at 1c498cb53, a fresh build of kplan/vulkan-step at 5d6e9d7bd, which holds this change, passes backend-vulkan on one MI50 (RADV), its plan twins running 12 of 12 rows, `rows_staged:0` to `:5` and `index_scores:0` among them, each held to the generic path's bits; `docs` and `dead-code` pass at 1c498cb53.
   Lands by fast-forward.
 
+## Kernel plan F10 step 5: Vulkan's fused routed step is a plan row (2026-12-15, branch kplan/vulkan-step on kplan/vulkan-tiles, PR 1395)
+
+- **Goal:** Vulkan's fused routed step is the fast-path row `moe_step:0`, whose twin is the base's unfused ops (`Backend::moe_step`), as the CPU's three-dispatch step is (PR 1344), so `--kernels generic` runs every routed step on the unfused calls and `matrix-paths` names it.
+- **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp` and `moe_build` in `vulkan_moe.hpp`.
+  `moe_build` refuses every step while `moe_step:0` is not live, and `moe_step`, and an expert cache's step where it takes the fused route, count the row and launch under its rule id; the call is the experts', downs' and shared expert's types, the rows, the width, the feed-forward width and the picks (`step_call`).
+  The row needs `kStepRoute`, a device routing by its last workgroup under a profile preferring the integer dot, and `prefer_integer_dot` resolves the rows again; its counted builds are `moe_step_route_s1` at one row and at more, `moe_step_up_k4_i8` and `moe_step_down_k_i8`, the 4 of the step's 24 builds that the plan twin's steps launch, so a step of another build, such as Qwen3.6-35B-A3B's 256-expert route, shows in `took` and not in `launches`.
+  The op `moe_step` and the twin's step dtype hook are main's (PR 1344).
+  A step the row holds that `moe_build` refuses runs the base's ops and is counted in the record's fallbacks by its kind, `step_glu`, `step_unordered`, `step_dtype`, `step_runs`, `step_experts`, `step_types`, `step_windows`, `step_shared`, `step_down`, `step_layout` and `step_route`.
+- **Left:** issue 1392: the GPU core's fused step stays generic.
+- **Gates:** measured on MI50s under RADV at b3ab06da0 (test 943659fa8), base kplan/vulkan-tiles a530912de (code of 1ecb565d3), main a974a1254.
+  backend-vulkan fails at the test commit at run time (`moe_step:0` not live and a null row) and passes at the change: the plan twin `moe_step:0` launches `moe_step_route_s1`, `moe_step_route_s1_1col`, `moe_step_up_k4_i8_1col` and `moe_step_down_k_i8_1col`, 12 of 12 rows held to the generic path's bits.
+  Greedy ids on Qwen3.6-35B-A3B Q4_K_M, one MI50, default, `--kernels generic` and f16, 2048-token prompts: 27 SAME, 0 DIFF against main.
+  Timing on the same model and card, 3 rounds rotated over main, base and change, medians: pp512 1287.2 / 1287.9 / 1288.8 tok/s (base / change / main), tg128 125.2 / 121.5 / 123.4, pp512 at depth 15872 754.4 / 754.2 / 754.9, tg64 at depth 16384 101.1 / 99.1 / 102.1; every decode range of the change overlaps the base's, as expected with no default launch changed, and the bench records `moe_step:0` took 20320 and 7560 times on the change and not on the base.
+  Rebased on main 441af4713 under kplan/vulkan-tiles, with the review's box, `step_blocks` rule and `gpu_plan::plan` ask, measured at 12529f0b7 on one MI50 (RADV), Qwen3.6-35B-A3B Q4_K_M, 3 rounds rotated over main, the change and the change under `--kernels generic`, medians (main / change / generic): pp512 1286.6 / 1286.7 / 1287.3 tok/s, tg128 128.78 / 129.04 / 117.87, pp512 at depth 16384 746.1 / 743.0 / 741.3, tg64 at depth 16896 105.89 / 105.80 / 98.06; the fused step gives decode 9.5% and 7.9% over the unfused ops, and the change is level with main.
+  At the stack head d83ec2137 backend-vulkan passes on two MI50s, the plan twin `moe_step:0` launching its 4 builds inside its box and the unfused ops past it, and greedy ids equal main's in 10 cells, the Qwen3.6 cells among them (kplan/vulkan-tiles, Gates).
+  docs and dead-code pass on the PC at the head.
+  Rebased on main 2c66173e1 at c7833b192: backend-vulkan passes on two MI50s (RADV), the plan twin `moe_step:0` launching its 4 builds and 12 of 12 rows held to the generic path's bits, and `docs` and `dead-code` pass at the head.
+  With the second review's fixes, a `step_layout` and a cached `step_route` case in the test and `step_runs` explained in `docs/CLI.md`, a fresh build at 5d6e9d7bd passes backend-vulkan on one MI50 (RADV), 12 of 12 rows held to the generic path's bits and 7 fused routed decode steps in four dispatches, and vulkan-quantization passes.
+  `docs` and `dead-code` pass at 600bc2b07, which differs from 5d6e9d7bd in one test comment and `docs/CLI.md`'s paragraphs.
+  Lands by fast-forward after kplan/vulkan-tiles.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

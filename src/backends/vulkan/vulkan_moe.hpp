@@ -41,28 +41,31 @@ inline KernelId moe_route_kernel(size_t n_expert) {
     return n_expert <= 64 ? K_MOE_STEP_ROUTE_S1 : n_expert <= 128 ? K_MOE_STEP_ROUTE_S2 : n_expert <= 256 ? K_MOE_STEP_ROUTE_S4 : n_expert <= 512 ? K_MOE_STEP_ROUTE_S8 : K_MOE_STEP_ROUTE;
 }
 
-// Whether a step fuses, and what (MoePlan): decode rows alone with the silu GLU and no clamp, f16 or int8 on an integer-dot profile, a fused down build for the routed down's kernel.
+// What a step fuses (MoePlan), or why it takes the base's ops (StepFall): decode rows alone with the silu GLU and no clamp, f16 or int8 on an integer-dot profile, a fused down build for the routed down's kernel.
 // Each other slot fuses where its kernel has a build and its unfused call would take the same row kernel, and is otherwise the base's own call.
-inline bool VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const {
+inline VulkanBackend::StepFall VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const {
     const DeviceProfile& prof = dev_->profile;
     plan = MoePlan{};
+    // The fused step is the plan row moe_step:0, whose box holds the step's rows, picks and blocks, so under --kernels generic every step takes the base's ops.
+    if (gpu_plan::plan(kStepRows, live_[(size_t)gpu_plan::Op::moe_step], step_call(m, nin, rows)).pick != gpu_plan::Pick::step_four) return StepFall::generic;
     const MoeShared* s = m.shared;
-    if (m.glu.limit != 0.0f || m.glu.form != GluForm::silu || (s && (s->glu.limit != 0.0f || s->glu.form != GluForm::silu))) return false;
-    if (!dev_->workgroup_counter || !prof.prefer_integer_dot || unordered_) return false;
-    if ((dtype != Dtype::f16 && dtype != Dtype::int8) || !rows || rows > kMoeStepRows || !runs.n || runs.runs[runs.n - 1].end != rows) return false;
+    if (m.glu.limit != 0.0f || m.glu.form != GluForm::silu || (s && (s->glu.limit != 0.0f || s->glu.form != GluForm::silu))) return StepFall::glu;
+    if (unordered_) return StepFall::unordered;
+    if (dtype != Dtype::f16 && dtype != Dtype::int8) return StepFall::dtype;
+    if (!runs.n || runs.runs[runs.n - 1].end != rows) return StepFall::runs;
     for (size_t i = 0; i < runs.n; ++i)
-        if (runs.runs[i].extent != 1) return false;
+        if (runs.runs[i].extent != 1) return StepFall::runs;
     const size_t n_expert = m.router.rows, k = m.k, ff = m.gate.rows;
-    if (!k || k > n_expert || k > 256 || n_expert > 1024 || rows * k >= 2 * n_expert) return false;
-    if (m.gate.weight.type != m.up.weight.type || m.up.rows != ff || ff % 32 || nin % 32) return false;
+    if (k > n_expert || n_expert > 1024 || rows * k >= 2 * n_expert) return StepFall::experts;
+    if (m.gate.weight.type != m.up.weight.type || m.up.rows != ff) return StepFall::types;
     // The fused kernels read whole expert matrices, so row windows (Op::expert_window) take the base's ops, whose matmul_experts reads them before any run.
-    if (m.gate.first || m.gate.pitch || m.up.first || m.up.pitch) return false;
+    if (m.gate.first || m.gate.pitch || m.up.first || m.up.pitch) return StepFall::windows;
     // The activation kernel scales the shared expert's product by its row gate, so a shared expert without one takes the base.
-    if (s && (!s->row_gate.weight.data.buffer || s->gate.weight.type != s->up.weight.type || s->gate.rows != ff || s->up.rows != ff)) return false;
+    if (s && (!s->row_gate.weight.data.buffer || s->gate.weight.type != s->up.weight.type || s->gate.rows != ff || s->up.rows != ff)) return StepFall::shared;
     // A routed call takes its row kernel below its tile crossover, a plain call below its own.
     auto routed_rows = [&](uint32_t type) { return 1 < prof.*(weight_kernels(type)->moe_from); };
     const RowPlan down = row_plan(m.down.type, ff, dtype);
-    if (!routed_rows(m.down.type)) return false;
+    if (!routed_rows(m.down.type)) return StepFall::down;
     const Projection sh_down{s ? s->down : m.down, Slice{}, nin};
     const KernelId sh_dn = s && tile_from(&sh_down, 1, ff, dtype) > 1 ? row_plan(s->down.type, ff, dtype).kernel : K_COUNT;
     // A row-bodied shared slot runs in the routed rows' lanes, so its plan's cluster must be theirs.
@@ -73,7 +76,7 @@ inline bool VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, 
         if (sh_dn != K_COUNT && b.shared == sh_dn && sh_lanes) both = &b;
         if (!alone || b.shared == K_COUNT) alone = &b;
     }
-    if (!both && !alone) return false;
+    if (!both && !alone) return StepFall::down;
     plan.down = both ? both->build : alone->build;
     plan.shared_down = both != nullptr;
     const Projection router{m.router.weight, m.router.out, n_expert};
@@ -85,7 +88,12 @@ inline bool VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, 
         for (const MoeSlots& b : kMoeUpBuilds)
             if (b.routed == rk && b.shared == sk) plan.up = b.build;
     }
-    return true;
+    return StepFall::fused;
+}
+
+// A step as its plan row reads it: the experts', their downs' and the shared expert's types, the rows, the width, the feed-forward width and the picks a row.
+inline gpu_plan::Call VulkanBackend::step_call(const MoeStep& m, size_t nin, size_t rows) {
+    return gpu_plan::Call{{int(m.gate.weight.type), int(m.down.type), m.shared ? int(m.shared->gate.weight.type) : gpu_plan::kAnyType}, rows, nin, m.gate.rows, m.k};
 }
 
 // D1 of the fused step: the router's and the row gate's F32 rows, then the routing by the last workgroup.
@@ -143,9 +151,12 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const ExpertRing::Source src = ExpertRing::source(c, rows);
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;
-    const bool fused = moe_build(m, nin, rows, runs, dtype, plan) && plan.route;
+    const StepFall why = moe_build(m, nin, rows, runs, dtype, plan);
+    const bool fused = why == StepFall::fused && plan.route;
+    step_fell(why == StepFall::fused && !plan.route ? StepFall::route : why);
     if (m.zero) repeat_row(y, *m.zero, rows, nin);
     if (fused) {
+        const Ruled ruled(*this, took(gpu_plan::Op::moe_step, kStepRows, step_call(m, nin, rows)));
         moe_input(m, h, nin, rows, runs);
         moe_route_step(m, h, nin, rows, m.rule.softmax_only("vulkan"));
     } else {
@@ -200,7 +211,10 @@ inline void VulkanBackend::moe_step(const MoeStep& m, Slice h, Slice y, size_t n
     if (m.slots) return cached_step(m, h, y, nin, rows, runs, dtype);
     const OpSteps steps(*this);
     MoePlan plan;
-    if (!moe_build(m, nin, rows, runs, dtype, plan)) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+    if (const StepFall why = moe_build(m, nin, rows, runs, dtype, plan); why != StepFall::fused) {
+        step_fell(why);
+        return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
     const size_t n_expert = m.router.rows, k = m.k, ff = m.gate.rows, entries = rows * k, E = nin;
     const MoeShared* s = m.shared;
     const uint32_t S = dev_->caps.subgroup_size;
@@ -229,9 +243,12 @@ inline void VulkanBackend::moe_step(const MoeStep& m, Slice h, Slice y, size_t n
         // The shared rows sit right after the routed ones, which the fused kernels read as one run of entries.
         if (s->gate.out.buffer != m.gate.out.buffer || s->gate.out.offset != m.gate.out.offset + entries * ff || s->up.out.buffer != m.up.out.buffer ||
             s->up.out.offset != m.up.out.offset + entries * ff || s->act.buffer != m.act.buffer || s->act.offset != m.act.offset + entries * ff ||
-            floats_from(s->row_gate.out) < rows)
+            floats_from(s->row_gate.out) < rows) {
+            step_fell(StepFall::layout);
             return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+        }
     }
+    const Ruled ruled(*this, took(gpu_plan::Op::moe_step, kStepRows, step_call(m, nin, rows)));
     if (m.zero && bytes_from(CSlice(m.zero, 0)) < E * sizeof(float)) throw std::runtime_error("vulkan: routed step zero row outside its allocation");
     // D1: the router's and the row gate's rows and the routing in one launch, or the base's router and row gate where that launch does not take them.
     if (plan.route) {

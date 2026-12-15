@@ -1093,6 +1093,7 @@ public:
     bool prefer_integer_dot() {
         if (!dev_->caps.integer_dot) return false;
         dev_->profile.prefer_integer_dot = true;
+        plan_rows();
         return true;
     }
 
@@ -1972,14 +1973,19 @@ public:
     static constexpr gpu_plan::Row kIndexRows[] = {
         {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {planned(K_INDEXER_SCORES_TILE, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {4, 128}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::key_quads},
     };
-    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows));
+    // A decode step of 1 to 64 rows (kMoeStepRows), at most 256 picks a row and widths of whole 32-value blocks takes the fused routed step moe_build forms (vulkan_moe.hpp), whose twin is the base's unfused ops (Backend::moe_step).
+    // The row names 4 of the step's 24 builds, those the plan twin's steps launch; check_moe_step holds every build to the base's bits (docs/src/backends-vulkan.md).
+    static constexpr gpu_plan::Row kStepRows[] = {
+        {gpu_plan::Pick::step_four, {kAnyT, kAnyT, kAnyT}, {planned(K_MOE_STEP_ROUTE_S1, 1), planned(K_MOE_STEP_ROUTE_S1, 0), planned(K_MOE_STEP_UP_K4_I8, 1), planned(K_MOE_STEP_DOWN_K_I8, 1)}, gpu_plan::kStepRoute, 0, 0, {1, 64}, {}, {}, {1, 256}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks32},
+    };
+    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
         f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows),
-            f(gpu_plan::Op::index_scores, kIndexRows);
+            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows);
     }
-    // Each table's live rows, a bit a row, among those whose wave size and Q8_0 decode forms the device has: every row is of the family's bits, live unless --kernels generic.
+    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms and step routing the device has: every row is of the family's bits, live unless --kernels generic.
     void plan_rows() {
         const uint32_t forms = vec_forms(kVecPaired, dev_->profile);
         const bool pairs = (forms & kQ8Tree) && (forms & kQ8Half);
@@ -1988,7 +1994,7 @@ public:
             for (size_t i = 0; i < std::size(rows); ++i) {
                 const gpu_plan::Row& r = rows[i];
                 if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
-                    (!(r.needs & gpu_plan::kQ8PairForms) || pairs))
+                    (!(r.needs & gpu_plan::kQ8PairForms) || pairs) && (!(r.needs & gpu_plan::kStepRoute) || (dev_->workgroup_counter && dev_->profile.prefer_integer_dot)))
                     live |= 1ull << i;
             }
             live_[(size_t)op] = live;
@@ -2021,7 +2027,7 @@ public:
         });
         return row;
     }
-    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took and each row's launches by build ("select_kv:0 kv_index_select_wide").
+    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took, each row's launches by build ("select_kv:0 kv_index_select_wide") and the held steps' fallbacks.
     KernelPaths take_kernel_paths() override {
         KernelPaths p;
         const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
@@ -2035,6 +2041,8 @@ public:
                         n = 0;
                     }
             }
+        for (size_t f = 0; f < std::size(step_fell_); ++f)
+            if (step_fell_[f]) p.fallbacks[kStepFallNames[f]] = step_fell_[f], step_fell_[f] = 0;
         return p;
     }
     // The launches of each build since the test last read them, by name (vulkan_take_launches).
@@ -3095,9 +3103,19 @@ public:
         return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
-    bool moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const;
+    // Why a step takes the base's ops: generic where the row moe_step:0 does not hold it, else a kind matrix-paths counts under fallbacks (docs/CLI.md).
+    enum class StepFall : uint8_t { fused, generic, glu, unordered, dtype, runs, experts, types, windows, shared, down, layout, route, kKinds };
+    static constexpr const char* kStepFallNames[] = {"", "", "step_glu", "step_unordered", "step_dtype", "step_runs", "step_experts", "step_types",
+                                                     "step_windows", "step_shared", "step_down", "step_layout", "step_route"};
+    static_assert(std::size(kStepFallNames) == (size_t)StepFall::kKinds);
+    void step_fell(StepFall f) {
+        if (f > StepFall::generic) ++step_fell_[(size_t)f];
+    }
+    StepFall moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const;
+    static gpu_plan::Call step_call(const MoeStep& m, size_t nin, size_t rows);
     // The decode rows a fused routed step takes at most, the columns the decode-column checks reach.
     static constexpr size_t kMoeStepRows = 64;
+    static_assert(kStepRows[0].rows.hi == kMoeStepRows, "the fused step's row box is its most rows");
     void check_matrix(uint32_t type, CSlice data, size_t nin, size_t rows, const char* what = "matrix") const;
     size_t take_twin(size_t n, VkDescriptorBufferInfo x = {});
     VkDescriptorBufferInfo twin_binding(size_t slot) const;
@@ -3478,6 +3496,7 @@ private:
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};   // each op's live rows, a bit a row (plan_rows)
     size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};   // the calls each row took since take_kernel_paths last read them
     size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][8] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
+    size_t step_fell_[(size_t)StepFall::kKinds] = {};   // the steps moe_step:0 held and each kind sent to the base's ops since take_kernel_paths last read them
     size_t launched_[K_COUNT * kVariants] = {};   // launches of each build, id times kVariants plus the variant, since take_launches last read them
     gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)
     std::unique_ptr<ExpertRing> expert_ring_;

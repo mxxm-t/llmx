@@ -133,15 +133,15 @@ struct Out {
     std::vector<uint32_t> ids;
 };
 
-// How a step runs: the backend's op, the base op's sequence, or the calls the routed layers made before the op, written out.
-enum class How { op, base, calls };
+// How a step runs: the backend's op, the base op's sequence, the calls the routed layers made before the op, written out, or the op with the shared expert's outputs a row of gap after the routed ones.
+enum class How { op, base, calls, apart };
 
 // One step over `rows` rows of h, every output buffer starting as the same NaN pattern, so rows left unwritten compare too.
 inline Out run(backend::Backend& b, const Weights& w, const std::vector<float>& h, const std::vector<float>& y0, size_t rows,
                const std::vector<backend::RowRun>& runs, backend::Dtype dtype, How how) {
     const Shape& s = w.s;
     const bool shared = s.t.sh_gate != 0;
-    const size_t slot = rows * (s.k * s.ff + (shared ? s.ff : 0));
+    const size_t gap = how == How::apart ? rows * s.ff : 0, slot = rows * (s.k * s.ff + (shared ? s.ff : 0)) + gap;
     auto poisoned = [&](size_t n) {
         const std::vector<uint32_t> bits(n, 0x7fc0beefu);
         return copy_in(b, bits.data(), n * sizeof(float));
@@ -149,11 +149,11 @@ inline Out run(backend::Backend& b, const Weights& w, const std::vector<float>& 
     const backend::BufferPtr hb = copy_in(b, h.data(), rows * s.E * sizeof(float)), yb = copy_in(b, y0.data(), rows * s.E * sizeof(float));
     const backend::BufferPtr scores = poisoned(rows * s.n_expert), ids = poisoned(rows * s.k), wts = poisoned(rows * s.k), sg = poisoned(rows);
     const backend::BufferPtr g = poisoned(slot), u = poisoned(slot), act = poisoned(slot);
-    const size_t routed = rows * s.k * s.ff;
+    const size_t routed = rows * s.k * s.ff, after = routed + gap;
     std::vector<backend::RowRun> scratch;
-    const backend::MoeShared sh{{{s.t.sh_gate, {w.sh_gate.get(), 0}}, {g.get(), routed}, s.ff},
-                                {{s.t.sh_gate, {w.sh_up.get(), 0}}, {u.get(), routed}, s.ff},
-                                {s.t.sh_down, {w.sh_down.get(), 0}}, {act.get(), routed},
+    const backend::MoeShared sh{{{s.t.sh_gate, {w.sh_gate.get(), 0}}, {g.get(), after}, s.ff},
+                                {{s.t.sh_gate, {w.sh_up.get(), 0}}, {u.get(), after}, s.ff},
+                                {s.t.sh_down, {w.sh_down.get(), 0}}, {act.get(), after},
                                 {{s.row_gate, {w.row_gate.get(), 0}}, {sg.get(), 0}, 1}, {s.limit, s.form}};
     const backend::RouteRule rule = s.score == backend::RouteRule::Score::sqrt_softplus ? backend::RouteRule::sqrt_softplus({w.bias.get(), 0}, 1.5f, true)
                                     : s.score == backend::RouteRule::Score::sigmoid       ? backend::RouteRule::sigmoid({w.bias.get(), 0}, 2.0f, true)
@@ -164,7 +164,7 @@ inline Out run(backend::Backend& b, const Weights& w, const std::vector<float>& 
                              {act.get(), 0}, shared ? &sh : nullptr, s.zero ? w.zero.get() : nullptr, &scratch, {s.limit, s.form}};
     const backend::RowRuns rr{runs.data(), runs.size()};
     if (how == How::base) b.Backend::moe_step(m, {hb.get(), 0}, {yb.get(), 0}, s.E, rows, rr, dtype);
-    else if (how == How::op) b.moe_step(m, {hb.get(), 0}, {yb.get(), 0}, s.E, rows, rr, dtype);
+    else if (how == How::op || how == How::apart) b.moe_step(m, {hb.get(), 0}, {yb.get(), 0}, s.E, rows, rr, dtype);
     else {
         // Today's calls of the three architectures written out, as they ran before the op existed: the residual cleared, the router in F32, the routing, the experts' SwiGLU and weighted down, then the shared expert's gate, SwiGLU, scale and down.
         const backend::CSlice h0{hb.get(), 0};

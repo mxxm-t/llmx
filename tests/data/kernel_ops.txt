@@ -143,6 +143,7 @@ pick | q8_held_list | three or four calls of a held build in one launch, each ca
 pick | q8_pair16 | two calls of the 16-bit one-row build or its walk in one launch, the grid's y the call
 pick | q8_held_walk | the held build that pushes its rows to the other cards of a tensor group and takes their sum too
 pick | wide_float | a 128-square float tile for an unsplit product that fills the card
+pick | step_four | the Vulkan fused routed step in four dispatches
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
@@ -178,6 +179,7 @@ rule | step_blocks | a width in whole blocks of 256 and a feed-forward width in 
 rule | v_blocks | V heads of whole blocks of 32 columns |
 rule | quads | outputs in whole groups of 4 |
 rule | key_quads | keys in whole groups of 4 values |
+rule | step_blocks32 | input and feed-forward widths of whole 32-value blocks |
 rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |
 rule | q8_half_blocks | an even count of blocks, which the half-block builds take at --dtype int8 |
 rule | q8_odd_blocks | an odd count of blocks, which the 8-bit builds take at --dtype int8 |

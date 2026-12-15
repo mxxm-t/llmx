@@ -3025,3 +3025,17 @@ On one MI50 at the model's tensor-width-2 shape (12 query heads over 4 kv heads,
 Reading and writing the output in 16-byte words at each fold and at the final division is the one exact gain, about a fifth to a third of the loss, and it is the change kept; skipping the rescale while a block's maximum is -inf gains nothing.
 The inexact arms bound the rest: not reading the output saves 5% at 16384 and folding once at the end 9.2%, so most of what remains is the fold itself and the rescales after each block restarts at -inf, which the order of operations fixes and the frozen bound forbids changing (the pre-988 order fails `backend-rocm` inkling2 at 374.76 ulps, bound 256).
 Rebased on PR 1317 (e48719a8b), where both tiles build this body, the change reads Inkling-2-Mini's 16384-token prompt 0.83% faster on two MI50s at tensor width 2 (1716.6 against 1702.4 tok/s, control -0.05%, 6 rotated rounds) and its 512-token prompt 0.34% faster (1664.2 against 1658.6, control +0.04%), every round of the change above every round of the base and the control; an earlier round on main 72669f0f1 gave +0.65% and +0.24% (docs/STATUS.md, Exact recovery of PR 988's rel-tile fold cost).
+
+## Vulkan's fused routed step against its unfused twin (2026-12-16, kplan/vulkan-step at 12529f0b7 on 441af4713)
+
+Qwen3.6-35B-A3B Q4_K_M on one MI50 under RADV, 3 rounds rotated over main, the change and the change under `--kernels generic`, medians in tok/s, measured.
+`--kernels generic` runs every routed decode step on the unfused ops, the fused step's twin (`moe_step:0`, `docs/src/backends-vulkan.md`).
+
+| cell | main 441af4713 | default | `--kernels generic` | fused over unfused |
+|---|---|---|---|---|
+| pp512 | 1286.6 | 1286.7 | 1287.3 | level |
+| tg128 at depth 512 | 128.78 | 129.04 | 117.87 | +9.5% |
+| pp512 at depth 16384 | 746.1 | 743.0 | 741.3 | level |
+| tg64 at depth 16896 | 105.89 | 105.80 | 98.06 | +7.9% |
+
+Prompts never take the fused step, so they read the same on every arm.

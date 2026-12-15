@@ -1875,6 +1875,26 @@ int main(int argc, char** argv) {
         };
         takes("a ring convolution of a view of 128 rows of 256 channels", conv(128, 256, false), "conv_ring:2", "llmx_conv_ring_parts", "llmx_conv_ring");
         takes("a ring convolution of one row of 1024 channels and the mix of 4 items after it", conv(1, 1024, true), "conv_ring:1", "llmx_conv_ring_mix4", "llmx_query_mix");
+        // BF16 decode columns at bf16 are rows of bf16_columns, by input rows and 16-output blocks a compute unit, and --kernels generic launches the BF16 tile a projection (docs/CUDA.md, BF16 decode columns).
+        BufferPtr bw = b.alloc(quant::row_bytes(quant::GGML_TYPE_BF16, 256, 64 * cu), Memory::device);
+        const auto cols = [&](size_t rows, size_t nout, size_t parts) {
+            return [&b, &bw, &x, &y, rows, nout, parts] {
+                const WeightView wt{quant::GGML_TYPE_BF16, {bw.get(), 0}};
+                const RowRun runs[1] = {{rows, 1}};
+                const Projection p0{wt, {y.get(), 0}, nout}, p1{wt, {y.get(), rows * nout}, nout}, p2{wt, {y.get(), 2 * rows * nout}, nout};
+                if (parts == 1) b.matmul(wt, {x.get(), 0}, {y.get(), 0}, 256, nout, rows, {runs, 1}, Dtype::bf16);
+                else if (parts == 2) b.matmul_group({p0, p1}, {x.get(), 0}, 256, rows, {runs, 1}, Dtype::bf16);
+                else b.matmul_group({p0, p1, p2}, {x.get(), 0}, 256, rows, {runs, 1}, Dtype::bf16);
+            };
+        };
+        takes("a BF16 decode row of 4 blocks a compute unit", cols(1, 64 * cu, 1), "bf16_columns:0", "llmx_bf16_cols1_half", "llmx_bf16_tile_bf16");
+        takes("a BF16 decode row of a block a compute unit", cols(1, 16 * cu, 1), "bf16_columns:1", "llmx_bf16_cols1", "llmx_bf16_tile_bf16");
+        takes("a group of 3 BF16 decode rows of a block a compute unit each", cols(1, 16 * cu, 3), "bf16_columns:1", "llmx_bf16_cols1", "llmx_bf16_tile_bf16");
+        takes("16 BF16 decode rows of one block", cols(16, 16, 1), "bf16_columns:2", "llmx_bf16_cols2_wide", "llmx_bf16_tile_bf16");
+        takes("a group of 2 projections of 16 BF16 decode rows of one block each", cols(16, 16, 2), "bf16_columns:2", "llmx_bf16_cols2_wide", "llmx_bf16_tile_bf16");
+        takes("32 BF16 decode rows of one block", cols(32, 16, 1), "bf16_columns:3", "llmx_bf16_cols4_wide", "llmx_bf16_tile_bf16");
+        takes("16 BF16 decode rows of 2 blocks a compute unit", cols(16, 32 * cu, 1), "bf16_columns:4", "llmx_bf16_cols2", "llmx_bf16_tile_bf16");
+        takes("32 BF16 decode rows of 2 blocks a compute unit", cols(32, 32 * cu, 1), "bf16_columns:5", "llmx_bf16_cols4", "llmx_bf16_tile_bf16");
     }
     {
         // A sum in place whose row a ring convolution reads next runs, once a convolution has read such a row, in that convolution's launch under conv_ring:0, alone or with the mix after it.

@@ -1571,6 +1571,37 @@ struct Bits {
                             if (parts == 3) same = same && std::memcmp(read(g, *y4, nout * rows).data(), all.data(), nout * rows * 4) == 0;
                             require(same, "a " + at + " group call of " + std::to_string(parts) + " decode column projections has the BF16 tile's bits in each projection");
                         }
+                        // The decode columns are rows of bf16_columns, which the record names, and --kernels generic takes the BF16 tile a projection with the same bits (docs/CUDA.md, BF16 decode columns).
+                        (void)g.take_kernel_paths();
+                        g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {cols, 1}, Dtype::bf16);
+                        const auto record = g.take_kernel_paths().launches;
+                        const int row = rows <= 8 ? (kernel == "llmx_bf16_cols1" ? 1 : 0) : (rows <= 16 ? 2 : 3) + (wide.empty() ? 2 : 0);
+                        const std::string named = "bf16_columns:" + std::to_string(row) + " " + kernel;
+                        require(rows > 32 ? record.empty() : record.size() == 1 && record.count(named), "a " + at + " call of decode columns is recorded " + (rows > 32 ? "under no row" : "as " + named));
+                        g.generic_kernels(true);
+                        const auto only_tile = [&](size_t tiles) {
+                            size_t other = 0;
+                            const auto ran = launches(g);
+                            for (const auto& [k, n] : ran) other += k == "llmx_bf16_tile_bf16" || k == "llmx_twin_bf16" ? 0 : n;
+                            return ran.count("llmx_bf16_tile_bf16") && ran.at("llmx_bf16_tile_bf16") == tiles && other == 0;
+                        };
+                        launches(g);
+                        g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {cols, 1}, Dtype::bf16);
+                        require(only_tile(1), "a " + at + " call of decode columns under --kernels generic takes the BF16 tile alone");
+                        require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call of decode columns under --kernels generic has the BF16 tile's bits");
+                        for (const size_t parts : {size_t(2), size_t(3)}) {
+                            auto y2 = g.alloc(nout * rows * 4), y3 = g.alloc(nout * rows * 4), y4 = g.alloc(nout * rows * 4);
+                            launches(g);
+                            if (parts == 2)
+                                g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
+                            else
+                                g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}, Projection{wt, {y4.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
+                            require(only_tile(parts), "a " + at + " group call of " + std::to_string(parts) + " decode column projections under --kernels generic takes the BF16 tile a projection");
+                            bool same = std::memcmp(read(g, *y2, nout * rows).data(), all.data(), nout * rows * 4) == 0 && std::memcmp(read(g, *y3, nout * rows).data(), all.data(), nout * rows * 4) == 0;
+                            if (parts == 3) same = same && std::memcmp(read(g, *y4, nout * rows).data(), all.data(), nout * rows * 4) == 0;
+                            require(same, "a " + at + " group call of " + std::to_string(parts) + " decode column projections under --kernels generic has the BF16 tile's bits in each");
+                        }
+                        g.generic_kernels(false);
                         const RowRun tail[1] = {{1, rows}};
                         launches(g);
                         g.matmul(wt, {xb.get(), (rows - 1) * nin}, {y1.get(), 0}, nin, nout, 1, {tail, 1}, Dtype::bf16);

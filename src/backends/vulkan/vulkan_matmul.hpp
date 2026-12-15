@@ -236,8 +236,11 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                         dispatch(pr->weight.type == quant::GGML_TYPE_MXFP4 ? K_MATMUL_REDUCE_MXFP4 : K_MATMUL_REDUCE, {bind(y), bind(y), bind(y), pb}, rc, 7 * sizeof(uint32_t), start, 1, 0,
                                  {n, n, n});
                 }
-            } else if (const KernelId wide = wide_tile_kernel(dtype, pr->weight.type); wide != K_COUNT && wide_tile_fits(dev_->caps, pr->rows, nbatch)) {
-                wide_tile(wide, dtype, pr->out, bind(pr->weight.data), words, X, pc, sizeof(pc), nin, pr->rows, nbatch);
+            } else if (const gpu_plan::RuleId wide = took(gpu_plan::Op::rows_staged, kStagedRows, {{(int)pr->weight.type, kAnyT, kAnyT}, nbatch, nin, pr->rows, 1,
+                                                                   (wide_tile_fits(dev_->caps, pr->rows, nbatch) ? gpu_plan::kFills : 0u) | (dtype == Dtype::bf16 ? gpu_plan::kBF16 : 0u)})) {
+                // An unsplit float product a rows_staged row takes (kStagedRows) runs on the row's wide float tile build, whose outputs are the float tile's bits.
+                const Ruled ruled(*this, wide);
+                wide_tile(planned_kernel(rule_row(wide - 1)->need_kernels[0]), dtype, pr->out, bind(pr->weight.data), words, X, pc, sizeof(pc), nin, pr->rows, nbatch);
             } else {
                 dispatch(kernel, {bind(pr->out), bind(pr->weight.data), words, bind(X), bind(pr->weight.data), bind(X)},
                          pc, sizeof(pc), groups(pr->rows, height), (uint32_t)gy, small, {nbatch * pr->rows});

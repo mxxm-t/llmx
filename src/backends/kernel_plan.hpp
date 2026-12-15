@@ -133,6 +133,7 @@ enum class Pick : uint8_t {
     step_three,
     rel_tile_g3,
     step_fused,
+    wide_float,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
@@ -219,6 +220,8 @@ constexpr bool step_blocks(const Call& c) { return c.nin % 256 == 0 && c.nout % 
 constexpr bool v_blocks(const Call& c) { return c.nout % 32 == 0; }
 // Outputs in whole groups of four.
 constexpr bool quads(const Call& c) { return c.nout % 4 == 0; }
+// Keys in whole groups of four values.
+constexpr bool key_quads(const Call& c) { return c.nin % 4 == 0; }
 // A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).
 constexpr bool q8_walk_width(const Call& c) { return gpu_shape::walk_passes(64, c.nin) != 0; }
 // An int8 Q8_0 row of an even count of blocks takes the half-block builds, one of an odd count the 8-bit ones.

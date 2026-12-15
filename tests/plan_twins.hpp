@@ -747,7 +747,12 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             return all;
         }
         // A row that wants the bf16 flag, which only Vulkan's wide float tile rows do, runs at --dtype bf16, and one that wants kFills, Vulkan's tile rows, as one prompt of the rows.
-        case Op::rows_staged: return product(g, t, nin, nout, rows, c.flags & gpu_plan::kFills ? rows : 1, c.flags & gpu_plan::kBF16 ? Dtype::bf16 : Dtype::f32, false);
+        // Its outputs of 128 or more grow until the 128-square tiles give every compute unit one, as the backend's wide_tile_fits asks.
+        case Op::rows_staged: {
+            const bool fills = c.flags & gpu_plan::kFills;
+            const size_t outs = fills && nout >= 128 ? std::max(nout, 128 * ((compute_units + (rows + 127) / 128 - 1) / ((rows + 127) / 128))) : nout;
+            return product(g, t, nin, outs, rows, fills ? rows : 1, c.flags & gpu_plan::kBF16 ? Dtype::bf16 : Dtype::f32, false);
+        }
         case Op::prompt_tile: {
             // A row of the 8-bit tiles wants the int8 flag; the matrix tile's row is the 16-bit tile's and takes a split call too.
             const bool int8 = c.flags & gpu_plan::kInt8;

@@ -1887,14 +1887,6 @@ const WeightKernels* weight_kernels(uint32_t type) {
 }
 
 // Dense and routed calls share the tile selection and its input precision.
-// The wide float tile's build for float weights (shaders/matmul_tile_wide.comp), or K_COUNT for any other type; its outputs are the float tile's bits.
-inline KernelId wide_tile_kernel(Dtype dtype, uint32_t type) {
-    const bool bf16 = dtype == Dtype::bf16;
-    if (type == quant::GGML_TYPE_F32) return bf16 ? K_MATMUL_TILE_WIDE_BF16 : K_MATMUL_TILE_WIDE;
-    if (type == quant::GGML_TYPE_F16) return bf16 ? K_MATMUL_TILE_WIDE_WF16_BF16 : K_MATMUL_TILE_WIDE_WF16;
-    if (type == quant::GGML_TYPE_BF16) return bf16 ? K_MATMUL_TILE_WIDE_WBF16_BF16 : K_MATMUL_TILE_WIDE_WBF16;
-    return K_COUNT;
-}
 // The wide tile's side, and whether an unsplit call of `rows` by `columns` takes it: at least one of its workgroups for every compute unit, so its fewer, larger tiles still fill the device.
 const size_t kWideTile = 128;
 inline bool wide_tile_fits(const DeviceCaps& caps, size_t rows, size_t columns) {
@@ -2055,6 +2047,7 @@ const uint32_t kRowColsWide = 8, kRowColsOne = 1;
 const int kVariants = 13;
 // A build as a kernel plan row writes it, the id times kVariants plus the variant, plus one.
 constexpr uint16_t planned(KernelId id, int variant) { return uint16_t(id * kVariants + variant + 1); }
+constexpr KernelId planned_kernel(uint16_t build) { return KernelId((build - 1) / kVariants); }
 static_assert(size_t(K_COUNT) * kVariants < 65535, "every build fits a row's kernel");
 
 // The Q8_0 reduction forms are selected by the device profile so every build gives a column the same bits.

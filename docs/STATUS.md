@@ -1087,6 +1087,28 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Under `--kernels generic` the same cells read -0.13 to -2.49% against the default, the most after 16384-token prompts (prompt -1.96%, decode -2.49%), where the short delta rule and the wide selection are off.
   Lands by fast-forward after refactor/vulkan-plan.
 
+## Kernel plan F10 step 3: Vulkan's wide float tile and indexer tile are plan rows (2026-12-15, branch kplan/vulkan-tiles, PR 1342, plan issue 1343)
+
+- **Goal:** the wide float tile and the indexer scores tile are chosen by kernel plan rows on Vulkan, so `--kernels generic` turns them off, `matrix-paths` names them and the plan twin holds each to the generic kernel's bits.
+- **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp`.
+  `rows_staged:0` to `:2` take `matmul_tile_wide`, `_wf16` and `_wbf16` for an unsplit product of F32, F16 or BF16 weights of at least 128 input rows and outputs whose tiles fill the device (`wide_tile_fits`, `kFills`), and `rows_staged:3` to `:5` their `_bf16` builds under the new flag `kBF16` for products 32 wide, the only ones the float tile leaves unsplit at `--dtype bf16`; the call is the op's own (input rows, width, outputs).
+  `index_scores:0` takes `indexer_scores_tile` for keys of 4 to 128 values in whole groups of four (the new rule `key_quads`) whose rows fill the device twice (`kFills`), with ROCm's pick `index_tile`; `wide_float` is a new pick.
+  The plan twin runs a `rows_staged` call at `--dtype bf16` where it wants `kBF16`, and as one prompt of its rows where it wants `kFills`, which no ROCm or CUDA row of that op does.
+  The wide tile runs the build its row names, its one owner, and the twin grows a `kFills` call's outputs until the 128-square tiles give every compute unit one.
+- **Left:** the landing runs one long-prompt indexer cell, Qwen4-35B-A3B Q8_0 after a 16k prompt at tensor width 2 over two MI50s, with `matrix-paths` naming `index_scores:0`, greedy ids equal by default and under `--kernels generic`, and its tok/s both ways, since no cell above reaches `index_scores:0`.
+  F10 steps 6 and 7, one branch each over step 5 (kplan/vulkan-step, PR 1395, stacked on this one): 6 attention's grouped query heads and paired tile workgroups, 7 `Tier::precision` with the two relaxed cooperative-matrix rows, `vulkan_attention_group_from` and the `tests/kernel_tables.py` check of the Vulkan tables.
+- **Gotchas:** the paired attention tile (`pair` in `wide_attention`) is a push constant of one build, so as a row it needs a build of its own for the twin to tell the arms apart.
+  Step 4 adds no row: the routed narrow tiles are the generic tile shaders' own column blocking with the same bits, like ROCm's narrow build (issue 1343, `docs/src/backends-kernel_plan.md`).
+- **Gates:** Vulkan host code and tests with no default launch change, measured on MI50s (RADV) against the base bb0bf49ae: backend-vulkan fails at the test commit c001e1c53 on its record (`index_scores:0` live) and passes at a530912de, whose plan twins ran 11 of 11 rows, `rows_staged:0` to `:5` and `index_scores:0` among them, over 18 calls, each held to the generic path's bits.
+  Greedy ids equal the base's in 54 cells on one MI50 (Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M at f16, int8 and bf16, by default and under `--kernels generic`) and in 16 cells of Qwen4-35B-A3B Q8_0 at tensor width 2 over two MI50s, by default and under `--int8 --kernels generic`; they were taken at a67ca9974, which differs from a530912de in test lines and in the bf16 rows' input span, which no default call reaches.
+  Rebased on main 441af4713, `kBF16` moving to bit 20 as main took 18 and 19; measured at the stack head d83ec2137 (kplan/vulkan-attn), which holds this change: backend-vulkan passes on two MI50s, its plan twins running 28 of 28 rows, and greedy ids of 2048-token prompts equal main's in 10 cells (Qwen3-0.6B Q8_0 and BF16, Qwen3-4B Q4_K_M and Qwen3.6-35B-A3B Q4_K_M on one MI50, Qwen4-35B-A3B Q8_0 at tensor width 2 over two, each by default and under `--kernels generic`).
+  `matrix-paths` shows Qwen3-0.6B BF16 taking `rows_staged:2` (336 calls by default, none under `--kernels generic`), and no Q8_0 or Q4_K_M cell taking `rows_staged` or `index_scores`.
+  Timing on one MI50, 3 rounds rotated, medians, the stack head d83ec2137 against main 441af4713, measured: Qwen3-0.6B BF16 pp512 3884.0 against 3885.3 tok/s (-0.03%) and tg16 at depth 512 321.8 against 322.0 (-0.06%); under `--kernels generic` pp512 is 3819.7 (-1.7% against the default).
+  `docs` and `dead-code` pass on this tree.
+  Rebased on main 2c66173e1 at 3b96a585b: backend-vulkan passes on two MI50s (RADV), its plan twins running 11 of 11 rows, each held to the generic path's bits, and `docs` and `dead-code` pass at the head.
+  With the second review's fixes at 1c498cb53, a fresh build of kplan/vulkan-step at 5d6e9d7bd, which holds this change, passes backend-vulkan on one MI50 (RADV), its plan twins running 12 of 12 rows, `rows_staged:0` to `:5` and `index_scores:0` among them, each held to the generic path's bits; `docs` and `dead-code` pass at 1c498cb53.
+  Lands by fast-forward.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

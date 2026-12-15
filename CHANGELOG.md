@@ -62,6 +62,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--kernels generic` also turns off Vulkan's paired Q8_0 decode build ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - `--kernels generic` also turns off the CPU's fast paths, and `matrix-paths` names them ([kernel plan](docs/src/backends-cpu.md#kernel-plan)).
 - `--kernels generic` also turns off the fused MoE decode step on ROCm ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
+- `--kernels generic` also turns off Vulkan's wide float tile and indexer scores tile ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).

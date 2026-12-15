@@ -162,6 +162,8 @@ enum : uint32_t { kSlotsCover = 1u << 16 };
 enum : uint32_t { kWholeSum = 1u << 17 };
 // A BF16 decode call of one 8-row tile over 3 and up to 6 of its 16-output blocks a compute unit, and one of two or four tiles whose blocks take the wide build (bf16_call).
 enum : uint32_t { kHalfWave = 1u << 18, kWideTwin = 1u << 19 };
+// A product at --dtype bf16, whose float tiles read their inputs as BF16.
+enum : uint32_t { kBF16 = 1u << 20 };
 constexpr double kLookCover = 0.75;
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;

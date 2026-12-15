@@ -195,6 +195,7 @@ flag | kColumnsUpto | at most the profile's exact_cols_upto input rows (4 on an 
 flag | kCombine | adding the entries' weighted sum in the launch |
 flag | kConvStore | a sum a ring convolution reads in its store |
 flag | kWholeSum | the convolution's input is a pending whole sum of its collective |
+flag | kBF16 | at --dtype bf16 |
 flag | kShortRow | fewer blocks than a wave has lanes |
 flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
 flag | kHalfWave | one 8-row tile over more than 3 and up to 6 16-output blocks a compute unit |

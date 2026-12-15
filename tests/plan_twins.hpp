@@ -746,7 +746,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             if (t == quant::GGML_TYPE_Q4_K) append(all, quarters(g, t, nin, outs));
             return all;
         }
-        case Op::rows_staged: return product(g, t, nin, nout, rows, 1, Dtype::f32, false);
+        // A row that wants the bf16 flag, which only Vulkan's wide float tile rows do, runs at --dtype bf16, and one that wants kFills, Vulkan's tile rows, as one prompt of the rows.
+        case Op::rows_staged: return product(g, t, nin, nout, rows, c.flags & gpu_plan::kFills ? rows : 1, c.flags & gpu_plan::kBF16 ? Dtype::bf16 : Dtype::f32, false);
         case Op::prompt_tile: {
             // A row of the 8-bit tiles wants the int8 flag; the matrix tile's row is the 16-bit tile's and takes a split call too.
             const bool int8 = c.flags & gpu_plan::kInt8;

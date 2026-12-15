@@ -6510,7 +6510,13 @@ gpu_plan::Choice vulkan_row_of(gpu_plan::Op op, const gpu_plan::Call& c) {
 // A selection's kLong is its profile's select_wide_from, which 8192 key groups reach and 1024 do not on every profile; rows_place takes one column of 2 to 16 blocks, an even count.
 const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     using gpu_plan::Op;
-    constexpr uint16_t LG = gpu_plan::kLong, I8 = gpu_plan::kInt8;
+    constexpr uint16_t LG = gpu_plan::kLong, I8 = gpu_plan::kInt8, FI = gpu_plan::kFills;
+    constexpr uint32_t BF = gpu_plan::kBF16;
+    constexpr int F32 = int(quant::GGML_TYPE_F32), F16 = int(quant::GGML_TYPE_F16), B16 = int(quant::GGML_TYPE_BF16);
+    // At --dtype bf16 the float tile splits every sum of more than one step of 32, so the bf16 rows take products 32 wide.
+    const auto w = [](int type, unsigned long long rows, unsigned long long nout, uint32_t flags, unsigned long long nin = 0) {
+        return gpu_plan::Call{{type, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin ? nin : flags & gpu_plan::kBF16 ? 32 : 256, nout, 1, flags};
+    };
     const auto c = [](unsigned long long rows, unsigned long long nin, uint16_t flags = 0) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, 1, 1, flags}; };
     // A delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, as backend_core's list (twin_checks::fast_paths).
     const auto d = [](unsigned long long views, unsigned long long dv, unsigned long long most) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, views, dv, most}; };
@@ -6520,6 +6526,14 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
         {Op::rows_place, 0, {q8(64, 1), q8(256, 1), q8(512, 1)}, {q8(96, 1), q8(544, 1), q8(256, 2), q8(256, 1, I8)}, "", ""},
         {Op::rows_place, 1, {q8(64, 1, I8), q8(256, 1, I8), q8(512, 1, I8)}, {q8(96, 1, I8), q8(544, 1, I8), q8(256, 2, I8)}, "", ""},
+        // The wide float tile takes an unsplit float product of at least 128 rows and outputs whose 128-square tiles fill the device, at --dtype bf16 in rows of its own, and the indexer tile keys of 4 to 128 values in fours.
+        {Op::rows_staged, 0, {w(F32, 1024, 1024, FI)}, {w(F32, 127, 1024, FI), w(F32, 1024, 127, FI), w(F32, 1024, 1024, 0), w(F32, 1024, 1024, FI | BF), w(int(quant::GGML_TYPE_Q8_0), 1024, 1024, FI)}, "", ""},
+        {Op::rows_staged, 1, {w(F16, 1024, 1024, FI)}, {w(F16, 127, 1024, FI), w(F16, 1024, 1024, 0), w(F16, 1024, 1024, FI | BF)}, "", ""},
+        {Op::rows_staged, 2, {w(B16, 1024, 1024, FI)}, {w(B16, 1024, 127, FI), w(B16, 1024, 1024, 0), w(B16, 1024, 1024, FI | BF)}, "", ""},
+        {Op::rows_staged, 3, {w(F32, 1024, 1024, FI | BF)}, {w(F32, 127, 1024, FI | BF), w(F32, 1024, 1024, BF), w(F32, 1024, 1024, FI | BF, 64)}, "", ""},
+        {Op::rows_staged, 4, {w(F16, 1024, 1024, FI | BF)}, {w(F16, 1024, 127, FI | BF), w(F16, 1024, 1024, BF), w(F16, 1024, 1024, FI | BF, 64)}, "", ""},
+        {Op::rows_staged, 5, {w(B16, 1024, 1024, FI | BF)}, {w(B16, 127, 1024, FI | BF), w(B16, 1024, 1024, BF), w(B16, 1024, 1024, FI | BF, 64)}, "", ""},
+        {Op::index_scores, 0, {c(640, 128, FI), c(640, 64, FI)}, {c(640, 128), c(640, 132, FI), c(640, 126, FI)}, "", ""},
     };
     return rows;
 }
@@ -6596,7 +6610,8 @@ void check_plan(backend::Backend& vk) {
     vk.generic_kernels(false);
     std::set<std::string> live;
     for (const std::string& r : vk.take_kernel_paths().live) live.insert(r);
-    for (const char* r : {"select_kv:0", "delta_rule:0"}) require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
+    for (const char* r : {"select_kv:0", "delta_rule:0", "index_scores:0", "rows_staged:0", "rows_staged:1", "rows_staged:2", "rows_staged:3", "rows_staged:4", "rows_staged:5"})
+        require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
     const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
     const backend::DeviceProfile& prof = backend::vulkan_device_profile(vk);
     const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;

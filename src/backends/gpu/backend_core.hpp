@@ -1480,13 +1480,16 @@ public:
         }
     }
     static bool same_input(CSlice a, CSlice b) { return a.buffer == b.buffer && a.offset == b.offset; }
-    // Two to six F32 projections of up to kGroupRows rows that keep their one-row bits (f32_rows_exact), each of X or its own input, take one launch of the one-row product a row, each output the bits of its own call.
+    // F32 projections that keep their one-row bits (f32_rows_exact), each of X or its own input, take one launch of the one-row product a row where dense_group's group_f32 row holds them, each output the bits of its own call.
     bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
-        bool exact = projections.size() > 1 && projections.size() <= 6 && nin && nbatch && nbatch <= kGroupRows;
-        // Rows the column group's row takes stay on it where up to three projections of X share their launch (project_group), which loads each weight once for every row.
+        // Up to three projections of X whose rows the column builds take stay there (project_group), which loads each weight once for every row; own inputs leave that row.
         bool own = false;
         for (const Projection& p : projections) own = own || p.in.buffer;
-        exact = exact && (nbatch == 1 || own || projections.size() > 3 || !ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call(kF32T, nbatch, nin)).id);
+        gpu_plan::Call call = columns_call(kF32T, nbatch, nin);
+        call.cols = projections.size();
+        if (own) call.flags = 0;
+        const Ruled rule = nin && nbatch ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, call) : Ruled{};
+        bool exact = rule.pick == gpu_plan::Pick::group_f32;
         for (const Projection& p : projections)
             exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer &&
                     f32_rows_exact(p.weight, nin, nbatch, runs, dtype);
@@ -1509,7 +1512,7 @@ public:
         const size_t wave = dev_.caps.subgroup_size, chains = kThreads / wave, lanes = nin <= 16 * chains ? 16 : nin <= 32 * chains && wave > 32 ? 32 : wave;
         const size_t per = kThreads / lanes;
         const auto kept = kept_;
-        launch(kMatmulGroupF32, (unsigned)((most + per - 1) / per), (unsigned)n, args, (unsigned)nbatch);
+        launch(took(rule), kMatmulGroupF32, (unsigned)((most + per - 1) / per), (unsigned)n, args, (unsigned)nbatch);
         kept_ = kept;
         for (size_t i = 0; i < n; ++i) forget_written(g.y[i], nbatch * g.nout[i]);
         record_matrix_path(MatrixPath::f32);
@@ -7616,11 +7619,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::columns_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x16y + 1, kHalf8x16yr4 + 1}, 0, 0, 0, {}, {}, {}, {kColumns + 9, ~0ull}},
     };
     // One row's BF16 projections of a shared input in one launch (matmul_group), then up to three exact projections of F32, BF16 or F16 past one row on the type's column builds, as kExactColRows takes one.
+    // Two to six F32 projections of up to kGroupRows rows the column builds leave take one launch of the one-row product a row (exact_group).
     static constexpr gpu_plan::Row kDenseGroupRows[] = {
         {gpu_plan::Pick::group_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kMatmulGroupBF16 + 1}, 0, 0, 0, {1, 1}},
-        {gpu_plan::Pick::column_builds, {kF32T, kAnyT, kAnyT}, {kColsF32 + 1, kColsF32Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {kF32T, kAnyT, kAnyT}, {kColsF32 + 1, kColsF32Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}, {}, {1, 3}},
         {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kColsBF16 + 1, kColsBF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
         {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_F16, kAnyT, kAnyT}, {kColsF16 + 1, kColsF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::group_f32, {kF32T, kAnyT, kAnyT}, {kMatmulGroupF32 + 1}, 0, 0, 0, {1, kGroupRows}, {}, {}, {2, 6}},
     };
     // An exact product's rows on its type's column builds, a row a type: the few- or many-row build by the call's rows (exact_columns), from two rows up to exact_cols_upto, units below 2^31 (kernels/f32.gpu, exact_cols).
     // F8_E4M3's builds are in CUDA's module alone, and its group never takes them, as a scaled weight stays out of project_group's launch.

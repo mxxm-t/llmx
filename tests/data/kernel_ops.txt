@@ -23,7 +23,7 @@ op | hyper_join | Hyper-connection mix that also adds the block before it | rows
 op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
 op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
 op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows one launch takes
-op | dense_group | Up to three matrices that read the same input | rows=input rows, nin=input width
+op | dense_group | Several matrices that read the same input | rows=input rows, nin=input width, cols=matrices
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
 op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width, cols=projections
@@ -89,6 +89,7 @@ pick | index_tile | scores a tile of rows and positions together
 pick | index_int_tile | scores 4-bit keys with the integer dot
 pick | columns_wide | every group of 16 input rows and a last group of 9 to 15 in one launch
 pick | group_bf16 | all the matrices in one launch
+pick | group_f32 | each input row of every matrix in one launch, with the bits of its own one-row product
 pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
 pick | q8_routed_pair | four gate or up rows share a pair of expert entries
@@ -227,7 +228,6 @@ shape | Rounding activations to integer blocks | the op's own build; it also wri
 shape | Rounding activations to integer blocks | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | llmx_rms_norm_row64_twin{16,8}_major
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
-form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq

@@ -59,6 +59,7 @@ enum class Pick : uint8_t {
     index_int_tile,
     columns_wide,
     group_bf16,
+    group_f32,
     rel_lanes_wide,
     wide_stand_in,
     q8_routed_short,

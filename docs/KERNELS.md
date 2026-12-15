@@ -175,14 +175,15 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_q8_0_half8_16y`<br>`llmx_q8_0_half8_16y_r4` | every group of 16 input rows and a last group of 9 to 15 in one launch | Q8_0 weights, input rows one launch takes from 25 | exact | all |
 
-### Up to three matrices that read the same input (`dense_group`)
+### Several matrices that read the same input (`dense_group`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_matmul_group_bf16` | all the matrices in one launch | BF16 weights, input rows 1 | exact | all |
-| `llmx_matmul_cols_few_f32`<br>`llmx_matmul_cols_many_f32` | each weight read once for every row, the few-row or the many-row build by the rows | F32 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_f32`<br>`llmx_matmul_cols_many_f32` | each weight read once for every row, the few-row or the many-row build by the rows | F32 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647, matrices 1 to 3 | exact | all |
 | `llmx_matmul_cols_few_bf16`<br>`llmx_matmul_cols_many_bf16` | each weight read once for every row, the few-row or the many-row build by the rows | BF16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
 | `llmx_matmul_cols_few_f16`<br>`llmx_matmul_cols_many_f16` | each weight read once for every row, the few-row or the many-row build by the rows | F16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_group_f32` | each input row of every matrix in one launch, with the bits of its own one-row product | F32 weights, input rows 1 to 8, matrices 2 to 6 | exact | all |
 
 ### Decode attention with relative positions (`attention_lanes`)
 
@@ -543,7 +544,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_tile_reduce` | own | adds the parts of a prompt product that was split along its width | all |
 | `llmx_matmul_at_ids` | own | scores given token ids against the output matrix | all |
-| `llmx_matmul_group_f32` | build | up to three F32 matrices that read one row | all |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 
 ### Rotary positions

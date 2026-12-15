@@ -245,6 +245,19 @@ inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout, size_t r
     append(all, read(g, *yb, 128 * rows));
     return all;
 }
+// A BF16 decode call at bf16 of `cols` equal projections, one product or one group, its outputs given for 60 compute units and scaled to the device's in whole 16-output blocks.
+inline Floats bf16_cols(Backend& g, size_t rows, size_t nin, size_t nout, size_t cols, size_t compute_units) {
+    const uint32_t t = quant::GGML_TYPE_BF16;
+    const size_t each = std::max<size_t>(1, nout / cols / 16 * compute_units / 60) * 16;
+    if (cols == 1) return product(g, t, nin, each, rows, 1, Dtype::bf16, false);
+    const BufferPtr w = held(g, matrix(t, nin, each, 571)), x = held(g, row_classes::values(nin * rows, 572)), y = g.alloc(cols * each * rows * 4);
+    const WeightView weight{t, {w.get(), 0}};
+    const RowRun run[1] = {{rows, 1}};
+    const Projection p0{weight, {y.get(), 0}, each}, p1{weight, {y.get(), each * rows}, each}, p2{weight, {y.get(), 2 * each * rows}, each};
+    if (cols == 2) g.matmul_group({p0, p1}, {x.get(), 0}, nin, rows, {run, 1}, Dtype::bf16);
+    else g.matmul_group({p0, p1, p2}, {x.get(), 0}, nin, rows, {run, 1}, Dtype::bf16);
+    return read(g, *y, cols * each * rows);
+}
 // The exact product of `rows` input rows of F8_E4M3 codes without NaN under a grid of row shift 0.
 inline Floats f8_product(Backend& g, size_t nin, size_t nout, size_t rows) {
     Bytes w = twin_checks::typed_matrix(quant::GGML_TYPE_F8_E4M3, nin, nout, 521);
@@ -769,6 +782,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);
+        // A backend without the BF16 tile has no bf16 call to run.
+        case Op::bf16_columns: return g.emulates_dtype(Dtype::bf16) ? bf16_cols(g, rows, nin, nout, c.cols, compute_units) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

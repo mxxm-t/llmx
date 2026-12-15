@@ -1543,7 +1543,7 @@ public:
         // The launch counts the dense_group row that takes it (took), so a group that leaves the row counts none.
         const TypeKernels* kinds = projections.size() ? type_kernels(projections.begin()->weight.type) : nullptr;
         const bool group = kinds && projections.size() > 1 && projections.size() <= 3 && nin && nbatch && X.buffer;
-        bool brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16Cols1];
+        bool brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16TileBF16];
         const Ruled grouped = group ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call((int)kinds->type, nbatch, nin)) : Ruled{};
         bool columns = grouped.pick == gpu_plan::Pick::column_builds, group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
         for (auto p = projections.begin(); (columns || brain || group_bf16) && p != projections.end(); ++p) {
@@ -6369,7 +6369,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // That is the BF16 tile at bf16, the half tile at f16 and int8, else the type's wide tile on F32 inputs whose weight asks for it (WeightView::wide) or as the plan's stand-in row for a 16-bit tile the module lacks.
     Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype, gpu_plan::Choice* row = nullptr) const {
         // At bf16 one row takes the decode columns' kernel too, so a row's bits never depend on how many rows its call has; a prompt's one-row tail takes its run's tile.
-        const bool one = nbatch == 1 && dtype == Dtype::bf16 && kinds.brain == kBF16TileBF16 && kernels_[kBF16Cols1];
+        const bool one = nbatch == 1 && dtype == Dtype::bf16 && kinds.brain == kBF16TileBF16 && kernels_[kBF16TileBF16];
         if ((nbatch < 2 && generated_rows(nbatch, runs) && !one) || dtype == Dtype::f32 || nin % 32 || ((uintptr_t)w | (uintptr_t)x) % 16) return kKernels;
         const Kernel tile = dtype == Dtype::bf16 ? kinds.brain : kinds.half;
         if (tile != kKernels && kernels_[tile]) return tile;
@@ -6405,7 +6405,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // Whether every row of an exact call the column rows hold reaches the column builds, as product and half_product choose: decode columns past any tile but the BF16 tile, whose bits they take, or rows of a call that takes none.
     bool all_columns(const TypeKernels& kinds, const WeightView& weight, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
         const Kernel tile = prompt_tile(kinds, weight, bytes(weight.data), x, nin, nbatch, runs, dtype);
-        return tile == kKernels || (generated_rows(nbatch, runs) && !(tile == kBF16TileBF16 && kernels_[kBF16Cols1]));
+        return tile == kKernels || (generated_rows(nbatch, runs) && tile != kBF16TileBF16);
     }
     // A call's prompt runs on the type's half tile, which rounds the activations to binary16 and sums in F32, or its wide tile on F32 inputs, and its decode columns on the exact product, so a column keeps its bits in any call.
     // The wide tile splits the inner dimension by the run's extent, as the twins' tile does (tile), so adjacent runs share a launch only where their splits agree.
@@ -6428,7 +6428,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             while (r + 1 < all.n && same(all.runs[r + 1]) && all.runs[r + 1].end > end && all.runs[r + 1].end <= nbatch) end = all.runs[++r].end;
             const size_t rows = end - begin;
             float* yr = y + begin * nout;
-            const bool brain = column && tile == kBF16TileBF16 && kernels_[kBF16Cols1];
+            const bool brain = column && tile == kBF16TileBF16;
             if (brain && rows <= kBF16ColsRows) {
                 const Proj one[1] = {{w, yr, nout}};
                 brain_columns(one, 1, x + begin * nin, keep, nin, rows, add);
@@ -6526,45 +6526,59 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (t && !int8) throw std::logic_error(Api::prefix + "a repacked matrix is read only by the int8 builds");
         return {t ? t : bytes(weight.data), y, nout, scales(weight), t, t ? as_gpu<Api>(*weight.data.buffer).pending_rule : gpu_plan::RuleId(0)};
     }
-    // X's `rows` rows on llmx_bf16_cols for up to kTileProj projections of X: one 8-row tile rounds F32 X in the kernel, with no twin to launch, one launch for all projections; 2 or 4 tiles read the BF16 twin (brain_twin).
-    // Twin products take the wide build, one launch for all projections, under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (docs/CUDA.md, BF16 decode columns).
+    // A BF16 decode call of `rows` rows over `blocks` 16-output blocks of `cols` projections, as the bf16_columns rows read it: one tile over 3 and up to 6 blocks a compute unit leaves the full build a second wave of a few blocks (kHalfWave).
+    // Two or four tiles take the wide build under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (kWideTwin, docs/CUDA.md, BF16 decode columns).
+    gpu_plan::Call bf16_call(size_t rows, size_t nin, unsigned long long nout, unsigned long long blocks, size_t cols) const {
+        const unsigned long long cus = dev_.caps.compute_units;
+        const bool half = rows <= 8 && blocks > 3 * cus && blocks <= 6 * cus, wide = rows > 8 && (blocks < cus || (rows <= 16 && blocks >= 3 * cus && blocks < (cols > 1 ? 5 : 4) * cus));
+        return {{(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, rows, nin, nout, cols, (half ? gpu_plan::kHalfWave : 0u) | (wide ? gpu_plan::kWideTwin : 0u)};
+    }
+    // X's `rows` rows for up to kTileProj projections of X on their bf16_columns row: a row of one tile or a wide row is one launch for all projections, a narrow row a launch a projection.
+    // With no row, under --kernels generic, each projection takes the BF16 tile, whose bits the rows have.
     void brain_columns(const Proj* proj, size_t n, const float* x, bool keep, size_t nin, size_t rows, int add) {
         if (n > kTileProj) throw std::logic_error(Api::prefix + "more decode column projections than a call holds");
         const unsigned tiles = rows <= 8 ? 1 : rows <= 16 ? 2 : 4;
-        unsigned long long ni = nin, nr = rows;
-        // One launch of a 16-output block build for all n projections, each from its own block on, writing only their outputs.
-        const auto blocks16 = [&](Kernel k, const void* xin) {
+        unsigned long long ni = nin, nr = rows, outs = 0, blocks = 0;
+        for (size_t i = 0; i < n; ++i) outs += proj[i].nout, blocks += (proj[i].nout + 15) / 16;
+        const auto kernel_of = [](const Ruled& r) { return (Kernel)(kBF16ColRows[r.rule].need_kernels[0] - 1); };
+        const auto on_tile = [&](const Proj& p) { tile_launch(*type_kernels(quant::GGML_TYPE_BF16), kBF16TileBF16, WeightView{quant::GGML_TYPE_BF16, {}}, p.w, x, p.y, nin, p.nout, rows, add, keep); };
+        const Ruled whole = ask(gpu_plan::Op::bf16_columns, kBF16ColRows, bf16_call(rows, nin, outs, blocks, n));
+        if (!whole.id) {
+            for (size_t i = 0; i < n; ++i) on_tile(proj[i]);
+            return;
+        }
+        if (tiles == 1 || whole.pick == gpu_plan::Pick::bf16_twin_wide) {
+            // One launch of a 16-output block build for all n projections, each from its own block on, writing only their outputs.
             TileCall c{};
-            unsigned blocks = 0;
+            unsigned at = 0;
             for (size_t i = 0; i < n; ++i) {
-                c.w[i] = proj[i].w, c.y[i] = proj[i].y, c.nout[i] = proj[i].nout, c.start[i] = blocks;
-                blocks += (unsigned)((proj[i].nout + 15) / 16);
+                c.w[i] = proj[i].w, c.y[i] = proj[i].y, c.nout[i] = proj[i].nout, c.start[i] = at;
+                at += (unsigned)((proj[i].nout + 15) / 16);
             }
             c.nproj = (unsigned)n, c.nin = nin, c.nrows = rows, c.add = add;
+            const void* xin = tiles == 1 ? (const void*)x : brain_twin(x, nin, rows, tiles, keep);
             const auto kept = kept_;
-            // Past three blocks a compute unit the full one-tile build leaves a second wave of a few blocks; up to six the half-width build holds them all at once, with the same bits.
-            const unsigned long long cus = dev_.caps.compute_units;
-            if (k == kBF16Cols1 && blocks > 3 * cus && blocks <= 6 * cus && kernels_[kBF16Cols1Half]) k = kBF16Cols1Half;
-            launch(k, blocks, 1, Args(c, xin), 1, k == kBF16Cols1Half ? kBF16ColsThreads / 2 : kBF16ColsThreads);
+            const Kernel k = kernel_of(whole);
+            launch(took(whole), k, at, 1, Args(c, xin), 1, k == kBF16Cols1Half ? kBF16ColsThreads / 2 : kBF16ColsThreads);
             kept_ = kept;
             for (size_t i = 0; i < n; ++i) forget_written(proj[i].y, size_mul(proj[i].nout, rows));
-        };
-        // One tile reads F32 X: 16 outputs a block was faster than 8 at every row count from 1 to 8 on every Qwen3-0.6B shape, and a group's projections share the launch (docs/CUDA.md, BF16 decode columns).
-        if (tiles == 1) return blocks16(kBF16Cols1, x);
+            return;
+        }
+        // A narrow row launches a projection at a time, and a projection whose own blocks take the wide build takes it alone.
         const void* xs = brain_twin(x, nin, rows, tiles, keep);
-        unsigned long long warps = 0;
-        for (size_t i = 0; i < n; ++i) warps += (proj[i].nout + 15) / 16;
-        const unsigned long long cus = dev_.caps.compute_units, per = kBF16PipeThreads / 32;
-        const auto wide = [&](unsigned long long w16, size_t parts) { return w16 < cus || (tiles == 2 && w16 >= 3 * cus && w16 < (parts > 1 ? 5 : 4) * cus); };
-        if (wide(warps, n)) return blocks16(tiles == 2 ? kBF16Cols2Wide : kBF16Cols4Wide, xs);
+        const unsigned long long per = kBF16PipeThreads / 32;
         for (size_t i = 0; i < n; ++i) {
             unsigned long long no = proj[i].nout, w16 = (no + 15) / 16;
-            if (n > 1 && wide(w16, 1)) {
+            const Ruled r = n == 1 ? whole : ask(gpu_plan::Op::bf16_columns, kBF16ColRows, bf16_call(rows, nin, no, w16, 1));
+            if (r.pick == gpu_plan::Pick::bf16_twin_wide) {
                 brain_columns(proj + i, 1, x, keep, nin, rows, add);
                 continue;
             }
-            launch_writing({{proj[i].y, size_mul(no, rows)}}, tiles == 2 ? kBF16Cols2 : kBF16Cols4, (unsigned)((w16 + per - 1) / per), 1, Args(proj[i].w, xs, proj[i].y, ni, no, nr, add), 1,
-                           kBF16PipeThreads);
+            if (!r.id) {
+                on_tile(proj[i]);
+                continue;
+            }
+            launch_writing(took(r), {{proj[i].y, size_mul(no, rows)}}, kernel_of(r), (unsigned)((w16 + per - 1) / per), 1, Args(proj[i].w, xs, proj[i].y, ni, no, nr, add), 1, kBF16PipeThreads);
         }
     }
     // The host's copy of the grouped one-row F32 product's call (kernels/f32.gpu, ExactGroup), field for field.
@@ -7687,6 +7701,16 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kGroupSumPlan[] = {
         {gpu_plan::Pick::sum_norm, {kAnyT, kAnyT, kAnyT}, {kGroupSumNorm16 + 1, kGroupSumNorm8 + 1}, 0, 0, 0, {}, {}, {}, {2, ~0ull}},
     };
+    // BF16 decode rows at bf16 on llmx_bf16_cols, which have the BF16 tile's bits, a call's rows the input rows, its outputs all its projections' and its columns the projections in the launch (bf16_call).
+    // One 8-row tile reads F32 X, in the half-width build where kHalfWave says its blocks would leave a second wave; 2 or 4 tiles read the BF16 twin, in the wide build where kWideTwin says it timed faster (docs/CUDA.md, BF16 decode columns).
+    static constexpr gpu_plan::Row kBF16ColRows[] = {
+        {gpu_plan::Pick::bf16_cols1_half, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols1Half + 1}, 0, gpu_plan::kHalfWave, gpu_plan::kHalfWave, {1, 8}},
+        {gpu_plan::Pick::bf16_cols1, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols1 + 1}, 0, 0, 0, {1, 8}},
+        {gpu_plan::Pick::bf16_twin_wide, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols2Wide + 1, kTwinBF16 + 1}, 0, gpu_plan::kWideTwin, gpu_plan::kWideTwin, {9, 16}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, 0, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::bf16_twin_wide, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols4Wide + 1, kTwinBF16 + 1}, 0, gpu_plan::kWideTwin, gpu_plan::kWideTwin, {17, 32}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, 0, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::bf16_twin, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols2 + 1, kTwinBF16 + 1}, 0, 0, 0, {9, 16}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, 0, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::bf16_twin, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kBF16Cols4 + 1, kTwinBF16 + 1}, 0, 0, 0, {17, 32}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, 0, gpu_plan::Budget::twin, 1},
+    };
     // q's and k's norm-ropes and the KV write in one launch, a block a (row, head) of heads up to a block wide, with the bits of the ops one at a time.
     static constexpr gpu_plan::Row kRopeKvPlan[] = {
         {gpu_plan::Pick::rope_write, {kAnyT, kAnyT, kAnyT}, {kNormRopeKv + 1}, 0, 0, 0, {}, {1, kThreads}},
@@ -7778,6 +7802,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
         table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
         table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);
+        table<kBF16ColRows>(gpu_plan::Op::bf16_columns, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

@@ -80,6 +80,7 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
     constexpr uint16_t CU = gpu_plan::kColumnsUpto;
     constexpr uint32_t CM = gpu_plan::kCombine, CS = gpu_plan::kConvStore, SH = gpu_plan::kShortRow, SC = gpu_plan::kSlotsCover;
+    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680)}, "", ""},
@@ -230,6 +231,13 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q8, A, A, 1, 1024, 640, 3, I8), c(Q8, A, A, 1, 9280, 640, 4, I8), c(Q8, A, A, 1, 2048, 640, 3)}, "", ""},
         {Op::rows_pair, 3, {c(Q8, A, A, 1, 576, 640, 3, I8), c(Q8, A, A, 1, 1536, 640, 4, I8), c(Q8, A, A, 1, 2048, 640, 3, I8), c(Q8, A, A, 1, 2560, 640, 4, I8)}, {c(Q8, A, A, 1, 512, 640, 3, I8), c(Q8, A, A, 1, 608, 640, 4, I8)}, "", ""},
         {Op::rows_pair, 4, {c(Q8, A, A, 1, 2048, 256, 2), c(Q8, A, A, 1, 544, 7680, 2), c(Q8, A, A, 1, 1536, 7680, 2), c(Q8, A, A, 1, 2560, 7680, 2)}, {c(Q8, A, A, 1, 2048, 256, 3), c(Q8, A, A, 1, 2048, 640, 4)}, "", ""},
+        // BF16 decode columns, outputs for 60 compute units, which plan_twins scales to the device's.
+        {Op::bf16_columns, 0, {c(BF16, A, A, 1, 2048, 3840, 1, HW), c(BF16, A, A, 8, 2048, 3840, 2, HW)}, {c(BF16, A, A, 9, 2048, 3840, 1, HW), c(BF16, A, A, 1, 2048, 3840)}, "", ""},
+        {Op::bf16_columns, 1, {c(BF16, A, A, 1, 2048, 1024), c(BF16, A, A, 8, 2048, 1536, 3)}, {c(BF16, A, A, 9, 2048, 1024), c(F16, A, A, 1, 2048, 1024)}, "", ""},
+        {Op::bf16_columns, 2, {c(BF16, A, A, 9, 2048, 512, 1, WT), c(BF16, A, A, 16, 2048, 3840, 2, WT)}, {c(BF16, A, A, 17, 2048, 512, 1, WT), c(BF16, A, A, 16, 2048, 1920)}, "", ""},
+        {Op::bf16_columns, 3, {c(BF16, A, A, 17, 2048, 512, 1, WT), c(BF16, A, A, 32, 2048, 512, 1, WT)}, {c(BF16, A, A, 33, 2048, 512, 1, WT), c(BF16, A, A, 32, 2048, 1920)}, "", ""},
+        {Op::bf16_columns, 4, {c(BF16, A, A, 16, 2048, 1920), c(BF16, A, A, 9, 2048, 1920)}, {c(BF16, A, A, 8, 2048, 1920), c(BF16, A, A, 16, 2048, 512, 1, WT)}, "", ""},
+        {Op::bf16_columns, 5, {c(BF16, A, A, 32, 2048, 1920), c(BF16, A, A, 17, 2048, 3840)}, {c(BF16, A, A, 33, 2048, 1920), c(BF16, A, A, 32, 2048, 512, 1, WT)}, "", ""},
     };
     return rows;
 }

@@ -423,6 +423,17 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_half8_1h2_list`<br>`llmx_q8_0_half8_1h3_list`<br>`llmx_q8_0_half8_1h4_list`<br>`llmx_q8_0_half8_1h5_list` | three or four calls of a held build in one launch, each call's blocks one after another | Q8_0 weights, at --dtype int8, input width 513 to 2560, calls 3 to 4, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
 | `llmx_q8_0_rows16_1_pair`<br>`llmx_q8_0_rows16_1_walk2_pair`<br>`llmx_q8_0_rows16_1_walk3_pair`<br>`llmx_q8_0_rows16_1_walk5_pair` | two calls of the 16-bit one-row build or its walk in one launch, the grid's y the call | Q8_0 weights, not at --dtype int8, calls 2 | exact | all |
 
+### BF16 decode rows at --dtype bf16 on the tensor cores, with the BF16 tile's bits (`bf16_columns`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_bf16_cols1_half` | one 8-row tile on F32 activations, half-width blocks | BF16 weights, one 8-row tile over more than 3 and up to 6 16-output blocks a compute unit, input rows 1 to 8 | exact | NVIDIA from sm_80 |
+| `llmx_bf16_cols1` | one 8-row tile on F32 activations, one launch for all projections | BF16 weights, input rows 1 to 8 | exact | NVIDIA from sm_80 |
+| `llmx_bf16_cols2_wide` | two or four 8-row tiles over the BF16 twin, one launch for all projections | BF16 weights, two or four tiles under one 16-output block a compute unit, or two tiles at 3 to 4 a compute unit (3 to 5 for a group), input rows 9 to 16 | exact | NVIDIA from sm_80 |
+| `llmx_bf16_cols4_wide` | two or four 8-row tiles over the BF16 twin, one launch for all projections | BF16 weights, two or four tiles under one 16-output block a compute unit, or two tiles at 3 to 4 a compute unit (3 to 5 for a group), input rows 17 to 32 | exact | NVIDIA from sm_80 |
+| `llmx_bf16_cols2` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 9 to 16 | exact | NVIDIA from sm_80 |
+| `llmx_bf16_cols4` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 17 to 32 | exact | NVIDIA from sm_80 |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -523,7 +534,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_twin{16,8}{,_major}` | own | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | all |
-| `llmx_twin_bf16` | own | a row's values to BF16 for the CUDA tensor cores | NVIDIA from sm_80 |
 | `llmx_silu_mul_twin{16,8}{,_major}`<br>`llmx_rms_norm_{16,32}_twin{16,8}{,_major}`<br>`llmx_tanh_norm_16_twin{16,8}` | shape | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | all |
 | `llmx_rms_norm_row64_twin{16,8}_major` | shape | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | all |
 
@@ -534,7 +544,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_tile_reduce` | own | adds the parts of a prompt product that was split along its width | all |
 | `llmx_matmul_at_ids` | own | scores given token ids against the output matrix | all |
 | `llmx_matmul_group_f32` | build | up to three F32 matrices that read one row | all |
-| `llmx_bf16_cols1{,_half}`<br>`llmx_bf16_cols{2,4}{,_wide}` | build | BF16 rows at --dtype bf16 on the tensor cores, by input rows | NVIDIA from sm_80 |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 
 ### Rotary positions

@@ -44,6 +44,7 @@ op | conv_ring | A ring convolution with its pending sum, the mix after it or a 
 op | group_sum | A tensor group's striped sum with the next entry norm | rows=rows, nin=width, cols=members
 op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix as the prompt tile writes them | rows=rows, nin=rank, nout=item width, cols=items
 op | rows_pair | One column's Q8_0 calls of a group in one launch, a call up to three projections of one input | nin=input width, nout=summed output rows, cols=calls
+op | bf16_columns | BF16 decode rows at --dtype bf16 on the tensor cores, with the BF16 tile's bits | rows=input rows, nin=input width, nout=outputs of all projections, cols=projections in the launch
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -151,6 +152,10 @@ pick | q8_add_conv | the adding walk also runs the ring convolution in its store
 pick | q8_walk_glu | gate and up walked together, the activation in the same launch
 pick | route_fused | scores, picks and weights in one launch, the norm included
 pick | expert_look | the picks' slots looked up in one launch, without the marks and rounds
+pick | bf16_cols1_half | one 8-row tile on F32 activations, half-width blocks
+pick | bf16_cols1 | one 8-row tile on F32 activations, one launch for all projections
+pick | bf16_twin_wide | two or four 8-row tiles over the BF16 twin, one launch for all projections
+pick | bf16_twin | two or four 8-row tiles over the BF16 twin, a launch a projection
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
@@ -181,6 +186,8 @@ flag | kConvStore | a sum a ring convolution reads in its store |
 flag | kWholeSum | the convolution's input is a pending whole sum of its collective |
 flag | kShortRow | fewer blocks than a wave has lanes |
 flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
+flag | kHalfWave | one 8-row tile over more than 3 and up to 6 16-output blocks a compute unit |
+flag | kWideTwin | two or four tiles under one 16-output block a compute unit, or two tiles at 3 to 4 a compute unit (3 to 5 for a group) |
 flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
 
 family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>
@@ -216,13 +223,11 @@ base | Activation functions and gates | SiLU product, GELU, sigmoid product, sca
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
 shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
-base | Rounding activations to integer blocks | a row's values to BF16 for the CUDA tensor cores | llmx_twin_bf16
 shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
 shape | Rounding activations to integer blocks | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | llmx_rms_norm_row64_twin{16,8}_major
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
-form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq

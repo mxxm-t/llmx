@@ -221,6 +221,7 @@ The wide build takes a call of up to six projections of one X (`TileCall`), each
 `cuda-sass` requires LDGSTS, LDSM and HMMA in `_cols2` and `_cols4`, and HMMA in the wide builds.
 On one RTX 3090 at 16 rows the products of Qwen3-0.6B's shapes measured 8.84 us at 2048 outputs by 1024 inputs, 7.23 at 1024 by 1024, 10.71 at 1024 by 2048, 12.78 at 3072 by 1024 and 15.07 at 1024 by 3072 (S164).
 A call of one row takes it too, so one sequence's decode steps have the bits it has among several, and the head's columns take it as its prompt rows take the tile.
+Each build is a row of the kernel plan's `bf16_columns` (docs/src/backends-gpu.md, Kernel selection), so the record of the paths names the row a decode call took, and `--kernels generic` runs every decode call on the tile, a launch a projection, with the same bits.
 Its calibration record and bound are in docs/PRECISION.md (BF16 group sums of the CUDA BF16 tile).
 Only targets from sm_80 have the instructions, so `GPU_FLOAT_MMA` is 0 for older targets and under HIP and their modules lack the tile, which the backend then leaves unloaded: BF16 prompts on Turing and Volta and on AMD take the F32 wide tile (`llmx_bf16_tile_wide`, docs/src/backends-gpu.md), and `--dtype bf16` falls back to F32 there.
 

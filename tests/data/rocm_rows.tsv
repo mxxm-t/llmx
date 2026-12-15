@@ -123,6 +123,12 @@ row	rows_pair:1	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx12
 row	rows_pair:2	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	rows_pair:3	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	rows_pair:4	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
+row	bf16_columns:0	-
+row	bf16_columns:1	-
+row	bf16_columns:2	-
+row	bf16_columns:3	-
+row	bf16_columns:4	-
+row	bf16_columns:5	-
 size	llmx_attention_rel_lanes_g3_wide	gfx906=2731 gfx908=2731 gfx90a=2877 gfx942=2709 gfx950=2708 gfx1030=2846 gfx1100=3117 gfx1151=3121 gfx1201=3468
 size	llmx_attention_rel_lanes_g4_wide	gfx906=2937 gfx908=2932 gfx90a=3003 gfx942=2897 gfx950=2896 gfx1030=3038 gfx1100=3294 gfx1151=3298 gfx1201=3694
 size	llmx_attention_tile256_gfx906	gfx906=1671

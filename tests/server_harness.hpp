@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "backends/devices.hpp"
+#include "inference/directory.hpp"
 #include "model/runtime.hpp"
 #include "model/place.hpp"
 #include "model/arch/registry.hpp"
@@ -546,7 +547,7 @@ struct DiskRoot {
         o.bytes = bytes;
         o.dir = root.u8string();
         o.floor = 0;
-        o.model_path = model;
+        (void)infer::read_model(model, &o.files);
         o.pace = pace;
         return o;
     }

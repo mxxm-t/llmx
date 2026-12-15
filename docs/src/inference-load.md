@@ -13,6 +13,7 @@ The CLI's commands that run a model, `llmx-split-check`, `llmx-decode-probe`, `l
 - `LoadTimes`: where a load's time went, for the CLI's timing line: the mode, the files the weights were streamed from through the file cache (`files`) and around it (`direct_files`), the bytes read for them and those the devices copied straight out of the reads (`copied`), and the seconds spent building the model (`construct`), in the busiest reader thread's reads (`read`), in the uploads (`upload`), in the uploads' waits for a read (`wait`) and in the longest read of a host lookup table (`tables`, of `table_bytes`).
 - `LoadedModel`: what a load gives its caller.
   - `file` is the `gguf::GGUFModel` whose payload a host backend reads in place while the model lives, unless the load was direct.
+  - `files` is the files its weights are read from (`model_files`, [directory](inference-directory.md)), taken as `read_model` reads them, before a paired drafter's blocks join the file; the server's disk tier takes its identity from their digests.
   - `tok` is its tokenizer.
   - `chat` is its `chat::ChatFormat` (`chat::chat_format`), which `chat` and the server render conversations with; where `ModelOptions::chat_template` gives a template, `load_model` stores it in `file` first (`chat::replace_template`), so the file's key and the format agree, and `replaced_template` says whether it took the place of one the file carried.
   - `plan` is what each device of a split was given (`LayerSplit::describe`), and is empty otherwise.

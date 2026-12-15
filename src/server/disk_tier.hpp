@@ -20,10 +20,7 @@
 #include "config.hpp"
 #include "core/sha.hpp"
 #include "format/file_digest.hpp"
-#include "format/gguf.hpp"
 #include "format/hf_quant.hpp"
-#include "format/safetensors.hpp"
-#include "inference/directory.hpp"
 #include "inference/read_ring.hpp"
 #include "model/runtime.hpp"
 #include "server/disk_index.hpp"
@@ -70,16 +67,6 @@ inline std::string disk_identity(const std::string& digest, const std::string& l
     return "model: " + digest + "\nnumerics: " + build.numerics + "\ncompiler: " + build.compiler + "\nflags: " + build.flags + "\nshaders: " + build.shaders + "\nlibm: " + build.libm + "\nrepack: " + std::to_string(hf_quant::kRepackVersion) + "\nentries: " + std::to_string(DiskStore::kVersion) + "\nlayout: " + flat + "\n";
 }
 
-// Every file of the model at `path` whose bytes its weights are: the path, or a directory's metadata files, and each file the reader finds tensors in.
-// A first shard of metadata alone is the same bytes for models whose tensors differ, so the identity takes them all.
-inline std::vector<std::string> model_files(const std::string& path) {
-    std::vector<std::string> files = infer::is_model_directory(path) ? infer::directory_metadata_files(path) : std::vector<std::string>{path};
-    const auto segments = infer::is_model_directory(path) ? safetensors::read_directory(path).segments : gguf::read_gguf(path).segments;
-    for (const auto& segment : segments)
-        if (std::find(files.begin(), files.end(), segment.path) == files.end()) files.push_back(segment.path);
-    return files;
-}
-
 // The server's disk tier, from --disk-cache-bytes, --disk-cache-dir, --disk-cache-floor, --disk-cache-keep and --disk-cache-max-age; `bytes` 0 keeps none.
 // How long a server under --disk-cache-keep has had nothing to do before it writes ahead what a stop would have to, so a turn that follows at once meets no copy off the devices.
 constexpr std::chrono::seconds kDiskIdle{5};
@@ -90,7 +77,7 @@ struct DiskOptions {
     std::optional<uint64_t> floor;   // none takes the larger of 16 GiB and a twentieth of the file system (check_disk_cache)
     bool keep = false;               // at a clean exit flush memory to disk and leave the entries for the next server, which adopts them
     uint64_t max_age = 24 * 3600;    // seconds an entry may go unused before it is deleted, 0 for no limit
-    std::string model_path;          // the model file, or the first shard of a set, whose files' digests every entry's identity carries (model_files)
+    std::vector<std::string> files;  // the model's files (infer::LoadedModel::files), whose digests every entry's identity carries
     std::chrono::milliseconds pace{0};   // DiskStore::Options::pace, for tests
     std::optional<BuildFacts> build;     // the build's facts in place of build_facts(), for tests
     bool adopt_proved = false;           // adopt another build's entries unproved and prove each at its first use (--disk-cache-adopt proved)
@@ -501,7 +488,7 @@ public:
             std::unique_ptr<DiskStore> store;
             try {
                 std::string digest;
-                const std::vector<std::string> files = model_files(options_.model_path);
+                const std::vector<std::string>& files = options_.files;
                 const auto t0 = std::chrono::steady_clock::now();
                 {
                     std::lock_guard<std::mutex> lk(start_m_);

@@ -80,6 +80,7 @@ struct LoadTimes {
 // A host backend's buffers read the file's payload, or a direct load's copy of it, in place while the model lives, so load_model builds this in place and it is never copied or moved; `model` is declared last, so it is destroyed first.
 struct LoadedModel {
     gguf::GGUFModel file;
+    std::vector<std::string> files;  // the files the model's weights are read from, as read_model gives them, a joined drafter's not among them (model_files)
     std::optional<bpe::Tokenizer> tok;
     chat::ChatFormat chat;
     bool replaced_template = false;  // ModelOptions::chat_template took the place of a template the file carried
@@ -1046,7 +1047,7 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     auto loaded = std::make_unique<LoadedModel>();
     if (report) report({"metadata"});
     const bool directory = is_model_directory(path);
-    loaded->file = read_model(path);
+    loaded->file = read_model(path, &loaded->files);
     if (!options.chat_template.empty()) loaded->replaced_template = chat::replace_template(loaded->file, options.chat_template);
     PlacementRequest placing = request;
     if (!drafter_file.empty()) {

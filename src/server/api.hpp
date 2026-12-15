@@ -2094,7 +2094,7 @@ inline Prepared prepare(const Config& cfg, const std::string& model_path, const 
     p.lookup_rows = model.lookup_store_bytes();
     c.host_cache_bytes = p.host_given ? infer::host_shares(c.host_cache_bytes, std::nullopt, p.lookup_rows).donors : default_host_cache(model, c.max_seqs, p.limit);
     if (c.disk.bytes) {
-        c.disk.model_path = model_path;
+        c.disk.files = loaded.files;
         if (c.disk.dir.empty()) c.disk.dir = disk_dir();
         check_disk_cache(c.disk, *c.host_cache_bytes);
     }

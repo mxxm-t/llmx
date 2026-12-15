@@ -428,6 +428,13 @@
 - **Gates:** backend-rocm on an MI50 and on the R9700 under Windows, `timing` alone, repeated; `docs` and `dead-code`. Tests only, so no inference gate.
   `timing` passed 3 of 3 on one MI50 at 46c1ecbce (the reading is not coarse there) and, rebased on main deb35dcc5, 2 of 2 on one R9700 (gfx1201, Windows, HIP), where the full run fails only main's `rows_pair:4` (issue 1508); `docs` and `dead-code` pass at 4d57fc541.
 
+## The disk tier's files from the load (2026-12-16, branch refactor/disk-model-files on refactor/server-prepare, issue 1353)
+- **Goal:** the disk tier takes the model's files from the load instead of dispatching on the path and reading every shard's header again (structure review issue 1353).
+- **Done:** `infer::model_files(path, read)` in `inference/directory.hpp` lists the files from the read the load makes, before `hf_quant`, the architecture's joins and a paired drafter's blocks change the table; `infer::LoadedModel::files` holds them, `server::prepare` hands them to `DiskOptions::files`, and `server::model_files(path)` goes. The identity text is unchanged, so entries a main server wrote are still adopted.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** the list must be taken from the raw read: a directory file whose tensors `hf_quant` or `join_parts` all drop would leave the table's segments, and a joined DFly2 sidecar would enter them, either changing the identity against main.
+
 ## CLI/server load path, step 3: the server's start in server/ (2026-12-15, branch refactor/server-prepare on refactor/spec-attach, issue 1347)
 - **Goal:** the checks and defaults of a server's start live in the server, the CLI keeping flags, listener and printing (structure review issue 1347, UPPER-2).
 - **Done:** `server::prepare` in `server/api.hpp` takes the start from the CLI's `serve_loaded`, with `vision_identity`; `server::serve` takes the host cache `prepare` set, the one default. The tensor-group refusals are `infer::tensor_group_refusal` in `inference/load.hpp`, which the CLI throws as a usage error (UPPER-12). No output byte changes.

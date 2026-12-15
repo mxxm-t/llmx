@@ -741,6 +741,7 @@ On a CPU KV storage of pooled rows of a 24-float entry and a 32-float key, group
 A fill that cuts in text changes the row after the pad id at position 9, the unmapped hash the row of a token the map moves, a map shorter than the vocabulary, a map without its range and a range without its map, and a mapped id past the range are refused by their texts.
 
 `dilated-conv` checks the dilated depthwise convolution with SiLU and residual add against an independent double oracle, its raw input history kept in a recurrent layer's F32 tail: output guards and alias refusals, mixed histories and slots, CPU thread counts, 128 and 10240 channels, four taps at dilation three, 33-row prompts, slices of 1, 2, 3 and 16 rows bit for bit and the oldest tap's contribution, the state's common prefix and unused tail left unchanged.
+A tail call with `out_stride` or `accumulate` must refuse before writing or lay its rows out as asked, and a ring call whose output overlaps its weights or dynamic taps, or whose output, input or weights overlap the state layer, must refuse before writing on every backend that runs rings.
 It runs on the CPU by default; `llmx-dilated-conv-test --device vulkan:N` or `--device rocm:N` runs it on a device.
 
 `stream-ops` checks grouped RMSNorm, scaled SiLU, learned stream mixing, residual injection and the signed square-root gate against independent double references, each row alone giving its bits in the batch and Flash-Next's 4 x 2560 norm the same bits in place, operand boundaries and alias refusal before any write included.

@@ -498,6 +498,101 @@ void check_refusals(Backend& device) {
     check_unchanged("ring refusal");
 }
 
+// A tail call with out_stride or accumulate either refuses before writing or computes them: row g at g * out_stride, accumulate one f32 add to the output's own value.
+void check_tail_layout(Backend& device) {
+    constexpr size_t channels = 3, taps = 3, dilation = 2, rows = 2, count = channels * rows, stride = 5;
+    const StateShape shape = {1, 1, 2, 2};
+    auto state = device.state_alloc(1, 2, shape, {(taps - 1) * dilation * channels});
+    const std::vector<float> state_before(state->layer(0).size() / sizeof(float), 0.125f);
+    const StateView view{state.get(), 0, 1, 0, rows};
+    auto xb = floats_on(device, {0.25f, -0.5f, 0.75f, 1.0f, -1.25f, 0.5f});
+    auto rb = floats_on(device, std::vector<float>(count, 0.5f));
+    auto wb = floats_on(device, {-0.25f, 0.5f, 0.75f, 0.125f, -0.375f, 1.0f, 0.625f, 0.25f, -0.5f});
+    const auto run = [&](Slice out, size_t out_stride, bool accumulate) {
+        device.write(state->layer(0), 0, state_before.data(), state_before.size() * sizeof(float));
+        backend::DepthwiseConv d;
+        d.w = {wb.get(), 0};
+        d.channels = channels;
+        d.taps = taps;
+        d.dilation = dilation;
+        d.act = backend::ConvAct::silu;
+        d.residual_from = backend::ConvResidual::given;
+        d.residual = {rb.get(), 0};
+        d.out_stride = out_stride;
+        d.accumulate = accumulate;
+        device.depthwise_conv(out, {xb.get(), 0}, d, 0, &view, 1);
+    };
+    auto plain = floats_on(device, std::vector<float>(count, 0.0f));
+    run({plain.get(), 0}, 0, false);
+    const auto want = read_floats(device, *plain, count);
+    for (const size_t os : {size_t(0), stride})
+        for (const bool accumulate : {false, true}) {
+            if (!os && !accumulate) continue;
+            const size_t step = os ? os : channels, extent = (rows - 1) * step + channels;
+            const std::string name = std::string("tail conv with") + (os ? " out_stride" : "") + (accumulate ? " accumulate" : "");
+            const std::vector<float> before(extent, accumulate ? 2.0f : 91.0f);
+            auto out = floats_on(device, before);
+            bool refused = false;
+            try { run({out.get(), 0}, os, accumulate); }
+            catch (const std::runtime_error&) { refused = true; }
+            const auto got = read_floats(device, *out, extent);
+            if (refused) {
+                require(same_bits(got, before), name + " wrote before refusing");
+                continue;
+            }
+            std::vector<float> expected = before;
+            for (size_t g = 0; g < rows; ++g)
+                for (size_t c = 0; c < channels; ++c) {
+                    float& e = expected[g * step + c];
+                    e = accumulate ? e + want[g * channels + c] : want[g * channels + c];
+                }
+            require(same_bits(got, expected), name + " ran without its output layout");
+        }
+}
+
+// A ring call whose output overlaps its taps, or one of whose operands overlaps the state layer, is refused before any write.
+void check_ring_refusals(Backend& device) {
+    if (!device.implements(backend::Op::depthwise_conv_ring)) return;
+    constexpr size_t channels = 4, taps = 3, rows = 2, ring_rows = 3, count = channels * rows;
+    auto state = device.state_alloc(1, 2, StateShape{}, {ring_rows * channels});
+    const std::vector<float> state_before(state->layer(0).size() / sizeof(float), 73.0f);
+    const StateView view{state.get(), 0, 1, 0, rows};
+    auto xb = floats_on(device, std::vector<float>(count, 0.25f));
+    auto wb = floats_on(device, std::vector<float>(channels * taps, -0.25f));
+    auto out = floats_on(device, std::vector<float>(count, 91.0f));
+    backend::DepthwiseConv ring;
+    ring.w = {wb.get(), 0};
+    ring.channels = channels;
+    ring.taps = taps;
+    ring.residual_from = backend::ConvResidual::input;
+    ring.history = backend::ConvHistory::ring;
+    ring.ring_rows = ring_rows;
+    device.depthwise_conv({out.get(), 0}, {xb.get(), 0}, ring, 0, &view, 1);
+    const auto refused = [&](const std::string& what, Slice o, CSlice x, const backend::DepthwiseConv& a, const backend::Buffer& watched) {
+        device.write(state->layer(0), 0, state_before.data(), state_before.size() * sizeof(float));
+        const size_t n = watched.size() / sizeof(float);
+        const auto before = read_floats(device, watched, n);
+        refuses("ring conv accepted " + what, [&] { device.depthwise_conv(o, x, a, 0, &view, 1); });
+        require(same_bits(read_floats(device, watched, n), before), "ring conv wrote before refusing " + what);
+        require(same_bits(read_floats(device, state->layer(0), state_before.size()), state_before), "ring conv changed its state before refusing " + what);
+    };
+    auto taps_out = floats_on(device, std::vector<float>(std::max(count, channels * taps), 91.0f));
+    backend::DepthwiseConv on_w = ring;
+    on_w.w = {taps_out.get(), 0};
+    refused("output overlapping its weights", {taps_out.get(), 0}, {xb.get(), 0}, on_w, *taps_out);
+    backend::DepthwiseConv on_dyn = ring;
+    on_dyn.dyn = {taps_out.get(), 0};
+    on_dyn.dyn_heads = 1;
+    on_dyn.dyn_stride = taps;
+    refused("output overlapping its dynamic taps", {taps_out.get(), 0}, {xb.get(), 0}, on_dyn, *taps_out);
+    const CSlice layer{&state->layer(0), 0};
+    refused("an input overlapping the state layer", {out.get(), 0}, layer, ring, *out);
+    refused("an output overlapping the state layer", {&state->layer(0), 0}, {xb.get(), 0}, ring, *out);
+    backend::DepthwiseConv w_state = ring;
+    w_state.w = layer;
+    refused("weights overlapping the state layer", {out.get(), 0}, {xb.get(), 0}, w_state, *out);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -517,6 +612,8 @@ int main(int argc, char** argv) {
         check_long_slices(*device, 10240, rng);
         check_in_place_residual(*device);
         check_refusals(*device);
+        check_tail_layout(*device);
+        check_ring_refusals(*device);
         std::puts("Dilated causal conv: independent oracle, mixed views, state tails and thread paths passed");
         return 0;
     } catch (const std::exception& error) {

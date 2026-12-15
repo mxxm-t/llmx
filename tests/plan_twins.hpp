@@ -122,11 +122,13 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     const BufferPtr sg = held(g, matrix(shared, nin, ff, 516)), su = held(g, matrix(shared, nin, ff, 517)), sd = held(g, matrix(shared_down, ff, nin, 518));
     if (mark) (void)g.repack_matrix({f32, {rb.get(), 0}}, nin, ne), (void)g.repack_matrix({f32, {gb.get(), 0}}, nin, 1);
     g.sync();
-    const BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4), gate = g.alloc(entries * ff * 4), upo = g.alloc(entries * ff * 4), act = g.alloc(entries * ff * 4);
-    const BufferPtr sgate = g.alloc(rows * ff * 4), sup = g.alloc(rows * ff * 4), sact = g.alloc(rows * ff * 4), rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
+    // The shared expert's outputs sit right after the routed ones, as a model lays them out, which Vulkan's fused step needs.
+    const size_t routed = entries * ff, slots = (entries + rows) * ff * 4;
+    const BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4), gate = g.alloc(slots), upo = g.alloc(slots), act = g.alloc(slots);
+    const BufferPtr rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
     std::vector<RowRun> scratch, runs;
     for (size_t r = 0; r < rows; ++r) runs.push_back({r + 1, 1});
-    MoeShared sh{Projection{{shared, {sg.get(), 0}}, {sgate.get(), 0}, ff}, Projection{{shared, {su.get(), 0}}, {sup.get(), 0}, ff}, {shared_down, {sd.get(), 0}}, {sact.get(), 0}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+    MoeShared sh{Projection{{shared, {sg.get(), 0}}, {gate.get(), routed}, ff}, Projection{{shared, {su.get(), 0}}, {upo.get(), routed}, ff}, {shared_down, {sd.get(), 0}}, {act.get(), routed}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
     const MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                      Projection{{up, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{up, {wu.get(), 0}}, {upo.get(), 0}, ff}, {down, {wd.get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch};
     g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs.data(), runs.size()}, dt);

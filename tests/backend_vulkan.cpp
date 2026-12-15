@@ -6193,7 +6193,7 @@ MoeIsa check_moe_step_isa(const std::vector<std::pair<std::string, std::string>>
     return result;
 }
 
-// The fused routed step (Backend::moe_step): a decode step of each type combination in four dispatches, none an unfused routing, combine or gate kernel, and a prompt's step unfused.
+// The fused routed step (Backend::moe_step): a decode step of each type combination in four dispatches, none an unfused routing, combine or gate kernel, and a prompt's step and an f32 step unfused and counted as fallbacks.
 size_t check_moe_step_dispatches(backend::Backend& vk) {
     const moe::Shape shapes[] = {{2560, 16, 10, 640, moe::kFlash, true}, {2048, 16, 8, 512, moe::k35b, false}, {2048, 16, 8, 768, moe::k30b, false}};
     size_t steps = 0;
@@ -6214,7 +6214,9 @@ size_t check_moe_step_dispatches(backend::Backend& vk) {
                 for (const std::string& n : names) if (n.rfind(prefix, 0) == 0) return true;
                 return false;
             };
+            (void)vk.take_kernel_paths();
             const auto decode = kernels(moe::decode_runs(1), 1);
+            require(vk.take_kernel_paths().fallbacks.empty(), "a fused routed decode step records a fallback");
             const size_t quantize = has(decode.first, "quantize_x") ? 1 : 0;
             require(decode.second - quantize == 4, "a fused routed decode step does not take four dispatches");
             require(has(decode.first, "moe_step_route") && has(decode.first, "moe_step_down"), "a routed decode step did not take the fused kernels");
@@ -6225,6 +6227,13 @@ size_t check_moe_step_dispatches(backend::Backend& vk) {
             const std::vector<backend::RowRun> prompt = {{2, 2}};
             const auto prefill = kernels(prompt, 2);
             require(has(prefill.first, "moe_route") && !has(prefill.first, "moe_step_route"), "a prompt's routed step did not take the unfused kernels");
+            // A step the row holds and the fused build refuses runs the base's ops and is counted under its reason (matrix-paths fallbacks).
+            const std::map<std::string, size_t> runs_fell = {{"step_runs", 1}}, dtype_fell = {{"step_dtype", 1}};
+            require(vk.take_kernel_paths().fallbacks == runs_fell, "a prompt's routed step the row holds is not counted as a step_runs fallback");
+            if (dtype == backend::Dtype::f16) {
+                moe::run(vk, w, h, y0, 1, moe::decode_runs(1), backend::Dtype::f32, moe::How::op);
+                require(vk.take_kernel_paths().fallbacks == dtype_fell, "an f32 routed decode step the row holds is not counted as a step_dtype fallback");
+            }
             ++steps;
         }
     return steps;
@@ -6520,6 +6529,11 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     const auto c = [](unsigned long long rows, unsigned long long nin, uint16_t flags = 0) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, 1, 1, flags}; };
     // A delta rule call's rows are its views, its width the V head's and its outputs the most rows a view holds, as backend_core's list (twin_checks::fast_paths).
     const auto d = [](unsigned long long views, unsigned long long dv, unsigned long long most) { return gpu_plan::Call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, views, dv, most}; };
+    // A routed step's types are its experts', their downs' and its shared expert's, its outputs the feed-forward width and its columns the picks a row.
+    constexpr int Q8 = int(quant::GGML_TYPE_Q8_0), Q4K = int(quant::GGML_TYPE_Q4_K), Q6K = int(quant::GGML_TYPE_Q6_K);
+    const auto s = [](int up, unsigned long long rows, unsigned long long nin, unsigned long long ff, unsigned long long k, int down, int shared) {
+        return gpu_plan::Call{{up, down, shared}, rows, nin, ff, k};
+    };
     const auto q8 = [](unsigned long long nin, unsigned long long cols, uint16_t flags = 0) { return gpu_plan::Call{{int(quant::GGML_TYPE_Q8_0), gpu_plan::kAnyType, gpu_plan::kAnyType}, 1, nin, 256, cols, flags}; };
     static const std::vector<twin_checks::FastPath> rows = {
         {Op::select_kv, 0, {c(16, 8192, LG), c(1, 8192, LG)}, {c(16, 1024), c(17, 8192, LG)}, "", ""},
@@ -6534,6 +6548,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         {Op::rows_staged, 4, {w(F16, 1024, 1024, FI | BF)}, {w(F16, 1024, 127, FI | BF), w(F16, 1024, 1024, BF), w(F16, 1024, 1024, FI | BF, 64)}, "", ""},
         {Op::rows_staged, 5, {w(B16, 1024, 1024, FI | BF)}, {w(B16, 127, 1024, FI | BF), w(B16, 1024, 1024, BF), w(B16, 1024, 1024, FI | BF, 64)}, "", ""},
         {Op::index_scores, 0, {c(640, 128, FI), c(640, 64, FI)}, {c(640, 128), c(640, 132, FI), c(640, 126, FI)}, "", ""},
+        // The fused routed step takes every decode step the backend fuses (moe_build): one of Q8_0 experts at one row, and one of Q4_K experts, Q6_K downs and a Q4_K shared expert at two.
+        {Op::moe_step, 0, {s(Q8, 1, 256, 64, 8, Q8, Q8), s(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {}, "", ""},
     };
     return rows;
 }
@@ -6615,6 +6631,9 @@ void check_plan(backend::Backend& vk) {
     const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
     const backend::DeviceProfile& prof = backend::vulkan_device_profile(vk);
     const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;
+    // The fused step routes by its last workgroup, which needs subgroups of 32 or 64 lanes, under a profile preferring the integer dot.
+    const bool fused = (caps.subgroup_size == 32 || caps.subgroup_size == 64) && prof.prefer_integer_dot;
+    require(live.count("moe_step:0") == size_t(fused), "the record names moe_step:0 live exactly where the device fuses a routed decode step");
     for (const char* r : {"rows_place:0", "rows_place:1"})
         require(live.count(r) == size_t(paired), (std::string("the record names ") + r + " live exactly where the device has 64-lane subgroups and the Q8_0 decode tree and half-block forms").c_str());
     check_paired_decode(vk, paired && prof.prefer_integer_dot);

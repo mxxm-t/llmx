@@ -5535,7 +5535,7 @@ private:
                   kNormRopeForm, kDeltaStep, kDeltaStepSplit, kDeltaStepRow, kMixRows, kLayerNormRows, kGelu, kAddBias, kCopyRows, kSoftcap, kL2Clip, kL2ClipLanes, kQueryMix, kQueryMix4, kQueryMixRows1, kQueryMixRows2, kQueryMixRows3, kQueryMixRows4, kQueryMixRows5, kQueryMixNorm, kTanhGateMix, kTanhNorm16, kTanhNorm16Twin16, kTanhNorm16Twin8, kNormedGateMix, kNormedGateMixTwin16, kNormedGateMixTwin8, kMatmulGroupF32, kMatmulNormedF32, kConvRing, kConvRingParts, kConvRingSum, kConvRingMix4, kAttentionRelSink, kAttentionRelLanesG3, kAttentionRelLanesG4, kAttentionRelLanesG3Wide, kAttentionRelLanesG4Wide, kRelSinkStore, kAttentionRelTile, kAttentionRelTileG3, kAttentionTermsG1, kAttentionTermsG3, kAttentionTerms256G1, kAttentionChunkWindow, kAttentionVecWindow, kAttentionVec256Window, kUnitRows, kSigmoidGateRows, kMatmulAtIds, kChainPick, kTapWeightedRows, kExpertMark, kExpertWave, kExpertPull, kExpertRound, kSparseVecMergeGated, kSparseVecMerge256Gated, kNormRopeKvAux, kMatmulGroupBF16, kTanhGateAdd,
                   kRows16x1, kRows16x2, kRows16x2r4, kRows16x4, kRows16x4r4, kRows16x8, kRows16x8r4, kRows16x16, kTile16,
                   kRows8x1, kRows8x2, kRows8x2r4, kRows8x4, kRows8x4r4, kRows8x8, kRows8x8r4, kRows8x16, kTile8, kTileReduce,
-kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x1h2, kHalf8x1h3, kHalf8x1h4, kHalf8x1h5, kHalf8x1h6, kHalf8x1h7, kHalf8x1h8, kHalf8x1h9, kHalf8x1h2p, kHalf8x1h3p, kHalf8x1h4p, kHalf8x1h5p, kHalf8x1h6p, kHalf8x1h7p, kHalf8x1h8p, kHalf8x1h9p, kHalf8x1h2w, kHalf8x1h3w, kHalf8x1h4w, kHalf8x1h5w, kHalf8x1h6w, kHalf8x1h7w, kHalf8x1h8w, kHalf8x1h9w, kHalf8x1h2Pair, kHalf8x1h3Pair, kHalf8x1h4Pair, kHalf8x1h5Pair, kHalf8x1h6Pair, kHalf8x1h7Pair, kHalf8x1h8Pair, kHalf8x1h9Pair, kHalf8x1h2List, kHalf8x1h3List, kHalf8x1h4List, kHalf8x1h5List, kHalf8x1h6List, kHalf8x1h7List, kHalf8x1h8List, kHalf8x1h9List, kHalf8x2, kHalf8x2r4, kHalf8x4, kHalf8x4r4, kHalf8x8, kHalf8x8r4, kHalf8x16, kHalf8x16r4, kHalf8x16y, kHalf8x16yr4, kHalf8x11, kHalf8x12, kHalf8x13, kHalf8x14, kHalf8x15, kTile16Tall, kTile8Tall, kRouted16, kRouted8, kRoutedHalf8, kRoutedHalf8s1, kGrouped16x2, kGrouped16x4, kGrouped16x8, kGrouped8x2, kGrouped8x4, kGrouped8x8, kGroupedHalf8x2, kGroupedHalf8x4, kGroupedHalf8x8, kRoutedTile16, kRoutedTile8, kRoutedThin16, kRoutedMid16, kRoutedStream16, kRoutedThinMXFP416,
+kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x1h2, kHalf8x1h3, kHalf8x1h4, kHalf8x1h5, kHalf8x1h6, kHalf8x1h7, kHalf8x1h8, kHalf8x1h9, kHalf8x1h2w, kHalf8x1h3w, kHalf8x1h4w, kHalf8x1h5w, kHalf8x1h6w, kHalf8x1h7w, kHalf8x1h8w, kHalf8x1h9w, kHalf8x1h2Pair, kHalf8x1h3Pair, kHalf8x1h4Pair, kHalf8x1h5Pair, kHalf8x1h6Pair, kHalf8x1h7Pair, kHalf8x1h8Pair, kHalf8x1h9Pair, kHalf8x1h2List, kHalf8x1h3List, kHalf8x1h4List, kHalf8x1h5List, kHalf8x1h6List, kHalf8x1h7List, kHalf8x1h8List, kHalf8x1h9List, kHalf8x2, kHalf8x2r4, kHalf8x4, kHalf8x4r4, kHalf8x8, kHalf8x8r4, kHalf8x16, kHalf8x16r4, kHalf8x16y, kHalf8x16yr4, kHalf8x11, kHalf8x12, kHalf8x13, kHalf8x14, kHalf8x15, kTile16Tall, kTile8Tall, kRouted16, kRouted8, kRoutedHalf8, kRoutedHalf8s1, kGrouped16x2, kGrouped16x4, kGrouped16x8, kGrouped8x2, kGrouped8x4, kGrouped8x8, kGroupedHalf8x2, kGroupedHalf8x4, kGroupedHalf8x8, kRoutedTile16, kRoutedTile8, kRoutedThin16, kRoutedMid16, kRoutedStream16, kRoutedThinMXFP416,
                   kRowsQ4K16x1, kRowsQ4K16x2, kRowsQ4K16x4, kRowsQ4K16x8, kRowsQ4K16x16, kRowsQ4K8x1, kRowsQ4K8x2, kRowsQ4K8x4, kRowsQ4K8x8, kRowsQ4K8x16, kTileQ4K16, kTileQ4K8, kRoutedQ4K16, kRoutedQ4K8, kGroupedQ4K16x2, kGroupedQ4K16x4, kGroupedQ4K16x8, kGroupedQ4K8x2, kGroupedQ4K8x4, kGroupedQ4K8x8, kRoutedTileQ4K16, kRoutedTileQ4K8, kRoutedNarrowQ4K16, kRoutedStream16Q4K8, kRoutedStreamQ4K8, kRoutedMidQ4K16, kRoutedMidQ4K8, kRowsQ5K16x1, kRowsQ5K16x2, kRowsQ5K16x4, kRowsQ5K16x8, kRowsQ5K16x16, kRowsQ5K8x1, kRowsQ5K8x2, kRowsQ5K8x4, kRowsQ5K8x8, kRowsQ5K8x16, kTileQ5K16, kTileQ5K8, kRoutedQ5K16, kRoutedQ5K8, kGroupedQ5K16x2, kGroupedQ5K16x4, kGroupedQ5K16x8, kGroupedQ5K8x2, kGroupedQ5K8x4, kGroupedQ5K8x8, kRoutedTileQ5K16, kRoutedTileQ5K8, kRoutedNarrowQ5K16, kRoutedStream16Q5K8, kRoutedStreamQ5K8, kRoutedMidQ5K16, kRoutedMidQ5K8, kRowsQ6K16x1, kRowsQ6K16x2, kRowsQ6K16x4, kRowsQ6K16x8, kRowsQ6K16x16, kRowsQ6K8x1, kRowsQ6K8x2, kRowsQ6K8x4, kRowsQ6K8x8, kRowsQ6K8x16, kTileQ6K16, kTileQ6K8, kRoutedQ6K16, kRoutedQ6K8, kGroupedQ6K16x2, kGroupedQ6K16x4, kGroupedQ6K16x8, kGroupedQ6K8x2, kGroupedQ6K8x4, kGroupedQ6K8x8, kRoutedTileQ6K16, kRoutedTileQ6K8, kRoutedNarrowQ6K16, kRoutedStream16Q6K8, kRoutedStreamQ6K8, kRoutedMidQ6K16, kRoutedMidQ6K8,
                   kRowsQ5016x1, kRowsQ5016x2, kRowsQ5016x4, kRowsQ5016x8, kRowsQ5016x16, kRowsQ508x1, kRowsQ508x2, kRowsQ508x4, kRowsQ508x8, kRowsQ508x16, kTileQ5016, kTileQ508, kRoutedQ5016, kRoutedQ508, kGroupedQ5016x2, kGroupedQ5016x4, kGroupedQ5016x8, kGroupedQ508x2, kGroupedQ508x4, kGroupedQ508x8, kRoutedTileQ5016, kRoutedTileQ508, kRoutedNarrowQ5016, kRoutedStream16Q508, kRoutedStreamQ508, kRoutedMidQ5016, kRoutedMidQ508, kRowsQ4016x1, kRowsQ4016x2, kRowsQ4016x4, kRowsQ4016x8, kRowsQ4016x16, kRowsQ408x1, kRowsQ408x2, kRowsQ408x4, kRowsQ408x8, kRowsQ408x16, kTileQ4016, kTileQ408, kRoutedQ4016, kRoutedQ408, kGroupedQ4016x2, kGroupedQ4016x4, kGroupedQ4016x8, kGroupedQ408x2, kGroupedQ408x4, kGroupedQ408x8, kRoutedTileQ4016, kRoutedTileQ408, kRoutedNarrowQ4016, kRoutedStream16Q408, kRoutedStreamQ408, kRoutedMidQ4016, kRoutedMidQ408, kRowsQ4116x1, kRowsQ4116x2, kRowsQ4116x4, kRowsQ4116x8, kRowsQ4116x16, kRowsQ418x1, kRowsQ418x2, kRowsQ418x4, kRowsQ418x8, kRowsQ418x16, kTileQ4116, kTileQ418, kRoutedQ4116, kRoutedQ418, kGroupedQ4116x2, kGroupedQ4116x4, kGroupedQ4116x8, kGroupedQ418x2, kGroupedQ418x4, kGroupedQ418x8, kRoutedTileQ4116, kRoutedTileQ418, kRoutedNarrowQ4116, kRoutedStream16Q418, kRoutedStreamQ418, kRoutedMidQ4116, kRoutedMidQ418, kRowsQ5116x1, kRowsQ5116x2, kRowsQ5116x4, kRowsQ5116x8, kRowsQ5116x16, kRowsQ518x1, kRowsQ518x2, kRowsQ518x4, kRowsQ518x8, kRowsQ518x16, kTileQ5116, kTileQ518, kRoutedQ5116, kRoutedQ518, kGroupedQ5116x2, kGroupedQ5116x4, kGroupedQ5116x8, kGroupedQ518x2, kGroupedQ518x4, kGroupedQ518x8, kRoutedTileQ5116, kRoutedTileQ518, kRoutedNarrowQ5116, kRoutedStream16Q518, kRoutedStreamQ518, kRoutedMidQ5116, kRoutedMidQ518, kRowsIQ4NL16x1, kRowsIQ4NL16x2, kRowsIQ4NL16x4, kRowsIQ4NL16x8, kRowsIQ4NL16x16, kRowsIQ4NL8x1, kRowsIQ4NL8x2, kRowsIQ4NL8x4, kRowsIQ4NL8x8, kRowsIQ4NL8x16, kTileIQ4NL16, kTileIQ4NL8, kRoutedIQ4NL16, kRoutedIQ4NL8, kGroupedIQ4NL16x2, kGroupedIQ4NL16x4, kGroupedIQ4NL16x8, kGroupedIQ4NL8x2, kGroupedIQ4NL8x4, kGroupedIQ4NL8x8, kRoutedTileIQ4NL16, kRoutedTileIQ4NL8, kRoutedNarrowIQ4NL16, kRoutedStream16IQ4NL8, kRoutedStreamIQ4NL8, kRoutedMidIQ4NL16, kRoutedMidIQ4NL8, kRowsMXFP416x1, kRowsMXFP416x2, kRowsMXFP416x4, kRowsMXFP416x8, kRowsMXFP416x16, kRowsMXFP48x1, kRowsMXFP48x2, kRowsMXFP48x4, kRowsMXFP48x8, kRowsMXFP48x16, kTileMXFP416, kTileMXFP48, kRoutedMXFP416, kRoutedMXFP48, kGroupedMXFP416x2, kGroupedMXFP416x4, kGroupedMXFP416x8, kGroupedMXFP48x2, kGroupedMXFP48x4, kGroupedMXFP48x8, kRoutedTileMXFP416, kRoutedTileMXFP48, kRoutedNarrowMXFP416, kRoutedStream16MXFP48, kRoutedStreamMXFP48, kRoutedMidMXFP416, kRoutedStream32MXFP48, kQuadRowsMXFP48x1, kQuadRoutedMXFP48, kPlaceRowsQ4K8x1,
                   kRowsQ3K16x1, kRowsQ3K16x2, kRowsQ3K16x4, kRowsQ3K16x8, kRowsQ3K16x16, kRowsQ3K8x1, kRowsQ3K8x2, kRowsQ3K8x4, kRowsQ3K8x8, kRowsQ3K8x16, kTileQ3K16, kTileQ3K8, kRoutedQ3K16, kRoutedQ3K8, kGroupedQ3K16x2, kGroupedQ3K16x4, kGroupedQ3K16x8, kGroupedQ3K8x2, kGroupedQ3K8x4, kGroupedQ3K8x8, kRoutedTileQ3K16, kRoutedTileQ3K8, kRoutedNarrowQ3K16, kRoutedStream16Q3K8, kRoutedStreamQ3K8, kRoutedMidQ3K16, kRoutedMidQ3K8,
@@ -5572,7 +5572,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                                                            "llmx_q8_0_rows16_2", "llmx_q8_0_rows16_2_r4", "llmx_q8_0_rows16_4", "llmx_q8_0_rows16_4_r4",
                                                            "llmx_q8_0_rows16_8", "llmx_q8_0_rows16_8_r4", "llmx_q8_0_rows16_16", "llmx_q8_0_tile16", "llmx_q8_0_rows8_1",
                                                            "llmx_q8_0_rows8_2", "llmx_q8_0_rows8_2_r4", "llmx_q8_0_rows8_4", "llmx_q8_0_rows8_4_r4", "llmx_q8_0_rows8_8",
-                                                           "llmx_q8_0_rows8_8_r4", "llmx_q8_0_rows8_16", "llmx_q8_0_tile8", "llmx_tile_reduce", "llmx_q8_0_half8_1", "llmx_q8_0_half8_1p", "llmx_q8_0_half8_1r2", "llmx_q8_0_half8_1s1", "llmx_q8_0_half8_1r2s1", "llmx_q8_0_half8_1r2s4", "llmx_q8_0_half8_1h2", "llmx_q8_0_half8_1h3", "llmx_q8_0_half8_1h4", "llmx_q8_0_half8_1h5", "llmx_q8_0_half8_1h6", "llmx_q8_0_half8_1h7", "llmx_q8_0_half8_1h8", "llmx_q8_0_half8_1h9", "llmx_q8_0_half8_1h2p", "llmx_q8_0_half8_1h3p", "llmx_q8_0_half8_1h4p", "llmx_q8_0_half8_1h5p", "llmx_q8_0_half8_1h6p", "llmx_q8_0_half8_1h7p", "llmx_q8_0_half8_1h8p", "llmx_q8_0_half8_1h9p", "llmx_q8_0_half8_1h2w", "llmx_q8_0_half8_1h3w", "llmx_q8_0_half8_1h4w", "llmx_q8_0_half8_1h5w", "llmx_q8_0_half8_1h6w", "llmx_q8_0_half8_1h7w", "llmx_q8_0_half8_1h8w", "llmx_q8_0_half8_1h9w", "llmx_q8_0_half8_1h2_pair", "llmx_q8_0_half8_1h3_pair", "llmx_q8_0_half8_1h4_pair", "llmx_q8_0_half8_1h5_pair", "llmx_q8_0_half8_1h6_pair", "llmx_q8_0_half8_1h7_pair", "llmx_q8_0_half8_1h8_pair", "llmx_q8_0_half8_1h9_pair", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1h3_list", "llmx_q8_0_half8_1h4_list", "llmx_q8_0_half8_1h5_list", "llmx_q8_0_half8_1h6_list", "llmx_q8_0_half8_1h7_list", "llmx_q8_0_half8_1h8_list", "llmx_q8_0_half8_1h9_list",
+                                                           "llmx_q8_0_rows8_8_r4", "llmx_q8_0_rows8_16", "llmx_q8_0_tile8", "llmx_tile_reduce", "llmx_q8_0_half8_1", "llmx_q8_0_half8_1p", "llmx_q8_0_half8_1r2", "llmx_q8_0_half8_1s1", "llmx_q8_0_half8_1r2s1", "llmx_q8_0_half8_1r2s4", "llmx_q8_0_half8_1h2", "llmx_q8_0_half8_1h3", "llmx_q8_0_half8_1h4", "llmx_q8_0_half8_1h5", "llmx_q8_0_half8_1h6", "llmx_q8_0_half8_1h7", "llmx_q8_0_half8_1h8", "llmx_q8_0_half8_1h9", "llmx_q8_0_half8_1h2w", "llmx_q8_0_half8_1h3w", "llmx_q8_0_half8_1h4w", "llmx_q8_0_half8_1h5w", "llmx_q8_0_half8_1h6w", "llmx_q8_0_half8_1h7w", "llmx_q8_0_half8_1h8w", "llmx_q8_0_half8_1h9w", "llmx_q8_0_half8_1h2_pair", "llmx_q8_0_half8_1h3_pair", "llmx_q8_0_half8_1h4_pair", "llmx_q8_0_half8_1h5_pair", "llmx_q8_0_half8_1h6_pair", "llmx_q8_0_half8_1h7_pair", "llmx_q8_0_half8_1h8_pair", "llmx_q8_0_half8_1h9_pair", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1h3_list", "llmx_q8_0_half8_1h4_list", "llmx_q8_0_half8_1h5_list", "llmx_q8_0_half8_1h6_list", "llmx_q8_0_half8_1h7_list", "llmx_q8_0_half8_1h8_list", "llmx_q8_0_half8_1h9_list",
                                                            "llmx_q8_0_half8_2", "llmx_q8_0_half8_2_r4", "llmx_q8_0_half8_4", "llmx_q8_0_half8_4_r4", "llmx_q8_0_half8_8",
 "llmx_q8_0_half8_8_r4", "llmx_q8_0_half8_16", "llmx_q8_0_half8_16_r4", "llmx_q8_0_half8_16y", "llmx_q8_0_half8_16y_r4", "llmx_q8_0_half8_11", "llmx_q8_0_half8_12", "llmx_q8_0_half8_13", "llmx_q8_0_half8_14", "llmx_q8_0_half8_15", "llmx_q8_0_tile16_tall", "llmx_q8_0_tile8_tall", "llmx_q8_0_routed16", "llmx_q8_0_routed8", "llmx_q8_0_routed_half8", "llmx_q8_0_routed_half8s1", "llmx_q8_0_routed16_g2", "llmx_q8_0_routed16_g4", "llmx_q8_0_routed16_g8", "llmx_q8_0_routed8_g2", "llmx_q8_0_routed8_g4", "llmx_q8_0_routed8_g8", "llmx_q8_0_routed_half8_g2", "llmx_q8_0_routed_half8_g4", "llmx_q8_0_routed_half8_g8", "llmx_q8_0_routed_tile16", "llmx_q8_0_routed_tile8", "llmx_q8_0_routed_thin16", "llmx_q8_0_routed_mid16", "llmx_q8_0_routed_stream16", "llmx_mxfp4_routed_thin16",
                                                            "llmx_q4_k_rows16_1", "llmx_q4_k_rows16_2", "llmx_q4_k_rows16_4", "llmx_q4_k_rows16_8", "llmx_q4_k_rows16_16", "llmx_q4_k_rows8_1", "llmx_q4_k_rows8_2", "llmx_q4_k_rows8_4", "llmx_q4_k_rows8_8", "llmx_q4_k_rows8_16", "llmx_q4_k_tile16", "llmx_q4_k_tile8", "llmx_q4_k_routed16", "llmx_q4_k_routed8", "llmx_q4_k_routed16_g2", "llmx_q4_k_routed16_g4", "llmx_q4_k_routed16_g8", "llmx_q4_k_routed8_g2", "llmx_q4_k_routed8_g4", "llmx_q4_k_routed8_g8", "llmx_q4_k_routed_tile16", "llmx_q4_k_routed_tile8", "llmx_q4_k_routed_narrow16", "llmx_q4_k_routed_stream16_8", "llmx_q4_k_routed_stream8", "llmx_q4_k_routed_mid16", "llmx_q4_k_routed_mid8", "llmx_q5_k_rows16_1", "llmx_q5_k_rows16_2", "llmx_q5_k_rows16_4", "llmx_q5_k_rows16_8", "llmx_q5_k_rows16_16", "llmx_q5_k_rows8_1", "llmx_q5_k_rows8_2", "llmx_q5_k_rows8_4", "llmx_q5_k_rows8_8", "llmx_q5_k_rows8_16", "llmx_q5_k_tile16", "llmx_q5_k_tile8", "llmx_q5_k_routed16", "llmx_q5_k_routed8", "llmx_q5_k_routed16_g2", "llmx_q5_k_routed16_g4", "llmx_q5_k_routed16_g8", "llmx_q5_k_routed8_g2", "llmx_q5_k_routed8_g4", "llmx_q5_k_routed8_g8", "llmx_q5_k_routed_tile16", "llmx_q5_k_routed_tile8", "llmx_q5_k_routed_narrow16", "llmx_q5_k_routed_stream16_8", "llmx_q5_k_routed_stream8", "llmx_q5_k_routed_mid16", "llmx_q5_k_routed_mid8", "llmx_q6_k_rows16_1", "llmx_q6_k_rows16_2", "llmx_q6_k_rows16_4", "llmx_q6_k_rows16_8", "llmx_q6_k_rows16_16", "llmx_q6_k_rows8_1", "llmx_q6_k_rows8_2", "llmx_q6_k_rows8_4", "llmx_q6_k_rows8_8", "llmx_q6_k_rows8_16", "llmx_q6_k_tile16", "llmx_q6_k_tile8", "llmx_q6_k_routed16", "llmx_q6_k_routed8", "llmx_q6_k_routed16_g2", "llmx_q6_k_routed16_g4", "llmx_q6_k_routed16_g8", "llmx_q6_k_routed8_g2", "llmx_q6_k_routed8_g4", "llmx_q6_k_routed8_g8", "llmx_q6_k_routed_tile16", "llmx_q6_k_routed_tile8", "llmx_q6_k_routed_narrow16", "llmx_q6_k_routed_stream16_8", "llmx_q6_k_routed_stream8", "llmx_q6_k_routed_mid16", "llmx_q6_k_routed_mid8",
@@ -7316,12 +7316,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t rows;
         Ruled rule = {};   // the plan's choice where one picked the build (block_rows)
     };
-    // The held builds by the row's spans of blocks, two to kHeldSpans, and their pushing, walking, pair and list forms (kernels/int16.gpu, q8_0_half_held).
+    // The held builds by the row's spans of blocks, two to kHeldSpans, and their walking, pair and list forms (kernels/int16.gpu, q8_0_half_held).
     static constexpr size_t kHeldSpans = 9;
     // A 32-lane wave's held rows stop at five spans (80 blocks), where its six to nine are untimed on a device and its longer rows keep the stepped builds.
     static constexpr size_t kHeldSpans32 = 5;
     static constexpr Kernel kHeld[kHeldSpans - 1] = {kHalf8x1h2, kHalf8x1h3, kHalf8x1h4, kHalf8x1h5, kHalf8x1h6, kHalf8x1h7, kHalf8x1h8, kHalf8x1h9};
-    static constexpr Kernel kHeldPush[kHeldSpans - 1] = {kHalf8x1h2p, kHalf8x1h3p, kHalf8x1h4p, kHalf8x1h5p, kHalf8x1h6p, kHalf8x1h7p, kHalf8x1h8p, kHalf8x1h9p};
     static constexpr Kernel kHeldWalk[kHeldSpans - 1] = {kHalf8x1h2w, kHalf8x1h3w, kHalf8x1h4w, kHalf8x1h5w, kHalf8x1h6w, kHalf8x1h7w, kHalf8x1h8w, kHalf8x1h9w};
     static constexpr Kernel kHeldPair[kHeldSpans - 1] = {kHalf8x1h2Pair, kHalf8x1h3Pair, kHalf8x1h4Pair, kHalf8x1h5Pair, kHalf8x1h6Pair, kHalf8x1h7Pair, kHalf8x1h8Pair, kHalf8x1h9Pair};
     static constexpr Kernel kHeldList[kHeldSpans - 1] = {kHalf8x1h2List, kHalf8x1h3List, kHalf8x1h4List, kHalf8x1h5List, kHalf8x1h6List, kHalf8x1h7List, kHalf8x1h8List, kHalf8x1h9List};
@@ -7427,7 +7426,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             launch(chunks > 1 ? wide : took(rb.rule), rb.kernel, (unsigned)((c.total + per - 1) / per), rb.kernel == kRows16x16r4 ? 2 : chunks, Args(c, q, d, ni, ncols, add));
         }
         for (size_t i = 0; i < kHeldSpans - 1; ++i)
-            if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, kHeldPush[i], kHeldWalk[i], c.y[0], c.total};
+            if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, i, c.y[0], c.total, nin};
     }
     // The pair build (two calls) or list build (three or four) of one column's `total` summed rows under the rows_pair row that takes them, and the rows a block of it takes; kKernels where no row does.
     // The summed rows' build picks the row's kernel: a held build's spans its pair or list (int16.gpu, LLMX_HELD_PAIR, LLMX_HELD_LIST), the 16-bit row and its walks their pairs (LLMX_PAIR).
@@ -7766,6 +7765,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::q8_held_list, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2List + 1, kHalf8x1h3List + 1, kHalf8x1h4List + 1, kHalf8x1h5List + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}, {}, {3, kListCalls}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_pair16, {kQ8T, kAnyT, kAnyT}, {kRows16x1Pair + 1, kRows16x1Walk2Pair + 1, kRows16x1Walk3Pair + 1, kRows16x1Walk5Pair + 1}, 0, gpu_plan::kInt8, 0, {}, {}, {}, {2, 2}},
     };
+    // A tensor group's one-shot sum of exactly the rows a held row launch wrote last, a call's width and outputs the launch's and its columns the members: the held build that pushes its rows to the peers and takes the sum too.
+    // It keeps the held build's and llmx_group_sum's bits, its twin needs a collective (backend-rocm held_push), and held_push_members and the one-shot over peer writes stay the collective's conditions (push_rows).
+    static constexpr gpu_plan::Row kPushRows[] = {
+        {gpu_plan::Pick::q8_held_walk, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2w + 1, kHalf8x1h3w + 1, kHalf8x1h4w + 1, kHalf8x1h5w + 1, kHalf8x1h6w + 1, kHalf8x1h7w + 1, kHalf8x1h8w + 1, kHalf8x1h9w + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}, {}, {2, ~0ull}},
+    };
     // The same row's stepped builds: two rows a wave from the profile's output count, a step at a time under a wave's blocks and four from q8_decode_four_steps_from blocks, then one row a wave a step at a time.
     // Two rows a wave of the plain build are reached only on a 32-lane wave, as the held builds take its widths on 64; a 32-lane row comes first, as its widths are the narrower.
     static constexpr gpu_plan::Row kStepRows[] = {
@@ -7807,7 +7811,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
         table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
         table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);
-        table<kBF16ColRows>(gpu_plan::Op::bf16_columns, f);
+        table<kBF16ColRows>(gpu_plan::Op::bf16_columns, f), table<kPushRows>(gpu_plan::Op::rows_push, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {
@@ -8287,10 +8291,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     static constexpr unsigned kSumRefused = 2;   // fault_ where a swallowed flush lost a held sum's launch on this member (flush_quiet); a kernel that gave up stores 1
     // A group sum's kernel, launched without raise_failed: the collective checks every member before it launches any, so no member waits for a peer whose launch threw.
-    // A one-shot whose rows the held build already pushed (push_rows) launches its take alone; a stream `beside` the member's takes the launch at once rather than held with the member's operations.
-    void group_launch(GpuSumForm form, unsigned blocks, const Args& args, bool pushed = false, typename Api::Stream beside = nullptr) {
+    // A stream `beside` the member's takes the launch at once rather than held with the member's operations.
+    void group_launch(GpuSumForm form, unsigned blocks, const Args& args, typename Api::Stream beside = nullptr) {
         forget_twins();
-        const Kernel k = pushed ? kGroupTake : form == GpuSumForm::chain || form == GpuSumForm::wrap ? kGroupChain : form == GpuSumForm::shares || form == GpuSumForm::draws ? kGroupShares : form == GpuSumForm::copies ? kGroupCopies : kGroupSum;
+        const Kernel k = form == GpuSumForm::chain || form == GpuSumForm::wrap ? kGroupChain : form == GpuSumForm::shares || form == GpuSumForm::draws ? kGroupShares : form == GpuSumForm::copies ? kGroupCopies : kGroupSum;
         ++launched_[k];
         if (!beside) return issue(kernels_[k], blocks, 1, 1, kThreads, args, kKernelNames[k]);
         Args a = args;
@@ -8336,7 +8340,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         keep(t, f32(dst), n);
         sole_twin(CSlice(dst), n);
     }
-    // The tail a pushing held build takes after the held build's arguments (kernels/int16.gpu, GroupTail).
+    // The tail a walking held build takes after the held build's arguments (kernels/int16.gpu, GroupTail).
     struct GroupTail {
         const void* peers;
         unsigned* tiles;
@@ -8352,22 +8356,23 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static_assert(offsetof(GroupTail, half_at) == 16 && offsetof(GroupTail, tile) == 40 && offsetof(GroupTail, out) == 48 && offsetof(GroupTail, takers) == 72 && sizeof(GroupTail) == 80,
                   "GroupTail mirrors the kernel's argument");
     static_assert(std::has_unique_object_representations_v<GroupTail>, "GroupTail has no padding, so its bytes in a run's key are all set");
-    // The last held Q8_0 row launch of one projection that replaces its rows, which a sum of exactly those rows may turn into its pushing build (push_rows).
+    // The last held Q8_0 row launch of one projection that replaces its rows, which a sum of exactly those rows may turn into its walking build (push_rows): its op, its place in kHeld and its call.
     struct HeldPush {
-        size_t op;
-        Kernel kernel, walk;
+        size_t op, held;
         const float* y;
-        unsigned long long n;
+        unsigned long long n, nin;
     };
     std::optional<HeldPush> push_;
     static constexpr unsigned kWalkTakers = 2;   // blocks of a walk that only take the sum; 2 and 4 measured alike at 27B tw4 and 1 slower (docs/DEVICE-TUNING.md)
-    // 0 unless the last held operation is the held row launch writing own's n rows and nothing else, which then becomes its pushing build sending them as the tail says; the collective then launches only the take.
-    // 2 when a tail that takes has the build walk its rows and take the sum too (kernels/int16.gpu, q8_0_half_walk); the collective then launches nothing more.
-    int push_rows(const float* own, size_t n, GroupTail t) {
-        if (!push_ || pending_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return 0;
-        if ((uint32_t)t.members < dev_.profile.held_push_members) return 0;
+    // False unless the last held operation is the held row launch writing own's n rows and nothing else and rows_push takes the sum; that launch then becomes its walking build (kernels/int16.gpu, q8_0_half_walk).
+    // The walk pushes the rows as the tail says and takes the sum too, so the collective launches nothing more, and the record moves the held row's call and launch to the walk's row.
+    bool push_rows(const float* own, size_t n, GroupTail t) {
+        if (!push_ || pending_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return false;
+        if ((uint32_t)t.members < dev_.profile.held_push_members) return false;
         Held& op = ops_.back();
-        if (op.at + op.size != op_bytes_.size()) return 0;
+        if (op.at + op.size != op_bytes_.size()) return false;
+        const Ruled r = ask(gpu_plan::Op::rows_push, kPushRows, {{kQ8T, kAnyT, kAnyT}, 1, push_->nin, n, (unsigned long long)t.members, gpu_plan::kInt8});
+        if (r.pick != gpu_plan::Pick::q8_held_walk) return false;
         Args a;
         std::memcpy(a.bytes, op_bytes_.data() + op.at, op.size);
         a.size = op.size;
@@ -8376,14 +8381,18 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         std::memcpy(op_bytes_.data() + op.at, a.bytes, a.size);
         op.size = a.size;
         // A walk launches its takers before the held build's blocks.
-        const Kernel k = t.takes ? push_->walk : push_->kernel;
-        if (t.takes) op.gx += t.takers;
-        // The pushing build is no row's launch.
-        op.f = kernels_[k], op.rule = 0;
+        const Kernel k = kHeldWalk[push_->held];
+        op.gx += t.takers;
+        const auto drop = [](size_t& count) { count -= count != 0; };
+        if (op.rule) drop(ruled_[(op.rule - 1) / gpu_plan::kRuleRows][(op.rule - 1) % gpu_plan::kRuleRows]), drop(row_launches_[op.rule - 1][op.slot]);
+        drop(launched_[kHeld[push_->held]]);
+        const auto [rule, slot] = rule_of(k, took(r));
+        op.f = kernels_[k], op.rule = rule, op.slot = slot;
+        ++row_launches_[rule - 1][slot];
         op.name = kKernelNames[k];
         ++launched_[k];
         push_.reset();
-        return t.takes ? 2 : 1;
+        return true;
     }
     // A fast collective's staging armed at join (kernels/f32.gpu, llmx_group_arm).
     void group_arm(void* stage, size_t words) {

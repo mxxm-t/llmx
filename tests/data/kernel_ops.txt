@@ -46,6 +46,7 @@ op | tile_mix | A gate mix whose wide F32 forget and gain products form the mix 
 op | rows_pair | One column's Q8_0 calls of a group in one launch, a call up to three projections of one input | nin=input width, nout=summed output rows, cols=calls
 op | bf16_columns | BF16 decode rows at --dtype bf16 on the tensor cores, with the BF16 tile's bits | rows=input rows, nin=input width, nout=outputs of all projections, cols=projections in the launch
 op | moe_step | MoE step of generated rows, whole | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked a row
+op | rows_push | A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last | nin=input width, nout=summed output rows, cols=members
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -139,6 +140,7 @@ pick | q8_paired | the two halves of a 64-lane wave each give one output row
 pick | q8_held_pair | two calls of a held build in one launch, the grid's y the call
 pick | q8_held_list | three or four calls of a held build in one launch, each call's blocks one after another
 pick | q8_pair16 | two calls of the 16-bit one-row build or its walk in one launch, the grid's y the call
+pick | q8_held_walk | the held build that pushes its rows to the other cards of a tensor group and takes their sum too
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
@@ -232,7 +234,6 @@ shape | Rounding activations to integer blocks | the op's own build; it also wri
 shape | Rounding activations to integer blocks | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | llmx_rms_norm_row64_twin{16,8}_major
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
-form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
 base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge

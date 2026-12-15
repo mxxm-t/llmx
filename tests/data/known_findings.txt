@@ -48,7 +48,6 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_row_reads_float | 1 
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | has a test's gated collective abort its next batch of tagged sums as a receiver's timeout does, which backend-vulkan's collective check needs to reach the abort and its fallback to fences; goes only with that check
 
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
-kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w} | 1 | kernel plan follow-ups, F7a (item 3): the held builds that also send or take a tensor group's sum
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
 

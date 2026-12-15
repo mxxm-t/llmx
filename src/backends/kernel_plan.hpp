@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step", "moe_combine", "hyper_entry", "gate_mix", "query_norm", "normed_product", "rope_kv", "rope_kv_aux", "conv_ring", "group_sum", "tile_mix", "rows_pair", "bf16_columns", "moe_step"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step", "moe_combine", "hyper_entry", "gate_mix", "query_norm", "normed_product", "rope_kv", "rope_kv_aux", "conv_ring", "group_sum", "tile_mix", "rows_pair", "bf16_columns", "moe_step", "rows_push"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -107,6 +107,7 @@ enum class Pick : uint8_t {
     q8_held_pair,
     q8_held_list,
     q8_pair16,
+    q8_held_walk,
     q8_paired,
     q8_two_step1,
     q8_two_step4,

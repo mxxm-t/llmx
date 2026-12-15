@@ -701,14 +701,14 @@ __device__ void q8_0_half_held(const RowCall& rc, const signed char* q, const fl
     }
 }
 
-// The pushing held build's tail (GpuCollective::push_rows): the call's rows, y[0] of one projection, go into every peer's staging slot of the parity half, as llmx_group_push would send them.
+// The walking held build's tail (GpuCollective::push_rows): the call's rows, y[0] of one projection, go into every peer's staging slot of the parity half, as llmx_group_push would send them.
 struct GroupTail {
     const GroupPeers* p;
     unsigned* tiles;   // a counter per tile of the call, zero between launches
     unsigned long long half_at, cap;
     int members, rank;
     unsigned tile;   // blocks a tile
-    unsigned takes;   // 1 when the build takes the sum too (q8_0_half_walk) and its rows go into its own slot as well, 0 when it does not
+    unsigned takes;   // always 1, the walk taking the sum with its rows in its own slot as well; the field keeps GroupTail free of padding, whose bytes key a graph run
     float* out;
     unsigned long long timeout, tick;
     unsigned takers;   // the walk's first blocks, which only take the sum
@@ -733,7 +733,7 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
     // The fence above invalidates this CU's L1, so plain loads read the other blocks' rows from L2 and a 16-byte word is one load.
     const float* own = rc.y[0] + base;
     for (int j = (int)(threadIdx.x / warpSize); j < t.members; j += (int)per) {
-        if (j == t.rank && !t.takes) continue;
+        if (j == t.rank && !t.takes) continue;   // never taken, since takes is 1; kept so the walk's compiled code stays as gated
         float* dst = t.p->stage[j] + t.half_at + (unsigned long long)t.rank * t.cap + base;
         for (unsigned long long r = 4ull * lane; r < rows; r += 4ull * warpSize) {
             if (r + 4 <= rows) {
@@ -746,13 +746,7 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
     }
 }
 
-// The pushing build of one block's rows, which needs nothing but its own block (GpuCollective::push_rows when the build does not take).
-__device__ inline void held_push(const RowCall& rc, const GroupTail& t) {
-    const unsigned per = kThreads / warpSize, nb = (unsigned)((rc.total + per - 1) / per);
-    if (blockIdx.x < nb) held_push_tile(rc, t, blockIdx.x, nb);
-}
-
-// The walking held build, which also takes the sum (GpuCollective::push_rows when it takes): blocks past the first t.takers are the held build's blocks and push each tile as it completes.
+// The walking held build, which also takes the sum (GpuCollective::push_rows): blocks past the first t.takers are the held build's blocks and push each tile as it completes.
 // The first t.takers blocks only take the sum, striding over its chunks of kThreads units in order, so a take waits only on slots, its own among them, and never holds a slot a row block needs (docs/DEVICE-TUNING.md).
 template <int NS>
 __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add, const GroupTail& t) {
@@ -4231,16 +4225,6 @@ LLMX_HELD(llmx_q8_0_half8_1h6, 6)
 LLMX_HELD(llmx_q8_0_half8_1h7, 7)
 LLMX_HELD(llmx_q8_0_half8_1h8, 8)
 LLMX_HELD(llmx_q8_0_half8_1h9, 9)
-// The held builds that also push the call's rows to the tensor group's peers (held_push); past five spans CUDA, whose 32-lane waves never select them, holds them to one block an SM so they keep their registers.
-#define LLMX_HELD_PUSH(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(NS > 5 ? 1 : 4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t LLMX_SEEN) { q8_0_half_held<NS>(c, q, dx, nin, add, blockIdx.x); held_push(c, t); }
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h2p, 2)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h3p, 3)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h4p, 4)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h5p, 5)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h6p, 6)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h7p, 7)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h8p, 8)
-LLMX_HELD_PUSH(llmx_q8_0_half8_1h9p, 9)
 // The held builds as pair builds: two calls over the grid's y, call b on its own twin, so up to six projections of one or two inputs take one launch (backend_core.hpp, rows_pair).
 #define LLMX_HELD_PAIR(name, NS) extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall a, RowCall b, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const signed char* qb, const float* dxb LLMX_SEEN) { q8_0_half_held<NS>(pair_call(a, b), blockIdx.y ? qb : q, blockIdx.y ? dxb : dx, nin, add, blockIdx.x); }
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h2_pair, 2)
@@ -4261,7 +4245,7 @@ LLMX_HELD_LIST(llmx_q8_0_half8_1h6_list, 6)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h7_list, 7)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h8_list, 8)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h9_list, 9)
-// The walking held builds that also take the sum (q8_0_half_walk), bounded as the pushing ones.
+// The walking held builds that also take the sum (q8_0_half_walk); past five spans CUDA, whose 32-lane waves never select them, holds them to one block an SM so they keep their registers.
 #define LLMX_HELD_WALK(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(NS > 5 ? 1 : 4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t LLMX_SEEN) { q8_0_half_walk<NS>(c, q, dx, nin, add, t); }
 LLMX_HELD_WALK(llmx_q8_0_half8_1h2w, 2)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h3w, 3)

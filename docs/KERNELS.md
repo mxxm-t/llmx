@@ -435,6 +435,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_bf16_cols2` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 9 to 16 | exact | NVIDIA from sm_80 |
 | `llmx_bf16_cols4` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 17 to 32 | exact | NVIDIA from sm_80 |
 
+### A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last (`rows_push`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_half8_1h2w`<br>`llmx_q8_0_half8_1h3w`<br>`llmx_q8_0_half8_1h4w`<br>`llmx_q8_0_half8_1h5w`<br>`llmx_q8_0_half8_1h6w`<br>`llmx_q8_0_half8_1h7w`<br>`llmx_q8_0_half8_1h8w`<br>`llmx_q8_0_half8_1h9w` | the held build that pushes its rows to the other cards of a tensor group and takes their sum too | Q8_0 weights, at --dtype int8, input width 1025 to 9216, members from 2 | exact | AMD gfx9 |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -544,7 +550,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_tile_reduce` | own | adds the parts of a prompt product that was split along its width | all |
 | `llmx_matmul_at_ids` | own | scores given token ids against the output matrix | all |
-| `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 
 ### Rotary positions
 

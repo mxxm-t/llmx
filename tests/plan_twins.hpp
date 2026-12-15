@@ -778,8 +778,9 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             append(all, slots_step(g, rows, 12, 1.0));
             return all;
         }
-        // A one-column int8 half-block row wants whole pairs of blocks.
+        // A one-column int8 half-block row wants whole pairs of blocks, and on one backend a held push is its held product alone.
         case Op::rows_half:
+        case Op::rows_push:
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
         case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
         case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols);

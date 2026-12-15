@@ -1,0 +1,2 @@
+# The DeepSeek-V4.1-Flash-1214 fixtures are read and hashed byte for byte, so no checkout converts their line ends.
+tests/data/deepseek41-1214/** -text

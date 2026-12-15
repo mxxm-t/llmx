@@ -656,7 +656,8 @@ inline Floats tile_mixes(Backend& g, size_t rows, size_t R, size_t E, size_t n) 
     return all;
 }
 // The relative prompt tile at `ratio` query heads a kv head, two kv heads 128 wide with 16 relative values and a sink: 300 rows, 45 after them whose last tile is short, a 64-row window, and 16384 positions.
-inline Floats rel_tiles(Backend& g, size_t ratio) {
+// `shift` floats move the output off its buffer's start, which an output off 16 bytes needs.
+inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0) {
     if (!ratio) return {};
     const size_t D = 128, R = 16, kv = 2, heads = kv * ratio, QD = heads * D, KD = kv * D, ring = 16384;
     const std::unique_ptr<backend::StateStorage> store = g.state_alloc(1, 1, StateShape{}, {ring * 2 * KD});
@@ -672,20 +673,20 @@ inline Floats rel_tiles(Backend& g, size_t ratio) {
         const BufferPtr q = held(g, row_classes::values(all_rows * QD, 650)), k = held(g, row_classes::values(all_rows * KD, 651)), v = held(g, row_classes::values(all_rows * KD, 652));
         const BufferPtr rel = held(g, row_classes::values(all_rows * heads * R, 653)), table = held(g, row_classes::values(R * c.extent, 654, 0.1f)),
                         sink = held(g, row_classes::values(all_rows * heads, 655));
-        const BufferPtr out = g.alloc(all_rows * QD * 4);
+        const BufferPtr out = g.alloc((all_rows * QD + shift) * 4);
         // A ring needs a window, so the calls without one read the pool, as a full-attention layer does; a history goes to the pool through a prompt call of its own first.
         const auto call = [&](size_t length, size_t n, size_t at) {
             const RowRun runs[1] = {{n, n}};
             const StateView view{store.get(), 0, 0, length, n};
             KVView w{pool.get(), blocks.data(), blocks.size(), length, n};
             w.extent = n;
-            g.attention_rel_sink({out.get(), at * QD}, {q.get(), at * QD}, {k.get(), at * KD}, {v.get(), at * KD}, {rel.get(), at * heads * R}, {table.get(), 0},
+            g.attention_rel_sink({out.get(), at * QD + shift}, {q.get(), at * QD}, {k.get(), at * KD}, {v.get(), at * KD}, {rel.get(), at * heads * R}, {table.get(), 0},
                                  {sink.get(), at * heads}, heads, kv, D, R, c.extent, c.window, 1.0f / std::sqrt(float(D)), 0, c.window ? &view : nullptr, c.window ? nullptr : &w, 1, 0,
                                  c.window ? ring : 0, {runs, 1});
         };
         if (c.hist) call(0, c.hist, 0);
         call(c.hist, c.n, c.hist);
-        append(all, read(g, *out, (c.hist + c.n) * QD));
+        append(all, read(g, *out, (c.hist + c.n) * QD + shift));
     }
     return all;
 }

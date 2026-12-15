@@ -8931,6 +8931,18 @@ void inkling2(Backend& g) {
         g.generic_kernels(false);
         require(tiles[0].size() == tiles[1].size() && std::memcmp(tiles[0].data(), tiles[1].data(), tiles[0].size() * sizeof(float)) == 0,
                 "the relative tile at three query heads a kv head gives the one-head tile's bits");
+        // Both tiles read and write the output in 16-byte words, so an output off 16 bytes is refused before either launches.
+        for (const bool generic : {false, true}) {
+            g.generic_kernels(generic);
+            std::string why;
+            try {
+                plan_twins::rel_tiles(g, 3, 1);
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+            g.generic_kernels(false);
+            require(why.find("16 bytes") != std::string::npos, std::string("the relative tile refuses an output off 16 bytes") + (generic ? " under --kernels generic" : " by default"));
+        }
         for (const char* k : {"llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms256_g1"})
             require(ran.count(k) == 1, std::string("inkling2's attention terms checks take ") + k);
         std::cout << "backend-rocm: inkling2 ops: " << ink2::checked << " checks passed\n";

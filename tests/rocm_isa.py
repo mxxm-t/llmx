@@ -88,6 +88,8 @@ WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_exp
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The relative prompt tiles, held on gfx906, where their folded totals fit two waves a SIMD.
 REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
+# Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
+REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
@@ -614,6 +616,14 @@ def register_finding(dis, meta, kd):
     return ", ".join(wrong) or None
 
 
+def rel_quad_finding(dis):
+    """None when every global store of the kernel is 16 bytes and it loads no 8-byte word, else what is wrong."""
+    ins = [m.group(1).strip() + " " for m in (INS.search(l) for l in (dis or "").splitlines()) if m]
+    stores = [t for t in ins if t.startswith("global_store_")]
+    narrow, pairs = sum(not t.startswith(QUAD_WIDE) for t in stores), sum(t.startswith(REL_NARROW_LOADS) for t in ins)
+    return None if stores and not narrow and not pairs else "%d global stores, %d narrower than 16 bytes, and %d 8-byte loads, want 16-byte stores alone" % (len(stores), narrow, pairs)
+
+
 def quad_finding(dis, rows):
     """None when the kernel holds at least one 16-byte global store a row of the thread and scalar ones beside them, else what is wrong."""
     ins = [m.group(1).strip() + " " for m in (INS.search(l) for l in dis.splitlines()) if m]
@@ -896,6 +906,11 @@ def planted():
              "quad a row short": ([wide, narrow], True), "quad two-word store": (["global_store_dwordx2 v[2:3], v[4:5], off", wide, narrow], True)}
     for name, (code, fails) in quads.items():
         if (quad_finding(dis(*((0x1100 + 4 * i, t) for i, t in enumerate(code))), 2) is not None) != fails:
+            bad.append(name)
+    rels = {"rel quads": ([wide, wide, "global_load_dwordx4 v[4:7], v[2:3], off"], False), "rel gfx11 quads": ([b128], False), "rel a scalar store": ([wide, narrow], True),
+            "rel a two-word store": ([wide, "global_store_dwordx2 v[2:3], v[4:5], off"], True), "rel a two-word load": ([wide, "global_load_dwordx2 v[4:5], v[2:3], off"], True), "rel no store": ([], True)}
+    for name, (code, fails) in rels.items():
+        if (rel_quad_finding(dis(*((0x1100 + 4 * i, t) for i, t in enumerate(code)))) is not None) != fails:
             bad.append(name)
     hi, lo = "v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[10:11], v[0:7] neg_lo:[0,1,0]", "v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[12:13], v[0:7]"
     mnote = lambda scratch=0, vgpr=0: "  - .args:\n    .name:           %s\n    .private_segment_fixed_size: %d\n    .sgpr_spill_count: 0\n    .vgpr_spill_count: %d\n" % (MAT_TILE, scratch, vgpr)
@@ -1335,6 +1350,11 @@ def main():
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
+        for kernel in REL_QUADS:
+            if any(l.split()[-1:] == [kernel] for l in sym.splitlines()):
+                why = rel_quad_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
+                print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "its output read and written in 16-byte words"))
+                fails += why is not None
     quads = {}
     steps_held = {}
     for name in MIX_BUNDLES:

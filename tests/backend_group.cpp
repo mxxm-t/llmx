@@ -17,9 +17,52 @@
 #include "quantizers.hpp"
 #include "row_classes.hpp"
 #include "moe_step.hpp"
+#include "plan_twins.hpp"
 
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+// The CPU's kernel plan rows (cpu_backend.hpp, kPromptRows, kGroupRows and kStepRows) in table order, with calls each holds and leaves (twin_checks::plan_edges).
+// A prompt call's rows are its columns, a group's columns its projections, and a step's outputs its feed-forward width, its columns its picks and its types the experts', their down's and the shared expert's.
+static const std::vector<twin_checks::FastPath>& cpu_fast_paths() {
+    using gpu_plan::Op;
+    constexpr int Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q5K = (int)quant::GGML_TYPE_Q5_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
+    const auto c = [](int type, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, int down = gpu_plan::kAnyType, int shared = gpu_plan::kAnyType) {
+        return gpu_plan::Call{{type, down, shared}, rows, nin, nout, cols};
+    };
+    static const std::vector<twin_checks::FastPath> rows = {
+        {Op::prompt_tile, 0, {c(Q4K, 16, 4096, 64), c(Q4K, 33, 4352, 48)}, {c(Q4K, 7, 4096, 64), c(Q6K, 16, 4096, 64)}, "", ""},
+        {Op::prompt_tile, 1, {c(Q5K, 16, 4096, 64), c(Q5K, 24, 4608, 40)}, {c(Q5K, 7, 4096, 64)}, "", ""},
+        {Op::dense_group, 0, {c(Q4K, 1, 256, 96, 2), c(Q6K, 1, 512, 64, 2)}, {c(Q4K, 1, 256, 96, 1)}, "", ""},
+        {Op::moe_step, 0, {c(Q8, 1, 256, 64, 8, Q8, Q8), c(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {}, "", ""},
+    };
+    return rows;
+}
+static const gpu_plan::Row* cpu_row_at(gpu_plan::Op op, uint8_t rule) { return backend::CpuBackend::row_at(op, rule); }
+static const char* cpu_kernel_name(uint16_t kernel) { return backend::CpuBackend::kernel_name(kernel); }
+static std::map<std::string, size_t> cpu_launches(backend::Backend& b) { return static_cast<backend::CpuBackend&>(b).kernel_launches(); }
+// The row that holds a call were every row live.
+static gpu_plan::Choice cpu_row_of(gpu_plan::Op op, const gpu_plan::Call& c) {
+    for (uint8_t i = 0; const gpu_plan::Row* r = cpu_row_at(op, i); ++i)
+        if (gpu_plan::holds(*r, c)) return {r->pick, i};
+    return {};
+}
+
+// The record names every CPU row by default and none under the generic switch, the plan's edges hold, and each row gives its generic twin's bits where it runs (tests/plan_twins.hpp); returns the calls asked at the edges.
+static size_t check_kernel_plan() {
+    backend::CpuBackend cpu;
+    cpu.set_threads(4);
+    const twin_checks::Require req = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
+    const std::vector<std::string> rows = {"prompt_tile:0", "prompt_tile:1", "dense_group:0", "moe_step:0"};
+    require(cpu.take_kernel_paths().live == rows, "the CPU's record names its plan rows by default");
+    cpu.generic_kernels(true);
+    require(cpu.take_kernel_paths().live.empty(), "the CPU's record names no row under the generic switch");
+    cpu.generic_kernels(false);
+    const size_t asked = twin_checks::plan_edges(cpu_row_of, cpu_row_at, req, cpu_fast_paths());
+    backend::DeviceProfile profile;
+    plan_twins::check(cpu, {cpu_row_at, cpu_kernel_name, cpu_launches, backend::DeviceCaps{}, profile, &cpu_fast_paths(), backend::Dtype::f16}, req);
+    return asked;
 }
 
 // The CPU collective of a tensor group (docs/TENSOR-SPLIT.md, section 4.3): at widths 2, 3, 4, 5, 8 and 16 and 1 and 6 workers every member's residual gains the members' partial rows summed in member order, the oracle's float bits.
@@ -960,6 +1003,7 @@ int main() {
         const size_t float_routed = check_float_routed_prompts(cpu);
         const size_t widened_routed = check_widened_routed_decode(cpu);
         const size_t busy = check_busy(cpu);
+        const size_t plan_edges = check_kernel_plan();
         const moe::Matrix matrix = [](uint32_t type, size_t nin, size_t rows, uint32_t seed) {
             (void)seed;
             const Matrix m(type, rows, nin, 1);
@@ -1020,7 +1064,7 @@ int main() {
                   << reductions << " ordered prefill reductions; "
                   << magnitudes << " magnitude-sweep outputs; "
                   << positions << " per-position norm+RoPE outputs; "
-                  << gathered << " gathered values\n";
+                  << gathered << " gathered values; " << plan_edges << " calls at the kernel plan's edges\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

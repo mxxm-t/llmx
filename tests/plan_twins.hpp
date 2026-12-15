@@ -46,7 +46,7 @@ using twin_checks::read;
 using Floats = std::vector<float>;
 using Bytes = std::vector<uint8_t>;
 
-// What a GPU backend's test gives beside its backend, whose plan record it reads through take_kernel_paths: the plan's rows, a row's kernel names, the kernels run since last asked, and the device's numbers.
+// What a backend's test gives beside its backend, whose plan record it reads through take_kernel_paths: the plan's rows, a row's kernel names, the kernels run since last asked, and the device's numbers.
 struct Hooks {
     const gpu_plan::Row* (*row)(Op, uint8_t);
     const char* (*kernel)(uint16_t);
@@ -54,6 +54,7 @@ struct Hooks {
     backend::DeviceCaps caps;
     backend::DeviceProfile& profile;   // the backend's own, which a runner may set for its call and restores
     const std::vector<twin_checks::FastPath>* paths = nullptr;   // the backend's own list where its tables are not backend_core's (twin_checks::fast_paths)
+    Dtype decode = Dtype::int8;   // a decode group's and step's dtype: int8 on a GPU, f16 on the CPU, whose decode dots run at f16
 };
 
 inline void append(Floats& to, const Floats& v) { to.insert(to.end(), v.begin(), v.end()); }
@@ -105,7 +106,7 @@ inline Floats pairs(Backend& g, size_t nin, size_t nout, size_t calls, Dtype dt)
 }
 // A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
 // The router favours 24 experts of the first row by steps of 0.17, and every value of the router and the row gate is a bf16 one.
-inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark) {
+inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8) {
     const size_t few = 24, entries = rows * k;
     const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared == quant::GGML_TYPE_Q8_0 ? shared : down;
     const auto exact = [](double d) { return bf16_to_f32(f32_to_bf16(float(d))); };
@@ -128,7 +129,7 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     MoeShared sh{Projection{{shared, {sg.get(), 0}}, {sgate.get(), 0}, ff}, Projection{{shared, {su.get(), 0}}, {sup.get(), 0}, ff}, {shared_down, {sd.get(), 0}}, {sact.get(), 0}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
     const MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                      Projection{{up, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{up, {wu.get(), 0}}, {upo.get(), 0}, ff}, {down, {wd.get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch};
-    g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs.data(), runs.size()}, Dtype::int8);
+    g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs.data(), runs.size()}, dt);
     Floats all = read(g, *y, rows * nin);
     append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries)), append(all, read(g, *rg, rows));
     return all;
@@ -747,7 +748,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // Past one row, a group of exact projections at f32 that the column rows take in one launch.
         case Op::dense_group: {
             const size_t count = std::max<size_t>(2, c.cols);
-            return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8, count) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32, count); });
+            return rows == 1 ? group(g, t, nin, nout, 1, h.decode, count) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32, count); });
         }
         case Op::exact_columns:
             return within_columns(h, c, [&] { return t == quant::GGML_TYPE_F8_E4M3 ? f8_product(g, nin, nout, rows) : product(g, t, nin, nout, rows, 1, Dtype::f32, false); });
@@ -803,6 +804,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // A backend without the BF16 tile has no bf16 call to run.
         case Op::bf16_columns: return g.emulates_dtype(Dtype::bf16) ? bf16_cols(g, rows, nin, nout, c.cols, compute_units) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
+        // The CPU's decode step, its types the experts', their down's and the shared expert's.
+        case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, 64, false, h.decode);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);
         default: return {};

@@ -682,10 +682,8 @@ def check_console(model):
 
 
 def check_kernel_record(model):
-    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): on a ROCm, CUDA or Vulkan device it names live rows by default and no row under --kernels generic, and the CPU's record is empty.
+    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): the devices, the CPU's included, name live rows by default and no row under --kernels generic.
     Returns the live rows the default run named."""
-    configured = os.environ.get("LLMX_DEVICE", "cpu")
-    planned = any(d.split(":")[0] in ("rocm", "cuda", "vulkan") for d in configured.split(","))
     layer_split = ["--tensor-width", "1"] if common.tensor_width() > 1 else []
     live = 0
     for generic in (False, True):
@@ -698,10 +696,10 @@ def check_kernel_record(model):
         assert isinstance(kernels, list) and len(kernels) == len(record["devices"]), ("the matrix-paths line has no kernel record a device", args, record)
         for device in kernels:
             assert isinstance(device, dict) and set(device) == {"live", "took", "launches", "fallbacks"}, ("malformed kernel record", args, device)
-            if generic or not planned:
-                assert not device["live"] and not device["took"] and not device["launches"], ("a kernel record names a row where no row is live", args, device)
+            if generic:
+                assert not device["live"] and not device["took"] and not device["launches"], ("a kernel record names a row under --kernels generic", args, device)
         named = sum(len(device["live"]) for device in kernels)
-        assert generic or not planned or named > 0, ("a ROCm, CUDA or Vulkan device's kernel record names no live row by default", args, kernels)
+        assert generic or named > 0, ("no device's kernel record names a live row by default", args, kernels)
         if not generic:
             live = named
     return live

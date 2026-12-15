@@ -154,6 +154,14 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216).
 - **Gotchas:** the base must have F10's `src/backends/kernel_plan.hpp`; rebase on main once stack land-20261215c lands.
 
+## R9700 backend-rocm test expectations (2026-12-15, branch fix/rocm-wave32-test-names on main 72669f0f1, issue 1149)
+
+- **Goal:** `llmx-backend-rocm-test`'s full run and its `plan`, `inkling2` and `moe` sections pass on a 32-lane gfx12 device under Windows, where they failed on 64-lane and Linux assumptions; tests only.
+- **Done:** `rel_lanes_order` merges a part's lane groups by the wave width; `experts_tile` and the experts of 1 to 33 entries (`tests/moe_checks.hpp`) accept `llmx_q4_k_routed_tile16_mat` alone where `routed_tile:0` takes a 16-bit Q4_K call; `tile_checks`, `sparse_dense_route` and gated attention accept the builds a 32-lane device runs; on Windows the group and sum checks print that they are skipped and `group_refusal` holds the refusal; `tests/twin_checks.hpp` moves two plan calls to shapes a 32-lane device reaches. docs/TESTS.md describes them.
+- **Gates:** measured on two R9700s (gfx1201, Windows, HIP) at this tree with fix/cuda-plan-twins applied over it: `plan`, `inkling2` and `moe` pass, and the full run fails only `handoff round 2 reader 1 reads the rows sent to it`, the product bug of issue 1381 that fix/rocm-windows-handoff fixes; with the first half of this change alone the full run had 14 FAIL lines. No hosted runner has a gfx12 device or Windows HIP, so the R9700 run is the hand check. No product code changes.
+- **Left:** lands after fix/cuda-plan-twins (PR 1373), which holds the plan twins on any unit count and wave width.
+- **Gotchas:** a 32-lane wave's shuffle 32 lanes apart doubles a part's sums and weights alike, which the row's quotient cancels exactly, so only the merge order differs from a 64-lane wave.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

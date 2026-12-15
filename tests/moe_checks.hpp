@@ -387,8 +387,9 @@ struct Moe {
                     require(g.row_class(from - 1) != g.row_class(from), at + (down ? ", down" : ", gate and up") + ": extents " + std::to_string(from - 1) + " and " + std::to_string(from) + " are different row classes");
                 }
                 // The grouping and the routed tile's two builds launched, no row build; which build a group ran in is witnessed by the bits across extents.
+                // The tile's matrix build, which routed_tile:0 takes on a gfx12 device, runs the groups of every size alone.
                 const auto tiled_alone = [&](const std::string& ran) {
-                    return ran.find(tile) != std::string::npos && ran.find(narrow) != std::string::npos && ran.find("llmx_moe_group") != std::string::npos && ran.find("_rows") == std::string::npos && ran.find("_routed1") == std::string::npos &&
+                    return ran.find(tile) != std::string::npos && (ran.find(narrow) != std::string::npos) != (ran.find(tile + "_mat") != std::string::npos) && ran.find("llmx_moe_group") != std::string::npos && ran.find("_rows") == std::string::npos && ran.find("_routed1") == std::string::npos &&
                            ran.find("_routed8") == std::string::npos && ran.find("_routed_half") == std::string::npos;
                 };
                 // Gate and up.
@@ -558,24 +559,33 @@ struct Moe {
                             left = 1;
                         }
                 }
+                bool mat = false;
                 const auto call = [&](const std::vector<uint32_t>& v, std::string& ran) {
                     auto ib = g.adopt(v.data(), v.size() * 4);
                     const std::vector<float> fill(rows * ff, 7.0f);
                     auto yb = g.adopt(fill.data(), fill.size() * 4);
                     const RowRun run{rows, rows};
                     launches(g);
+                    (void)g.take_kernel_paths();
                     g.matmul_experts({Projection{{type, {wb.get(), 0}}, {yb.get(), 0}, ff}}, {xb.get(), 0}, nin, rows, {{ib.get(), 0}, {tb.get(), 0}, 1, n_expert}, RowRuns{&run, 1}, dt);
                     ran.clear();
                     for (const auto& [kn, n] : launches(g)) ran += (ran.empty() ? "" : "+") + kn;
+                    mat = g.take_kernel_paths().took.count("routed_tile:0") != 0;
                     return read(g, *yb, rows * ff);
                 };
                 std::string ran;
                 const std::vector<float> all = call(ids, ran);
+                // Where the plan's routed_tile:0 takes the call, as on a gfx12 device, the matrix tile runs the 16-bit Q4_K groups of every size in place of the generic builds.
+                if (mat) {
+                    require(type == quant::GGML_TYPE_Q4_K && dt == Dtype::f16 && ran.find("_routed_tile16_mat") != std::string::npos && ran.find("_routed_narrow") == std::string::npos &&
+                                ran.find("_routed_mid") == std::string::npos && ran.find("_routed_thin") == std::string::npos && ran.find("_routed_stream") == std::string::npos,
+                            at + ": a " + std::to_string(rows) + "-row prompt that routed_tile:0 takes runs its groups of every size on the matrix tile alone, ran " + ran);
+                }
                 const bool narrow = dt == Dtype::int8 && type != quant::GGML_TYPE_Q8_0 && type != quant::GGML_TYPE_Q4_K && type != quant::GGML_TYPE_Q6_K, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
                 const bool q8 = type == quant::GGML_TYPE_Q8_0;
-                require((dt == Dtype::int8 && !q8 && !narrow && type != quant::GGML_TYPE_MXFP4 ? ran.find("_routed_stream16_8") == std::string::npos : ran.find(narrow ? "_routed_stream16_8" : q8 ? (dt == Dtype::f16 ? "_routed_thin" : "_routed_stream16") : "_routed_narrow") != std::string::npos) && ran.find("_routed_tile") != std::string::npos && (ran.find(q8 ? "_routed_stream16" : "_routed_stream8") != std::string::npos) == (dt == Dtype::int8),
+                require(mat || ((dt == Dtype::int8 && !q8 && !narrow && type != quant::GGML_TYPE_MXFP4 ? ran.find("_routed_stream16_8") == std::string::npos : ran.find(narrow ? "_routed_stream16_8" : q8 ? (dt == Dtype::f16 ? "_routed_thin" : "_routed_stream16") : "_routed_narrow") != std::string::npos) && ran.find("_routed_tile") != std::string::npos && (ran.find(q8 ? "_routed_stream16" : "_routed_stream8") != std::string::npos) == (dt == Dtype::int8)),
                         at + ": a " + std::to_string(rows) + "-row prompt takes the routed tile and the narrow build, the stream in int8 only, ran " + ran);
-                require(type == quant::GGML_TYPE_Q8_0 || (ran.find(streams ? "_routed_stream32_8" : "_routed_mid") != std::string::npos && (ran.find("_routed_thin") != std::string::npos) == (dt == Dtype::f16 && type == quant::GGML_TYPE_MXFP4)),
+                require(mat || type == quant::GGML_TYPE_Q8_0 || (ran.find(streams ? "_routed_stream32_8" : "_routed_mid") != std::string::npos && (ran.find("_routed_thin") != std::string::npos) == (dt == Dtype::f16 && type == quant::GGML_TYPE_MXFP4)),
                         at + ": a K-type's groups of 17 to 32 entries take its mid build, and MXFP4's of up to 8 its thin build in f16, ran " + ran);
                 bool same = true;
                 for (size_t i = 0; i < std::size(sizes); ++i)

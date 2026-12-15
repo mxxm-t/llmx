@@ -232,7 +232,12 @@ void buffers(Backend& g) {
         fill_up();
         g.sync();
         fill_up();
+#if defined(_WIN32)
+        // WDDM places an allocation past the free device memory in host memory rather than refuse it (docs/ROCM.md, Windows).
+        if (!throws([&] { g.alloc(want); })) std::cout << "backend-rocm: an allocation past the free memory is placed by WDDM, so no refusal to check\n";
+#else
         require(throws([&] { g.alloc(want); }), "an allocation past the free memory is refused with nothing dropped");
+#endif
         g.copy(*victim, 0, *src, 0, n);
         heavy();
         victim.reset();
@@ -526,8 +531,9 @@ void tile_checks(Backend& g) {
     rocm_take_launches(g);
     g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
     const auto exact_ran = rocm_take_launches(g);
-    require(!exact_ran.count("llmx_bf16_tile_wide") && exact_ran.count("llmx_matmul_rows_bf16") == 1,
-            "a BF16 call of " + std::to_string(rows) + " rows keeps the exact rows under default numerics");
+    const size_t exact = exact_ran.count("llmx_matmul_rows_bf16") ? exact_ran.at("llmx_matmul_rows_bf16") : 0, columns = exact_ran.count("llmx_matmul_cols_few_bf16") + exact_ran.count("llmx_matmul_cols_many_bf16");
+    require(!exact_ran.count("llmx_bf16_tile_wide") && exact + columns == 1 && (columns == 0 || profile.exact_on_columns(rows)),
+            "a BF16 call of " + std::to_string(rows) + " rows keeps the exact rows, or the exact columns up to exact_cols_upto, under default numerics");
     g.matmul(wt, {xb.get(), 0}, {yf.get(), 0}, nin, nout, rows, {}, Dtype::f32);
     require(std::memcmp(read(g, *yb, nout * rows).data(), read(g, *yf, nout * rows).data(), nout * rows * 4) == 0,
             "a BF16 call of " + std::to_string(rows) + " rows under default numerics matches F32 bit for bit");
@@ -1997,11 +2003,15 @@ void twin_types(Backend& g, Backend& c) {
     DeviceProfile& profile = rocm_profile(g);
     const size_t keep = profile.prompt_rows_below;
     profile.prompt_rows_below = 2;
+    // Where prompt_tile:6 is live the default runs Q4_K's 16-bit prompt tile on the matrix unit, whose bits mat_tile holds to the generic tile's.
+    const std::vector<std::string> live = g.take_kernel_paths().live;
+    const bool mat = std::find(live.begin(), live.end(), "prompt_tile:6") != live.end();
     twin_checks::twin_types(g, c, {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_IQ4_NL,
                                    quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ3_S,
                                    quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M,
                                    quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
-                            {Dtype::f16, Dtype::int8}, rocm_device(used[0]).caps.subgroup_size, rocm_take_launches, [](uint32_t, Dtype, size_t, size_t, size_t) { return std::string(); }, require);
+                            {Dtype::f16, Dtype::int8}, rocm_device(used[0]).caps.subgroup_size, rocm_take_launches,
+                            [mat](uint32_t type, Dtype dt, size_t, size_t, size_t) { return std::string(mat && type == quant::GGML_TYPE_Q4_K && dt == Dtype::f16 ? "_mat" : ""); }, require);
     profile.prompt_rows_below = keep;
 }
 
@@ -5113,7 +5123,7 @@ void sparse_dense_route(Backend& g) {
                 if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
                 if (name.rfind("llmx_sparse_attention_vec", 0) == 0) vec += n;
             }
-            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + ran.count(head_dim == 256 ? "llmx_attention_tile256_h" : "llmx_attention_tile") == 1,
+            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + ran.count(head_dim == 256 ? (tile_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : "llmx_attention_tile") == 1,
                     at + "the rows under the dense limit run one launch of the f16 causal tile");
             require((taken_all == rows) == (vec == 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
             g.sparse_attention({qb.get(), 0}, 0, views.data(), views.size(), {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, head_dim, 1, 1, 0);
@@ -5470,7 +5480,7 @@ void attention_twins(Backend& g, Dtype dt) {
     require(ok, std::string(dt == Dtype::int8 ? "8-bit" : "16-bit") + ": a product of attention's output gives the bits of a product of its copy");
 }
 
-// Gated attention, which writes no twin of the ungated output, gives the output and the product of attention then sigmoid_mul bit for bit, launching the same kernels, the gate read in place from a q-and-gate row as qwen35 lays it.
+// Gated attention, which writes no twin of the ungated output, gives attention then sigmoid_mul bit for bit with their kernels up to the twin's layout, the gate read in place from a q-and-gate row as qwen35 lays it.
 void gated_attention_bits(Backend& g, Dtype dt) {
     const int n_head = 8, n_head_kv = 2, head_dim = 256;
     const size_t D = head_dim, qw = (size_t)n_head * D, kvw = (size_t)n_head_kv * D, nout = 40;
@@ -5521,7 +5531,16 @@ void gated_attention_bits(Backend& g, Dtype dt) {
         }
         const std::string at = std::string(dt == Dtype::int8 ? "8-bit" : "16-bit") + ", history " + std::to_string(cs.hist) + ", rows " + std::to_string(rows);
         require(same(outs[0], outs[1]) && same(ys[0], ys[1]), at + ": gated attention gives the output and product of attention then sigmoid_mul");
-        require(ran[0] == ran[1], at + ": gated attention launches the kernels of attention then sigmoid_mul");
+        // Attention alone writes the output's twin, by the product's tile map where that map is not flat (twin_build), which the gated call leaves to the gate.
+        // Only those four attention builds count as their map-free twins, and the run names them; every other kernel name must match as it is.
+        const std::string mapped[] = {"llmx_attention_vec_major", "llmx_attention_vec256_major", "llmx_attention_vec_merge_major", "llmx_attention_vec_merge256_major"};
+        std::map<std::string, size_t> plain;
+        for (const auto& [k, n] : ran[0]) {
+            const bool by_map = std::find(std::begin(mapped), std::end(mapped), k) != std::end(mapped);
+            if (by_map) std::cout << "backend-rocm: gated attention, " << at << ": attention wrote its twin by the map in " << k << "\n";
+            plain[by_map ? k.substr(0, k.size() - 6) : k] += n;
+        }
+        require(plain == ran[1], at + ": gated attention launches the kernels of attention then sigmoid_mul, up to attention's twin map");
         s.abort();
     }
 }
@@ -6484,9 +6503,36 @@ void handoffs() {
 
 void lane_sums(const std::vector<Backend*>& group, Collective& c, size_t width, size_t a, size_t b, uint32_t& seed);
 
+// Tensor groups are refused on Windows (docs/ROCM.md, Windows), so a check of a group or of its sums is named and skipped there; group_refusal holds the refusal.
+bool groups_refused(const char* what) {
+#if defined(_WIN32)
+    std::cout << "backend-rocm: " << what << " skipped, tensor groups are refused on Windows\n";
+    return true;
+#else
+    (void)what;
+    return false;
+#endif
+}
+
+// On Windows a join of two devices throws the refusal by name; elsewhere this checks nothing, as the group checks run.
+void group_refusal() {
+#if defined(_WIN32)
+    std::vector<BackendPtr> d = rocm_devices(2);
+    if (d.size() < 2) return;
+    std::string why;
+    try {
+        (void)d[0]->join(raw(d, 2), 1, 64);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    require(why == "rocm: tensor groups (--tensor-width above 1) are not supported on Windows", "a join of two devices is refused on Windows by name");
+#endif
+}
+
 // The fast collective against the conservative one on the same cards, over partials of the armed bits, their quiet twin, NaN payloads, infinities, zeros and a denormal, every bit but a NaN's payload (docs/TESTS.md, backend-rocm).
 // The forms follow one another by size, at tails and an unaligned residual, two sums in flight, and 1800 sums arm each parity half again hundreds of times.
 void sentinel_sums() {
+    if (groups_refused("sentinel_sums")) return;
     HipFn& f = hip();
     std::vector<BackendPtr> d = rocm_devices(4);
     if (d.size() < 2) return;
@@ -7265,6 +7311,7 @@ hipError_t graph_launch_behind_sum(hipGraphExec_t x, hipStream_t s) {
 // Sums held under graph runs (docs/src/backends-gpu.md, Runs): a kernel form's sum stays held with the work around it, and the group's flush issues every member together.
 // The members have issued alike when a sum returns, decode steps around a sum give the oracle's bits, and a dropped view or a member taken into a second group issues the held group.
 void held_sums() {
+    if (groups_refused("held_sums")) return;
     std::vector<BackendPtr> d = rocm_devices(3);
     if (d.size() < 2) {
         std::cout << "backend-rocm: one device, so no held sums\n";
@@ -7914,6 +7961,7 @@ hipError_t malloc_refused_once(void** p, size_t bytes) {
 
 // A wide whole sum with member 0's allocation refused after its convolution is recorded settles without waiting on member 0's sum, which waits for member 1's unissued part.
 void wide_whole_sum_retry() {
+    if (groups_refused("wide_whole_sum_retry")) return;
     std::vector<BackendPtr> all = rocm_devices(2);
     if (all.size() < 2) {
         std::cout << "backend-rocm: one device, so no wide whole sum with a refused allocation\n";
@@ -8365,6 +8413,7 @@ hipError_t set_noted(int device) {
 
 // Lane sums beside on two devices whose every event record waits for its stream, as under a free on another thread: a record behind a member's sum whose peer has not launched holds that sum until it gives up (docs/TESTS.md, backend-rocm).
 void records_behind_sums() {
+    if (groups_refused("records_behind_sums")) return;
     HipFn& f = hip();
     std::vector<BackendPtr> d = rocm_devices(2);
     if (d.size() < 2) return;
@@ -8416,6 +8465,7 @@ void records_behind_sums() {
 }
 
 void collective() {
+    if (groups_refused("collective")) return;
     HipFn& f = hip();
     real_launch = f.hipModuleLaunchKernel;
     real_copy = f.hipMemcpyAsync;
@@ -8892,7 +8942,9 @@ void rel_lanes_order(Backend& g, size_t n) {
         while (k * 16 < n) k *= 2;
         return k;
     };
-    // Lane group j of a part takes its keys j, j + T/16, ... in order; four groups merge in a wave as (a + b) + (c + d), then the waves in order, then the parts in order.
+    // Lane group j of a part takes its keys j, j + T/16 and on in order; a 64-lane wave's four groups merge as (a + b) + (c + d), then the waves in order, then the parts in order.
+    // A 32-lane wave's two groups merge as a + b, and its shuffle 32 lanes apart doubles every wave's sums and weights alike, which the row's quotient cancels exactly.
+    const size_t per_wave = rocm_device(used[0]).caps.subgroup_size / 16;
     const auto order = [&](bool wide, size_t e) {
         const size_t T = wide ? 512 : 256, NG = T / 16, keys = part_keys(wide);
         float total = 0.0f;
@@ -8900,7 +8952,7 @@ void rel_lanes_order(Backend& g, size_t n) {
             std::vector<float> grp(NG, 0.0f);
             for (size_t i = b0; i < std::min(b0 + keys, n); ++i) grp[(i - b0) % NG] += v[i * D + e];
             float part = 0.0f;
-            for (size_t w = 0; w < NG; w += 4) part += (grp[w] + grp[w + 1]) + (grp[w + 2] + grp[w + 3]);
+            for (size_t w = 0; w < NG; w += per_wave) part += per_wave == 4 ? (grp[w] + grp[w + 1]) + (grp[w + 2] + grp[w + 3]) : grp[w] + grp[w + 1];
             total += part;
         }
         return total / float(n + 1);
@@ -10164,6 +10216,7 @@ int main(int argc, char** argv) {
         records();
         failure();
         records_behind_sums();
+        group_refusal();
         collective();
         held_sums();
         held_push();

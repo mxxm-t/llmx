@@ -1029,7 +1029,16 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
         std::string names;
         for (const std::string& k : own) names += " " + k;
         require(!must || run_here > 0, id + " is live, so an inside call the plan picks it for runs here: " + std::to_string(formless_here) + " of " + std::to_string(f.inside.size()) + " without a real form");
-        require(!must || run_here == 0 || own == named, id + " launches each of its " + std::to_string(named.size()) + " kernels, ran" + names);
+        // A row naming a producer's two builds, K and K_x8 that also writes the 8-bit twin, launches the one the backend's twin state picks, which an earlier 8-bit reader sets and no call does.
+        const auto builds = [&](const std::set<std::string>& s) {
+            std::set<std::string> b;
+            for (const std::string& k : s) {
+                const bool x8 = k.size() > 3 && k.compare(k.size() - 3, 3, "_x8") == 0 && named.count(k.substr(0, k.size() - 3));
+                b.insert(x8 ? k.substr(0, k.size() - 3) : k);
+            }
+            return b;
+        };
+        require(!must || run_here == 0 || builds(own) == builds(named), id + " launches each of its " + std::to_string(builds(named).size()) + " kernels, ran" + names);
         if (own.empty()) idle += " " + id;
         else ++ran;
         if (shadow) shadowed += " " + id;

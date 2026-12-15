@@ -1037,6 +1037,7 @@ public:
     // A compiled kernel's name, a row kernel's builds other than the wide one marked by their columns or as grouped.
     static std::string kernel_variant_name(int id, int variant) {
         const bool tile = is_tile_kernel(static_cast<KernelId>(id));
+        if (attention_paired_build((KernelId)id, variant)) return std::string(kKernelNames[id]) + (variant == kAttentionPairedTwin ? "_paired_x8" : "_paired");
         if (variant == 2) return std::string(kKernelNames[id]) + (tile ? "_narrow" : "_grouped");
         if (is_vec_kernel((KernelId)id) && variant == kVecOneRow) return std::string(kKernelNames[id]) + "_1col_1row";
         if (is_vec_kernel((KernelId)id) && variant == kVecTwoSteps) return std::string(kKernelNames[id]) + "_1col_2step";
@@ -1980,14 +1981,44 @@ public:
     static constexpr gpu_plan::Row kStepRows[] = {
         {gpu_plan::Pick::step_four, {kAnyT, kAnyT, kAnyT}, {planned(K_MOE_STEP_ROUTE_S1, 1), planned(K_MOE_STEP_ROUTE_S1, 0), planned(K_MOE_STEP_UP_K4_I8, 1), planned(K_MOE_STEP_DOWN_K_I8, 1)}, gpu_plan::kStepRoute, 0, 0, {1, 64}, {}, {}, {1, 256}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks32},
     };
-    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows));
+    // A call's cache sides are its first two types, F32 or F16, in kv_variant's order of builds; a prompt tile of 128-wide heads whose paired workgroups give every compute unit one takes the paired build.
+    // Its second build also writes the int8 twin (shaders/attention_tile.comp); a row's bits do not depend on the pairing, and the row of two f16 sides is off where the matrix tile takes every such call (kNoMatrixAttention).
+    static constexpr gpu_plan::Span kHead128{128, 128}, kHead256{256, 256}, kGroupHeads{2, 4};
+    static constexpr gpu_plan::Row kAttentionRows[] = {
+        {gpu_plan::Pick::tile_paired, {kF32T, kF32T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 0, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 0, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+        {gpu_plan::Pick::tile_paired, {kF16T, kF32T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 1, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 1, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+        {gpu_plan::Pick::tile_paired, {kF32T, kF16T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 2, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 2, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+        {gpu_plan::Pick::tile_paired, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPairedTwin)}, gpu_plan::kNoMatrixAttention, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+    };
+    // A decode view's 2 to 4 query heads of a KV head share a workgroup once its history reaches the profile's attention_group_from (kFills), each head's arithmetic unchanged (shaders/attention_vec.comp).
+    // Rows by head width, 128, 256 and any other, and cache sides; each names the builds without and with the int8 twin of each grouping.
+#define LLMX_GROUP_VEC(f32, k16, i) kv_build(f32##_G2, k16##_G2, i, 0), kv_build(f32##_G2, k16##_G2, i, 1), kv_build(f32##_G3, k16##_G3, i, 0), kv_build(f32##_G3, k16##_G3, i, 1), kv_build(f32##_G4, k16##_G4, i, 0), kv_build(f32##_G4, k16##_G4, i, 1)
+    static constexpr gpu_plan::Row kGroupRows[] = {
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC, K_ATTENTION_VEC_K16, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC, K_ATTENTION_VEC_K16, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC, K_ATTENTION_VEC_K16, 2)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC, K_ATTENTION_VEC_K16, 3)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC_D256, K_ATTENTION_VEC_D256_K16, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC_D256, K_ATTENTION_VEC_D256_K16, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC_D256, K_ATTENTION_VEC_D256_K16, 2)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_GROUP_VEC(K_ATTENTION_VEC_D256, K_ATTENTION_VEC_D256_K16, 3)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 0, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 0, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 1, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 1, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 2, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 2, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
+    };
+#undef LLMX_GROUP_VEC
+    // The type a call names for a cache side.
+    static constexpr int side_type(KVType t) { return t == KVType::f16 ? kF16T : kF32T; }
+    static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows) &&
+                  gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
         f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows),
-            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows);
+            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows);
     }
-    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms and step routing the device has: every row is of the family's bits, live unless --kernels generic.
+    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms, step routing and prompt attention tile the device has: every row is of the family's bits, live unless --kernels generic.
     void plan_rows() {
         const uint32_t forms = vec_forms(kVecPaired, dev_->profile);
         const bool pairs = (forms & kQ8Tree) && (forms & kQ8Half);
@@ -1996,7 +2027,8 @@ public:
             for (size_t i = 0; i < std::size(rows); ++i) {
                 const gpu_plan::Row& r = rows[i];
                 if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
-                    (!(r.needs & gpu_plan::kQ8PairForms) || pairs) && (!(r.needs & gpu_plan::kStepRoute) || (dev_->workgroup_counter && dev_->profile.prefer_integer_dot)))
+                    (!(r.needs & gpu_plan::kQ8PairForms) || pairs) && (!(r.needs & gpu_plan::kStepRoute) || (dev_->workgroup_counter && dev_->profile.prefer_integer_dot)) &&
+                    (!(r.needs & gpu_plan::kNoMatrixAttention) || !(dev_->profile.attention_matrix && dev_->caps.matrix_f16) || dev_->profile.prefer_integer_dot))
                     live |= 1ull << i;
             }
             live_[(size_t)op] = live;

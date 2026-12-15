@@ -159,15 +159,15 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_kv_index_select_coop` | several blocks share one row's selection | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, key groups from 257 | exact | gfx906 |
+| `llmx_kv_index_select_coop` | several blocks share one row's selection | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, key groups from 257 | exact | gfx906 |
 | `llmx_kv_index_select_wide` | five passes over slices of a long history | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) | exact | all |
 
 ### Scoring cached positions for indexed attention (`index_scores`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, key width 128 | exact | AMD gfx9, NVIDIA |
-| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on | exact | all |
+| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, key width 128 | exact | AMD gfx9, NVIDIA |
+| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from | exact | all |
 
 ### Q8_0 matrix product of many input rows (`dense_columns`)
 
@@ -231,7 +231,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_sparse_values_few16x2`<br>`llmx_sparse_values_few16x2_terms` | the values of 16 heads, two columns a lane | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, input rows 1 to 7, heads a block 16 | exact | all |
+| `llmx_sparse_values_few16x2`<br>`llmx_sparse_values_few16x2_terms` | the values of 16 heads, two columns a lane | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, input rows 1 to 7, heads a block 16 | exact | all |
 | `llmx_sparse_values_few16`<br>`llmx_sparse_values_few16_terms` | the values of 16 heads a block | input rows 1 to 7, heads a block 16 | exact | all |
 | `llmx_sparse_values_few8`<br>`llmx_sparse_values_few8_terms` | the values of 8 heads a block | input rows 1 to 7, heads a block 8 | exact | all |
 | `llmx_sparse_values_few4`<br>`llmx_sparse_values_few4_terms` | the values of 4 heads a block | input rows 1 to 7, heads a block 4 | exact | all |
@@ -240,10 +240,10 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_sparse_attention_vec256_g8_phased` | 8 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 8 | exact | all |
-| `llmx_sparse_attention_vec256_g4_phased` | 4 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 4 | exact | all |
-| `llmx_sparse_attention_vec256_g2_phased` | 2 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 2 | exact | all |
-| `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
+| `llmx_sparse_attention_vec256_g8_phased` | 8 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, head width 256, selected tokens a split 1 to 256, heads a block 8 | exact | all |
+| `llmx_sparse_attention_vec256_g4_phased` | 4 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, head width 256, selected tokens a split 1 to 256, heads a block 4 | exact | all |
+| `llmx_sparse_attention_vec256_g2_phased` | 2 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, head width 256, selected tokens a split 1 to 256, heads a block 2 | exact | all |
+| `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
 | `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4` | 4 heads a block that share keys | head width 128 to 256, heads a block 4 | exact | all |
 
 ### Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks (`rows_half`)
@@ -318,19 +318,19 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_rms_norm_row64_twin16`<br>`llmx_rms_norm_row64_twin8` | one 64-thread block a row | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, values a row up to 8192 | exact | all |
+| `llmx_rms_norm_row64_twin16`<br>`llmx_rms_norm_row64_twin8` | one 64-thread block a row | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, values a row up to 8192 | exact | all |
 
 ### Norm clipping of many short heads (`clip_rows`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_l2_clip_lanes` | several heads share a block, a segment of lanes each | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, widest head rounded up to a power of two up to 128 | exact | all |
+| `llmx_l2_clip_lanes` | several heads share a block, a segment of lanes each | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, widest head rounded up to a power of two up to 128 | exact | all |
 
 ### Weighted sums of held rows, one item a launch (`query_mix_rows`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_query_mix_rows1`<br>`llmx_query_mix_rows2`<br>`llmx_query_mix_rows3`<br>`llmx_query_mix_rows4`<br>`llmx_query_mix_rows5` | loads a row once for all its queries | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, values a row up to 2304, rows the item holds 1 to 5 | exact | all |
+| `llmx_query_mix_rows1`<br>`llmx_query_mix_rows2`<br>`llmx_query_mix_rows3`<br>`llmx_query_mix_rows4`<br>`llmx_query_mix_rows5` | loads a row once for all its queries | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, values a row up to 2304, rows the item holds 1 to 5 | exact | all |
 
 ### Weighted sums of held rows for the items the row form leaves (`query_mix_few`)
 
@@ -349,7 +349,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_delta_step_row` | one row each of many views, its four waves splitting the step | views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
-| `llmx_delta_step_split` | several rows of few views, each V head in blocks of 32 columns | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, V head width 64 to 128, most rows a view holds 2 to 8, V heads of whole blocks of 32 columns | exact | all |
+| `llmx_delta_step_split` | several rows of few views, each V head in blocks of 32 columns | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, V head width 64 to 128, most rows a view holds 2 to 8, V heads of whole blocks of 32 columns | exact | all |
 
 ### Adding the picked experts' results to each row (`moe_combine`)
 

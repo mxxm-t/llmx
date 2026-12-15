@@ -677,6 +677,10 @@ inline bool moe_step_q8(KernelId id) {
            id == K_MOE_STEP_DOWN_KQ8 || id == K_MOE_STEP_DOWN_KQ8_I8 || id == K_MOE_STEP_DOWN_K5Q8 || id == K_MOE_STEP_DOWN_K5Q8_I8;
 }
 inline bool moe_step_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_DOWN_K_I8; }
+// The 128-wide prompt attention tile's paired builds, two 32-row tiles a workgroup (specialization constant 18, shaders/attention_tile.comp), the second also writing the 8-bit twin.
+const int kAttentionPaired = 3, kAttentionPairedTwin = 4;
+inline bool attention_tile_128(KernelId id) { return id == K_ATTENTION_TILE || id == K_ATTENTION_TILE_K16 || id == K_ATTENTION_TILE_V16 || id == K_ATTENTION_TILE_KV16; }
+inline bool attention_paired_build(KernelId id, int variant) { return attention_tile_128(id) && (variant == kAttentionPaired || variant == kAttentionPairedTwin); }
 inline bool moe_step_route_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_ROUTE; }
 
 // The row kernels that read the 8-bit twin.
@@ -697,6 +701,8 @@ const int kVariants = 13;
 constexpr uint16_t planned(KernelId id, int variant) { return uint16_t(id * kVariants + variant + 1); }
 constexpr KernelId planned_kernel(uint16_t build) { return KernelId((build - 1) / kVariants); }
 static_assert(size_t(K_COUNT) * kVariants < 65535, "every build fits a row's kernel");
+// A build of a family whose cache-side kernels follow kv_variant's order: `f32`, then K f16, V f16 and both from `k16`, by `sides` 0 to 3.
+constexpr uint16_t kv_build(KernelId f32, KernelId k16, int sides, int variant) { return planned(sides == 0 ? f32 : KernelId(int(k16) + sides - 1), variant); }
 
 // The Q8_0 reduction forms are selected by the device profile so every build gives a column the same bits.
 // The subgroup tree depends on the device's reduction pairs; half-block order is fixed for all builds (docs/src/backends-vulkan.md, Decode builds).
@@ -829,7 +835,7 @@ const uint32_t kNarrowFloatRows = LLMX_VK_NARROW_FLOAT_ROWS;
 const uint32_t kQ8LanesPerPair = LLMX_VK_Q8_PAIR_LANES;
 const uint32_t kKQuantLanes = LLMX_VK_KQUANT_LANES;
 const uint32_t kLowBitsRowLanes = 32;         // the most lanes a Q1_0 or Q2_0 row takes (VulkanBackend::row_plan)
-const size_t kAttentionTileRows = 64;     // attention_tile.comp: `WG_ROWS`, the query rows of a workgroup of the 128-wide build with `pair` set
+const size_t kAttentionTileRows = 64;     // attention_tile.comp: `WG_ROWS`, the query rows of a workgroup of the paired 128-wide build
 const size_t kAttentionTileRowsOne = 32;  // attention_tile.comp: `TQ`, the query rows of a workgroup with one row a lane, as every LLMX_D256 one
 const size_t kFullTileRows = LLMX_VK_FULL_TILE_ROWS;
 

@@ -11,7 +11,7 @@
 #extension GL_KHR_shader_subgroup_vote : require
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P {
-    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint pair; uint chunk; uint nsplit; uint wg0;
+    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint chunk; uint nsplit; uint wg0;
 } p;
 layout(set = 0, binding = 0) readonly buffer Q { float q[]; };
 layout(set = 0, binding = 1) writeonly buffer O { float o[]; };

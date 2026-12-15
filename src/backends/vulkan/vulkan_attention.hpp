@@ -208,23 +208,33 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
         // The choice follows the view alone, so a row takes the same grouping beside any batch; a non-causal view takes one head a workgroup, attention_full having no grouped form.
         const size_t group = (size_t)(n_head / n_head_kv);
         const uint32_t hg = full ? 1u : group % 4 == 0 ? 4u : group % 3 == 0 ? 3u : group % 2 == 0 ? 2u : 1u;
-        // A view whose window starts past position 0, a non-causal view over a window and a view with positions it holds no row for (KVView::first) take the window builds.
-        // Those run one head a workgroup, a dispatch for each window and first; other views run the builds they ran before.
+        // A view whose window starts past position 0, a non-causal view over a window and a view with positions it holds no row for (KVView::first) take the window builds, one head a workgroup and a dispatch for each window and first.
+        // Other views take the plan's attention_group rows, asked once for the first view that reaches attention_group_from, and one head a workgroup under --kernels generic.
         std::vector<Placed> sets[2];
         std::map<std::pair<size_t, size_t>, std::vector<Placed>> windows;
         size_t unwindowed = 0;
+        gpu_plan::RuleId grouped_rule = 0;
+        bool asked = false;
         for (const Placed& pv : narrow) {
             const size_t end = size_add(pv.view->length, pv.view->nq);
             if (pv.view->window && (end > pv.view->window || full || pv.view->first)) windows[{pv.view->window, pv.view->first}].push_back(pv);
             else if (pv.view->first || (full && !f32_sides)) {
                 windows[{UINT32_MAX, pv.view->first}].push_back(pv);
                 if (full) unwindowed = size_add(unwindowed, size_mul(pv.view->nq * (size_t)n_head, size_mul(2 * (size_t)head_dim, end)));
-            } else sets[hg > 1 && end >= dev_->profile.attention_group_from ? 1 : 0].push_back(pv);
+            } else {
+                const bool reach = hg > 1 && end >= dev_->profile.attention_group_from;
+                if (reach && !asked)
+                    asked = true, grouped_rule = took(gpu_plan::Op::attention_group, kGroupRows, {{side_type(s.k_type()), side_type(s.v_type()), kAnyT}, 1, (unsigned long long)head_dim, 1, hg, gpu_plan::kFills});
+                sets[reach && grouped_rule ? 1 : 0].push_back(pv);
+            }
         }
         // The window builds run uncut, so a vision encoder's long prompt over f16 sides is refused rather than left to outrun a job's time limit.
         if (unwindowed > kFullRowProducts) throw std::runtime_error("vulkan: non-causal attention this long over f16 sides; run with --cache-type-k f32 --cache-type-v f32");
         for (int grouped = 0; grouped < 2; ++grouped)
-            if (!sets[grouped].empty()) narrow_attention(Q, layer, sets[grouped], out, n_head, n_head_kv, head_dim, grouped ? hg : 1u, xq, quant, rows);
+            if (!sets[grouped].empty()) {
+                const Ruled ruled(*this, grouped ? grouped_rule : rule_);
+                narrow_attention(Q, layer, sets[grouped], out, n_head, n_head_kv, head_dim, grouped ? hg : 1u, xq, quant, rows);
+            }
         for (const auto& [key, set] : windows) narrow_attention(Q, layer, set, out, n_head, n_head_kv, head_dim, 1u, xq, quant, rows, key.first, key.second);
         if (quant) keep_twin(slot, bind(out), n, 0);
     }
@@ -310,12 +320,17 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
     const size_t nsplit = matrix ? 1 : (longest + part - 1) / part;
     size_t pairs = 0;
     for (const Placed& pv : views) pairs += (pv.view->nq + kAttentionTileRows - 1) / kAttentionTileRows;
-    // Two rows a lane, a workgroup of two 32-row tiles, once the paired workgroups of every part still give every compute unit one; below that the call is too small to fill the device and halving its workgroups slows it.
-    // A row's bits are the same either way (shaders/attention_tile.comp).
-    const bool pair = matrix || (head_dim == 128 && size_mul(pairs * (size_t)n_head, nsplit) >= dev_->caps.compute_units);
+    // Two rows a lane, a workgroup of two 32-row tiles, once the paired workgroups of every part still give every compute unit one (kFills); below that the call is too small to fill the device and halving its workgroups slows it.
+    // The paired build is the plan's attention_tile row, so --kernels generic never pairs; a row's bits are the same either way (shaders/attention_tile.comp).
+    const bool fills = size_mul(pairs * (size_t)n_head, nsplit) >= dev_->caps.compute_units;
+    const gpu_plan::RuleId paired = matrix ? 0 : took(gpu_plan::Op::attention_tile, kAttentionRows, {{side_type(s.k_type()), side_type(s.v_type()), kAnyT}, 1, (unsigned long long)head_dim, 1, 1, fills ? gpu_plan::kFills : 0u});
+    const bool pair = matrix || paired;
+    const Ruled ruled(*this, paired ? paired : rule_);
     const size_t wg_rows = pair ? kAttentionTileRows : kAttentionTileRowsOne;
-    struct { uint32_t n_head, n_head_kv, bt; float scale; uint32_t quant, rows, major, pair, chunk, nsplit, wg0; }
-        tc{(uint32_t)n_head, (uint32_t)n_head_kv, u32(kVkBlockTokens), scale, quant ? 1u : 0u, u32(rows), major, pair ? 1u : 0u, u32(part), 1u, 0u};
+    struct { uint32_t n_head, n_head_kv, bt; float scale; uint32_t quant, rows, major, chunk, nsplit, wg0; }
+        tc{(uint32_t)n_head, (uint32_t)n_head_kv, u32(kVkBlockTokens), scale, quant ? 1u : 0u, u32(rows), major, u32(part), 1u, 0u};
+    // The paired tile is a build of its own; the matrix build pairs by its shape and has only the plain and twin builds.
+    const int variant = paired ? (quant && twin_variant() ? kAttentionPairedTwin : kAttentionPaired) : quant ? twin_variant() : 0;
     // The workgroups of `pieces`, whole or in `parts` parts each, in dispatches within the device's workgroup count.
     auto tiles_of = [&](const std::vector<Placed>& pieces, const ViewTable& t, VkDescriptorBufferInfo scratch, size_t scratch_floats, uint32_t parts) {
         size_t tiles = 0;
@@ -327,7 +342,7 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
             dispatch(kernel,
                      {bind(Q), bind(out), bind(CSlice{t.storage->k_buffer(layer).get(), 0}), bind(CSlice{t.storage->v_buffer(layer).get(), 0}),
                       args(t.words.data(), t.words.size() * sizeof(uint32_t)), xq, scratch},
-                     &tc, sizeof(tc), u32(std::min(limit, total - g0)), 1, quant ? twin_variant() : 0, {0, n, 0, 0, 0, n, scratch_floats});
+                     &tc, sizeof(tc), u32(std::min(limit, total - g0)), 1, variant, {0, n, 0, 0, 0, n, scratch_floats});
         }
     };
     if (nsplit <= 1) {

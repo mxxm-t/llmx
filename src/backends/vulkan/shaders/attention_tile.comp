@@ -1,12 +1,14 @@
 #version 450
-// Causal GQA for a wide pass over every view of a batch: one workgroup per (tile of 32 query rows of one view, head), or with `pair` per two tiles in the 128-wide build, the head's K and V streamed through shared memory in tiles of TK tokens.
-// Row b of a view attends through its hist + b; the head width is fixed at 128 (256 in the LLMX_D256 build, whose 8-token tiles fit 16 KiB of shared memory), and TK, where the online softmax rescales, is a constant of it, never of the batch.
+// Causal GQA for a wide pass over every view of a batch: a workgroup per (tile of 32 query rows of one view, head), or in the paired build (PAIR) per two tiles 128 wide, K and V streamed through shared memory in tiles of TK tokens.
+// Row b of a view attends through its hist + b; the head width is 128 (256 in the LLMX_D256 build, whose 8-token tiles fit 16 KiB of shared memory), and TK, where the online softmax rescales, is a constant of it, never of the batch.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P {
-    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint pair; uint chunk; uint nsplit; uint wg0;
+    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint chunk; uint nsplit; uint wg0;
 } p;
+// The paired build, specialization constant 18, a build of its own so the kernel plan can name it (docs/src/backends-vulkan.md, Kernel plan).
+layout(constant_id = 18) const uint PAIR = 0u;
 layout(set = 0, binding = 0) readonly buffer Q { float q[]; };
 layout(set = 0, binding = 1) writeonly buffer O { float o[]; };
 // K and V read eight values per load: 16-bit halves in a uvec4, or two vec4 of floats.
@@ -39,7 +41,7 @@ layout(set = 0, binding = 5) writeonly buffer XQ { uint xq[]; };
 layout(set = 0, binding = 6) writeonly buffer S { float scratch[]; };
 #include "views.glsl"
 #include "xquant.glsl"
-// With `pair` set the 128-wide build gives each lane two query rows of one 32-row tile, so a workgroup covers two tiles and every K and V value read from shared memory serves both rows.
+// The paired 128-wide build gives each lane two query rows of one 32-row tile, so a workgroup covers two tiles and every K and V value read from shared memory serves both rows.
 // Each row takes the operations of a lane of its own in the same order and stops at its own tile's last token, so its bits do not depend on the pairing.
 #ifdef LLMX_D256
 const uint DIM = 256u, TK = 8u, WG_ROWS = 32u;
@@ -70,7 +72,7 @@ void main() {
     uint part = gl_WorkGroupID.x + p.wg0 - wg * p.nsplit;
     uint n = view_count();
     uint v = 0u, first = 0u;
-    uint wg_rows = p.pair != 0u ? WG_ROWS : TQ;
+    uint wg_rows = PAIR != 0u ? WG_ROWS : TQ;
     for (uint i = 0u; i < n; ++i) {
         uint tiles = (view_nq(i) + wg_rows - 1u) / wg_rows;
         if (wg < first + tiles * p.n_head) { v = i; break; }
@@ -84,7 +86,7 @@ void main() {
     tile_rows1(v, base, h, nq, part);
 #else
     // A workgroup whose second tile holds no row takes one row a lane, so every subgroup has rows.
-    if (p.pair != 0u && base + TQ < nq) tile_rows2(v, base, h, nq, part);
+    if (PAIR != 0u && base + TQ < nq) tile_rows2(v, base, h, nq, part);
     else tile_rows1(v, base, h, nq, part);
 #endif
 }

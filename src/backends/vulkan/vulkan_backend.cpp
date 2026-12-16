@@ -510,15 +510,10 @@ inline QueuePlans& queue_plans() {
     return p;
 }
 
-// A plan a test forces on every device opened after it, in place of the probe's (backend-vulkan's forced cells).
-inline std::optional<QueuePlan>& forced_queue_plan() {
-    static std::optional<QueuePlan> p;
-    return p;
-}
-
 // The device's plan and its report: forced, shared, or probed once under the table's lock; a probe that fails keeps today's pair and says why.
-inline std::pair<QueuePlan, std::string> plan_queue(const Device& d, uint32_t driver_id, const VkDeviceCreateInfo& product, const std::vector<uint32_t>& families) {
-    if (const auto& forced = forced_queue_plan()) {
+inline std::pair<QueuePlan, std::string> plan_queue(const Device& d, uint32_t driver_id, const VkDeviceCreateInfo& product, const std::vector<uint32_t>& families,
+                                                    const std::optional<QueuePlan>& forced) {
+    if (forced) {
         const bool listed = std::find(families.begin(), families.end(), forced->family) != families.end();
         return {QueuePlan{listed ? forced->family : families[0], forced->matched}, "forced"};
     }
@@ -899,7 +894,7 @@ public:
         di.pNext = &e2;
         di.enabledExtensionCount = (uint32_t)enabled.size();
         di.ppEnabledExtensionNames = enabled.data();
-        const auto plan = plan_queue(d, (uint32_t)drv.driverID, di, candidates);
+        const auto plan = plan_queue(d, (uint32_t)drv.driverID, di, candidates, forced_queue_plan());
         d.queue_family = plan.first.family;
         const uint32_t bits = d.props.limits.timestampComputeAndGraphics ? qf[d.queue_family].timestampValidBits : 0;
         d.stamp_mask = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
@@ -3218,6 +3213,11 @@ public:
     void keep_until_retired(BufferPtr b);
 
 private:
+    // A plan a test forces on every device opened after it, in place of the probe's (backend-vulkan's forced cells, through VulkanLifetimeTest).
+    static std::optional<QueuePlan>& forced_queue_plan() {
+        static std::optional<QueuePlan> p;
+        return p;
+    }
     static constexpr uint32_t kRing = 16;
     uint32_t chunk_ = 0;
     // The dispatches the open command buffer takes before it is submitted, and the last submission that held any (docs/VULKAN.md, Structure).

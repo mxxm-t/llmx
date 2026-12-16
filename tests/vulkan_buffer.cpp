@@ -44,6 +44,7 @@ namespace backend {
 namespace {
 struct VulkanLifetimeTest {
     static std::shared_ptr<Device> device(VulkanBackend& b) { return b.dev_; }
+    static std::optional<QueuePlan>& forced_queue_plan() { return VulkanBackend::forced_queue_plan(); }
     static bool owns(VulkanBackend& b, VkCommandBuffer cmd) {
         for (VkCommandBuffer c : b.ring_) if (c == cmd) return true;
         return false;
@@ -1252,9 +1253,9 @@ int queue_plan_device_checks() {
     std::vector<float> today;
     for (const uint32_t f : families)
         for (const bool matched : {false, true}) {
-            backend::forced_queue_plan() = backend::QueuePlan{f, matched};
+            backend::VulkanLifetimeTest::forced_queue_plan() = backend::QueuePlan{f, matched};
             auto base = backend::make_vulkan_backend(0);
-            backend::forced_queue_plan().reset();
+            backend::VulkanLifetimeTest::forced_queue_plan().reset();
             auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
             auto dev = backend::VulkanLifetimeTest::device(b);
             const std::vector<float> got = run(b);
@@ -1279,8 +1280,8 @@ int queue_plan_device_checks() {
         VkDeviceCreateInfo product{};
         product.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         const uint32_t driver = refuse_create ? 0x7ffffff1u : 0x7ffffff2u;
-        const auto first = backend::plan_queue(*dev, driver, product, families);
-        const auto again = backend::plan_queue(*dev, driver, product, families);
+        const auto first = backend::plan_queue(*dev, driver, product, families, std::nullopt);
+        const auto again = backend::plan_queue(*dev, driver, product, families, std::nullopt);
         dev->fn = saved;
         probe_calls = nullptr;
         const bool ok = first.first.family == families[0] && !first.first.matched && first.second.rfind("probe failed (", 0) == 0 &&

@@ -7777,14 +7777,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::q8_held, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2 + 1, kHalf8x1h3 + 1, kHalf8x1h4 + 1, kHalf8x1h5 + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}},
         {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {kHalf8x1p + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {0, 512}},
     };
-    // One column's calls of a group in one launch, a call's columns the calls and its outputs their summed rows: a held build's pair or list in the held rows' boxes, then the 16-bit build's pair.
+    // One column's calls of a group in one launch, a call's columns the calls and its outputs their summed rows: a held build's pair or list, then the 16-bit build's pair, with its walks on a 64-lane wave only.
     // Every call keeps the bits of its own launch, and the summed rows' build picks the kernel (calls_build); the inputs' twins stay the call site's conditions (inputs_list, rows_pair).
     static constexpr gpu_plan::Row kPairRows[] = {
         {gpu_plan::Pick::q8_held_pair, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2Pair + 1, kHalf8x1h3Pair + 1, kHalf8x1h4Pair + 1, kHalf8x1h5Pair + 1, kHalf8x1h6Pair + 1, kHalf8x1h7Pair + 1, kHalf8x1h8Pair + 1, kHalf8x1h9Pair + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}, {}, {2, 2}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_held_pair, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2Pair + 1, kHalf8x1h3Pair + 1, kHalf8x1h4Pair + 1, kHalf8x1h5Pair + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}, {}, {2, 2}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_held_list, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2List + 1, kHalf8x1h3List + 1, kHalf8x1h4List + 1, kHalf8x1h5List + 1, kHalf8x1h6List + 1, kHalf8x1h7List + 1, kHalf8x1h8List + 1, kHalf8x1h9List + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}, {}, {3, kListCalls}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_held_list, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2List + 1, kHalf8x1h3List + 1, kHalf8x1h4List + 1, kHalf8x1h5List + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}, {}, {3, kListCalls}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
-        {gpu_plan::Pick::q8_pair16, {kQ8T, kAnyT, kAnyT}, {kRows16x1Pair + 1, kRows16x1Walk2Pair + 1, kRows16x1Walk3Pair + 1, kRows16x1Walk5Pair + 1}, 0, gpu_plan::kInt8, 0, {}, {}, {}, {2, 2}},
+        {gpu_plan::Pick::q8_pair16, {kQ8T, kAnyT, kAnyT}, {kRows16x1Pair + 1, kRows16x1Walk2Pair + 1, kRows16x1Walk3Pair + 1, kRows16x1Walk5Pair + 1}, gpu_plan::kWave64, gpu_plan::kInt8, 0, {}, {}, {}, {2, 2}},
+        {gpu_plan::Pick::q8_pair16, {kQ8T, kAnyT, kAnyT}, {kRows16x1Pair + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0, {}, {}, {}, {2, 2}},
     };
     // A tensor group's one-shot sum of exactly the rows a held row launch wrote last, a call's width and outputs the launch's and its columns the members: the held build that pushes its rows to the peers and takes the sum too.
     // It keeps the held build's and llmx_group_sum's bits, its twin needs a collective (backend-rocm held_push), and held_push_members and the one-shot over peer writes stay the collective's conditions (push_rows).

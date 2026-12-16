@@ -127,6 +127,17 @@
 - **Gates:** `gpu-core` on Linux (GCC): the test commit fails with the one new FAIL line, the fix passes. `gpu-core` on Windows (MSVC): the same, the test commit failing on that line and the fix passing.
 - **Gotchas:** lifting the group refusal for CUDA on Windows needs the group checks on a CUDA card under Windows first, then `crossing_words` true there.
 
+## The 16-bit Q8_0 pair row on a 32-lane wave (2026-12-16, branch fix/cuda-rows-pair-walks on main deb35dcc5, issue 1508)
+
+- **Goal:** backend-cuda's `plan twins` passes `rows_pair:4` on an RTX 3090 (32-lane warps), where main's fails `rows_pair:4 launches each of its 4 kernels, ran llmx_q8_0_rows16_1_pair` (issue 1508).
+- **Done:** `rows_pair:4` listed the 16-bit build's pair and its three walks' pairs on every wave, but `gpu_shape::walk_passes` gives a walk only to a 64-lane wave, so on a 32-lane card the row was live with three kernels no call can reach.
+  It is now the 64-lane row, and `rows_pair:5` holds the plain pair alone on a 32-lane wave; every call launches the same kernel with the same bits as before, only the row it counts changes.
+  gpu-core's pair check runs on a fake 32-lane device too and expects `rows_pair:5`; the plan twin lists the same calls for `:5` as for `:4`, `tests/data/rocm_rows.tsv` the new row and `docs/KERNELS.md` its table line.
+- **Checked:** CTest gpu-core fails at the test commit and passes at the fix; rocm-isa on gfx906 and gfx1201; backend-rocm `plan` on one MI50 runs `rows_pair:4`'s 4 kernels; a CUDA build of the default targets passes gpu-core and cuda-driver, its cuda-sass failure being main's (issue 1157); backend-cuda on one RTX 3090 (sm_86, driver 595.99.02, 2026-12-17): main 2c66173e1 PASS 137170 FAIL 1 (`rows_pair:4 launches each of its 4 kernels, ran llmx_q8_0_rows16_1_pair`), this branch at 8dfca16c1 PASS 137225 FAIL 0.
+  On one R9700 (gfx1201, Windows, HIP, 2026-12-17) this branch rebased on main deb35dcc5 passes backend-rocm `plan`, which runs `rows_pair:5` as `llmx_q8_0_rows16_1_pair` with `rows_pair:4` not live, and the full backend-rocm run with no FAIL; main fails `plan` on `rows_pair:4` alone.
+- **Left:** nothing.
+- **Gotchas:** an MI50 cannot show this fault, as it walks; a 32-lane device is the check.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

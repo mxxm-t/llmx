@@ -858,7 +858,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
 }
 
 // The rows whose call launches one of their own kernels in place of each, by outputs, rows, input spans or the next product's twin: chunked dense_columns, exact column, held half-block, held norm and gate mix builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4"};
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4", "rows_pair:5"};
 
 // The ops of the rows a fused step holds, which a call reaches only inside a moe_step row, so that row's launches include theirs.
 inline const std::set<std::string> kStepInner = {"moe_route", "moe_up", "moe_down", "moe_grouped", "expert_slots"};

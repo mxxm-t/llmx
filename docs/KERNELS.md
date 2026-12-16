@@ -662,7 +662,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
-| `llmx_hc_entry_row` | shape | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | all |
+| `llmx_hc_entry_row` | shape | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | AMD gfx9 |
 
 ### Mixing rows by weights
 

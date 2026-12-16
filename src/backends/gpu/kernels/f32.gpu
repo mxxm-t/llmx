@@ -2585,6 +2585,7 @@ __device__ __forceinline__ void normed_gate_mix(const GateSteps& a, const GateSt
     if (t == 0 && atomicAdd(bar, 1u) == B * (passes + 1) - 1) atomicExch(bar, 0u);
 }
 // One switch at entry picks the body of the call's width and passes, and the bodies share one LDS.
+#if GPU_WAVE == 64
 template <typename QT, int L>
 __device__ __forceinline__ void normed_gate_mix_any(const GateSteps& a) {
     __shared__ float fg[2 * 16 * kGatePasses], lds[kThreads];
@@ -2592,7 +2593,7 @@ __device__ __forceinline__ void normed_gate_mix_any(const GateSteps& a) {
     const bool wide = a.cols > 8 * (a.width / kThreads);
     // The item by value: a reference into the call would keep a private copy of it for every body.
     const GateStep it = blockIdx.y == 0 ? a.it[0] : blockIdx.y == 1 ? a.it[1] : a.it[2];
-    if constexpr (kWave == 64) switch (a.width / kThreads) {
+    switch (a.width / kThreads) {
 #define LLMX_GATE_SG(sg) \
     case sg: wide ? normed_gate_mix<QT, L, sg, 2>(a, it, fg, lds) : normed_gate_mix<QT, L, sg, 1>(a, it, fg, lds); break;
             LLMX_GATE_SG(1) LLMX_GATE_SG(2) LLMX_GATE_SG(3) LLMX_GATE_SG(4) LLMX_GATE_SG(5) LLMX_GATE_SG(6) LLMX_GATE_SG(7) LLMX_GATE_SG(8) LLMX_GATE_SG(9)
@@ -2603,6 +2604,7 @@ __device__ __forceinline__ void normed_gate_mix_any(const GateSteps& a) {
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix(GateSteps a LLMX_SEEN) { normed_gate_mix_any<short, 0>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin16(GateSteps a LLMX_SEEN) { normed_gate_mix_any<short, 32767>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin8(GateSteps a LLMX_SEEN) { normed_gate_mix_any<signed char, 127>(a); }
+#endif
 LLMX_EXACT(q8_0, ExactQ8)
 // Up to six F32 products in one launch, blockIdx.y the projection reading its own rows x and blockIdx.z the row, each output the bits of llmx_matmul_f32's.
 struct ExactGroup {
@@ -7529,10 +7531,10 @@ static_assert(offsetof(MfRouteG, tab) == 128 && offsetof(MfRouteG, order) == 136
                   sizeof(MfRouteG) == 152,
               "host packs MfRouteG by these offsets");
 
+#if GPU_WAVE == 64
 template <bool BF16, class Prefetch>
 __device__ inline void step_route_g(MfRouteG ag, Prefetch prefetch) {
     const unsigned pf = prefetch(blockIdx.x + gridDim.x * threadIdx.x);
-#if GPU_WAVE == 64
     const MfRoute& a = ag.r;
     __shared__ unsigned last;
     const unsigned b = blockIdx.x, t = threadIdx.x, w = t / 64, lane = t % 64, rb = (unsigned)(a.nout / 4);
@@ -7701,10 +7703,6 @@ __device__ inline void step_route_g(MfRouteG ag, Prefetch prefetch) {
         const unsigned e = a.ids[i];
         if (e < ne) ag.order[atomicAdd(&off_e[e], 1u)] = i;
     }
-#else
-    (void)ag;
-    code_keep(pf);
-#endif
 }
 extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag LLMX_SEEN) {
     step_route_g<false>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_stop, line, 448u); });
@@ -7715,6 +7713,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g_bf16(MfR
     step_route_g<true>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_bf16_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)
+#endif
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 

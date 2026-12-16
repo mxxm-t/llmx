@@ -1375,12 +1375,15 @@ def main():
             why = tile_check(gen, tool, tmp.name, file, name, held, counts)
             print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
             fails += why is not None
+    # A wave32 target builds no kernel the source holds inside `#if GPU_WAVE == 64`.
+    f32_text = open(F32_SRC, encoding="utf-8").read()
+    wave64 = {k for k in KERNELS if wave64_only(f32_text, k)}
     for t in built:
         co = os.path.join(tmp.name, t + ".co")
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
         fails += read_entries(sym, t + " f32.hipfb")
-        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS)]
+        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS) if t.startswith("gfx9") or k not in wave64]
         row = [(ROW, lambda d, s, n: row_finding(d, notes, t, ROW, ROW_META), "two barriers, the counter behind its fence, state loads and stores, and registers as written"),
                (ROW_OCC2, lambda d, s, n: row_finding(d, notes, t, ROW_OCC2, ROW_OCC2_META), "two barriers, the counter behind its fence, state loads and stores, and 2-block/CU registers as written")] if t in ROW_TARGETS else []
         # A target of 32-lane waves builds no one-row step.

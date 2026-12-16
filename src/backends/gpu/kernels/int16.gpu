@@ -4583,9 +4583,9 @@ LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed_half8_walk_add_conv, 1, signed char)
 // The routed gate and up products with their GLU and twin in one launch (backend_core.hpp, walk_glu): a block owns kGluOut GLU outputs of one entry, its wave w walking every kGluWaves-th row (docs/DEVICE-TUNING.md).
 // Each sum keeps the walk's lanes and tree and the block's last wave out forms the GLU and twin as silu_mul does, so the outputs have the bits of the products and silu_mul; an entry without an expert writes nothing.
 constexpr unsigned kGluOut = 32, kGluRows = 4, kGluWaves = kGluOut / kGluRows;
+#if GPU_DOT4 && GPU_WAVE == 64
 template <int H, typename T>
 __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx, unsigned long long nin, float* act, T* aq, float* ad, void* as, float limit, int form, float up_limit) {
-#if GPU_DOT4 && GPU_WAVE == 64
     __shared__ float sv[2][kGluOut];
     __shared__ unsigned done;
     if (threadIdx.x == 0) done = 0;
@@ -4658,20 +4658,19 @@ __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx,
         act[at] = v;
         twin_sums<T, 32>(twin_value<T, sizeof(T) == 1 ? 127 : 32767>(v, amax, aq + at, ad + at / 32, (int)i), (int)i, as, at / 32);
     }
-#else
-    // The host launches this build only where walk_passes holds, as for q8_0_walk_combine.
-    (void)rc, (void)q, (void)dx, (void)nin, (void)act, (void)aq, (void)ad, (void)as, (void)limit, (void)form, (void)up_limit;
-#endif
 }
+#endif
 #define LLMX_WALK_GLU(name, H, T, WB)                                                                                                                                \
     extern "C" __global__ void LLMX_WAVES_BOUNDS(64 * kGluWaves, WB) name(RoutedCall rc, const T* q, const float* dx, unsigned long long nin, float* act, T* aq, float* ad, \
                                                                        void* as, float limit, int form, float up_limit LLMX_SEEN) {                                           \
         q8_0_walk_glu<H>(rc, q, dx, nin, act, aq, ad, as, limit, form, up_limit);                                                                                   \
     }
+#if GPU_WAVE == 64
 LLMX_WALK_GLU(llmx_q8_0_routed16_walk3_glu, 3, short, 4)
 LLMX_WALK_GLU(llmx_q8_0_routed16_walk5_glu, 5, short, 4)
 // The int8 build holds three waves a SIMD: with the rows interleaved that streams faster than four (docs/DEVICE-TUNING.md).
 LLMX_WALK_GLU(llmx_q8_0_routed_half8_walk3_glu, 3, signed char, 3)
+#endif
 LLMX_ROUTED(llmx_q8_0_routed8, signed char, q8_0_rows<1, signed char, 2, 1>)
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_half8(RoutedCall rc, const signed char* q, const float* dx, unsigned long long nin LLMX_SEEN) {
     RowCall c;
@@ -5252,12 +5251,10 @@ __device__ inline void hc_mix_fused(const HcMix& a, const HcJoin* jn) {
         atomicExch(a.bar + 1, 0u);
     }
 }
-#endif
 // Up to C columns' mixes, each with the one-column launch's bits (backend_core.hpp, hyper_mix): every phase repeats per column on the weights it already loaded, and C = 1 keeps the one-row index math.
 // The host launches it only where every block is resident at once (hipModuleOccupancyMaxActiveBlocksPerMultiprocessor), with ceil(low / 4) down blocks then a block an inject output of a column.
 template <unsigned C, typename KT = rq::Q8_0, typename QT = signed char>
 __device__ inline void hc_mix(const HcMix& a) {
-#if GPU_WAVE == 64
     constexpr bool Q8 = __is_same(KT, rq::Q8_0);
     static_assert(!Q8 || sizeof(QT) == 1, "Q8_0's half-block rows take the int8 twin alone");
     QT* const nq = (QT*)a.nq;
@@ -5442,8 +5439,8 @@ __device__ inline void hc_mix(const HcMix& a) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
     }
-#endif
 }
+#endif
 constexpr int kHcUpHeld = 8;   // the up rows a lane holds: a wave's four teams take 8 outputs of each stream
 static_assert(kHcUpHeld * (kThreads / 64) == 32, "a block's waves hold one twin block of outputs");
 // A down wave's low value of one column: its held row against the column's twin q, qd on the four-way dot, through the silu, written to low.
@@ -5526,12 +5523,10 @@ __device__ inline float hc_chain_f4(const float* u, const float* v, unsigned n, 
     }
     return (s0 + s2) + (s1 + s3);
 }
-#endif
 // One column of four streams' Q8_0 mix on two split grid barriers (port.h grid_arrive/grid_wait/acquire_sync), with hc_mix<1>'s bits: the stream and norm blocks norm, a down row a wave, a block an output twin block of each stream.
 // Down and up weight loads issue right after each barrier's arrive to overlap the wait; under J (llmx_hc_join_q8), xw stores, split slot re-arm and the inject gate chains run in phase 3 beside up (docs/src/backends-gpu.md).
 template <bool J>
 __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
-#if GPU_WAVE == 64
     constexpr unsigned H = 4;
     constexpr int NS = 8;   // 256 blocks at dim 2048
     __shared__ float lds[kThreads];
@@ -5712,8 +5707,8 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
     }
-#endif
 }
+#endif
 struct HcQ8Raw { QWords<4> t4; unsigned tv; };
 __device__ __forceinline__ Q8Half hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
     const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl), wi = start >> 2;
@@ -5797,8 +5792,8 @@ __device__ __forceinline__ void hc_q8c_part(const HcMix& a, const float* __restr
     }
 }
 // Two to gpu_shape::kHcQ8Rows columns of hc_mix_q8's mix on two split grid barriers, each with hc_mix<1>'s bits (docs/src/backends-gpu.md).
-__device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restrict__ blk, const float* __restrict__ gin, float* __restrict__ xw) {
 #if GPU_WAVE == 64
+__device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restrict__ blk, const float* __restrict__ gin, float* __restrict__ xw) {
     constexpr unsigned H = 4, LQ = gpu_shape::kHcQ8Low;
     constexpr int NS = 8;   // 256 blocks at dim 2048
     __shared__ float lds[kThreads];
@@ -6025,10 +6020,11 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
     }
-#endif
 }
+#endif
 } // namespace
 // Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (backend_core.hpp, hc_q8_fits).
+#if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a LLMX_SEEN) { hc_mix_q8<false>(a, nullptr); }
 GPU_CODE_STOP(llmx_hc_mix_q8_stop)
 // The same column with the pending join in its stream blocks (backend_core.hpp, hyper_mix's joins).
@@ -6037,10 +6033,11 @@ GPU_CODE_STOP(llmx_hc_join_q8_stop)
 // Two to gpu_shape::kHcQ8Rows such columns a launch, with or without their pending inject (backend_core.hpp, hyper_mix).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8c(HcRows a LLMX_SEEN) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }
 GPU_CODE_STOP(llmx_hc_mix_q8c_stop)
+#endif
 
 // Wide multi-row Q8_0 hyper-connection prep (16 to 128 columns): optional pending inject, RMSNorm and int8 twin, one block per (column, stream).
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_prep(HcRows r LLMX_SEEN) {
 #if GPU_WAVE == 64
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_prep(HcRows r LLMX_SEEN) {
     constexpr unsigned H = 4;
     __shared__ float lds[kThreads];
     const HcMix& a = r.m;
@@ -6084,11 +6081,9 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_prep(HcRows 
             if ((i & 31u) == 0u) a.nd[e / 32u] = d;
         }
     }
-#endif
 }
 // Wide multi-row inject gates: one block per column, four waves computing the four stream dot products with hc_mix_q8's bits.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_injg(HcMix a LLMX_SEEN) {
-#if GPU_WAVE == 64
     constexpr unsigned H = 4;
     const unsigned c = blockIdx.x, t = threadIdx.x, lane = t & 63u, wv = t >> 6, R = H * a.dim;
     const float* nv = a.normed + (unsigned long long)c * R;
@@ -6102,11 +6097,9 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_injg(HcMix a
             if (t == 0u) a.injg[(unsigned long long)c * H + so] = tot;
         }
     }
-#endif
 }
 // Wide multi-row Q8_0 down projection: four rows per block with weights unpacked once and two columns staged in LDS.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a LLMX_SEEN) {
-#if GPU_WAVE == 64
     constexpr unsigned H = 4;
     __shared__ int4 l_nq[2][512];
     __shared__ float l_nd[2][256];
@@ -6169,11 +6162,9 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a
         }
         __syncthreads();
     }
-#endif
 }
 // Wide multi-row Q8_0 up projection and stream mix: 512 threads (8 waves, 4 rows/sub-wave), 16 low-rank twins staged in LDS, 8 columns mixed in parallel.
 extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LLMX_SEEN) {
-#if GPU_WAVE == 64
     constexpr unsigned H = 4, C = 16, LQ = gpu_shape::kHcQ8Low;
     __shared__ __attribute__((aligned(16))) signed char lq[C][LQ];
     __shared__ float ld[C][LQ / 32u];
@@ -6231,10 +6222,10 @@ extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LL
             __syncthreads();
         }
     }
-#endif
 }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a LLMX_SEEN) { hc_mix<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a LLMX_SEEN) { hc_mix<8>(a); }
+#endif
 
 // A generated row's hyper-connection sublayer entry as one launch (Backend::hyper_mix's rule), launched where every block is resident and the shape fits (backend_core.hpp, entry_fits) on a 64-lane wave.
 // Block b is K group b / (low / 32) and 32 down rows of it, sharing the group's 8-bit twin of y = x * norm_w; the inject, squares and HC down precede one grid barrier, then roots, low, gates, HC up and the mix.
@@ -6305,8 +6296,8 @@ __device__ inline float ent_block_sum(float v, float* lds) {
 }
 
 // The fused entry of one row: the pending join (the take and the inject) and the mix.
-__device__ inline void hc_entry(const HcEntry& a) {
 #if GPU_WAVE == 64
+__device__ inline void hc_entry(const HcEntry& a) {
     __shared__ __attribute__((aligned(16))) signed char lq[kEntGroup];
     __shared__ float ld[kEntGroup / 32];
     __shared__ __attribute__((aligned(16))) signed char uq[kEntMaxLow];
@@ -6476,15 +6467,15 @@ __device__ inline void hc_entry(const HcEntry& a) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
     }
-#endif
 }
+#endif
 // The rows of one launch share one LDS arena: before the barrier each row's twin, its scales and a tree's 256 values, after it each row's low twin, its scales, its up partials and its gates (backend_core.hpp, entry_rows).
 constexpr unsigned kEntArena = 7168, kEntArena1 = kEntMaxLow / 4 + kEntMaxLow / 32 + kEntChunkRows * (kEntMaxLow / 64) + kEntChunkRows, kEntRowHeld = kEntUpHeld;
 static_assert(kEntCols * (kEntGroup / 4 + kEntGroup / 32 + kThreads) <= kEntArena, "the arena holds every row's twin, scales and tree values");
 // a.cols rows the inject already ran on, each with llmx_hc_entry's bits: the weights load once, every row's twin is in LDS at once, and each tree, partial, gate and mix step runs once for all rows.
+#if GPU_WAVE == 64
 template <unsigned M>
 __device__ inline void hc_entry_rows(const HcEntry& a) {
-#if GPU_WAVE == 64
     __shared__ __attribute__((aligned(16))) float arena[M == 1 ? kEntArena1 : kEntArena];
     __shared__ float rr[M][kEntMaxStreams];
     const unsigned H = a.streams, E = a.dim, L = a.lowr, R = H * E, KG = E / kEntGroup, NG = H * KG, RGN = L / kEntTile, NB = gridDim.x, N = M == 1 ? 1 : a.cols;
@@ -6662,13 +6653,15 @@ __device__ inline void hc_entry_rows(const HcEntry& a) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
     }
-#endif
 }
+#endif
 } // namespace
 // Two blocks a compute unit, at most 128 registers a lane on gfx906, so a grid of up to twice the units is resident.
+#if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry(HcEntry a LLMX_SEEN) { hc_entry(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry_rows(HcEntry a LLMX_SEEN) { hc_entry_rows<kEntCols>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry_row(HcEntry a LLMX_SEEN) { hc_entry_rows<1>(a); }
+#endif
 
 namespace {
 
@@ -6793,13 +6786,11 @@ __device__ inline __attribute__((always_inline)) float hc_team_row(const unsigne
 }
 } // namespace
 // The hyper-connection mix of a K type's down and up rows, in both modules, as llmx_hc_mix is.
+#if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k(HcMix a LLMX_SEEN) { hc_mix<1, rq::Q4_K>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k(HcMix a LLMX_SEEN) { hc_mix<8, rq::Q4_K>(a); }
 // The one-column mix with the pending join in its first blocks, launched only on the shape hc_mix_fused takes (backend_core.hpp, hc_join_fits).
-#if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k(HcJoin a LLMX_SEEN) { hc_mix_fused<rq::Q4_K, signed char>(a.m, &a); }
-#else
-extern "C" __global__ void llmx_hc_join_q4_k(HcJoin LLMX_SEEN) {}
 #endif
 
 // The fused decode moe_step's products, on the dot module alone: they take 64-lane waves and the int8 dot.

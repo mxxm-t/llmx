@@ -837,9 +837,9 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
     return best;
 }
 
-// A prompt with rows left to read as the share rule sees it, the rule taking them in arrival order: its rows left and their price, how long it has been ready without rows and the stage time it has had.
+// A prompt with rows left to read as the share rule sees it, the rule taking them in arrival order: its rows left and their price, and how long it has been ready without rows.
 struct ReadyPrompt {
-    double remaining_ms = 0, idle_ms = 0, attained_ms = 0;
+    double remaining_ms = 0, idle_ms = 0;
     size_t remaining_rows = 0;
 };
 // The prompt the next chunk goes to, an index into `p` (in arrival order): the least remaining time, but a prompt ready without rows for `wait_ms` first, the longest idle of those (docs/SERVER.md, Prompt shares).

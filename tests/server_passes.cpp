@@ -88,7 +88,8 @@ std::vector<double> share_parts(const Share& s, const std::vector<server::ReadyP
     return parts;
 }
 // The prompt the next chunk goes to, an index into `p` (in arrival order): by the rule's order, or under a rule that divides, the largest credit (charge_share), the oldest of equals.
-size_t next_prompt(const Share& s, const std::vector<server::ReadyPrompt>& p, const std::vector<double>& credit) {
+// `attained` is the stage time each has had, which least_attained reads.
+size_t next_prompt(const Share& s, const std::vector<server::ReadyPrompt>& p, const std::vector<double>& credit, const std::vector<double>& attained = {}) {
     using R = Share::Rule;
     if (p.empty()) return 0;
     const auto least = [&](auto key) {
@@ -113,7 +114,7 @@ size_t next_prompt(const Share& s, const std::vector<server::ReadyPrompt>& p, co
         return least([&](size_t i) { return p[i].remaining_ms - s.age * p[i].idle_ms; });
     }
     case R::least_attained:
-        return least([&](size_t i) { return p[i].attained_ms; });
+        return least([&](size_t i) { return i < attained.size() ? attained[i] : 0.0; });
     default: {
         // The largest credit among the prompts the rule gives a part, so one it gives none is never read by a rounding of the others' credits.
         const std::vector<double> parts = share_parts(s, p);
@@ -1029,6 +1030,7 @@ struct Sim {
             if (!replies_pass && !prompts.empty()) {
                 // The prompts in the share rule's order, the earliest admitted of equals first.
                 std::vector<server::ReadyPrompt> views;
+                std::vector<double> attained;
                 for (const Req* r : prompts) {
                     const size_t at_len = r->len + flying_rows(*r), rows_left = r->history() - at_len;
                     Pass whole;
@@ -1036,13 +1038,14 @@ struct Sim {
                     whole.rows = {rows_left};
                     whole.from = {at_len};
                     whole.extent = {r->prompt};
-                    views.push_back({service ? stage_ms(whole) : (double)rows_left, r->in.empty() ? clock - r->rows_at : 0.0, r->attained, rows_left});
+                    views.push_back({service ? stage_ms(whole) : (double)rows_left, r->in.empty() ? clock - r->rows_at : 0.0, rows_left});
+                    attained.push_back(r->attained);
                 }
                 size_t budget = ubatch;
                 while (!views.empty() && budget) {
                     std::vector<double> credit;
                     for (const Req* r : prompts) credit.push_back(v.credit[r->id]);
-                    const size_t i = next_prompt(v.share, views, credit);
+                    const size_t i = next_prompt(v.share, views, credit, attained);
                     Req& r = *prompts[i];
                     const bool continued = !r.in.empty();
                     // A prompt in flight continues only in a pass of its own.
@@ -2379,7 +2382,8 @@ void service_by_hand() {
             "the replies' passes left prompt work no slot, or their share missed a reply");
 
     // The share rules over three ready prompts in arrival order: an old long one, a newer short one and a newest middle one.
-    std::vector<server::ReadyPrompt> p{{9000, 0, 500, 150000}, {300, 0, 0, 327}, {3000, 0, 0, 3334}};
+    std::vector<server::ReadyPrompt> p{{9000, 0, 150000}, {300, 0, 327}, {3000, 0, 3334}};
+    const std::vector<double> attained{500, 0, 0};
     using R = Share::Rule;
     const auto pick = [&](Share s, const std::vector<double>& credit = {}) { return next_prompt(s, p, credit); };
     require(pick({R::oldest_first}) == 0, "oldest first did not take the oldest");
@@ -2397,7 +2401,7 @@ void service_by_hand() {
     require(pick(aged) == 0, "a prompt idle for the bound did not go first");
     require(server::next_prompt(p, 10000) == 0 && server::next_prompt(p, 10001) == 1, "the server's rule did not put a prompt idle for the bound first, or the least remaining first below it");
     p[0].idle_ms = p[2].idle_ms = 0;
-    require(pick({R::least_attained}) == 1, "least attained did not take the first that had none, the oldest of equals");
+    require(next_prompt({R::least_attained}, p, {}, attained) == 1, "least attained did not take the first that had none, the oldest of equals");
     // A rule that divides gives each its part over many chunks of equal time, a chunk at a time.
     const auto parts = [&](Share s) {
         std::vector<double> credit(p.size(), 0.0), got(p.size(), 0.0);

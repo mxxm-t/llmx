@@ -1163,7 +1163,7 @@ private:
             cost.push_back(measured ? price : 0.0);
             steps.push_back(measured ? left : std::min(left, step == SIZE_MAX ? kPieceStep : step));
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
-            views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), 0.0, left});
+            views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), left});
         }
         while (!views.empty()) {
             const size_t i = next_prompt(views, kPromptWaitMs);

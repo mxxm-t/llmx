@@ -249,6 +249,12 @@
 - **Left:** gates: build, CTest `kv-cache`, `dead-code` (with `--linked` in the Vulkan job) and `docs`.
 - **Gotchas:** none.
 
+## The stage time a ready prompt had moves to the replay (2026-12-16, branch refactor/ready-prompt-attained on main 2c66173e1, issue 1370 item 5)
+- **Goal:** `server::ReadyPrompt` holds only what the server's share rule reads (structure review issue 1370, review comment on PR 1369).
+- **Done:** `ReadyPrompt::attained_ms`, which the scheduler set to 0 and only the replay's `least_attained` rule read, goes; the replay hands its rule each prompt's stage time beside the views. The served order is unchanged.
+- **Left:** gates: CTest (`server-passes`, `server-cpu`), the CPU suite, Qwen3-0.6B byte identity against main, the `server` component on an MI50, the hosted run.
+- **Gotchas:** none.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

@@ -56,22 +56,22 @@ On a GPU, add the device; the encoder runs on the device that holds the model's 
 
 ```text
 dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-pp: 91 tok, 20 ms, 4465.87 tok/s
+pp: 91 tok, 20 ms, 4568.17 tok/s
  A colorful gradient background featuring a checkerboard pattern of rainbow hues.
-tg: 13 tok, 147 ms, 88.15 tok/s
+tg: 13 tok, 199 ms, 65.44 tok/s
 ```
 
 Through Vulkan, `--device vulkan:0`:
 
 ```text
 dtype: auto -> f16 (model declares bf16); vulkan:0 native: f16 (NVFP4 tile inputs, F8_E4M3), block-int16 (quantized rows and eligible tiles; TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles), f32 (TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback, other products, routers)
-pp: 91 tok, 592 ms, 153.81 tok/s
+pp: 91 tok, 529 ms, 171.87 tok/s
  A colorful gradient background featuring a checkerboard pattern of rainbow hues.
-tg: 13 tok, 179 ms, 72.65 tok/s
+tg: 13 tok, 198 ms, 65.64 tok/s
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50, with the 0.3.0 release binary (`f9effbcde`) in the 0.3.0 `rocm7` and `vulkan` images.
-No other process used the card; the host ran other jobs at load averages of 30 to 44 on its 16 threads, so the speeds are a rough guide.
+Run on 2026-12-16 on Linux with one AMD Instinct MI50, with the 0.3.0 release binary of the 0.3.0 `rocm7` and `vulkan` images, which `--version` prints as `llmx 0.3.0+g38aa58b5c205 numerics c2487a66583726df`.
+The card was held for these runs alone, while the host ran other jobs whose load was not recorded, so the speeds are a rough guide.
 
 ## Fewer tokens for an image
 

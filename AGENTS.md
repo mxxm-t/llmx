@@ -396,7 +396,7 @@ In the code: code that runs but serves nothing, paths for inputs or devices that
 
 - **Backends** are the only compile-time concern (GPU SDKs are heavy). Gated by
   `LLMX_HAS_BACKEND_*` in `src/config.hpp` (see `cmake/llmx-config.hpp.in`).
-  Vulkan and Linux ROCm are optional backends. CUDA and SYCL remain planned and get their options with their implementations.
+  Vulkan, ROCm (Linux, and Windows as an experimental build) and Linux CUDA are optional backends. SYCL remains planned and gets its option with its implementation.
 - **Model architectures** are compiled in and selected from metadata by
   `src/model/arch/registry.hpp`, one module per architecture under `src/model/arch/`
   on a runtime they share; today qwen3, qwen3moe, qwen35, qwen35moe and

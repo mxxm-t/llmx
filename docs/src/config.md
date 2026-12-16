@@ -8,8 +8,9 @@ Single place for compile-time build knobs.
 - **Backends** are the only things that need compile-time config, because GPU
   backends pull in heavyweight SDKs (ROCm/CUDA/SYCL/Vulkan). CPU is always on (no
   external deps). `LLMX_HAS_BACKEND_VULKAN` builds the Vulkan backend, and
-  `LLMX_HAS_BACKEND_ROCM` builds the ROCm backend on Linux; CUDA and SYCL remain
-  planned.
+  `LLMX_HAS_BACKEND_ROCM` builds the ROCm backend (Linux, and Windows as an
+  experimental build), and `LLMX_HAS_BACKEND_CUDA` builds the CUDA backend on
+  Linux; SYCL remains planned.
 - **Model architectures** are *not* here: the registry
   (`model/arch/registry.hpp`) reads `general.architecture` at run time;
   dense Qwen3, `qwen3moe`, and `qwen35` and `qwen35moe` (Qwen 3.5, 3.6 and 3.8)

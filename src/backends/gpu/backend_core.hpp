@@ -8,6 +8,7 @@
 #include "backends/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
+#include "core/job_threads.hpp"
 #include "core/nap.hpp"
 #include "core/notes.hpp"
 #include "format/weight_scales.hpp"
@@ -512,7 +513,7 @@ public:
         for (auto& s : slots_) s = std::make_shared<GpuBuffer<Api>>(kHostSlotBytes, true, graves);
         words_ = std::make_shared<GpuBuffer<Api>>(2 * kRingSlots * sizeof(uint64_t), true, graves, true);
         for (size_t i = 0; i < 2 * kRingSlots; ++i) host_store(word(i), uint64_t{0});
-        for (size_t i = 0; i < kHostCopyThreads; ++i) threads_.emplace_back([this, i] { i ? help(i) : lead(); });
+        leader_ = std::thread([this] { lead(); });
     }
     ~HostRing() { stop(); }
     HostRing(const HostRing&) = delete;
@@ -577,14 +578,7 @@ public:
         }
         halted_.store(true, std::memory_order_release);
         wake_.notify_all();
-        if (threads_[0].joinable()) threads_[0].join();
-        {
-            std::lock_guard<std::mutex> lk(pool_m_);
-            pool_stop_ = true;
-        }
-        pool_wake_.notify_all();
-        for (size_t i = 1; i < threads_.size(); ++i)
-            if (threads_[i].joinable()) threads_[i].join();
+        if (leader_.joinable()) leader_.join();
     }
 
     // The recording thread's state: the slot being filled and its job, the next slot and each slot's uses.
@@ -644,37 +638,12 @@ private:
             std::memmove(p.plain.get() + p.plain_off, j.from.get() + j.from_off, p.n);
         }
     }
-    // The job's bytes in kHostCopyThreads equal ranges, the leader's the first.
+    // The job's bytes in kHostCopyThreads equal ranges, which the leader and its helpers take as they come free.
     void copy(const HostJob& j) {
         size_t total = 0;
         for (const HostJob::Piece& p : j.pieces) total += p.n;
         if (kHostCopyThreads == 1 || total < kHostSplitBytes) return copy_range(j, 0, total);
-        {
-            std::lock_guard<std::mutex> lk(pool_m_);
-            task_ = &j;
-            task_bytes_ = total;
-            left_ = kHostCopyThreads - 1;
-            ++generation_;
-        }
-        pool_wake_.notify_all();
-        copy_range(j, 0, total / kHostCopyThreads);
-        std::unique_lock<std::mutex> lk(pool_m_);
-        pool_done_.wait(lk, [&] { return left_ == 0; });
-    }
-    void help(size_t i) {
-        uint64_t seen = 0;
-        std::unique_lock<std::mutex> lk(pool_m_);
-        for (;;) {
-            pool_wake_.wait(lk, [&] { return pool_stop_ || generation_ != seen; });
-            if (pool_stop_) return;
-            seen = generation_;
-            const HostJob* j = task_;
-            const size_t total = task_bytes_;
-            lk.unlock();
-            copy_range(*j, total * i / kHostCopyThreads, total * (i + 1) / kHostCopyThreads);
-            lk.lock();
-            if (--left_ == 0) pool_done_.notify_all();
-        }
+        helpers_.run(kHostCopyThreads, [&](size_t i) { copy_range(j, total * i / kHostCopyThreads, total * (i + 1) / kHostCopyThreads); });
     }
     // Bytes [lo, hi) of the job's pieces laid end to end.
     void copy_range(const HostJob& j, size_t lo, size_t hi) const {
@@ -695,7 +664,8 @@ private:
 
     std::array<std::shared_ptr<GpuBuffer<Api>>, kRingSlots> slots_;
     std::shared_ptr<GpuBuffer<Api>> words_;   // free[kRingSlots], then ready[kRingSlots]
-    std::vector<std::thread> threads_;
+    core::JobThreads helpers_{kHostCopyThreads - 1};   // made before the leader starts and stopped after it joins
+    std::thread leader_;
     std::mutex m_;
     std::condition_variable wake_, finished_;
     std::deque<HostJob> queue_;
@@ -703,12 +673,6 @@ private:
     std::atomic<uint64_t> completed_{0};
     bool stop_ = false;
     std::atomic<bool> broken_{false}, halted_{false};
-    std::mutex pool_m_;
-    std::condition_variable pool_wake_, pool_done_;
-    const HostJob* task_ = nullptr;
-    size_t task_bytes_ = 0, left_ = 0;
-    uint64_t generation_ = 0;
-    bool pool_stop_ = false;
 };
 
 template <class Api>

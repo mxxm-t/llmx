@@ -562,6 +562,19 @@
 - **Gates:** placement CTest fails on the test commit and passes on the fix, on Linux and on Windows; `commit_room` is nullopt off Windows, so Linux placement is unchanged by construction; `docs` and `dead-code`.
 - **Gotchas:** every plan of the test's commit case waits about 5 s for the fixture device's memory to settle (kSettleQuiet reads of kSettleWait), so the case reads its edge rooms from the table's line at one byte of room and checks each side, 7 plans in place of the 61 a search took (361 s of placement on Windows against its 240 s limit).
 
+## The host ring's copy helpers are a core::JobThreads (2026-12-16, branch refactor/host-ring-job-threads on main 441af4713, issue 1357)
+
+- **Goal:** The structure review's GPUHOST-6: `HostRing` kept its own helper-thread pool for what `core::JobThreads::run` does for the loader, the scheduler and Vulkan.
+- **Done:** `HostRing` holds a `core::JobThreads(kHostCopyThreads - 1)` and one leader thread; `copy` hands the job's `kHostCopyThreads` equal ranges to `run`, so the leader and its helper take them as they come free, where a fixed range waited for its own thread before. The ranges and their bytes are unchanged.
+- **Gates:** measured on main 72669f0f1 against this change at 87581ea38, whose rebase onto 441af4713 touches no line of `HostRing` or its callers.
+  `gpu-core-host-ring` passes 20 of 20 runs.
+  A 32 MiB host ring copy takes 2484 us at the p50 of 300 against main's pool's 2530 (-1.8%) on two rig cores and their siblings.
+  `tools/server_mix_check.py --uncapped` on Qwen3-0.6B Q8_0 on one MI50, 4 rounds rotated, serves its 12 requests together in 328.2 s at the median against main's 329.2 (-0.3%), inter-token p50 3.86 ms against 3.84 and p99 13.95 ms against 14.84, with 0 of 12 requests differing in every run and the greedy ids byte for byte equal to main's in all 4 rounds.
+  At this head on main 441af4713, `server_mix_check --uncapped` on one MI50 gives greedy ids byte for byte equal to main's, with 0 of 12 requests differing in either arm.
+  The suite on one MI50 per shard (`--gate rocm --device rocm:0`, 4 shards) passes 57 components with every skip listed, and CTest passes 115 of 115 tests on an MI50 from a gfx906-only build, whose `rocm-isa` skips of the 8 targets it did not build are its only gate faults.
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** the helpers stay asleep after `stop` until the ring is destroyed, since `JobThreads` stops in its destructor.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

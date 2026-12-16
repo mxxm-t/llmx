@@ -113,7 +113,7 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
     const size_t n = std::max({size_mul(size_add(R, 7), w.product_in), size_mul(size_add(entries, 7), w.expert_in), size_mul(size_add(draft_rows, 7), w.draft_in)});
     for (size_t i = 0; i < kTwins; ++i) z[8 + i] = twin(n);
     // The f16 copy the cooperative-matrix tile reads: a product's rows in whole tiles of 128 columns, or a column for each entry of a routed call in whole blocks of 16.
-    if (prof.prefer_matrix) z[13] = std::max(size_mul((R + 127) / 128 * 128, w.product_in), relaxed_ ? size_mul((entries + 15) / 16 * 16, std::max(w.product_in, w.expert_in)) : 0) * 2;
+    if (prof.prefer_matrix) z[13] = std::max(size_mul((R + 127) / 128 * 128, w.product_in), live_[(size_t)gpu_plan::Op::routed_tile] ? size_mul((entries + 15) / 16 * 16, std::max(w.product_in, w.expert_in)) : 0) * 2;
     return z;
 }
 

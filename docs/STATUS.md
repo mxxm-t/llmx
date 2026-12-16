@@ -1511,6 +1511,26 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Compiled code on the Radeon VII (Windows, AMD driver, 9ad9050b2 against the base): backend-vulkan `--isa` passes with 25 of 28 rows; the paired builds take 123 VGPRs and no scratch, the unpaired `attention_tile` 5202 instructions at 101 VGPRs against the base's 16187 at 123, and the 256-wide builds are identical.
   Lands by fast-forward.
 
+## Kernel plan F10 step 7: Vulkan's relaxed cooperative-matrix tiles are plan rows of another order (2026-12-16, branch kplan/vulkan-prec on kplan/vulkan-attn on main 273be7ac9, PR 1481)
+
+- **Goal:** the R9700's relaxed cooperative-matrix product tiles are rows of the Vulkan plan of another order, so `matrix-paths` names them and `plan_rows` alone decides where they run (issue 1343, step 7).
+- **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp`, `matrix_tile` and `routed_call` in `vulkan_matmul.hpp`.
+  `prompt_tile:0` (Q6_K, `matmul_tile_m6`) and `routed_tile:0` and `:1` (`matmul_tile_m4_routed`, `matmul_tile_m6_routed`) are `Tier::order` rows with picks of their own, `coop_tile` and `routed_coop_tile` (after review: the ROCm picks `mat_tile` and `routed_mat_tile` name exact Q4_K tiles in `docs/KERNELS.md`), the new need `kMatrixTile` and the new budgets `mma_q4k` and `mma_q6k`, the frozen records `f16-mma-q4k` and `f16-mma-q6k`.
+  `plan_rows` makes a row of another order live under `--numerics relaxed` alone, as the GPU core does, and `relaxed_numerics` resolves the rows again; `matrix_tile` reads the Q6_K row's live bit and the call sites count it (`took`, `Ruled`), so no default path changes (read).
+  `vulkan_attention_group_from` is gone with its two `known_findings` lines: `backend-vulkan` holds the grouped decode builds to the one-head build on rows whose histories reach the profile's `attention_group_from`, by default and under `--kernels generic`.
+  `tests/kernel_tables.py` reads the Vulkan plan's tables beside the GPU core's, so the dead-code `kernel` check finds a Vulkan row without words; it found `step_blocks`, which kplan/vulkan-step described in `tests/data/kernel_ops.txt`; on main the fused step's row reads `step_blocks32`, which the dead-code self-test plants over.
+  The dense Q4_K and Q8_0 matrix tiles (`matmul_tile_m4`, `matmul_tile_m`) are no rows: they are the R9700 profile's generic product (`prefer_matrix`), as `prefer_integer_dot` picks the integer-dot tiles elsewhere, and run by default and under `--kernels generic`.
+  `--kernels generic` leaves the rows of another order live under `--numerics relaxed`, as in the GPU core; the routed matrix scratch is sized by `routed_tile`'s live rows.
+- **Left:** none in this step; issue 1421 (step 6, Left) stays open.
+- **Gotchas:** the routed rows are asked only where the routed call already takes a tile at f16 of a type with a routed matrix build, and the Q6_K row's call carries no dtype, so the call sites keep those conditions.
+- **Gates:** at b1fb26398, the head before the rebase, on one MI50 (renderD136): build, backend-vulkan passes with 28 of 28 rows held to the generic path's bits and 3 rows of another order with their own budgets, none live, vulkan-quantization passes, and `docs` and `dead-code` pass.
+  Rebased on main 273be7ac9 with kplan/vulkan-attn as c2838ea17 and 2a5aa7936: at 2a5aa7936 on one MI50 (renderD135) build, backend-vulkan and vulkan-quantization pass as before and `docs` passes.
+  `dead-code` failed there in its self-test only, since main's fused step row reads `step_blocks32` and the planted rule replaced `step_blocks`; the head plants over `step_blocks32`, and `docs` and `dead-code` pass at it.
+  R9700 (Windows, AMD driver), with PR 1499's test hunk applied (kplan/vulkan-attn, Gates): backend-vulkan `--device 1` passes at b1fb26398, 24 of 28 rows running and 3 rows of another order with their own budgets.
+  `matrix-paths` there at b1fb26398 (`bench -p 512 -n 16`): Qwen3-8B Q4_K_M takes no row by default and `prompt_tile:0` (`matmul_tile_m6`) 144 times under `--numerics relaxed`; Qwen3.6-35B-A3B Q4_K_M takes only `delta_rule:0` by default and under `--numerics relaxed` also `prompt_tile:0` 160 times, `routed_tile:0` (`matmul_tile_m4_routed`) 240 and `routed_tile:1` (`matmul_tile_m6_routed`) 80.
+  Greedy ids by default at b1fb26398 and kplan/vulkan-attn 9ad9050b2 give identical text on both models there.
+  Lands by fast-forward after kplan/vulkan-attn.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

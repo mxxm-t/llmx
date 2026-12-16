@@ -1610,6 +1610,10 @@ def self_test(texts, found, listed):
             ("a kernel whose row is gone", ("kernel", kernel_tables.CORE, "llmx_moe_step_up_q8_0_n")),
             ("a line naming a row's kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_down1_q6_k")),
             ("a line naming no kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_planted"))]),
+        (kernel_findings, dict(texts, **{kernel_tables.VULKAN: texts[kernel_tables.VULKAN].replace("gpu_plan::step_blocks32}", "gpu_plan::planted_blocks}", 1)
+                                         .replace("kWideMask = gpu_plan::kFills | gpu_plan::kBF16;", "kWideMask = gpu_plan::kFills | gpu_plan::kPlantedFlag;", 1)}), [
+            ("a Vulkan row's rule without words", ("kernel", kernel_tables.OPS, "rule planted_blocks")),
+            ("a flag of a Vulkan row's mask without words", ("kernel", kernel_tables.OPS, "flag kPlantedFlag"))]),
         (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\n#if defined(__gfx906__)\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'), [
             ("a kernel only gfx906 has in a form line", ("kernel", kernel_tables.OPS, "llmx_planted"))]),

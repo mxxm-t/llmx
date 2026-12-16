@@ -256,6 +256,7 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 (pr->weight.type == pending[0]->weight.type ? group : rest).push_back(pr);
             // The cooperative-matrix form reads X itself, rounding it to f16 as it stages it.
             const bool matrix = matrix_tile(group[0]->weight.type, dtype);
+            const Ruled matrix_ruled(*this, matrix && group[0]->weight.type == quant::GGML_TYPE_Q6_K ? took(gpu_plan::Op::prompt_tile, kMatrixRows, {{kQ6KT, kAnyT, kAnyT}, nbatch, nin, group[0]->rows, group.size()}) : rule_);
             const bool i8 = !matrix && dtype == Dtype::int8 && weight_kernels(group[0]->weight.type)->int8_tile != K_COUNT;
             // The cooperative-matrix tile takes 128 columns a workgroup (shaders/matmul_tile_m.comp).
             const size_t cg = matrix ? (nbatch + 127) / 128 : gy;
@@ -741,9 +742,14 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         });
         return;
     }
+    // Routed Q4_K and Q6_K prompts take the cooperative-matrix tile's routed builds under the plan's rows of another order (kRoutedMatrixRows), in chunks of 128 entries.
+    const gpu_plan::RuleId matrix_rule = tile && matrix_tile(type, dtype) && weight_kernels(type)->matrix_routed_tile != K_COUNT
+                                             ? took(gpu_plan::Op::routed_tile, kRoutedMatrixRows, {{(int)type, kAnyT, kAnyT}, entries, nin, live[0]->rows, live.size()})
+                                             : 0;
+    const bool matrix = matrix_rule != 0;
+    const Ruled routed_ruled(*this, matrix ? matrix_rule : rule_);
     // Grouped by expert: the tiles in runs of 64, the row kernels in runs of their column count, so an expert's rows are read once per run rather than once per entry; at most one partial run per expert that has any.
     // Where the entries average the profile's count an expert or fewer the integer tile takes its narrow build, in runs of 16, whose columns give the 64-column build's bits.
-    const bool matrix = relaxed_ && tile && matrix_tile(type, dtype) && weight_kernels(type)->matrix_routed_tile != K_COUNT;   // in chunks of 128 entries
     const bool integer = tile && !matrix && (dtype == Dtype::f16 || dtype == Dtype::int8) && integer_dot_tile(type) && type != quant::GGML_TYPE_MXFP4;
     const bool i8 = integer && dtype == Dtype::int8 && weight_kernels(type)->int8_tile != K_COUNT;
     const size_t per_expert = i8 ? dev_->profile.qtile_narrow_per_expert_8bit : dev_->profile.qtile_narrow_per_expert;
@@ -838,8 +844,9 @@ inline bool VulkanBackend::integer_dot_tile(uint32_t type) const {
 
 // Whether a type's wide f16 matmul goes through the cooperative-matrix tile; profile_for prefers it only where the device has the matrix product.
 inline bool VulkanBackend::matrix_tile(uint32_t type, Dtype dtype) const {
-    // Main reads Q6_K prompts on the float tile with F32 inputs, so its matrix tile, which rounds them to binary16, is relaxed numerics.
-    return dtype == Dtype::f16 && dev_->profile.prefer_matrix && weight_kernels(type)->matrix_tile != K_COUNT && (type != quant::GGML_TYPE_Q6_K || relaxed_);
+    // Main reads Q6_K prompts on the float tile with F32 inputs, so its matrix tile, which rounds them to binary16, is the plan's row of another order (kMatrixRows).
+    return dtype == Dtype::f16 && dev_->profile.prefer_matrix && weight_kernels(type)->matrix_tile != K_COUNT &&
+           (type != quant::GGML_TYPE_Q6_K || gpu_plan::plan(kMatrixRows, live_[(size_t)gpu_plan::Op::prompt_tile], {{(int)type, kAnyT, kAnyT}}).pick == gpu_plan::Pick::coop_tile);
 }
 
 inline VulkanBackend::QTile VulkanBackend::qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8, bool narrow, bool matrix) const {

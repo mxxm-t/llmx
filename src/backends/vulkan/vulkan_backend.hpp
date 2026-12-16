@@ -40,9 +40,6 @@ DeviceCaps vulkan_device_caps(const Backend& backend);
 // It is called before the backend's first matmul, so the test reaches on any such device the kernels an integer-dot profile picks.
 bool vulkan_prefer_integer_dot(Backend& backend);
 
-// Has a test's backend group a KV head's query heads from a history of `tokens`, as a profile with that attention_group_from would; 0 groups every causal decode row, SIZE_MAX none.
-void vulkan_attention_group_from(Backend& backend, size_t tokens);
-
 // The launches of each kernel by name since the last call, which the plan twin reads beside the record of the paths (Backend::take_kernel_paths).
 std::map<std::string, size_t> vulkan_take_launches(Backend& backend);
 

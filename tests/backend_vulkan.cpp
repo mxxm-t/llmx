@@ -1951,10 +1951,9 @@ size_t check_kernels(backend::Backend& vk) {
                     values += exact(run(p.dev, {shorts, longs[1]}, true, true), run(p.dev, {shorts, longs[1]}, false, true),
                                     "an attention row's output twin differs alone and beside a row of the other grouping");
                 }
-                // Every grouping is the one-head build bit for bit: the same rows with every row grouped and with none, twins included.
-                backend::vulkan_attention_group_from(p.dev, 0);
-                require(backend::vulkan_device_profile(p.dev).attention_group_from == 0, "the grouping switch was not set");
-                const auto grouped = run(p.dev, {shorts, longs[0]}, true, !pw8.empty());
+                // Every grouping is the one-head build bit for bit: rows whose histories reach attention_group_from by default and under --kernels generic, which takes one head a workgroup, twins included.
+                require(longs[0] + 1 >= from, "the grouped rows do not reach the grouping switch");
+                const auto grouped = run(p.dev, {longs[0], longs[1]}, true, !pw8.empty());
                 // The build of the group's own size was compiled, where the driver lists the kernels it compiled.
                 const int hg = group % 4 == 0 ? 4 : group % 3 == 0 ? 3 : group % 2 == 0 ? 2 : 1;
                 if (hg > 1 && (head_dim == 128 || head_dim == 256)) {
@@ -1967,9 +1966,9 @@ size_t check_kernels(backend::Backend& vk) {
                     for (std::string line; std::getline(lines, line);) seen = seen || line.rfind(build, 0) == 0;
                     require(seen, ("the grouped attention build " + build + " was not reached").c_str());
                 }
-                backend::vulkan_attention_group_from(p.dev, SIZE_MAX);
-                const auto single = run(p.dev, {shorts, longs[0]}, true, !pw8.empty());
-                backend::vulkan_attention_group_from(p.dev, from);
+                p.dev.generic_kernels(true);
+                const auto single = run(p.dev, {longs[0], longs[1]}, true, !pw8.empty());
+                p.dev.generic_kernels(false);
                 values += exact(grouped, single, "attention rows of a grouped build differ from the one-head build");
             } catch (const std::runtime_error&) {
                 std::fprintf(stderr, "  attention width %d group %d cache K %s V %s\n", head_dim, group,

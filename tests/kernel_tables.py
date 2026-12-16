@@ -1,4 +1,4 @@
-"""The GPU backends' kernels as the source has them: what the device sources define, what the backend names, and which plan row, type family or base op owns each (docs/src/backends-gpu.md, Kernel selection).
+"""The GPU backends' kernels as the source has them: what the device sources define, what the backend names, and which plan row, type family or base op owns each (docs/src/backends-gpu.md, Kernel selection), with the Vulkan backend's plan rows.
 
 The `kernel` check of tests/dead_code.py and the page tools/kernel_guide.py writes read it; standard library only.
 """
@@ -10,6 +10,7 @@ import common
 
 CORE = "src/backends/gpu/backend_core.hpp"
 PLAN = "src/backends/kernel_plan.hpp"
+VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
@@ -127,17 +128,19 @@ class Tables:
         self.name = dict(zip(self.ids, self.names))
         self.pos = {k: i for i, k in enumerate(self.ids)}
         self.ops = re.findall(r'"(\w+)"', block(plan, "kOpNames[] = ")[0])
-        self.rows = self.read_rows()
+        self.rows = self.read_rows(raw, r"table<(k\w+)>\(gpu_plan::Op::(\w+), f\)")
+        self.vulkan_rows = self.read_vulkan_rows(common.cpp_code(source(texts, VULKAN), keep_strings=True))
         self.families = self.read_families()
 
     def kernel_ids(self, text):
         return [k for k in re.findall(r"\bk[A-Z]\w*", text) if k in self.pos]
 
-    def read_rows(self):
-        """Each table's rows as {op, at, pick, fields}, in the order of `tables`."""
+    def read_rows(self, raw, listed, swapped=False):
+        """Each table's rows as {op, at, pick, fields}, in the order of the backend's `tables`, whose entries `listed` matches as table and op, or op and table where `swapped`."""
         out = []
-        for table, op in re.findall(r"table<(k\w+)>\(gpu_plan::Op::(\w+), f\)", block(self.raw, "static void tables(F&& f) ")[0]):
-            body = block(self.raw, "gpu_plan::Row %s[] = " % table)[0]
+        for pair in re.findall(listed, block(raw, "static void tables(F&& f) ")[0]):
+            op, table = pair if swapped else pair[::-1]
+            body = block(raw, "gpu_plan::Row %s[] = " % table)[0]
             at = n = 0
             while "{" in body[at:]:
                 at = body.index("{", at)
@@ -159,6 +162,14 @@ class Tables:
             built = re.match(r"(k\w+) \+ 1", f[17]) if len(f) > 17 else None
             r["built"] = [built.group(1)] if built else []
         return out
+
+    def read_vulkan_rows(self, raw):
+        """The Vulkan backend's rows: their kernels are builds the compiler checks, so a row needs none here, and a flag mask the backend names is written out."""
+        masks = dict(re.findall(r"static constexpr uint32_t (k\w+) = ([^;]+);", raw))
+        rows = self.read_rows(raw, r"f\(gpu_plan::Op::(\w+), (k\w+)\)", swapped=True)
+        for r in rows:
+            r["needs"], r["flags"] = [], re.sub(r"\bk\w+", lambda m: masks.get(m.group(), m.group()), r["flags"])
+        return rows
 
     def read_families(self):
         """The kernels of the type families: {id: (type or twin, part)}, from kTypes, the TwinKernels tables and the offsets their builders take."""
@@ -309,9 +320,10 @@ class Kernels:
         told = {n for _, _, patterns in self.ops["family"] for p in patterns for n, _ in self.family_names(p)}
         out += [(OPS, n, "a type family's kernel no family line describes") for n in sorted(self.family_owned - told)]
         words = {kind: {name for name, _, _ in self.ops[kind]} for kind in ("op", "pick", "rule", "flag")}
-        for r in t.rows:
-            at = "%s:%d" % (r["op"], r["at"])
-            out += [(CORE, "%s %s" % (at, k), "the row names a kernel the backend has not") for k in r["needs"] + r["built"] if k not in t.name]
-            needed = {"op": [r["op"]], "pick": [r["pick"]], "rule": [r["also"]] if r["also"] else [], "flag": re.findall(r"k[A-Z]\w*", r["flags"])}
-            out += [(OPS, "%s %s" % (kind, w), "row %s has no words for it" % at) for kind in needed for w in needed[kind] if w not in words[kind]]
+        for path, rows in ((CORE, t.rows), (VULKAN, t.vulkan_rows)):
+            for r in rows:
+                at = "%s:%d" % (r["op"], r["at"])
+                out += [(path, "%s %s" % (at, k), "the row names a kernel the backend has not") for k in r["needs"] + r["built"] if k not in t.name]
+                needed = {"op": [r["op"]], "pick": [r["pick"]], "rule": [r["also"]] if r["also"] else [], "flag": re.findall(r"k[A-Z]\w*", r["flags"])}
+                out += [(OPS, "%s %s" % (kind, w), "%s row %s has no words for it" % ("Vulkan" if path == VULKAN else "GPU", at)) for kind in needed for w in needed[kind] if w not in words[kind]]
         return out

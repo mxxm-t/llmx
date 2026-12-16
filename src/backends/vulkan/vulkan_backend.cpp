@@ -1097,8 +1097,6 @@ public:
         return true;
     }
 
-    void attention_group_from(size_t tokens) { dev_->profile.attention_group_from = tokens; }
-
     // The driver's statistics for every kernel compiled so far, one line each: on AMD the vector and scalar register counts, scratch, shared memory and occupancy.
     // Empty when the device does not report them.
     std::string kernel_statistics() const override {
@@ -1936,6 +1934,7 @@ public:
     // Only a device with the matrix tiles has a relaxed path, so on another the flag says once that it changes nothing (docs/VULKAN.md).
     void relaxed_numerics(bool on) override {
         relaxed_ = on;
+        plan_rows();
         if (on && !dev_->profile.prefer_matrix && !noted_relaxed_) core::note("note: --numerics relaxed changes nothing on Vulkan device %s, which has no relaxed path", dev_->caps.device.c_str());
         noted_relaxed_ = noted_relaxed_ || on;
     }
@@ -2008,17 +2007,28 @@ public:
         {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
     };
 #undef LLMX_GROUP_VEC
+    // Rows of another order, live only under --numerics relaxed where the profile prefers the cooperative-matrix tile, which rounds a prompt's inputs to binary16 where main reads them in F32.
+    // Q6_K prompts take its tile in both heights, and routed Q4_K and Q6_K prompts its routed builds (matrix_tile), each held to its build's frozen F16 budget (docs/PRECISION.md, f16-mma-q4k and f16-mma-q6k).
+    static constexpr int kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K;
+    static constexpr gpu_plan::Row kMatrixRows[] = {
+        {gpu_plan::Pick::coop_tile, {kQ6KT, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_M6, 0), planned(K_MATMUL_TILE_M6, 1)}, gpu_plan::kMatrixTile, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::mma_q6k},
+    };
+    static constexpr gpu_plan::Row kRoutedMatrixRows[] = {
+        {gpu_plan::Pick::routed_coop_tile, {kQ4KT, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_M4_ROUTED, 0), planned(K_MATMUL_TILE_M4_ROUTED, 1)}, gpu_plan::kMatrixTile, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::mma_q4k},
+        {gpu_plan::Pick::routed_coop_tile, {kQ6KT, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_M6_ROUTED, 0), planned(K_MATMUL_TILE_M6_ROUTED, 1)}, gpu_plan::kMatrixTile, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::mma_q6k},
+    };
     // The type a call names for a cache side.
     static constexpr int side_type(KVType t) { return t == KVType::f16 ? kF16T : kF32T; }
     static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows) &&
-                  gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows));
+                  gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows) && gpu_plan::sound(kMatrixRows) && gpu_plan::sound(kRoutedMatrixRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
         f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows),
-            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows);
+            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows),
+            f(gpu_plan::Op::prompt_tile, kMatrixRows), f(gpu_plan::Op::routed_tile, kRoutedMatrixRows);
     }
-    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms, step routing and prompt attention tile the device has: every row is of the family's bits, live unless --kernels generic.
+    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms, step routing and matrix tiles the device has: a row of the family's bits unless --kernels generic, one of another order under --numerics relaxed.
     void plan_rows() {
         const uint32_t forms = vec_forms(kVecPaired, dev_->profile);
         const bool pairs = (forms & kQ8Tree) && (forms & kQ8Half);
@@ -2026,9 +2036,9 @@ public:
             uint64_t live = 0;
             for (size_t i = 0; i < std::size(rows); ++i) {
                 const gpu_plan::Row& r = rows[i];
-                if (!generic_ && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
+                if ((r.tier == gpu_plan::Tier::bits ? !generic_ : relaxed_) && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
                     (!(r.needs & gpu_plan::kQ8PairForms) || pairs) && (!(r.needs & gpu_plan::kStepRoute) || (dev_->workgroup_counter && dev_->profile.prefer_integer_dot)) &&
-                    (!(r.needs & gpu_plan::kNoMatrixAttention) || !(dev_->profile.attention_matrix && dev_->caps.matrix_f16) || dev_->profile.prefer_integer_dot))
+                    (!(r.needs & gpu_plan::kNoMatrixAttention) || !(dev_->profile.attention_matrix && dev_->caps.matrix_f16) || dev_->profile.prefer_integer_dot) && (!(r.needs & gpu_plan::kMatrixTile) || dev_->profile.prefer_matrix))
                     live |= 1ull << i;
             }
             live_[(size_t)op] = live;
@@ -3525,9 +3535,9 @@ private:
     std::shared_ptr<VulkanBuffer> moe_count_; // the fused routed step's finished workgroups, zero between calls (shaders/moe_step_route.comp)
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
-    bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts and Q6_K prompts may take the cooperative-matrix tile
+    bool relaxed_ = false;   // --numerics relaxed: the plan's rows of another order are live (kMatrixRows, kRoutedMatrixRows)
     bool noted_relaxed_ = false;   // whether the note that --numerics relaxed changes nothing here was written
-    bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its generic kernel
+    bool generic_ = false;   // --kernels generic: no row of the family's bits is live, so every op runs its generic kernel; a row of another order stays live under --numerics relaxed
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};   // each op's live rows, a bit a row (plan_rows)
     size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};   // the calls each row took since take_kernel_paths last read them
     size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][8] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
@@ -3639,10 +3649,6 @@ const char* vulkan_kernel_name(uint16_t kernel) {
     }();
     const auto at = names.find(kernel);
     return at == names.end() ? nullptr : at->second.c_str();
-}
-
-void vulkan_attention_group_from(Backend& backend, size_t tokens) {
-    if (auto* v = dynamic_cast<VulkanBackend*>(&backend)) v->attention_group_from(tokens);
 }
 
 bool vulkan_abort_tagged(Collective& sum) {

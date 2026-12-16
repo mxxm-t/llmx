@@ -487,12 +487,12 @@ The Q4_K build of the tile (`shaders/matmul_tile_m4.comp`) multiplies each code 
 `python tools/calibrate_dtype.py --class f16-mma-q4k --output FILE` measures it over the `q4-k` raw-block fixtures of the `k-tile` component (`tests/k_tile.py`), whose blocks take every scale and mins value and cancelling d and dmin products, under 12 sum models (`K_MODELS`): sequential with the running sum first or last and pairwise 16-product steps, each with d's or the mins' product fused or neither, and three aligned sums of the 16 products and the running sum.
 The record `dtypes["f16-mma-q4k"]` in `tests/data/dtype_budget.json` was frozen on 2026-12-01 before any output of the tile was compared: over 30 runs the largest logit error is 0.002228 and NLL 0.000250, inside the unwidened F16 budget (0.003305 and 0.000297, 1.48 and 1.18 times the record's maxima) and the `q4-k` family's own F16 budget that `common.hf_bounds` holds the tile's short `f16-mma` runs to (0.003819 and 0.000332), and about 6.6% of the superblock sums cancel, so the mins' term is reached.
 Routed expert products take the same sums (`matmul_tile_m4_routed`): only the rounding of X to binary16 is new against the float tile they ran before, the rounding the F16 class asks for, so the record's sums are theirs too.
-They run under `--numerics relaxed` alone (section 9b); by default a routed Q4_K prompt product keeps the float tile.
+They run under `--numerics relaxed` alone (section 9b), as the Vulkan plan's row `routed_tile:0`, which names this budget (`Budget::mma_q4k`); by default a routed Q4_K prompt product keeps the float tile.
 The short `q4-k` MoE prompts stay below the routed crossover (`moe_tile_from_q4k`, 64 rows), so prompts of 63 to 200 rows in `tests/data/baseline_q4_k_prompt.json` hold them to HF at the plain F16 budget, 0.003305 logit and 0.000297 NLL (docs/TESTS.md, `k-tile`).
 The Q6_K build of the tile (`LLMX_Q6K`: `matmul_tile_m6`, and `matmul_tile_m6_routed` for routed products) multiplies each code less 32, exact in binary16, by binary16 activations, sums each 16-wide sub-block's products from zero into F32 on the matrix unit, multiplies that sum by the F32 product of d and the sub-block's scale, and adds it to the F32 sum in sub-block order.
 `python tools/calibrate_dtype.py --class f16-mma-q6k --output FILE` measures it over the `q6-k` raw-block fixtures of `k-tile`, at their frozen scale, under 9 sum models; the record `dtypes["f16-mma-q6k"]` was frozen on 2026-12-13 before any output of the tile was compared: over 30 runs the largest logit error is 0.0441 and NLL 0.00714, inside the `q6-k` family's own F16 budget (0.0761 and 0.0116, 1.73 and 1.63 times the record's maxima), which `k-tile` holds the tile's prompts to.
 The scale stays out of the matrix product because a form with each code times its signed sub-block scale in binary16 measured 0.0388 logit and 0.00742 NLL on the same fixtures.
-Both Q6_K builds run under `--numerics relaxed` alone (section 9b); by default every Q6_K prompt product keeps the float tile.
+Both Q6_K builds run under `--numerics relaxed` alone (section 9b), as the Vulkan plan's rows `prompt_tile:0` and `routed_tile:1`, which name this budget (`Budget::mma_q6k`); by default every Q6_K prompt product keeps the float tile.
 A kernel check that feeds the tile one column of a small value holds that column to the sum over the value's binary16 rounding, exact there, and to half that value's binary16 step beside it (`tests/matrix_precision.hpp`).
 
 ### Split-f16 prompt attention on the Vulkan matrix unit
@@ -555,6 +555,7 @@ Passing `--numerics relaxed` enables reordered F32-accumulation paths that keep 
 
 The first two are rows of the kernel plan of another order (`Tier::order`, docs/src/backends-gpu.md, Kernel selection), live under `--numerics relaxed` alone and each naming its budget: the stand-in row the wide tile's frozen budget (`Budget::wide_tile`) and the lanes row the measurement by hand (`Budget::by_hand`).
 The lanes row needs both `_wide` kernels, so a build without them keeps the exact lanes under `--numerics relaxed`.
+The last two are the Vulkan plan's rows of another order (`docs/src/backends-vulkan.md`, Kernel plan), live under `--numerics relaxed` alone where the profile prefers the matrix tile: `routed_tile:0` names the Q4_K tile's frozen record `f16-mma-q4k` (`Budget::mma_q4k`), and `prompt_tile:0` and `routed_tile:1` the Q6_K tile's `f16-mma-q6k` (`Budget::mma_q6k`).
 
 ## 10. Proposal: attention follows the dtype (2026-11-07, not approved)
 

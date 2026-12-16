@@ -435,6 +435,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_bf16_cols2` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 9 to 16 | exact | NVIDIA from sm_80 |
 | `llmx_bf16_cols4` | two or four 8-row tiles over the BF16 twin, a launch a projection | BF16 weights, input rows 17 to 32 | exact | NVIDIA from sm_80 |
 
+### MoE step of generated rows, whole (`moe_step`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_moe_step_route`<br>`llmx_moe_step_down_q8_0`<br>`llmx_moe_step_down_q6_k_c2` | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels | at --dtype int8, input rows from 1, input width 256 to 2560, feed-forward width 32 to 640, experts picked a row 1 to 10, a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 | exact | gfx906 |
+
 ### A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last (`rows_push`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
@@ -514,10 +520,10 @@ The integer types are those with 16-bit and 8-bit activation kernels: Q8_0, Q4_K
 
 | Kernel | When it is chosen | Types | Cards |
 |---|---|---|---|
-| `llmx_moe_step_route`<br>`llmx_moe_step_route_{f32,f16,bf16}_{f16,bf16}`<br>`llmx_moe_step_route_{f16,bf16}_f32` | router scores and the shared expert's gate, a build for each pair of F32, F16 and BF16 | - | all |
-| `llmx_moe_step_up_<t>{,_c2,_c4}{,_w}` | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
-| `llmx_moe_step_down_<t>{,_c2,_c4}` | the experts' down product and the weighted sum | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
-| `llmx_moe_step_up_<t>16{,_c2,_c4}{,_w}`<br>`llmx_moe_step_down_<t>16{,_c2,_c4}` | the same two at 16-bit activations | Q4_K, Q5_K, Q6_K | gfx906 |
+| `llmx_moe_step_route`<br>`llmx_moe_step_route_{f32,f16,bf16}_{f16,bf16}`<br>`llmx_moe_step_route_{f16,bf16}_f32` | router scores and the shared expert's gate, a build for each pair of F32, F16 and BF16, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | - | all |
+| `llmx_moe_step_up_<t>{,_c2,_c4}{,_w}` | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
+| `llmx_moe_step_down_<t>{,_c2,_c4}` | the experts' down product and the weighted sum, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q8_0, Q4_K, Q5_K, Q6_K, Q5_0, Q4_0, Q4_1, Q5_1 | gfx906 |
+| `llmx_moe_step_up_<t>16{,_c2,_c4}{,_w}`<br>`llmx_moe_step_down_<t>16{,_c2,_c4}` | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | Q4_K, Q5_K, Q6_K | gfx906 |
 
 ## Every other kernel
 

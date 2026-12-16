@@ -165,6 +165,7 @@ pick | prompt_pairs | features paired across eight columns of the CPU prompt dot
 pick | group_dots | every projection of the group in one CPU pool dispatch over one quantized input
 pick | step_three | the CPU step in three pool dispatches
 pick | rel_tile_g3 | a block takes the three query heads of a kv head and reads each staged key once for them
+pick | step_fused | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
@@ -172,6 +173,7 @@ rule | hc_join_threads | a width of whole blocks of 256 threads, at most 8 value
 rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
 rule | route_copy_rows | a router of 256 experts or a one-row gate |
 rule | down_blocks | outputs in whole blocks of 64 |
+rule | step_blocks | a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 |
 rule | v_blocks | V heads of whole blocks of 32 columns |
 rule | quads | outputs in whole groups of 4 |
 rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |
@@ -222,10 +224,10 @@ family | Expert product, prompt rows | experts picked by more than 32 rows | llm
 family | Expert product, prompt rows | experts picked by 17 to 32 rows | llmx_<t>_routed_mid{16,8} llmx_<t>_routed_stream32_8
 family | Expert product, prompt rows | experts picked by 9 to 16 rows | llmx_<t>_routed_narrow16 llmx_<t>_routed_stream16_8
 family | Expert product, prompt rows | experts picked by only a few rows | llmx_<t>_routed_thin16 llmx_<t>_routed_stream8 llmx_<t>_routed_stream16
-family | MoE step in three launches | router scores and the shared expert's gate, a build for each pair of F32, F16 and BF16 | llmx_moe_step_route llmx_moe_step_route_{f32,f16,bf16}_{f16,bf16} llmx_moe_step_route_{f16,bf16}_f32
-family | MoE step in three launches | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch | llmx_moe_step_up_<t>{,_c2,_c4}{,_w}
-family | MoE step in three launches | the experts' down product and the weighted sum | llmx_moe_step_down_<t>{,_c2,_c4}
-family | MoE step in three launches | the same two at 16-bit activations | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
+family | MoE step in three launches | router scores and the shared expert's gate, a build for each pair of F32, F16 and BF16, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_route llmx_moe_step_route_{f32,f16,bf16}_{f16,bf16} llmx_moe_step_route_{f16,bf16}_f32
+family | MoE step in three launches | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>{,_c2,_c4}{,_w}
+family | MoE step in three launches | the experts' down product and the weighted sum, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_down_<t>{,_c2,_c4}
+family | MoE step in three launches | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
 
 base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_rows llmx_add_bias
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows

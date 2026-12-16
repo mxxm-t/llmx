@@ -132,6 +132,7 @@ enum class Pick : uint8_t {
     group_dots,
     step_three,
     rel_tile_g3,
+    step_fused,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
@@ -210,6 +211,8 @@ constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
 // The step's one-block down rows write blocks of 64 outputs, a call's outputs being the step's width.
 constexpr bool down_blocks(const Call& c) { return c.nout % 64 == 0; }
+// A fused step's width in whole blocks of 256 and its feed-forward width in whole blocks of 32 (fused_step).
+constexpr bool step_blocks(const Call& c) { return c.nin % 256 == 0 && c.nout % 32 == 0; }
 // A delta step whose V heads are whole blocks of 32 columns.
 constexpr bool v_blocks(const Call& c) { return c.nout % 32 == 0; }
 // Outputs in whole groups of four.

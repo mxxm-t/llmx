@@ -131,6 +131,22 @@
 - **Gotchas:** quantized files do not reach the row, since their projections are quantized: on the two quantized models `dense_group:4` is live with no takes and the base launches no `llmx_matmul_group_f32` either. Any F32 file on a ROCm or CUDA device does, one row a decode step through `matmul_group` (qwen3.hpp, qwen35.hpp, blocks.hpp), so there `--kernels generic` now runs each projection's own product where it ran the group launch before.
 
 ## Kernel plan F12: the CPU backend joins the plan (2026-12-15, branch kplan/cpu-plan on stack land-20261215c's code head 5cda2b3b4; landed with land-20261216 by fast-forward)
+## Kernel plan: the GPU core's fused step is the row moe_step:0 (2026-12-16, branch kplan/gpu-step on main 441af4713 with PR 1344, issue 1392)
+
+- **Goal:** the GPU core's fused routed step, which runs on 64-lane waves and is built in full only for gfx906 (tests/data/rocm_rows.tsv), is a fast path of the op `moe_step` whose twin is the base's ops (`Backend::moe_step`), so `--kernels generic` runs the unfused step on every backend, as the CPU (PR 1344) and Vulkan (PR 1395) do.
+- **Done:** layer backends, owner the GPU core's plan tables in `backend_core.hpp` (`docs/src/backends-gpu.md`, Kernel selection).
+  `kMoeStepRows` holds row `moe_step:0` (pick `step_fused`, rule `step_blocks`): int8 calls on a 64-lane wave, 256 to 2560 inputs, a feed-forward width of 32 to 640 and 1 to 10 picks; `fused_row` asks it where `fused_step` holds, `moe_step` and `lookup_step` take the fused step only under it, and the step's launches no inner row takes record under it.
+  The plan twin lists the row; `counted_ran` counts a `moe_step` row's inner rows' launches as its own (`kStepInner`).
+- **Checked:** measured on MI50s (gfx906), head built as llmx 0.3.0+g722270c896df (the head differs from it in docs and tests/data/rocm_rows.tsv alone), main 441af4713 and a layout control 4d0c1b47f (main with `rows &&` before the fused step's test in `moe_step`), all three built the same way on the ROCm image for gfx906.
+  backend-rocm plan, step and moe pass on the head; the plan twin prints `moe_step:0: llmx_moe_step_down_q6_k_c2 llmx_moe_step_down_q8_0 llmx_moe_step_route` and takes every inside call, the two-row Q4_K/Q6_K/Q4_K call and the 2560-input corner included; plan fails on the test commit with `moe_step:0: a listed row is the plan's`.
+  Greedy ids equal main on Qwen4-35B-A3B Q8_0 int8 at tensor width 2 and Qwen3.6-35B-A3B Q4_K_M int8 on one card, default with prompts of 2154 and 17449 tokens, and `--kernels generic` with 2154, where the head runs the unfused step and main the fused one.
+  rocm-isa on the all-targets build passes with the rows written again: `moe_step:0` is defined on gfx906 alone, the one target that builds its two down kernels.
+  Timing, 3 rotated rounds, medians in tok/s: Qwen3.6-35B-A3B Q4_K_M bench pp512 / tg128 on one card, main 2407.7 / 147.6, head 2405.1 / 148.2, head generic 2306.3 / 117.9, control 2410.0 / 150.3; Qwen4-35B-A3B Q8_0 tw2 generate after a 519-token prompt, main 2583.6 / 149.6, head 2592.6 / 150.3, head generic 2512.1 / 71.2, control 2592.0 / 150.2; the head is within the control's band of main.
+  On one RTX 3090 backend-cuda of 7dd224994 printed `moe_step:0: not live here` and one FAIL line main 441af4713 lacks (main fails 21, the issue 1295 lines PR 1373 fixes): the unfused step's 2560-input and 640-input products launch two held half-block builds of `rows_half:1` once each, which the plan twin counted as one kernel short; the test commit now counts `rows_half:0` and `rows_half:1` as rows whose call launches one of their builds.
+- **Left:** a CUDA card run of the head with that count (batched with the stack's head once PR 1373 lands), then the landing gates of its stack.
+- **Gotchas:** rebase on main once PR 1344 lands; the row's kernels are the builds the plan twin's steps launch, so a change of those calls changes the list.
+
+## Kernel plan F12: the CPU backend joins the plan (2026-12-15, branch kplan/cpu-plan on stack land-20261215c's code head 5cda2b3b4)
 
 - **Goal:** the CPU's fast paths are kernel plan rows with generic twins, so `--kernels generic` takes effect on the CPU and `take_kernel_paths` names its live rows in `matrix-paths` (kernel plan F12).
 - **Done:** layer backends, owner the CPU plan tables in `cpu_backend.hpp` (`docs/src/backends-cpu.md`, Kernel plan).

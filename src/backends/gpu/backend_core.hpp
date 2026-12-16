@@ -5152,20 +5152,29 @@ public:
     }
     // The expert_slots row where a cache's step takes the lookup and the fused kernels: it states kSlotsCover where it expects every row's picks in slots kLookCover of the time (ExpertSlots::cover), since one that does not runs twice.
     // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots.
-    Ruled lookup_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+    Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, Dtype dtype) const {
+        if (!fused.id) return {};
         const uint32_t flags = (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0) | (std::pow(m.slots->cover, (double)rows * (double)m.k) >= gpu_plan::kLookCover ? gpu_plan::kSlotsCover : 0);
         const Ruled look = ask(gpu_plan::Op::expert_slots, kSlotRows, {{(int)m.gate.weight.type, kAnyT, kAnyT}, rows, nin, m.gate.rows, m.k, flags});
-        const bool fits = look.pick == gpu_plan::Pick::expert_look && fused_step(m, h, nin, rows, runs, dtype) &&
-                          (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
+        const bool fits = look.pick == gpu_plan::Pick::expert_look && (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
         return fits ? look : Ruled{};
     }
-    // Where fused_step holds, a step is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
-    // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step.
+    // The fused step's row (kMoeStepRows) where it is live and fused_step holds the step, asked and not yet counted.
+    Ruled fused_row(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+        if (!m.shared) return {};
+        const uint32_t flags = dtype == Dtype::int8 ? gpu_plan::kInt8 : 0;
+        const Ruled r = ask(gpu_plan::Op::moe_step, kMoeStepRows, {{(int)m.gate.weight.type, (int)m.down.type, (int)m.shared->gate.weight.type}, rows, nin, m.gate.rows, m.k, flags});
+        return r.id && fused_step(m, h, nin, rows, runs, dtype) ? r : Ruled{};
+    }
+    // Where the fused step's row takes a step, it is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
+    // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step and every step under --kernels generic.
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override {
         const bool cached = m.slots != nullptr;
-        const Ruled look = cached ? lookup_step(m, h, nin, rows, runs, dtype) : Ruled{};
+        const Ruled fused = fused_row(m, h, nin, rows, runs, dtype);
+        const Ruled look = cached ? lookup_step(m, fused, nin, rows, dtype) : Ruled{};
         if (cached && !look.id) return cached_step(m, h, y, nin, rows, runs, dtype);
-        if (!cached && !fused_step(m, h, nin, rows, runs, dtype)) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+        if (!fused.id) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
+        took(fused);
         moe_input(m, h, nin, rows, runs);
         check_runs(rows, runs);
         widen(rows);
@@ -5266,7 +5275,7 @@ public:
         const Ruled route = plan(gpu_plan::Op::moe_route, kRouteRows, {{(int)m.router.weight.type, (int)s.row_gate.weight.type, kAnyT}, rows, nin, ne, 1, 0, (uint8_t)(gh ? kCopyBF16 : 0)});
         const bool j4 = route.pick != gpu_plan::Pick::family, bf16 = route.pick == gpu_plan::Pick::route_bf16;
         if (bf16) r.w = rh, r.gw = gh;
-        launch_step(route, bf16 ? kMoeStepRouteJ4BF16 : j4 ? kMoeStepRouteJ4 : step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
+        launch_step(route.id ? route : fused, bf16 ? kMoeStepRouteJ4BF16 : j4 ? kMoeStepRouteJ4 : step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
         // A cache's products read each entry's slot, and the step is given back if an entry had none (look_slots).
         const unsigned* pick = cached ? look_slots(took(look), *m.slots, ids, entries, ne, f32(y), rows * nin) : ids;
         const TypeKernels& gk = *type_kernels(gt);
@@ -5284,7 +5293,7 @@ public:
         const Ruled up_rule = plan(gpu_plan::Op::moe_up, kStepUpRows, {{(int)gt, (int)s.gate.weight.type, (int)s.up.weight.type}, rows, nin, ff, 1, step_flags});
         const bool q8n = up_rule.pick == gpu_plan::Pick::moe_up_q8n;
         const Kernel up = q8n ? kMoeStepUpQ8N : step_up_kernel(int8 ? gk.twin->step_up : gk.twin->step_up16, step_chains(*gk.twin, nin), ff / 32 * (entries + rows));
-        launch_step(up_rule, up, (unsigned)(entries + rows), (unsigned)(ff / 32), Args(u));
+        launch_step(up_rule.id ? up_rule : fused, up, (unsigned)(entries + rows), (unsigned)(ff / 32), Args(u));
         keep_twin({act, entries * ff, int8, am, act_slot});
         const TypeKernels& dk = *type_kernels(m.down.type);
         const Projection dn{m.down, Slice{moe_out_.get(), 0}, nin};
@@ -5304,7 +5313,7 @@ public:
         if (rows1 || q8p16) took(down);
         if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
         else if (q8p16) launch_step(down, kMoeStepDownQ8P16, (unsigned)rows, (unsigned)(nin / 8), Args(d), 320);
-        else launch_step(down, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
+        else launch_step(fused, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
         record_matrix_path(int8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {f32(s.row_gate.out), rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
                                                            {f32(m.gate.out), entries * ff}, {f32(m.up.out), entries * ff}, {f32(s.gate.out), rows * ff}, {f32(s.up.out), rows * ff},
@@ -7583,6 +7592,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kStepGroupRows[] = {
         {gpu_plan::Pick::moe_grouped_q8, {kQ8T, kQ8T, kF32T}, {kMoeStepRouteG + 1, kMoeCombine4Shared + 1, kMoeStepUpQ8G + 1, kMoeStepUpQ8G2 + 1, kMoeStepDownQ8G + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {2, ~0ull}, {2048, 2048}, {0, 256}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, 0, gpu_plan::Budget::twin, 8, kMoeStepRouteGBF16 + 1},
     };
+    // A decode step fused_step holds takes the fused step, whose twin is the base's ops (Backend::moe_step): its types the experts', their down's and the shared gate's, its outputs the feed-forward width and its columns the picks.
+    // Its kernels are the builds the plan twin's steps launch under it, the route of an F32 router and row gate and the Q8_0 and Q6_K downs; the route, up, down and grouped rows inside it count their own.
+    static constexpr gpu_plan::Row kMoeStepRows[] = {
+        {gpu_plan::Pick::step_fused, {kAnyT, kAnyT, kAnyT}, {kMoeStepRoute + 1, kMoeStepDownQ8 + 1, kMoeStepDownQ6KC2 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, ~0ull}, {256, kStepIn}, {32, kStepFf}, {1, kStepPicks}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks},
+    };
     // The gfx906 assembly tile for 256-wide heads, a call's width being its head's.
     static constexpr gpu_plan::Row kAttentionRows[] = {
         {gpu_plan::Pick::attention_tile256_gfx906, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Gfx906 + 1}, gpu_plan::kTileModule, 0, 0, {}, {256, 256}},
@@ -7806,7 +7820,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     template <class F>
     static void tables(F&& f) {
         table<kPlaceRows>(gpu_plan::Op::rows_place, f), table<kStagedRows>(gpu_plan::Op::rows_staged, f), table<kSetTileRows>(gpu_plan::Op::prompt_tile, f), table<kRepackRows>(gpu_plan::Op::repack, f);
-        table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f);
+        table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f), table<kMoeStepRows>(gpu_plan::Op::moe_step, f);
         table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
         table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
         table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);

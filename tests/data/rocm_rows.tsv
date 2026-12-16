@@ -28,6 +28,7 @@ row	moe_down:0	gfx906
 row	moe_down:1	gfx906
 row	moe_down:2	gfx906
 row	moe_grouped:0	gfx906
+row	moe_step:0	gfx906
 row	attention_tile:0	gfx906
 row	attention_tile:1	gfx906 gfx908 gfx90a gfx942 gfx950
 row	attention_tile:2	gfx906 gfx908 gfx90a gfx942 gfx950
@@ -184,8 +185,11 @@ size	llmx_moe_combine4	gfx906=471 gfx908=471 gfx90a=410 gfx942=362 gfx950=362 gf
 size	llmx_moe_combine4_shared	gfx906=334 gfx908=334 gfx90a=338 gfx942=288 gfx950=288 gfx1030=331 gfx1100=386 gfx1151=386 gfx1201=422
 size	llmx_moe_step_down1_q4_k	gfx906=781
 size	llmx_moe_step_down1_q6_k	gfx906=859
+size	llmx_moe_step_down_q6_k_c2	gfx906=1670
+size	llmx_moe_step_down_q8_0	gfx906=1147
 size	llmx_moe_step_down_q8_0_g	gfx906=1089
 size	llmx_moe_step_down_q8_0_p16	gfx906=1018
+size	llmx_moe_step_route	gfx906=4213 gfx908=4213 gfx90a=4068 gfx942=4165 gfx950=4170 gfx1030=4126 gfx1100=4623 gfx1151=4614 gfx1201=5059
 size	llmx_moe_step_route_g	gfx906=4934 gfx908=4934 gfx90a=5083 gfx942=5117 gfx950=5108 gfx1030=31 gfx1100=34 gfx1151=34 gfx1201=39
 size	llmx_moe_step_route_g_bf16	gfx906=5431 gfx908=5431 gfx90a=5551 gfx942=5517 gfx950=5515 gfx1030=31 gfx1100=34 gfx1151=34 gfx1201=39
 size	llmx_moe_step_route_j4	gfx906=1463 gfx908=1463 gfx90a=1346 gfx942=1276 gfx950=1275 gfx1030=1582 gfx1100=1696 gfx1151=1694 gfx1201=1781

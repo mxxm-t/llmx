@@ -128,6 +128,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Two ROCm cards on Windows cross on the cards: short prompts read up to 15% faster, 4k and 16k prompts 2% slower ([ROCm](docs/ROCM.md#windows)).
 
 ### Fixed
+- ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).
 
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).
 - Vulkan no longer loses the device when a context is dropped before its pass is read ([Vulkan](docs/src/backends-vulkan.md#dropped-buffers)).

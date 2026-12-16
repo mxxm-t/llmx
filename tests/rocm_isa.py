@@ -1174,7 +1174,7 @@ def load_findings(tables, funcs, present, targets):
         for k, h in tables.home.items():
             f = tables.flags[k]
             b = HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
-            skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets) or ("kWithSet" in f and (HOMES["set"], t) not in funcs)
+            skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets)
             if b in present and (b, t) in funcs and "kOptional" not in f and not skipped and tables.name[k] not in funcs[(b, t)]:
                 out.append("%s %s: kKernelRows reads it from %s, which lacks it, and the row is not kOptional, so the backend fails to load" % (t, tables.name[k], b))
     return out

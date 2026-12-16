@@ -40,8 +40,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
 
 // The module a kernel is read from: either is the dot module where it loads, else the int16 module.
 enum class Home : uint8_t { f32, int16, either, dot, tile, set };
-// kOptional: some code objects lack it, a null kernel rather than a load error; kWave64: a 64-lane wave alone; kDot4: a device with the integer dot or an API that has it everywhere; kWithSet: where the gfx906 set loads.
-enum : uint8_t { kOptional = 1, kWave64 = 2, kDot4 = 4, kWithSet = 8 };
+// kOptional: some code objects lack it, a null kernel rather than a load error; kWave64: a 64-lane wave alone; kDot4: a device with the integer dot or an API that has it everywhere.
+enum : uint8_t { kOptional = 1, kWave64 = 2, kDot4 = 4 };
 struct KernelRow {
     Kernel id;
     const char* name;
@@ -1295,11 +1295,11 @@ constexpr KernelRow kKernelRows[kKernels] = {
     {kRowsQ4KT8x8, "llmx_q4_kt_rows8_8", Home::either, kOptional},
     {kRowsQ4KT8x16, "llmx_q4_kt_rows8_16", Home::either, kOptional},
     {kRowsQ4KT8x1, "llmx_q4_kt_rows8_1", Home::either, kOptional},
-    {kRoutedQ8Short, "llmx_q8_0_routed16_short", Home::dot, kOptional | kWithSet},
-    {kRoutedQ8Short2, "llmx_q8_0_routed16_short_g2", Home::dot, kWithSet},
-    {kRoutedQ8Short4, "llmx_q8_0_routed16_short_g4", Home::dot, kWithSet},
-    {kRoutedQ8Short8, "llmx_q8_0_routed16_short_g8", Home::dot, kWithSet},
-    {kRoutedQ8Pair, "llmx_q8_0_routed16_pair", Home::dot, kWithSet},
+    {kRoutedQ8Short, "llmx_q8_0_routed16_short", Home::dot, kOptional},
+    {kRoutedQ8Short2, "llmx_q8_0_routed16_short_g2", Home::dot},
+    {kRoutedQ8Short4, "llmx_q8_0_routed16_short_g4", Home::dot},
+    {kRoutedQ8Short8, "llmx_q8_0_routed16_short_g8", Home::dot},
+    {kRoutedQ8Pair, "llmx_q8_0_routed16_pair", Home::dot},
     {kRows16x16r4, "llmx_q8_0_rows16_16_r4", Home::either, kWave64},
 };
 

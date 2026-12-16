@@ -770,7 +770,7 @@ public:
         };
         for (const KernelRow& r : kKernelRows) {
             const typename Api::Module m = module_of(r.home);
-            if (!m || ((r.flags & kWave64) && dev_.caps.subgroup_size != 64) || ((r.flags & kDot4) && !dev_.caps.integer_dot && !Api::dot4_everywhere) || ((r.flags & kWithSet) && !set_module_)) continue;
+            if (!m || ((r.flags & kWave64) && dev_.caps.subgroup_size != 64) || ((r.flags & kDot4) && !dev_.caps.integer_dot && !Api::dot4_everywhere)) continue;
             const typename Api::Error found = Api::module_function(&kernels_[r.id], m, r.name);
             if (found != Api::kSuccess && (r.flags & kOptional)) {
                 kernels_[r.id] = {};
@@ -7500,7 +7500,7 @@ private:
     // At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
     // Then 16-bit Q8_0's walk of 2, 3 or 5 passes on many outputs, int8's half-block build in single steps below a wave's lanes of blocks, and the walks that add the weighted sum (walk_combine), alone or with a convolution in their store.
     static constexpr gpu_plan::Row kRoutedRows[] = {
-        {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1, kRoutedQ8Short2 + 1, kRoutedQ8Short4 + 1, kRoutedQ8Short8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule | gpu_plan::kSetModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {256, 256}, {2048, 2048}},
+        {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1, kRoutedQ8Short2 + 1, kRoutedQ8Short4 + 1, kRoutedQ8Short8 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {256, 256}, {2048, 2048}},
         {gpu_plan::Pick::mxfp4_quad, {kMXFP4T, kAnyT, kAnyT}, {kQuadRoutedMXFP48 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, 8192}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width},
         {gpu_plan::Pick::q8_walk, {kQ8T, kAnyT, kAnyT}, {kRouted16Walk2 + 1, kRouted16Walk3 + 1, kRouted16Walk5 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs | gpu_plan::kCombine, gpu_plan::kManyOutputs, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
         {gpu_plan::Pick::q8_step1, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8s1 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kShortRow | gpu_plan::kCombine, gpu_plan::kInt8 | gpu_plan::kShortRow, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
@@ -7508,7 +7508,7 @@ private:
         {gpu_plan::Pick::q8_walk_add, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8WalkAdd + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kInt8 | gpu_plan::kCombine, {}, {64, 1024}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_add_conv, {kQ8T, kAnyT, kAnyT}, {kRouted16Walk2AddConv + 1, kRouted16Walk3AddConv + 1, kRouted16Walk5AddConv + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kManyOutputs | gpu_plan::kCombine | gpu_plan::kConvStore, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
         {gpu_plan::Pick::q8_add_conv, {kQ8T, kAnyT, kAnyT}, {kRoutedHalf8WalkAddConv + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, gpu_plan::kInt8 | gpu_plan::kCombine | gpu_plan::kConvStore, {}, {64, 1024}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
-        {gpu_plan::Pick::q8_routed_pair, {kQ8T, kQ8T, kAnyT}, {kRoutedQ8Pair + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule | gpu_plan::kSetModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {2048, 2048}, {512, 512}, {2, 2}},
+        {gpu_plan::Pick::q8_routed_pair, {kQ8T, kQ8T, kAnyT}, {kRoutedQ8Pair + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kCombine, 0, {}, {2048, 2048}, {512, 512}, {2, 2}},
     };
     // A one-column Q8_0 product a ring convolution reads runs the convolution in its store, the 16-bit or the 8-bit row build's (conv_in_store).
     static constexpr gpu_plan::Row kConvRows[] = {
@@ -7560,9 +7560,9 @@ private:
         {gpu_plan::Pick::set_q8_tile, {kQ8T, kAnyT, kAnyT}, {kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {64, ~0ull}, {256, ~0ull}, {128, ~0ull}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyQ8T},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
-    // A Q4_K matrix goes into lt8 where the gfx906 set's code objects hold the pack and every lt8 build, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
+    // A Q4_K matrix goes into lt8 where a 64-lane wave's code objects hold the pack and every lt8 build and a live row reads lt8, the set's tile alone, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
     static constexpr gpu_plan::Row kRepackRows[] = {
-        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1, kRowsQ4KT8x1 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8, gpu_plan::Budget::twin, 7},
+        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1, kRowsQ4KT8x1 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8, gpu_plan::Budget::twin, 7},
         {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {gpu_plan::kRouteBF16In, gpu_plan::kRouteBF16In}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::route_copy_rows, kCopyBF16},
         {gpu_plan::Pick::q8_tile_copy, {kQ8T, kAnyT, kAnyT}, {kPackQ8Tile8 + 1, kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {128, ~0ull}, {256, ~0ull}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_tile_whole, kCopyQ8T, gpu_plan::Budget::twin, 1},
     };

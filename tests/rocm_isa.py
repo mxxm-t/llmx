@@ -736,6 +736,10 @@ def planted():
         pass
     else:
         bad.append("unreadable fast path")
+    kd = lambda size: "   1: 0000000000001000 %5d FUNC GLOBAL PROTECTED 7 k\n   2: 0000000000000000    64 OBJECT GLOBAL PROTECTED 6 k.kd\n   3: 0000000000002000     4 FUNC LOCAL HIDDEN 7 k_stop\n" % size
+    for name, text, empty in (("empty kernel", kd(4), (1, ["k"])), ("kernel with a body", kd(8), (1, [])), ("empty function, not a kernel", kd(8).replace("k.kd", "x.kd"), (0, []))):
+        if empty_kernels(text) != empty:
+            bad.append(name)
     sym = lambda a: "   1: %016x   100 FUNC GLOBAL PROTECTED 7 k\n   2: %016x    64 OBJECT GLOBAL PROTECTED 6 k.kd\n   3: %016x     8 FUNC LOCAL HIDDEN 7 k_stop\n" % (a, a, a + 0x2004)
     for name, text, fails in (("entry page", sym(0x2000), False), ("entry 256", sym(0x2100), True), ("entry none", "", True)):
         if (entry_finding(text) is not None) != fails:
@@ -1309,6 +1313,30 @@ def rows_check(gen, bin_dir, tmp, built, write):
     return len(found)
 
 
+def empty_kernels(sym):
+    """The kernel count of a symbol table and its kernels whose code is one 4-byte s_endpgm by their symbol's size: a body its source guards out on this target."""
+    rows = [l.split() for l in sym.splitlines()]
+    names = {f[-1] for f in rows if f}
+    # A kernel is listed in both .dynsym and .symtab.
+    kernels = {f[-1]: int(f[2], 0) for f in rows if len(f) >= 8 and f[3] == "FUNC" and f[-1] + ".kd" in names}
+    return len(kernels), sorted(k for k, size in kernels.items() if size <= 4)
+
+
+def empty_check(gen, tool, tmpdir):
+    """No code object of any target holds an empty kernel."""
+    fails = 0
+    for name in sorted(f for f in os.listdir(gen) if f.endswith(".hipfb")):
+        mb = os.path.join(gen, name)
+        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout.split()
+        for t in [t for t in TARGETS if "hipv4-amdgcn-amd-amdhsa--" + t in listed]:
+            co = os.path.join(tmpdir, "empty." + name + "." + t + ".co")
+            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
+            count, empty = empty_kernels(subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout)
+            print("%s %s %s %s" % ("FAIL" if empty else "PASS", name, t, "%d empty kernels: %s" % (len(empty), " ".join(empty)) if empty else "no empty kernel among %d" % count))
+            fails += len(empty) > 0
+    return fails
+
+
 def main():
     write = sys.argv[3:] == ["--write"]
     if len(sys.argv) != 3 + write:
@@ -1341,7 +1369,7 @@ def main():
         return 77
     if write:
         return rows_check(gen, bin_dir, tmp.name, built, True)
-    fails = 0
+    fails = empty_check(gen, tool, tmp.name)
     if "gfx906" in built and os.name != "nt":
         for file, name, held, counts in ASSEMBLED:
             why = tile_check(gen, tool, tmp.name, file, name, held, counts)

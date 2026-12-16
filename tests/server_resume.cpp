@@ -2429,6 +2429,132 @@ void conversations_that_came_back(const Make& make, const bpe::Tokenizer& tok, u
 
 // The donor count gives up the donors a job's donor supersedes: with two at most, A's job completing gives up A's request's donor, not an unrelated C's.
 // So a prompt repeating C forks its 256 tokens, A's follow-up forks the job's 384, and with a host tier nothing has been copied to host memory.
+
+// A waiting request's matched device donor or host copy stays pinned while an earlier request in the same admission pass promotes from host memory (Cache::pin_waiting).
+// Tested in both tiers behind short blockers so two requests wait together: C promotes by evicting idle rank-2 A rather than waiting B, and A's write-back skips waiting D in a two-slab host tier.
+void waiting_holders_pinned(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const size_t slab = infer::Model::host_slab_bytes();
+    const std::vector<uint32_t> a = prompt_of(5, 300, vocab), b = prompt_of(3, 300, vocab), c = prompt_of(9, 300, vocab), d = prompt_of(11, 300, vocab), e = prompt_of(13, 300, vocab);
+    const std::vector<uint32_t> long_tail = prompt_of(6, 200, vocab), tail = prompt_of(7, 30, vocab);
+    auto extend = [&](const std::vector<uint32_t>& base, const std::vector<uint32_t>& add) {
+        std::vector<uint32_t> out = base;
+        out.insert(out.end(), add.begin(), add.end());
+        return out;
+    };
+    const std::vector<uint32_t> a1 = extend(a, long_tail), e1 = extend(e, long_tail), b1 = extend(b, tail), c1 = extend(c, tail), d1 = extend(d, tail);
+    const std::vector<uint32_t> blk1 = prompt_of(17, 10, vocab);
+    auto fresh_reply = [&](const std::vector<uint32_t>& prompt, int cap) {
+        auto m = make(2048, 0);
+        return serve(*m, tok, 1, {{Req{prompt, cap}}})[0];
+    };
+    const Reply ref_b1 = fresh_reply(b1, 10), ref_c1 = fresh_reply(c1, 10), ref_d1 = fresh_reply(d1, 10);
+
+    // 1. Device donor pinned against an idle back=true donor during a concurrent promotion.
+    {
+        const std::string what = "waiting request's device donor pinned against idle rank-2 donor";
+        auto model = make(2048, 0);
+        Reply rb, rc;
+        size_t reused_b = 0, reused_c = 0;
+        server::Scheduler::Stats before{}, after{};
+        {
+            server::Scheduler sched(*model, tok, 2, 64, 0, false, 4 * slab);
+            std::mutex mu;
+            bool armed = false;
+            std::shared_ptr<server::Request> hc, hb;
+            // Submit both waiters on the scheduler thread as a 1-token trigger (< kBlock) retires so both enter admit_waiting together with 2 free seats.
+            sched.on_retire = [&](const server::Scheduler::Retired&) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (!armed) return;
+                armed = false;
+                hc = sched.submit(c1, params_of(Req{c1, 10}));
+                hb = sched.submit(b1, params_of(Req{b1, 10}));
+            };
+            std::thread runner([&] { sched.run(); });
+            try {
+                for (const auto& pr : {a, a1, c, b}) drain(*sched.submit(pr, params_of(Req{pr, 10})));
+                before = sched.stats();
+                { std::lock_guard<std::mutex> lk(mu); armed = true; }
+                drain(*sched.submit(blk1, params_of(Req{blk1, 1})));
+                std::shared_ptr<server::Request> c_req, b_req;
+                { std::lock_guard<std::mutex> lk(mu); c_req = hc; b_req = hb; }
+                require(c_req && b_req, what + ": trigger did not submit both waiting requests");
+                rc = drain(*c_req);
+                rb = drain(*b_req);
+                hc = c_req;
+                hb = b_req;
+                reused_c = hc->reused();
+                reused_b = hb->reused();
+                after = sched.stats();
+                ledger(after, *model, what);
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+        }
+        same(ref_c1, rc, what + ", C");
+        same(ref_b1, rb, what + ", B");
+        require(reused_c == 2 * kBlock && reused_b == 2 * kBlock,
+                what + ": reused C=" + std::to_string(reused_c) + " B=" + std::to_string(reused_b));
+        const size_t promos = after.host_hits - before.host_hits;
+        require(promos == 1, what + ": expected 1 host promotion (B kept on device), got " + std::to_string(promos));
+    }
+
+    // 2. Host copy pinned against an idle rank-2 donor's write-back in a 2-slab host tier.
+    {
+        const std::string what = "waiting request's host copy pinned against idle rank-2 write-back";
+        auto model = make(2048, 0);
+        Reply rc, rd;
+        size_t reused_c = 0, reused_d = 0;
+        server::Scheduler::Stats before{}, after{};
+        {
+            server::Scheduler sched(*model, tok, 2, 64, 0, false, 2 * slab);
+            std::mutex mu;
+            bool armed = false;
+            std::shared_ptr<server::Request> hc, hd;
+            sched.on_retire = [&](const server::Scheduler::Retired&) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (!armed) return;
+                armed = false;
+                hc = sched.submit(c1, params_of(Req{c1, 10}));
+                hd = sched.submit(d1, params_of(Req{d1, 10}));
+            };
+            std::thread runner([&] { sched.run(); });
+            try {
+                for (const auto& pr : {a, a1, e, e1, c, d}) drain(*sched.submit(pr, params_of(Req{pr, 10})));
+                before = sched.stats();
+                { std::lock_guard<std::mutex> lk(mu); armed = true; }
+                drain(*sched.submit(blk1, params_of(Req{blk1, 1})));
+                std::shared_ptr<server::Request> c_req, d_req;
+                { std::lock_guard<std::mutex> lk(mu); c_req = hc; d_req = hd; }
+                require(c_req && d_req, what + ": trigger did not submit both waiting requests");
+                rc = drain(*c_req);
+                rd = drain(*d_req);
+                hc = c_req;
+                hd = d_req;
+                reused_c = hc->reused();
+                reused_d = hd->reused();
+                after = sched.stats();
+                ledger(after, *model, what);
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+        }
+        same(ref_c1, rc, what + ", C");
+        same(ref_d1, rd, what + ", D");
+        require(reused_c == 2 * kBlock && reused_d == 2 * kBlock,
+                what + ": reused C=" + std::to_string(reused_c) + " D=" + std::to_string(reused_d));
+        const size_t promos = after.host_hits - before.host_hits;
+        require(promos == 2, what + ": expected 2 host promotions, got " + std::to_string(promos));
+    }
+}
+
 void count_gives_up_superseded(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     for (const size_t host : {(size_t)0, (size_t)1 << 30}) {
         const std::string what = std::string("the donor count giving up a superseded donor") + (host ? " with a host tier" : "");
@@ -6465,6 +6591,7 @@ int main(int argc, char** argv) {
             one_copy_per_conversation(one, tok, vocab);
             job_promotes_at_idle(one, tok, vocab);
             conversations_that_came_back(one, tok, vocab);
+            waiting_holders_pinned(one, tok, vocab);
             count_gives_up_superseded(one, tok, vocab);
             renewed_copy_current(one, tok, vocab);
             for (const When w : {When::idle, When::writing, When::at_once}) {

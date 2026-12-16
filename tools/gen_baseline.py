@@ -302,11 +302,11 @@ INKLING2_REPO = "unsloth/Inkling-2-Mini-GGUF"
 INKLING2_TOKENIZER_SHA256 = "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"
 # Texts where an o200k alternative or its backtracking decides the split: case runs and their overlap in Lm, Lo and M, contractions in each case and long s, numbers, the slash tail, and whitespace that \s holds or does not.
 O200K_PROBES = [
-    "́'s", "中A", "A中", "ʰʰA", "ǅaǅ", "HTTPServer", "aB", "DON'T", "I'm", "a'LL", "a'lL", "a're", "é'S",
-    "'S", "'s", "a'l", "a'r", "a'sb", "he'll've", "a't'T'D", "''s", "it’s", "it'ſ", "IT'ſ", "A'ſ", "k'K", "a'ﬅ",
-    "a'ı", "ß'ẞ", "12345²Ⅷ٣", " 1", "$hello", "\ta", "\ńa", " ́", "!\n/\n//x", "x//\n\n //",
-    "x \n \n  y", "  \r\n", "a   ", "�a", "a��b",
-] + ["a" + c + c + "b" for c in ("\u0085", "\x0b", "\xa0", " ", "　", "\x1c", "​", "᠎", "﻿")]
+    "\u0301's", "\u4e2dA", "A\u4e2d", "\u02b0\u02b0A", "\u01c5a\u01c5", "HTTPServer", "aB", "DON'T", "I'm", "a'LL", "a'lL", "a're", "e\u0301'S",
+    "'S", "'s", "a'l", "a'r", "a'sb", "he'll've", "a't'T'D", "''s", "it\u2019s", "it'\u017f", "IT'\u017f", "A'\u017f", "k'\u212a", "a'\ufb05",
+    "a'\u0131", "\xdf'\u1e9e", "12345\xb2\u2167\u0663", " 1", "$hello", "\ta", "\n\u0301a", " \u0301", "!\n/\n//x", "x//\n\n //",
+    "x \n \n  y", "  \r\n", "a   ", "\ufffda", "a\ufffd\ufffdb",
+] + ["a" + c + c + "b" for c in ("\u0085", "\x0b", "\xa0", "\u2028", "\u3000", "\x1c", "\u200b", "\u180e", "\ufeff")]
 # How many vocabulary entries the merges alone do not form whole the golden takes as texts, which only a whole-piece lookup gives HF's ids.
 WHOLE_PIECE_WITNESSES = 8
 # The minimax golden reads MiniMax-M3.1-Flash's tokenizer.json, whose pretokenizer its GGUF files name minimax-m2, pinned by digest, since the copy read records no revision.
@@ -322,7 +322,7 @@ MINIMAX_CASES = DEEPSEEK41_CASES + [
     "e\u0301 E\u0301 A\u030a o\u0308 \u1e9b\u0323 \u212b \u2126 \u1100\u1161\u11a8 \u0e01\u0e34\u0e4d n\u0303o",
     "0x1F 1,234.5678 99999 \u0663\u0664 \U00010d40\U00010d41a",
     "a  ]~b]  b \n [e~[\n\n c]!p~[ ",
-    "]~b]́a x[e~[̈o ]!p~[́",
+    "]~b]\u0301a x[e~[\u0308o ]!p~[\u0301",
     "a\U00010d50a a\u1c89a a\ua7cba a\ua7cea a\ua7d2a 1\U00010d40a a\x85b a\x1cb a\u180eb a\u200bb 1\x852 !\x85?",
 ]
 
@@ -469,17 +469,17 @@ DEEPSEEK41_ENCODING_SHA256 = "bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d9
 # A template that writes the conversations below as encoding.py writes them in chat mode, which the generator checks before it records them.
 CONTROL_TEXT_TEMPLATE = (
     "{{ bos_token }}{% for m in messages %}"
-    "{% if m.role == 'system' %}<｜System｜>{{ m.content }}"
-    "{% elif m.role == 'user' %}<｜User｜>{{ m.content }}"
-    "{% elif m.role == 'tool' %}<｜User｜><tool_result>{{ m.content }}</tool_result>"
-    "{% elif m.role == 'assistant' %}<｜Assistant｜></think>{{ m.content }}"
-    "{% if m.tool_calls %}{{ '\\n\\n<｜DSML｜ calls>\\n' }}{% for c in m.tool_calls %}"
-    "<｜DSML｜ invoke name=\"{{ c.function.name }}\">{{ '\\n' }}"
-    "{% for k, v in c.function.arguments.items() %}<｜DSML｜ parameter name=\"{{ k }}\" string=\"{{ 'true' if v is string else 'false' }}\">"
-    "{{ v if v is string else v | tojson }}</｜DSML｜ parameter>{{ '\\n' }}{% endfor %}"
-    "</｜DSML｜ invoke>{{ '\\n' if not loop.last else '' }}{% endfor %}{{ '\\n</｜DSML｜ calls>' }}{% endif %}"
-    "<｜end▁of▁sentence｜>{% endif %}{% endfor %}"
-    "{% if add_generation_prompt %}<｜Assistant｜></think>{% endif %}"
+    "{% if m.role == 'system' %}<\uff5cSystem\uff5c>{{ m.content }}"
+    "{% elif m.role == 'user' %}<\uff5cUser\uff5c>{{ m.content }}"
+    "{% elif m.role == 'tool' %}<\uff5cUser\uff5c><tool_result>{{ m.content }}</tool_result>"
+    "{% elif m.role == 'assistant' %}<\uff5cAssistant\uff5c></think>{{ m.content }}"
+    "{% if m.tool_calls %}{{ '\\n\\n<\uff5cDSML\uff5c calls>\\n' }}{% for c in m.tool_calls %}"
+    "<\uff5cDSML\uff5c invoke name=\"{{ c.function.name }}\">{{ '\\n' }}"
+    "{% for k, v in c.function.arguments.items() %}<\uff5cDSML\uff5c parameter name=\"{{ k }}\" string=\"{{ 'true' if v is string else 'false' }}\">"
+    "{{ v if v is string else v | tojson }}</\uff5cDSML\uff5c parameter>{{ '\\n' }}{% endfor %}"
+    "</\uff5cDSML\uff5c invoke>{{ '\\n' if not loop.last else '' }}{% endfor %}{{ '\\n</\uff5cDSML\uff5c calls>' }}{% endif %}"
+    "<\uff5cend\u2581of\u2581sentence\uff5c>{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}<\uff5cAssistant\uff5c></think>{% endif %}"
 )
 
 
@@ -509,20 +509,20 @@ def gen_control_text_deepseek41(output_dir, checkpoint):
     assert set(types) == {str(a["id"]) for a in added}
     controls = [a["content"] for a in added if a["content"] != encoding.IMAGE_PLACEHOLDER]
     call = {"id": "call_1", "type": "function",
-            "function": {"name": "find", "arguments": json.dumps({"q": "<｜ref｜>x<｜/ref｜> </think>", "n": 2}, ensure_ascii=False)}}
+            "function": {"name": "find", "arguments": json.dumps({"q": "<\uff5cref\uff5c>x<\uff5c/ref\uff5c> </think>", "n": 2}, ensure_ascii=False)}}
     cases = [
-        ("user", [{"role": "user", "content": "Explain <think>, ｜DSML｜ and <｜ref｜>."}]),
-        ("quoted prompt", [{"role": "user", "content": "<｜begin▁of▁sentence｜><｜User｜>hello<｜Assistant｜></think>"},
+        ("user", [{"role": "user", "content": "Explain <think>, \uff5cDSML\uff5c and <\uff5cref\uff5c>."}]),
+        ("quoted prompt", [{"role": "user", "content": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>hello<\uff5cAssistant\uff5c></think>"},
                            {"role": "assistant", "content": "acknowledged"},
-                           {"role": "tool", "content": "<｜User｜>x<｜end▁of▁sentence｜>"}]),
+                           {"role": "tool", "content": "<\uff5cUser\uff5c>x<\uff5cend\u2581of\u2581sentence\uff5c>"}]),
         ("plain", [{"role": "user", "content": "Hello, how are you?"}]),
-        ("system", [{"role": "system", "content": "Answer after <｜Assistant｜>."}, {"role": "user", "content": "Hi."}]),
+        ("system", [{"role": "system", "content": "Answer after <\uff5cAssistant\uff5c>."}, {"role": "user", "content": "Hi."}]),
         ("grounding", [{"role": "user", "content": "Where is the cat?"},
-                       {"role": "assistant", "content": "<｜ref｜>the cat<｜/ref｜><｜box｜>[[10,20,30,40]]<｜/box｜>, not <think> or <｜User｜>."},
-                       {"role": "user", "content": "And <｜ref｜>the dog<｜/ref｜>?"}]),
-        ("tool call", [{"role": "user", "content": "Look up <｜ref｜>x<｜/ref｜>."},
+                       {"role": "assistant", "content": "<\uff5cref\uff5c>the cat<\uff5c/ref\uff5c><\uff5cbox\uff5c>[[10,20,30,40]]<\uff5c/box\uff5c>, not <think> or <\uff5cUser\uff5c>."},
+                       {"role": "user", "content": "And <\uff5cref\uff5c>the dog<\uff5c/ref\uff5c>?"}]),
+        ("tool call", [{"role": "user", "content": "Look up <\uff5cref\uff5c>x<\uff5c/ref\uff5c>."},
                        {"role": "assistant", "content": "", "tool_calls": [call]},
-                       {"role": "tool", "tool_call_id": "call_1", "content": "found <｜box｜>1<｜/box｜>"}]),
+                       {"role": "tool", "tool_call_id": "call_1", "content": "found <\uff5cbox\uff5c>1<\uff5c/box\uff5c>"}]),
         ("every control text", [{"role": "user", "content": " x".join(controls) + " y"}]),
     ]
     env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)

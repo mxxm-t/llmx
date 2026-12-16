@@ -2566,6 +2566,41 @@ def check_json_bodies(model):
         srv.close()
 
 
+def check_methods_and_stop(model):
+    """A path the server has, asked with a method it does not take, is answered 405 with an Allow header naming the one it takes, in the path's error shape, while an unknown path stays 404; a stop that is not a text or an array of texts is refused with 400, and a null stop is absent."""
+    srv = Server(model)
+    try:
+        compatible = ("/v1/chat/completions", "/v1/completions")
+        for path, allowed in (("/v1/health", "GET"), ("/v1/live", "GET"), ("/v1/models", "GET"), ("/v1/tokenize", "POST"), ("/v1/detokenize", "POST"),
+                              ("/v1/generate", "POST"), ("/v1/chat", "POST"), ("/v1/chat/completions", "POST"), ("/v1/completions", "POST")):
+            method = "POST" if allowed == "GET" else "GET"
+            conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
+            if method == "POST":
+                conn.request(method, path, body=b"{}", headers={"Content-Type": "application/json"})
+            else:
+                conn.request(method, path)
+            r = conn.getresponse()
+            reply = json.loads(r.read().decode("utf-8"))
+            conn.close()
+            message = reply["error"]["message"] if path in compatible else reply["error"]
+            assert r.status == 405 and r.getheader("Allow") == allowed and allowed in message, (path, method, r.status, r.getheader("Allow"), reply)
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
+        conn.request("GET", "/v1/nowhere")
+        r = conn.getresponse()
+        reply = json.loads(r.read().decode("utf-8"))
+        conn.close()
+        assert r.status == 404 and r.getheader("Allow") is None, (r.status, reply)
+        for path in ("/v1/generate", "/v1/completions"):
+            for stop in (5, True, {"a": "b"}, ["x", 3], [None]):
+                status, err = srv.post(path, {"prompt": "a", "max_tokens": 2, "stop": stop})
+                message = err["error"]["message"] if path in compatible else err["error"]
+                assert status == 400 and "stop" in message, (path, stop, status, err)
+            status, reply = srv.post(path, {"prompt": "a", "max_tokens": 2, "temperature": 0, "stop": None})
+            assert status == 200, (path, status, reply)
+    finally:
+        srv.close()
+
+
 def check_connection_cap(model):
     """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 at once and closed, and the server serves again once they leave."""
     srv = Server(model, "--max-seqs", "1", "--max-queue", "1")
@@ -3509,6 +3544,8 @@ def run(require=False):
         print("server: synthetic F32 model, a key file's keys admitted, requests without or with a wrong key refused with 401 on the head, /v1/live open, a server without a key flag refused  [ok]")
         check_json_bodies(model)
         print("server: synthetic F32 model under --no-auth, a body that is not application/json refused with 415  [ok]")
+        check_methods_and_stop(model)
+        print("server: synthetic F32 model, a known path asked with another method answered 405 with Allow in its shape, a stop that is not texts refused with 400  [ok]")
         check_reasoning(os.path.join(directory, "reasoning.gguf"))
         checked = check_tool_messages(os.path.join(directory, "tools.gguf"))
         print("server: conversations with tool calls as a client sends them, %d renders under the pinned templates, are the reference's as the server hands them on, "

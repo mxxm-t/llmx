@@ -2602,7 +2602,7 @@ def check_methods_and_stop(model):
 
 
 def check_connection_cap(model):
-    """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 at once and closed, and the server serves again once they leave."""
+    """Connections past what the server can serve, its seats and queue places and the reserve for the other routes, are answered 503 in their path's error shape and closed, and the server serves again once they leave."""
     srv = Server(model, "--max-seqs", "1", "--max-queue", "1")
     held = []
     try:
@@ -2616,6 +2616,23 @@ def check_connection_cap(model):
         body = json.loads(reply.read().decode("utf-8"))
         conn.close()
         assert reply.status == 503 and "connections" in body["error"], (reply.status, body)
+        # The refusal reads the request line for a short while off the accept thread, so a compatible route's client gets its own error shape and a silent client the native one.
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+        conn.request("POST", "/v1/chat/completions", body=b"{}", headers={"Content-Type": "application/json"})
+        reply = conn.getresponse()
+        body = json.loads(reply.read().decode("utf-8"))
+        conn.close()
+        assert reply.status == 503 and isinstance(body.get("error"), dict) and "connections" in body["error"].get("message", ""), (reply.status, body)
+        silent = socket.create_connection(("127.0.0.1", srv.port), timeout=30)
+        data = b""
+        while True:
+            chunk = silent.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        silent.close()
+        head, _, raw = data.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 503") and "connections" in json.loads(raw.decode("utf-8"))["error"], data[:300]
         for s in held:
             s.close()
         held = []

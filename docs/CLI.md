@@ -25,7 +25,8 @@ The older `--p`, `--n` and `--r` spellings remain accepted by `bench` for prompt
 The former sampler spellings `--topk` and `--topp` also remain accepted as aliases for `--top-k` and `--top-p`.
 
 - A model file is a GGUF v3 container (see `docs/src/format-gguf.md`).
-  `generate`, `chat`, `logits`, `perplexity`, `bench --model`, `serve`, `info`, `tokenize` and `detokenize` also take a Hugging Face model directory (`config.json`, `*.safetensors` with or without `model.safetensors.index.json`, `tokenizer.json`, `tokenizer_config.json`), read as the GGUF file the converter writes from it would be; today dense Qwen3 and dense Qwen 3.5 and 3.6 (`Qwen3_5ForConditionalGeneration`, its text model only, the vision tower left unread) in F32, F16 or BF16 (`docs/src/inference-directory.md`).
+  `generate`, `chat`, `logits`, `perplexity`, `bench --model`, `serve`, `info`, `tokenize` and `detokenize` also take a Hugging Face model directory (`config.json`, `*.safetensors` with or without `model.safetensors.index.json`, `tokenizer.json`, `tokenizer_config.json`), read as the GGUF file the converter writes from it would be.
+  Today that is dense Qwen3 and dense Qwen 3.5 and 3.6 (`Qwen3_5ForConditionalGeneration`, its text model only, the vision tower left unread) in F32, F16 or BF16 (`docs/src/inference-directory.md`).
   `quantize` and `dequantize`, a `--drafter` file and an `--mmproj` file stay GGUF only.
 - Every command that reads a model's tokenizer refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than `qwen2`, `qwen35`, `joyai-llm`, `minimax-m2` or `inkling2`, the byte-level BPE with Qwen2, Qwen3.5, DeepSeek-V4.1, MiniMax-M3.1 and o200k (Inkling-2) pretokenization that llmx implements.
   A key the file omits is not checked.
@@ -46,6 +47,7 @@ A flag that takes a value is given once: a repeat in either spelling is refused.
 A switch may repeat in the same spelling, but mixing its short and long spelling is refused.
 So are `--cpu-moe` and `--n-cpu-moe` together.
 An empty value that would read as the flag not given is refused as well: `--stop`, `--then-ids`, `--layer-shares`, `bench --model`, `pull --file` and `pull --cache-dir`.
+
 Numbers are decimal and within the flag's range, and a whole number is digits only, with no sign, space, base prefix or fraction.
 An unknown command prints `unknown command:` and exits with status 2.
 Any other failure, such as a file that cannot be read, prints `error:` and exits with status 1.
@@ -187,6 +189,7 @@ Print the release, the build identifier and the numerics fingerprint, for exampl
 The fingerprint changes only when a source that can change a result's bits does (`docs/BUILD.md`, The build identifier).
 It takes nothing after it.
 Tracked changes add `.dirty`; untracked files are excluded.
+
 CMake and the plain Windows build refresh this identifier on each build, including after commits without reconfiguration.
 A source archive or unavailable Git reports `+unknown`.
 The usage banner shows the same version.
@@ -230,6 +233,7 @@ A repository without `config.json`, `tokenizer.json` or `tokenizer_config.json`,
 Quant matching is case insensitive and uses the filename's quant suffix.
 Ambiguous matches and incomplete shard sets fail with an error.
 Files smaller than 8 MiB take one plain request.
+
 A larger file is cut into chunks of at most 64 MiB, and at least 8 MiB where that gives up to 16 chunks, and its streams take the chunks from one queue.
 The chunks depend on the file size alone, never on `--parallel`.
 Once the queue is empty, a stream with nothing left to take splits the largest range still downloading, if at least 2 MiB of it is left: it takes the second half from that offset, and the stream that held it stops at the split, so the end of a file does not wait on one slow connection.
@@ -257,6 +261,7 @@ While a file downloads, the terminal updates one line about once a second.
 It shows the percentage and, as space allows, the bytes received, total size, speed over the last five seconds, estimated time left and active streams.
 Resumed bytes count toward completion.
 Only newly received bytes contribute to speed.
+
 Redirecting stderr writes a plain record every 10 seconds, including the file name, stream counts and any resumed bytes.
 A finished file prints `Downloaded <file>: <size> in m:ss, <rate> average`, the average counting only the bytes fetched by this run, and the bytes resumed where there were any.
 Progress goes to standard error.
@@ -273,6 +278,7 @@ All GGUF commands accept the first `-00001-of-0000N.gguf` shard and discover the
 Loading validates all shard metadata and tensor extents, then reads the weights as `--load-mode` says (below).
 In `mapped` mode every shard is mapped; `auto` also maps the files when a host backend reads weights in place, so host weights can exceed available RAM; with `direct` those weights are copied into memory of the process's own, and a model whose CPU weights are more than the host has available is refused.
 A shard whose size changed in between is refused in every mode.
+
 A loaded model's mapped files must not change while it runs: a file truncated or rewritten under the mapping is not detected and can end the process.
 The first shard may contain metadata only.
 Successful download does not establish that llmx implements the model's architecture, tokenizer or tensor types; current runtime coverage still applies.
@@ -350,16 +356,19 @@ Read a GGUF containing F32 or types with an implemented decoder and write the te
 Produces tensor descriptions in `out.json` plus the concatenated float32 data in `out.bin`.
 JSON output escapes path and tensor-name quotes, backslashes and control characters, preserving UTF-8 tensor names.
 Reusing this output with `quantize` requires the shape rules above: GGUF can also hold scalar, zero-sized or F32 tensors whose rows do not contain whole quantization blocks.
+
 The registry decoder types, in family order, are F32, F16, BF16; Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0; Q2_K, Q3_K, Q4_K, Q5_K, Q6_K; IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ3_XXS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; TQ1_0, TQ2_0; MXFP4; and NVFP4.
 `quantize` writes only Q4_0 and Q8_0; the other formats have no quantize writer.
 The weight types each device runs are in [Models](MODELS.md#weight-types).
 Q1_0 read support is implemented; its qualification is recorded in [Q1](Q1.md) and [STATUS](STATUS.md).
 Q2_0 read support is qualified on CPU and Vulkan; STATUS records its checks and performance tradeoffs.
 F16 and BF16 are widened exactly; `quantize` does not write either format.
+
 IQ3_XXS has a read-only decoder and CPU/Vulkan inference support.
 Model and performance qualification are recorded in [STATUS](STATUS.md).
 IQ2_S has read-only CPU/Vulkan inference support.
 Its released-model qualification and measured prefill/decode tradeoff are recorded in [STATUS](STATUS.md); there is no IQ2_S quantize writer.
+
 IQ3_S has read-only CPU/Vulkan inference support; the recorded scope and evidence are in [STATUS](STATUS.md).
 IQ4_XS has read-only CPU and Vulkan support through the shared IQ4 decoder and product families.
 Local format, operator, tiny/released-file HF, selected split and 16K checks are complete; the narrowly approved split-MoE F32 fixture exception and evidence are recorded in STATUS and PRECISION.
@@ -404,7 +413,10 @@ Prompt-process `prompt`, then autoregressively generate tokens until eos or `--m
 Streams generated text as tokens arrive, reasoning included.
 `--file <path>` (`-f`) in place of the prompt reads it from a UTF-8 file, as `logits` and `perplexity` read their text, for a prompt longer than a command line holds.
 The prompt is raw text unless `--chat` is given, which sends it as one user message through the model's `tokenizer.chat_template` with the assistant's header after it and no system message, as `/v1/chat` renders a conversation of that one message; a template the renderer refuses stops the command, as it stops `chat`.
-`--mmproj F --image A[,B...]`, with `--chat`, reads images into the one user message, before its text: `F` is the vision encoder file beside the model (an `mmproj` GGUF), each image a PNG or JPEG file, and each is decoded, resized as the encoder's processor resizes it, encoded on the device of the model's embedding and placed among the prompt's positions as the model's own processor places it (docs/VISION.md, section 4).
+
+`--mmproj F --image A[,B...]`, with `--chat`, reads images into the one user message, before its text.
+`F` is the vision encoder file beside the model (an `mmproj` GGUF), and each image is a PNG or JPEG file.
+Each image is decoded, resized as the encoder's processor resizes it, encoded on the device of the model's embedding and placed among the prompt's positions as the model's own processor places it (docs/VISION.md, section 4).
 `--image-max-tokens N` bounds the tokens a resized image takes; how each encoder reads it, and what is refused, is in [VISION](VISION.md) (13. Images on the command line).
 Stop matching retains the matching token in output, including any suffix within that token, as before.
 
@@ -412,6 +424,7 @@ Generate and chat show model-loading percentages and processing/generating phase
 Loading percentages exclude metadata and padding.
 In `mapped` mode they count payload warming before placement; an oversized payload is not warmed and goes straight from 0 to complete.
 In `auto` and `direct`, progress starts after construction and counts streamed tensors and any host-weight warming.
+
 The processing message reports the prompt token count before prefill begins, not a token-by-token completion percentage.
 Redirected stderr still carries the dtype report; progress is hidden unless `--verbose` is set.
 Text continues to stream when stdout is redirected.
@@ -424,9 +437,11 @@ The penalties act on a token's score before the temperature, in this order: `--p
 A negative value favors repeats.
 `--min-p` is applied last: of the tokens `--top-k` and then `--top-p` keep, those whose probability at the temperature is less than F times the likeliest token's are dropped, so a flat distribution keeps many tokens and a peaked one few.
 At 0, 0 and 0 the three change nothing, and a run is byte-identical to one without them.
+
 A sampled token is drawn from the tokens `--top-k` and `--top-p` keep, ranked by score with a tie going to the lower id, so a `--seed` gives the same tokens on every run and through the server with the same settings.
 `--top-k 0` ranks only the best tokens, 64 at first and more as the `--top-p` nucleus needs them, and with `--top-p 1` ranks none: the draw walks every token in id order.
 `--ignore-eos` takes the end-of-text token out of every draw, greedy included, so the reply runs to `-n` unless a `--stop` match ends it first; the server's `ignore_eos` is the same rule, and the two give the same tokens for the same settings.
+
 The model's context still bounds the reply: a `-n` up to what the prompt leaves of it runs to `-n`, and past that the command stops with the context error, as it does without the option, where the server refuses such a request before it starts.
 Drafting never changes the text, the ids or a draw: each row is sampled as it would be without drafts, and drafts that match save passes.
 How each source drafts, which lists are refused, how a drafter file pairs with the model and how deep each verify drafts is in [SPECULATIVE](SPECULATIVE.md) (13. Drafting on the command line).
@@ -445,7 +460,9 @@ How each source drafts, which lists are refused, how a drafter file pairs with t
 - for a Vulkan tensor group, its sums by route as `group sums: tagged N, fenced M`, with `, no gate` where its receivers do not run in the members' streams;
 - for a ROCm or CUDA tensor group, the listed groups' PCI roots, the member order it picked with the times it compared, and each picked group's sum times by transport and form, where without `--verbose` a group prints only the transport it sums by (`rocm: tensor group of devices 0, 1 sums by peer writes or host writes`).
 
-Flags ([Option reference](#option-reference)): `--chat-template-file`, `--max-tokens`, `--stop`, `--ignore-eos`, `--verbose`, `--temp`, `--top-k`, `--top-p`, `--penalty`, `--presence-penalty`, `--frequency-penalty`, `--min-p`, `--seed`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--chat`, `--mmproj`, `--image`, `--image-max-tokens`.
+Flags ([Option reference](#option-reference)): `--chat-template-file`, `--max-tokens`, `--stop`, `--ignore-eos`, `--verbose`, `--temp`, `--top-k`, `--top-p`, `--penalty`, `--presence-penalty`, `--frequency-penalty`, `--min-p`, `--seed`, `--drafter`, `--draft-max`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--file`, `--chat`, `--mmproj`, `--image`, `--image-max-tokens`.
 
 ## `llmx chat`
 
@@ -461,12 +478,14 @@ Uses the model's `tokenizer.chat_template` to format the conversation, rendered 
 Supports the same sampling and drafting flags as `generate`, plus `--system` to set the system message (default: `You are a helpful assistant.`), and `--chat-template-file` to replace the model's template (Chat template file, below).
 Messages come only from stdin, so a positional argument after the model is refused.
 A template that uses a part of the template language the renderer does not take is refused, with the reason, before the first turn; `generate` without `--chat` still runs on that file.
+
 A template can also refuse a conversation itself, and that ends the command with the template's message.
 Each reply is kept in the history as the model wrote it, except under a template that reads `reasoning_content` and does not split a reply at `</think>` itself, such as the Qwen 3.8 ones: there the reply after its `</think>` is kept as the content and the reasoning before it as `reasoning_content`, which is the only way those templates show earlier reasoning.
 
 Each input line is a follow-up in the same conversation.
 The runtime renders the complete conversation with its assistant-generation header and reuses KV only when the cached token IDs are an exact prefix; on a model that keeps a recurrent state it keeps a checkpoint at the stable prefix boundary and retracts to it when the template rewrites earlier turns and the prompt's row class matches, otherwise it rebuilds the cache.
 This single-conversation rule is the CLI's own and does not use the server's multi-conversation cache.
+
 The template supplies turn-ending tokens; chat does not insert an extra EOS.
 With `--ignore-eos` every reply runs to `-n` tokens, and the next rendered turn closes it as it closes any other.
 An empty rendered prompt is an error.
@@ -482,7 +501,8 @@ Enter `My name is Ada. Remember it.`, wait for the reply, then enter `What is my
 Each line continues the same conversation; starting a new process starts a new history.
 Press Ctrl+C to exit.
 
-Flags ([Option reference](#option-reference)): `--chat-template-file`, `--max-tokens`, `--stop`, `--ignore-eos`, `--system`, `--verbose`, `--temp`, `--top-k`, `--top-p`, `--penalty`, `--presence-penalty`, `--frequency-penalty`, `--min-p`, `--seed`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Flags ([Option reference](#option-reference)): `--chat-template-file`, `--max-tokens`, `--stop`, `--ignore-eos`, `--system`, `--verbose`, `--temp`, `--top-k`, `--top-p`, `--penalty`, `--presence-penalty`, `--frequency-penalty`, `--min-p`, `--seed`, `--drafter`, `--draft-max`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
 
 ## `llmx logits`
 
@@ -498,6 +518,7 @@ The list is most likely first, a tie going to the lower id.
 `--top` defaults to 10.
 `--file <path>` (`-f`) in place of the text reads it from a UTF-8 file, as `perplexity` does, for a text longer than a command line holds.
 `--chat` reads the text as `generate --chat` reads its prompt, one user message through the model's chat template, and `--mmproj`, `--image` and `--image-max-tokens` read images into it as `generate` does, `--per-token` included, and `--chat-template-file` replaces the model's template (Chat template file, below).
+
 `--then-ids F` appends the token ids in `F`, separated by commas or whitespace, after the text's tokens, so a generated reply is read as the tokens it was.
 `--last N` prints each of the last `N` positions instead, one line of its position followed by its top-N `id value` pairs, from the batched passes a prompt takes; `tools/long_context_check.py` reads a device's reply this way.
 That tool takes `--dtype auto|f16|bf16|f32` to select the same request for prompt sizing, both fresh generations and both backends' scoring passes.
@@ -512,7 +533,9 @@ F32 models support direct numerical comparison under the HF fixture bounds.
 Quantized models add weight error, so comparisons need quantization-specific bounds on values and NLL as well as rankings.
 Close rankings can change; matching the top token alone does not establish numerical correctness.
 
-Flags ([Option reference](#option-reference)): `--chat-template-file`, `--verbose`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--chat`, `--mmproj`, `--image`, `--image-max-tokens`, `--top`, `--then-ids`, `--last`, `--per-token`.
+Flags ([Option reference](#option-reference)): `--chat-template-file`, `--verbose`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--file`, `--chat`, `--mmproj`, `--image`, `--image-max-tokens`, `--top`, `--then-ids`, `--last`, `--per-token`.
 
 ## `llmx perplexity`
 
@@ -561,7 +584,9 @@ This all-target window policy differs from scoring modes elsewhere that exclude 
 `--verbose` shows the scoring phase and the actual worker count on stderr, and each window's scored tokens and mean NLL on stdout.
 `-tb`, `--threads-batch N` sets the threads for batched passes (omitted or 0: `--threads`); it is refused with `--per-token`, which scores on `--threads`.
 
-Flags ([Option reference](#option-reference)): `--verbose`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--ctx-size`, `--per-token`, `--chunks`.
+Flags ([Option reference](#option-reference)): `--verbose`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--file`, `--ctx-size`, `--per-token`, `--chunks`.
 
 ## `llmx route-profile`
 
@@ -575,7 +600,9 @@ The file holds one line of JSON (the version, the SHA-256 of the model's router 
 `--verbose` shows the worker count and a split's plan.
 A load reads it for Expert homes, below, and [MOE-OFFLOAD](MOE-OFFLOAD.md) describes the format and its checks.
 
-Flags ([Option reference](#option-reference)): `--verbose`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--ctx-size`, `--out`.
+Flags ([Option reference](#option-reference)): `--verbose`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--file`, `--ctx-size`, `--out`.
 
 ## `llmx bench`
 
@@ -591,12 +618,15 @@ Micro-benchmark of the backend hot paths, plus end-to-end TPS:
   Reports ms and GFLOPS.
 - `rms_norm`: RMSNorm on `N` elements.
 - `norm_rope`: per-head RMS norm followed by rotary position embedding on one row of `N` floats, the op the model runs.
-- End-to-end: prompt-process `--p` tokens (default 64) into a reset KV cache by repeated single-token `step()` calls and report pp tok/s, then decode `--n` tokens (default 64) over the warm cache and report tg tok/s; the whole run goes once untimed first, so neither figure counts the model's one-time setup on its backend (its cache's first growth, kernels made on first use, a device leaving its idle clocks), which the first repetition of `bench --model` still shows.
+- End-to-end: prompt-process `--p` tokens (default 64) into a reset KV cache by repeated single-token `step()` calls and report pp tok/s, then decode `--n` tokens (default 64) over the warm cache and report tg tok/s.
+  The whole run goes once untimed first, so neither figure counts the model's one-time setup on its backend (its cache's first growth, kernels made on first use, a device leaving its idle clocks), which the first repetition of `bench --model` still shows.
 
 This is the command `tests/perf.py` uses as the perf-regression gate.
 Its pp metric does not measure batched `Model::prefill`; use the matched real-model comparison below for that path.
 
-Flags ([Option reference](#option-reference)): `--verbose`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--file`, `--prompt-tokens`, `--decode-tokens`, `--size`, `--iters`, `--model`, `--repeats`, `--seqs`, `--depth`, `--profile`.
+Flags ([Option reference](#option-reference)): `--verbose`, `--drafter`, `--draft-max`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--file`, `--prompt-tokens`, `--decode-tokens`, `--size`, `--iters`, `--model`, `--repeats`, `--seqs`, `--depth`, `--profile`.
 
 ## `llmx bench` with a model
 
@@ -628,9 +658,20 @@ With `--moe-stream-from N` the depth counts toward a prompt's length, so `pp` at
 The rollback and `draft-phase` views below time an embedded drafter or MTP blocks in the model's own passes, so lookup and a draft model print `bench: rollback and draft-phase skipped`.
 
 `--drafter embedded`, or a file of MTP blocks beside the model, loads the MTP block as `generate` does and runs its cache rows in every pass, and the `tg` reply drafts with it as `generate` does, so `pp` and `tg-forced` show what carrying the block costs prompt and decode; `off`, the default, loads no drafter, and `lookup`, alone or listed, is refused since the run drafts from no history.
-It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows: the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn, and gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host, as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--repeats` runs after one more that is not counted; it needs `--decode-tokens` of 5 or more and one sequence, and where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context it prints `bench: rollback skipped` with that reach instead.
+
+It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows.
+What it times is the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn.
+It gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host.
+These print as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--repeats` runs after one more that is not counted.
+It needs `--decode-tokens` of 5 or more and one sequence.
+Where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context, it prints `bench: rollback skipped` with that reach instead.
+
 Last it times a draft's two phases at each draft count from 1 to `--draft-max` (3 by default), each as completed work: the chain of that many drafts after the prompt, then, on a mark, the verify of the last pick and that many tokens up to its logits, which are fixed ids and not the chain's drafts, since a row costs the same whatever token it holds.
-A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--repeats` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--decode-tokens` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft-phase skipped` with that reach instead.
+A count of 0 is the plain step, and each repeat takes every count in turn after the same history.
+The medians over `--repeats` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step.
+It needs `--decode-tokens` above `--draft-max` and one sequence.
+Where the depth, the prompt and the verify's rows reach past the model's context, it prints `bench: draft-phase skipped` with that reach instead.
+
 The mark holds the longer of the rollback's 4 rows and `--draft-max` + 1, so the rollback's figures are those of a mark of that size.
 A model whose rings hold fewer rows of headroom times draft counts up to that headroom less one.
 
@@ -640,6 +681,7 @@ To measure normal throughput, run without `--profile`.
 Add `--verbose` to see how many graphs each repetition launched and built.
 The output head's products are timed apart from the layers', under their kernel's name with ` head` after it.
 With `--drafter` it first runs one more round of the draft timing and gives each count's chain and verify the same way (`profile draft chain K`, `profile verify K`), so a draft row's read of the head and a verify's cost by kernel are measured rather than inferred.
+
 It takes Vulkan, ROCm and CUDA devices and is refused where a listed device is the CPU; with several, a layer split or a tensor group, each section is printed for each device (`profile tg, device vulkan:1`).
 Copies between buffers and a write's copy into device memory are timed beside the kernels as `copy` and `write`, and each device's line ends with its idle time between timed ops and the part of it in gaps of a millisecond or more.
 On ROCm and CUDA each kernel, copy and zero fill is timed by a pair of events around it, kernels under their `llmx_` names, copies as `upload` from host memory, `readback` to it and `copy` on the device, and zero fills as `fill`.
@@ -652,14 +694,17 @@ In decode the 35B's routed products read within 4-8% of the trace's median, and 
 In decode the logits `readback` reads 0.7-1.8 ms a token on the 0.6B against a 46 us copy in the trace: it holds the copy and the runtime's wait to start it after the last kernel, which a trace's copy time leaves out.
 That wait is there in untimed runs too (in the trace, 0.6 ms or more for one token in eight) and grows with host load.
 The 4096 timed ops cover about 14 of the 0.6B's decode tokens and 6 of the 35B's.
+
 Rank kernels by `--profile`, reading small decode kernels as a few microseconds high; the Vulkan profile, which times inside the command buffer, has no such cost and no cap.
 These figures are ROCm's on Linux; CUDA times its ops the same way and has not been measured against a trace.
 On Windows HIP's events misplace a few microseconds: against the device's own clock on an R9700, kernels of 0.3 ms in flushes of six read within 4% at the median, but a kernel of 6 us read 2 us and fills of 64 MiB read 5 us in place of 43, the rest going to idle.
 `--profile` says so there, so do not rank fills or small decode kernels by it on Windows; the Vulkan profile of the same card has no such limit.
 There each flush also waits for the one before it, which shows as idle and slows the profiled run, never a run without `--profile`.
+
 The driver's statistics after the sections are Vulkan's alone.
 The decode section then gives the time a pass held the host in the backends, summed over the devices: waiting on tickets, for a free command slot and for staging, and writing uploads (`profile tg: host held per pass`).
-Each stage then gets a line of its recordings in the run (`profile pp, stage 1`): how often one started, how many received the residual behind a device-side wait with no host wait or write (MULTI-DEVICE.md, Execution structure), and the host's time in each, apart its wait for the residual's sending stage, its write of the residual into its device and the rest, recording and submitting, with when the residual reached it after the pass's first stage began.
+Each stage then gets a line of its recordings in the run (`profile pp, stage 1`): how often one started, and how many received the residual behind a device-side wait with no host wait or write (MULTI-DEVICE.md, Execution structure).
+It also gives the host's time in each, apart its wait for the residual's sending stage, its write of the residual into its device and the rest, recording and submitting, with when the residual reached it after the pass's first stage began.
 
 After the `pp` line, `bench: ppN slices` gives the slices each timed prompt was read in, each with that prompt's rate; a pipelined layer split chooses them by the period it measured on its earlier prompts, so the first prompts may take other slices than later ones.
 With `--verbose`, `bench: ppN runs launched/built` and `bench: tgN runs launched/built` give each timed repetition's graph runs launched and built over all devices (docs/src/backends-gpu.md, Runs), 0/0 where a backend launches none; a prompt launches none, and a decode builds its runs in the untimed warm-up.
@@ -695,9 +740,11 @@ HTTP/1.1 without dependencies or TLS; put a reverse proxy in front of it when it
 Defaults: `127.0.0.1:8080`, 16 sequences, a queue of 64.
 `--max-seqs` is how many requests decode at once, the rest wait in the queue, and past `--max-queue` queued requests a new one is refused with 503.
 Paused requests wait apart and are not counted.
+
 `--ctx-size` (`-c`) is the most tokens one request may hold, prompt and reply together: at most the model's context, which is its default, and a value past it is refused as the server starts, once the file has been read.
 `--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
 Without it the pool is every whole block the devices' free memory holds beside the weights, backed whole at load, so no request grows the cache, and it follows their free memory at each start.
+
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.
 `--ctx-size` reads differently for `perplexity`, where it is the scoring window, and `generate`, `chat`, `logits` and `bench` take none.
@@ -725,7 +772,9 @@ What is cut, and what a reply's `context` object says about it, is in [SERVER](S
 Placement, passes in flight, the host and disk cache tiers, drafting, sampling threads and admission are explained in [SERVER](SERVER.md) (Serving flags in depth) and [DISK-TIER](design/DISK-TIER.md) (The disk flags in detail).
 The routes, their fields, `/v1/health` and its fields are in [API](API.md).
 
-Flags ([Option reference](#option-reference)): `--chat-template-file`, `--drafter`, `--draft-max`, `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`, `--mmproj`, `--image-max-tokens`, `--host`, `--port`, `--api-key-file`, `--no-auth`, `--ctx-size`, `--timing`, `--max-seqs`, `--max-queue`, `--passes`, `--host-cache-bytes`, `--disk-cache-bytes`, `--disk-cache-dir`, `--disk-cache-floor`, `--disk-cache-keep`, `--disk-cache-max-age`, `--disk-cache-adopt`, `--context-overflow`, `--state-checkpoints`.
+Flags ([Option reference](#option-reference)): `--chat-template-file`, `--drafter`, `--draft-max`.
+Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
+Other flags: `--mmproj`, `--image-max-tokens`, `--host`, `--port`, `--api-key-file`, `--no-auth`, `--ctx-size`, `--timing`, `--max-seqs`, `--max-queue`, `--passes`, `--host-cache-bytes`, `--disk-cache-bytes`, `--disk-cache-dir`, `--disk-cache-floor`, `--disk-cache-keep`, `--disk-cache-max-age`, `--disk-cache-adopt`, `--context-overflow`, `--state-checkpoints`.
 
 For a local test, start the server on its default loopback address.
 
@@ -746,17 +795,20 @@ Each output stream selects its layout independently.
 On a terminal, `generate` streams the reply on stdout and follows it with prompt and generation timing.
 `chat` shows a prompt when reading from a terminal and labels each reply.
 Loading and generation progress go to stderr.
+
 One live row follows metadata, placement, weight transfer and preparation in the order they run.
 A message a device or the loader writes while the row is shown, such as `device 0: 80 of 230 marked matrices repacked in place`, takes a row of its own above it.
 The transfer shows the percentage, bytes read and total size up to five times per second.
 Longer reads also show the average rate and estimated time remaining when space permits.
 A successful load leaves a summary of the weight payload and transfer time.
+
 On an interactive terminal, `--verbose` shows the resolved kernel paths for every device, including native precision paths.
 Chat shows how many new prompt tokens it is processing.
 Generation shows the prompt rate before the first reply token.
 `bench` shows tables with units and labels fixed-token measurements.
 Narrow terminals show the table values under each row's label.
 For `bench --seqs`, use `--verbose` or redirect stderr to see individual request records alongside the batch summary.
+
 `info` summarizes large metadata arrays and long text values on a terminal.
 For example, the vocabulary appears as a count.
 Use `llmx info model.gguf > info.txt` to save the complete list.
@@ -764,6 +816,7 @@ Use `llmx info model.gguf > info.txt` to save the complete list.
 `serve` reports its listening address on stderr as soon as the socket opens.
 The startup summary shows the device, cache and request limits, how the shared KV pool budget was chosen, the pass limit and sampling workers.
 It ends with `Ready for requests` after the inference routes are published.
+
 Completed requests show prompt, reused and generated token counts, queue time, first-token latency, decode rate and the finish reason.
 They also show preparation time, steps and mean time per pass.
 Draft counts, pauses and cache restore costs appear when applicable.
@@ -787,10 +840,12 @@ On the supported AVX2 CPU, MI50 and Radeon VII paths, `auto` selects F16.
 The Qwen architectures declare BF16, but these backends prefer their supported F16 policy because they do not implement BF16 natively.
 Explicit `f32` keeps original F32 matrix inputs.
 Explicit `bf16` rounds inputs to BF16 and widens for F32 arithmetic on the CPU and on Vulkan devices that preserve F32 denormals, signed zeros, infinities and NaNs; on CUDA it runs BF16 weights' prompts on BF16 tensor cores and every other product in F32 ([CUDA](CUDA.md#bf16-prompt-tile)); otherwise it reports F32 fallback.
+
 F16 uses qualifying block-int16 kernels or documented wider F32 products, not a conversion of the whole model to half precision.
 NVFP4 Vulkan tiles may round inputs to F16 on capable devices and accumulate in F32; otherwise they use F32 inputs.
 Weights remain exact, and norms, softmax, rope, recurrent state, residuals and routers retain their F32 operations.
 Dtype is independent of the KV cache storage flags and weight storage.
+
 F16/BF16 weight matrices widen exactly into the CPU and Vulkan float product paths.
 Weights keep their compact storage through loading.
 Qualification and landing status are recorded in STATUS.
@@ -836,11 +891,13 @@ A file that declares YaRN (`rope.scaling.type` `yarn` with its factor and `rope.
 `--ctx-size` keeps its rule, at most the model context, and never changes the rope.
 `--yarn` applies to every model a command loads, a draft model beside it and a DFlash or DSpine sidecar's drafter included.
 A model with no rope, Inkling-2, refuses both flags.
+
 YaRN changes only the rope tables: each pair's frequency is blended between the plain and the interpolated one along HF's ramp (`beta_fast` 32 and `beta_slow` 1, or the file's `rope.scaling.yarn_beta_fast` and `yarn_beta_slow`), and the tables are scaled by HF's attention factor 0.1 ln(F) + 1; no kernel changes, and the vision encoder's rope is not scaled.
 DeepSeek-V4.1 declares YaRN on its compressed layers only and scales no table by an attention factor, as its reference does; `--yarn` replaces those layers' factor and original length, and its window layers keep the unscaled rope.
 YaRN applies at every position, as in HF, so it changes outputs at short context too.
 A load where YaRN is on prints one `rope:` line to stderr beside `dtype:`, with the factor, the original length, the context, the attention factor and what the file declares, and a warning where YaRN is forced on a model that does not declare it, whose quality is measured, not assumed.
 `/v1/health` gives the same as `rope` (`docs/SERVER.md`), and a server's disk tier keys its entries on a scaled rope, so a history saved under one rope is never read under another.
+
 Example: Qwen3 files give a context of 40960, and the vendor documents YaRN at factor 4 over 32768, which `--yarn 4 --yarn-original-ctx 32k` gives, a context of 131072.
 HF reads such a config with `max_position_embeddings` 131072; transformers versions that recompute the factor as `max_position_embeddings / original_max_position_embeddings` read the vendor's 40960 as factor 1.25.
 A file's `rope.scaling.attn_factor`, `yarn_ext_factor`, `yarn_attn_factor` and `yarn_log_multiplier`, whose meaning differs between writers, are refused by name.
@@ -863,6 +920,7 @@ Prefill and decode can favor different counts.
 Measure the chosen model and hardware; the matched thread-scaling tables in ASSETS record the tested cases.
 An omitted or zero `-tb` uses the resolved decode count.
 After every prefill, the runtime restores that count, including automatic selection and follow-up chat turns.
+
 `--verbose` reports each phase's actual count on stderr.
 `bench` without `--model` prints its resolved count on stdout.
 Perplexity uses the batch count for batched scoring and the decode count with `--per-token`, which refuses `-tb`; its `--verbose` output reports the selected phase and actual count on stderr.
@@ -881,6 +939,7 @@ On a GPU backend these flags retain their CPU-worker meaning; they do not select
 `--device vulkan:N` runs the model on Vulkan device `N`, counted as the loader lists them, in a build configured with `-DLLMX_HAS_BACKEND_VULKAN=ON` (`docs/VULKAN.md`); a build without it says so rather than falling back.
 `--device rocm:N` runs it on HIP device `N`, as the ROCm runtime numbers them, in a Linux build configured with `-DLLMX_HAS_BACKEND_ROCM=ON` (`docs/ROCM.md`); a build without it, or a machine without the ROCm runtime or the device, says so the same way.
 `--device cuda:N` runs it on CUDA device `N`, the driver's ordinal, in a Linux build configured with `-DLLMX_HAS_BACKEND_CUDA=ON` (`docs/CUDA.md`), which is in development: the suite's synthetic dense qwen3 models ran on an RTX 3060 at `--dtype f32` within the HF bounds, and no released model, other dtype or qwen35 model has run on CUDA yet.
+
 The ROCm backend reads F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, IQ4_NL, MXFP4, NVFP4, Q2_K, Q3_K, IQ4_XS, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S, IQ1_M, TQ1_0, TQ2_0, Q1_0 and Q2_0 weights, and every other weight type is refused as the model loads.
 `generate`, `chat`, `logits`, `perplexity`, `serve` and `bench` take the flag.
 A model whose layers need an op the device's backend lacks is refused as it loads, naming the op; every op the `qwen3` and `qwen35` files need runs on a Vulkan device, and every op the text architectures need runs on a ROCm device but `mixed_experts`, which a routed layer whose gate and up differ in type needs and Vulkan lacks too; the image encoder's ops run on both, so `--mmproj` takes either.
@@ -893,7 +952,10 @@ Each device's layers are fitted to the memory it reports free, counting its laye
 Devices that hold weights in their own memory share the layers as evenly as that allows; the CPU, which reads its weights in place, from the mapped file or with `--load-mode direct` from its own copy, takes only the layers the others cannot hold.
 A model that does not fit is refused: the fit names the model's layer count, and with `--layer-shares` the error names the device, the layers it was given, the memory they need and the memory it has free.
 `--verbose` prints what each device was given: its layers, its weight memory, its cache, and its activations and scratch.
-The weight memory is the fit's estimate, not a measurement and not the file's bytes: each tensor as the device allocates it, rounded up to its allocation unit, so a small model's figure on a GPU can be well above its file; a tied embedding and head table counts on both the first and the last device of a layer split, which each hold a copy; and a device that reads its weights in place, such as the CPU, counts only what it copies.
+
+The weight memory is the fit's estimate, not a measurement and not the file's bytes: each tensor as the device allocates it, rounded up to its allocation unit, so a small model's figure on a GPU can be well above its file.
+A tied embedding and head table counts on both the first and the last device of a layer split, which each hold a copy.
+A device that reads its weights in place, such as the CPU, counts only what it copies.
 A tensor group's line gives each figure per member.
 The CPU reports what the process can still take of the host's memory: the host's available memory, or less where a container's cgroup or a job object's memory limit leaves less; the loader's "available memory" below is the same figure.
 
@@ -905,6 +967,7 @@ The CPU reports what the process can still take of the host's memory: the host's
 `--layer-shares A,B,...` overrides the fit with each device's proportion of the layers, one whole number per listed device: `1,1` halves the layers, `3,1` gives the first device three quarters; the fit is still checked.
 A device may be listed once.
 Expert offload (`--n-cpu-moe`, `--cpu-moe`) works over a list too (Expert offload, below), and is refused where the CPU is one of several listed devices.
+
 `bench` without `--model` measures the first device listed.
 `--profile` takes Vulkan, ROCm and CUDA devices, one or a list, and is refused where a listed device is the CPU.
 Every command that takes `--device` takes a list.
@@ -969,6 +1032,7 @@ Every command that runs a model takes `--load-mode`, which says how the weights 
 - `auto` (the default) fits and constructs the model before streaming the weights a device copies, so a placement that does not fit fails before those reads.
   Weight storage is reserved at construction; execution scratch and physical KV backing grow as needed.
   The loader reads copied weights in large reads, in file order, on up to eight reader threads while earlier uploads proceed.
+
   The reads go through the operating system's file cache, so a model loaded again is served from it while the host has room; when the weights a device copies are more than the host's available memory, and the file system takes direct reads, they go around the cache.
   They also go around it from ZFS records of 8 KiB or less when the load is larger than the most ZFS caches (`c_max` of its arcstats), since the way through the cache then costs more than the disk's read and no later load finds the files there; a smaller load goes through the cache, which the next one is read from.
   Every other file system is read as before.
@@ -983,7 +1047,9 @@ Every command that runs a model takes `--load-mode`, which says how the weights 
   Warm, `auto`'s mapping is faster (about 2.3 s against 6.1), and `direct`'s copy is the process's own memory, which the host cannot reclaim or share with another process as it can a mapped file's pages.
 
 All three give the same model, bit for bit.
-With `--verbose`, and always with `bench --model`, a line after the split's plan gives the mode and where the load's time went: building the model, and for a streamed load the files read through the cache and around it, the reads, the uploads, the bytes the devices copied straight out of the reads where they can read host memory in place, and the uploads' waits for a read; a second line gives the lookup tables read into host memory and how long that took beside the weights.
+With `--verbose`, and always with `bench --model`, a line after the split's plan gives the mode and where the load's time went.
+That is building the model, and for a streamed load the files read through the cache and around it, the reads, the uploads, the bytes the devices copied straight out of the reads where they can read host memory in place, and the uploads' waits for a read.
+A second line gives the lookup tables read into host memory and how long that took beside the weights.
 
 ## Bounded lookup tables (`--lookup-storage`)
 
@@ -991,7 +1057,12 @@ Every model command accepts `--lookup-storage auto|device|file|host` for the imm
 `device` keeps the whole table on the devices that run its layers; where it fits only with less KV room the KV budget is cut to fit, and where it does not fit at all the load is refused.
 `file` reads each pass's rows from the model file on the table's own reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped`, and direct reads in `direct`.
 `auto` holds the table in host memory, as `host` does, where the host's free memory less `--host-cache-bytes` and a tenth kept free holds it; otherwise it keeps the table on the devices where it fits beside the fitted KV budget, and otherwise reads it from the file.
-On Windows `auto` also counts the system commit, the commit limit less the commit charge: the AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more, so a table in host memory or on the devices is taken only where that room holds the split's host memory, `--host-cache-bytes` and every device allocation beside the table, and a table that does not fit it is read from its file, which takes no commit; the load line says so in parentheses.
+
+On Windows `auto` also counts the system commit, the commit limit less the commit charge.
+The AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more.
+So a table in host memory or on the devices is taken only where that room holds the split's host memory, `--host-cache-bytes` and every device allocation beside the table.
+A table that does not fit it is read from its file, which takes no commit; the load line says so in parentheses.
+
 `host` holds the whole table in ordinary host memory, read from the file once at load and counted against the host's free memory, and copies each pass's rows from it to the devices as `file` does from the file, so the devices keep their memory for weights and KV and no row is read from the file after the load.
 A host without room for the table refuses the load, naming the storage.
 How `auto` chooses, what each storage costs, a tensor group's copies and the hot rows a table read from its file keeps are in [QWEN38-FLASH](QWEN38-FLASH.md) (Lookup storage on the command line).
@@ -1031,7 +1102,9 @@ A draft model beside the model (`--drafter`) keeps its own.
 Both give the same bits; a fallback other than a shape the set leaves to the generic kernels is reported once on stderr (`docs/src/backends-rocm.md`).
 
 `--numerics exact|relaxed` (default `exact`): `exact` keeps the reference sum order bit for bit on every model.
-`relaxed` enables reordered prompt tiles, each with its own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80), Inkling attention lanes in another F32 sum order, which have no frozen budget, and on an R9700 under Vulkan the routed Q4_K experts' and every Q6_K matrix's f16 prompts on the matrix unit, which round their inputs to binary16 (`docs/PRECISION.md`, section 9b).
+`relaxed` enables reordered prompt tiles, each with its own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80).
+It also enables Inkling attention lanes in another F32 sum order, which have no frozen budget.
+On an R9700 under Vulkan it also runs the routed Q4_K experts' and every Q6_K matrix's f16 prompts on the matrix unit, which round their inputs to binary16 (`docs/PRECISION.md`, section 9b).
 The disk cache keeps the entries of the two modes apart on a device that has both.
 
 ## MXFP4 files
@@ -1040,6 +1113,7 @@ MXFP4 GGUF matrices are read-only and execute through the ordinary model command
 `quantize` still writes only Q8_0 and Q4_0.
 On Vulkan, F16 uses integer rows and, on integer-tile device profiles, eligible dense integer prompts.
 Other products use the documented wider F32 path; explicit F32 uses F32 inputs, and BF16 uses rounded inputs.
+
 Existing range repair remains.
 A device missing the required properties refuses the type before loading; format support does not silently select another device.
 [PRECISION](PRECISION.md) describes the arithmetic contract, and [STATUS](STATUS.md) records the measured performance and any open reference-speed cells.
@@ -1078,12 +1152,17 @@ A prompt of `--input-len N` is the word "the" and random words from a fixed list
 The prompt lengths come from the seed alone, before any prompt is built, so the n-th request of every level and round has the same length, whatever the server under test counts; the words come from the seed and the level and round.
 The same seed gives the same prompts, so a second run against a server that kept the first run's prefixes can reuse them; the `reused` column shows it, and another `--seed` avoids it.
 A prompt's length counts every token the server reads, a start token it adds included.
+
 Where the server has a tokenize route (`POST /tokenize`, or `POST /v1/tokenize` as `llmx serve` has) each prompt is counted there and trimmed or extended to its length, and a line below the table lists any prompt that cannot reach it; otherwise two one-token requests on the word list, once and twice, show whether every word is one token, and when it is a prompt's length is exact by construction.
 Where the replies report their prompt tokens (`usage` on `--api openai`, `tokens_evaluated` on `--api completion`) a line below the table lists any that miss their target.
 `--output-len` asks every route to ignore the end of text, which llmx's routes do (`ignore_eos`), so there every reply has its length; a server that does not honour `ignore_eos` can still end a reply at the model's end of text, and the `short` column counts such replies.
 
-One row per level: the first eight columns are the tool's earlier table (output tokens per second, requests per second, time to first token and inter-token latency at the median and the 99th percentile), then prompt and output tokens per second (`all tok/s`), time to first token at the mean and the 90th percentile, time per output token after the first (`tpot`, per request (end - first token) / (tokens - 1), the end being the reply's last event) at the mean, median and 99th percentile, end-to-end latency to the reply's last event at the median and 99th percentile, the mean prompt and output tokens, the counts (completed, failed and short) and the mean prompt tokens a request reused from the server's prefix cache.
+One row per level: the first eight columns are the tool's earlier table (output tokens per second, requests per second, time to first token and inter-token latency at the median and the 99th percentile).
+Then come prompt and output tokens per second (`all tok/s`), and time to first token at the mean and the 90th percentile.
+Then time per output token after the first (`tpot`, per request (end - first token) / (tokens - 1), the end being the reply's last event) at the mean, median and 99th percentile.
+Then end-to-end latency to the reply's last event at the median and 99th percentile, the mean prompt and output tokens, the counts (completed, failed and short) and the mean prompt tokens a request reused from the server's prefix cache.
 Figures are over the completed requests, from a level's first send to its last reply's end; time to first token counts from before the connection is opened.
+
 A reply's tokens are the count it reports where it reports one, so an event of several tokens counts them all and an event holding only the rest of a character split across tokens counts none.
 A request fails on an HTTP error, a refused or dropped connection, an error event, a stream that ends before its last event, or either timeout; each failure is counted and its reason listed below the table, for every round of a closed level, the ones the table does not show included.
 Reused tokens are read from the replies (`timings.cache_n`) or, on the native route, from the difference of `/v1/health`'s `reuse.since_start.tokens` around the level.

@@ -257,6 +257,12 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** both components with numpy blocked (skip lines, rc 0), with numpy (unchanged checks), and with numpy blocked under `--require-tools` (fail); `docs` and `dead-code`. Tests only, so no inference gate.
 
+## CLI and API paragraphs split (2026-12-16, branch docs/cli-api-paragraphs on main 441af4713, issue 1360)
+
+- **Goal:** The structure review's SUPPORT-3: the 45 paragraphs in 26 sections of `docs/CLI.md` and `docs/API.md` that `tests/data/known_findings.txt` let past the docs component's `paragraph` check.
+- **Done:** each is split into paragraphs of at most 6 sentences, and every line over 400 characters is rewritten as shorter sentences with the same facts, flags, numbers and links; the 26 `paragraph` lines leave `tests/data/known_findings.txt`.
+- **Gates:** docs and tests data only: the `docs` and `dead-code` components; lands by fast-forward.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

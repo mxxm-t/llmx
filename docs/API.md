@@ -119,6 +119,7 @@ Both run on the connection's thread without the scheduler, so they answer while 
 `text` is tokenized as it is, with no template, and the text of a special token reads as that token.
 `messages` are rendered as `/v1/chat` renders them, so the ids are what a chat request reads.
 Each image is counted by the rows its size gives and is not encoded.
+
 `add_special` is not read.
 A text past what a request may hold is counted, not refused.
 400 for: a body that is not a JSON object; `text` that is not a string; `text` with `messages`, or neither; a text the tokenizer cannot encode; a token id that is not in the vocabulary.
@@ -376,6 +377,7 @@ A streamed chunk carries its own token's.
 `/v1/chat` and `/v1/chat/completions` take `tools`: function tools, `[{"type": "function", "function": {"name": string, "description": string, "parameters": object}}]`.
 `tool_choice` is `"auto"` (the default), which gives the tools to the template, or `"none"`, the request without tools.
 `parallel_tool_calls` false ends a reply at its first call's close: one call on chat completions, and on `/v1/chat` the text up to the token that closes the call, with `finish` `stop`.
+
 On chat completions the calls come as `message.tool_calls` (`[{"id": "call_...", "type": "function", "function": {"name", "arguments"}}]`, `arguments` JSON text) with `finish_reason` `tool_calls`; a stream gives `delta.tool_calls` pieces, a call's first with `index`, `id`, `type` and name, the later with `index` and more of `arguments`.
 The calls are read in the format the template writes; a block that does not open as a call stays in the content.
 Refused with 400: `tool_choice` `"required"`, one naming a function, or any value but `"auto"` and `"none"`; `parallel_tool_calls` that is not a boolean; tools not in the form above; `function.strict` true; tools for a template that writes no tool calls.
@@ -406,10 +408,18 @@ The server has no TLS; put a reverse proxy in front of one that faces a network.
 ## What the routes do
 
 On the last two an absent `max_tokens`, or `-1`, means no cap, as the standard has it: the reply runs to the model's end of text or to what the request may hold.
-Such a request reserves its prompt and grows its reservation as it generates, so uncapped requests run side by side; when the KV pool runs out, cached prefixes are dropped first, then uncapped requests admitted after the one that must grow are paused, the latest first, and each resumes from its history once there is room, taking its cache back whole if nothing needed it meanwhile and otherwise recomputing what it lost the way it was first computed, so its reply is the one it gives never paused.
-Room goes by first admission: a request that still cannot grow waits a pass with its cache as it is rather than pausing itself, paused requests resume oldest first and do not count against `--max-queue`, and new requests are admitted once none paused for another's growth is left; uncapped requests that share the last room in turns stand in one line with the queue, so a new request is admitted at the next change of turn if it fits.
+Such a request reserves its prompt and grows its reservation as it generates, so uncapped requests run side by side.
+When the KV pool runs out, cached prefixes are dropped first, then uncapped requests admitted after the one that must grow are paused, the latest first.
+Each resumes from its history once there is room, taking its cache back whole if nothing needed it meanwhile and otherwise recomputing what it lost the way it was first computed, so its reply is the one it gives never paused.
+
+Room goes by first admission: a request that still cannot grow waits a pass with its cache as it is rather than pausing itself.
+Paused requests resume oldest first and do not count against `--max-queue`, and new requests are admitted once none paused for another's growth is left.
+Uncapped requests that share the last room in turns stand in one line with the queue, so a new request is admitted at the next change of turn if it fits.
 A capped request reserves its whole reach up front and is never paused.
-The compatible routes also return a `timings` object beside `usage`, in the fields clients that display speed read: `prompt_n` and `cache_n` (prompt tokens prefilled and reused), `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_second`, `queued_ms` and `prepared_ms`, the time from reading the request to its submission (the chat template's render, the tokenizer and a cut under `--context-overflow shift`), and the request's passes: `steps` without drafts, `verifies` with the drafts they fed and kept (`drafted`, `kept`) and `pass_ms`, the mean time between its passes after the first token.
+
+The compatible routes also return a `timings` object beside `usage`, in the fields clients that display speed read: `prompt_n` and `cache_n` (prompt tokens prefilled and reused), `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_second`, `queued_ms` and `prepared_ms`.
+`prepared_ms` is the time from reading the request to its submission (the chat template's render, the tokenizer and a cut under `--context-overflow shift`).
+The object also gives the request's passes: `steps` without drafts, `verifies` with the drafts they fed and kept (`drafted`, `kept`) and `pass_ms`, the mean time between its passes after the first token.
 Each finished request logs one line on stderr, whose time to first token counts from the request's reading, its parts preparing and queued given before it, and which gives the same passes after its rate (docs/SERVER.md, The request line).
 The native routes keep a default of 64.
 A `seed` of `-1`, which clients send for a random one, is taken on these two routes as no seed and sampled as a request without one is; the native routes refuse it as any other seed below 0.
@@ -417,48 +427,75 @@ A `seed` of `-1`, which clients send for a random one, is taken on these two rou
 The last two are the shape the OpenAI clients speak, so a UI, an SDK or a script written for any such server connects to `llmx serve` unchanged: it lists `/v1/models`, sends the `id` it finds there as the model and streams `/v1/chat/completions`.
 Streamed, each `data:` line is a chunk whose first delta carries the role, the last carries `finish_reason` (`stop` for the end of text or a stop string, `length` for the token limit), a usage chunk follows when asked for, then `data: [DONE]`.
 A message's content is a string or an array of `{"type": "text", "text"}` and `{"type": "image_url", "image_url": {"url"}}` parts, or null or left out in an assistant message that carries `tool_calls`, which renders as an empty content beside its calls (docs/SERVER.md, Tool calls); other parts are refused with 400 in the clients' error shape, `{"error": {"message", "type"}}`.
-An image is read on `/v1/chat` and `/v1/chat/completions`, and counted by `/v1/tokenize`, by a server started with `--mmproj` (docs/VISION.md, section 6): its URL must be a `data:` URL of `image/png` or `image/jpeg` in strict base64, at most 20 MiB decoded, the format taken from the first bytes; `http`, `https` and `file` URLs are not fetched, and `image_url.detail` other than absent or `auto` is refused, since `--image-max-tokens` bounds the tokens of each resized image.
+
+An image is read on `/v1/chat` and `/v1/chat/completions`, and counted by `/v1/tokenize`, by a server started with `--mmproj` (docs/VISION.md, section 6).
+Its URL must be a `data:` URL of `image/png` or `image/jpeg` in strict base64, at most 20 MiB decoded, the format taken from the first bytes.
+`http`, `https` and `file` URLs are not fetched, and `image_url.detail` other than absent or `auto` is refused, since `--image-max-tokens` bounds the tokens of each resized image.
 A request's images must fit what a request may hold in tokens: when their count at the fewest tokens an image takes passes it, or their tokens pass it as they are decoded, the request is refused with 413 and the numbers before the rest are decoded.
-Each image is decoded, resized and hashed on the request's connection and encoded by the scheduler where a pass reads it, the times logged, and its rows take the place of its pad token as the CLI's `--image` places them, so a request gives the ids and log-probabilities the same prompt gives alone; a follow-up turn of the same image reuses the history past it, and another image, even of the same size, reuses nothing from its first row on.
+
+Each image is decoded, resized and hashed on the request's connection and encoded by the scheduler where a pass reads it, the times logged.
+Its rows take the place of its pad token as the CLI's `--image` places them, so a request gives the ids and log-probabilities the same prompt gives alone.
+A follow-up turn of the same image reuses the history past it, and another image, even of the same size, reuses nothing from its first row on.
 A cut under `--context-overflow shift` drops a message with its images.
+
 The role `developer` is rendered as `system`.
 Both chat routes take `tools`, function tools as the compatible API declares them (`{"type": "function", "function": {"name", "description", "parameters"}}`), and `tool_choice`, `"auto"` by default, which gives the tools to the model's chat template, or `"none"`, which is the request without them.
-On `/v1/chat/completions` a reply's tool calls come as `tool_calls`, `[{"id", "type": "function", "function": {"name", "arguments"}}]`, the arguments a JSON text, with a null `content` where the reply has no text and `finish_reason` `tool_calls`; a stream gives them as `delta.tool_calls` pieces, a call's first with its `index`, `id` and name, the later ones with its `index` and more of its arguments.
+On `/v1/chat/completions` a reply's tool calls come as `tool_calls`, `[{"id", "type": "function", "function": {"name", "arguments"}}]`, the arguments a JSON text, with a null `content` where the reply has no text and `finish_reason` `tool_calls`.
+A stream gives them as `delta.tool_calls` pieces, a call's first with its `index`, `id` and name, the later ones with its `index` and more of its arguments.
 `/v1/chat` keeps the reply's text whole, the calls in it as the model wrote them.
-The calls are read in the format the template writes, a JSON object or a function with its parameters in `<tool_call>` (the Qwen2.5 and Qwen3 templates, and the Qwen3-Coder and Qwen 3.5 to 3.8 ones) a JSON object in a call segment after `<|content_invoke_tool_json|>` (Inkling-2-Mini's, whose reasoning segments are the reasoning), or DeepSeek's DSML calls block, one block of invokes with a parameter per argument (DeepSeek-V4.1-Flash-1214's), and a block that does not open as a call stays in the content as written.
+
+The calls are read in the format the template writes: a JSON object or a function with its parameters in `<tool_call>` (the Qwen2.5 and Qwen3 templates, and the Qwen3-Coder and Qwen 3.5 to 3.8 ones).
+Inkling-2-Mini's template writes a JSON object in a call segment after `<|content_invoke_tool_json|>`, and its reasoning segments are the reasoning.
+DeepSeek-V4.1-Flash-1214's writes DeepSeek's DSML calls block, one block of invokes with a parameter per argument.
+A block that does not open as a call stays in the content as written.
 `parallel_tool_calls` false ends a reply at its first call's close, on both chat routes: one call on `/v1/chat/completions`, and on `/v1/chat` the text up to the token that closes it, with `finish` `stop`.
 Refused with 400: `tool_choice` `"required"` or naming a function (they need constrained decoding), `function.strict` true, tools in another form, and tools for a model whose template writes no tool calls.
+
 On both chat routes an assistant message may carry its reasoning in `reasoning_content`, a string or null.
 An assistant message may carry the calls it made as the compatible chat API writes them, `tool_calls`: `[{"id", "type": "function", "function": {"name", "arguments"}}]`, its content then null or absent if it has none, and any message a `name` and a tool result the `tool_call_id` it answers, so a client's conversation after tool calls is answered rather than refused.
 Arguments given as JSON text that holds an object reach the template as that object, as the newer Qwen templates need them, and any other text as itself; a call in another form, `tool_calls` on another role, and a `tool_call_id` or `name` that is not a string are refused with 400.
+
 A message with a `reasoning_content` string is taken as sent.
 An assistant message without one, or with null, is kept as `chat` keeps its own replies: under a template that reads `reasoning_content` and does not split a reply at `</think>` itself, such as the Qwen 3.8 ones, the text after its last `</think>` becomes the content and the reasoning before it `reasoning_content`, and under every other template it is rendered whole, as sent.
 So a conversation renders as it does in `chat`, and a model sees earlier reasoning as its template expects it whether a client sends it inline or in `reasoning_content`.
 A conversation the model's template raises on, such as one without a user message for the Qwen 3.5 templates, is refused with 400 and the template's message.
-`/v1/chat/completions` gives a reply's reasoning apart from its answer, as reasoning models' replies are shown: when the template leaves the reply inside an open `<think>`, as the Qwen 3.5 templates do, or the reply opens one itself, as Qwen3's do, the text up to the first `</think>` is `reasoning_content` and the rest `content`, whole and in each streamed delta; a reply cut off while it reasons is all `reasoning_content`, and one that opens no `<think>` is all `content`, as written.
+
+`/v1/chat/completions` gives a reply's reasoning apart from its answer, as reasoning models' replies are shown.
+When the template leaves the reply inside an open `<think>`, as the Qwen 3.5 templates do, or the reply opens one itself, as Qwen3's do, the text up to the first `</think>` is `reasoning_content` and the rest `content`, whole and in each streamed delta.
+A reply cut off while it reasons is all `reasoning_content`, and one that opens no `<think>` is all `content`, as written.
 `/v1/chat` keeps the text whole.
 While idle the server reads such a reply again for the next turn as its client sends it back: with its `reasoning_content` unless the conversation's assistant turns all came back without one, so under a template that renders earlier reasoning, as the Qwen 3.8 one does, a client that leaves the reasoning out reads its first reply's content again once.
-`chat_template_kwargs`, an object of booleans, numbers, strings or null, sets template variables on the chat routes and `/v1/tokenize`, a number written whole as an int and any other as a float, as transformers passes them (a whole number of 2^53 or more is refused with 400): `{"enable_thinking": false}` makes the Qwen templates close the `<think>` in the prompt, so the model answers without reasoning.
+
+`chat_template_kwargs`, an object of booleans, numbers, strings or null, sets template variables on the chat routes and `/v1/tokenize`, a number written whole as an int and any other as a float, as transformers passes them.
+A whole number of 2^53 or more is refused with 400.
+`{"enable_thinking": false}` makes the Qwen templates close the `<think>` in the prompt, so the model answers without reasoning.
 A name the render sets itself (`messages`, `tools`, `documents`, `add_generation_prompt`, `bos_token`, `eos_token`) is refused with 400.
+
 `reasoning_effort`, a string, on the chat routes and `/v1/tokenize` sets the template variable of that name as `chat_template_kwargs` would: the Qwen 3.8 templates take `xhigh` (their default), `medium` and `low` and refuse any other value with their own message.
 The Qwen4 template takes `xhigh`, `high` (its default), `low` and `off` and refuses any other value, `medium` among them, with its own message, as it does in HF.
 It is refused with 400 where the model's chat template reads no reasoning effort, and where `chat_template_kwargs` gives `reasoning_effort` another value.
 A model whose template the renderer refuses is refused as `serve` starts, before it serves.
+
 A stream whose pass fails ends with one `data:` event holding the error in that shape, without `data: [DONE]`, since its 200 head has gone out.
 The native routes carry what the shape cannot: token ids and the `eos` finish.
+
 A sampling field takes the range the CLI's flag for it takes, and a value outside is refused with 400 (API, Sampling fields).
 `presence_penalty` and `frequency_penalty` are the compatible APIs' additive penalties and `penalty` is llmx's multiplicative one, and they combine (`--presence-penalty` above gives the order).
 A request that leaves a sampling field out gets llmx's default, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95 where the API's `top_p` is 1 and it has no `top_k`, so a request that sends none of them samples more conservatively than the API would; send `temperature`, `top_p` and `top_k: 0` to sample the full distribution.
 The compatible routes also take a `top_k` of -1, which clients send for no top-k, as 0, which keeps every token.
+
 `ignore_eos`, on every route, makes a reply end only at its limit: the model's end-of-text token is taken out of every draw, greedy included, so the reply runs to `max_tokens`, or uncapped on the compatible routes to what the request may hold, unless a stop text ends it first.
 The token does not exist for the draw: the penalty cannot bring it back, and `top_k` and `top_p` count only the other tokens.
 It is `false` by default, a value other than `true` or `false` is refused with 400, and a request gives the ids `generate --ignore-eos` gives with the same settings.
+
 The compatible replies carry the reused-prefix count as `timings.cache_n` and as `usage.prompt_tokens_details.cached_tokens`.
 A stop text ends the reply and, on the compatible routes, is left out of it, whole and streamed: the end of the text so far that could still become a stop text is held back until the next token shows whether it does, so a stream lags by at most the stop text's length and the text sent is never taken back.
 A token's logprobs and a completions `text_offset` still describe the tokens sampled, the stop text's included.
 `/v1/generate` and `/v1/chat` keep the stop text in the reply, as `generate` prints it.
 
-The compatible routes refuse with 400, in the clients' error shape and naming the field, a request whose field llmx cannot honour, rather than ignoring it: on `/v1/completions` `tools` other than an empty list and `tool_choice` other than `"none"`, on the chat routes what tool calling cannot honour (below), `response_format` other than `{"type": "text"}`, `logit_bias` other than an empty object, `best_of` other than 1, `echo` true, `suffix`, `reasoning_effort` on `/v1/completions`, `n` other than 1, and a `prompt` array of more than one entry on `/v1/completions`.
+The compatible routes refuse with 400, in the clients' error shape and naming the field, a request whose field llmx cannot honour, rather than ignoring it.
+These are, on `/v1/completions`, `tools` other than an empty list and `tool_choice` other than `"none"`, and on the chat routes what tool calling cannot honour (below).
+Also refused are `response_format` other than `{"type": "text"}`, `logit_bias` other than an empty object, `best_of` other than 1, `echo` true, `suffix`, `reasoning_effort` on `/v1/completions`, `n` other than 1, and a `prompt` array of more than one entry on `/v1/completions`.
 A field with a harmless default is accepted and ignored: `user`, `metadata`, `store`, `service_tier`, `parallel_tool_calls` on `/v1/completions`, `model` and `stream_options` other than `include_usage`.
 
 Every generating route gives log-probabilities when asked, at most 20 of the most likely tokens a position: `"logprobs": true` with `"top_logprobs": k` on `/v1/generate`, `/v1/chat` and `/v1/chat/completions`, and `"logprobs": k` on `/v1/completions`, as the compatible APIs take them.

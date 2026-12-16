@@ -71,29 +71,3 @@ linked-test-only | src/backends/device_profile.hpp | backend::sparse_few_heads(b
 linked-test-only | src/backends/device_profile.hpp | backend::sparse_few_two(backend::DeviceCaps const&, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) | 1 | the few-row sparse pair's two-launch choice, as sparse_few_heads
 linked-test-only | src/backends/device_profile.hpp | backend::DeviceProfile::exact_on_columns(unsigned long) const | 1 | whether the profile puts an exact F16 or BF16 product's rows on the column build, which the GPU core of the ROCm and CUDA products calls and twin_checks.hpp reads; a linked build without either sees only the tests
 linked-test-only | src/core/notes.hpp | core::note_detail(char const*, ...) | 1 | the note written only under --verbose, which the tensor groups of the GPU core in the ROCm and CUDA products write and cli-output reads; a linked build without either sees only the tests
-paragraph | docs/API.md | Tool calls | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/API.md | What the routes do | 3 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/API.md | `POST /v1/tokenize` and `POST /v1/detokenize` | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Bounded lookup tables (`--lookup-storage`) | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Device selection (`--device`) | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Global conventions | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Interactive console output | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Kernels and numerics (`--kernels`, `--numerics`) | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | MXFP4 files | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Precision | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Reading the weights (`--load-mode`) | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Rope scaling | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Serving load (`tools/server_load.py`) | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Several devices (`--device A,B,...`, `--layer-shares`) | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | Threads: generation vs prefill | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx --version` | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx bench` | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx bench` with a model | 3 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx chat` | 3 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx dequantize` | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx generate` | 4 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx logits` | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx perplexity` | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx pull` | 3 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx route-profile` | 1 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it
-paragraph | docs/CLI.md | `llmx serve` | 2 | a paragraph the CLI trim left; it goes when its section is split into short paragraphs or moved to the doc that owns it

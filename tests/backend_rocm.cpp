@@ -5025,6 +5025,25 @@ void hc_grids() {
 decltype(HipFn::hipModuleLoadData) real_load = nullptr;
 hipError_t refuse_tile(hipModule_t* m, const void* image) { return image == tile_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
 
+// The gfx906 set's Q4_K module, null in a build without it, as the backend takes it.
+#if defined(LLMX_ROCM_SET_MODULE)
+extern "C" const unsigned char llmx_rocm_gfx906set_module[];
+constexpr const unsigned char* set_module = llmx_rocm_gfx906set_module;
+#else
+constexpr const unsigned char* set_module = nullptr;
+#endif
+hipError_t refuse_set(hipModule_t* m, const void* image) { return image == set_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
+
+// The routed Q8_0 short and pair kernels are the dot module's, so a gfx906 backend whose set module is refused, as on Windows or under xnack, takes them with the same launches.
+void routed_q8_without_set() {
+    real_load = hip().hipModuleLoadData;
+    hip().hipModuleLoadData = refuse_set;
+    BackendPtr bare = make_rocm_backend(used[0]);
+    hip().hipModuleLoadData = real_load;
+    short_q8_down(*bare);
+    paired_q8_experts(*bare);
+}
+
 // llmx_attention_tile256_gfx906 against its twin on one device: a backend whose tile module is refused takes llmx_attention_tile256_h, with the assembly's bits.
 // A NaN meets a NaN of any sign and payload (docs/PRECISION.md), which only the case with an infinite key, a NaN value and an infinite value may give.
 void tile_twin(Backend& g) {
@@ -10192,6 +10211,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "set") {
             set_tile(*g);
             short_q8_down(*g);
+            routed_q8_without_set();
             paired_q8_experts(*g);
             skew_q8_down(*g);
             std::cout << (failures ? "backend-rocm set: FAIL\n" : "backend-rocm set: PASS\n");
@@ -10257,6 +10277,7 @@ int main(int argc, char** argv) {
         mat_tile(*g);
         routed_mat_tile(*g);
         short_q8_down(*g);
+        routed_q8_without_set();
         paired_q8_experts(*g);
         skew_q8_down(*g);
         bits(*g).q8_decode_bits(*g);

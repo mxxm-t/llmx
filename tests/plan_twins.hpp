@@ -849,18 +849,24 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     }
 }
 
-// The rows whose call launches one of their own kernels in place of each, by outputs, rows or the twin the next product reads: dense_columns' chunked builds, the exact column builds, and the held norm's and gate mix's twin builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4"};
+// The rows whose call launches one of their own kernels in place of each, by outputs, rows, input spans or the next product's twin: chunked dense_columns, exact column, held half-block, held norm and gate mix builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4"};
+
+// The ops of the rows a fused step holds, which a call reaches only inside a moe_step row, so that row's launches include theirs.
+inline const std::set<std::string> kStepInner = {"moe_route", "moe_up", "moe_down", "moe_grouped", "expert_slots"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
 // A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.
 inline void counted_ran(const std::map<std::string, size_t>& rules, const std::map<std::string, size_t>& paths, const twin_checks::Require& require, const std::string& what) {
     const std::string terms = "_terms";
     for (const auto& [id, n] : rules) {
-        const bool one_of = kOneKernelACall.count(id) != 0;
+        const bool one_of = kOneKernelACall.count(id) != 0, step = id.rfind("moe_step:", 0) == 0;
         std::map<std::string, size_t> forms;   // launches by kernel, a _terms build's beside its kernel's
-        for (auto at = paths.lower_bound(id + " "); at != paths.end() && at->first.rfind(id + " ", 0) == 0; ++at) {
-            std::string k = at->first.substr(id.size() + 1);
+        for (auto at = paths.begin(); at != paths.end(); ++at) {
+            const size_t space = at->first.find(' ');
+            const std::string row = at->first.substr(0, space);
+            if (space == std::string::npos || (row != id && !(step && kStepInner.count(row.substr(0, row.find(':')))))) continue;
+            std::string k = at->first.substr(space + 1);
             if (k.size() > terms.size() && k.compare(k.size() - terms.size(), terms.size(), terms) == 0) k.resize(k.size() - terms.size());
             forms[k] += at->second;
         }

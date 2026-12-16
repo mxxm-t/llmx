@@ -1,6 +1,5 @@
 #pragma once
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -12,7 +11,7 @@ namespace backend {
 namespace detail {
 
 class PrefillPlacement {
-    std::array<uintptr_t, 6> targets_{};
+    uintptr_t one_per_core_ = 0;
 #if defined(_WIN32)
     struct Participant {
         DWORD_PTR old = 0;
@@ -20,12 +19,13 @@ class PrefillPlacement {
         bool changed = false;
         bool verified = false;
     };
-    std::array<Participant, 6> participants_{};
+    std::vector<Participant> participants_;
 #endif
 public:
-    explicit PrefillPlacement(bool enabled) {
+    // Gives `workers` participants one mask of one logical processor per allowed core: no two share a core, and the scheduler still picks which cores they run on.
+    explicit PrefillPlacement(int workers) {
 #if defined(_WIN32)
-        if (!enabled || GetActiveProcessorGroupCount() != 1) return;
+        if (workers < 2 || GetActiveProcessorGroupCount() != 1) return;
         const auto affinity = core::group_affinity();
         if (!affinity || (affinity->allowed & ~affinity->system)) return;
         const DWORD_PTR allowed = affinity->allowed;
@@ -55,22 +55,23 @@ public:
             if (usable) eligible.push_back(usable & (~usable + 1));
             offset += info->Size;
         }
-        if ((allowed & ~seen) || eligible.size() < targets_.size()) return;
-        std::sort(eligible.begin(), eligible.end());
-        std::copy_n(eligible.begin(), targets_.size(), targets_.begin());
+        if ((allowed & ~seen) || eligible.size() < size_t(workers)) return;
+        for (const uintptr_t bit : eligible) one_per_core_ |= bit;
+        participants_.resize(size_t(workers));
 #else
-        (void)enabled;
+        (void)workers;
 #endif
     }
 
     PrefillPlacement(const PrefillPlacement&) = delete;
     PrefillPlacement& operator=(const PrefillPlacement&) = delete;
 
-    bool enabled() const { return targets_[0] != 0; }
+    bool enabled() const { return one_per_core_ != 0; }
 
     void apply(int worker) {
 #if defined(_WIN32)
-        const uintptr_t target = targets_[size_t(worker)];
+        if (size_t(worker) >= participants_.size()) return;
+        const uintptr_t target = one_per_core_;
         GROUP_AFFINITY before{};
         if (!target || !GetThreadGroupAffinity(GetCurrentThread(), &before) ||
             before.Group != 0 || (target & before.Mask) != target) return;
@@ -89,7 +90,7 @@ public:
 
     bool applied() const {
 #if defined(_WIN32)
-        return std::all_of(participants_.begin(), participants_.end(),
+        return !participants_.empty() && std::all_of(participants_.begin(), participants_.end(),
             [](const Participant& p) { return p.changed && p.verified; });
 #else
         return false;

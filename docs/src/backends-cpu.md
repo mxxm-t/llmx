@@ -226,7 +226,7 @@ independent accumulators. These are preserved design notes, not measurements
 repeated by the CPU interface checkpoint; the original benchmark setup and raw
 samples are not identified by those comments.
 
-`run_prefill` scopes automatic Windows six-worker placement across the complete
+`run_prefill` scopes automatic Windows placement on one logical processor per core across the complete
 prefill body. See [placement](backends-cpu-placement.md) for topology, fallback
 and restoration rules. Nested scopes and effective thread-count changes inside
 a scope are rejected. Same-count configuration remains a no-op; the guard is

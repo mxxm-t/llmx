@@ -129,6 +129,14 @@
 - **Left:** follow-up PR to evaluate replacing file rows in place (0 extra bytes) with decode kernels over the 64-row-interleaved Q8_0 tile layout (split-K for small `nout`, plus `rows=1..127` dense paths).
 - **Gotchas:** `LayerSplit::Stage::other` already includes `DeviceBudget::scratch` (`src/model/layer_split.hpp`), so leftover repack headroom subtracts `weights + cache + other` without adding `scratch` twice. `qwen4exp` is currently the only architecture that marks matrices with `Role::repack = true`.
 
+## CPU prefill placement at any worker count (2026-12-17, branch refactor/cpu-placement-any-count on main 273be7ac9, issue 1358)
+
+- **Goal:** issue 1358 (structure review LOWER-8): the Windows prefill placement follows a rule of the code, not the six workers it was measured at.
+- **Done:** `PrefillPlacement` takes the pool's worker count and, for two or more workers when the allowed cores are at least as many, gives every worker one mask of the first allowed logical processor of every allowed core, in place of pinning each of exactly six workers to a core of its own; `prefill-placement` holds 2, 4 and 6 workers on six synthetic cores of two logical processors each and 1 worker passing through (the failing test commit before this one).
+- **Left:** nothing before landing.
+- **Gotchas:** placement stays off on the default worker count of an SMT machine, which exceeds its physical cores. Pinning each worker to its own core read 3.0% slower at 4 workers on the R9700 box, outside the control's band: the pool's barrier waits on a pinned worker whose core is busy.
+- **Gates:** Windows-specific CPU host code. Timing on the R9700 box (Windows) against main deb35dcc5, a layout control and the pinning variant, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3`, medians of 4 rotated rounds: the prompt reads -0.2% at 4 threads, +0.3% at 6 and +1.8% at 8 against a control at -1.3%, -1.6% and -1.3%, and decode stays inside the control's band; the box has no contention monitor (docs/DEVICE-TUNING.md, Windows prompt placement at any worker count). Windows PC gates at this head: the placement test fails on the test commit 2b667e783 for the stated reason (body not wholly on one allowed mask of one logical per core) and passes here (60 cases, 2940 exact values); CTest 100/100; greedy ids and logits equal to the test commit at 4, 6 and 8 threads (284/284 generated ids and 2464/2464 logits each); CPU suite 114 PASS.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

@@ -229,7 +229,7 @@ public:
         if (prefill_active_) throw std::runtime_error("Nested CPU prefill is unsupported");
         prefill_active_ = true;
         try {
-            detail::PrefillPlacement placement(threads_ == 6);
+            detail::PrefillPlacement placement(threads_);
             auto finish = [&](std::exception_ptr error) {
                 if (placement.needs_restore()) {
                     try { run_parallel([&](int w) { placement.restore(w); }); }

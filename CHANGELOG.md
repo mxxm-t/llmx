@@ -47,6 +47,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm: Qwen4-35B-A3B Q8_0 decodes 8 rows 2.6% faster and serves 4 requests 12.9% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Server admission pins waiting requests' matched cache holders so concurrent promotions evict idle donors first ([Server](docs/src/server.md)).
 - Prompt stream mix, inject and wide group RMSNorm use 16-byte GPU fast paths, speeding Qwen4-35B-A3B prompts by 1.2-2.1% on MI50 ([ROCm](docs/ROCM.md)).
+- Windows keeps prompt workers on separate physical cores at any `--threads` count that fits, not only 6 ([device tuning](docs/DEVICE-TUNING.md)).
 - Vulkan notes once when `--numerics relaxed` changes nothing on a device ([Vulkan](docs/VULKAN.md#selection-and-reporting)).
 - Inkling-2-Mini reads 16k-token prompts 0.8% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-27B Q8_0 decodes 1.7% faster over four MI50s at tensor width 4 ([device tuning](docs/DEVICE-TUNING.md)).

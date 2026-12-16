@@ -926,7 +926,7 @@ After every prefill, the runtime restores that count, including automatic select
 Perplexity uses the batch count for batched scoring and the decode count with `--per-token`, which refuses `-tb`; its `--verbose` output reports the selected phase and actual count on stderr.
 Changing counts recreates the CPU pool.
 
-On supported Windows topology, six-worker prefill automatically places workers on separate physical cores and checks restoration of their original affinity before decode.
+On supported Windows topology, prefill with two or more workers and at least as many physical cores automatically keeps the workers on one logical processor per core, so no two share a core, and checks restoration of their original affinity before decode.
 Other configurations use the normal scheduler.
 See the [placement policy and limits](src/backends-cpu-placement.md).
 

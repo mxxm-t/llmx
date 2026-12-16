@@ -3218,3 +3218,19 @@ A block count in the launch bounds is the smallest change where ptxas has regist
 Not measured: the speed of the three kernels on a card, since no timed cell launched them.
 On main 5bd2f49d9 a day later the spills are `llmx_delta_step_split` sm_120 8/8, `llmx_kv_index_select_coop` sm_100 4/4 and `llmx_attention_rel_tile` sm_100 8/8, and the forms taken give 0 on all 8, the select at 43 to 64 registers.
 On main deb35dcc5 (2026-12-17, toolkit 12.9, default targets, fresh nvcc) `llmx_attention_rel_tile`, rewritten as `attention_rel_tile_group` in between, and `llmx_kv_index_select_coop` spill on no target, so the branch keeps only the split step's recomputation; the spills left there are `llmx_delta_step_split` sm_120, which it removes, and `llmx_kv_index_select` (not `_coop`) sm_80 and sm_120, which it does not.
+
+## Windows prompt placement at any worker count (2026-12-17, refactor/cpu-placement-any-count on 273be7ac9)
+
+The Windows prompt placement ran only at 6 workers, the count it was measured at, and pinned each worker to one logical processor of a core of its own.
+It now runs at any count of two or more workers that the allowed physical cores cover, and every worker takes one shared mask, the first logical processor of every allowed core, so no two workers share a core while the scheduler still picks which core each runs on (docs/src/backends-cpu-placement.md).
+Measured on the R9700 box (Windows, MSVC Release CPU builds of main deb35dcc5, the pinning variant 8b8d75012, a layout control 4f815aa62 and the shared mask 34e3c7274, whose placement code is the change's), `bench --model Qwen3-0.6B-Q8_0.gguf -p 512 -n 128 -r 3` over 4 rotated rounds, medians; the box has no contention monitor, so activity during the runs is unknown.
+
+| Threads | main pp512 (tok/s) | shared mask | pinned | control | main tg128 (tok/s) | shared mask | pinned | control |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 476.5 | 475.7 (-0.2%) | 462.0 (-3.0%) | 470.5 (-1.3%) | 70.99 | 70.53 (-0.6%) | 70.65 (-0.5%) | 69.99 (-1.4%) |
+| 6 | 662.1 | 664.1 (+0.3%) | 648.2 (-2.1%) | 651.7 (-1.6%) | 72.01 | 71.23 (-1.1%) | 70.59 (-2.0%) | 71.57 (-0.6%) |
+| 8 | 854.4 | 869.8 (+1.8%) | 871.5 (+2.0%) | 843.0 (-1.3%) | 72.31 | 72.09 (-0.3%) | 71.77 (-0.7%) | 70.36 (-2.7%) |
+
+Pinning each worker to its own core lost the prompt at 4 workers, every pinned round (452.0 to 463.0) below every main round (469.3 to 481.5): the pool's barrier waits on its slowest worker, and a pinned worker cannot leave a core that other work holds.
+The shared mask keeps the workers off each other's cores and lets them move, and reads level with main at 4 and 6 workers and 1.8% faster at 8; decode runs without placement and moves inside the control's band.
+The default worker count of an SMT machine exceeds its physical cores, so the default is unchanged; the counts that move are the ones `--threads` asks for.

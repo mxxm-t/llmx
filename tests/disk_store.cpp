@@ -559,17 +559,20 @@ int main(int argc, char** argv) {
             } stop{root / "stop"};
             require(std::system(command.c_str()) == 0, "the child holding a lock did not start");
             const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            while (!fs::exists(root / "held")) {
-                require(std::chrono::steady_clock::now() < until, "the child did not lock its directory in 30 seconds");
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
+            // The name is read until it opens whole, since a scanner may hold the renamed file a moment on Windows and an empty name reads as a removed directory.
             std::string held;
-            std::getline(std::ifstream(root / "held"), held);
+            while (held.empty()) {
+                require(std::chrono::steady_clock::now() < until, "the child did not lock its directory in 30 seconds");
+                std::ifstream in(root / "held");
+                if (in) std::getline(in, held);
+                if (held.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            require(fs::exists(fs::u8path(held)), "the child's directory " + held + " is not there before a store starts beside it");
             {
                 server::DiskStore::Options o;
                 o.root = root.u8string();
                 server::DiskStore beside(o, identity(1));
-                require(fs::exists(fs::u8path(held)), "a store's sweep removed a live server's directory");
+                require(fs::exists(fs::u8path(held)), "a store's sweep removed a live server's directory " + held);
             }
             std::ofstream(root / "stop") << "\n";
             const auto gone = std::chrono::steady_clock::now() + std::chrono::seconds(30);

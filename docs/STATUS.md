@@ -91,6 +91,13 @@
 - **Left:** nothing.
 - **Gates:** `Qwen4ExpReferenceHooks` under torch 2.7.1 (CPU, Linux): main 2 errors, the branch 5 of 5; the reference-generator component on the Windows PC; `docs` and `dead-code`. Tests only, so no inference gate.
 
+## disk-store reads the child's directory name whole (2026-12-16, branch fix/disk-store-held-read on main 2c66173e1; issue 1262)
+
+- **Goal:** `disk-store` stops reading an empty directory name as a removed directory, the one way its live-directory case can fail at 7 s with the child's lock held, as it did once on Windows.
+- **Done:** the case reads the child's `held` file until it opens with a name, within the same 30 s, requires the directory before the store starts beside it, and names the path in both failures.
+- **Left:** nothing.
+- **Gates:** `disk-store` repeated on Linux and on the Windows PC; `docs` and `dead-code`. Tests only, so no inference gate.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

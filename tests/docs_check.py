@@ -30,7 +30,7 @@ import kernel_guide
 import release_notes
 import speed_matrix
 
-CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide", "paragraph")
+CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide", "paragraph", "ascii")
 CHANGELOG = "CHANGELOG.md"
 
 
@@ -1104,9 +1104,22 @@ def private_findings(tree, names=PRIVATE_NAMES):
     return found
 
 
+def ascii_findings(tree):
+    """`ascii`: every tracked text file, the evidence under docs/benchmarks and the test data aside, holds ASCII alone (AGENTS.md, Conventions); a character beyond it is a finding per file and character, at each line it is on.
+    The records hold the text files the other checks do not read (kernel sources, scripts, the dashboard, the Dockerfiles)."""
+    found = Findings()
+    for path, text in list(tree.texts.items()) + list(getattr(tree, "records", {}).items()):
+        if path.startswith(("docs/benchmarks/", "tests/data/")) or text.isascii():
+            continue
+        for n, line in enumerate(text.split("\n"), 1):
+            for c in sorted({c for c in line if ord(c) > 127}):
+                found.add("ascii", path, "U+%04X" % ord(c), n, "write it as an escape, such as \\u%04x, or keep it in a fixture under tests/data" % ord(c))
+    return found
+
+
 def all_findings(tree, digests):
     found = {}
-    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings):
+    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings, ascii_findings):
         found.update(check(tree))
     found.update(paragraph_findings(tree))
     found.update(comment_findings(tree, digests))
@@ -1399,6 +1412,11 @@ def self_test(tree, found, listed):
             ("private data in a doc: " + label, ("private", "docs/BUILD.md", label)) for label, _ in PRIVATE_PLANTS]),
         (private_findings, planted_records(tree, "docs/benchmarks/planted.json", '{"cwd": "C:\\\\' + 'Users\\\\x\\\\run"}\n'), [
             ("private data in a record", ("private", "docs/benchmarks/planted.json", "user home"))]),
+        (ascii_findings, planted(tree, [("src/core/utf8.hpp", None, "\n// planted caf\u00e9\n"), ("docs/BUILD.md", None, "\nA planted \u2581 mark.\n")]), [
+            ("a character beyond ASCII in a comment", ("ascii", "src/core/utf8.hpp", "U+00E9")),
+            ("a character beyond ASCII in a doc", ("ascii", "docs/BUILD.md", "U+2581"))]),
+        (ascii_findings, planted_records(tree, "tools/planted.js", "// planted caf\u00e9\n"), [
+            ("a character beyond ASCII in a text file the other checks do not read", ("ascii", "tools/planted.js", "U+00E9"))]),
         (kernel_guide_findings, planted_text(tree, kernel_guide.GUIDE, tree.texts[kernel_guide.GUIDE].replace("`llmx_hc_mix_q8c`", "`llmx_hc_mix_q8`", 1)), [
             ("a kernel guide behind its tables", ("kernel-guide", kernel_guide.GUIDE, "tables"))]),
     ]

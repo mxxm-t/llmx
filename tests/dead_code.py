@@ -719,7 +719,7 @@ def shader_findings(texts):
 # GPU kernels: each kernel a ROCm or CUDA source defines has an owner, and each owner its kernels.
 
 def kernel_findings(texts):
-    """`kernel`: a kernel no plan row, type family or base op owns, one the sources or kKernelNames lack, a faster kernel picked outside the kernel plan, and a row or family without its words (tests/kernel_tables.py)."""
+    """`kernel`: a kernel no plan row, type family or base op owns, one the sources or kKernelRows lack, a faster kernel picked outside the kernel plan, and a row or family without its words (tests/kernel_tables.py)."""
     found = collections.defaultdict(list)
     for path, name, why in kernel_tables.Kernels(texts).problems():
         found[("kernel", path, name)].append(why)
@@ -1564,13 +1564,13 @@ def self_test(texts, found, listed):
                   MAIN, '<< "  --depth N', "<< defaults.planted_knob\n            ")
     python = plant(plant(texts, "tests/version.py", None, "\n\ndef planted_helper():\n    return 3\n"),
                    "tools/fetch_test_models.py", "    args = parser.parse_args(argv)", '    parser.add_argument("--model", help="planted")\n')
-    core = texts[kernel_tables.CORE].replace("kKernels };", "kPlanted, kKernels };", 1)
-    names_end = core.index("}", core.index("kKernelNames[kKernels] = {"))
-    core = core[:names_end] + ', "llmx_planted"' + core[names_end:]
+    ids = kernel_tables.source(texts, kernel_tables.IDS)
+    rows_end = ids.index("\n};", ids.index("kKernelRows[kKernels] = {"))
+    plant_ids = lambda planted: ids[:rows_end].replace("kKernels };", ", ".join(planted) + ", kKernels };", 1) + "".join(
+        '\n    {%s, "%s", Home::f32},' % (k, n) for k, n in planted.items()) + ids[rows_end:]
+    core = plant_ids({"kPlanted": "llmx_planted"})
     # Two planted kernels for the guard cases: one a wave of 64 alone builds and one the gfx12 cards alone build.
-    guards = texts[kernel_tables.CORE].replace("kKernels };", "kPlanted, kPlantedGfx12, kKernels };", 1)
-    names_end = guards.index("}", guards.index("kKernelNames[kKernels] = {"))
-    guards = guards[:names_end] + ', "llmx_planted", "llmx_planted_gfx12"' + guards[names_end:]
+    guards = plant_ids({"kPlanted": "llmx_planted", "kPlantedGfx12": "llmx_planted_gfx12"})
     guard_ops = kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | wave 64 | llmx_planted\nshape | Planted gfx12 | gfx12 | llmx_planted_gfx12\n"
     guard_kernels = ('\n#if GPU_WAVE == 64\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'
                      '#if defined(__gfx1200__) || defined(__gfx1201__)\nextern "C" __global__ void llmx_planted_gfx12(float* x) { x[0] = 0; }\n#endif\n')
@@ -1599,28 +1599,28 @@ def self_test(texts, found, listed):
             ("an embedded module omitted from the catalog", ("shader", VK, "kSpvAdd"))]),
         (shader_findings, dict(texts, **{VK: texts[VK].replace('X(K_ADD, "add",', 'X(K_ADD, "",', 1)}), [
             ("a missing kernel diagnostic name", ("shader", VK, "K_ADD.name"))]),
-        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core}), kernel_tables.DEVICE_DIR + "f32.gpu", None,
+        (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core}), kernel_tables.DEVICE_DIR + "f32.gpu", None,
                                 '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'
                                 'extern "C" __global__ void llmx_planted_unnamed(float* x) { x[0] = 0; }\n'), [
-            ("a faster kernel without a row", ("kernel", kernel_tables.CORE, "llmx_planted")),
+            ("a faster kernel without a row", ("kernel", kernel_tables.IDS, "llmx_planted")),
             ("a kernel the backend does not name", ("kernel", kernel_tables.DEVICE_DIR + "f32.gpu", "llmx_planted_unnamed"))]),
         (kernel_findings, dict(texts, **{kernel_tables.CORE: texts[kernel_tables.CORE].replace("{kMoeStepUpQ8N + 1}", "{kPlantedGone + 1}", 1),
                                          kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_moe_step_down1_q6_k llmx_moe_step_planted\n"}), [
             ("a row naming a kernel the backend has not", ("kernel", kernel_tables.CORE, "moe_up:0 kPlantedGone")),
-            ("a kernel whose row is gone", ("kernel", kernel_tables.CORE, "llmx_moe_step_up_q8_0_n")),
+            ("a kernel whose row is gone", ("kernel", kernel_tables.IDS, "llmx_moe_step_up_q8_0_n")),
             ("a line naming a row's kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_down1_q6_k")),
             ("a line naming no kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_planted"))]),
         (kernel_findings, dict(texts, **{kernel_tables.VULKAN: texts[kernel_tables.VULKAN].replace("gpu_plan::step_blocks32}", "gpu_plan::planted_blocks}", 1)
                                          .replace("kWideMask = gpu_plan::kFills | gpu_plan::kBF16;", "kWideMask = gpu_plan::kFills | gpu_plan::kPlantedFlag;", 1)}), [
             ("a Vulkan row's rule without words", ("kernel", kernel_tables.OPS, "rule planted_blocks")),
             ("a flag of a Vulkan row's mask without words", ("kernel", kernel_tables.OPS, "flag kPlantedFlag"))]),
-        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_planted\n"}),
+        (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\n#if defined(__gfx906__)\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'), [
             ("a kernel only gfx906 has in a form line", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
-        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: guards, kernel_tables.OPS: guard_ops}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels), [
+        (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: guards, kernel_tables.OPS: guard_ops}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels), [
             ("a kernel only a wave of 64 builds in a base line", ("kernel", kernel_tables.OPS, "llmx_planted")),
             ("a kernel only the gfx12 cards build in a shape line", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
-        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | every card's | llmx_planted\n"}),
+        (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | every card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'), [
             ("a form line, a kernel picked outside the kernel plan", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
         (flag_findings, flags, [
@@ -1649,7 +1649,7 @@ def self_test(texts, found, listed):
                 ok = False
     # A kernel every arm of a condition defines is built for every card, so a base line may name it.
     count += 1
-    both = plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | every card's | llmx_planted\n"}),
+    both = plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | every card's | llmx_planted\n"}),
                  kernel_tables.DEVICE_DIR + "f32.gpu", None, '\n#if GPU_WAVE == 64\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#else\n'
                  'extern "C" __global__ void llmx_planted(float* x) { x[0] = 1; }\n#endif\n')
     if ("kernel", kernel_tables.OPS, "llmx_planted") in kernel_findings(both):

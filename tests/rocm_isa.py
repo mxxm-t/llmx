@@ -1088,47 +1088,33 @@ def seen_findings(text):
 ROWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rocm_rows.tsv")
 # How far a row kernel's instruction count may move from the recorded one before the record is written again.
 BAND = 0.25
-# The loader's modules (backend_core.hpp, the module load) by the bundles that hold them.
-MODULES = {"module": "f32.hipfb", "int16_module": "int16.hipfb", "dot_module": "int16dot.hipfb", "tile_module": "tile256.hipfb", "set_module": "gfx906set.hipfb"}
-LOADER = re.compile(r"const bool plain = ([^;]*);\s*const typename Api::Module m = k < (k\w+) \? (\w+)_ : !plain && (\w+)_ \? \4_ : (\w+)_;")
-FUNCTION = re.compile(r"Api::module_function\(&kernels_\[k\], ([^;]*?), kKernelNames\[k\]\)")
+# The bundle each home of kKernelRows names (backend_gpu/kernel_ids.hpp); either is the dot module where the target has it, else the int16 module.
+HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "tile": "tile256.hipfb", "set": "gfx906set.hipfb"}
+MODULES = set(HOMES.values())
 RECORD_KINDS = ("row", "dot", "plain")
 
 
-def loader_rule(code):
-    """The module the loader reads each kernel id from, as read from backend_core.hpp's code, or None when it is not written as this reads it."""
-    m, f = LOADER.search(code), FUNCTION.search(code)
-    if not m or not f or not f.group(1).endswith(": m"):
-        return None
-    special = {}
-    for ids, module in re.findall(r"((?:k == k\w+(?: \|\| )?)+) \? (\w+)_ :", f.group(1)):
-        for k in re.findall(r"k == (k\w+)", ids):
-            special[k] = MODULES.get(module)
-    names = [m.group(3), m.group(4), m.group(5)]
-    if any(n not in MODULES for n in names) or None in special.values():
-        return None
-    return {"first": m.group(2), "low": MODULES[names[0]], "dot": MODULES[names[1]], "int16": MODULES[names[2]],
-            "plain": set(re.findall(r"k == (k\w+)", m.group(1))), "special": special}
+def loader_rule(tables):
+    """{kernel: home} as kKernelRows gives it, or None when a row names a home this test does not know."""
+    homes = dict(tables.home)
+    return {"home": homes} if all(h in HOMES or h == "either" for h in homes.values()) else None
 
 
-def module_of(rule, pos, k, dot_targets, t):
-    if k in rule["special"]:
-        return rule["special"][k]
-    if pos[k] < pos[rule["first"]]:
-        return rule["low"]
-    return rule["dot"] if k not in rule["plain"] and t in dot_targets else rule["int16"]
+def module_of(rule, k, dot_targets, t):
+    h = rule["home"][k]
+    return HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
 
 
 def rows_record(tables, rule, funcs, present, targets, count):
     """(record, unseen) of a build: funcs {(bundle, target): its functions}, present the bundles built, count(bundle, target, names) {name: instructions}."""
     rec = {"row": {}, "dot": {}, "plain": {}, "size": {}}
     unseen = {t: set() for t in targets}
-    dot_targets = {t for t in targets if (rule["dot"], t) in funcs}
+    dot_targets = {t for t in targets if (HOMES["dot"], t) in funcs}
     for t in targets:
         where = {}
         for r in tables.rows:
             for k in r["needs"] + r["built"]:
-                where[k] = module_of(rule, tables.pos, k, dot_targets, t)
+                where[k] = module_of(rule, k, dot_targets, t)
         defined = {k for k, b in where.items() if tables.name[k] in funcs.get((b, t), ())}
         unseen[t] |= {tables.name[k] for k, b in where.items() if b not in present}
         for b in sorted(set(where.values())):
@@ -1143,10 +1129,10 @@ def rows_record(tables, rule, funcs, present, targets, count):
             elif all(k in defined for k in r["needs"]):
                 rec["row"][row].add(t)
         if t in dot_targets:
-            both = funcs[(rule["int16"], t)] & funcs[(rule["dot"], t)]
+            both = funcs[(HOMES["int16"], t)] & funcs[(HOMES["dot"], t)]
             for k, n in tables.name.items():
-                if n in both and k not in rule["special"] and tables.pos[k] >= tables.pos[rule["first"]]:
-                    rec["plain" if k in rule["plain"] else "dot"].setdefault(n, set()).add(t)
+                if n in both and rule["home"][k] in ("int16", "either", "dot"):
+                    rec["plain" if rule["home"][k] == "int16" else "dot"].setdefault(n, set()).add(t)
     return rec, unseen
 
 
@@ -1174,6 +1160,20 @@ def parse_rows(text):
             else:
                 rec[kind][name] = set(values.split()) - {"-"}
     return rec, compiler, targets
+
+
+def load_findings(tables, funcs, present, targets):
+    """The kernels the loader would fail on: a row without kOptional whose home module a target holds and whose function it lacks, the flags that skip a row read as the loader reads them."""
+    out = []
+    dot_targets = {t for t in targets if (HOMES["dot"], t) in funcs}
+    for t in targets:
+        for k, h in tables.home.items():
+            f = tables.flags[k]
+            b = HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
+            skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets) or ("kWithSet" in f and (HOMES["set"], t) not in funcs)
+            if b in present and (b, t) in funcs and "kOptional" not in f and not skipped and tables.name[k] not in funcs[(b, t)]:
+                out.append("%s %s: kKernelRows reads it from %s, which lacks it, and the row is not kOptional, so the backend fails to load" % (t, tables.name[k], b))
+    return out
 
 
 def rows_findings(want, got, unseen, targets, sizes_held):
@@ -1205,7 +1205,7 @@ def rows_planted():
         name = {"kA": "llmx_a", "kB": "llmx_b", "kC": "llmx_c", "kD": "llmx_d"}
         rows = [{"op": "rows_place", "at": 0, "needs": ["kA", "kB"], "built": []}, {"op": "repack", "at": 1, "needs": ["kC", "kD"], "built": []}]
     targets, every = ["gfx906", "gfx942"], {"f32.hipfb", "int16.hipfb", "int16dot.hipfb", "tile256.hipfb"}
-    rule = {"first": "kB", "low": "f32.hipfb", "dot": "int16dot.hipfb", "int16": "int16.hipfb", "plain": {"kC"}, "special": {}}
+    rule = {"home": {"kA": "f32", "kB": "either", "kC": "int16", "kD": "either"}}
     int16 = {"llmx_b", "llmx_c", "llmx_d"}
     funcs = {("f32.hipfb", t): {"llmx_a"} for t in targets}
     funcs.update({("int16.hipfb", t): set(int16) for t in targets})
@@ -1213,6 +1213,8 @@ def rows_planted():
     flat = lambda b, t, names: {n: 100 for n in names}
 
     good, _ = rows_record(Fake, rule, funcs, every, targets, flat)
+    Fake.home, Fake.flags = rule["home"], {"kA": set(), "kB": set(), "kC": set(), "kD": set()}
+    missing = {**funcs, ("int16dot.hipfb", "gfx906"): {"llmx_b", "llmx_c"}}
 
     def found(funcs=funcs, rule=rule, count=flat, present=every, held=True):
         got, unseen = rows_record(Fake, rule, funcs, present, targets, count)
@@ -1225,17 +1227,17 @@ def rows_planted():
         "a kernel 2x larger on one target": (found(count=twice), True),
         "a kernel 1.2x larger": (found(count=near), False),
         "a row kernel dropped from gfx942": (found(funcs=dropped), True),
-        "the dot module's choice moved": (found(rule=dict(rule, plain={"kB", "kC"})), True),
+        "the dot module's choice moved": (found(rule={"home": dict(rule["home"], kB="int16")}), True),
         "another compiler, a kernel 2x larger": (found(count=twice, held=False), False),
         "another compiler, a row kernel dropped": (found(funcs=dropped, held=False), True),
-        "a row kernel's module not built": (found(funcs=dropped, rule=dict(rule, special={"kD": "tile256.hipfb"}), present=every - {"tile256.hipfb"}), False),
+        "a row kernel's module not built": (found(funcs=dropped, rule={"home": dict(rule["home"], kD="tile")}, present=every - {"tile256.hipfb"}), False),
+        "every required kernel in its module": (load_findings(Fake, funcs, every, targets), False),
+        "a required kernel its module lacks": (load_findings(Fake, missing, every, targets), True),
+        "an optional kernel its module lacks": (load_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kOptional"})}), missing, every, targets), False),
+        "a wave64 kernel a wave32 target lacks": (load_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kWave64"})}), {**funcs, ("int16.hipfb", "gfx1100"): {"llmx_b", "llmx_c"}}, every, targets + ["gfx1100"]), False),
         "the table read back": (parse_rows(render_rows(good, "clang A", targets, ["rows_place:0", "repack:1"]))[0] != good, False),
     }
-    rule_text = "const bool plain = k == kB || k == kC;\n  const typename Api::Module m = k < kB ? module_ : !plain && dot_module_ ? dot_module_ : int16_module_;\n" \
-                "Api::module_function(&kernels_[k], k == kD ? tile_module_ : m, kKernelNames[k]);"
-    read = loader_rule(rule_text)
-    cases["the loader's rule read"] = (read != dict(rule, plain={"kB", "kC"}, special={"kD": "tile256.hipfb"}), False)
-    cases["the loader's rule changed"] = (loader_rule(rule_text.replace("!plain && ", "")) is not None, False)
+    cases["a home the test does not know"] = (loader_rule(type("T", (), {"home": {"kA": "planted"}})) is not None, False)
     return [name for name, (got, want) in cases.items() if bool(got) != want]
 
 
@@ -1252,13 +1254,13 @@ def code_object(bin_dir, gen, bundle, t, tmp):
 def rows_check(gen, bin_dir, tmp, built, write):
     """Holds the build to tests/data/rocm_rows.tsv, or writes it; the number of faults."""
     tool = lambda n: os.path.join(bin_dir, n)
-    texts = {p: open(os.path.join(common.ROOT, p), encoding="utf-8").read() for p in (kernel_tables.CORE, kernel_tables.PLAN)}
+    texts = {p: open(os.path.join(common.ROOT, p), encoding="utf-8").read() for p in (kernel_tables.CORE, kernel_tables.IDS, kernel_tables.PLAN)}
     tables = kernel_tables.Tables(texts)
-    rule = loader_rule(common.cpp_code(texts[kernel_tables.CORE]))
+    rule = loader_rule(tables)
     if rule is None:
-        print("FAIL %s: the module load is not written as this test reads it" % kernel_tables.CORE)
+        print("FAIL %s: a row of kKernelRows names a home this test does not know" % kernel_tables.IDS)
         return 1
-    present = {b for b in MODULES.values() if os.path.exists(os.path.join(gen, b))}
+    present = {b for b in MODULES if os.path.exists(os.path.join(gen, b))}
     cos, funcs, ends = {}, {}, {}
     for t in built:
         for b in present:
@@ -1281,7 +1283,7 @@ def rows_check(gen, bin_dir, tmp, built, write):
     compiler = re.search(r"clang version [^\n]*", comment)
     compiler = compiler.group().strip() if compiler else "unknown"
     if write:
-        if built != TARGETS or present != set(MODULES.values()):
+        if built != TARGETS or present != set(MODULES):
             print("FAIL --write needs a build of every target and module: %s, %s" % (" ".join(built), " ".join(sorted(present))))
             return 1
         with open(ROWS_FILE, "w", encoding="utf-8", newline="\n") as f:
@@ -1296,7 +1298,7 @@ def rows_check(gen, bin_dir, tmp, built, write):
     sizes_held = compiler == held_compiler
     if not sizes_held:
         print("SKIP instruction counts not held: compiler expected %s, found %s" % (held_compiler, compiler))
-    found = rows_findings(want, got, unseen, targets, sizes_held)
+    found = rows_findings(want, got, unseen, targets, sizes_held) + load_findings(tables, funcs, present, built)
     for why in found:
         print("FAIL " + why)
     for t in targets:

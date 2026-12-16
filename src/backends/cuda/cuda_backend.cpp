@@ -59,7 +59,6 @@ struct CudaApi {
     static bool no_binary(Error e) { return e == CUDA_ERROR_NO_BINARY_FOR_GPU; }
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
     static constexpr const char* name = "cuda";
-    static constexpr bool int8_tensor_tiles = true;   // the module has the K-quants' tall tensor-core tiles (kernels/int16.gpu, k_mma at 128 outputs)
     static constexpr bool copy_sums = true;   // host writes also time copies (collective_core.hpp, copied)
     static constexpr bool registered_coherent = true;   // registered host memory is as coherent as the driver's own allocations (collective_core.hpp, stage_for)
     static constexpr bool shared_block_cap = true;    // caps.shared_bytes is a block's 48 KiB static cap, and every target's SM holds two such blocks

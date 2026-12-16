@@ -200,7 +200,6 @@ struct FakeApi {
     static constexpr int kRefused = 3;
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
     static constexpr const char* name = "fake";
-    static constexpr bool int8_tensor_tiles = false;
     static constexpr bool copy_sums = false, registered_coherent = true;
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
@@ -448,7 +447,9 @@ struct FakeApi {
         --fake.modules;
         return kSuccess;
     }
+    // Its modules lack the K-quants' tall tensor-core tiles, as HIP's do (GPU_IMMA8 in kernels/port.h).
     static Error module_function(Function* f, Module, const char* name) {
+        if (std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
         *f = name;
         return kSuccess;
     }

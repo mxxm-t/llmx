@@ -51,7 +51,6 @@ struct HipApi {
     static bool no_binary(Error e) { return e == hipErrorNoBinaryForGpu || e == hipErrorInvalidImage; }
     static constexpr CopyKind kToHost = hipMemcpyDeviceToHost, kToDevice = hipMemcpyHostToDevice, kAnyCopy = hipMemcpyDefault;
     static constexpr const char* name = "rocm";
-    static constexpr bool int8_tensor_tiles = false;
     static constexpr bool copy_sums = false;   // copies sums hung on four MI50 at width 3 among sums in flight that switch form, cause unknown (docs/STATUS.md)
     static constexpr bool registered_coherent = false;   // hipHostRegister takes no coherent flag, so armed host slots stay in hipHostMalloc memory (collective_core.hpp, stage_for)
     static constexpr bool shared_block_cap = false;   // caps.shared_bytes is a compute unit's whole LDS

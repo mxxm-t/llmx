@@ -9,11 +9,14 @@ import re
 import common
 
 CORE = "src/backends/gpu/backend_core.hpp"
+IDS = "src/backends/gpu/kernel_ids.hpp"
 PLAN = "src/backends/kernel_plan.hpp"
 VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
 DEVICE_DIR = "src/backends/gpu/kernels/"
 OPS = "tests/data/kernel_ops.txt"
 KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
+# A row of kKernelRows: id, name, home module and flags.
+ROW = re.compile(r'\{(k\w+), "(\w+)", Home::(\w+)(?:, ([^{}]*))?\}')
 ASSEMBLED = re.compile(r"^\s*\.amdhsa_kernel\s+(\w+)", re.M)
 
 
@@ -122,9 +125,14 @@ class Tables:
         raw = common.cpp_code(texts[CORE], keep_strings=True)
         plan = common.cpp_code(texts[PLAN], keep_strings=True)
         self.raw = raw
-        self.ids = [w for w in re.findall(r"\bk\w+", block(raw, "enum Kernel ")[0])]
+        ids = common.cpp_code(source(texts, IDS), keep_strings=True)
+        self.ids = [w for w in re.findall(r"\bk\w+", block(ids, "enum Kernel ")[0])]
         assert self.ids.pop() == "kKernels", "the kernel enum ends in kKernels"
-        self.names = re.findall(r'"(\w+)"', block(raw, "kKernelNames[kKernels] = ")[0])
+        rows = ROW.findall(block(ids, "kKernelRows[kKernels] = ")[0])
+        assert [r[0] for r in rows] == self.ids, "kKernelRows has a row a kernel, in the enum's order"
+        self.names = [r[1] for r in rows]
+        self.home = {r[0]: r[2] for r in rows}
+        self.flags = {r[0]: set(re.findall(r"k\w+", r[3])) for r in rows}
         self.name = dict(zip(self.ids, self.names))
         self.pos = {k: i for i, k in enumerate(self.ids)}
         self.ops = re.findall(r'"(\w+)"', block(plan, "kOpNames[] = ")[0])
@@ -295,10 +303,10 @@ class Kernels:
         t, out = self.tables, []
         for n, (path, _) in self.defined.items():
             if n not in t.names:
-                out.append((path, n, "a kernel the source defines and kKernelNames does not name, so nothing launches it"))
+                out.append((path, n, "a kernel the source defines and kKernelRows does not name, so nothing launches it"))
         for n in t.names:
             if n not in self.defined:
-                out.append((CORE, n, "kKernelNames names it and no device source defines it"))
+                out.append((IDS, n, "kKernelRows names it and no device source defines it"))
         for n, (path, conds) in self.defined.items():
             out += [(path, "%s %s" % (n, c), "a condition the CARDS table has no cards for") for c in conds if c not in CARDS]
         listed = {}
@@ -309,14 +317,14 @@ class Kernels:
                 for n in (n for p in patterns for n in names_of(p)):
                     listed[n] = kind
                     if n not in t.names:
-                        out.append((OPS, n, "a %s line names it and kKernelNames does not" % kind))
+                        out.append((OPS, n, "a %s line names it and kKernelRows does not" % kind))
                     elif n in self.row_owned or n in self.family_owned:
                         out.append((OPS, n, "a %s line names it and a plan row or a type family owns it" % kind))
                     elif kind != "form" and self.defined.get(n, ("", ()))[1]:
                         out.append((OPS, n, "a %s line names a kernel only some cards build (%s), which takes a row of the kernel plan" % (kind, "; ".join(CARDS.get(c, c) for c in self.defined[n][1]))))
         for n in t.names:
             if n not in listed and n not in self.row_owned and n not in self.family_owned:
-                out.append((CORE, n, "no plan row, type family or base op owns it: a faster kernel takes a row of the kernel plan, an op's own kernel a line of " + OPS))
+                out.append((IDS, n, "no plan row, type family or base op owns it: a faster kernel takes a row of the kernel plan, an op's own kernel a line of " + OPS))
         told = {n for _, _, patterns in self.ops["family"] for p in patterns for n, _ in self.family_names(p)}
         out += [(OPS, n, "a type family's kernel no family line describes") for n in sorted(self.family_owned - told)]
         words = {kind: {name for name, _, _ in self.ops[kind]} for kind in ("op", "pick", "rule", "flag")}

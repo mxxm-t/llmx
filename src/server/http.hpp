@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -139,6 +140,7 @@ struct Limits {
     std::chrono::milliseconds body_ms_per_mib{4000};
     std::chrono::milliseconds send_ms{30000};
     std::chrono::milliseconds linger_ms{2000};   // the most a drain after a refusal waits for the client's end of stream (Connection::linger)
+    std::chrono::milliseconds peek_ms{100};      // the most a refusal off the accept thread waits for the request line it shapes its answer by (Lingering::refuse)
 };
 
 inline const char* reason(int status) {
@@ -271,6 +273,19 @@ public:
 
     // For Lingering, which drains a refused connection on its own thread: the sending side shut, then one read without waiting a step, true while the client may still send.
     void shut_send() { ::shutdown(s_, kShutdownSend); }
+    // What one read without waiting appends to `into`, up to `most` bytes in all: true while the client may still send more, false at its end of stream or an error.
+    bool read_step(std::string& into, size_t most) {
+        char buf[512];
+        const int n = (int)::recv(s_, buf, (int)std::min(sizeof(buf), most > into.size() ? most - into.size() : 0), 0);
+        if (n > 0) into.append(buf, (size_t)n);
+        return n > 0 || (n < 0 && transient(last_error()));
+    }
+    // The path of the request line that `head` starts with, empty while the line is cut short or where it is malformed.
+    static std::string request_path(const std::string& head) {
+        const size_t end = head.find("\r\n");
+        Request req;
+        return end != std::string::npos && parse_head(head.substr(0, end), req) ? req.path : std::string();
+    }
     bool drain_step() {
         char buf[16384];
         const int n = (int)::recv(s_, buf, sizeof(buf), 0);
@@ -372,7 +387,7 @@ private:
 };
 
 // The connections refused by a thread that cannot wait, the accept thread: one thread drains each without waiting and closes it at its end of stream or its deadline, so the close resets nothing.
-// The thread starts with the object, since add runs where a thread could not be made, and at most `limit` are held, the oldest closed at once for one more.
+// The thread starts with the object, since refuse runs where a thread could not be made, and at most `limit` are held, the oldest closed at once for one more.
 class Lingering {
 public:
     explicit Lingering(size_t limit) : limit_(limit), t_([this] { run(); }) {}
@@ -383,24 +398,53 @@ public:
         }
         cv_.notify_all();
         t_.join();
+        for (Item& it : items_)
+            if (it.answer) answer_now(it);
     }
-    void add(Connection&& c, std::chrono::milliseconds linger) {
-        c.shut_send();
-        std::lock_guard<std::mutex> g(m_);
-        while (items_.size() >= limit_) items_.pop_front();
-        items_.push_back({ std::move(c), std::chrono::steady_clock::now() + linger });
-        cv_.notify_all();
+    // A connection answered by `answer` once its request line has come, or what of it came within `peek`, then drained until its end of stream or `linger`; the caller's thread does not wait for the client.
+    using Answer = std::function<void(Connection&, const std::string& head)>;
+    void refuse(Connection&& c, Answer answer, std::chrono::milliseconds peek, std::chrono::milliseconds linger) {
+        push({ std::move(c), std::chrono::steady_clock::now() + peek, std::move(answer), {}, linger });
     }
 
 private:
-    struct Item { Connection c; std::chrono::steady_clock::time_point deadline; };
+    // The most of a request's head a refusal reads for its line.
+    static constexpr size_t kPeekBytes = 2048;
+    struct Item {
+        Connection c;
+        std::chrono::steady_clock::time_point deadline;   // the peek's end while `answer` waits, then the drain's
+        Answer answer;
+        std::string head;
+        std::chrono::milliseconds linger{0};
+    };
+    // An item answered now with what of its head came, after one last read without waiting so a line that came since the last sweep shapes the answer at a stop or the limit too, then lingering.
+    static void answer_now(Item& it) {
+        it.c.read_step(it.head, kPeekBytes);
+        try { it.answer(it.c, it.head); } catch (...) {}
+        it.answer = nullptr;
+        it.c.shut_send();
+        it.deadline = std::chrono::steady_clock::now() + it.linger;
+    }
+    void push(Item&& item) {
+        std::lock_guard<std::mutex> g(m_);
+        while (items_.size() >= limit_) {
+            if (items_.front().answer) answer_now(items_.front());
+            items_.pop_front();
+        }
+        items_.push_back(std::move(item));
+        cv_.notify_all();
+    }
     void run() {
         std::unique_lock<std::mutex> lock(m_);
         while (!stop_) {
             cv_.wait(lock, [&] { return stop_ || !items_.empty(); });
             const auto now = std::chrono::steady_clock::now();
             for (auto it = items_.begin(); it != items_.end();) {
-                if (now < it->deadline && it->c.drain_step()) ++it;
+                if (it->answer) {
+                    const bool more = it->c.read_step(it->head, kPeekBytes);
+                    if (!more || now >= it->deadline || it->head.size() >= kPeekBytes || it->head.find("\r\n") != std::string::npos) answer_now(*it);
+                    ++it;
+                } else if (now < it->deadline && it->c.drain_step()) ++it;
                 else it = items_.erase(it);
             }
             if (!items_.empty()) cv_.wait_for(lock, std::chrono::milliseconds(20), [&] { return stop_; });

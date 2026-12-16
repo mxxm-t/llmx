@@ -529,7 +529,7 @@ The compatible routes answer `{"error": {"message": "...", "type": "invalid_requ
 | 415 | a body not sent as `application/json` under `--no-auth` |
 | 431 | a head past 64 KiB |
 | 500 | the server's own failure: the fixed message `the server failed to answer the request`, the cause on stderr |
-| 503 | the queue holds `--max-queue` requests; more connections than `--max-seqs` plus `--max-queue` plus 16 are waiting for their request (`too many connections`); the server is starting; no thread for the connection |
+| 503 | the queue holds `--max-queue` requests; more connections than `--max-seqs` plus `--max-queue` plus 16 are waiting for their request (`too many connections`, in the error shape of the path the request line names within 100 ms, else the native one); the server is starting; no thread for the connection |
 
 A refusal made before the request is read in full (401, 408, 413, 415, 431, 503) is followed by the connection draining what the client still sends for up to 2 s, so a client that sends before it reads gets the status.
 

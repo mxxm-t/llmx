@@ -229,6 +229,7 @@ int main() {
             http::close_socket(s);
             require(sent && raw.rfind("HTTP/1.1 413", 0) == 0, "a body past the limit sent whole was not answered 413");
         }
+        const http::Lingering::Answer full = [](http::Connection& c, const std::string&) { c.respond(503, "text/plain", "full"); };
         {
             // A refusal from a thread that cannot wait, handed to Lingering before the client has sent: the request then meets an open socket, so the client reads the 503 and an end of stream rather than a reset.
             http::Listener alone("127.0.0.1", 0);
@@ -236,8 +237,7 @@ int main() {
             const http::Socket s = connect_to(alone.port());
             http::Connection c = alone.accept();
             require(c.open(), "the connection to refuse was not accepted");
-            c.respond(503, "text/plain", "full");
-            lingering.add(std::move(c), std::chrono::milliseconds(300));
+            lingering.refuse(std::move(c), full, std::chrono::milliseconds(0), std::chrono::milliseconds(300));
             const std::string req = "GET /ping HTTP/1.1\r\n\r\n";
             require(::send(s, req.data(), (int)req.size(), 0) == (int)req.size(), "the request after the refusal was not sent");
             std::string raw;
@@ -256,8 +256,7 @@ int main() {
                 s = connect_to(alone.port());
                 http::Connection c = alone.accept();
                 require(c.open(), "a connection for the capped Lingering was not accepted");
-                c.respond(503, "text/plain", "full");
-                lingering.add(std::move(c), std::chrono::seconds(10));
+                lingering.refuse(std::move(c), full, std::chrono::milliseconds(0), std::chrono::seconds(10));
             }
             const auto t0 = std::chrono::steady_clock::now();
             std::string raw;
@@ -273,6 +272,76 @@ int main() {
             while ((n = (int)::recv(clients[2], buf, sizeof(buf), 0)) > 0) raw.append(buf, (size_t)n);
             require(n == 0 && raw.rfind("HTTP/1.1 503", 0) == 0, "the newest refusal in a capped Lingering was not read as 503 and an end of stream");
             for (http::Socket s : clients) http::close_socket(s);
+        }
+        {
+            // Lingering::refuse answers on its own thread with the request line's path, once the line has come or what of it came within the peek, cut at 2048 bytes, and then drains.
+            const http::Lingering::Answer answer = [](http::Connection& c, const std::string& head) { c.respond(503, "text/plain", "[" + http::Connection::request_path(head) + "]"); };
+            const auto read_all = [](http::Socket s) {
+                std::string raw;
+                char buf[512];
+                int n;
+                while ((n = (int)::recv(s, buf, sizeof(buf), 0)) > 0) raw.append(buf, (size_t)n);
+                return raw;
+            };
+            const auto ends = [](const std::string& raw, const std::string& body) { return raw.rfind("HTTP/1.1 503", 0) == 0 && raw.size() >= body.size() && raw.compare(raw.size() - body.size(), body.size(), body) == 0; };
+            http::Listener alone("127.0.0.1", 0);
+            const auto peek = std::chrono::milliseconds(100);
+            const auto linger = std::chrono::seconds(5);
+            const auto refused = [&](http::Lingering& lingering, const std::string& sent, std::chrono::milliseconds wait) {
+                const http::Socket s = connect_to(alone.port());
+                http::Connection c = alone.accept();
+                require(c.open(), "a connection to refuse with its line was not accepted");
+                if (!sent.empty()) require(::send(s, sent.data(), (int)sent.size(), 0) == (int)sent.size(), "the request before a refusal was not sent");
+                lingering.refuse(std::move(c), answer, wait, linger);
+                return s;
+            };
+            {
+                http::Lingering lingering(4);
+                const http::Socket s = refused(lingering, "GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n", std::chrono::seconds(10));
+                const auto t0 = std::chrono::steady_clock::now();
+                const std::string raw = read_all(s);
+                http::close_socket(s);
+                require(ends(raw, "[/v1/models]") && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5), ("a refusal whose line came was not answered at once with its path: " + raw.substr(0, 80)).c_str());
+            }
+            {
+                // A silent client is answered with an empty head when the peek ends, long before the linger would close it.
+                http::Lingering lingering(4);
+                const auto t0 = std::chrono::steady_clock::now();
+                const http::Socket s = refused(lingering, "", peek);
+                const std::string raw = read_all(s);
+                const auto took = std::chrono::steady_clock::now() - t0;
+                http::close_socket(s);
+                require(ends(raw, "[]") && took >= peek && took < linger - std::chrono::seconds(1), ("a silent refused client was not answered with an empty head between the peek and the linger: " + raw.substr(0, 80)).c_str());
+            }
+            {
+                // A line cut short, or longer than the 2048 bytes a refusal reads, gives an empty path; the rest of a long one is drained, so the answer is not reset.
+                http::Lingering lingering(4);
+                const http::Socket cut = refused(lingering, "GET /v1/models HTTP/1.1", peek);
+                const std::string cut_raw = read_all(cut);
+                http::close_socket(cut);
+                require(ends(cut_raw, "[]"), ("a refusal whose line was cut short did not give an empty path: " + cut_raw.substr(0, 80)).c_str());
+                const http::Socket wide = refused(lingering, "GET /" + std::string(3000, 'a') + " HTTP/1.1\r\n\r\n", std::chrono::seconds(10));
+                ::shutdown(wide, http::kShutdownSend);
+                const std::string wide_raw = read_all(wide);
+                http::close_socket(wide);
+                require(ends(wide_raw, "[]"), ("a refusal whose line passed 2048 bytes did not give an empty path: " + wide_raw.substr(0, 80)).c_str());
+            }
+            {
+                // With a limit of 2, a third refusal answers the oldest pending one at once and closes it, and the ones still pending when Lingering stops are answered as it stops.
+                http::Socket clients[3];
+                const auto t0 = std::chrono::steady_clock::now();
+                {
+                    http::Lingering lingering(2);
+                    for (http::Socket& s : clients) s = refused(lingering, "", std::chrono::seconds(10));
+                    const std::string oldest = read_all(clients[0]);
+                    require(ends(oldest, "[]") && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5), ("the oldest pending refusal past Lingering's limit was not answered at once: " + oldest.substr(0, 80)).c_str());
+                }
+                for (size_t i = 1; i < 3; ++i) {
+                    const std::string raw = read_all(clients[i]);
+                    require(ends(raw, "[]") && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5), ("a refusal pending when Lingering stopped was not answered: " + raw.substr(0, 80)).c_str());
+                }
+                for (http::Socket s : clients) http::close_socket(s);
+            }
         }
         {
             // A client that sends one urgent byte after its request and waits a few seconds at most for the answer, which must come at once and say open.

@@ -1917,7 +1917,7 @@ struct StopOnSignal {
 } // namespace detail
 
 // The server's accept loop from the moment it listens, on a thread of its own: until the routes are published, health answers 503 with the start's record and every other route 503.
-// It holds at most `connections` not yet with the scheduler, answers the rest 503 unread, refuses a request `auth` does not admit with 401, ends when the listener closes, and destroyed, closes the listener and waits for them.
+// It holds at most `connections` not yet with the scheduler, answers the rest 503 in their path's shape, refuses a request `auth` does not admit with 401, ends when the listener closes, and destroyed, closes the listener and waits for them.
 class Front {
 public:
     Front(http::Listener& listener, Startup& startup, size_t connections, const Auth& auth) : listener_(listener), startup_(startup), limit_(connections), lingering_(connections), auth_(auth) {
@@ -1973,10 +1973,12 @@ private:
             }
         }
     }
-    // A connection answered 503 unread, on the accept thread, which cannot wait for the client: Lingering drains and closes it, so a request arriving after the answer meets an open socket and the client reads the 503 rather than a reset.
+    // A connection refused on the accept thread, which cannot wait for the client: Lingering reads its request line for at most peek_ms, answers 503 in that path's error shape, the native one where no line came, then drains and closes it.
     void refuse(http::Connection& c, const char* why) {
-        try { c.respond(503, "application/json", error_json(why, false)); } catch (...) {}
-        lingering_.add(std::move(c), http::Limits{}.linger_ms);
+        const http::Limits limits;
+        lingering_.refuse(std::move(c), [why](http::Connection& conn, const std::string& head) {
+            conn.respond(503, "application/json", error_json(why, Api::compat_shape(http::Connection::request_path(head))));
+        }, limits.peek_ms, limits.linger_ms);
     }
     // One connection: its request answered, and its place among the pending connections given back once the scheduler holds the request, or at the end.
     void serve_one(http::Connection& c) {

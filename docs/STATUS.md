@@ -407,6 +407,13 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** hub-pull CTest fails at the test commit and passes with the fix (see the PR); CLI host code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity and the hosted run.
 
+## The too-many-connections 503 in the path's error shape (2026-12-16, branch fix/server-refuse-shape on fix/server-method-stop 9d16943e5, PR 1463; issue 1167)
+
+- **Goal:** a client of the compatible routes can read the 503 the server sends a connection past its cap, which came in the native shape for every route because the refusal is made before the request is read.
+- **Done:** `Front::refuse` hands the connection to `http::Lingering::refuse`, which reads the request line off the accept thread for at most `Limits::peek_ms` (100 ms), answers in that path's shape (`Api::compat_shape`), the native one where no line came, then drains as before; a connection the limit closes early, or one still waiting when `Lingering` stops, is answered first; server test, native `http` cases for `Lingering::refuse` (path, silent client, cut and over-long lines, the limit and the stop), docs/API.md, docs/src/server.md, CHANGELOG.md.
+- **Left:** nothing; lands after PR 1463, whose test function sits beside this one in tests/server.py.
+- **Gates:** the server component fails on the test commit and passes on the fix; CTest `http` (its new cases also run under the hosted TSan job); `docs` and `dead-code`; CTest `http` and `--only server` pass on Windows (platform socket layer); at the landing head CTest, the CPU suite, Qwen3-0.6B byte identity, the server component on an MI50 and the hosted run (server code).
+
 ## The server answers a wrong method 405 and refuses a stop of the wrong type (2026-12-16, branch fix/server-method-stop on main 2c66173e1; issues 1165, 1166; landed with land-20261216b by fast-forward)
 
 - **Goal:** a known path asked with a method it does not take gets 405 with `Allow`, in the path's error shape, rather than 404; a `stop` that is not a text or an array of texts gets 400 rather than running without the stop the client asked for.

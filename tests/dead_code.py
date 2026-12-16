@@ -1766,6 +1766,15 @@ def self_test(texts, found, listed):
         if sorted(product_objects(build)) != [made[1]]:
             print("  self-test: a test object under a path holding src/ was taken for a product source")
             ok = False
+    # source_of must place a namespace function at its definition, not at a call inside an initializer list like {f(x)}, 0, { (issue 1399).
+    count += 1
+    synth = {
+        "src/a.hpp": "namespace ns { constexpr int helper(int x) { return x + 1; } }\n",
+        "src/b.cpp": "static const Row kRows[] = {{helper(1)}, 0, {2}};\n",
+    }
+    if source_of(synth, ["ns", "helper"]) != "src/a.hpp":
+        print("  self-test: source_of placed a constexpr namespace function at its call site: %s" % (source_of(synth, ["ns", "helper"]),))
+        ok = False
     stale = dict(listed)
     stale[("unused", "src/core/utf8.hpp", "planted_gone")] = (1, "a planted entry")
     if common.settle_findings(found, SOURCE_CHECKS, stale, say=lambda *a: None):

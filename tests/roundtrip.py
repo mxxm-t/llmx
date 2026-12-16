@@ -577,6 +577,62 @@ def check_empty_tensors(directory):
     print("roundtrip: empty F32, Q8_0 and NVFP4 tensors alone and around payload preserve shapes and bytes  [ok]")
 
 
+def check_lazy_and_sharded_reader(d):
+    import common
+    # Two-shard GGUF with scalar, string, scalar-array, and string-array metadata plus F32/Q8_0 tensors across shards.
+    s1 = os.path.join(d, "sharded-00001-of-00002.gguf")
+    s2 = os.path.join(d, "sharded-00002-of-00002.gguf")
+    f32_rows = [float(i) * 0.25 - 2.0 for i in range(64)]
+    f32_bytes = struct.pack("<64f", *f32_rows)
+    # Two rows of 32-element Q8_0 (scale=0.5, quants=0..31 and -16..15)
+    q8_scale = struct.pack("<H", 0x3800)  # 0.5 in f16
+    q8_r0 = q8_scale + struct.pack("<32b", *range(32))
+    q8_r1 = q8_scale + struct.pack("<32b", *range(-16, 16))
+    meta1 = {
+        "general.architecture": (sd.STRING, "qwen3"),
+        "qwen3.context_length": (4, 8192),
+        "tokenizer.ggml.tokens": (sd.ARRAY, (sd.STRING, ["tok_%d" % i for i in range(64)])),
+        "qwen3.layer_flags": (sd.ARRAY, (4, [1, 2, 3, 4])),
+    }
+    meta2 = {"general.architecture": (sd.STRING, "qwen3"), "split.no": (4, 1), "split.count": (4, 2)}
+    sd.write_gguf(s1, meta1, [("a.weight", [32, 2], sd.F32, f32_bytes), ("v.weight", [32], sd.F32, f32_bytes[:128])])
+    sd.write_gguf(s2, meta2, [("b.weight", [32, 2], sd.Q8_0, q8_r0 + q8_r1)])
+
+    # Lazy mode skips array payloads until requested, then matches eager decode exactly.
+    eager = sd.GGUF(s1)
+    lazy = sd.GGUF(s1, lazy=True)
+    assert lazy.metadata["tokenizer.ggml.tokens"][1] is None, "lazy GGUF decoded string array eagerly"
+    assert lazy.metadata["qwen3.layer_flags"][1] is None, "lazy GGUF decoded scalar array eagerly"
+    assert lazy.value("qwen3.context_length") == 8192
+    assert lazy.value("tokenizer.ggml.tokens") == eager.value("tokenizer.ggml.tokens")
+    assert lazy.value("qwen3.layer_flags") == eager.value("qwen3.layer_flags")
+    assert list(lazy.meta_items()) == [(k, vt, v) for k, (vt, v) in eager.metadata.items()]
+    assert [t.name for t in lazy.tensors] == [t.name for t in eager.tensors]
+
+    # Stop mode halts at the matching metadata key without reading later arrays or tensors.
+    stopped = sd.GGUF(s1, lazy=True, stop=lambda k, vt: k.endswith(".context_length") and vt in (4, 5, 10, 11))
+    assert stopped.value("qwen3.context_length") == 8192
+    assert "tokenizer.ggml.tokens" not in stopped.metadata
+    assert stopped.tensors == []
+    assert common.gguf_context(s1) == 8192
+    not_gguf = os.path.join(d, "not_a_gguf.bin")
+    Path(not_gguf).write_bytes(b"NOPE0123456789")
+    assert common.gguf_context(not_gguf) is None
+
+    # Row/vector slicing and ShardedGGUF auto-discovery + explicit shard list.
+    assert sd.gguf_shards(s1) == [s1, s2]
+    for sh in (sd.ShardedGGUF(s1, lazy=True), sd.ShardedGGUF([s1, s2], lazy=True)):
+        assert "a.weight" in sh and "b.weight" in sh and "missing" not in sh
+        assert sh.shape("b.weight") == [32, 2]
+        r1 = sh.rows("a.weight", 1, 2, numpy=False)
+        assert r1 == [f32_rows[32:64]]
+        v = sh.vector("v.weight", numpy=False)
+        assert v == f32_rows[:32]
+        qb = sh.rows("b.weight", 1, 2, numpy=False)
+        assert qb == [[0.5 * x for x in range(-16, 16)]]
+    print("roundtrip: lazy GGUF, stop predicate, row slicing and ShardedGGUF  [ok]")
+
+
 def run():
     d = tempfile.mkdtemp(prefix="llmx_rt_")
     try:
@@ -624,6 +680,7 @@ def run():
         check_tensor_extents(d)
         check_empty_tensors(d)
         check_output_failures(d)
+        check_lazy_and_sharded_reader(d)
         return True
     finally:
         shutil.rmtree(d, ignore_errors=True)

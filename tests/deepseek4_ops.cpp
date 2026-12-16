@@ -577,6 +577,56 @@ std::vector<uint32_t> ranked(const float* s, size_t n) {
     return order;
 }
 
+// hc_coeffs and hc_collapse_norm at DeepSeek-V4.1's width, 4 streams of 5120, sum each row's squares within 4 units in the last place of float, about an F32 tree sum such as the reference's (docs/DEEPSEEK4.md, section 4.5).
+// Each output checked is a monotone F32 function of its row's sum, so it lies between that function at the exact sum widened by the bound on each side.
+void mhc_sums() {
+    const size_t hc = 4, dim = 5120, rows = 256, width = hc * dim, mix = (hc + 2) * hc;
+    const float norm_eps = 1e-6f, eps = 1e-6f, rms_eps = 1e-6f;
+    const double slack = 4 * U;
+    std::vector<float> x = uniform(rows * width, -3.0f, 3.0f);
+    for (size_t r = 0; r < rows; ++r) x[r * width] = 1.0f;
+    auto squares = [&](size_t r, size_t n) {
+        double s = 0;
+        for (size_t i = 0; i < n; ++i) s += double(x[r * width + i]) * x[r * width + i];
+        return s;
+    };
+    auto rsqrt_of = [](float s, size_t n, float e) { return 1.0f / std::sqrt(s / float(n) + e); };
+    auto low = [&](double s) { const float f = float(s * (1 - slack)); return double(f) > s * (1 - slack) ? std::nextafter(f, 0.0f) : f; };
+    auto high = [&](double s) { const float f = float(s * (1 + slack)); return double(f) < s * (1 + slack) ? std::nextafter(f, INFINITY) : f; };
+    std::vector<float> mixes(rows * mix, 0.0f), base(mix, 0.0f), scale = {1.0f, 1.0f, 1.0f};
+    for (size_t k = 0; k < hc; ++k) base[k] = -40.0f;
+    for (size_t r = 0; r < rows; ++r)
+        for (size_t k = 0; k < hc; ++k) mixes[r * mix + k] = float(40.0 * std::sqrt(squares(r, width) / width + norm_eps));
+    CpuBackend cpu;
+    BufferPtr xb = upload(cpu, x), mb = upload(cpu, mixes), sb = upload(cpu, scale), bb = upload(cpu, base);
+    BufferPtr pre = cpu.alloc(rows * hc * 4, backend::Memory::device), post = cpu.alloc(rows * hc * 4, backend::Memory::device);
+    BufferPtr comb = cpu.alloc(rows * hc * hc * 4, backend::Memory::device);
+    cpu.hc_coeffs({pre.get(), 0}, {post.get(), 0}, {comb.get(), 0}, {mb.get(), 0}, {xb.get(), 0}, {sb.get(), 0}, {bb.get(), 0}, rows, hc, dim, norm_eps, eps, 1);
+    const std::vector<float> got = download(cpu, *pre, rows * hc);
+    // pre is sigmoid(m rs - 40) + eps with m rs near 40, so one unit of rs moves it by about ten units of 0.5.
+    auto pre_of = [&](size_t r, float rs) { return 1.0f / (1.0f + std::exp(-std::fma(mixes[r * mix] * rs, 1.0f, -40.0f))) + eps; };
+    size_t outside = 0;
+    for (size_t r = 0; r < rows; ++r) {
+        const double s = squares(r, width);
+        const float lo = pre_of(r, rsqrt_of(high(s), width, norm_eps)), hi = pre_of(r, rsqrt_of(low(s), width, norm_eps));
+        outside += got[r * hc] < lo || got[r * hc] > hi;
+    }
+    require(!outside, "hc_coeffs sums " + std::to_string(outside) + " of " + std::to_string(rows) + " rows of " + std::to_string(width) + " squares outside 4 units of float");
+    // The collapse of pre (1, 0, 0, 0) is stream 0, whose first value is 1, so with unit weights the norm's first output is its scale.
+    std::vector<float> ones(rows * hc, 0.0f);
+    for (size_t r = 0; r < rows; ++r) ones[r * hc] = 1.0f;
+    BufferPtr pb = upload(cpu, ones), wb = upload(cpu, std::vector<float>(dim, 1.0f)), out = cpu.alloc(rows * dim * 4, backend::Memory::device);
+    cpu.hc_collapse_norm({out.get(), 0}, {xb.get(), 0}, {pb.get(), 0}, {wb.get(), 0}, rows, hc, dim, rms_eps);
+    const std::vector<float> u = download(cpu, *out, rows * dim);
+    outside = 0;
+    for (size_t r = 0; r < rows; ++r) {
+        const double s = squares(r, dim);
+        outside += u[r * dim] < rsqrt_of(high(s), dim, rms_eps) || u[r * dim] > rsqrt_of(low(s), dim, rms_eps);
+    }
+    require(!outside, "hc_collapse_norm sums " + std::to_string(outside) + " of " + std::to_string(rows) + " rows of " + std::to_string(dim) + " squares outside 4 units of float");
+    std::cout << "mHC sums of squares: " << rows << " rows of " << width << " and of " << dim << " within 4 units of float" << std::endl;
+}
+
 // topk_rows and candidate_blocks against the rules of model.py:575-611: a reachable pick of -inf kept, positions at or past the length dropped, the newest block pinned.
 void selections() {
     const float inf = std::numeric_limits<float>::infinity();
@@ -1319,6 +1369,7 @@ int main(int argc, char** argv) {
         pack_op();
         port(argv[1]);
         mhc();
+        mhc_sums();
         selections();
         sink_attention();
         sink_terms();

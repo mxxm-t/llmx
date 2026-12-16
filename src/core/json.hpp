@@ -1,5 +1,9 @@
 #pragma once
 #include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 #include <utility>
@@ -224,6 +228,43 @@ public:
 };
 
 inline Value parse(const std::string& s) { return Parser(s).parse(); }
+
+// A file's bytes read whole; one that does not open is refused by its path.
+inline std::string file_text(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) throw std::runtime_error("cannot open file: " + path.u8string());
+    return std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+}
+
+inline Value parse_file(const std::filesystem::path& path) { return parse(file_text(path)); }
+
+// Refuses an object that repeats a key, as "`what` repeats key `prefix`KEY", since the strict readers of HF files take a key once.
+inline void unique_keys(const Object& object, const std::string& what, const std::string& prefix = "") {
+    std::set<std::string> keys;
+    for (const auto& item : object)
+        if (!keys.insert(item.first).second) throw std::runtime_error(what + " repeats key " + prefix + item.first);
+}
+
+// A scalar as the strict readers' rules write it: null, true, false, a quoted string or a whole number.
+inline std::string scalar_text(const Value& v) {
+    switch (v.t) {
+        case Value::T::Null: return "null";
+        case Value::T::Bool: return v.b ? "true" : "false";
+        case Value::T::String: return "\"" + v.str + "\"";
+        case Value::T::Number: return v.whole ? std::to_string(int64_t(v.num)) : std::string("<fraction>");
+        default: return "<structure>";
+    }
+}
+
+// Whether `value` is one of the texts of `list`, separated by '|'.
+inline bool one_of(const std::string& list, const std::string& value) {
+    for (size_t start = 0;;) {
+        const size_t bar = list.find('|', start);
+        if (list.substr(start, bar == std::string::npos ? std::string::npos : bar - start) == value) return true;
+        if (bar == std::string::npos) return false;
+        start = bar + 1;
+    }
+}
 
 inline std::string quote(const std::string& text) {
     static constexpr char hex[] = "0123456789abcdef";

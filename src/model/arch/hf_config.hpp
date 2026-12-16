@@ -91,29 +91,9 @@ struct Table {
 
 namespace detail {
 
-// A JSON scalar as the table writes it: null, true, false, a quoted string or a whole number.
-inline std::string text(const jmini::Value& v) {
-    switch (v.t) {
-        case jmini::Value::T::Null: return "null";
-        case jmini::Value::T::Bool: return v.b ? "true" : "false";
-        case jmini::Value::T::String: return "\"" + v.str + "\"";
-        case jmini::Value::T::Number: return v.whole ? std::to_string(int64_t(v.num)) : std::string("<fraction>");
-        default: return "<structure>";
-    }
-}
-
-inline bool allowed(const std::string& list, const std::string& value) {
-    for (size_t start = 0;;) {
-        const size_t bar = list.find('|', start);
-        if (list.substr(start, bar == std::string::npos ? std::string::npos : bar - start) == value) return true;
-        if (bar == std::string::npos) return false;
-        start = bar + 1;
-    }
-}
-
 inline void check(const Key& k, const std::string& key, const jmini::Value& v) {
-    if (k.allowed && !allowed(k.allowed, text(v)))
-        throw std::runtime_error("config.json " + key + " = " + text(v) + " is not supported (" + k.allowed + ")");
+    if (k.allowed && !jmini::one_of(k.allowed, jmini::scalar_text(v)))
+        throw std::runtime_error("config.json " + key + " = " + jmini::scalar_text(v) + " is not supported (" + k.allowed + ")");
 }
 
 inline gguf::MetaValue meta(const jmini::Value& v, Rule rule, const std::string& key) {
@@ -142,12 +122,11 @@ inline void rope_scaling(const jmini::Value& v, const jmini::Value& config, cons
     type.vtype = gguf::V_STRING;
     type.s = "yarn";
     kv.emplace_back(p + "rope.scaling.type", type);
-    std::set<std::string> seen;
+    jmini::unique_keys(v.obj, "config.json", "rope_scaling.");
     for (const auto& [key, value] : v.obj) {
         const std::string what = "rope_scaling." + key;
-        if (!seen.insert(key).second) throw std::runtime_error("config.json repeats key " + what);
         if (key == "rope_type" || key == "type") {
-            if (!value.isString() || value.str != "yarn") throw std::runtime_error("config.json " + what + " = " + text(value) + " is not supported (\"yarn\")");
+            if (!value.isString() || value.str != "yarn") throw std::runtime_error("config.json " + what + " = " + jmini::scalar_text(value) + " is not supported (\"yarn\")");
         } else if (key == "factor") {
             kv.emplace_back(p + "rope.scaling.factor", meta(value, Rule::real, what));
         } else if (key == "original_max_position_embeddings") {
@@ -160,10 +139,10 @@ inline void rope_scaling(const jmini::Value& v, const jmini::Value& config, cons
             throw std::runtime_error("config.json key " + what + " is not one llmx reads");
         }
     }
-    if (!seen.count("rope_type") && !seen.count("type")) throw std::runtime_error("config.json rope_scaling gives no rope_type");
-    if (!seen.count("factor")) throw std::runtime_error("config.json rope_scaling gives no factor");
+    if (!v.get("rope_type") && !v.get("type")) throw std::runtime_error("config.json rope_scaling gives no rope_type");
+    if (!v.get("factor")) throw std::runtime_error("config.json rope_scaling gives no factor");
     const jmini::Value* longest = config.get("max_position_embeddings");
-    if (!seen.count("original_max_position_embeddings") && longest)
+    if (!v.get("original_max_position_embeddings") && longest)
         kv.emplace_back(p + "rope.scaling.original_context_length", meta(*longest, Rule::integer, "max_position_embeddings"));
 }
 
@@ -186,9 +165,8 @@ inline bool match(const std::string& pattern, const std::string& name, uint64_t&
 // The keys of `obj` stored as `keys` give them; a key `keys` does not list, but for those in `skip`, is refused by name.
 inline void read_keys(const std::vector<Key>& keys, const jmini::Value& obj, const std::vector<std::string>& skip, const std::string& arch,
                       const char* model_type, Meta& kv) {
-    std::set<std::string> seen;
+    jmini::unique_keys(obj.obj, "config.json");
     for (const auto& [key, value] : obj.obj) {
-        if (!seen.insert(key).second) throw std::runtime_error("config.json repeats key " + key);
         if (std::find(skip.begin(), skip.end(), key) != skip.end()) continue;
         bool known = false;
         for (const Key& k : keys) {
@@ -355,7 +333,7 @@ inline void interleaved_rope(const jmini::Value& c, Meta& kv, const std::string&
     const jmini::Value* rope = c.get("rope_parameters");
     if (!rope || !rope->isObject()) throw std::runtime_error("config.json gives no rope_parameters");
     for (const auto& [key, value] : rope->obj) {
-        const std::string text = detail::text(value);
+        const std::string text = jmini::scalar_text(value);
         if ((key == "rope_type" && text == "\"default\"") || (key == "mrope_interleaved" && text == "true") || key == "rope_theta" || key == "partial_rotary_factor" ||
             key == "mrope_section")
             continue;
@@ -438,7 +416,7 @@ inline void apply(const Table& table, const std::string& arch, const jmini::Valu
     // With nested keys the top level's tie_word_embeddings, which HF's outer model reads, holds where the nested object gives none.
     const jmini::Value* inner_tie = keys.get("tie_word_embeddings");
     const jmini::Value* outer_tie = table.config ? config.get("tie_word_embeddings") : nullptr;
-    if (inner_tie && outer_tie && detail::text(*inner_tie) != detail::text(*outer_tie))
+    if (inner_tie && outer_tie && jmini::scalar_text(*inner_tie) != jmini::scalar_text(*outer_tie))
         throw std::runtime_error(std::string("config.json tie_word_embeddings differs from ") + table.config + "'s");
     const jmini::Value* tie = inner_tie ? inner_tie : outer_tie;
     const bool tied = tie && tie->t == jmini::Value::T::Bool && tie->b;

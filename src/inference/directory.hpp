@@ -1,7 +1,6 @@
 #pragma once
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -46,9 +45,7 @@ inline std::vector<std::string> model_files(const std::string& path, const gguf:
 // `files`, where given, takes the directory's model_files before hf_quant and join_parts drop any tensor.
 inline gguf::GGUFModel read_directory(const std::string& dir, std::vector<std::string>* files = nullptr) {
     const std::filesystem::path config_path = std::filesystem::u8path(dir) / "config.json";
-    std::ifstream stream(config_path, std::ios::binary);
-    if (!stream) throw std::runtime_error("cannot open file: " + config_path.u8string());
-    jmini::Value config = jmini::parse(std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>()));
+    jmini::Value config = jmini::parse_file(config_path);
     const jmini::Value* type = config.isObject() ? config.get("model_type") : nullptr;
     if (!type || !type->isString()) throw std::runtime_error("config.json gives no model_type");
     const std::string model_type = type->str;

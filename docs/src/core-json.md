@@ -25,6 +25,11 @@ Recursive-descent JSON parser, written from scratch (no libs), in namespace
   `Value::whole` records a number written without a fraction or an exponent,
   which Python's json module reads as an int, so the chat template's values
   (`chat::template_value`, [inference-chat.md](inference-chat.md)) tell `1` from `1.0`.
+- The strict readers of HF files (`tokenizer/hf_tokenizer.hpp`, `model/arch/hf_config.hpp`, `format/safetensors.hpp`, `inference/directory.hpp`) share four helpers, each keeping the message its callers' tests match:
+  - `file_text(path)` reads a file whole and `parse_file(path)` parses it; a file that does not open throws `cannot open file: PATH`.
+  - `unique_keys(object, what, prefix)` refuses an object that repeats a key, as `WHAT repeats key PREFIXKEY`, before the caller walks it.
+  - `scalar_text(value)` writes a scalar as the readers' rules do: `null`, `true`, `false`, a quoted string, a whole number, or `<fraction>` and `<structure>` for what no rule names.
+  - `one_of(list, text)` says whether `text` is one of the `|`-separated texts of `list`.
 - At most 256 nested arrays/objects are accepted. Primitive values do not add
   to that depth. No separate document-size limit is imposed.
 - `quote(text)` returns a quoted JSON string, escaping quotation marks,

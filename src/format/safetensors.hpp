@@ -37,12 +37,6 @@ struct File {
     std::vector<Entry> entries;   // in data_offsets order
 };
 
-inline void unique_keys(const jmini::Object& object, const std::string& what) {
-    std::set<std::string> keys;
-    for (const auto& item : object)
-        if (!keys.insert(item.first).second) throw std::runtime_error(what + " repeats key " + item.first);
-}
-
 inline uint64_t integer(const jmini::Value& v, const std::string& what) {
     if (!v.isNumber() || !v.whole || v.num < 0 || v.num > max_integer)
         throw std::runtime_error(what + " is not a non-negative integer up to 2^53");
@@ -66,7 +60,7 @@ inline uint32_t storage_type(const std::string& dtype, const std::string& name) 
 inline Entry entry(const std::string& name, const jmini::Value& v, const std::string& path) {
     const std::string what = "safetensors tensor " + name + " in " + path;
     if (!v.isObject()) throw std::runtime_error(what + " is not an object");
-    unique_keys(v.obj, what);
+    jmini::unique_keys(v.obj, what);
     const jmini::Value *dtype = v.get("dtype"), *shape = v.get("shape"), *offsets = v.get("data_offsets");
     if (v.obj.size() != 3 || !dtype || !shape || !offsets)
         throw std::runtime_error(what + " must hold exactly dtype, shape and data_offsets");
@@ -106,7 +100,7 @@ inline File read_file(const std::string& path) {
     f.data_start = 8 + length;
     const jmini::Value header = jmini::parse(text);
     if (!header.isObject()) throw std::runtime_error("safetensors header is not an object: " + path);
-    unique_keys(header.obj, "safetensors header of " + path);
+    jmini::unique_keys(header.obj, "safetensors header of " + path);
     for (const auto& item : header.obj) {
         if (item.first == "__metadata__") {
             if (!item.second.isObject()) throw std::runtime_error("safetensors __metadata__ is not an object: " + path);
@@ -145,15 +139,12 @@ inline std::vector<File> read_files(const std::filesystem::path& dir) {
         files.push_back(read_file((dir / "model.safetensors").u8string()));
         return files;
     }
-    std::ifstream stream(index, std::ios::binary);
-    if (!stream) throw std::runtime_error("cannot open file: " + index.u8string());
-    const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-    const jmini::Value root = jmini::parse(text);
+    const jmini::Value root = jmini::parse_file(index);
     if (!root.isObject()) throw std::runtime_error("safetensors index is not an object");
-    unique_keys(root.obj, "safetensors index");
+    jmini::unique_keys(root.obj, "safetensors index");
     const jmini::Value* map = root.get("weight_map");
     if (!map || !map->isObject()) throw std::runtime_error("safetensors index has no weight_map object");
-    unique_keys(map->obj, "safetensors weight_map");
+    jmini::unique_keys(map->obj, "safetensors weight_map");
     std::map<std::string, std::set<std::string>> named;
     for (const auto& item : map->obj) {
         if (!item.second.isString()) throw std::runtime_error("safetensors weight_map value is not a file name: " + item.first);

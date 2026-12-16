@@ -426,6 +426,7 @@ independently widened F32 controls and output guards apply.
 
 `json` checks syntax, numeric/locale boundaries, UTF-8 and escaped Unicode,
 malformed input, nesting limits and JSON output string escaping.
+It also holds the strict readers' helpers to their messages: `unique_keys` names the repeated key with and without a prefix and ignores nested keys, `scalar_text` writes each kind of value, `one_of` takes only whole listed texts, and `parse_file` names a missing file.
 A float written by `number` is its shortest decimal in the C locale's form under a comma locale too, reads back through `parse` as the same float for every finite value among a million random bit patterns, and is `null` when JSON cannot hold it.
 The Q8/Q4 round-trip test also checks escaped Unicode tensor names through the actual CLI.
 

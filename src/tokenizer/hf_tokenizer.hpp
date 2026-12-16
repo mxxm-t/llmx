@@ -1,8 +1,6 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,30 +29,11 @@ enum : int32_t { token_normal = 1, token_control = 3, token_user = 4, token_unus
 
 namespace detail {
 
-inline std::string read_text(const std::filesystem::path& path) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) throw std::runtime_error("cannot open file: " + path.u8string());
-    return std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-}
-
 inline jmini::Value read_json(const std::filesystem::path& path) {
-    jmini::Value v = jmini::parse(read_text(path));
+    jmini::Value v = jmini::parse_file(path);
     if (!v.isObject()) throw std::runtime_error(path.filename().u8string() + " is not an object");
-    std::set<std::string> keys;
-    for (const auto& item : v.obj)
-        if (!keys.insert(item.first).second) throw std::runtime_error(path.filename().u8string() + " repeats key " + item.first);
+    jmini::unique_keys(v.obj, path.filename().u8string());
     return v;
-}
-
-// A JSON scalar as the rules below write it: null, true, false, a quoted string or a whole number.
-inline std::string text(const jmini::Value& v) {
-    switch (v.t) {
-        case jmini::Value::T::Null: return "null";
-        case jmini::Value::T::Bool: return v.b ? "true" : "false";
-        case jmini::Value::T::String: return "\"" + v.str + "\"";
-        case jmini::Value::T::Number: return v.whole ? std::to_string(int64_t(v.num)) : std::string("<fraction>");
-        default: return "<structure>";
-    }
 }
 
 struct Rule {
@@ -67,23 +46,15 @@ inline void check(const jmini::Value* v, const std::string& what, std::initializ
     if (!v || !v->isObject()) throw std::runtime_error(what + " is not an object");
     for (const char* key : required)
         if (!v->get(key)) throw std::runtime_error(what + " has no " + key);
-    std::set<std::string> seen;
+    jmini::unique_keys(v->obj, what);
     for (const auto& [key, value] : v->obj) {
-        if (!seen.insert(key).second) throw std::runtime_error(what + " repeats key " + key);
         const Rule* rule = nullptr;
         for (const Rule& r : rules)
             if (key == r.key) rule = &r;
         if (!rule) throw std::runtime_error(what + " key " + key + " is not one llmx reads");
         if (!rule->allowed) continue;
-        const std::string value_text = text(value), list = rule->allowed;
-        bool ok = false;
-        for (size_t start = 0;;) {
-            const size_t bar = list.find('|', start);
-            ok |= list.substr(start, bar == std::string::npos ? std::string::npos : bar - start) == value_text;
-            if (bar == std::string::npos) break;
-            start = bar + 1;
-        }
-        if (!ok) throw std::runtime_error(what + " " + key + " = " + value_text + " is not supported (" + list + ")");
+        const std::string value_text = jmini::scalar_text(value), list = rule->allowed;
+        if (!jmini::one_of(list, value_text)) throw std::runtime_error(what + " " + key + " = " + value_text + " is not supported (" + list + ")");
     }
 }
 
@@ -308,15 +279,15 @@ inline KeyValues read_keys(const std::string& dir, const jmini::Value& config, u
             for (const jmini::Value& a : added->arr)
                 if (std::to_string(int64_t(a.get("id")->num)) == id) match = &a;
             if (!match || !entry.isObject() || !entry.get("content") || !entry.get("special") ||
-                detail::text(*entry.get("content")) != detail::text(*match->get("content")) ||
-                detail::text(*entry.get("special")) != detail::text(*match->get("special")))
+                jmini::scalar_text(*entry.get("content")) != jmini::scalar_text(*match->get("content")) ||
+                jmini::scalar_text(*entry.get("special")) != jmini::scalar_text(*match->get("special")))
                 throw std::runtime_error("tokenizer_config.json added_tokens_decoder " + id + " differs from tokenizer.json's added token");
         }
     }
     // chat_template.jinja, when present, is the template, as for the converter; a list of named templates is refused.
     const std::filesystem::path jinja = root / "chat_template.jinja";
     if (std::filesystem::exists(jinja)) {
-        kv.emplace_back("tokenizer.chat_template", detail::string_value(detail::read_text(jinja)));
+        kv.emplace_back("tokenizer.chat_template", detail::string_value(jmini::file_text(jinja)));
     } else if (const jmini::Value* t = tc.get("chat_template"); t && t->t != jmini::Value::T::Null) {
         if (!t->isString()) throw std::runtime_error("tokenizer_config.json chat_template is not one template");
         kv.emplace_back("tokenizer.chat_template", detail::string_value(t->str));

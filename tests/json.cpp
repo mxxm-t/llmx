@@ -234,6 +234,25 @@ void locales() {
               << (comma_c ? "checked" : "unavailable") << '\n';
 }
 
+// The strict readers' helpers: file text, repeated keys, scalar texts and '|' lists, with the messages the readers' tests match.
+void strict_helpers() {
+    const auto refusal = [](auto&& call) {
+        try { call(); } catch (const std::runtime_error& error) { return std::string(error.what()); }
+        return std::string();
+    };
+    const jmini::Value twice = jmini::parse("{\"a\":1,\"b\":2,\"a\":3}");
+    require(refusal([&] { jmini::unique_keys(twice.obj, "config.json", "rope_scaling."); }) == "config.json repeats key rope_scaling.a", "repeated key message with a prefix");
+    require(refusal([&] { jmini::unique_keys(twice.obj, "x"); }) == "x repeats key a", "repeated key message");
+    require(refusal([&] { jmini::unique_keys(jmini::parse("{\"a\":1,\"b\":{\"a\":2}}").obj, "x"); }).empty(), "a nested key counted as repeated");
+    const char* texts[][2] = {{"null", "null"}, {"true", "true"}, {"false", "false"}, {"\"q\"", "\"q\""}, {"-7", "-7"}, {"1.5", "<fraction>"}, {"1e2", "<fraction>"}, {"[]", "<structure>"}, {"{}", "<structure>"}};
+    for (const auto& t : texts) require(jmini::scalar_text(jmini::parse(t[0])) == t[1], std::string("scalar text of ") + t[0]);
+    require(jmini::one_of("null|\"a\"|3", "3") && jmini::one_of("null|\"a\"|3", "null") && jmini::one_of("x", "x"), "a listed text refused");
+    require(!jmini::one_of("null|\"a\"|3", "\"a") && !jmini::one_of("ab|c", "a") && !jmini::one_of("", "a") && jmini::one_of("", ""), "an unlisted text accepted");
+    const std::filesystem::path missing = std::filesystem::temp_directory_path() / "llmx-json-test-missing.json";
+    std::filesystem::remove(missing);
+    require(refusal([&] { (void)jmini::parse_file(missing); }) == "cannot open file: " + missing.u8string(), "missing file message");
+}
+
 int main() {
     try {
         values();
@@ -244,6 +263,7 @@ int main() {
         structure();
         nesting();
         locales();
+        strict_helpers();
         std::cout << "JSON: " << checks << " independent checks pass\n";
         return 0;
     } catch (const std::exception& error) {

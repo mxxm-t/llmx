@@ -158,6 +158,13 @@
 - **Left:** the hosted run of the head that lands.
 - **Gotchas:** none.
 
+## Strict JSON checks from one owner (2026-12-16, branch struct/strict-json on main deb35dcc5, issue 1353)
+- **Goal:** the strict JSON checks of the HF file readers are written once, in `core/json.hpp` (structure review issue 1353, finding LOWER-2).
+- **Done:** `jmini::file_text`, `parse_file`, `unique_keys`, `scalar_text` and `one_of` take the copies of `tokenizer/hf_tokenizer.hpp` (`read_text`, `read_json`'s key walk, `text`, the `|` walk of `check`), `model/arch/hf_config.hpp` (`text`, `allowed`, two key walks), `format/safetensors.hpp` (`unique_keys`, the index read) and `inference/directory.hpp` (the config read), with the same messages. A repeated key is now refused before the reader walks the object, so a file with both a repeated key and another fault names the repeated key. The CTest `json` checks the helpers' messages.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%.
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** none.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

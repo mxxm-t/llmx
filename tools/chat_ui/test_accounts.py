@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 
 from server import Application, Server, load_accounts
@@ -107,6 +108,61 @@ class AccountRoutesTests(unittest.TestCase):
         _, headers = self.request("POST", "/api/login", previous,
                                   dict(username=name, password=ACCOUNTS[name]["password"]))
         return headers["Set-Cookie"].split(";", 1)[0]
+
+    def test_member_logins_evict_only_that_members_oldest_session(self):
+        original, digests = self.app.digest, {}
+        self.app.digest = lambda password, username="": digests.setdefault((password, username), original(password, username))
+        for _ in range(64):
+            self.app.login(ACCOUNTS["alice"]["password"], "127.0.0.1", "alice")
+        self.assertIs(self.app.account_for(self.owner), self.app)
+        self.assertIs(self.app.account_for(self.bob), self.app.accounts["bob"])
+        self.assertIsNone(self.app.account_for(self.alice))
+
+    def test_logins_in_the_hash_count_toward_the_limit_and_leave_no_failure(self):
+        original, parked, release, lock = self.app.digest, [], threading.Event(), threading.Lock()
+
+        def slow(password, username=""):
+            with lock:
+                parked.append(username)
+            release.wait(10)
+            return original(password, username)
+
+        self.app.digest = slow
+        workers = [threading.Thread(target=self.app.login, args=(ACCOUNTS["alice"]["password"], "127.0.0.1", "alice")) for _ in range(10)]
+        for worker in workers:
+            worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while len(parked) < 10 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(parked), 10, "ten logins of one address were not hashed at once")
+            with self.assertRaisesRegex(ValueError, "Too many attempts"):
+                self.app.login(ACCOUNTS["alice"]["password"], "127.0.0.1", "alice")
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(10)
+        self.assertEqual(self.app.failures, {}, "a login that succeeded left a failure record")
+
+    def test_password_digest_runs_outside_the_auth_lock(self):
+        original, started, release = self.app.digest, threading.Event(), threading.Event()
+
+        def slow(password, username=""):
+            started.set()
+            release.wait(10)
+            return original(password, username)
+
+        self.app.digest = slow
+        worker = threading.Thread(target=self.app.login, args=(ACCOUNTS["alice"]["password"], "127.0.0.1", "alice"))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(10))
+            self.assertTrue(self.app.auth_lock.acquire(timeout=1), "a login held the auth lock while it hashed the password")
+            self.app.auth_lock.release()
+            self.assertIs(self.app.account_for(self.owner), self.app)
+        finally:
+            release.set()
+            worker.join(10)
 
     def test_workspace_history_search_attachments_runs_and_previews_are_private(self):
         saved = self.request("POST", "/account/alice/api/chats", self.alice,

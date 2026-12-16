@@ -323,7 +323,8 @@ The rest of the table's handling is the cache plan's, unchanged:
   Its renders are compared with DeepSeek's `encoding.py` on its five official cases and the differences recorded, not gated, since the template is not DeepSeek's (decision 1.3).
   A file without a template is refused by `chat` and `serve` as today.
 - A file carrying the 1214 release's own chat template, byte for byte, reads the control-token text a request gives as plain text, as that release's `encoding.py` `tokenize_prompt` does: control ids come only from the template's own text, and the eight grounding markers stay control in the assistant's content, reasoning and call arguments (`chat::LiteralText`, [inference/chat](src/inference-chat.md)).
-  The trigger is the template's SHA-256 (`deepseek4::kLiteralTemplate`), since the 1214 GGUF files carry no `general.version` and all carry that template, while the 1017 files carry several templates and the 1017 `encoding.py` tokenizes the whole string, as every other file does.
+  The trigger is the template's SHA-256 (`deepseek4::kLiteralTemplate`), since the hash is what ties a file to the release whose reading of control text the rule copies and whose golden render holds it: the released 1214 files carry `general.version = 1214` and that template, but `general.version` is a converter's free-form field that nothing in llmx reads, and the 1017 files carry several templates while the 1017 `encoding.py` tokenizes the whole string, as every other file does.
+  A 1214 file whose template a converter rewrote keeps the whole-string reading, which no test holds for it, though the release's `encoding.py` reads control text as plain text whatever the template; a revised 1214 template is added to the rule by its hash, with a render test against that revision's `encoding.py`.
 
 ### 4.7 DSpark
 

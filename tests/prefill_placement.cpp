@@ -24,8 +24,10 @@ thread_local DWORD_PTR old = 0;
 thread_local bool active = false, just_restored = false;
 bool simulated = false;
 int core_count = 6;
-thread_local DWORD_PTR simulated_mask = 63;
-// Synthetic topology exercises failure paths without changing real OS affinity.
+thread_local DWORD_PTR simulated_mask = 0xfff;
+// Synthetic topology, two logical processors a core, exercises failure paths without changing real OS affinity.
+DWORD_PTR all_logical() { return (DWORD_PTR(1) << (2 * core_count)) - 1; }
+DWORD_PTR first_logical() { return all_logical() / 3; }
 BOOL raw_thread(HANDLE h, PGROUP_AFFINITY a) {
     if (!simulated) return real_thread(h, a);
     *a = {}; a->Mask = simulated_mask;
@@ -33,7 +35,7 @@ BOOL raw_thread(HANDLE h, PGROUP_AFFINITY a) {
 }
 DWORD_PTR raw_set(HANDLE h, DWORD_PTR target) {
     if (!simulated) return real_set(h, target);
-    if (!target || (target & ~((DWORD_PTR(1) << core_count) - 1))) return 0;
+    if (!target || (target & ~all_logical())) return 0;
     const DWORD_PTR previous = simulated_mask;
     simulated_mask = target;
     return previous;
@@ -41,7 +43,7 @@ DWORD_PTR raw_set(HANDLE h, DWORD_PTR target) {
 WORD WINAPI group_count() { return mode == MultiGroup ? 2 : (simulated ? 1 : real_groups()); }
 BOOL WINAPI process_mask(HANDLE h, PDWORD_PTR a, PDWORD_PTR s) {
     if (mode == ProcessFail) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
-    if (simulated) { *a = *s = (DWORD_PTR(1) << core_count) - 1; return TRUE; }
+    if (simulated) { *a = *s = all_logical(); return TRUE; }
     return real_process(h, a, s);
 }
 BOOL WINAPI topology_info(LOGICAL_PROCESSOR_RELATIONSHIP kind,
@@ -54,7 +56,7 @@ BOOL WINAPI topology_info(LOGICAL_PROCESSOR_RELATIONSHIP kind,
             cores[size_t(i)].Relationship = RelationProcessorCore;
             cores[size_t(i)].Size = sizeof(cores[0]);
             cores[size_t(i)].Processor.GroupCount = 1;
-            cores[size_t(i)].Processor.GroupMask[0].Mask = DWORD_PTR(1) << i;
+            cores[size_t(i)].Processor.GroupMask[0].Mask = DWORD_PTR(3) << (2 * i);
         }
         const DWORD required = DWORD(cores.size() * sizeof(cores[0]));
         if (!data || *bytes < required) {
@@ -175,7 +177,7 @@ struct BodyError { int worker; };
 
 static void lifecycle() {
     backend::CpuBackend cpu; cpu.set_threads(6);
-    if (hooks::simulated) cpu.run_parallel([](int) { hooks::simulated_mask = 63; });
+    if (hooks::simulated) cpu.run_parallel([](int) { hooks::simulated_mask = hooks::all_logical(); });
     RescueMasks cleanup(cpu);
     const Masks original = masks(cpu); Masks bound;
     reset(cpu, hooks::Normal);
@@ -183,23 +185,21 @@ static void lifecycle() {
     const DWORD caller = GetCurrentThreadId();
     cpu.run_prefill([&] {
         ++calls; require(GetCurrentThreadId() == caller, "body changed caller");
-        bound = masks(cpu); DWORD_PTR seen = 0;
-        for (size_t i = 0; i < bound.size(); ++i) {
-            require(bound[i].first == 0 && bound[i].second && !(bound[i].second & (bound[i].second - 1)) && !(seen & bound[i].second) &&
-                    (bound[i].second & original[i].second) == bound[i].second, "body not wholly on distinct allowed singleton masks");
-            seen |= bound[i].second;
-        }
+        bound = masks(cpu);
+        for (size_t i = 0; i < bound.size(); ++i)
+            require(bound[i].first == 0 && bound[i].second == bound[0].second && (bound[i].second & original[i].second) == bound[i].second &&
+                    (!hooks::simulated || bound[i].second == hooks::first_logical()), "body not wholly on one allowed mask of one logical per core");
     });
     require(calls == 1 && hooks::apply_ok == 6 && hooks::restore_ok == 6 && masks(cpu) == original, "phase transition count/restoration");
     record("whole-phase-six-participants");
     Matrix matrix;
-    for (int threads : {1, 6, 4, 6}) for (bool f32 : {false, true}) {
+    for (int threads : {1, 6, 4, 2, 6}) for (bool f32 : {false, true}) {
         cpu.set_threads(threads); auto saved = masks(cpu); matrix.input(threads + int(f32));
         const auto reference = matrix.run(cpu, f32);
         reset(cpu, hooks::Normal); calls = 0;
         cpu.run_prefill([&] { ++calls; exact(reference, matrix.run(cpu, f32)); });
         require(calls == 1 && masks(cpu) == saved, "reconfigured phase not restored");
-        require(hooks::apply_ok == (threads == 6 ? 6 : 0) && hooks::restore_ok == hooks::apply_ok, "phase eligibility count");
+        require(hooks::apply_ok == (threads >= 2 ? threads : 0) && hooks::restore_ok == hooks::apply_ok, "phase eligibility count");
         record(std::string(f32 ? "f32-" : "q8-") + std::to_string(threads));
     }
     const Masks refreshed = masks(cpu);
@@ -262,7 +262,7 @@ static void lifecycle() {
 static void fallback(const std::string& name) {
     backend::CpuBackend cpu; cpu.set_threads(6);
     if (hooks::simulated) cpu.run_parallel([](int) {
-        hooks::simulated_mask = (DWORD_PTR(1) << hooks::core_count) - 1;
+        hooks::simulated_mask = hooks::all_logical();
     });
     RescueMasks cleanup(cpu);
     reset(cpu, hooks::Normal);
@@ -285,7 +285,7 @@ int main() {
         lifecycle();
         hooks::simulated = false;
         hooks::mode = hooks::Normal;
-        backend::detail::PrefillPlacement topology(true);
+        backend::detail::PrefillPlacement topology(6);
         if (topology.enabled()) lifecycle();
         else fallback("actual-topology-ineligible");
         std::cout << "Windows prefill placement: " << cases << " cases, " << exact_values

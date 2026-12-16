@@ -361,6 +361,18 @@ int main(int argc, char** argv) {
         };
         rejects([&] { hub::pull_detail::request(long_wait, "https://example.test/model", "", git_file, 3); });
         require(refused_requests == 1, "retried before long server delay");
+        // A connect or TLS failure after the Hub's redirect (curl exit 7 or 35 with the 302 status) is transient: the next attempt fetches the file.
+        for (const int code : {7, 35}) {
+            unsigned connect_requests = 0;
+            auto connect_once = [&](const std::string&, const std::string&, const std::filesystem::path& destination,
+                                    uint64_t, std::optional<hub::ByteRange>, bool, std::atomic<uint64_t>*, hub::Cut*) -> hub::Response {
+                if (connect_requests++ == 0) throw hub::TransportError("connect after redirect fixture", 302, code);
+                write(destination, "abc");
+                return {200, 3};
+            };
+            hub::pull_detail::request(connect_once, "https://example.test/model", "", git_file, 3);
+            require(connect_requests == 2, "a connect failure after a redirect was not retried");
+        }
         directory_pull(fixture.path);
         resume_pull(fixture.path);
         printer_lines();

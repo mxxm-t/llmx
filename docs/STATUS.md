@@ -595,6 +595,14 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** the helpers stay asleep after `stop` until the ring is destroyed, since `JobThreads` stops in its destructor.
 
+## backend-vulkan skips the collective on a second device of another kind (2026-12-16, branch fix/vulkan-collective-kinds on main deb35dcc5; issue 1310)
+
+- **Goal:** a default `llmx-backend-vulkan-test` run on a machine whose Vulkan devices 0 and 1 differ in kind, such as an integrated GPU beside two R9700s, skips the collective with a line naming both devices instead of failing on the backend's refusal of a mixed group.
+- **Done:** `check_collective` takes devices `base` and up only while their Vulkan device name is the first's, and `--collective FIRST` still fails on a second device of another kind; docs/TESTS.md.
+- **Left:** nothing.
+- **Gates:** backend-vulkan on the R9700 box with no `--device` and with `--device 1`, on two MI50s (collective unchanged); `docs` and `dead-code`. Tests only, so no inference gate.
+  On the R9700 box at f42c0129a (before the rebase onto deb35dcc5, which changes no test or source line), with no `--device` the collective of devices 0 and 1 (both R9700s) ran 49 sums, and with `--device 1` the check printed `device 2 (AMD Radeon(TM) Graphics) is not of device 1's kind (AMD Radeon AI PRO R9700), so no collective`, 0 FAIL in each; on two MI50s at f9d4c85e6 the collective of devices 0 and 1 ran 37 sums, 0 FAIL in each of 2 runs; `docs` and `dead-code` pass at the head.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

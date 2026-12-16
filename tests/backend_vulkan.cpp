@@ -5200,7 +5200,7 @@ size_t check_float_workspace(backend::Backend& vk) {
 }
 
 // A tensor group's collective must add partials in member order on every device, with alternating inbox parities (docs/TENSOR-SPLIT.md, section 4.3, and docs/TESTS.md).
-// The members are devices `base` and up; with `required`, two devices that give no collective fail instead of skipping.
+// The members are devices `base` and up of the first's kind, since the backend refuses a collective over devices of different kinds; with `required`, two devices that give no collective fail instead of skipping.
 size_t check_collective(const backend::BackendPtr& first, int base = g_device, bool required = false) {
     backend::BackendPtr second;
     try {
@@ -5208,6 +5208,12 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
     } catch (const std::exception& e) {
         require(!required, "the collective asked for has no second device");
         std::cout << "backend-vulkan: no second device for the collective (" << e.what() << ")\n";
+        return 0;
+    }
+    const auto same_kind = [&](backend::Backend& b) { return backend::vulkan_device_name(b) == backend::vulkan_device_name(*first); };
+    if (!same_kind(*second)) {
+        require(!required, "the collective asked for has a second device of another kind");
+        std::cout << "backend-vulkan: device " << base + 1 << " (" << backend::vulkan_device_name(*second) << ") is not of device " << base << "'s kind (" << backend::vulkan_device_name(*first) << "), so no collective\n";
         return 0;
     }
     std::vector<backend::Backend*> members{first.get(), second.get()};
@@ -5445,6 +5451,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         third = backend::make_vulkan_backend(base + 2, false);
     } catch (const std::exception&) {
     }
+    if (third && !same_kind(*third)) third.reset();
     if (third) {
         std::vector<backend::Backend*> three{first.get(), second.get(), third.get()};
         const size_t wide = 4097;
@@ -5465,6 +5472,10 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
             try {
                 more.push_back(backend::make_vulkan_backend(d, false));
             } catch (const std::exception&) {
+                break;
+            }
+            if (!same_kind(*more.back())) {
+                more.pop_back();
                 break;
             }
         }

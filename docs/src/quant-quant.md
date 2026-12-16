@@ -3,6 +3,7 @@
 Weight decoders, block quantization kernels and their registry, in namespace `quant`.
 
 - `dequantize_row_f16` / `dequantize_row_bf16`: read little-endian 16-bit words and widen exactly through `core/fp16.hpp` / `core/bf16.hpp`. Each block is one value in two bytes. Both formats are read-only; neither registry entry has a quantizer. These decoders serve raw conversion, CPU embedding and the CPU's batched float products. Registration does not add Vulkan weight kernels.
+- `to_f32(type, src, dst, n)` / `float_at(type, src, i)`: the host widening of F32, F16 or BF16 arrays that the loaders share (`format/weight_scales.hpp`, `inference/load.hpp`, the `hf_config`, DeepSeek-V4.1 and Inkling-2 readers): F32 is copied bit for bit, BF16 goes through `dequantize_row_bf16` and any other type through `dequantize_row_f16`. `float_at` takes one value, for readers that permute.
 
 - `quantize_row_q8_0(src, dst, nblocks)`: compress 32 floats into a 2-byte f16
   scale + 32 int8 values per block (clamped to [-127, 127]).

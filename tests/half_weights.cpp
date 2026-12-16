@@ -213,6 +213,30 @@ void grouped(backend::CpuBackend& cpu, size_t width, size_t batch, backend::Dtyp
 
 } // namespace
 
+// quant::to_f32 and quant::float_at, the host widening the loaders share, give the oracle's bits for every finite F16 and BF16 code, agree with each other on every code, and copy F32 bits unchanged, a NaN payload included.
+void host_widening() {
+    std::vector<uint8_t> raw(2 * 65536);
+    for (size_t c = 0; c < 65536; ++c) put(raw.data() + 2 * c, uint16_t(c));
+    std::vector<float> wide(65536);
+    for (uint32_t type : {kF16, kBF16}) {
+        quant::to_f32(type, raw.data(), wide.data(), wide.size());
+        for (size_t c = 0; c < 65536; ++c) {
+            const uint16_t code = uint16_t(c);
+            require(bits(quant::float_at(type, raw.data(), c)) == bits(wide[c]), "float_at and to_f32 differ at code " + std::to_string(c));
+            require(!finite(type, code) || bits(wide[c]) == bits(widened(type, code)), "host widening differs from the oracle at code " + std::to_string(c));
+            ++checked;
+        }
+    }
+    const uint32_t words[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x3f800000u, 0x7f800000u, 0xff800001u, 0x7fc01234u};
+    float copy[7];
+    quant::to_f32(quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(words), copy, 7);
+    for (size_t i = 0; i < 7; ++i) {
+        require(bits(copy[i]) == words[i] && bits(quant::float_at(quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(words), i)) == words[i],
+                "F32 host widening changed word " + std::to_string(i));
+        ++checked;
+    }
+}
+
 int main() {
     const unsigned csr = _mm_getcsr();
     _mm_setcsr(csr & ~0x8040u);
@@ -225,6 +249,7 @@ int main() {
                 "oracle smallest subnormal anchors");
         require(bits(widened(kF16, 0x8000)) == 0x80000000u && bits(widened(kBF16, 0x8000)) == 0x80000000u,
                 "oracle negative zero anchors");
+        host_widening();
         backend::CpuBackend cpu;
         cpu.set_threads(1);
         all_finite(cpu, kF16);

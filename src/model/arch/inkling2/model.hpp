@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "core/bf16.hpp"
 #include "format/gguf.hpp"
+#include "quant/quant.hpp"
 #include "model/arch/blocks.hpp"
 #include "model/architecture.hpp"
 #include "model/arch/inkling2/config.hpp"
@@ -252,18 +252,7 @@ public:
             const size_t n = out.size(), extent = n / R, width = t.type == quant::GGML_TYPE_BF16 ? 2 : t.type == quant::GGML_TYPE_F32 ? 4 : 0;
             if (!width || !t.data || t.bytes != n * width) throw std::runtime_error("inference: unsupported tensor type " + t.name + ", which Inkling-2 reads on the host as BF16 or F32");
             for (size_t d = 0; d < extent; ++d)
-                for (size_t r = 0; r < R; ++r) {
-                    const size_t i = d * R + r;
-                    float v;
-                    if (width == 2) {
-                        uint16_t b;
-                        std::memcpy(&b, t.data + 2 * i, 2);
-                        v = bf16_to_f32(b);
-                    } else {
-                        std::memcpy(&v, t.data + 4 * i, 4);
-                    }
-                    out[r * extent + d] = v;
-                }
+                for (size_t r = 0; r < R; ++r) out[r * extent + d] = quant::float_at(t.type, t.data, d * R + r);
         }
     }
 

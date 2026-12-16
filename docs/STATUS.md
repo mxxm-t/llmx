@@ -151,6 +151,13 @@
 - **Left:** step 2 of the issue, the activation twin's rounding as one `twin_code`, changes `llmx_hc_mix_q8c` and `llmx_hc_wide_prep` on gfx90a, gfx942 and gfx950 and is not taken; step 4 waits for the next change of a decoder (issue 1356).
 - **Gotchas:** the order of the source decides the schedule even where the arithmetic is the same: decoding the scale before the word dots, or passing the twin's `int4` by reference, moved instructions in about 40 kernels a target; only the source order of main's sites keeps their code objects.
 
+## Host widening from one owner (2026-12-16, branch struct/load-widening on main deb35dcc5, issue 1353)
+- **Goal:** the F32, F16 and BF16 host widening of the loaders is written once, in `quant/quant.hpp` (structure review issue 1353, finding LOWER-1).
+- **Done:** `quant::to_f32(type, src, dst, n)` widens a contiguous array through the registry's F16 and BF16 decoders and copies F32; `quant::float_at(type, src, i)` widens one value for the readers that permute. `format/weight_scales.hpp`'s `fp8_grid`, `inference/load.hpp`'s 16-bit vectors, `hf_config`'s converted tensors, DeepSeek-V4.1's `source_floats` and Inkling-2's tables call them in place of their own type switches. The CTest `half-weights` holds both to the widening oracle on every finite F16 and BF16 code and to unchanged F32 bits. No output byte changes.
+- **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%.
+- **Left:** the hosted run of the head that lands.
+- **Gotchas:** none.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

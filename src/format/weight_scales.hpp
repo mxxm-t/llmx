@@ -5,9 +5,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "core/bf16.hpp"
-#include "core/fp16.hpp"
 #include "format/gguf.hpp"
+#include "quant/quant.hpp"
 
 namespace gguf {
 
@@ -44,15 +43,7 @@ inline void fp8_grid(const uint8_t* source, uint32_t type, size_t n, uint8_t* ou
     if (!n || count % n) throw std::logic_error("weight scales: a grid of " + std::to_string(count) + " from " + std::to_string(n) + " scales");
     const size_t per = count / n;
     for (size_t j = 0; j < count; ++j) {
-        const size_t i = j / per;
-        float v;
-        if (type == quant::GGML_TYPE_F32) {
-            std::memcpy(&v, source + 4 * i, 4);
-        } else {
-            uint16_t h;
-            std::memcpy(&h, source + 2 * i, 2);
-            v = type == quant::GGML_TYPE_BF16 ? bf16_to_f32(h) : f16_to_f32(h);
-        }
+        const float v = quant::float_at(type, source, j / per);
         std::memcpy(out + 4 * j, &v, 4);
     }
 }

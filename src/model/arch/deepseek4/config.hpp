@@ -9,9 +9,9 @@
 #include <string>
 #include <vector>
 
-#include "core/bf16.hpp"
 #include "core/sha.hpp"
 #include "format/gguf.hpp"
+#include "quant/quant.hpp"
 #include "model/arch/blocks.hpp"
 #include "model/arch/metadata.hpp"
 #include "model/rope.hpp"
@@ -347,10 +347,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, uint32
 inline void source_floats(const TensorView& t, float* out, size_t n) {
     const size_t width = t.type == quant::GGML_TYPE_BF16 ? sizeof(uint16_t) : t.type == quant::GGML_TYPE_F32 ? sizeof(float) : 0;
     if (!width || t.bytes != n * width || !t.data) throw std::runtime_error("inference: unsupported tensor type " + t.name + ", which DeepSeek-V4.1 reads on the host as BF16 or F32");
-    for (size_t i = 0; i < n; ++i) {
-        if (t.type == quant::GGML_TYPE_BF16) out[i] = bf16_to_f32(reinterpret_cast<const uint16_t*>(t.data)[i]);
-        else std::memcpy(out + i, t.data + i * sizeof(float), sizeof(float));
-    }
+    quant::to_f32(t.type, t.data, out, n);
 }
 
 // Engram's stream norm weight, engram_q times engram_k from BF16 or BF16-valued F32 views, exact in F32 (docs/DEEPSEEK4.md, section 4.4).

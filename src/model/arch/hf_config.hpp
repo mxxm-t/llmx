@@ -10,12 +10,11 @@
 #include <string>
 #include <vector>
 
-#include "core/bf16.hpp"
-#include "core/fp16.hpp"
 #include "core/json.hpp"
 #include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "format/hf_quant.hpp"
+#include "quant/quant.hpp"
 
 // A Hugging Face directory's config.json and tensor names turned into the metadata and names an architecture's GGUF reader takes, by one table per architecture module.
 // Strict: a config key or a tensor the table does not name is refused, so a checkpoint the module does not run is never read as one it does.
@@ -339,14 +338,7 @@ inline void transform(const gguf::GGUFModel::Composite& c, const gguf::TensorInf
         for (size_t w = 0; w < width; ++w) {
             const size_t from = c.order.empty() ? r * width + w : c.columns ? r * width + c.order[w] : size_t(c.order[r]) * width + w;
             const size_t to = r * width + w;
-            float v;
-            if (size == 4) {
-                std::memcpy(&v, src + from * 4, 4);
-            } else {
-                uint16_t h;
-                std::memcpy(&h, src + from * 2, 2);
-                v = in.type == quant::GGML_TYPE_BF16 ? bf16_to_f32(h) : f16_to_f32(h);
-            }
+            const float v = quant::float_at(in.type, src, from);
             const float f = c.kind == plus_one ? 1.0f + v : c.kind == neg_exp ? -float(std::exp(double(v))) : v;
             std::memcpy(out + to * 4, &f, 4);
         }

@@ -41,6 +41,21 @@ inline void dequantize_row_bf16(const uint8_t* src, float* dst, size_t n) {
         dst[i] = bf16_to_f32((uint16_t)(src[2 * i] | ((uint16_t)src[2 * i + 1] << 8)));
 }
 
+// n host values of F32, F16 or BF16 widened exactly to F32; any type other than F32 and BF16 is read as F16.
+inline void to_f32(uint32_t type, const uint8_t* src, float* dst, size_t n) {
+    if (type == GGML_TYPE_F32) std::memcpy(dst, src, n * sizeof(float));
+    else if (type == GGML_TYPE_BF16) dequantize_row_bf16(src, dst, n);
+    else dequantize_row_f16(src, dst, n);
+}
+
+// Value i of a host array of F32, F16 or BF16, for readers that permute; the same widening as to_f32.
+inline float float_at(uint32_t type, const uint8_t* src, size_t i) {
+    float v;
+    if (type == GGML_TYPE_F32) std::memcpy(&v, src + i * sizeof(float), sizeof(float));
+    else to_f32(type, src + 2 * i, &v, 1);
+    return v;
+}
+
 inline void quantize_row_q8_0(const float* src, uint8_t* dst, size_t nblocks) {
     for (size_t b = 0; b < nblocks; b++) {
         const float* x = src + b * Q8_0_BLOCK;

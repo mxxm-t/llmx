@@ -18,8 +18,6 @@
 #include <utility>
 #include <vector>
 
-#include "core/bf16.hpp"
-#include "core/fp16.hpp"
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
 #include "core/notes.hpp"
@@ -28,6 +26,7 @@
 #include "format/hf_quant.hpp"
 #include "inference/route_profile.hpp"
 #include "inference/read_ring.hpp"
+#include "quant/quant.hpp"
 #include "tokenizer/tokenizer.hpp"
 #include "inference/chat.hpp"
 #include "inference/directory.hpp"
@@ -612,7 +611,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             half.resize(n);
             read_span(i, reinterpret_cast<uint8_t*>(half.data()));
             float* out = loaded->widened.data() + at;
-            for (size_t k = 0; k < n; ++k) out[k] = info.type == quant::GGML_TYPE_BF16 ? bf16_to_f32(half[k]) : f16_to_f32(half[k]);
+            quant::to_f32(info.type, reinterpret_cast<const uint8_t*>(half.data()), out, n);
             TensorView& t = weights.tensors[i];
             t.type = quant::GGML_TYPE_F32;
             t.data = reinterpret_cast<const uint8_t*>(out);

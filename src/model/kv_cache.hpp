@@ -67,7 +67,7 @@ private:
 };
 
 // One sequence's block table and committed length: blocks for a step are taken before the write and committed after the whole step succeeds, so a step that fails leaves the previous history valid and returns the blocks it took.
-// A sequence owns its blocks: it cannot be copied, moving it transfers them, and destroying it or moving another sequence into it returns them to the pool.
+// A sequence owns its blocks: it cannot be copied, moving it transfers them, and destroying it returns them to the pool.
 class KVSequence {
 public:
     KVSequence() = default;
@@ -80,10 +80,6 @@ public:
     KVSequence(const KVSequence&) = delete;
     KVSequence& operator=(const KVSequence&) = delete;
     KVSequence(KVSequence&& o) noexcept { swap(o); }
-    KVSequence& operator=(KVSequence&& o) noexcept {
-        if (this != &o) { release_all(); swap(o); }
-        return *this;
-    }
     ~KVSequence() { release_all(); }
 
     size_t length() const { return length_; }

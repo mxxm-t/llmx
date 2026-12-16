@@ -73,12 +73,8 @@ public:
     // Block `id` of a layer as bytes, and as the element type it holds; the caller checks the type and casts once per block.
     uint8_t* kraw(size_t layer, int32_t id) { return kp_[layer] + (size_t)id * k_block_bytes(layer); }
     uint8_t* vraw(size_t layer, int32_t id) { return vp_[layer] + (size_t)id * v_block_bytes(layer); }
-    const uint8_t* kraw(size_t layer, int32_t id) const { return kp_[layer] + (size_t)id * k_block_bytes(layer); }
-    const uint8_t* vraw(size_t layer, int32_t id) const { return vp_[layer] + (size_t)id * v_block_bytes(layer); }
     float* k(size_t layer, int32_t id) { return (float*)kraw(layer, id); }
     float* v(size_t layer, int32_t id) { return (float*)vraw(layer, id); }
-    const float* k(size_t layer, int32_t id) const { return (const float*)kraw(layer, id); }
-    const float* v(size_t layer, int32_t id) const { return (const float*)vraw(layer, id); }
     uint16_t* kh(size_t layer, int32_t id) { return (uint16_t*)kraw(layer, id); }
     uint16_t* vh(size_t layer, int32_t id) { return (uint16_t*)vraw(layer, id); }
     // The address of `token`'s auxiliary row of `layer` for `view`, the row kv_write stores, at the token's place among its block's token rows.

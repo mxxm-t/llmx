@@ -99,12 +99,6 @@ void pool_and_sequence() {
         infer::KVSequence moved(std::move(owner));
         require(moved.length() == 6 && moved.n_blocks() == 2 && p2.in_use() == 2,
                 "move must transfer, not duplicate, the blocks");
-        infer::KVSequence other(&p2, 4);
-        other.prepare(1);
-        other.commit();
-        require(p2.in_use() == 3, "second owner holds one block");
-        other = std::move(moved);
-        require(other.length() == 6 && p2.in_use() == 2, "move assignment must release the old blocks");
     }
     require(p2.in_use() == 0, "destroyed sequences must return their blocks");
     p2.configure(5);
@@ -150,10 +144,10 @@ void append(backend::CpuBackend& cpu, backend::KVStorage& st, infer::KVSequence&
     seq.commit();
 }
 
-void check(const backend::KVStorage& st, const infer::KVSequence& seq, size_t bt,
+void check(backend::KVStorage& st, const infer::KVSequence& seq, size_t bt,
            size_t heads, size_t width, int seed) {
-    const auto& s = dynamic_cast<const backend::CpuKVStorage&>(st);
-    const backend::KVView view = seq.view(const_cast<backend::KVStorage*>(&st));
+    auto& s = dynamic_cast<backend::CpuKVStorage&>(st);
+    const backend::KVView view = seq.view(&st);
     for (size_t layer = 0; layer < 3; ++layer)
         for (size_t pos = 0; pos < seq.length(); ++pos) {
             const int32_t id = view.blocks[pos / bt];
@@ -390,7 +384,7 @@ void fork_shares_blocks() {
     // Each history grows on its own; the shared block stays as it was.
     append(cpu, *st, seq, heads, width, 3, 2);
     append(cpu, *st, fork, heads, width, 5, 3);
-    const auto& s = dynamic_cast<const backend::CpuKVStorage&>(*st);
+    auto& s = dynamic_cast<backend::CpuKVStorage&>(*st);
     for (const infer::KVSequence* q : {&seq, &fork}) {
         const size_t forked = q == &seq ? 2 * bt + 2 : bt;
         const int seed_after = q == &seq ? 2 : 3;

@@ -51,10 +51,6 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | h
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).
-linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::k(unsigned long, int) const | 1 | the const read of a key block, which kv-cache takes on a storage it holds const; product code holds its storage mutable
-linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::kraw(unsigned long, int) const | 1 | what the const k reads through; goes with it
-linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::v(unsigned long, int) const | 1 | the const read of a value block, as k
-linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::vraw(unsigned long, int) const | 1 | what the const v reads through; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::kernel_representations() const | 1 | what vulkan_kernel_representations returns; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::caps() const | 1 | what vulkan_device_caps returns; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::name() const | 1 | what vulkan_device_name returns; goes with it
@@ -65,7 +61,6 @@ linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBacke
 linked-test-only | src/backends/vulkan/vulkan_collective.hpp | backend::VulkanCollective::abort_tagged() | 1 | what vulkan_abort_tagged calls; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::take_launches() | 1 | what vulkan_take_launches returns; goes with it
 linked-unreached | src/backends/vulkan/vulkan_backend.cpp | backend::planned(backend::KernelId, int) | 1 | the constexpr build id of a Vulkan plan row, defined in vulkan_kernels.hpp; source_of places it in vulkan_backend.cpp, whose rows table calls it, so the constexpr exemption misses it (issue 1399); goes when source_of finds the definition
-linked-test-only | src/model/kv_cache.hpp | infer::KVSequence::operator=(infer::KVSequence&&) | 1 | the move assignment beside the move constructor product code uses, which kv-cache takes to replace a sequence in place; a movable type without it would surprise its next user
 linked-test-only | src/server/cache.hpp | server::PairMemo::size() const | 1 | the memo's pair count, which server-resume reads to hold the memo to its bound as dead pairs come and go; no product reader needs the count
 linked-test-only | src/backends/device_profile.hpp | backend::sparse_few_heads(backend::DeviceCaps const&, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) | 1 | the few-row sparse pair's head split, which the GPU core of the ROCm and CUDA products calls and deepseek4_checks.hpp reads; a linked build without either sees only the tests
 linked-test-only | src/backends/device_profile.hpp | backend::sparse_few_two(backend::DeviceCaps const&, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) | 1 | the few-row sparse pair's two-launch choice, as sparse_few_heads

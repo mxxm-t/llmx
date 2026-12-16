@@ -374,7 +374,7 @@ bool logits_kv_fits_prompt() {
     try {
         const ExecOptions exec;
         const LogitsRun run = open_logits(path, "abc", false, exec, ids_path, {}, false);
-        const auto whole = open_model(path, exec, false, 0, 0);
+        const auto whole = open_model(path, exec, Open{}, {});
         const size_t tokens_read = run.turn.ids.size(), budget = run.loaded->model->kv_tokens_total(), context = whole->model->kv_tokens_total();
         const size_t held = run.loaded->model->kv_allocated_bytes(), full = whole->model->kv_allocated_bytes();
         ok = tokens_read == 6 && budget >= tokens_read && budget < context && held < full;

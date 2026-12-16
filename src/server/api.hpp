@@ -34,6 +34,21 @@
 
 namespace server {
 
+// The load a server of `max_seqs` requests on `devices` listed devices asks for, `passes` in flight or the most the Scheduler's constructor keeps and shrinks from (docs/src/server.md).
+// A drafting server's passes carry its verifies' draft rows, a logits row a request and a draft, and its marks hold a verify of `mark_rows` rows for as many requests as draft in one pass (draft_marks).
+inline infer::LoadShape load_shape(size_t max_seqs, size_t passes, size_t devices, size_t mark_rows) {
+    infer::LoadShape shape;
+    shape.decode_rows = max_seqs;
+    shape.slots = passes ? passes : devices > 1 ? devices + 1 : 1;
+    const size_t kept = !passes && shape.slots == 1 ? 2 : shape.slots;
+    const size_t drafts = mark_rows ? mark_rows - 1 : 0;
+    shape.logit_rows = logit_rows(kept, Scheduler::logits_a_pass(max_seqs, drafts)).size;
+    shape.draft_rows = Scheduler::draft_rows(max_seqs, drafts);
+    shape.mark_rows = mark_rows;
+    if (mark_rows) shape.mark_slots = draft_marks(max_seqs, infer::spec::kVerifyRows);
+    return shape;
+}
+
 // The host memory for donors the devices evict when the server is given none (--host-cache-bytes): what `max_seqs` conversations take at the most one request may hold (`limit`, Scheduler::request_limit), within half of what is free.
 // Each copy still leaves the host the pool's fixed reserve (Model::host_admits).
 inline size_t default_host_cache(const infer::Model& model, size_t max_seqs, size_t limit) {

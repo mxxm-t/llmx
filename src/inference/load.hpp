@@ -1070,4 +1070,43 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, options, report, mode, directory);
 }
 
+// What a command asks a load to hold beside its devices and flags, by name (docs/src/inference-load.md, LoadShape).
+struct LoadShape {
+    size_t logit_rows = 0;    // logits rows a pass keeps (PlacementRequest::logit_rows)
+    size_t decode_rows = 0;   // sequences decoding at once, a server's or a batched bench's; 0 for the command's one
+    size_t draft_rows = 0;    // draft rows a pass carries beside them (PlacementRequest::draft_rows)
+    size_t slots = 0;         // passes kept in flight; with any and no KV budget or history given, the budget is fitted to the devices
+    int checkpoints = 0;      // checkpoint slots, or -1 for one a decoding sequence, fitted to the room
+    size_t mark_rows = 0;     // rows of a verify a mark saves, 0 without drafts
+    size_t mark_slots = 1;    // marks where there are mark rows; past the first fitted to the room when sequences decode at once
+    bool drafter = false;     // the file's embedded drafter planned and loaded beside the model
+    bool argmax_passes = false;   // passes take plain argmax draws, on at least the two rows of a decode run a pass ahead (Model::step_ahead)
+    std::optional<size_t> host_budget;   // PlacementRequest::host_budget
+    std::string drafter_file;   // a drafter file beside the model, load_model's
+    std::function<size_t(const LoadedModel&)> history;   // load_model's
+};
+
+// load_model with `request` and `options` given the rows, sequences, marks and drafter `shape` asks for.
+inline std::unique_ptr<LoadedModel> load_shaped(const std::string& path, std::vector<backend::BackendPtr> backends, PlacementRequest request, ModelOptions options,
+                                                const LoadShape& shape, const LoadReport& report = {}, LoadMode mode = LoadMode{}) {
+    request.decode_rows = shape.decode_rows;
+    request.slots = shape.slots;
+    request.logit_rows = shape.logit_rows;
+    request.draft_rows = shape.draft_rows;
+    request.kv_auto = shape.slots > 0 && !options.kv_tokens && !shape.history;
+    request.host_budget = shape.host_budget;
+    options.argmax_rows = shape.argmax_passes ? std::max<size_t>(2, shape.logit_rows) : 0;
+    // A recurrent state is held by each sequence decoding at once: the command's own one, or the sequences a pass carries.
+    if (shape.decode_rows) options.state_slots = shape.decode_rows;
+    options.checkpoint_slots = shape.checkpoints < 0 ? shape.decode_rows : (size_t)shape.checkpoints;
+    request.fit_checkpoints = shape.checkpoints < 0;
+    request.drafter = shape.drafter;
+    if (shape.mark_rows) {
+        options.mark_slots = shape.mark_slots;
+        options.mark_rows = shape.mark_rows;
+        request.fit_marks = shape.decode_rows > 0;
+    }
+    return load_model(path, std::move(backends), request, options, report, mode, shape.drafter_file, shape.history);
+}
+
 } // namespace infer

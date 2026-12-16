@@ -747,28 +747,34 @@ void note_unused_threads(int threads, int threads_batch, int available) {
         std::cerr << "note: --threads and --threads-batch set the CPU's workers, and this placement runs nothing on the CPU, so they change nothing\n";
 }
 
-// Open a model file as the flags ask, through infer::load_model: devices made first so a bad flag fails before the file is read, the model placed for its ubatch plus `decode_rows` generated tokens a pass and `logit_rows` logits rows.
-// The other parameters (threads, profiled, history_tokens, slots, timed, checkpoints, drafter, drafter_file, shared, argmax_passes, history) are described in docs/src/cli-main.md, open_model.
-std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const ExecOptions& exec, bool progress, int threads, size_t logit_rows, size_t decode_rows = 0,
-                                               bool show_plan = false, std::vector<backend::Backend*>* profiled = nullptr, size_t history_tokens = 0, size_t slots = 0,
-                                               bool timed = false, int checkpoints = 0, size_t mark_rows = 0, bool drafter = false,
-                                               const std::string& drafter_file = {}, const std::vector<backend::BackendPtr>& shared = {},
-                                               std::optional<size_t> host_budget = std::nullopt, const infer::LoadReport& watch = {}, bool argmax_passes = false,
-                                               const std::function<size_t(const infer::LoadedModel&)>& history = {}, const std::string& mmproj = {},
-                                               std::optional<uint64_t> image_max_tokens = std::nullopt) {
+// How a model command opens its model beside its flags and the load's shape (docs/src/cli-main.md, open_model).
+struct Open {
+    bool progress = false;   // the load's progress line and summary fields on stderr
+    int threads = 0;         // the decode workers set once the model is open, 0 to keep the model's
+    bool show_plan = false;  // the split's plan, the backends' queues and the load's timing on stderr
+    std::vector<backend::Backend*>* profiled = nullptr;   // where the backends --profile times go, made for timing
+    bool timed = false;      // backends made for timing without --profile, a server's --timing
+    std::vector<backend::BackendPtr> shared;   // the model's backends, which a draft model opened beside it shares and is shown as
+    infer::LoadReport watch;   // the caller's own view of each load step
+    std::string mmproj;        // a vision encoder opened once the model is placed
+    std::optional<uint64_t> image_max_tokens;
+};
+
+// Open a model file as the flags ask, on the devices they name, made, switched and reported before the file is read, through infer::load_shaped, for what `shape` asks the load to hold.
+std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const ExecOptions& exec, const Open& open, const infer::LoadShape& shape) {
     const auto specs = exec_specs(exec);
     core::verbose_notes(exec.verbose);
-    if (watch) watch({"devices"});
-    auto backends = shared.empty() ? backend::make_backends(specs, profiled != nullptr || timed) : shared;
+    if (open.watch) open.watch({"devices"});
+    auto backends = open.shared.empty() ? backend::make_backends(specs, open.profiled != nullptr || open.timed) : open.shared;
     for (auto& b : backends) b->generic_kernels(exec.generic_kernels);
     for (auto& b : backends) b->relaxed_numerics(exec.relaxed_numerics);
     // Beside the placement a command prints, so a quiet command stays quiet; the roots of listed groups that a backend times and may regroup are a detail.
-    if (exec.tensor_width > 1 && (show_plan || (progress && !backends[0]->times_groups()))) report_groups(specs, backends, (size_t)exec.tensor_width);
-    if (show_plan)
+    if (exec.tensor_width > 1 && (open.show_plan || (open.progress && !backends[0]->times_groups()))) report_groups(specs, backends, (size_t)exec.tensor_width);
+    if (open.show_plan)
         for (size_t i = 0; i < backends.size(); ++i)
             if (const std::string q = backends[i]->queue_report(); !q.empty()) std::cerr << "queue: " << (i < specs.size() ? specs[i] : std::to_string(i)) << " " << q << "\n";
-    if (profiled)
-        for (const auto& b : backends) profiled->push_back(b.get());
+    if (open.profiled)
+        for (const auto& b : backends) open.profiled->push_back(b.get());
     infer::PlacementRequest request;
     request.names = specs;
     request.dtype = exec.dtype;
@@ -780,45 +786,21 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.expert_cache = (size_t)exec.expert_cache;
     request.expert_profile = exec.expert_profile;
     request.lookup_storage = exec.lookup_storage;
-    request.host_budget = host_budget;
     request.ubatch = exec.ubatch;
-    request.decode_rows = decode_rows;
-    request.slots = slots;
-    request.logit_rows = logit_rows;
-    // A server's passes carry a verify's draft rows where it drafts; a drafting server's mark holds a verify, its last pick and `--draft-max` drafts.
-    if (slots) request.draft_rows = server::Scheduler::draft_rows(decode_rows, mark_rows ? mark_rows - 1 : 0);
-    request.kv_auto = slots > 0 && exec.kv_tokens <= 0 && !history_tokens && !history;
     // The vision encoder opened once the model is placed, charged beside its embedding before the KV takes the room.
-    if (!mmproj.empty()) request.encoder = infer::vision_memory(mmproj, backends, image_max_tokens);
-    if (history_tokens) {
-        request.histories = decode_rows;
-        request.history_tokens = history_tokens;
-    }
+    if (!open.mmproj.empty()) request.encoder = infer::vision_memory(open.mmproj, backends, open.image_max_tokens);
     infer::ModelOptions options = model_options(exec);
-    // At least the two rows of a decode run a pass ahead (Model::step_ahead).
-    options.argmax_rows = argmax_passes ? std::max<size_t>(2, logit_rows) : 0;
     if (!exec.chat_template_file.empty()) {
         options.chat_template = read_text_file(exec.chat_template_file, "--chat-template-file");
         if (options.chat_template.empty()) throw std::runtime_error("--chat-template-file: the file is empty: " + exec.chat_template_file);
     }
-    // A recurrent state is held by each sequence decoding at once: the command's own one, or the sequences a pass carries.
-    if (decode_rows) options.state_slots = decode_rows;
-    options.checkpoint_slots = checkpoints < 0 ? decode_rows : (size_t)checkpoints;
-    request.fit_checkpoints = checkpoints < 0;
-    request.drafter = drafter;
-    // A command that verifies drafts marks a sequence before each verify of up to `mark_rows` rows: one sequence, or as many of the `decode_rows` as can draft in one pass, past the first only in the room left.
-    if (mark_rows) {
-        options.mark_slots = decode_rows ? server::draft_marks(decode_rows, infer::spec::kVerifyRows) : 1;
-        options.mark_rows = mark_rows;
-        request.fit_marks = decode_rows > 0;
-    }
     infer::LoadReport shown;
-    const int columns = progress ? cli::terminal_columns(stderr) : 0;
+    const int columns = open.progress ? cli::terminal_columns(stderr) : 0;
     cli::Console console(std::cerr, columns);
     cli::TransferLine line(std::cerr, columns);
-    if (progress) {
+    if (open.progress) {
         if (console) {
-            console.field(shared.empty() ? "Model" : "Draft model", std::filesystem::u8path(path).filename().u8string());
+            console.field(open.shared.empty() ? "Model" : "Draft model", std::filesystem::u8path(path).filename().u8string());
             shown = [&](const infer::LoadStep& step) {
                 const std::string_view phase = step.phase;
                 if (phase == "metadata") line.stage("Reading model metadata");
@@ -832,11 +814,11 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
         }
     }
     // The bar and the caller's watch, where it has one, see each step.
-    const infer::LoadReport report = !watch ? shown : [&](const infer::LoadStep& step) {
+    const infer::LoadReport report = !open.watch ? shown : [&](const infer::LoadStep& step) {
         if (shown) shown(step);
-        watch(step);
+        open.watch(step);
     };
-    auto loaded = infer::load_model(path, std::move(backends), request, options, report, exec.load_mode, drafter_file, history);
+    auto loaded = infer::load_shaped(path, std::move(backends), request, options, shape, report, exec.load_mode);
     if (console) {
         line.finish_weights();
         const auto& dtype = loaded->dtype;
@@ -854,19 +836,19 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     } else std::cerr << loaded->dtype.describe();
     std::cerr << loaded->model->rope_policy().describe() << loaded->model->stream_note();
     if (loaded->replaced_template) std::cerr << "chat template: " << exec.chat_template_file << " replaces the template the model carries\n";
-    if (show_plan) {
+    if (open.show_plan) {
         std::cerr << loaded->plan;
         if (!console || exec.verbose) std::cerr << load_timing(loaded->times);
     }
-    if (threads > 0) loaded->model->set_threads(threads);
+    if (open.threads > 0) loaded->model->set_threads(open.threads);
     const int workers = loaded->model->threads_available();
     // The server reports these in its startup summary. Batched bench also uses slots.
-    if (console && !exec.verbose && !watch) {
+    if (console && !exec.verbose && !open.watch) {
         console.field("Device", exec.device);
         if (workers) console.field("CPU workers", workers);
         console.field("Load mode", infer::load_mode_name(loaded->times.mode));
     }
-    if (shared.empty()) note_unused_threads(threads, exec.threads_batch, workers);
+    if (open.shared.empty()) note_unused_threads(open.threads, exec.threads_batch, workers);
     return loaded;
 }
 
@@ -994,6 +976,16 @@ struct Drafts {
     size_t mark_rows() const { return proposer || embedded || !file.empty() ? infer::spec::verify_rows(draft_max) : 0; }
     // The logits rows a pass of the one sequence keeps: a verify's, or the one row a step reads.
     size_t logit_rows() const { return std::max<size_t>(1, mark_rows()); }
+    // The load generate, chat and a bench of one sequence ask for: a verify's logits rows and its mark, and the embedded drafter or the drafter file, beside argmax draws.
+    infer::LoadShape shape() const {
+        infer::LoadShape s;
+        s.logit_rows = logit_rows();
+        s.mark_rows = mark_rows();
+        s.drafter = embedded;
+        s.drafter_file = file;
+        s.argmax_passes = true;
+        return s;
+    }
     // The proposer over what the model was loaded with: its embedded drafter or the MTP blocks the drafter file held, or the draft model the file was, opened on the same devices once the model has taken its room.
     // A `server` takes no draft model, which drafts on its own history.
     void attach(const infer::LoadedModel& loaded, const ExecOptions& exec, bool progress, bool server = false);
@@ -1055,7 +1047,14 @@ void Drafts::attach(const infer::LoadedModel& loaded, const ExecOptions& exec, b
     ExecOptions own = exec;
     own.chat_template_file.clear();
     own.lookup_storage = infer::LookupStorage::automatic;
-    beside = open_model(file, own, progress, exec.threads, infer::spec::kVerifyRows, 0, false, nullptr, 0, 0, false, 1, 0, false, {}, loaded.backends);
+    Open open;
+    open.progress = progress;
+    open.threads = exec.threads;
+    open.shared = loaded.backends;
+    infer::LoadShape shape;
+    shape.logit_rows = infer::spec::kVerifyRows;
+    shape.checkpoints = 1;
+    beside = open_model(file, own, open, shape);
     proposer = std::make_unique<infer::spec::DraftModel>(*beside->model, loaded.tok ? loaded.tok->eos_id : -1, lookup_first);
 }
 
@@ -1142,8 +1141,15 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     const bool progress = exec.verbose || bool(status);
     std::vector<uint32_t> text_ids;
     const auto history = prompt_history(prompt, as_chat, !image_bytes.empty(), (size_t)gp.max_tokens, text_ids);
-    const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
-                                   std::nullopt, {}, true, history, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
+    Open open;
+    open.progress = progress;
+    open.threads = exec.threads;
+    open.show_plan = exec.verbose;
+    if (!image_bytes.empty()) open.mmproj = images.mmproj;
+    open.image_max_tokens = images.max_tokens;
+    infer::LoadShape shape = drafts.shape();
+    shape.history = history;
+    const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
     drafts.attach(*loaded, exec, progress);
@@ -1205,8 +1211,15 @@ LogitsRun open_logits(const std::string& model_path, const std::string& text, bo
     const std::string then_text = then_ids.empty() ? std::string() : read_text_file(then_ids, "logits");
     LogitsRun run;
     const auto history = prompt_history(text, as_chat, !image_bytes.empty(), token_ids(then_text, size_t(1) << 32).size(), run.turn.ids);
-    run.loaded = open_model(model_path, exec, progress, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
-                            false, history, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
+    Open open;
+    open.progress = progress;
+    open.threads = exec.threads;
+    open.show_plan = exec.verbose;
+    if (!image_bytes.empty()) open.mmproj = images.mmproj;
+    open.image_max_tokens = images.max_tokens;
+    infer::LoadShape shape;
+    shape.history = history;
+    run.loaded = open_model(model_path, exec, open, shape);
     const infer::LoadedModel& loaded = *run.loaded;
     loaded.chat.refuse_image_text(text);
     if (!image_bytes.empty()) run.turn = image_turn(loaded, images, image_bytes, text);
@@ -1265,7 +1278,11 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
     cli::Console status(std::cerr, cli::terminal_columns(stderr));
     if (status) status.title("perplexity");
     const int threads = exec.threads_batch > 0 ? exec.threads_batch : exec.threads;   // main refuses --threads-batch with --per-token
-    const auto loaded = open_model(model_path, exec, bool(status), threads, 0, 0, exec.verbose);
+    Open open;
+    open.progress = bool(status);
+    open.threads = threads;
+    open.show_plan = exec.verbose;
+    const auto loaded = open_model(model_path, exec, open, {});
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
     show_pass_threads(exec, per_token, model);
@@ -1306,7 +1323,11 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, Ex
     cli::Console console(std::cout, cli::terminal_columns(stdout));
     cli::Console status(std::cerr, cli::terminal_columns(stderr));
     if (status) status.title("route-profile");
-    const auto loaded = open_model(model_path, exec, bool(status), exec.threads_batch > 0 ? exec.threads_batch : exec.threads, 0, 0, exec.verbose);
+    Open open;
+    open.progress = bool(status);
+    open.threads = exec.threads_batch > 0 ? exec.threads_batch : exec.threads;
+    open.show_plan = exec.verbose;
+    const auto loaded = open_model(model_path, exec, open, {});
     const std::vector<uint32_t> ids = loaded->tok->encode(text);
     if (ids.empty()) throw std::runtime_error("route-profile: the text has no tokens");
     const size_t window = std::min<size_t>(context_size > 0 ? (size_t)context_size : infer::kRouteWindow, (size_t)loaded->model->context_length());
@@ -1342,8 +1363,13 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
     if (status) status.title("chat");
     const bool progress = exec.verbose || bool(status);
     // A model that keeps a state keeps it where the next turn will begin, and two slots let a turn's checkpoint take over from the last one's.
-    const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 2, drafts.mark_rows(), drafts.embedded, drafts.file, {},
-                                   std::nullopt, {}, true);
+    Open open;
+    open.progress = progress;
+    open.threads = exec.threads;
+    open.show_plan = exec.verbose;
+    infer::LoadShape shape = drafts.shape();
+    shape.checkpoints = 2;
+    const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
     drafts.attach(*loaded, exec, progress);
@@ -1588,17 +1614,25 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         if (from_text) take_text(l);
         return reach();
     };
+    Open open;
+    open.progress = bool(status);
+    open.threads = exec.threads;
+    open.show_plan = true;
+    if (profile) open.profiled = &devices;
     if (seqs > 1) {
-        const size_t n_devices = backend::device_specs(exec.device).size();
-        const size_t slots = n_devices > 1 ? n_devices + 1 : 1;
-        const size_t kept = slots == 1 ? 2 : slots;
-        const size_t logit_rows = server::logit_rows(kept, server::Scheduler::logits_a_pass((size_t)seqs, drafts.mark_rows() ? drafts.mark_rows() - 1 : 0)).size;
-        loaded = open_model(path, exec, bool(status), exec.threads, logit_rows, (size_t)seqs, true, profile ? &devices : nullptr, 0, slots, false, 0,
-                            drafts.mark_rows(), drafts.embedded, drafts.file, {}, std::nullopt, {}, true, history_budget);
+        // Opened as a server of `seqs` requests opens it.
+        const size_t listed = backend::device_specs(exec.device).size();
+        infer::LoadShape shape = server::load_shape((size_t)seqs, 0, listed, drafts.mark_rows());
+        shape.drafter = drafts.embedded;
+        shape.drafter_file = drafts.file;
+        shape.argmax_passes = true;
+        shape.history = history_budget;
+        loaded = open_model(path, exec, open, shape);
     } else {
         // Opened as generate opens it, its history the depth, the prompt and the reply.
-        loaded = open_model(path, exec, bool(status), exec.threads, drafts.logit_rows(), 0, true, profile ? &devices : nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
-                            std::nullopt, {}, true, history_budget);
+        infer::LoadShape shape = drafts.shape();
+        shape.history = history_budget;
+        loaded = open_model(path, exec, open, shape);
     }
     if (from_text && ids.empty()) take_text(*loaded);
     drafts.attach(*loaded, exec, false, seqs > 1);
@@ -1992,7 +2026,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     return 0;
 }
 
-void serve_loaded(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images, size_t slots, server::Front& front);
+void serve_loaded(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images, size_t listed, server::Front& front);
 
 // llmx serve: the multi-user server of docs/SERVER.md over one model.
 // The identity an image's digest begins with, the encoder file's SHA-256 (docs/VISION.md, section 5): cached under the disk tier's digests where a disk tier is given, else read once at start.
@@ -2019,9 +2053,7 @@ server::Auth serve_auth(const server::Config& cfg) {
 }
 
 int cmd_serve(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images) {
-    // Without --passes a pipelined split keeps at most a pass in flight per stage and one more (Model::default_passes), and its stages are at most the devices listed.
-    const size_t devices = backend::device_specs(exec.device).size();
-    const size_t slots = cfg.passes ? cfg.passes : devices > 1 ? devices + 1 : 1;
+    const size_t listed = backend::device_specs(exec.device).size();
     // The flags' own refusals and a model path with nothing there, as the load would refuse it, come before the server listens, so a mistyped line fails at once.
     exec_specs(exec);
     const server::Auth auth = serve_auth(cfg);
@@ -2038,7 +2070,7 @@ int cmd_serve(const std::string& model_path, const server::Config& cfg, const Ex
     server::Startup startup(std::filesystem::u8path(model_path).filename().u8string());
     server::Front front(listener, startup, server::connection_limit(cfg), auth);
     try {
-        serve_loaded(model_path, cfg, exec, drafts, images, slots, front);
+        serve_loaded(model_path, cfg, exec, drafts, images, listed, front);
     } catch (const std::exception& e) {
         startup.fail(e.what());
         throw;
@@ -2047,15 +2079,22 @@ int cmd_serve(const std::string& model_path, const server::Config& cfg, const Ex
 }
 
 // The rest of `serve` once the server listens: the model loaded, the start recorded as it goes, then the routes served on `front`.
-void serve_loaded(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images, size_t slots, server::Front& front) {
+void serve_loaded(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images, size_t listed, server::Front& front) {
     server::Startup& startup = front.startup();
-    // The scheduler keeps logits rows for its passes in flight by its own rule, a row a request and its drafts, not one for every row of a pass.
-    // One pass in flight without drafts keeps a second pass's rows, for a decode pass fed on the device behind it (docs/SERVER.md, Fed decode).
-    const size_t kept = !cfg.passes && slots == 1 ? 2 : slots;
-    const size_t logit_rows = server::logit_rows(kept, server::Scheduler::logits_a_pass(cfg.max_seqs, drafts.mark_rows() ? drafts.mark_rows() - 1 : 0)).size;
-    const auto loaded = open_model(model_path, exec, true, exec.threads, logit_rows, cfg.max_seqs, false, nullptr, 0, slots, cfg.timing, cfg.state_checkpoints,
-                                   drafts.mark_rows(), drafts.embedded, drafts.file, {}, cfg.host_cache_bytes, [&](const infer::LoadStep& step) { startup.step(step); }, true, {},
-                                   images.mmproj, images.max_tokens);
+    Open open;
+    open.progress = true;
+    open.threads = exec.threads;
+    open.timed = cfg.timing;
+    open.watch = [&](const infer::LoadStep& step) { startup.step(step); };
+    open.mmproj = images.mmproj;
+    open.image_max_tokens = images.max_tokens;
+    infer::LoadShape shape = server::load_shape(cfg.max_seqs, cfg.passes, listed, drafts.mark_rows());
+    shape.checkpoints = cfg.state_checkpoints;
+    shape.drafter = drafts.embedded;
+    shape.drafter_file = drafts.file;
+    shape.argmax_passes = true;
+    shape.host_budget = cfg.host_cache_bytes;
+    const auto loaded = open_model(model_path, exec, open, shape);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
     // Checkpoints keep recurrent states, so a count above 0 on a model that keeps none would keep nothing.

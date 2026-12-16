@@ -209,17 +209,21 @@ def check_drafter(directory, single, widths, require):
     block = fixture_dspine.SIDECAR["block_size"] - 1
     cases = [(qwen35.write_fixture(directory, dict(spec, config=dict(spec["config"], context_length=128)), tokens=TOKENS), spec["name"], None, 2, PROMPTS, None)
              for spec in (dict(QWEN35, name="split-mtp", mtp=True), dict(QWEN35MOE, name="split-moe-mtp", mtp=True))]
-    for variant in fixture_dspine.VARIANTS:
-        sidecar = os.path.join(directory, "split-%s.gguf" % variant)
-        fixture_dspine.write_sidecar(sidecar, plain, 1, variant)
-        cases.append((plain, "split with %s" % variant, sidecar, block, PROMPTS, None))
-    with open(fixture_dspine.golden_path("qwen4exp", "dflash2c"), encoding="utf-8") as f:
-        doc = json.load(f)
-    tapped = write_even_qwen4exp(directory)
-    sidecar = os.path.join(directory, "split-qwen4exp-dflash2c.gguf")
-    fixture_dspine.write_sidecar(sidecar, tapped, doc["seed"], doc.get("variant", "dflash2c"))
-    spec = fixture_dspine.TARGETS["qwen4exp"]
-    cases.append((tapped, "qwen4exp with dflash2c", sidecar, block, spec["prompts"], 2))
+    tapped, spec = None, fixture_dspine.TARGETS["qwen4exp"]
+    if fixture_dspine.has_numpy():
+        for variant in fixture_dspine.VARIANTS:
+            sidecar = os.path.join(directory, "split-%s.gguf" % variant)
+            fixture_dspine.write_sidecar(sidecar, plain, 1, variant)
+            cases.append((plain, "split with %s" % variant, sidecar, block, PROMPTS, None))
+        with open(fixture_dspine.golden_path("qwen4exp", "dflash2c"), encoding="utf-8") as f:
+            doc = json.load(f)
+        tapped = write_even_qwen4exp(directory)
+        sidecar = os.path.join(directory, "split-qwen4exp-dflash2c.gguf")
+        fixture_dspine.write_sidecar(sidecar, tapped, doc["seed"], doc.get("variant", "dflash2c"))
+        cases.append((tapped, "qwen4exp with dflash2c", sidecar, block, spec["prompts"], 2))
+    else:
+        assert not require, "tensor-split: the sidecar fixtures need numpy, and --require-tools asks for it"
+        print("tensor-split: SKIP the DSpine, DFlash2 and DFlash sidecars over a group - their fixtures need numpy")
     for model, name, drafter, count, prompts, most in cases:
         one = drafts(tool, model, directory, single, 1, drafter, count, prompts)
         for width, devices in widths:

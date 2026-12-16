@@ -243,6 +243,13 @@
 - **Left:** nothing here; issue 1167 (the too-many-connections 503 in the path's shape) is the stacked branch fix/server-refuse-shape.
 - **Gates:** the new server check fails at the test commit and passes with the fix (see the PR); server code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity, the server component on an MI50 and the hosted run.
 
+## tensor-split and drafters skip their sidecar cases without numpy (2026-12-16, branch fix/numpy-skip-dspine on main 2c66173e1; issue 1263)
+
+- **Goal:** a suite run where numpy is absent, such as the rig's Vulkan test image, reports the two components' sidecar cases as skipped instead of failing both components with a traceback.
+- **Done:** `fixture_dspine.has_numpy`; `tensor_split.check_drafter` and `drafters.run` skip the cases whose sidecars it draws, with a line, and fail under `--require-tools`; docs/TESTS.md.
+- **Left:** nothing.
+- **Gates:** both components with numpy blocked (skip lines, rc 0), with numpy (unchanged checks), and with numpy blocked under `--require-tools` (fail); `docs` and `dead-code`. Tests only, so no inference gate.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

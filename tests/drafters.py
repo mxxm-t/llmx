@@ -361,10 +361,16 @@ def run(require=False):
         check_refusals(directory, embedded, split, side)
         check_draft_models(directory)
         check_drafting_set(directory)
-        check_stateless(directory)
-        dspine = max([check_dspine(directory, tool, variant) for variant in fixture_dspine.VARIANTS] + [check_dspine(directory, tool, "dflash2c", "qwen4exp")])
+        sidecars = ""
+        if fixture_dspine.has_numpy():
+            check_stateless(directory)
+            dspine = max([check_dspine(directory, tool, variant) for variant in fixture_dspine.VARIANTS] + [check_dspine(directory, tool, "dflash2c", "qwen4exp")])
+            sidecars = "; the DSpine and DFlash2 sidecars' drafts the reference's beside qwen35 and qwen4exp, logits within %.8f" % dspine
+        else:
+            assert not require, "drafters: the DSpine, DFlash2 and DFlash sidecar fixtures need numpy, and --require-tools asks for it"
+            print("drafters: SKIP the DSpine, DFlash2 and DFlash sidecars - their fixtures need numpy")
     print("drafters: the MTP block split beside its model drafts as embedded and embedded back, bit for bit, and gives generate, chat, bench and serve "
-          "their output without drafts; qwen35 and qwen3 draft models give generate's and chat's; every pairing check, a DFlash drafter and a file cut short refused by name; the drafting set's driver reads generate's lines; the DSpine and DFlash2 sidecars' drafts the reference's beside qwen35 and qwen4exp, logits within %.8f  [ok]" % dspine)
+          "their output without drafts; qwen35 and qwen3 draft models give generate's and chat's; every pairing check, a DFlash drafter and a file cut short refused by name; the drafting set's driver reads generate's lines%s  [ok]" % sidecars)
     return True
 
 

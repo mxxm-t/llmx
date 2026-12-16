@@ -56,6 +56,15 @@ def golden_path(target, variant):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "%s_%s.json" % (TARGETS[target]["arch"], variant))
 
 
+def has_numpy():
+    """Whether numpy, which the sidecar's tensors are drawn with, is installed."""
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def tensors(seed, width, vocab, variant="dspine", taps=2):
     """The sidecar's tensors as (name, shape, values) in GGUF order, the fastest dimension first."""
     import numpy as np

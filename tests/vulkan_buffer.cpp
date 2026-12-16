@@ -60,6 +60,17 @@ struct VulkanLifetimeTest {
     static void attention_scratch_cap(VulkanBackend& b, size_t bytes) { b.attention_scratch_cap_ = bytes; }
     static VkSemaphore timeline(VulkanBackend& b) { return b.timeline_; }
     static void make_kernel(VulkanBackend& b, int id, int variant) { b.kernel(KernelId(id), variant); }
+    // Every build of a kernel dropped once the queue is idle, so the next launch builds it again under the profile as it is then.
+    static void drop_kernel(VulkanBackend& b, KernelId id) {
+        b.sync();
+        for (int v = 0; v < kVariants; ++v) b.destroy_kernel(b.kernels_[id][v]);
+    }
+    // Whether a launch built the kernel with or without pairing since its last drop.
+    static bool built(VulkanBackend& b, KernelId id, bool paired) {
+        for (int v = 0; v < kVariants; ++v)
+            if (b.kernels_[id][v].pipeline && attention_paired_build(id, v) == paired) return true;
+        return false;
+    }
     static bool submits_apart(VulkanBackend& b) { return b.submitter_ != nullptr; }
     static Ticket last(VulkanBackend& b) { return b.tickets_.last(); }
     // Whether a binding names the argument arena of a ring slot other than the one recording.
@@ -2486,33 +2497,20 @@ struct OrderCalls {
     }
 };
 
-// The split tiled attention cut over whole tiles under the smallest scratch cap gives the bytes of the uncut call, output and twin, with one row a lane and with two.
-int tile_split_cap_checks() {
-    auto base = backend::make_vulkan_backend(0);
+// The split tiled attention cut over whole tiles under the smallest scratch cap gives the bytes of the uncut call, output and twin, with one, two and four rows a lane, over f32 and f16 K and V, the latter staged unpacked and packed.
+int tile_split_cap_checks(int device = 0) {
+    auto base = backend::make_vulkan_backend(device);
     auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
     const int n_head = 4, n_head_kv = 2, head_dim = 128;
     const size_t part = backend::vulkan_device_profile(b).attention_tile_part;
     const size_t kvw = size_t(n_head_kv) * head_dim, qw = size_t(n_head) * head_dim, hist = 2 * part + 70, nq = 100;
+    // Multiples of 1/16 within [-1, 1], exact in an f16 cache.
     auto filled = [&](size_t floats, uint32_t seed) {
         std::vector<float> v(floats);
         for (size_t i = 0; i < floats; ++i) v[i] = float(int((i * 2654435761u + seed) >> 24) % 33 - 16) / 16.0f;
         return b.adopt(v.data(), v.size() * sizeof(float));
     };
-    auto kv = b.kv_alloc(1, size_t(n_head_kv), size_t(head_dim), hist + nq + 128);
-    infer::BlockPool pool;
-    pool.configure(kv->max_blocks());
-    infer::KVSequence s(&pool, b.kv_layout().block_tokens);
     auto K = filled((hist + nq) * kvw, 31), V = filled((hist + nq) * kvw, 32), q = filled(nq * qw, 33);
-    s.prepare(hist + nq);
-    {
-        const backend::KVView h = s.view(kv.get());
-        b.kv_write(0, &h, 1, {K.get(), 0}, {V.get(), 0});
-    }
-    s.commit();
-    backend::KVView v = s.view(kv.get());
-    v.length -= nq;
-    v.nq = nq;
-    v.extent = nq;
     std::vector<uint8_t> w8(32 * (qw / 32) * quant::Q8_0_TYPESIZE);
     for (size_t i = 0; i < w8.size(); ++i) w8[i] = uint8_t(i * 131 + 7);
     for (size_t blk = 0; blk < 32 * (qw / 32); ++blk) { w8[blk * quant::Q8_0_TYPESIZE] = 0x00; w8[blk * quant::Q8_0_TYPESIZE + 1] = 0x20; }
@@ -2520,37 +2518,74 @@ int tile_split_cap_checks() {
     const std::vector<backend::RowRun> run{{nq, nq}};
     const auto dev = backend::VulkanLifetimeTest::device(b);
     const uint32_t units = dev->caps.compute_units;
-    // The output, then a Q8_0 projection of it, which reads the output's twin where the call wrote one.
-    auto once = [&](uint32_t attention_units) {
-        auto y = b.alloc(nq * qw * sizeof(float), backend::Memory::device), p = b.alloc(nq * 32 * sizeof(float), backend::Memory::device);
-        dev->caps.compute_units = attention_units;
-        b.attention({q.get(), 0}, 0, &v, 1, {y.get(), 0}, n_head, n_head_kv, head_dim);
-        // Keep the projection's tile and reduction geometry fixed while varying attention pairing.
-        dev->caps.compute_units = units;
-        b.matmul({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {y.get(), 0}, {p.get(), 0}, qw, 32, nq, backend::RowRuns{run.data(), run.size()});
-        std::vector<float> out(nq * qw + nq * 32);
-        b.read(*y, 0, out.data(), nq * qw * sizeof(float));
-        b.read(*p, 0, out.data() + nq * qw, nq * 32 * sizeof(float));
-        return out;
-    };
-    // Each run with one row a lane and with two, forced through the compute units the pairing rule reads; the last workgroup's second tile holds 4 live rows.
     const size_t cap = backend::VulkanLifetimeTest::attention_scratch_cap(b);
-    std::vector<std::vector<float>> runs;
-    for (uint32_t u : {uint32_t(1) << 30, uint32_t(1)}) {
-        runs.push_back(once(u));
-        backend::VulkanLifetimeTest::attention_scratch_cap(b, 1);
-        runs.push_back(once(u));
-        backend::VulkanLifetimeTest::attention_scratch_cap(b, cap);
+    const uint32_t had_rows = dev->profile.attention_tile_per_thread;
+    const bool had_packed = dev->profile.attention_tile_packed_lds;
+    const backend::KernelId ids[] = {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_KV16, backend::K_ATTENTION_TILE_KV16_PACKED};
+    int failed = 0;
+    for (const backend::KVType t : {backend::KVType::f32, backend::KVType::f16}) {
+        auto kv = b.kv_alloc(1, size_t(n_head_kv), size_t(head_dim), hist + nq + 128, t, t);
+        infer::BlockPool pool;
+        pool.configure(kv->max_blocks());
+        infer::KVSequence s(&pool, b.kv_layout().block_tokens);
+        s.prepare(hist + nq);
+        {
+            const backend::KVView h = s.view(kv.get());
+            b.kv_write(0, &h, 1, {K.get(), 0}, {V.get(), 0});
+        }
+        s.commit();
+        backend::KVView v = s.view(kv.get());
+        v.length -= nq;
+        v.nq = nq;
+        v.extent = nq;
+        // The output, then a Q8_0 projection of it, which reads the output's twin where the call wrote one.
+        auto once = [&](uint32_t attention_units) {
+            auto y = b.alloc(nq * qw * sizeof(float), backend::Memory::device), p = b.alloc(nq * 32 * sizeof(float), backend::Memory::device);
+            dev->caps.compute_units = attention_units;
+            b.attention({q.get(), 0}, 0, &v, 1, {y.get(), 0}, n_head, n_head_kv, head_dim);
+            // Keep the projection's tile and reduction geometry fixed while varying attention pairing.
+            dev->caps.compute_units = units;
+            b.matmul({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {y.get(), 0}, {p.get(), 0}, qw, 32, nq, backend::RowRuns{run.data(), run.size()});
+            std::vector<float> out(nq * qw + nq * 32);
+            b.read(*y, 0, out.data(), nq * qw * sizeof(float));
+            b.read(*p, 0, out.data() + nq * qw, nq * 32 * sizeof(float));
+            return out;
+        };
+        // Rows a lane are a specialization constant, so each setting drops the tile's pipelines and the run builds them again; the build that ran is the one that holds a pipeline.
+        std::vector<std::vector<float>> runs;
+        bool reached = true;
+        for (bool packed : {false, true}) {
+            if (packed && t != backend::KVType::f16) continue;
+            dev->profile.attention_tile_packed_lds = packed;
+            b.generic_kernels(false);   // the plan's live rows follow the profile's staging: attention_tile:5 packed, attention_tile:4 not
+            for (uint32_t per : {uint32_t(1), uint32_t(2), uint32_t(4)}) {
+                const uint32_t u = per == 1 ? (uint32_t(1) << 30) : uint32_t(1);
+                dev->profile.attention_tile_per_thread = per == 4 ? 4 : 2;
+                for (const backend::KernelId id : ids) backend::VulkanLifetimeTest::drop_kernel(b, id);
+                runs.push_back(once(u));
+                backend::VulkanLifetimeTest::attention_scratch_cap(b, 1);
+                runs.push_back(once(u));
+                backend::VulkanLifetimeTest::attention_scratch_cap(b, cap);
+                const backend::KernelId want = packed && per != 1 ? backend::K_ATTENTION_TILE_KV16_PACKED : t == backend::KVType::f16 ? backend::K_ATTENTION_TILE_KV16 : backend::K_ATTENTION_TILE;
+                for (const backend::KernelId id : ids) reached = reached && backend::VulkanLifetimeTest::built(b, id, per != 1) == (id == want);
+            }
+        }
+        bool same = true;
+        for (const auto& r : runs) same = same && std::memcmp(runs[0].data(), r.data(), r.size() * sizeof(float)) == 0;
+        std::cout << "tiled attention " << nq << " rows after " << hist << " tokens over " << (t == backend::KVType::f16 ? "f16" : "f32")
+                  << " K and V, whole and cut into pieces of one tile, 1/2/4 rows a lane" << (t == backend::KVType::f16 ? ", unpacked and packed LDS: " : ": ")
+                  << (same ? "same bytes" : "differs") << (reached ? ", each build reached " : ", a build not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
+        failed += same && reached ? 0 : 1;
     }
-    bool same = true;
-    for (const auto& r : runs) same = same && std::memcmp(runs[0].data(), r.data(), r.size() * sizeof(float)) == 0;
-    std::cout << "tiled attention " << nq << " rows after " << hist << " tokens, whole and cut into pieces of one tile, one and two rows a lane: " << (same ? "same bytes PASS\n" : "differs FAIL\n");
-    return same ? 0 : 1;
+    dev->profile.attention_tile_per_thread = had_rows;
+    dev->profile.attention_tile_packed_lds = had_packed;
+    b.generic_kernels(false);
+    return failed;
 }
 
 // The split tiled attention past one merge's chunk of 1024 parts, parts of 16 tokens after a 20000-token history, meets a double reference, and a short prompt gives the same bytes alone and beside it.
-int tile_split_deep_checks() {
-    auto base = backend::make_vulkan_backend(0);
+int tile_split_deep_checks(int device = 0) {
+    auto base = backend::make_vulkan_backend(device);
     auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
     const auto dev = backend::VulkanLifetimeTest::device(b);
     const size_t part = dev->profile.attention_tile_part;
@@ -2885,6 +2920,11 @@ int main(int argc, char** argv) {
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") return hold_timing_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         // `--scratch [FILE [DEVICE]]`: a fitted model's passes grow no device memory past what its fit priced and its backend keeps, on FILE too when given.
         if (argc >= 2 && argc <= 4 && std::string(argv[1]) == "--scratch") return scratch_checks(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : 0) ? 1 : 0;
+        // `--tile-split [DEVICE]`: the split tiled attention checks alone, on Vulkan device DEVICE, 0 when not given.
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--tile-split") {
+            const int device = argc == 3 ? std::atoi(argv[2]) : 0;
+            return tile_split_cap_checks(device) + tile_split_deep_checks(device) ? 1 : 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
                                  loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();

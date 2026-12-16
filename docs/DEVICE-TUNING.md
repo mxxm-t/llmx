@@ -1465,6 +1465,156 @@ A separate unprofiled comparison ran the local Q8 shards on six MI50s. Both arms
 
 Background compilers were active throughout, and mean host I/O wait over each invocation ranged from 9.72% to 25.38%. Every planned sample is included. This comparison timed llmx only. The earlier mx rates above belong to the separate profiled comparison.
 
+## Routed decode at Ergo expert shapes on MI50 (2026-12-15, main c07ef6d9f)
+
+No kernel changed and no weights were downloaded. `llmx-shape-bench` (`llmx 0.3.0+gc07ef6d9f76d`, prebuilt ROCm and Vulkan) timed the routed-expert decode kernels on sparse qwen3moe headers with synthetic random weights at full size, on one MI50 (gfx906), ROCm 7.2.1, int8 activations, kernel timestamps. 16 rotating inputs give random top-8 picks over 256 experts.
+Ergo has hidden 8192, 256 experts (8 active) and experts of 8192->4096 up and 4096->8192 down with no gate. At tensor width 2 a card holds half of every expert's rows and runs 8 experts of up 8192->2048 and down 2048->8192; the layer-split cells run the whole 4096-row experts. A gate+up launch of F rows reads the bytes and rows of an up of 2F rows, so the up is timed as that launch and the down is the real shape.
+Each step's time is the bench's per-kernel device time, split between the up and down launches by a rocprofv3 trace; the profile sums agree with the bench within 0.4-8%. Floor = 3.3 us + bytes / 889 GB/s a launch (the measured MI50 read ceiling); bytes are the experts actually touched (8 at 1 row, about 57 at 8 rows) times the expert bytes, and "% floor" is floor time over measured time. Q8_0's layer-split down ran with 128 experts so the weights fit (about 52 touched at 8 rows), which is counted in its bytes.
+
+Measured, tensor width 2 shapes, one MI50, ROCm int8:
+
+| Type | bits | rows | up us | up GB/s | up % floor | down us | down GB/s | down % floor | VGPR up/down | scratch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q8_0 | 8.5 | 1 | 195.1 | 731 | 84 | 204.8 | 696 | 80 | 72/48 | 0 |
+| Q8_0 | 8.5 | 8 | 1481.6 | 691 | 78 | 1468.3 | 697 | 79 | 72/48 | 0 |
+| MXFP4 | 4.25 | 1 | 128.4 | 555 | 65 | 115.5 | 617 | 72 | 100 | 0 |
+| MXFP4 | 4.25 | 8 | 867.2 | 590 | 67 | 868.7 | 589 | 67 | 100 | 0 |
+| Q4_K | 4.5 | 1 | 128.2 | 589 | 69 | 129.8 | 582 | 68 | 64 | 0 |
+| Q4_K | 4.5 | 8 | 848.9 | 638 | 72 | 1019.9 | 531 | 60 | 64 | 0 |
+| Q3_K | 3.44 | 1 | 166.6 | 346 | 41 | 212.5 | 271 | 32 | 60 | 0 |
+| Q3_K | 3.44 | 8 | 1248.1 | 332 | 38 | 1688.3 | 245 | 28 | 60 | 0 |
+| Q2_K | 2.63 | 1 | 101.6 | 433 | 52 | 165.4 | 266 | 32 | 44 | 0 |
+| Q2_K | 2.63 | 8 | 727.6 | 434 | 49 | 1329.9 | 238 | 27 | 44 | 0 |
+| IQ3_S | 3.44 | 1 | 246.3 | 234 | 28 | 298.1 | 193 | 23 | 48 | 0 |
+| IQ3_S | 3.44 | 8 | 1853.3 | 223 | 25 | 2338.4 | 177 | 20 | 48 | 0 |
+| IQ3_XXS | 3.06 | 1 | 228.0 | 225 | 27 | 280.5 | 183 | 22 | 44 | 0 |
+| IQ3_XXS | 3.06 | 8 | 1705.5 | 216 | 25 | 2194.3 | 168 | 19 | 44 | 0 |
+| IQ2_S | 2.56 | 1 | 208.3 | 206 | 25 | 254.7 | 169 | 20 | 40 | 0 |
+| IQ2_S | 2.56 | 8 | 1514.5 | 204 | 23 | 2026.2 | 152 | 17 | 40 | 0 |
+| IQ2_XS | 2.31 | 1 | 214.7 | 181 | 22 | 261.5 | 148 | 18 | 40 | 0 |
+| IQ2_XS | 2.31 | 8 | 1597.5 | 174 | 20 | 2040.0 | 137 | 16 | 40 | 0 |
+| IQ2_XXS | 2.06 | 1 | 214.9 | 161 | 20 | 261.5 | 132 | 16 | 40 | 0 |
+| IQ2_XXS | 2.06 | 8 | 1600.2 | 155 | 18 | 2054.3 | 121 | 14 | 40 | 0 |
+| IQ1_M | 1.75 | 1 | 263.4 | 111 | 14 | 328.0 | 90 | 11 | 56 | 0 |
+| IQ1_S | 1.56 | 1 | 224.1 | 117 | 15 | 270.5 | 97 | 12 | 40 | 0 |
+| IQ1_S | 1.56 | 8 | 1649.6 | 114 | 13 | 2124.1 | 89 | 10 | 40 | 0 |
+
+The kernels are `q8_0_routed_half8` (up) and `q8_0_routed_half8_g2` (down) for Q8_0, `mxfp4_quad_routed8` for MXFP4, and the generic one-row `<type>_routed8` for every K and IQ type. No routed kernel spills or uses scratch. Rows 2 and 4 grow in a straight line between 1 and 8. The layer split gives the same percentages within a few points, about 2-5 points higher on the down.
+The down projection of Q2_K, Q3_K and the IQ types is 25-60% slower per byte than the up. Verify at 8 rows costs about 7 times one row for every type, since each (row, pick) pair reads its expert again; with uniform routing 8 rows touch about 57 of 256 experts.
+
+One Ergo MoE layer at tensor width 2 per card, rows 1 (measured). "Rest" is the rest of the step: the F32 router product (25 us), the route (18.6), the input quantization (8.3), the activation (9.7) and the weighted sum (10.7), measured on IQ2_XXS.
+
+| Type | up us | down us | rest of step us | layer us | 63 MoE layers ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q8_0 | 195.1 | 204.8 | 83.1 | 482.9 | 30.4 |
+| MXFP4 | 128.4 | 115.5 | 72.0 | 315.9 | 19.9 |
+| Q4_K | 128.2 | 129.8 | 72.4 | 330.4 | 20.8 |
+| Q3_K | 166.6 | 212.5 | 72.5 | 451.5 | 28.5 |
+| Q2_K | 101.6 | 165.4 | 71.7 | 338.7 | 21.3 |
+| IQ2_XXS | 214.9 | 261.5 | 72.5 | 548.9 | 34.6 |
+| IQ2_XS | 214.7 | 261.5 | 71.3 | 547.5 | 34.5 |
+| IQ2_S | 208.3 | 254.7 | 71.4 | 534.3 | 33.7 |
+| IQ3_XXS | 228.0 | 280.5 | 72.9 | 581.4 | 36.6 |
+| IQ1_M | 263.4 | 328.0 | 71.5 | 662.9 | 41.8 |
+
+Limiter (measured, hardware counters, IQ2_XXS up, 8192->2048 x 8 experts, rows 1): VALUBusy 87.6%, MemUnitBusy 88.8%, MemUnitStalled 0.27%, FETCH_SIZE 34.6 MB equal to the weight bytes, and 17.2M VALU, 1.31M VMEM and 2.8M SALU wave-instructions a launch. The vector ALU and the memory unit are both busy and the memory unit is almost never stalled, so the low-bit kernels are bound by decode instructions and the number of small loads, not by HBM. Removal arms (a kernel copy with the decode removed) were not run.
+Counters of the other types, rocprofv3, one MI50, int8, rows 1 unless said ("up" is the 8192->2048 launch, "down" the 2048->8192 one, told apart by grid size; instruction columns are wave-instructions per launch):
+
+| Type | rows | launch | VALUBusy % | MemUnitBusy % | MemUnitStalled % | VALU instr | VMEM reads | SALU instr |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q8_0 | 1 | up | 35 | 83 | 0.9 | 3.3M | 0.16M | 0.9M |
+| Q8_0 | 1 | down | 37 | 90 | 2.2 | 12.9M | 1.05M | 5.2M |
+| Q8_0 | 8 | up | 37 | 91 | 0.8 | 26.6M | 1.25M | 7.5M |
+| Q8_0 | 8 | down | 37 | 92 | 2.1 | 103.5M | 8.39M | 41.9M |
+| MXFP4 | 1 | up | 58 | 75 | 0.4 | 7.2M | 0.08M | 0.2M |
+| MXFP4 | 1 | down | 61 | 34 | 0.3 | 6.0M | 0.06M | 0.6M |
+| Q4_K | 1 | up | 56 | 71 | 0.7 | 6.6M | 0.26M | 1.6M |
+| Q4_K | 1 | down | 69 | 49 | 0.9 | 7.1M | 0.19M | 4.4M |
+| Q3_K | 1 | up | 65 | 91 | 1.0 | 10.0M | 0.79M | 2.3M |
+| Q3_K | 1 | down | 71 | 63 | 1.3 | 12.3M | 0.59M | 8.6M |
+| Q2_K | 1 | up | 80 | 64 | 0.6 | 7.5M | 0.52M | 2.3M |
+| Q2_K | 1 | down | 77 | 44 | 1.2 | 10.2M | 0.38M | 8.6M |
+| Q2_K | 8 | up | 92 | 73 | 0.7 | 59.9M | 4.19M | 18.0M |
+| Q2_K | 8 | down | 83 | 47 | 1.3 | 80.7M | 2.96M | 68.6M |
+| IQ3_S | 1 | up | 84 | 93 | 0.4 | 19.1M | 2.10M | 2.8M |
+| IQ3_S | 1 | down | 86 | 84 | 0.8 | 18.4M | 1.49M | 9.1M |
+| IQ3_XXS | 1 | up | 87 | 92 | 0.3 | 18.0M | 1.57M | 2.8M |
+| IQ3_XXS | 1 | down | 88 | 77 | 0.8 | 18.3M | 1.18M | 9.1M |
+| IQ2_S | 1 | up | 81 | 89 | 0.4 | 15.8M | 1.83M | 2.8M |
+| IQ2_S | 1 | down | 84 | 77 | 1.1 | 16.6M | 1.39M | 9.1M |
+| IQ2_XS | 1 | up | 88 | 88 | 0.2 | 17.2M | 1.31M | 2.8M |
+| IQ2_XS | 1 | down | 90 | 77 | 0.9 | 17.7M | 0.98M | 9.1M |
+| IQ2_XXS | 1 | up | 88 | 89 | 0.3 | 17.2M | 1.31M | 2.8M |
+| IQ2_XXS | 1 | down | 90 | 78 | 1.0 | 17.0M | 0.93M | 9.1M |
+| IQ2_XXS | 8 | up | 97 | 95 | 0.3 | 137.6M | 10.49M | 22.4M |
+| IQ2_XXS | 8 | down | 95 | 82 | 1.0 | 135.0M | 7.34M | 72.3M |
+| IQ1_M | 1 | up | 81 | 84 | 0.3 | 20.9M | 1.31M | 2.8M |
+| IQ1_M | 1 | down | 79 | 66 | 0.8 | 20.2M | 0.95M | 9.2M |
+| IQ1_S | 1 | up | 86 | 87 | 0.4 | 18.5M | 1.31M | 2.8M |
+| IQ1_S | 1 | down | 88 | 77 | 0.9 | 18.2M | 0.95M | 9.0M |
+
+Which unit limits each type is a judgement read from these counters, not a removal-arm result. IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S: vector instruction issue, VALUBusy 79-90% and MemUnitBusy 66-93% together with memory stall under 1.2%; the IQ3 types issue 20-60% more VMEM reads on up than IQ2_XXS. Q2_K: mostly vector instructions, with half the IQ2 types' VALU count. Q3_K: memory-request issue on up, mixed on down. Q4_K and MXFP4: neither unit saturated, which points at latency or occupancy (guessed). Q8_0: the memory unit, MemUnitBusy 83-92% with VALUBusy 35-37%. The down has 3 times the scalar instructions of the up for the IQ types (9.1M against 2.8M for IQ2_XXS), so its extra cost is per-row scalar setup and shorter rows. Only IQ2_XXS, Q2_K and Q8_0 have rows-8 counters.
+
+A second int8 round of the same 12 types at rows 1 and 8, tensor width 2 up and down, same binary, differs from the first in layer time (up + down + rest) by at most 0.92% over all 24 cells (MXFP4 rows 1: 315.9 vs 318.8 us), with 19 of 24 cells within 0.3%. Single launches differ by at most 3.3% (MXFP4 up rows 1: 128.4 vs 132.6 us, the noisiest type) and every other up or down cell is within about 1%.
+
+f16 activations, same shapes and method, per card (measured). int8 is the MI50 speed default and f16 is the exact-activation mode; the int8 column is that second round.
+
+| Type | rows | up us | down us | rest us | layer us | 63 layers ms | int8 layer us (round b) | f16 / int8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q8_0 | 1 | 213.3 | 220.2 | 71.8 | 505.3 | 31.8 | 482.2 | 1.05 |
+| Q8_0 | 8 | 1666.3 | 1666.2 | 141.4 | 3474.0 | 218.9 | 3085.5 | 1.13 |
+| MXFP4 | 1 | 208.7 | 189.9 | 70.9 | 469.6 | 29.6 | 318.8 | 1.47 |
+| MXFP4 | 8 | 1504.6 | 1505.4 | 139.5 | 3149.5 | 198.4 | 1889.3 | 1.67 |
+| Q4_K | 1 | 141.8 | 150.2 | 69.7 | 361.7 | 22.8 | 329.2 | 1.10 |
+| Q4_K | 8 | 1035.4 | 1234.1 | 140.1 | 2409.6 | 151.8 | 1996.5 | 1.21 |
+| Q3_K | 1 | 181.5 | 238.1 | 70.8 | 490.3 | 30.9 | 450.7 | 1.09 |
+| Q3_K | 8 | 1371.6 | 1914.7 | 141.9 | 3428.2 | 216.0 | 3079.4 | 1.11 |
+| Q2_K | 1 | 120.4 | 202.5 | 69.4 | 392.3 | 24.7 | 338.6 | 1.16 |
+| Q2_K | 8 | 874.8 | 1647.3 | 140.0 | 2662.1 | 167.7 | 2197.7 | 1.21 |
+| IQ2_XXS | 1 | 255.0 | 317.8 | 71.3 | 644.1 | 40.6 | 548.6 | 1.17 |
+| IQ2_XXS | 8 | 1910.6 | 2487.3 | 136.4 | 4534.4 | 285.7 | 3785.6 | 1.20 |
+| IQ2_XS | 1 | 252.5 | 314.7 | 71.1 | 638.2 | 40.2 | 546.7 | 1.17 |
+| IQ2_XS | 8 | 1888.9 | 2449.6 | 138.0 | 4476.4 | 282.0 | 3775.8 | 1.19 |
+| IQ2_S | 1 | 240.1 | 303.6 | 71.4 | 615.2 | 38.8 | 535.4 | 1.15 |
+| IQ2_S | 8 | 1772.5 | 2432.1 | 140.4 | 4345.0 | 273.7 | 3685.0 | 1.18 |
+| IQ3_XXS | 1 | 262.1 | 327.3 | 72.4 | 661.9 | 41.7 | 579.9 | 1.14 |
+| IQ3_XXS | 8 | 1970.7 | 2580.2 | 143.4 | 4694.3 | 295.7 | 4035.6 | 1.16 |
+| IQ3_S | 1 | 276.1 | 342.7 | 72.8 | 691.5 | 43.6 | 617.0 | 1.12 |
+| IQ3_S | 8 | 2092.7 | 2692.6 | 143.9 | 4929.2 | 310.5 | 4335.2 | 1.14 |
+| IQ1_S | 1 | 262.5 | 323.9 | 71.1 | 657.5 | 41.4 | 567.2 | 1.16 |
+| IQ1_S | 8 | 1943.2 | 2551.4 | 136.7 | 4631.4 | 291.8 | 3911.9 | 1.18 |
+| IQ1_M | 1 | 299.3 | 379.5 | 71.2 | 750.0 | 47.3 | 663.1 | 1.13 |
+| IQ1_M | 8 | 2242.9 | 2992.4 | 135.0 | 5370.3 | 338.3 | 4683.5 | 1.15 |
+
+f16 is 5% to 17% slower than int8 at rows 1 for every type except MXFP4, which is 47% slower (cause not examined), and the ratios grow a little at rows 8. No type gets faster with f16, and the ranking of types is the same as int8.
+
+Vulkan (RADV), same MI50, int8, rows 1 and 8, whole MoE step per launch (gate, up and down of a Qwen-style step, F rows each, F=2048), kernel timestamps, synthetic weights. The step has three matrices of 8192 x F per expert where Ergo has two per card at tensor width 2, so the Vulkan step is not the Ergo shape and the table is not scaled to it. "ROCm" is the up + down of the int8 table (round b).
+
+| Type | rows | Vulkan step F=2048 us | routed kernels us | ROCm up+down us | Vulkan / ROCm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MXFP4 | 1 | 466.4 | 431.5 | 247 | 1.16 |
+| MXFP4 | 8 | 3456.5 | 3386.7 | 1747 | 1.29 |
+| Q3_K | 1 | 1196.8 | 1162.1 | 378 | 2.05 |
+| Q3_K | 8 | 9991.8 | 9924.2 | 2937 | 2.25 |
+| Q2_K | 1 | 926.5 | 891.7 | 267 | 2.23 |
+| Q2_K | 8 | 7133.9 | 7066.6 | 2057 | 2.29 |
+| IQ2_XXS | 1 | 1308.7 | 1274.0 | 477 | 1.78 |
+| IQ2_XXS | 8 | 10166.6 | 10099.5 | 3646 | 1.85 |
+| IQ2_XS | 1 | 1158.2 | 1123.2 | 476 | 1.57 |
+| IQ2_XS | 8 | 8973.6 | 8906.6 | 3636 | 1.63 |
+| IQ2_S | 1 | 1351.5 | 1316.7 | 464 | 1.89 |
+| IQ2_S | 8 | 10505.8 | 10439.1 | 3544 | 1.96 |
+| IQ3_XXS | 1 | 1333.6 | 1298.9 | 507 | 1.71 |
+| IQ3_XXS | 8 | 10366.1 | 10298.5 | 3896 | 1.76 |
+| IQ3_S | 1 | 1016.7 | 981.9 | 544 | 1.20 |
+| IQ3_S | 8 | 7926.3 | 7859.1 | 4196 | 1.25 |
+| IQ1_S | 1 | 912.2 | 877.4 | 495 | 1.18 |
+| IQ1_S | 8 | 6986.8 | 6919.8 | 3777 | 1.22 |
+| IQ1_M | 1 | 948.8 | 914.2 | 591 | 1.03 |
+| IQ1_M | 8 | 7279.4 | 7212.0 | 4546 | 1.06 |
+
+On Vulkan every type reads its experts with a generic `matmul_row_<type>_dot_1col` kernel, one launch per expert pick, and the routed kernels are 94-98% of the step; the rest of the step is 35 us at rows 1 and 66-70 us at rows 8. Since the step carries three matrices where Ergo's shape has two, the ratio column overstates Vulkan's deficit by an unmeasured amount (a 2/3 scaling is a guess, so read it as about +-10%). Q8_0 and Q4_K run fused `moe_step_*` kernels whose time the script does not split out; their whole step at F=2048 is 304 us (Q8_0, rows 1), 2143 us (rows 8), 360 us (Q4_K, rows 1) and 2625 us (rows 8), including the rest of the step, so it is not comparable with the table. Q8_0's F=1024 step (324 us) is slower than its F=2048 step (304 us), which is unexplained. One cell is a measurement fault and is not used: MXFP4 rows 1 at F=4096 reads 252938 us against 466 us at F=2048.
+
 ## Speed coverage matrix
 
 Speed work on one cell, such as 27B Q8_0 decode on four MI50s under ROCm, says nothing about the other quants, shapes, backends and GPUs, and a slow cell there stays unseen until someone looks.

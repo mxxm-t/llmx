@@ -329,14 +329,14 @@ int main(int argc, char** argv) {
         }
         require(!fs::exists(kept_dir), "a store without keep left its directory");
 
-        // A crashed server's directory, unlocked with a temporary file and an entry in it, is removed by the next start; a kept one is kept until it passes the age limit, and adoption leaves out entries past it.
+        // A crashed server's directory, its lock file unlocked, with a temporary file and an entry in it, is removed by the next start; a kept one is kept until it passes the age limit, and adoption leaves out entries past it.
+        // A directory with no lock file yet is a server's between making it and locking it (issue 1507), and the sweep leaves it until it passes the age limit.
         fs::remove_all(root);
-        fs::create_directories(root / "server-1-1");
+        for (const char* d : {"server-1-1", "server-2-2", "server-3-3", "server-4-4"}) fs::create_directories(root / d);
+        for (const char* d : {"server-1-1", "server-2-2", "server-3-3"}) std::ofstream(root / d / "lock") << "";
         std::ofstream(root / "server-1-1" / "entry-1.tmp") << "torn";
         std::ofstream(root / "server-1-1" / "entry-2.kv") << "junk";
-        fs::create_directories(root / "server-2-2");
         std::ofstream(root / "server-2-2" / "kept") << "\n";
-        fs::create_directories(root / "server-3-3");
         std::ofstream(root / "server-3-3" / "kept") << "\n";
         age(root / "server-3-3" / "kept", 48);
         {
@@ -346,6 +346,7 @@ int main(int argc, char** argv) {
             server::DiskStore store(o, identity(1));
             require(!fs::exists(root / "server-1-1") && fs::exists(root / "server-2-2") && !fs::exists(root / "server-3-3"),
                     "the sweep did not remove a crashed directory and an expired kept one, keeping a young kept one");
+            require(fs::exists(root / "server-4-4") && !fs::exists(root / "server-4-4" / "lock"), "the sweep removed a directory whose server has not locked it yet, or made its lock file");
         }
         fs::remove_all(root);
         {

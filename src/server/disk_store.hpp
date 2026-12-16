@@ -89,7 +89,7 @@ public:
         }
         if (dir_.empty()) throw std::runtime_error("disk cache: cannot make a directory under " + options_.root);
         owner_only(dir_);
-        lock_ = lock(dir_);
+        lock_ = lock(dir_, true);
         if (!lock_.held()) throw std::runtime_error("disk cache: cannot lock " + dir_.u8string());
         if (!options_.identity.empty()) std::ofstream(dir_ / "identity", std::ios::binary) << options_.identity;
         sweep(true);
@@ -238,14 +238,17 @@ public:
     }
 
     // Removes every directory under the root whose lock is free, a server's that ended, but a kept one younger than the age limit; with `adopt` it first adopts those of this store's identity.
-    // A directory whose lock is held is a live server's and is never touched.
+    // A directory whose lock is held is a live server's and is never touched, and one with no lock file is a server's not yet locked, removed only past the age limit.
     void sweep(bool adopt = false) {
         std::error_code ec;
         for (const auto& e : std::filesystem::directory_iterator(std::filesystem::u8path(options_.root), ec)) {
             const auto other = e.path();
             if (other == dir_ || !e.is_directory(ec) || other.filename().u8string().rfind("server-", 0) != 0) continue;
-            Lock held = lock(other);
-            if (!held.held()) continue;
+            Lock held = lock(other, false);
+            if (!held.held()) {
+                if (!std::filesystem::exists(other / "lock", ec) && !ec && expired(other)) std::filesystem::remove_all(other, ec);
+                continue;
+            }
             const bool kept = std::filesystem::exists(other / "kept", ec);
             // A directory an adoption could not finish with keeps what a later start can still recover, until its age limit, and so does one refused for its identity, which a server of the build that wrote it, a rollback, adopts.
             if (adopt && options_.keep) {
@@ -382,11 +385,11 @@ private:
 #endif
     };
 
-    // The lock of directory `d`, or one not held when another process holds it.
-    static Lock lock(const std::filesystem::path& d) {
+    // The lock of directory `d`, or one not held when another process holds it or, without `create`, when `d` has no lock file.
+    static Lock lock(const std::filesystem::path& d, bool create) {
         const auto file = d / "lock";
 #if defined(_WIN32)
-        HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+        HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, create ? OPEN_ALWAYS : OPEN_EXISTING,
                                FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) return Lock{};
         OVERLAPPED ov{};
@@ -396,7 +399,7 @@ private:
         }
         return Lock(h);
 #else
-        const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        const int fd = ::open(file.c_str(), O_RDWR | O_CLOEXEC | (create ? O_CREAT : 0), 0600);
         if (fd < 0) return Lock{};
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
             ::close(fd);

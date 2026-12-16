@@ -116,6 +116,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).
 - A layer split over two ROCm cards on Windows gives the right text; its crossings go through the host there ([ROCm](docs/ROCM.md#windows)).
 - A draft model (`--drafter FILE`) no longer drafts the end token, so under `--ignore-eos` its drafts are kept ([SPECULATIVE](docs/SPECULATIVE.md)).
 - `llmx pull` retries a connection or TLS error after the Hub's redirect instead of failing the file ([pull](docs/src/hub.md)).

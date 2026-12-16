@@ -98,6 +98,14 @@
 - **Left:** nothing.
 - **Gates:** `disk-store` repeated on Linux and on the Windows PC; `docs` and `dead-code`. Tests only, so no inference gate.
 
+## A disk cache start leaves a directory not yet locked (2026-12-16, branch fix/disk-store-bare-dir on main 2c66173e1, issue 1507)
+
+- **Goal:** two servers starting at once on one `--disk-cache` root both start (issue 1507, read, not measured).
+- **Done:** `DiskStore::sweep` opened every `server-` directory's lock file with create, so a store starting beside another could lock and remove that one's directory between its making and its locking, and the other then failed with "disk cache: cannot lock".
+  The sweep now opens the lock file without create and leaves a directory that has none until `--disk-cache-max-age` passes; disk-store holds it with a bare directory beside a crashed, a young kept and an expired kept one, whose fixtures now carry the lock file a real server leaves.
+- **Left:** CTest disk-store and server on Linux and Windows at the test commit (fails) and the fix.
+- **Gotchas:** a store still opens its lock file and then locks it in two calls, so a sweep landing between them can still take it; that window is two adjacent calls wide, where the one this closes spanned the directory's making, its permissions and the lock.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

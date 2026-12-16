@@ -408,6 +408,20 @@ void for_each_run(size_t n, RowRuns runs, const Key& key, const Each& each) {
     }
 }
 
+// A call's runs must be in order and end at its rows, as matmul's are, though an op that reads no extent still takes them.
+inline void check_runs(size_t rows, RowRuns runs) {
+    if (!runs.n) return;
+    if (!runs.runs) throw std::runtime_error("backend: row runs without storage");
+    for_each_run(rows, runs, [](const RowRun&) { return 0; }, [](size_t, size_t, int) {});
+}
+
+// `runs` over rows each repeated k times, as a routed step's entries or a row's groups are, written to `scratch`, which the view reads.
+inline RowRuns scale_runs(RowRuns runs, size_t k, std::vector<RowRun>& scratch) {
+    scratch.clear();
+    for (size_t i = 0; i < runs.n; ++i) scratch.push_back(RowRun{runs.runs[i].end * k, runs.runs[i].extent});
+    return {scratch.data(), scratch.size()};
+}
+
 // The extent of the run holding row `row` of a call of `n` rows, or `fallback` for a call without runs.
 inline size_t run_extent(RowRuns runs, size_t n, size_t row, size_t fallback) {
     if (!runs.n) return fallback;
@@ -794,6 +808,24 @@ inline size_t allocation_unit(size_t request, size_t took) {
         if ((request + u - 1) / u * u == took) return u;
     return (size_t)2 << 20;
 }
+
+// The units a device takes allocations in, its small pages up to kLargeFrom bytes and its large pages past it, 2 MiB each until probe reads them.
+struct AllocationUnits {
+    static constexpr size_t kLargeFrom = (size_t)1 << 20;
+    size_t small_unit = (size_t)2 << 20, large_unit = (size_t)2 << 20;
+    // `taken(bytes, n)` gives the bytes each of n fresh allocations of `bytes` took from free memory, 0 where it could not tell.
+    template <typename Taken>
+    void probe(const Taken& taken) {
+        small_unit = allocation_unit(4, taken(4, 64));
+        large_unit = allocation_unit(kLargeFrom + 4, taken(kLargeFrom + 4, 4));
+    }
+    // The bytes an allocation of `bytes` takes in whole units.
+    size_t rounded(size_t bytes) const {
+        if (!bytes) return 0;
+        const size_t unit = bytes > kLargeFrom ? large_unit : small_unit;
+        return size_mul((bytes + unit - 1) / unit, unit);
+    }
+};
 
 // A device's operations and memory; a backend takes one caller at a time, so its calls never come from two threads at once.
 // What the scratch of one device's passes follows: a pass's rows and the widest shapes its layers and head run there (docs/src/backends-backend.md, PassWidths).
@@ -1480,9 +1512,7 @@ public:
     // DeepSeek-V4.1's grouped output projection, matmul_experts at k = 1 over each row's groups, group_ids naming each pair's group (docs/src/backends-backend.md).
     void matmul_grouped(const Projection& p, CSlice X, size_t nin, size_t rows, size_t groups, CSlice group_ids, RowRuns runs, Dtype dtype,
                         std::vector<RowRun>& scratch) {
-        scratch.clear();
-        for (size_t i = 0; i < runs.n; ++i) scratch.push_back(RowRun{runs.runs[i].end * groups, runs.runs[i].extent});
-        matmul_experts({p}, X, nin, rows * groups, Routing{group_ids, {}, 1, groups}, {scratch.data(), scratch.size()}, dtype);
+        matmul_experts({p}, X, nin, rows * groups, Routing{group_ids, {}, 1, groups}, scale_runs(runs, groups, scratch), dtype);
     }
 
     // moe_step's input h formed from m.input where it is set; every moe_step path forms it before reading h, here or fused into its routing launch.

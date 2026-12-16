@@ -90,8 +90,6 @@ inline size_t VulkanBackend::tile_from(const Projection* projections, size_t cou
 
 // Row runs choose kernels and tile splits by prompt extent, preserving results across batching (docs/VULKAN.md, batch invariance).
 // Adjacent runs share a call only when both choices match.
-inline size_t VulkanBackend::split_tiles_of(size_t extent) { return (std::min<size_t>(extent, 512) + 63) / 64; }
-
 inline void VulkanBackend::matmul_runs(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch,
                                        bool accumulate, RowRuns runs, Dtype dtype) {
     if (!nbatch) return;

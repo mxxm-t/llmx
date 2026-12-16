@@ -300,6 +300,9 @@ inline bool tile_fills_twice(const DeviceCaps& caps, size_t tile_bytes, size_t t
     return rows * ((cols + tile_cols - 1) / tile_cols) >= 2 * resident * tile_rows;
 }
 
+// The 64-row column tiles a prompt tile's inner split is chosen for: the run's prompt's own, counted up to 512 rows, so a prompt splits the same however its rows are batched.
+inline size_t split_tiles_of(size_t extent) { return (std::min<size_t>(extent, 512) + 63) / 64; }
+
 // The parts a split tile call of `workgroups` workgroups over `nblk` blocks of 32 takes: it splits below `per_cu` workgroups a compute unit, keeping at least the profile's fewest blocks a part, and 1 is no split.
 inline size_t split_parts(const DeviceProfile& p, const DeviceCaps& caps, size_t workgroups, size_t nblk, size_t per_cu) {
     const size_t target = per_cu * std::max(1u, caps.compute_units);

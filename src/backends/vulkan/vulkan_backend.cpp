@@ -2262,7 +2262,7 @@ public:
         if (!group_count || !dim || !std::isfinite(eps) || eps <= 0.0f)
             throw std::runtime_error("vulkan: invalid grouped norm dimensions or epsilon");
         if (!rows) return;
-        validate_runs(rows, runs);
+        check_runs(rows, runs);
         const size_t width = size_mul(group_count, dim), n = size_mul(rows, width);
         const NormSource f = from.resolve(src, group_count, width);
         if (!f.contiguous(src, group_count, width)) {
@@ -2300,7 +2300,7 @@ public:
     void silu_scaled(Slice dst, CSlice src, size_t rows, size_t width, float scale, RowRuns runs = {}) override {
         if (!width || !std::isfinite(scale)) throw std::runtime_error("vulkan: invalid scaled SiLU dimensions or scale");
         if (!rows) return;
-        validate_runs(rows, runs);
+        check_runs(rows, runs);
         const size_t n = size_mul(rows, width);
         if (floats_from(dst) < n || floats_from(src) < n)
             throw std::runtime_error("vulkan: scaled SiLU operand outside its allocation");
@@ -2320,7 +2320,7 @@ public:
                      RowRuns runs = {}) override {
         if (!streams || !dim) throw std::runtime_error("vulkan: invalid stream mix dimensions");
         if (!rows) return;
-        validate_runs(rows, runs);
+        check_runs(rows, runs);
         const size_t width = size_mul(streams, dim), n = size_mul(rows, width), out_n = size_mul(rows, dim);
         if (floats_from(dst) < out_n || floats_from(src) < n || floats_from(gate) < n)
             throw std::runtime_error("vulkan: stream mix operand outside its allocation");
@@ -2355,7 +2355,7 @@ public:
                           RowRuns runs = {}, ZeroSign zero = ZeroSign::none) override {
         if (!groups_count || !dim) throw std::runtime_error("vulkan: invalid signed square-root gate dimensions");
         if (!rows) return;
-        validate_runs(rows, runs);
+        check_runs(rows, runs);
         const size_t width = size_mul(groups_count, dim), n = size_mul(rows, width);
         if (floats_from(dst) < n || floats_from(key) < n || floats_from(query) < n || floats_from(value) < size_mul(rows, dim))
             throw std::runtime_error("vulkan: signed square-root gate operand outside its allocation");
@@ -3049,7 +3049,6 @@ public:
     void matmul_group(std::initializer_list<Projection> projections, CSlice X,
                       size_t nin, size_t nbatch, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
     size_t tile_from(const Projection* projections, size_t count, size_t nin, Dtype dtype) const;
-    static size_t split_tiles_of(size_t extent);
     void matmul_runs(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch,
                      bool accumulate, RowRuns runs, Dtype dtype);
     void wide_tile(KernelId wide, Dtype dtype, Slice out, VkDescriptorBufferInfo w, VkDescriptorBufferInfo words, CSlice X, uint32_t* pc, size_t pc_bytes,
@@ -3271,12 +3270,6 @@ private:
         if (g > dev_->props.limits.maxComputeWorkGroupCount[0])
             throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
         return (uint32_t)g;
-    }
-
-    static void validate_runs(size_t rows, RowRuns runs) {
-        if (!runs.n) return;
-        if (!runs.runs) throw std::runtime_error("vulkan: row runs without storage");
-        for_each_run(rows, runs, [](const RowRun&) { return 0; }, [](size_t, size_t, int) {});
     }
 
     // Bytes, and whole floats, from a slice's offset to the end of its buffer.
@@ -3516,11 +3509,10 @@ private:
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     ScratchSizes scratch_sizes(const PassWidths& w) const;
     std::shared_ptr<VulkanBuffer>* scratch_buffer(size_t i);
-    static constexpr size_t kLargeFrom = (size_t)1 << 20;
     size_t alloc_bytes(size_t bytes) const;
     void probe_memory();
     std::shared_ptr<VulkanBuffer> make_buffer(size_t bytes, bool host_visible, bool uncached = false);
-    size_t small_unit_ = (size_t)2 << 20, large_unit_ = (size_t)2 << 20;
+    AllocationUnits units_;   // the heap's pages (probe_memory)
     // Which ids moe_tab_ groups: their location and count, cleared by every routing, by a new buffer (drop_tags) and by any write, copy or dispatch over its ids (forget_written).
     struct GroupTag { VkDescriptorBufferInfo ids{}; size_t entries = 0, n_expert = 0, chunk = 0; };
     GroupTag group_tag_;

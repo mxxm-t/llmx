@@ -144,11 +144,7 @@ inline void VulkanBackend::reserve_scratch(const PassWidths& w) {
     }
 }
 
-inline size_t VulkanBackend::alloc_bytes(size_t bytes) const {
-    if (!bytes) return 0;
-    const size_t unit = bytes > kLargeFrom ? large_unit_ : small_unit_;
-    return size_mul((bytes + unit - 1) / unit, unit);
-}
+inline size_t VulkanBackend::alloc_bytes(size_t bytes) const { return units_.rounded(bytes); }
 
 // The allocation units from the heap budget's readings around fresh buffers; without the budget extension both stay 2 MiB.
 inline void VulkanBackend::probe_memory() {
@@ -164,8 +160,7 @@ inline void VulkanBackend::probe_memory() {
         const std::optional<size_t> after = memory_available();
         return before && after && *before > *after ? (*before - *after) / n : 0;
     };
-    small_unit_ = allocation_unit(4, taken(4, 64));
-    large_unit_ = allocation_unit(kLargeFrom + 4, taken(kLargeFrom + 4, 4));
+    units_.probe(taken);
 }
 
 // An adopted F32 matrix a product reads, whose rows are a multiple of 256 floats wide, keeps a padded copy beside it once a float tile has read it (padded_f32); routed stacks bind their data as it is.

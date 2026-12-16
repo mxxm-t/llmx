@@ -192,14 +192,12 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         dispatch(K_EXPERT_ROUND, {bind(m.ids), round_ids, state, xchg}, rc, sizeof(rc), 1, 1, 0, {0, entries, c.words(), xwords});
     };
     if (!moe_out_ || moe_out_->size() < entries * nin * sizeof(float)) grow(moe_out_, entries * nin * sizeof(float));
-    std::vector<RowRun>& entry_runs = *m.scratch;
-    entry_runs.clear();
-    for (size_t i = 0; i < runs.n; ++i) entry_runs.push_back(RowRun{runs.runs[i].end * k, runs.runs[i].extent});
+    const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
     // A round's products: entries outside it read no expert, so their parts in moe_out_ keep the rounds before, which nothing else writes until the combine.
     const auto products = [&] {
         const Routing routing{CSlice(expert_ids_.get(), 0), m.weights, k, c.slots};
         matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-        silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, {entry_runs.data(), entry_runs.size()});
+        silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
         routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
     };
     ExpertRing::run(ring.plan(entries, c), wave, pull, round, products);
@@ -259,14 +257,12 @@ inline void VulkanBackend::moe_step(const MoeStep& m, Slice h, Slice y, size_t n
         if (s) matmul(s->row_gate.weight, h, s->row_gate.out, nin, 1, rows, runs, dtype);
     }
     const Routing routing{m.ids, m.weights, k, n_expert};
-    std::vector<RowRun>& entry_runs = *m.scratch;
-    entry_runs.clear();
-    for (size_t i = 0; i < runs.n; ++i) entry_runs.push_back(RowRun{runs.runs[i].end * k, runs.runs[i].extent});
+    const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
     const RowPlan down = row_plan(m.down.type, ff, dtype);
     if (!s) {
         // D2 and D2b: without a shared expert the routed row kernel and the SiLU run as the unfused step runs them.
         matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-        silu_mul(m.act, m.gate.out, m.up.out, entries * ff, {}, {entry_runs.data(), entry_runs.size()});
+        silu_mul(m.act, m.gate.out, m.up.out, entries * ff, {}, entry_runs);
     } else {
         if (plan.up == K_COUNT) {
             // D2 unfused: the routed calls and the shared expert's group call, as the base makes them.

@@ -324,23 +324,8 @@ public:
         for (GpuBackend<Api>* b : members_) b->raise_failed();
         bool held = n && !probe_;
         for (GpuBackend<Api>* b : members_) held = held && !b->timing_;
-        const auto mark = [&](bool in) {
-            for (size_t m = 0; held && m < W; ++m) {
-                members_[m]->group_ = &members_;
-                members_[m]->sum_held_ = true;
-                members_[m]->sum_status_ = &status_[m];
-                members_[m]->sum_cancel_ = &status_[W];
-                members_[m]->in_sum_ = in;
-                if (!in) members_[m]->sum_end_ = members_[m]->ops_.size();
-            }
-        };
-        for (size_t m = 0; held && m < W; ++m) {
-            const std::vector<GpuBackend<Api>*>* other = members_[m]->group_;
-            if (!other || other == &members_) continue;
-            if (members_[m]->held_sums()) members_[m]->flush();
-            for (GpuBackend<Api>* b : *other)
-                if (b->group_ == other) b->group_ = nullptr;
-        }
+        const auto mark = [&](bool in) { if (held) mark_held(in); };
+        if (held) leave_other_groups();
         mark(true);
         struct Out {
             const std::vector<GpuBackend<Api>*>& g;
@@ -624,6 +609,28 @@ public:
     }
 
 private:
+    // Marks every member as holding this group's sum, inside it or (in false) past its takes, so any flush in between issues every member together.
+    void mark_held(bool in) {
+        const size_t W = members_.size();
+        for (size_t m = 0; m < W; ++m) {
+            members_[m]->group_ = &members_;
+            members_[m]->sum_held_ = true;
+            members_[m]->sum_status_ = &status_[m];
+            members_[m]->sum_cancel_ = &status_[W];
+            members_[m]->in_sum_ = in;
+            if (!in) members_[m]->sum_end_ = members_[m]->ops_.size();
+        }
+    }
+    // A member still marked by another collective issues that group's held sum first and unmarks it, so no member of the other group later issues this group's part of a sum as its own group's.
+    void leave_other_groups() {
+        for (GpuBackend<Api>* member : members_) {
+            const std::vector<GpuBackend<Api>*>* other = member->group_;
+            if (!other || other == &members_) continue;
+            if (member->held_sums()) member->flush();
+            for (GpuBackend<Api>* b : *other)
+                if (b->group_ == other) b->group_ = nullptr;
+        }
+    }
     // One transport's staging: per member its signal block and slots, the kernel's tables over them, and the parity halves the transport's next one-shot and next pulls take.
     struct Areas {
         GroupTransport transport;
@@ -757,24 +764,8 @@ private:
         // The members are marked before the sum's first launch is held and again after its takes, so any flush in between, a full chunk's or a host wait's, issues every member.
         bool held = n && lane < 0 && !probe_ && kernel_form(p.form);
         for (GpuBackend<Api>* b : members_) held = held && !b->timing_;
-        const auto mark = [&](bool in) {
-            for (size_t m = 0; held && m < W; ++m) {
-                members_[m]->group_ = &members_;
-                members_[m]->sum_held_ = true;
-                members_[m]->sum_status_ = &status_[m];
-                members_[m]->sum_cancel_ = &status_[W];
-                members_[m]->in_sum_ = in;
-                if (!in) members_[m]->sum_end_ = members_[m]->ops_.size();
-            }
-        };
-        // A member still marked by another collective issues that group's held sum first and unmarks it, so no member of the other group later issues this group's part of a sum as its own group's.
-        for (size_t m = 0; held && m < W; ++m) {
-            const std::vector<GpuBackend<Api>*>* other = members_[m]->group_;
-            if (!other || other == &members_) continue;
-            if (members_[m]->held_sums()) members_[m]->flush();
-            for (GpuBackend<Api>* b : *other)
-                if (b->group_ == other) b->group_ = nullptr;
-        }
+        const auto mark = [&](bool in) { if (held) mark_held(in); };
+        if (held) leave_other_groups();
         mark(true);
         struct Out {
             const std::vector<GpuBackend<Api>*>& g;

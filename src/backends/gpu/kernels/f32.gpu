@@ -6514,7 +6514,7 @@ extern "C" __global__ void llmx_moe_combine4_shared(float* y, const float* part,
 // A grouped routed call's groups in the Vulkan grouping, a block an expert, the layout of `tab` in docs/src/backends-gpu.md, Kernel notes.
 // The grouping orders the work only: an entry's outputs are its one-column product in any group.
 extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, unsigned entries, unsigned n_expert, unsigned max_groups, unsigned chunk) {
-    __shared__ unsigned hist[1024], sa[kThreads], sb[kThreads];
+    __shared__ unsigned hist[gpu_shape::kGroupExperts], sa[kThreads], sb[kThreads];
     const unsigned e = blockIdx.x, t = threadIdx.x;
     // The sums of a and b over the block, by a tree.
     const auto total = [&](unsigned a, unsigned b, unsigned& ra, unsigned& rb) {

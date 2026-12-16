@@ -127,6 +127,9 @@ placement contracts in `docs/EXECUTION.md`.
   It checks that the runs are in row order and end at row `n` before any callback, so a malformed list reaches no rows.
   Then it calls `each(first, count, key)` over each stretch of adjacent runs whose `key(run)` is equal, which is how each backend groups the rows that take one kernel.
   A call without runs is left to the caller, which chooses by the call's width.
+- `check_runs(rows, runs)`: the same checks for an op that reads no extent, refusing runs without storage, so every backend refuses a malformed list with one text.
+- `scale_runs(runs, k, scratch)`: the runs over rows each repeated `k` times, as a routed step's entries, a grouped projection's groups or a row's hyper-connection streams are.
+- `AllocationUnits`: the units a device takes allocations in, small pages up to 1 MiB and large past it, read by `probe` from fresh allocations through `allocation_unit` and applied by `rounded`; the GPU core rounds to whole words before it.
 - `matmul_group(projections, X, nin, nbatch, runs, dtype)`: independent projections sharing
   activations. Each `Projection` holds a `WeightView` (type, data, scales, scale count and scale shift), output and row count, and for `matmul_experts` and `moe_step` a row window of each expert matrix, `rows` rows from `first` in matrices of `pitch` rows (0 for `rows`), so Inkling-2-Mini's fused gate-up stack is read as its gate and up halves without a copy; a window past its matrix or over an F8_E4M3 grid is refused, and only the CPU takes one (`Op::expert_window`).
   Its three-argument constructor keeps the weight view grouped, so the old flat initializer cannot silently fill the scale fields.

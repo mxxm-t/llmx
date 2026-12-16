@@ -1323,10 +1323,7 @@ private:
         require_indices(s, n * H);
         for (size_t row = 0; row < n * H; ++row) s.indices[row] = uint32_t(row / H);
         s.b.gather_rows(embed_bc, embedding, E, s.indices, n * H);
-        auto& runs = *s.scratch;
-        runs.clear();
-        for (size_t i = 0; i < s.runs.n; ++i) runs.push_back({s.runs.runs[i].end * H, s.runs.runs[i].extent});
-        const backend::RowRuns streams{runs.data(), runs.size()};
+        const backend::RowRuns streams = backend::scale_runs(s.runs, H, *s.scratch);
         const Weight& projection = s.w[nextn_eh_proj];
         if (projection.nin == E) {
             const backend::Slice side = s.slot(conv);

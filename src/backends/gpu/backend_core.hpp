@@ -1029,8 +1029,6 @@ public:
     }
     // Whether a run of this extent takes the decode row builds, a column each: a generated row, or a prompt shorter than the profile's crossover.
     bool on_rows(size_t extent) const { return extent == 1 || extent < dev_.profile.prompt_rows_below; }
-    // The column tiles the tile's inner split is chosen for: the prompt's own, counted up to 512 rows, as the Vulkan tile counts them.
-    static size_t split_tiles_of(size_t extent) { return (std::min<size_t>(extent, 512) + kTileRows - 1) / kTileRows; }
 
     // HIP allocates on the calling thread's current device, and a backend may be called from several threads.
     BufferPtr alloc(size_t bytes, Memory where) override {
@@ -4111,7 +4109,7 @@ public:
     // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16.gpu, q8_0_walk_combine).
     // Each entry keeps its one-column bits and the sum moe_combine's order, so the launch gives the two launches' bits; false leaves the call to them.
     bool walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from) {
-        constexpr size_t kWalkEntries = 8, kWalkOut = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
+        constexpr size_t kWalkEntries = 8, kWalkOut = 8;   // kernels/int16.gpu
         const size_t k = routing.k, entries = size_mul(nrows, k);
         if (k > kWalkEntries || nrows > kGridY || weight.type != quant::GGML_TYPE_Q8_0 || !integer(weight, dtype)) return false;
         const bool int8 = dtype == Dtype::int8, conv = combine_store_ && nrows == 1 && nout == combine_store_->C;
@@ -4120,7 +4118,7 @@ public:
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[1][int8]) return false;
         // The int8 build holds one half-block step a lane, an entry an expert, the calls routed_runs gives llmx_q8_0_routed_half8s1; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.n_expert : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.n_expert, false) && routing.n_expert <= kGroupExperts)) return false;
+        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.n_expert : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.n_expert, false) && routing.n_expert <= gpu_shape::kGroupExperts)) return false;
         const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | gpu_plan::kCombine | (conv ? gpu_plan::kConvStore : 0) | (outputs(size_mul(nout, entries)) & gpu_plan::kManyOutputs) |
                                (nin / 32 < dev_.caps.subgroup_size ? gpu_plan::kShortRow : 0);
         const Ruled rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{kQ8T, kAnyT, kAnyT}, entries, nin, nout, 1, flags});
@@ -4162,7 +4160,7 @@ public:
     // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16.gpu, q8_0_walk_glu).
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
     bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
-        constexpr size_t kGluOut = 32, kGluWaves = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
+        constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16.gpu
         const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, entries = size_mul(nrows, k), ff = gate.rows;
         const char* what = routing ? "expert matrix" : "matrix";
         const Projection gu[2] = {gate, up};
@@ -4175,7 +4173,7 @@ public:
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[0][int8]) return false;
         // The int8 build is a routed call's, an entry an expert, which reads each expert's rows once as the grouped build would; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > n_expert : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, n_expert, false) && n_expert <= kGroupExperts)) return false;
+        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > n_expert : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, n_expert, false) && n_expert <= gpu_shape::kGroupExperts)) return false;
         // The 16-bit build holds eight rows a wave, so its call states kManyOutputs where its outputs at eight a wave give each compute unit row_walk_waves_per_cu waves.
         const uint32_t flags = int8 ? gpu_plan::kInt8 : outputs(size_mul(ff, entries)) & gpu_plan::kManyOutputs;
         const Ruled rule = ask(gpu_plan::Op::routed_glu, kGluRows, {{(int)gate.weight.type, (int)up.weight.type, kAnyT}, entries, nin, 2 * ff, 1, flags});
@@ -5064,9 +5062,7 @@ public:
         };
         const size_t out_bytes = moe_out_bytes(entries, nin);
         if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-        std::vector<RowRun>& entry_runs = *m.scratch;
-        entry_runs.clear();
-        for (size_t i = 0; i < runs.n; ++i) entry_runs.push_back(RowRun{runs.runs[i].end * k, runs.runs[i].extent});
+        const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
         const auto round = [&](size_t, bool last) {
             launch_writing({{round_ids, entries}, {state, c.words()}}, kExpertRound, 1, 1,
                            Args((const unsigned*)ids, round_ids, state, (unsigned*)xchg + ExpertRing::kUnplaced, ne, en, fl, u32(last)));
@@ -5075,7 +5071,7 @@ public:
         const auto products = [&] {
             const Routing routing{Slice{expert_ids_.get(), 0}, m.weights, k, c.slots};
             matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-            silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, {entry_runs.data(), entry_runs.size()});
+            silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
             routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
         };
         ExpertRing::run(ring.plan(entries, c), wave, pull, round, products);
@@ -5779,6 +5775,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr size_t kRowsOut = 8, kRowsIn = 8;   // the blocked exact product's outputs and rows a block (kernels/f32.gpu)
     static constexpr size_t kStagedWidth = 2048, kStagedOutBF16 = 12;   // the one width of F32's staged rows build and the outputs a block of BF16's takes (kernels/f32.gpu)
     static constexpr size_t kTileOut = 64, kTileOutTall = 128, kTileRows = 64, kTileRowsTall = 128;   // the prompt tile's outputs, its tall build's, its rows and the K-quants' square build's (kernels/int16.gpu)
+    static_assert(kTileRows == 64, "split_tiles_of counts the prompt tile's rows");
     static constexpr unsigned kStreamLanes = 64;   // a routed stream block's lanes, an output each, so its grid is the tile's (kernels/int16.gpu, routed_stream)
 
     // Pinned host memory in slots, which copies read: a slot is taken again once the ticket that last read it retires.
@@ -6126,13 +6123,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         z[13] = z[14] = twin_bytes(std::max({size_mul(size_add(R, pad), w.product_in / 32), size_mul(size_add(entries, pad), w.expert_in / 32), size_mul(size_add(draft_rows, pad), w.draft_in / 32)}), false);
         return z;
     }
-    // The bytes hipMalloc takes for `bytes`, at the units probe_memory read: whole words, then its small pages up to kLargeFrom and its large pages past it.
-    static constexpr size_t kLargeFrom = (size_t)1 << 20, kFallbackUnit = (size_t)2 << 20;
-    size_t alloc_bytes(size_t bytes) const {
-        if (!bytes) return 0;
-        const size_t words = (bytes + 3) & ~size_t(3), unit = words > kLargeFrom ? large_unit_ : small_unit_;
-        return size_mul((words + unit - 1) / unit, unit);
-    }
+    // The bytes hipMalloc takes for `bytes`, at the units probe_memory read: whole words, then its pages.
+    size_t alloc_bytes(size_t bytes) const { return units_.rounded((bytes + 3) & ~size_t(3)); }
     // The allocation units from free-memory readings around fresh allocations, and the runtime's private scratch from the kernels' private bytes a lane, read once at construction.
     void probe_memory() {
         const auto taken = [&](size_t bytes, size_t n) -> size_t {
@@ -6144,8 +6136,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], Grave::device);
             return read && made == n && before > after ? (before - after) / n : 0;
         };
-        small_unit_ = allocation_unit(4, taken(4, 64));
-        large_unit_ = allocation_unit(kLargeFrom + 4, taken(kLargeFrom + 4, 4));
+        units_.probe(taken);
         int most = 0;
         for (typename Api::Function k : kernels_) {
             int v = 0;
@@ -6952,10 +6943,6 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         unsigned long long first, per, n_expert, expert_bytes;
     };
     static_assert(sizeof(RoutedExact) == 40 && offsetof(RoutedExact, expert_bytes) == 32, "RoutedExact is the kernel's layout");
-    // A call's runs must be in order and end at its rows, as matmul's are, though the routed products read no extent.
-    static void check_runs(size_t rows, RowRuns runs) {
-        if (runs.n) for_each_run(rows, runs, [](const RowRun&) { return 0; }, [](size_t, size_t, int) {});
-    }
     // A routed call's `nrows` token rows, k entries each, in stretches by kernel: prompt rows from the role's `tile_from` on the routed tile, the rest on the row builds.
     // X holds a row a token, or for the down a row an entry.
     void routed_runs(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t nrows, const Routing& routing, bool down, RowRuns runs, Dtype dtype) {
@@ -7015,7 +7002,6 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (as_gpu<Api>(*proj[p].out.buffer).host_ptr()) throw std::runtime_error(Api::prefix + "a routed product into host memory");
         }
         const unsigned* ids = (const unsigned*)f32(routing.ids);
-        constexpr size_t kGroupExperts = 1024;   // the experts llmx_moe_group counts in shared memory
         unsigned long long ni = nin;
         if (integer(proj, nproj, dtype)) {
             const bool int8 = dtype == Dtype::int8;
@@ -7037,7 +7023,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 fell_back(Fallback::pair_group, [] { return std::string(); });
                 return {};
             };
-            if (tile && routing.n_expert <= kGroupExperts) {
+            if (tile && routing.n_expert <= gpu_shape::kGroupExperts) {
                 // A prompt's entries in groups of up to 64 of one expert, each group a block row of the routed tile over its expert's rows (kernels/int16.gpu, TileGroups); the tile never splits, so each entry's sums are its own.
                 const unsigned chunk = kTileRows, groups = (unsigned)((entries + chunk - 1) / chunk + std::min(routing.n_expert, entries));
                 unsigned* tab = moe_group_tab(ids, (unsigned)entries, (unsigned)routing.n_expert, groups, chunk);
@@ -7085,7 +7071,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                         const Args args(t, tg, q, d);
                         launch(kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
                     }
-            } else if (rk.groups(entries, routing.n_expert, int8) && routing.n_expert <= kGroupExperts && !one_entry) {
+            } else if (rk.groups(entries, routing.n_expert, int8) && routing.n_expert <= gpu_shape::kGroupExperts && !one_entry) {
                 // One expert's entries a group of the narrowest grouped build that holds their average, up to 8, each column the bits of its one-column product.
                 const size_t touched = std::min(routing.n_expert, entries), average = (entries + touched - 1) / touched;
                 const int width = average <= 2 ? 0 : average <= 4 ? 1 : 2;
@@ -8930,7 +8916,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     BufferPtr dot_rows_;   // matmul_at_ids's gathered head rows, grown as calls need
     BufferPtr argmax_parts_;   // argmax_rows' slice maxima and ids, grown as calls need
     BufferPtr select_state_;   // the wide selection's histograms and slice counts, zero between calls
-    size_t small_unit_ = kFallbackUnit, large_unit_ = kFallbackUnit;   // hipMalloc's pages at and past kLargeFrom (probe_memory)
+    AllocationUnits units_;   // hipMalloc's pages (probe_memory)
     size_t driver_scratch_ = 0;   // the runtime's private scratch for the kernels that spill, taken at their first launch
     size_t rows_per_block_ = kThreads / dev_.caps.subgroup_size;   // the row kernel's output rows a block, a wave each
     std::array<typename Api::Function, kKernels> kernels_{};

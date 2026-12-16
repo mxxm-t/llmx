@@ -382,6 +382,14 @@
 - **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261217).
 - **Gates:** the three new tests (session eviction, the hash outside the lock, logins in the hash counted toward the limit) fail on the test commit and pass on the fix; `test_accounts` and `test_server` (44 tests) pass; `docs` and `dead-code`. Tools only, so no inference gate.
 
+## kernel_times accepts a 0 ms launch when the launches' sum is positive (2026-12-16, branch fix/kernel-times-zero on main deb35dcc5; issue 1375)
+
+- **Goal:** backend-rocm's `kernel_times` check stops failing when the HIP event timer gives 0 ms to the few-microsecond output head, as it did once on the R9700 under Windows.
+- **Done:** `twin_checks::kernel_times` requires each kernel's time to be at least 0 and the sum over the kernels to be positive, except on a coarse reading (`KernelTimes::coarse`, HIP's early stamps under Windows), where it checks the names and counts only: on the R9700 under Windows the F32 product and head summed to -0.435 ms in 1 of 3 runs at 5ec7b7853 (ISSUES13, 2026-12-17), as docs/src/backends-gpu.md (Device times) says such kernels read; docs/TESTS.md.
+- **Left:** nothing.
+- **Gates:** backend-rocm on an MI50 and on the R9700 under Windows, `timing` alone, repeated; `docs` and `dead-code`. Tests only, so no inference gate.
+  `timing` passed 3 of 3 on one MI50 at 46c1ecbce (the reading is not coarse there) and, rebased on main deb35dcc5, 2 of 2 on one R9700 (gfx1201, Windows, HIP), where the full run fails only main's `rows_pair:4` (issue 1508); `docs` and `dead-code` pass at 4d57fc541.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

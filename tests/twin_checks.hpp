@@ -2057,8 +2057,8 @@ struct Bits {
         require(wave != 64 || quad_runs > 0, "MXFP4 decode takes the quad rows on a 64-lane wave");
     }
 };
-// A diagnostics backend's kernel_times after an F32 product and an output head's names every kernel its launches name, the head's with " head" after it, each with positive time, and counts them all.
-// A backend made without diagnostics times nothing.
+// A diagnostics backend's kernel_times after an F32 product and an output head's names every kernel its launches name, the head's with " head" after it, and counts them all.
+// Each time is at least 0 and their sum is positive, since an event timer may give 0 for a launch shorter than its resolution, unless the reading is coarse, whose short kernels read wrong; a backend made without diagnostics times nothing.
 inline void kernel_times(Backend& timed, Backend& plain, const Launches& launches, const Require& require) {
     const size_t nin = 1024, nout = 256, rows = 4;
     std::vector<float> w(nin * nout), x(nin * rows);
@@ -2082,13 +2082,16 @@ inline void kernel_times(Backend& timed, Backend& plain, const Launches& launche
             continue;
         }
         size_t launched = 0;
+        double total = 0.0;
         std::string named;
         for (const auto& [name, count] : ran) {
             launched += count;
             const auto it = std::find_if(t.kernels.begin(), t.kernels.end(), [&](const auto& k) { return k.first == name; });
-            require(it != t.kernels.end() && it->second > 0.0, "kernel_times names " + name + " with positive time");
+            require(it != t.kernels.end() && (t.coarse || it->second >= 0.0), "kernel_times names " + name + " with a time of at least 0");
+            if (it != t.kernels.end()) total += it->second;
             named += " " + name;
         }
+        require(t.coarse || total > 0.0, "kernel_times gives the launches of" + named + " a positive time in all: " + std::to_string(total) + " ms");
         require(!ran.empty() && t.dispatches == launched, "kernel_times counts the " + std::to_string(launched) + " launches of" + named + ": " + std::to_string(t.dispatches));
     }
 }

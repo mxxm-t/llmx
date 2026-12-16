@@ -101,7 +101,9 @@ inline void VulkanBackend::tagged_push(Slice rows, Buffer& control, const VkDesc
 
 // A receiver run recorded on a command buffer of the receive queue's family (shaders/flag_recv.comp).
 inline void VulkanBackend::record_receiver(VkCommandBuffer cmd, const VkDescriptorBufferInfo* buffers, const uint32_t* push, size_t push_words, uint32_t groups) {
-    bind_kernel(cmd, K_FLAG_RECV, kernel(K_FLAG_RECV), buffers, push, push_words * sizeof(uint32_t));
+    const Kernel& k = kernel(K_FLAG_RECV);
+    check_push(K_FLAG_RECV, k, push_words * sizeof(uint32_t));
+    bind_kernel(cmd, K_FLAG_RECV, k, buffers, push, push_words * sizeof(uint32_t));
     dev_->fn.vkCmdDispatch(cmd, groups, 1, 1);
 }
 

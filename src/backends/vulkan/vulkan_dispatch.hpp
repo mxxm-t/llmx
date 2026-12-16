@@ -61,6 +61,12 @@ inline void VulkanBackend::destroy_kernel(Kernel& k) noexcept {
     k = Kernel{};
 }
 
+// A launch passes exactly its module's push constant block, so a host layout that drifts from the shader's fails at its first dispatch.
+inline void VulkanBackend::check_push(KernelId id, const Kernel& k, size_t push_bytes) {
+    if (push_bytes != k.push)
+        throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " takes " + std::to_string(k.push) + " bytes of push constants, not " + std::to_string(push_bytes));
+}
+
 inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
     Kernel& cached = kernels_[id][variant];
     if (cached.pipeline) return cached;
@@ -76,6 +82,8 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
         VkShaderModule module = VK_NULL_HANDLE;
         check(d.fn.vkCreateShaderModule(d.device, &mi, nullptr, &module), "vkCreateShaderModule");
         k.module = module;
+        k.push = spirv_push_bytes(mi.pCode, mi.codeSize / sizeof(uint32_t));
+        if (k.push > kPushBytes) throw std::logic_error(std::string("vulkan: ") + kKernelNames[id] + " declares more than 128 bytes of push constants");
         std::vector<VkDescriptorSetLayoutBinding> bindings(src.bindings);
         k.buffers = 0;
         for (uint32_t i = 0; i < src.bindings; ++i) {
@@ -181,7 +189,7 @@ inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<VkDescrip
     const size_t build = size_t(id) * kVariants + size_t(variant);
     ++launched_[build];
     if (const int at = rule_ ? gpu_plan::launches(*rule_row(rule_ - 1), build) : -1; at >= 0 && at < 8) ++row_launches_[rule_ - 1][at];
-    if (push_bytes > kPushBytes) throw std::logic_error("vulkan: push constants exceed 128 bytes");
+    check_push(id, k, push_bytes);
     for (const auto& b : buffers)
         if (!b.buffer) throw std::runtime_error("vulkan: dispatch over an empty allocation");
     const KernelSource& src = kKernels[id];

@@ -1761,6 +1761,7 @@ public:
         }
         const uint32_t i = (hold_.slot + 1) % kHolds;
         const Kernel& k = kernel(K_HOLD, 0);
+        check_push(K_HOLD, k, 3 * sizeof(uint32_t));   // the `pc` queue_hold pushes
         const uint64_t value = hold_.last + 1;
         const uint32_t seq = hold_.seq + 1;
         auto queue_hold = [this, i, value, seq, timed = hold_.load ? 3u : 1u, pipeline = k.pipeline, layout = k.layout] {
@@ -3295,6 +3296,7 @@ private:
     VkDescriptorBufferInfo args(const void* data, size_t bytes);
     void destroy_kernel(Kernel& k) noexcept;
     Kernel& kernel(KernelId id, int variant = 0);
+    static void check_push(KernelId id, const Kernel& k, size_t push_bytes);
     void dispatch(KernelId id, std::initializer_list<VkDescriptorBufferInfo> buffers,
                   const void* push, size_t push_bytes, uint32_t groups_x, uint32_t groups_y = 1,
                   int variant = 0, std::initializer_list<size_t> extents = {});

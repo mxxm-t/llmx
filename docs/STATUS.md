@@ -27,6 +27,22 @@
 - **Left:** the 11 forwarding hooks of each backend wait for the Api-free kernel tables (issue 1351).
 - **Gotchas:** none.
 
+## Vulkan push constants checked against each module (2026-12-16, branch refactor/vulkan-push-size on main 2c66173e1, issue 1352 step 1)
+
+- **Goal:** a host push block that drifts from its shader's fails at its first launch instead of handing the kernel stale or missing constants.
+- **Done:** `spirv_push_bytes` (`vulkan_kernels.hpp`) reads the size of each module's push constant block from its SPIR-V when the pipeline is made (`Kernel::push`), and `check_push` refuses a dispatch, a receiver run and the queue hold that pass any other size.
+  `attention()` passed its 60-byte block to the 52-byte builds without a window; it passes them the block up to `open`.
+  `matmul_tile_wide` declares 40 bytes and the float tile launch passed it 44; it passes the block without `shift`.
+  The float tile test hook of `tests/vulkan_quantization.cpp` passed the 44-byte float tiles 40 and passes them 44.
+- **Gates:** measured on rig MI50s (Linux, Vulkan) against main 2c66173e1 built the same way, at d08dec38f, which differs from this head in this line: CTest -R vulkan 29/29 and the full CPU CTest 128/128.
+  The device suite on an MI50 matches main's run: 55 PASS, with tensor-split and drafters failing on numpy missing in the build image, as on main (PR 1464 makes them skip).
+  Greedy ids, 128 tokens, equal main's on vulkan:0 for Qwen3-0.6B Q8_0, Qwen3-4B Q4_K_M and Qwen3.5-9B Q4_K_M, and on the CPU for 0.6B; the generated SPIR-V equals main's.
+  Timing on one MI50, 3 rotated rounds, medians -2.2 to +1.1% against main, beside -2.1 to +2.4% for a comment-only layout control.
+  Radeon VII (Windows, Vulkan): CTest and greedy ids equal to main pass. docs and dead-code pass; the PR comment "Gates measured" has the table.
+  The head rebases onto the main wave 2 leaves and reruns its builds and CTest there.
+- **Left:** the rebase onto the main wave 2 leaves, then the landing gates at the stacked head.
+- **Gotchas:** a module's push size is the end of its furthest member, so a host struct must not carry trailing padding the shader does not declare.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

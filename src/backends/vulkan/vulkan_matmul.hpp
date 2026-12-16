@@ -238,9 +238,10 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 }
             } else if (const gpu_plan::RuleId wide = took(gpu_plan::Op::rows_staged, kStagedRows, {{(int)pr->weight.type, kAnyT, kAnyT}, nbatch, nin, pr->rows, 1,
                                                                    (wide_tile_fits(dev_->caps, pr->rows, nbatch) ? gpu_plan::kFills : 0u) | (dtype == Dtype::bf16 ? gpu_plan::kBF16 : 0u)})) {
+                // The wide tile takes the block without `shift`, which its F32, F16 and BF16 weights do not have (shaders/matmul_tile_wide.comp).
                 // An unsplit float product a rows_staged row takes (kStagedRows) runs on the row's wide float tile build, whose outputs are the float tile's bits.
                 const Ruled ruled(*this, wide);
-                wide_tile(planned_kernel(rule_row(wide - 1)->need_kernels[0]), dtype, pr->out, bind(pr->weight.data), words, X, pc, sizeof(pc), nin, pr->rows, nbatch);
+                wide_tile(planned_kernel(rule_row(wide - 1)->need_kernels[0]), dtype, pr->out, bind(pr->weight.data), words, X, pc, 10 * sizeof(uint32_t), nin, pr->rows, nbatch);
             } else {
                 dispatch(kernel, {bind(pr->out), bind(pr->weight.data), words, bind(X), bind(pr->weight.data), bind(X)},
                          pc, sizeof(pc), groups(pr->rows, height), (uint32_t)gy, small, {nbatch * pr->rows});

@@ -2491,6 +2491,40 @@ uint32_t spirv_writes(const uint32_t* words, size_t count) {
     return writes;
 }
 
+// The bytes of a SPIR-V module's push constant block, the end of its furthest member, or 0 where it declares none.
+// Decorations precede the types and a type its uses, so one pass sizes every type as it is declared.
+uint32_t spirv_push_bytes(const uint32_t* words, size_t count) {
+    if (count < 5) throw std::logic_error("vulkan: a kernel module without a header");
+    const uint32_t bound = words[3];
+    enum : uint32_t { kTypeInt = 21, kTypeFloat = 22, kTypeVector = 23, kTypeArray = 28, kTypeStruct = 30, kTypePointer = 32, kConstant = 43, kSpecConstant = 50, kVariable = 59, kDecorate = 71, kMemberDecorate = 72 };
+    enum : uint32_t { kArrayStride = 6, kOffset = 35, kPushConstant = 9 };
+    std::vector<uint32_t> size(bound, 0), value(bound, 0), stride(bound, 0), block(bound, 0);
+    std::vector<std::array<uint32_t, 3>> offsets;   // (struct, member, offset)
+    auto id = [&](uint32_t v) {
+        if (v >= bound) throw std::logic_error("vulkan: a kernel module id out of bounds");
+        return v;
+    };
+    uint32_t bytes = 0;
+    for (size_t at = 5; at < count;) {
+        const uint32_t op = words[at] & 0xffff, len = words[at] >> 16;
+        if (!len || at + len > count) throw std::logic_error("vulkan: a malformed kernel module");
+        const uint32_t* w = words + at;
+        if (op == kMemberDecorate && len >= 5 && w[3] == kOffset) offsets.push_back({id(w[1]), w[2], w[4]});
+        else if (op == kDecorate && len >= 4 && w[2] == kArrayStride) stride[id(w[1])] = w[3];
+        else if ((op == kTypeInt || op == kTypeFloat) && len >= 3) size[id(w[1])] = w[2] / 8;
+        else if (op == kTypeVector && len >= 4) size[id(w[1])] = size[id(w[2])] * w[3];
+        else if ((op == kConstant || op == kSpecConstant) && len >= 4) value[id(w[2])] = w[3];
+        else if (op == kTypeArray && len >= 4) size[id(w[1])] = stride[w[1]] * value[id(w[3])];
+        else if (op == kTypeStruct && len >= 2) {
+            for (const auto& m : offsets)
+                if (m[0] == w[1] && m[1] < len - 2) size[w[1]] = std::max(size[w[1]], m[2] + size[id(w[2 + m[1]])]);
+        } else if (op == kTypePointer && len >= 4 && w[2] == kPushConstant) block[id(w[1])] = id(w[3]);
+        else if (op == kVariable && len >= 4 && w[3] == kPushConstant) bytes = size[block[id(w[1])]];
+        at += len;
+    }
+    return bytes;
+}
+
 // The most storage buffers one kernel binds, which a device must take in one stage (missing_device_need).
 inline uint32_t kernel_storage_buffers() {
     uint32_t most = 0;
@@ -2523,6 +2557,7 @@ struct Kernel {
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t bindings = 0;
     uint32_t buffers = 0;   // sum of the bindings' array lengths
+    uint32_t push = 0;      // the module's push constant bytes (spirv_push_bytes), which every dispatch passes
 };
 
 } // namespace

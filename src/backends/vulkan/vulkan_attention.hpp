@@ -2,6 +2,7 @@
 // VulkanBackend's KV cache and attention: storage, the view tables, the KV write and the attention kernels; vulkan_backend.cpp includes it after the class.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -253,8 +254,8 @@ inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::v
     if (scratch_floats && (!scratch_ || scratch_->size() < scratch_floats * sizeof(float)))
         grow(scratch_, scratch_floats * sizeof(float));
     // The full build's `wg0` and every causal build's `xrows`, past the sparse builds' constants, which these builds do not have.
-    // The window builds' `open` and `first` follow, past what the other builds declare, which the fixed push range allows.
-    struct { uint32_t rows, n_head, n_head_kv, dim, bt; float scale; uint32_t nsplit, chunk, quant, max_parts, hg, wg0, xrows, open, first; }
+    // The window builds' `open` and `first` follow, past what the other builds declare, so the other builds take the block without them.
+    struct AttentionPush { uint32_t rows, n_head, n_head_kv, dim, bt; float scale; uint32_t nsplit, chunk, quant, max_parts, hg, wg0, xrows, open, first; }
         pc{u32(t.rows), (uint32_t)n_head, (uint32_t)n_head_kv, (uint32_t)head_dim, u32(kVkBlockTokens),
            1.0f / std::sqrt((float)head_dim), u32(nsplit), u32(chunk), quant ? 1u : 0u, u32(split_max), hg, 0u, u32(rows), tail ? 2u : open ? 1u : 0u, u32(first)};
     const VkDescriptorBufferInfo scratch = scratch_
@@ -280,7 +281,7 @@ inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::v
         dispatch(kernel,
                  {bind(Q), bind(out), bind(CSlice{s.k_buffer(layer).get(), 0}), bind(CSlice{s.v_buffer(layer).get(), 0}),
                   args(t.words.data(), t.words.size() * sizeof(uint32_t)), scratch, xq},
-                 &pc, sizeof(pc), groups((cuts[i + 1] - cuts[i]) * nsplit, 1), 1, quant ? twin_variant() : 0, {0, n, 0, 0, 0, scratch_ ? 0 : n, n});
+                 &pc, window ? sizeof(pc) : offsetof(AttentionPush, open), groups((cuts[i + 1] - cuts[i]) * nsplit, 1), 1, quant ? twin_variant() : 0, {0, n, 0, 0, 0, scratch_ ? 0 : n, n});
     }
     if (cuts.size() > 2) isolate();
     if (nsplit > 1) {

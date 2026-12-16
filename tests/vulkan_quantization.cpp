@@ -71,13 +71,13 @@ struct VulkanQuantizationTest {
         const size_t wstride = wf.buffer == b.bind(w).buffer ? nin : nin + kF32Pad;
         const VkDescriptorBufferInfo words = b.weight_floats({type, w}, b.lookup_grid(type, wf));
         const size_t gy = (cols + 63) / 64;
-        uint32_t pc[10] = {uint32_t(nin), uint32_t(rows), uint32_t(cols), type, accum ? 1u : 0u, 0, 0, uint32_t((nin + 31) / 32 * 32), uint32_t(gy), uint32_t(wstride)};
+        uint32_t pc[11] = {uint32_t(nin), uint32_t(rows), uint32_t(cols), type, accum ? 1u : 0u, 0, 0, uint32_t((nin + 31) / 32 * 32), uint32_t(gy), uint32_t(wstride), 0};
         const bool bf16 = dtype == Dtype::bf16;
         const KernelId wide = type == quant::GGML_TYPE_F32 ? (bf16 ? K_MATMUL_TILE_WIDE_BF16 : K_MATMUL_TILE_WIDE)
                               : type == quant::GGML_TYPE_F16 ? (bf16 ? K_MATMUL_TILE_WIDE_WF16_BF16 : K_MATMUL_TILE_WIDE_WF16)
                                                              : (bf16 ? K_MATMUL_TILE_WIDE_WBF16_BF16 : K_MATMUL_TILE_WIDE_WBF16);
         if (tile == FloatTile::wide)
-            b.wide_tile(wide, dtype, y, b.bind(w), words, x, pc, sizeof(pc), nin, rows, cols);
+            b.wide_tile(wide, dtype, y, b.bind(w), words, x, pc, 10 * sizeof(uint32_t), nin, rows, cols);
         else
             b.dispatch(float_tile_kernel(tile == FloatTile::tall, dtype, type, false), {b.bind(y), b.bind(w), words, b.bind(x), b.bind(w), b.bind(x)}, pc, sizeof(pc),
                        uint32_t((rows + rows_tile - 1) / rows_tile), uint32_t(gy), 0, {cols * rows});

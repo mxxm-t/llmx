@@ -432,6 +432,7 @@ The first set is ROCm's gfx906 set (`src/backends/rocm/sets/gfx906/`, `docs/src/
 - One flag, `--kernels default|generic`: `default` takes the set for each device in the `--device` list that has one and the generic path for every device that has none, and `generic` the generic path everywhere, the reference and a diagnostic.
   Every set reuses this flag (`docs/CLI.md`); no environment variable selects a set.
 - One owner per set: it lives under its backend, in `src/backends/<backend>/sets/<set>/`, and is reached through the same Backend calls as the generic kernels.
+  Its host side, its code objects and its launches, lives there too, and the shared core reaches it through one hook of the backend's API (`Api::KernelSet`); a kernel the generic sources compile under a target guard is backend code, not set code.
   Kernels are named by the computation, not by the model.
 - Gates: a set lands only with hardware in the test pool that runs it.
   It runs the suite on that device, where the default takes the set, the focused set-vs-generic tests, the compiled-code check on every target it builds for, and a timing round of the default, `--kernels generic` and main on the same device.

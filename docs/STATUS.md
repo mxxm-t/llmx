@@ -130,6 +130,13 @@
 - **Left:** step 3 (issue 1350) moves the gfx906 set's host side under the set; `llmx_hc_entry_row`, now built on gfx9 alone and picked from a shape line, takes a row of the kernel plan (issue 1519).
 - **Gotchas:** the branch stacks on refactor/gpu-kernel-table and is rebased with it; `tests/data/rocm_rows.tsv` is written again from an all-targets build.
 
+## The gfx906 set's host side under the set (2026-12-16, branch refactor/gpu-set-host on refactor/gpu-wave-guard, issue 1350 step 1)
+- **Goal:** the gfx906 set's host code, its two code objects and the Q4_K tile's launch with its fallback lines, lives in `src/backends/rocm/sets/gfx906/set.hpp`, and the shared GPU core reaches it through one hook, `Api::KernelSet`; no kernel loads or launches differently.
+- **Done:** `Gfx906Set` (set.hpp) holds `tile_module`, `set_module`, `q4k_tile8` and `q8_tile8`, moved from the core's `q4k_tile8_gfx906` and `q8_tile8_gfx906`; `HipApi` names it, `CudaApi` takes the core's `NoKernelSet` in place of its null modules, and the fake API a set with the tile's object alone; `kSetTileRows` is `kPromptTileRows`, as it holds the gfx12 matrix tile's rows too; AGENTS.md (Device kernel sets) says a set's host side lives under the set and a target-guarded generic kernel is backend code.
+- **Gates:** host code of the ROCm and CUDA backends, no kernel source changed. Offload builds from archives on one image: every HIP fat binary of all 13 default ROCm targets is byte-identical to refactor/gpu-wave-guard's (29 of 29), and the gfx906 ones to main 2c66173e1's; `rocm-isa` and the GPU CTests pass, and non-device CTest passes 106/106; `dead-code` and `docs` pass. On one MI50 against main and a layout control built the same way: greedy ids of Qwen3.5-0.8B and Qwen3.5-4B Q4_K_M after 600- and 2048-token prompts at `--kernels default` and `generic` equal main's in 8 of 8 cells, `backend-rocm` passes in full with the plan twins, and Qwen3.5-4B Q4_K_M reads a 2048-token prompt at 1663.2 tok/s against main's 1673.7 (-0.6%, medians of 6 runs over 3 rotated rounds), inside the layout band, as the control read 1651.9 (-1.3%); decode, 75 to 128 tok/s in every arm, says nothing. CUDA builds for sm_70 to sm_120 against refactor/gpu-wave-guard: the f32 SASS is equal and int16 differs in 6 tile16 kernels, which nvcc changes between builds of one source (issue 1413); `cuda-sass` fails on the same spills as main (issue 1157). Rebased onto main 93a4a11c5, which holds wave 3b, without a conflict; the stack's gates on main 273be7ac9 and on wave 3b's earlier head c41c2342e are in fix/gpu-set-rows's block.
+- **Left:** step 2 of issue 1350 (rows need what they read, fix/gpu-set-rows) follows.
+- **Gotchas:** set.hpp is included after `gpu/backend_core.hpp`, whose names it uses, and `HipApi` forward-declares `Gfx906Set`; the core befriends `Api::KernelSet`.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.
@@ -435,7 +442,7 @@
   `docs` and `dead-code` pass on this tree.
   The numerics fingerprint changes, since the moved file's path and comments are among its sources.
 - **Left:** the set's host side in the shared GPU core, and the rows that read a loaded set module as a device test, are issue 1350; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216).
-- **Gotchas:** The plan rows that pick the set's kernels (`attention_tile:0`, `set_tile`) are tables of the shared GPU core, reached through `Api::tile_module` and `Api::set_module`, which only the ROCm backend fills.
+- **Gotchas:** The plan rows that pick the set's kernels (`attention_tile:0`, `set_tile`) are tables of the shared GPU core, reached through `Api::KernelSet`, which only the ROCm backend fills (`sets/gfx906/set.hpp`).
 
 ## The plan twin on a CUDA card (2026-12-15, branch fix/cuda-plan-twins on main 72669f0f1, issue 1295; landed with land-20261216 by fast-forward)
 

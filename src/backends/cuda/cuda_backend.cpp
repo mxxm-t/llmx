@@ -46,6 +46,9 @@ CUresult set_context(int index) {
 
 CUdeviceptr dptr(const void* p) { return (CUdeviceptr)(uintptr_t)p; }
 
+// CUDA has no device kernel set (backend_core.hpp).
+struct NoKernelSet;
+
 // The core's calls over the CUDA driver, each through cu() at the call, so a test that substitutes a call in the table reaches the backend.
 struct CudaApi {
     using Error = CUresult;
@@ -79,8 +82,7 @@ struct CudaApi {
     static constexpr const unsigned char* int16_module = kInt16Module;
     // No integer-dot module yet: its builds come with the F16 class (docs/CUDA.md, Order of work), and the core runs the plain module.
     static constexpr const unsigned char* int16_dot_module = nullptr;
-    static constexpr const unsigned char* tile_module = nullptr;
-    static constexpr const unsigned char* set_module = nullptr;
+    using KernelSet = NoKernelSet;
 
     static Device device(int index) { return cuda_device(index); }
     static void check(Error e, const char* what) { cu_check(e, what); }

@@ -28,14 +28,8 @@ constexpr const unsigned char* kInt16DotModule = llmx_rocm_int16dot_module;
 #else
 constexpr const unsigned char* kInt16DotModule = nullptr;
 #endif
-// The gfx906 kernel set (rocm/sets/gfx906), run by default where it loads, only where the build lists gfx906: its 256-wide prompt tile and its Q4_K tiles, a module each.
-#if defined(LLMX_ROCM_SET_MODULE)
-constexpr const unsigned char* kTileModule = llmx_rocm_tile256_module;
-constexpr const unsigned char* kSetModule = llmx_rocm_gfx906set_module;
-#else
-constexpr const unsigned char* kTileModule = nullptr;
-constexpr const unsigned char* kSetModule = nullptr;
-#endif
+// The gfx906 kernel set (rocm/sets/gfx906/set.hpp), run by default where it loads.
+struct Gfx906Set;
 
 // The core's calls over HIP, each through hip() at the call, so a test that substitutes a call in the table reaches the backend.
 struct HipApi {
@@ -70,8 +64,7 @@ struct HipApi {
     static constexpr const unsigned char* f32_module = kF32Module;
     static constexpr const unsigned char* int16_module = kInt16Module;
     static constexpr const unsigned char* int16_dot_module = kInt16DotModule;
-    static constexpr const unsigned char* tile_module = kTileModule;
-    static constexpr const unsigned char* set_module = kSetModule;
+    using KernelSet = Gfx906Set;
 
     static Device device(int index) { return rocm_device(index); }
     static void check(Error e, const char* what) { hip_check(e, what); }
@@ -161,6 +154,7 @@ struct HipApi {
 } // namespace backend
 
 #include "backends/gpu/backend_core.hpp"
+#include "backends/rocm/sets/gfx906/set.hpp"
 
 namespace backend {
 

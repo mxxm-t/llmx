@@ -97,6 +97,16 @@ template <class Api> class GpuBackend;
 template <class Api> class GpuCollective;
 template <class Api> class GpuHandoff;
 
+// A backend's device kernel set (AGENTS.md, Device kernel sets) as the core reaches it, Api::KernelSet: its code objects and its launches; this one is a backend without a set, whose work stays on the generic kernels.
+struct NoKernelSet {
+    static constexpr const unsigned char* tile_module = nullptr;
+    static constexpr const unsigned char* set_module = nullptr;
+    template <class B, class... A>
+    static bool q4k_tile8(B&, A&&...) { return false; }
+    template <class B, class... A>
+    static bool q8_tile8(B&, A&&...) { return false; }
+};
+
 // A kernel's arguments by value, packed at their natural alignments as the kernel's argument segment lays them out, so a launch can be held and issued later.
 // The base of a call struct holding no device pointers; any other struct argument holds some, and its kernel takes the seen slots (kernels/port.h, LLMX_SEEN).
 struct NoPointers {};
@@ -723,6 +733,8 @@ private:
 
 template <class Api>
 class GpuBackend final : public Backend {
+    friend typename Api::KernelSet;
+
 public:
     // With `timing` (make_backend's diagnostics), flush times each kernel, copy and fill for kernel_times.
     GpuBackend(int index, bool timing) : dev_(Api::device(index)), timing_(timing) {
@@ -748,9 +760,9 @@ public:
         dev_.caps.integer_dot = Api::module_load(&dot_module_, Api::int16_dot_module) == Api::kSuccess;
         if (!dev_.caps.integer_dot) dot_module_ = nullptr;
         // The 256-wide tile's assembly loads on gfx906 without xnack alone; every other device runs its twin, llmx_attention_tile256_h.
-        if (Api::module_load(&tile_module_, Api::tile_module) != Api::kSuccess) tile_module_ = nullptr;
+        if (Api::module_load(&tile_module_, Api::KernelSet::tile_module) != Api::kSuccess) tile_module_ = nullptr;
         // The gfx906 kernel set, which runs by default where it loads (--kernels generic keeps to the generic kernels), loads on gfx906 without xnack alone.
-        if (Api::module_load(&set_module_, Api::set_module) != Api::kSuccess) set_module_ = nullptr;
+        if (Api::module_load(&set_module_, Api::KernelSet::set_module) != Api::kSuccess) set_module_ = nullptr;
         grid_guards();
         dev_.profile = profile_for(dev_.caps);
         const auto module_of = [this](Home h) {
@@ -7535,7 +7547,7 @@ private:
     };
     // The gfx906 set's Q4_K prompt tile for one projection, where it timed faster than the generic 8-bit tile: four boxes of file rows, then two of lt8 records, each from 16 rows (docs/DEVICE-TUNING.md, gfx906 kernel set).
     // A group stays generic, as the set launches once a projection, and a group mixing layouts runs a call a layout anyway, each of one projection.
-    static constexpr gpu_plan::Row kSetTileRows[] = {
+    static constexpr gpu_plan::Row kPromptTileRows[] = {
         {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {64, ~0ull}, {0, 2048}, {4096, ~0ull}, {1, 1}},
         {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {128, ~0ull}, {0, 2048}, {1024, 4095}, {1, 1}},
         {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {128, 1023}, {0, 2048}, {0, 1023}, {1, 1}},
@@ -7814,7 +7826,7 @@ private:
     // Every table with its op, the one list plan_rows and row_of walk.
     template <class F>
     static void tables(F&& f) {
-        table<kPlaceRows>(gpu_plan::Op::rows_place, f), table<kStagedRows>(gpu_plan::Op::rows_staged, f), table<kSetTileRows>(gpu_plan::Op::prompt_tile, f), table<kRepackRows>(gpu_plan::Op::repack, f);
+        table<kPlaceRows>(gpu_plan::Op::rows_place, f), table<kStagedRows>(gpu_plan::Op::rows_staged, f), table<kPromptTileRows>(gpu_plan::Op::prompt_tile, f), table<kRepackRows>(gpu_plan::Op::repack, f);
         table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f), table<kMoeStepRows>(gpu_plan::Op::moe_step, f);
         table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
         table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
@@ -7911,54 +7923,10 @@ private:
                                rows, nin, ff, 1, (uint16_t)(int8 ? gpu_plan::kInt8 : 0)};
         return ask(gpu_plan::Op::moe_grouped, kStepGroupRows, c);
     }
-    // The prompt tile's call as kSetTileRows reads it: the rows, the width, the widest projection's outputs and the projections, at the class and layout the tile runs in.
+    // The prompt tile's call as kPromptTileRows reads it: the rows, the width, the widest projection's outputs and the projections, at the class and layout the tile runs in.
     static gpu_plan::Call tile_call(int type, const Proj* proj, size_t nproj, size_t rows, size_t nin, bool int8, bool lt8) {
         const size_t widest = std::max_element(proj, proj + nproj, [](const Proj& a, const Proj& b) { return a.nout < b.nout; })->nout;
         return {{type, kAnyT, kAnyT}, rows, nin, widest, nproj, (uint16_t)(int8 ? gpu_plan::kInt8 : 0), (uint8_t)(lt8 ? kLayoutLt8 : 0)};
-    }
-    // The gfx906 set's Q4_K tile (rocm/sets/gfx906) in place of the generic 8-bit tile on a call the generic tile runs unsplit, one launch a projection over the whole inner dimension.
-    bool q8_tile8_gfx906(const Proj* proj, size_t nproj, const uint8_t* q, const float* d, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t nblk, int add) {
-        if (!kernels_[kQ8Tile8Gfx906] || rows < 16) return false;
-        size_t widest = 0;
-        bool wide = (uint64_t)xblock * 32ull > 0xffffffffull;
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            if (!proj[pi].q8_tile || proj[pi].nout < 128 || proj[pi].nout % 128 != 0) return false;
-            widest = std::max(widest, proj[pi].nout);
-            if (rows * proj[pi].nout * 4 > 0xffffffffull) wide = true;
-        }
-        const Ruled tile_rule = ask(gpu_plan::Op::prompt_tile, kSetTileRows, {{kQ8T, kAnyT, kAnyT}, rows, nblk * 32, widest, nproj, gpu_plan::kInt8, kCopyQ8T});
-        if (tile_rule.pick != gpu_plan::Pick::set_q8_tile) return false;
-        if (xrow != 1) return fell_back(Fallback::set_row_major, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: the twin is row-major"); }), false;
-        if (wide) return fell_back(Fallback::set_wide, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: a weight or output is too wide for its 32-bit offsets"); }), false;
-        took(tile_rule);
-        const unsigned gy = (unsigned)((rows + 15) / 16);
-        for (size_t pi = 0; pi < nproj; ++pi) {
-            const unsigned gx = (unsigned)(proj[pi].nout / 128);
-            launch(tile_rule, kQ8Tile8Gfx906, gx, gy,
-                   Args(proj[pi].q8_tile, q, d, proj[pi].y + at * proj[pi].nout, u32(nblk), u32(proj[pi].nout), u32(rows), xblock, u32(add), gx, gy), 1, 64);
-        }
-        return true;
-    }
-    // False where it cannot run: silently on a device without the set or a shape no row of it holds, which the generic tile takes by choice, and each other kind of reason reported on stderr once.
-    bool q4k_tile8_gfx906(const Proj* proj, size_t nproj, const uint8_t* q, const float* d, const void* xs, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t nblk, int add, bool lt8) {
-        const size_t nsb = nblk / 8, widest = std::max_element(proj, proj + nproj, [](const Proj& a, const Proj& b) { return a.nout < b.nout; })->nout;
-        // A repacked call's kernel reads lt8 records, 8 rows a tile at the tile stride nsb * 1184 (docs/src/backends-gpu.md, Q4_K repack).
-        const Kernel k = lt8 ? kQ4KTTile8Gfx906 : kQ4KTile8Gfx906;
-        const size_t stride = lt8 ? nsb * 1184 : nsb * 144, span = lt8 ? (widest + 7) / 8 * stride : widest * stride;
-        // The kernel's offsets: a weight's in 32 bits, its rows' stride in 24 (v_mul_u32_u24) and the output's in 32.
-        const bool wide = span > 0xffffffffull || stride >= (1u << 24) || rows * widest * 4 > 0xffffffffull;
-        // A shape the set's tile does not win is the generic tile's by choice, not a fallback (kSetTileRows).
-        const Ruled tile_rule = ask(gpu_plan::Op::prompt_tile, kSetTileRows, tile_call(kQ4KT, proj, nproj, rows, nblk * 32, true, lt8));
-        if (tile_rule.pick != gpu_plan::Pick::set_tile) return false;
-        if (xrow != 1) return fell_back(Fallback::set_row_major, [] { return std::string("the gfx906 set's Q4_K tile runs the generic tile: the twin is row-major"); }), false;
-        if (wide) return fell_back(Fallback::set_wide, [] { return std::string("the gfx906 set's Q4_K tile runs the generic tile: a weight or output is too wide for its 32-bit offsets"); }), false;
-        took(tile_rule);
-        // -0 starts a sum the tile writes whole, as the generic tile's does.
-        const unsigned tinit = add ? 0u : 0x80000000u;
-        for (size_t pi = 0; pi < nproj; ++pi)
-            launch(tile_rule, k, (unsigned)((proj[pi].nout + 63) / 64), (unsigned)((rows + 15) / 16),
-                   Args(lt8 ? proj[pi].tile8 : proj[pi].w, q, d, xs, proj[pi].y + at * proj[pi].nout, u32(nsb), u32(proj[pi].nout), u32(rows), u32(stride), xblock, tinit, u32(add)), 1, 64);
-        return true;
     }
     // Projections with Q4_K tile copies take the copy's build and the others the raw rows', a call for each kind at the whole group's split (`group_kper`), so a row keeps the group's parts and bits.
     void tile(const TwinKernels& tk, const Proj* proj, size_t nproj, const uint8_t* q, const float* d, const void* xs, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t tiles, size_t nin,
@@ -7986,7 +7954,7 @@ private:
         }
         const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
         // A gfx12 device runs the 16-bit Q4_K tile on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
-        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kSetTileRows, tile_call(tk.tile[0] == kTileQ4K16 ? kQ4KT : kAnyT, proj, nproj, rows, nin, int8, false));
+        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(tk.tile[0] == kTileQ4K16 ? kQ4KT : kAnyT, proj, nproj, rows, nin, int8, false));
         const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
         const bool tall = !mat && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
         // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
@@ -8042,8 +8010,8 @@ private:
         c.parts = (unsigned)((nblk + kper - 1) / kper);
         // A split call stays on the generic split, which the model timed faster at every split shape (docs/DEVICE-TUNING.md, gfx906 kernel set).
         // A call whose every matrix is repacked takes the set's lt8 tile, with the file-row tile's loop and bits.
-        if (live_[(size_t)gpu_plan::Op::prompt_tile] && (!held || held == nproj) && int8 && !square && c.parts == 1 && tk.tile[1] == kTileQ4K8 && q4k_tile8_gfx906(proj, nproj, q, d, xs, xrow, xblock, at, rows, nblk, add, held != 0)) return;
-        if (live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && c.parts == 1 && tk.tile[1] == kTile8 && q8_tile8_gfx906(proj, nproj, q, d, xrow, xblock, at, rows, nblk, add)) return;
+        if (live_[(size_t)gpu_plan::Op::prompt_tile] && (!held || held == nproj) && int8 && !square && c.parts == 1 && tk.tile[1] == kTileQ4K8 && Api::KernelSet::q4k_tile8(*this, proj, nproj, q, d, xs, xrow, xblock, at, rows, nblk, add, held != 0)) return;
+        if (live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && c.parts == 1 && tk.tile[1] == kTile8 && Api::KernelSet::q8_tile8(*this, proj, nproj, q, d, xrow, xblock, at, rows, nblk, add)) return;
         if (c.parts > 1) {
             const size_t need = tile_partials_bytes(c.parts, rows, outputs);
             if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);

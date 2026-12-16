@@ -70,6 +70,13 @@
 - **Left:** nothing.
 - **Gotchas:** an entry is a source, or `name=source=DEFINE` with defines joined by `+`; `LLMX_VK_SHADERS_13` still names the modules built for Vulkan 1.3.
 
+## MI50 machine host memory in MULTI-DEVICE (2026-12-16, branch docs/mi50-host-memory on main 2c66173e1; issue 1266)
+
+- **Goal:** the live text gives the MI50 machine's host memory as it is, 125 GB, where it said 62 GB.
+- **Done:** the two lines of docs/MULTI-DEVICE.md that state it, read with `free -g` on 2026-12-16 (125 GB total, 96 GB available); the PCIe lines there already give Gen4 x8, and the 62 GiB and PCIe 3.0 figures left in CACHE-PLAN, DEEPSEEK4 and the monthly STATUS files sit in dated records and plans.
+- **Left:** nothing.
+- **Gates:** docs only: `docs` and `dead-code`.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

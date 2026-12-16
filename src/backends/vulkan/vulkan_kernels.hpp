@@ -13,6 +13,7 @@
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
+#include "backends/vulkan/shaders/shapes.glsl"
 #include "quant/quant.hpp"
 
 namespace backend {
@@ -2173,17 +2174,17 @@ inline uint32_t float_tile_rows_for(const DeviceCaps& caps, const DeviceProfile&
     return tile_rows_for(caps, profile, small, kTileRowsShort, kTileRowsTall, rows, columns, nin);
 }
 // The columns of an integer tile's narrow build, variant 2 (shaders/matmul_tile_q.comp, NARROW).
-const size_t kNarrowCols = 16;
+const size_t kNarrowCols = LLMX_VK_NARROW_COLS;
 // The rows of a workgroup of MXFP4's narrow float build (shaders/matmul_tile_narrow.glsl, NARROW_ROWS).
-const uint32_t kNarrowFloatRows = 256;
+const uint32_t kNarrowFloatRows = LLMX_VK_NARROW_FLOAT_ROWS;
 
-// Layouts the shaders fix, which the host must match.
-const uint32_t kQ8LanesPerPair = 4;       // matmul_row.comp, wide Q8_0: `group = l / 4u` ("four lanes per pair")
-const uint32_t kKQuantLanes = 8;          // matmul_row.comp, Q4_K, Q5_K and Q6_K: `group = l / 8u` ("eight lanes per block")
+// Layouts the shaders fix, which the host must match: the numbers of shaders/shapes.glsl, which both include, and copies of the shader named.
+const uint32_t kQ8LanesPerPair = LLMX_VK_Q8_PAIR_LANES;
+const uint32_t kKQuantLanes = LLMX_VK_KQUANT_LANES;
 const uint32_t kLowBitsRowLanes = 32;         // the most lanes a Q1_0 or Q2_0 row takes (VulkanBackend::row_plan)
 const size_t kAttentionTileRows = 64;     // attention_tile.comp: `WG_ROWS`, the query rows of a workgroup of the 128-wide build with `pair` set
 const size_t kAttentionTileRowsOne = 32;  // attention_tile.comp: `TQ`, the query rows of a workgroup with one row a lane, as every LLMX_D256 one
-const size_t kFullTileRows = 64;          // attention_flash.comp: `TQ = 64u`, the query rows of one non-causal tile
+const size_t kFullTileRows = LLMX_VK_FULL_TILE_ROWS;
 
 // The cluster width whose reduction a two-row build transposes (shaders/matmul_row_two.glsl, TREE_CLUSTER): the width a long row of its kernel takes on the device, or 0 where the profile keeps the butterfly.
 inline uint32_t row_tree_cluster(KernelId id, int variant, const DeviceProfile& profile, uint32_t subgroup) {

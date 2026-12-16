@@ -1,5 +1,6 @@
 // Multi-row builds (ROWS > 1): a cluster computes adjacent rows and hands each sum to ROW_STORE2; this body returns from the including function.
 // The including function supplies row, nout, l, wrow, type, wide, ncols and the XCOL and OCOL column maps, as for matmul_row_one.glsl.
+#include "shapes.glsl"
     if (ROWS > 1u) {
         // Cluster `row` takes rows r0 .. r0 + ROWS - 1, those past the matrix's last read as its last and written by no lane.
         uint r0 = row * ROWS, w0 = wrow - row + r0;
@@ -319,8 +320,8 @@
 #endif
             uint bw = (q5 != 0u ? Q5_K_BYTES : Q4_K_BYTES) / 4u;
             uint nblocks = p.nin / Q6_K_BLOCK;
-            uint group = l / 8u, t = l - group * 8u;
-            uint groups = p.cluster / 8u;
+            uint group = l / LLMX_VK_KQUANT_LANES, t = l - group * LLMX_VK_KQUANT_LANES;
+            uint groups = p.cluster / LLMX_VK_KQUANT_LANES;
             uint c = t / 2u, h = t - c * 2u;
             uint sl = 2u * c, sh = 2u * c + 1u;
             uint wbr[ROWS];
@@ -357,8 +358,8 @@
 #ifdef LLMX_KQUANT
         {
             uint nblocks = p.nin / Q6_K_BLOCK;
-            uint group = l / 8u, t = l - group * 8u;
-            uint groups = p.cluster / 8u;
+            uint group = l / LLMX_VK_KQUANT_LANES, t = l - group * LLMX_VK_KQUANT_LANES;
+            uint groups = p.cluster / LLMX_VK_KQUANT_LANES;
             uint n = t / 4u, l0 = (t - n * 4u) * 8u;
             uint wbr[ROWS];
             [[unroll]] for (uint r = 0u; r < ROWS; ++r) wbr[r] = (w0 + min(r, rlast)) * nblocks * Q6_K_BYTES;   // bytes

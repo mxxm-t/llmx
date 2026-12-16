@@ -11,6 +11,7 @@ layout(set = 0, binding = 1) writeonly buffer O { float o[]; };
 layout(set = 0, binding = 2) readonly buffer K { vec4 kb[]; };
 layout(set = 0, binding = 3) readonly buffer V { vec4 vb[]; };
 layout(set = 0, binding = 4) readonly buffer T { uint tab[]; };
+#include "shapes.glsl"
 #include "views.glsl"
 #if defined(LLMX_D64)
 const uint DIM = 64u;
@@ -18,7 +19,7 @@ const uint DIM = 64u;
 const uint DIM = 72u;
 #endif
 // Rows of a workgroup, keys of a staged tile, tiles summed from zero before they join the total, and a head's width in vec4s.
-const uint THREADS = 256u, TQ = 64u, BK = 16u, FOLD = 16u, D4 = DIM / 4u;
+const uint THREADS = 256u, TQ = LLMX_VK_FULL_TILE_ROWS, BK = 16u, FOLD = 16u, D4 = DIM / 4u;
 // Each group of eight lanes takes rows r and r + 32 of the tile; lane c ends with the scores of keys c + 8 g of a staged tile and owns query and output columns 4 c + 32 k (and 64 + c of a 72-wide head).
 const uint RPG = TQ * 8u / THREADS, LANES = 8u, GROUPS = THREADS / 8u, KPL = BK / LANES, RUNS = 2u;
 shared vec4 ks[BK * D4];

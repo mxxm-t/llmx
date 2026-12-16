@@ -43,6 +43,19 @@
 - **Left:** the rebase onto the main wave 2 leaves, then the landing gates at the stacked head.
 - **Gotchas:** a module's push size is the end of its furthest member, so a host struct must not carry trailing padding the shader does not declare.
 
+## Vulkan shader layouts in one place (2026-12-16, branch refactor/vulkan-attention-push on main 2c66173e1, issue 1352 step 2)
+
+- **Goal:** a layout a shader fixes is written once: the push block `attention.comp` and `attention_vec.comp` both copied, and the numbers the host copied from the shaders with a comment beside each.
+- **Done:** `shaders/attention_push.glsl` holds the two attention kernels' push block and `XROWS`, included by both.
+  `shaders/shapes.glsl` holds, as `#define`s that GLSL and C++ both read, the lanes of a wide Q8_0 pair and of a K-quant block in the row kernels, the columns of the narrow tiles, the rows of MXFP4's narrow float tile and the query rows of the non-causal attention tile; the shaders use them in place of their literals and `vulkan_kernels.hpp` includes the file for `kQ8LanesPerPair`, `kKQuantLanes`, `kNarrowCols`, `kNarrowFloatRows` and `kFullTileRows`.
+- **Gates:** measured on rig MI50s (Linux, Vulkan) against main 2c66173e1 built the same way, at 4fcd5cf78, which differs from this head in the guard name of `shapes.glsl` and this line: CTest -R vulkan 29/29.
+  The generated SPIR-V equals main's and the llmx `.text` is byte-identical to main's, so the device suite is main's; greedy ids, 128 tokens, equal main's on vulkan:0 for Qwen3-0.6B Q8_0, Qwen3-4B Q4_K_M and Qwen3.5-9B Q4_K_M.
+  Timing on one MI50, 3 rotated rounds, medians -4.5 to +1.1% against main, the -4.5% on 0.6B forced decode with `.text` identical to main's, beside -2.1 to +2.4% for a comment-only layout control.
+  Radeon VII (Windows, Vulkan): CTest and greedy ids equal to main pass. docs and dead-code pass on the rig at this head; the PR comment "Gates measured" has the table.
+  The head rebases onto the main wave 2 leaves and reruns its builds and CTest there.
+- **Left:** `kAttentionTileRows` and `kAttentionTileRowsOne`, the prompt attention tile's rows, join `shapes.glsl` once the kernel plan's tile change (PR 1407), which edits that shader and those lines, has landed.
+- **Gotchas:** `shapes.glsl` carries only `#define`s and comments, under its own guard, since the row kernels' bodies include it inside a function and the host includes it as a header.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

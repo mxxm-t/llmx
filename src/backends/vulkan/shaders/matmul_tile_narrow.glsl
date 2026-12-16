@@ -1,7 +1,8 @@
 // The narrow build of the MXFP4 float tile (matmul_tile.comp, LLMX_TILE_NARROW): a routed tile of up to 16 entries of one expert, a thread holding one of 256 rows and each of the run's columns.
 // Each output is one ascending fma over the same exact values as in the 64-column build, and TILE_ROWS is that build's height, whose aligned rows share the input bounds, so the bits are that build's.
-#define NARROW_COLS 16u
-#define NARROW_ROWS 256u
+#include "shapes.glsl"
+#define NARROW_COLS LLMX_VK_NARROW_COLS
+#define NARROW_ROWS LLMX_VK_NARROW_FLOAT_ROWS
 shared vec4 nx[MXFP4_BLOCK][NARROW_COLS / 4u];
 shared uint nbound[2u * (NARROW_ROWS / 32u)];
 shared uint ncol[2u * NARROW_COLS];

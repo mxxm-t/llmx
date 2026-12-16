@@ -15,6 +15,7 @@
 #ifdef LLMX_Q8
 #extension GL_EXT_control_flow_attributes : require
 #endif
+#include "shapes.glsl"
 #ifdef LLMX_I8
 // A staged word of either side: four signed bytes, the activations' 8-bit twin words read as they are.
 #define TWORD uint
@@ -45,7 +46,7 @@ layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint TILE_ROWS = 64;
 // A narrow build's 16 columns, for routed runs of few entries: each thread still computes its rows by 4 columns with the same loop, so a column gives the 64-column build's bits.
 layout(constant_id = 8) const uint NARROW = 0;
-const uint COLS = NARROW != 0u ? 16u : 64u;
+const uint COLS = NARROW != 0u ? LLMX_VK_NARROW_COLS : 64u;
 const uint TC = COLS / 4u;   // threads across the columns, each on 4 of them
 // Up to three projections of one X and one type per dispatch, workgroups start0, start1 and start2 on beginning each projection's row tiles; kper is the quant blocks a workgroup sums, xcols the columns of X the twin holds.
 // When the call is split, projection q's part z goes to y at parts * nbatch * (rows of the projections before q) + z * nbatch * nout_q, all projections sharing one scratch buffer.

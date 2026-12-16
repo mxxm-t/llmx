@@ -1,5 +1,6 @@
 // The one-row build's body (matmul_row.comp): a cluster's dot of weight row `wrow` with up to MAX_COLS columns, reduced across the cluster, each column's sum handed to ROW_STORE(c, s).
 // The including function supplies row, nout, l, lane, wrow, type, wide, ncols and the XCOL and OCOL column maps; a kernel fusing a row product with other work includes the same text, so a row has the same bits in both.
+#include "shapes.glsl"
 #ifdef LLMX_MXFP4
     uint wide_range[MAX_COLS];
     for (uint c = 0u; c < MAX_COLS; ++c) wide_range[c] = 0u;
@@ -239,8 +240,8 @@
             uint nblocks = p.nin / Q8_0_BLOCK;
             uint npairs = nblocks / 2u;
             uint wbase = wrow * nblocks * 17u / 2u;   // words: a pair is 17
-            uint group = l / 4u, t = l - group * 4u;   // four lanes per pair
-            uint groups = p.cluster / 4u;
+            uint group = l / LLMX_VK_Q8_PAIR_LANES, t = l - group * LLMX_VK_Q8_PAIR_LANES;
+            uint groups = p.cluster / LLMX_VK_Q8_PAIR_LANES;
             for (uint j = group; j < npairs; j += groups) {
                 uint o = wbase + j * 17u;
                 uint wa = w32s[pi].w32[o + t];
@@ -407,8 +408,8 @@
             uint bw = (q5 != 0u ? Q5_K_BYTES : Q4_K_BYTES) / 4u;
             uint nblocks = p.nin / Q6_K_BLOCK;
             uint wbase = wrow * nblocks * bw;
-            uint group = l / 8u, t = l - group * 8u;
-            uint groups = p.cluster / 8u;
+            uint group = l / LLMX_VK_KQUANT_LANES, t = l - group * LLMX_VK_KQUANT_LANES;
+            uint groups = p.cluster / LLMX_VK_KQUANT_LANES;
             uint c = t / 2u, h = t - c * 2u;
             uint sl = 2u * c, sh = 2u * c + 1u;
             for (uint b = group; b < nblocks; b += groups) {
@@ -442,8 +443,8 @@
             // Position l0 + i has one value per 32-group: the low nibble of ql[l0 + i] with qh bits 0..1, of ql[l0 + 32 + i] with bits 2..3, the high nibbles with bits 4..5 and 6..7, as unsigned bytes 0..63 centered by pair_dot.
             uint nblocks = p.nin / Q6_K_BLOCK;
             uint bbase = wrow * nblocks * Q6_K_BYTES;   // bytes
-            uint group = l / 8u, t = l - group * 8u;
-            uint groups = p.cluster / 8u;
+            uint group = l / LLMX_VK_KQUANT_LANES, t = l - group * LLMX_VK_KQUANT_LANES;
+            uint groups = p.cluster / LLMX_VK_KQUANT_LANES;
             uint n = t / 4u, l0 = (t - n * 4u) * 8u;
             for (uint b = group; b < nblocks; b += groups) {
                 uint o = bbase + b * Q6_K_BYTES;

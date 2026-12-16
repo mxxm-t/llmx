@@ -90,7 +90,7 @@ def run():
             assert cli(["perplexity", model, text] + flags)[0] != 0
         assert cli(["perplexity", model, "--file", path + ".missing"])[0] != 0
         # logits takes its text the same two ways, and --then-ids appends ids separated by commas or any whitespace, each within the vocabulary.
-        prompt = os.path.join(directory, "prompt ü.txt")
+        prompt = os.path.join(directory, "prompt \u00fc.txt")
         with open(prompt, "wb") as f:
             f.write(b"a\r\n")
         inline = cli(["logits", model, "a\r\n", "--threads", "1"])

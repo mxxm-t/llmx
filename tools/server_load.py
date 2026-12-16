@@ -1051,7 +1051,7 @@ def exact_checks(check):
 
     # /v1/generate: five tokens, a held piece of text with no id, then the done event and [DONE] in one write.
     ev = [(t, line) for t in times for line in (d({"id": 7, "text": " w"}), blank)]
-    ev += [(0.41, d({"text": "é"})), (0.42, d({"done": True, "finish": "length", "tokens": 5})), (0.42, blank),
+    ev += [(0.41, d({"text": "\u00e9"})), (0.42, d({"done": True, "finish": "length", "tokens": 5})), (0.42, blank),
            (0.42, b"data: [DONE]\n")]
     r = made_up("llmx", ev)
     check("llmx stream", (r["ok"], r["token_events"], r["output_tokens"], r["finish"], r["short"]) ==
@@ -1063,7 +1063,7 @@ def exact_checks(check):
 
     # llmx's /v1/completions: the same tokens, a held piece after the last one with no finish reason, the finish chunk with its timings, the usage chunk, and [DONE] 10 ms later.
     ev = [(t, d({"choices": [{"index": 0, "text": " w", "finish_reason": None}]})) for t in times]
-    ev += [(0.41, d({"choices": [{"index": 0, "text": "é", "finish_reason": None}]})),
+    ev += [(0.41, d({"choices": [{"index": 0, "text": "\u00e9", "finish_reason": None}]})),
            (0.42, d({"choices": [{"index": 0, "text": "", "finish_reason": "length"}], "timings": {"cache_n": 3}})),
            (0.42, d({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 5}})), (0.43, b"data: [DONE]\n")]
     r = made_up("openai", ev)

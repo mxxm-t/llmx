@@ -144,11 +144,11 @@ def tool_result(content, id, name=None):
     return message
 
 
-ARGS_NUMBERS = "{\"city\": \"Zürich\", \"unit\": {\"b\": 1.0, \"a\": [1e5, -0, 2.50, -0.0, 12, null, true]}}"
+ARGS_NUMBERS = "{\"city\": \"Z\u00fcrich\", \"unit\": {\"b\": 1.0, \"a\": [1e5, -0, 2.50, -0.0, 12, null, true]}}"
 SERVER_CASES = [
     ("client-calls", [m("system", SYSTEM), dict(m("user", "Weather in Paris and Tokyo?"), name="alice"),
                       client_turn(None, client_call("call_1", "get_weather", "{\"city\": \"Paris\"}"),
-                                  client_call("call_2", "get_weather", "{\"city\": \"Tōkyō\", \"days\": 3}")),
+                                  client_call("call_2", "get_weather", "{\"city\": \"T\u014dky\u014d\", \"days\": 3}")),
                       tool_result("21", "call_1", "get_weather"), tool_result("18", "call_2")], True),
     ("client-call-content", [m("user", "Weather?"), client_turn("Let me check.", client_call("call_a", "get_weather", ARGS_NUMBERS)),
                              tool_result("sunny", "call_a"), m("user", "Thanks.")], True),

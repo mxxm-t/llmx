@@ -325,6 +325,13 @@
 - **Done:** each is split into paragraphs of at most 6 sentences, and every line over 400 characters is rewritten as shorter sentences with the same facts, flags, numbers and links; the 26 `paragraph` lines leave `tests/data/known_findings.txt`.
 - **Gates:** docs and tests data only: the `docs` and `dead-code` components; lands by fast-forward.
 
+## The docs component holds the tree to ASCII (2026-12-16, branch fix/ascii-check on fix/gen-baseline-ascii 800c01b71, PR 1465; issues 1466 and 1484)
+
+- **Goal:** a character beyond ASCII in any tracked text file, code, comments, docs, scripts or build files, fails a check instead of waiting for a landing agent's scan (AGENTS.md, Conventions).
+- **Done:** the docs component's `ascii` check over the texts it reads and the tree's records (the text files the other checks do not read, kernel sources and dashboard code among them), with planted faults in a comment, a doc and a record; the last three files that held such characters write them as escapes, each file's AST identical to the base's; docs/TESTS.md.
+- **Left:** nothing; lands after PR 1465, which makes tools/gen_baseline.py ASCII.
+- **Gates:** the `docs` component fails on the test commit (three files) and passes on the fix; `dead-code`. Tests and tools only, so no inference gate.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

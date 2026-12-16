@@ -1899,6 +1899,44 @@ void rollback(const std::string& path) {
     }
 }
 
+// The writer's file, its end-of-sentence token typed as a control, loaded with the 1214 template: the loader gives its chat format the plan's kept texts over the tokenizer's specials, so a request's control text renders as a literal range.
+// With a byte more, none; the writer types no tokens, so without the control a request's text holds no control text.
+void literal_load(const std::string& path, const std::filesystem::path& data) {
+    std::ifstream in(data / "deepseek41-1214" / "chat_template.jinja", std::ios::binary);
+    require(bool(in), "tests/data/deepseek41-1214/chat_template.jinja opens");
+    const std::string source{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    gguf::GGUFModel typed_file = gguf::read_gguf(path);
+    gguf::map_payload(typed_file);
+    const size_t vocab = golden["vocab_size"];
+    std::vector<uint64_t> types(vocab, 1);
+    types.at(1) = 3;
+    put(typed_file, "tokenizer.ggml.token_type", array(gguf::V_UINT32, types));
+    const std::string controlled = (std::filesystem::temp_directory_path() / "llmx-deepseek4-literal-load.gguf").string();
+    gguf::write_gguf(typed_file, controlled);
+    const auto load = [&](const std::string& tmpl) {
+        std::vector<backend::BackendPtr> one{backend::make_cpu_backend()};
+        infer::PlacementRequest request;
+        request.dtype = backend::Dtype::f32;
+        infer::ModelOptions o;
+        o.dtype = backend::Dtype::f32;
+        o.kv_tokens = 256;
+        o.state_slots = 1;
+        o.chat_template = tmpl;
+        return infer::load_model(controlled, std::move(one), request, o, {}, infer::LoadMode::mapped);
+    };
+    const auto with = load(source);
+    const auto& literal = with->chat.literal;
+    require(literal && literal->kept == infer::deepseek4::grounding_texts() && literal->controls.list.size() == with->tok->specials.list.size(),
+            "the loader gives the 1214 template's chat format the kept texts over the tokenizer's specials");
+    const std::string eos = golden.tokens.at(1), typed = "a" + eos + "b";
+    const chat::Prompt p = with->chat.prompt({{"user", typed, std::nullopt}}, true);
+    const size_t at = p.text.find(typed);
+    const std::vector<std::pair<size_t, size_t>> want{{at + 1, at + 1 + eos.size()}};
+    require(at != std::string::npos && p.literal == want, "a request's end-of-sentence text renders as one literal range");
+    require(!load(source + "\n")->chat.literal, "a template differing from the 1214 one by a byte loads without literal text");
+    std::cout << "arch-deepseek4: the loaded 1214 template renders a request's control text as a literal range" << std::endl;
+}
+
 // A prompt in passes in flight on two CPUs cut at layer 1, its Engram tables read from the file, each pass formed before the one ahead of it runs its second stage, where the token tails are kept.
 // Every layer keeps the read begun at its pass's formation, from the tail the pass ahead leaves, and the rows are the slices' one after another; a pass whose early ids are spoiled reads again and gives them too.
 void early_reads(const std::string& path) {
@@ -2613,6 +2651,7 @@ int main(int argc, char** argv) {
             rollback(argv[3]);
             short_context(argv[3]);
             early_reads(argv[3]);
+            literal_load(argv[3], std::filesystem::path(argv[1]).parent_path());
         } else {
             removed_keys();
             literal_text(std::filesystem::path(argv[1]).parent_path());

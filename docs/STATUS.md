@@ -77,6 +77,13 @@
 - **Left:** nothing.
 - **Gates:** docs only: `docs` and `dead-code`.
 
+## The loaded 1214 template marks control text (2026-12-16, branch test/deepseek-literal-load on main 2c66173e1; issue 1218)
+
+- **Goal:** the loader's line that hands `ModelPlan::literal_text` to the chat format gets an end-to-end check, which only the plan check covered.
+- **Done:** `llmx-arch-deepseek4-test GOLDEN --gguf FILE` loads the writer's file through `infer::load_model` with the 1214 template and with that template a byte longer, and checks the chat format's kept texts and a rendered request's literal range; docs/TESTS.md.
+- **Left:** nothing.
+- **Gates:** the `deepseek4` component, which runs the tool on the writer's file, with the loader line removed (fails) and present (passes); `docs` and `dead-code`. Tests only, so no inference gate.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

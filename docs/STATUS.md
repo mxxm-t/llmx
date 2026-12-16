@@ -229,6 +229,13 @@
   Lands by fast-forward in a landing stack.
 - **Gotchas:** The relaxed old order is no way back: with every g3 call on the pre-988 order `backend-rocm` inkling2 fails its frozen bound at 374.76 ulps (bound 256) on main 72669f0f1.
 
+## llmx pull retries a connect or TLS failure after the Hub's redirect (2026-12-16, branch fix/pull-tls-retry on main 2c66173e1; issue 1282)
+
+- **Goal:** one stream's TLS connect error while following the Hub's 302 to its CDN (curl exit 35) no longer fails the whole file; the stream retries it like any transient failure.
+- **Done:** `hub::pull_detail::transient` counts curl exits 5, 6, 7 and 35 as transient before any response or after a 3xx; `tests/hub_pull.cpp` holds exits 7 and 35 with the 302 status to one retry; docs/src/hub.md says what transient means.
+- **Left:** nothing.
+- **Gates:** hub-pull CTest fails at the test commit and passes with the fix (see the PR); CLI host code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity and the hosted run.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

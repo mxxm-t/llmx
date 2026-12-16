@@ -227,10 +227,12 @@ inline void publish(const std::filesystem::path& partial, const std::filesystem:
 #endif
 }
 
+// A proxy, DNS, connect or TLS connect failure is transient before any response, or after a redirect, whose target the failed connection was.
 inline bool transient(const TransportError& error) {
+    const bool connect = error.curl_code == 5 || error.curl_code == 6 || error.curl_code == 7 || error.curl_code == 35;
     return error.status == 408 || error.status == 429 || error.status == 500 ||
            error.status == 502 || error.status == 503 || error.status == 504 ||
-           (!error.status && (error.curl_code == 5 || error.curl_code == 6 || error.curl_code == 7)) ||
+           (connect && (!error.status || (error.status >= 300 && error.status < 400))) ||
            error.curl_code == 18 || error.curl_code == 28 || error.curl_code == 52 ||
            error.curl_code == 55 || error.curl_code == 56 || error.curl_code == 92;
 }

@@ -37,6 +37,7 @@ Streams take planned ranges from one queue; once it is empty, `take` splits the 
 Each range writes through a `Cut` (`transport.hpp`), whose end a split lowers under its lock, so the stream it was taken from stops writing at the split and curl ends when the pipe closes; on a stalled server that waits for curl's own stall limit of 60 seconds.
 `take` scans again while a range it skipped could still be split, and a stream exits only when nothing is queued or splittable.
 Retry operates per stream and only handles transient transport failures; a retry continues the piece from the bytes it holds, and a whole-file request starts again from its first byte.
+Transient means HTTP 408, 429, 500 or 502 to 504, a transfer that stalls, drops or breaks, or a proxy, DNS, connect or TLS connect failure before any response or after a redirect, such as the Hub's to its CDN (`transient` in `pull.hpp`).
 Numeric Retry-After values above 60 seconds stop the request instead of retrying early.
 Futures drain before captured state or temporary files disappear, including exceptional startup; after a failure no stream takes another range.
 The join checks that the pieces tile the file, hashes `0.part` and appends the others to it in order, each removed once copied; a join stopped part-way leaves overlaps that `pieces` cuts back on the next run.

@@ -707,18 +707,10 @@ public:
     // A row's weights widened to f32, MXFP4 and Q5_1 eight values per instruction with the scalar decoder's operations in its order, so every value keeps its bits.
     static void dequantize_row(uint32_t type, const quant::QuantType* qt, const uint8_t* src, float* dst, size_t nblocks) {
         if (type == quant::GGML_TYPE_Q5_1) {
-            // Byte j takes bit j of the high bits: each lane's bytes read the 32-bit word's byte j / 8 and test bit j % 8.
-            const __m256i pick = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
-            const __m256i bit = _mm256_set1_epi64x(0x8040201008040201ll), low = _mm256_set1_epi8(15), sixteen = _mm256_set1_epi8(16);
             for (size_t b = 0; b < nblocks; ++b, src += quant::Q5_1_TYPESIZE, dst += quant::Q5_1_BLOCK) {
                 const __m256 d = _mm256_set1_ps(f16_to_f32((uint16_t)(src[0] | ((uint16_t)src[1] << 8))));
                 const __m256 m = _mm256_set1_ps(f16_to_f32((uint16_t)(src[2] | ((uint16_t)src[3] << 8))));
-                uint32_t qh;
-                std::memcpy(&qh, src + 4, 4);
-                const __m128i qs = _mm_loadu_si128((const __m128i*)(src + 8));
-                const __m256i nib = _mm256_and_si256(_mm256_set_m128i(_mm_srli_epi16(qs, 4), qs), low);
-                const __m256i hb = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int)qh), pick), bit), bit), sixteen);
-                const __m256i q = _mm256_or_si256(nib, hb);
+                const __m256i q = q8::codes_q5_1(src);
                 const __m128i q0 = _mm256_castsi256_si128(q), q1 = _mm256_extracti128_si256(q, 1);
                 const __m128i parts[4] = {q0, _mm_srli_si128(q0, 8), q1, _mm_srli_si128(q1, 8)};
                 // A half scale times a 5-bit code has at most 16 significant bits, so d * q is exact and the decoder's d * q + m gives these bits whether a compiler fuses it or not.
@@ -954,26 +946,12 @@ public:
         __m256 acc = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
         for (; i + 8 <= n; i += 8)
             acc = _mm256_fmadd_ps(load(i), _mm256_loadu_ps(b + i), acc);
-        __m128 lo = _mm256_castps256_ps128(acc);
-        __m128 hi = _mm256_extractf128_ps(acc, 1);
-        __m128 s = _mm_add_ps(lo, hi);
-        s = _mm_hadd_ps(s, s);
-        s = _mm_hadd_ps(s, s);
-        float out = _mm_cvtss_f32(s);
-        for (; i < n; i++) {
+        float out = hsum256(acc);
+        // IQ4 rows are whole blocks of 32 values (quant/types.hpp), so the eight-wide loop ends at n and only the float types have a tail.
+        if constexpr (Type != quant::GGML_TYPE_IQ4_NL && Type != quant::GGML_TYPE_IQ4_XS) for (; i < n; i++) {
             float value;
             if constexpr (Type == quant::GGML_TYPE_F32) value = ((const float*)a)[i];
-            else if constexpr (Type == quant::GGML_TYPE_IQ4_NL || Type == quant::GGML_TYPE_IQ4_XS) {
-                constexpr bool xs = Type == quant::GGML_TYPE_IQ4_XS;
-                constexpr size_t block = xs ? quant::IQ4_XS_BLOCK : quant::IQ4_NL_BLOCK;
-                constexpr size_t bytes = xs ? quant::IQ4_XS_TYPESIZE : quant::IQ4_NL_TYPESIZE;
-                const uint8_t* w = a + (i / block) * bytes;
-                const size_t offset = xs ? 8 + 16 * ((i % block) / 32) : 2;
-                float d = f16_to_f32(uint16_t(w[0] | (uint16_t(w[1]) << 8)));
-                if constexpr (xs) d *= float(quant::iq4_xs_scale(w, (i % block) / 32));
-                const unsigned code = (w[offset + (i & 15)] >> ((i & 16) ? 4 : 0)) & 15;
-                value = d * quant::IQ4_NL_VALUES[code];
-            } else {
+            else {
                 uint16_t bits;
                 std::memcpy(&bits, a + 2 * i, sizeof bits);
                 if constexpr (Type == quant::GGML_TYPE_BF16) value = bf16_to_f32(bits);
@@ -3963,9 +3941,7 @@ private:
         if (type == quant::GGML_TYPE_F8_E4M3) return RowDot::none;
         if (quantized_dots(type, nin, dtype)) return RowDot::q8;
         if (routed) return RowDot::row;
-        const bool row = type == quant::GGML_TYPE_F32 || type == quant::GGML_TYPE_F16 || type == quant::GGML_TYPE_BF16 || type == quant::GGML_TYPE_Q8_0 ||
-                         type == quant::GGML_TYPE_IQ4_NL || type == quant::GGML_TYPE_IQ4_XS || is_kquant(type);
-        return row ? RowDot::row : RowDot::none;
+        return widened(type, nullptr) ? RowDot::none : RowDot::row;
     }
 
     // The quantized activations for a type, the rows split across the pool when there are enough of them.
@@ -4451,7 +4427,7 @@ private:
             const uint8_t* ql = p;
             const uint8_t* qh = p + 128;
             const int8_t*  sc = (const int8_t*)(p + 192);
-            const float d = half_to_float((uint16_t)(p[208] | ((uint16_t)p[209] << 8)));
+            const float d = q8::half(p + 208);
             const float* xp = x + b * quant::Q6_K_BLOCK;
 
             for (int n = 0; n < (int)quant::Q6_K_BLOCK; n += 128) {
@@ -4497,8 +4473,8 @@ private:
         float acc = 0.0f;
         for (size_t b = 0; b < nblocks; b++) {
             const uint8_t* p = row + b * quant::Q5_K_TYPESIZE;
-            const float d    = half_to_float((uint16_t)(p[0] | ((uint16_t)p[1] << 8)));
-            const float dmin = half_to_float((uint16_t)(p[2] | ((uint16_t)p[3] << 8)));
+            const float d    = q8::half(p);
+            const float dmin = q8::half(p + 2);
             const uint8_t* sc = p + 4;
             const uint8_t* qh = p + 16;
             const uint8_t* ql = p + 48;
@@ -4619,8 +4595,8 @@ private:
         float acc = 0.0f;
         for (size_t b = 0; b < nblocks; b++) {
             const uint8_t* p = row + b * quant::Q4_K_TYPESIZE;
-            const float d    = half_to_float((uint16_t)(p[0] | ((uint16_t)p[1] << 8)));
-            const float dmin = half_to_float((uint16_t)(p[2] | ((uint16_t)p[3] << 8)));
+            const float d    = q8::half(p);
+            const float dmin = q8::half(p + 2);
             const uint8_t* sc = p + 4;
             const uint8_t* qs = p + 16;
             const float* xp = x + b * quant::Q4_K_BLOCK;
@@ -4679,10 +4655,6 @@ private:
         return _mm_cvtss_f32(s);
     }
 
-    // f16 -> f32 through F16C.
-    float half_to_float(uint16_t h) const {
-        return _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((int)h)));
-    }
 
     // Dot product of one Q8_0 row (nblocks blocks, nin = nblocks*32) with x, AVX2 fused dequant+FMA.
     float dot_row_impl(const uint8_t* row, const float* x, size_t nblocks) {
@@ -4703,13 +4675,7 @@ private:
             s2 = _mm256_fmadd_ps(_mm256_mul_ps(f2, dv), _mm256_loadu_ps(xp + 16), s2);
             s3 = _mm256_fmadd_ps(_mm256_mul_ps(f3, dv), _mm256_loadu_ps(xp + 24), s3);
         }
-        __m256 acc = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
-        __m128 lo = _mm256_castps256_ps128(acc);
-        __m128 hi = _mm256_extractf128_ps(acc, 1);
-        __m128 s = _mm_add_ps(lo, hi);
-        s = _mm_hadd_ps(s, s);
-        s = _mm_hadd_ps(s, s);
-        return _mm_cvtss_f32(s);
+        return hsum256(_mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3)));
     }
 };
 

@@ -114,6 +114,15 @@ inline __m256i high16(const uint8_t* qh) {
     return _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int)h), pick), bit), bit), _mm256_set1_epi8(16));
 }
 inline __m256i codes_q5_1(const uint8_t* p) { return _mm256_or_si256(nibbles32(p + 8), high16(p + 4)); }
+// Q6_K's codes 0 to 63 of one half of 128 values, from its 64 bytes of low nibbles and 32 bytes of top two bits, as four vectors of 32 in value order.
+inline void codes_q6_K(const uint8_t* ql, const uint8_t* qh, __m256i out[4]) {
+    const __m256i m4 = _mm256_set1_epi8(0x0F), m2 = _mm256_set1_epi8(3);
+    const __m256i A = load(ql), B = load(ql + 32), H = load(qh);
+    out[0] = _mm256_or_si256(_mm256_and_si256(A, m4), _mm256_slli_epi16(_mm256_and_si256(H, m2), 4));
+    out[1] = _mm256_or_si256(_mm256_and_si256(B, m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 2), m2), 4));
+    out[2] = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(A, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 4), m2), 4));
+    out[3] = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(B, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 6), m2), 4));
+}
 // 32 signed weight bytes against 32 16-bit activations into eight 32-bit lanes: lanes 0 to 3 hold values 0 to 15 two at a time, lanes 4 to 7 values 16 to 31.
 inline __m256i dot16(__m256i w8, const int16_t* x) {
     const __m256i lo = _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm256_castsi256_si128(w8)), _mm256_loadu_si256((const __m256i*)x));
@@ -266,7 +275,7 @@ inline float dot_q6_K(const uint8_t* row, const Rows16& x, size_t r) {
     const size_t nb = x.nin / 256;
     const int16_t* q = x.qs(r);
     const float* d = x.ds(r);
-    const __m256i m4 = _mm256_set1_epi8(0x0F), m2 = _mm256_set1_epi8(3), off = _mm256_set1_epi8(32);
+    const __m256i off = _mm256_set1_epi8(32);
     __m256 acc = _mm256_setzero_ps();
     for (size_t b = 0; b < nb; ++b) {
         const uint8_t* p = row + b * quant::Q6_K_TYPESIZE;
@@ -275,13 +284,8 @@ inline float dot_q6_K(const uint8_t* row, const Rows16& x, size_t r) {
         for (int n = 0; n < 2; ++n) {
             const uint8_t* ql = p + 64 * n;
             const uint8_t* qh = p + 128 + 32 * n;
-            const __m256i A = load(ql), B = load(ql + 32), H = load(qh);
-            const __m256i w[4] = {
-                _mm256_or_si256(_mm256_and_si256(A, m4), _mm256_slli_epi16(_mm256_and_si256(H, m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(B, m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 2), m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(A, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 4), m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(B, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 6), m2), 4)),
-            };
+            __m256i w[4];
+            codes_q6_K(ql, qh, w);
             for (int c = 0; c < 4; ++c) {
                 const size_t g = b * 8 + n * 4 + c;
                 const __m256i v = _mm256_sub_epi8(w[c], off);
@@ -554,20 +558,15 @@ struct KQ6_K {
     static size_t steps(size_t nin) { return nin / 256; }
     static void unpack(const uint8_t* row, size_t t, size_t, U& u) {
         const uint8_t* p = row + t * quant::Q6_K_TYPESIZE;
-        const __m256i m4 = _mm256_set1_epi8(0x0F), m2 = _mm256_set1_epi8(3), off = _mm256_set1_epi8(32);
+        const __m256i off = _mm256_set1_epi8(32);
         const float dd = half(p + 208);
         const int8_t* sc = (const int8_t*)(p + 192);
         alignas(32) float wl[8], wh[8];
         for (int h = 0; h < 2; ++h) {
             const uint8_t* ql = p + 64 * h;
             const uint8_t* qh = p + 128 + 32 * h;
-            const __m256i A = load(ql), B = load(ql + 32), H = load(qh);
-            const __m256i v4[4] = {
-                _mm256_or_si256(_mm256_and_si256(A, m4), _mm256_slli_epi16(_mm256_and_si256(H, m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(B, m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 2), m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(A, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 4), m2), 4)),
-                _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(B, 4), m4), _mm256_slli_epi16(_mm256_and_si256(_mm256_srli_epi16(H, 6), m2), 4)),
-            };
+            __m256i v4[4];
+            codes_q6_K(ql, qh, v4);
             for (int k = 0; k < 4; ++k) {
                 const int g = h * 4 + k;
                 const __m256i v = _mm256_sub_epi8(v4[k], off);

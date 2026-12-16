@@ -236,6 +236,13 @@
 - **Left:** nothing.
 - **Gates:** hub-pull CTest fails at the test commit and passes with the fix (see the PR); CLI host code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity and the hosted run.
 
+## The server answers a wrong method 405 and refuses a stop of the wrong type (2026-12-16, branch fix/server-method-stop on main 2c66173e1; issues 1165, 1166)
+
+- **Goal:** a known path asked with a method it does not take gets 405 with `Allow`, in the path's error shape, rather than 404; a `stop` that is not a text or an array of texts gets 400 rather than running without the stop the client asked for.
+- **Done:** `Api::method_of` names the one method of each path, `handle` answers 405 from it; `stop` is read only as a string or an array of strings, `null` still absent; `check_methods_and_stop` in the server component; docs/API.md.
+- **Left:** nothing here; issue 1167 (the too-many-connections 503 in the path's shape) is the stacked branch fix/server-refuse-shape.
+- **Gates:** the new server check fails at the test commit and passes with the fix (see the PR); server code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity, the server component on an MI50 and the hosted run.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

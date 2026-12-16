@@ -21,7 +21,7 @@ Starting the server and its flags are in [CLI](CLI.md) (`llmx serve`); why it be
 The last two are the compatible routes, the first two the native ones.
 Every connection carries one request and is closed after its reply (`Connection: close`).
 A request body is one JSON object; `Content-Type: application/json` is required under `--no-auth` (Authentication, below).
-Any other path, and any method a path does not take, is answered 404 `no such route`.
+Any other path is answered 404 `no such route`, and a path asked with a method it does not take is answered 405 with an `Allow` header naming the one it takes.
 Errors take the shape of the route's family (Errors, below).
 
 ## Sampling fields
@@ -44,7 +44,7 @@ A value outside its range is refused with 400, naming the field and the range; t
 | `presence_penalty` | number | 0 | -2 to 2 | all |
 | `frequency_penalty` | number | 0 | -2 to 2 | all |
 | `seed` | integer | none | 0 to 18446744073709549568 (the largest double below 2^64); the compatible routes also take -1 as no seed | all |
-| `stop` | string, or array of strings | none | at most 16 texts of at most 256 bytes each; other element types are skipped | all |
+| `stop` | string, or array of strings | none | at most 16 texts of at most 256 bytes each; any other type, or an element that is not a string, is refused with 400 | all |
 | `ignore_eos` | boolean | false | `true` or `false`; the end-of-text token is never drawn | all |
 | `stream` | boolean | false | any value other than `true` reads as false | all |
 | `stream_options` | object | | `{"include_usage": true}` adds a usage chunk to a stream; other members are ignored | compatible |
@@ -485,7 +485,8 @@ The compatible routes answer `{"error": {"message": "...", "type": "invalid_requ
 |---|---|
 | 400 | a body that is not one JSON object; a field of the wrong type or outside its range; a refused field (Routes above); an unreadable message, tool, image or template variable; a conversation the template raises on; a prompt the tokenizer cannot encode; `max_tokens` below 1 on a native route; a malformed request head, or a client that leaves before the body is whole |
 | 401 | no key, or a key the server does not hold |
-| 404 | a path or method the server has no route for |
+| 404 | a path the server has no route for |
+| 405 | a path the server has, asked with a method it does not take; `Allow` names the one it takes |
 | 408 | a head not whole within 15 s, or a body not within 30 s plus 4 s for each MiB it announces |
 | 413 | a body past 64 MiB; a prompt that does not fit beside its reply (`the prompt is N tokens and asks for M more, and a request may hold L`, or for an uncapped request what a request without `max_tokens` is given), unless `--context-overflow shift` cuts it; images that cannot fit |
 | 415 | a body not sent as `application/json` under `--no-auth` |

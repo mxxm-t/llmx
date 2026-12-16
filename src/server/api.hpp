@@ -342,6 +342,9 @@ public:
             if (req.method == "POST" && req.path == "/v1/tokenize") return tokenize(c, req);
             if (req.method == "POST" && req.path == "/v1/detokenize") return detokenize(c, req);
             if (req.method == "POST" && route) return generate(c, req, *route, admitted);
+            if (const char* allowed = method_of(req.path))
+                return c.respond(405, "application/json", error_json(req.method + " is not taken on " + req.path + "; it takes " + allowed, shape),
+                                 std::string("Allow: ") + allowed + "\r\n");
             c.respond(404, "application/json", error_json("no such route", shape));
         } catch (const BadRequest& e) {
             c.respond(e.status, "application/json", error_json(e.what(), shape));
@@ -362,6 +365,12 @@ private:
     static constexpr int kTopLogprobs = 20;
 
     enum class Route { generate, chat, chat_completions, completions };
+    // The one method a path the server has takes, or null for a path it does not have.
+    static const char* method_of(const std::string& path) {
+        if (path == "/v1/health" || path == "/v1/live" || path == "/v1/models") return "GET";
+        if (path == "/v1/tokenize" || path == "/v1/detokenize" || route_of(path)) return "POST";
+        return nullptr;
+    }
     static std::optional<Route> route_of(const std::string& path) {
         if (path == "/v1/generate") return Route::generate;
         if (path == "/v1/chat") return Route::chat;
@@ -1155,11 +1164,12 @@ private:
         params.frequency_penalty = setting(body, "frequency_penalty", infer::Sampling::frequency_penalty_range, defaults.frequency_penalty);
         params.min_p = setting(body, "min_p", infer::Sampling::min_p_range, defaults.min_p);
         params.ignore_eos = boolean(body, "ignore_eos", defaults.ignore_eos);
-        if (const jmini::Value* stop = body.get("stop")) {
+        if (given(body, "stop")) {
+            const jmini::Value* stop = body.get("stop");
+            const bool texts = stop->isString() || (stop->isArray() && std::all_of(stop->asArray().begin(), stop->asArray().end(), [](const jmini::Value& s) { return s.isString(); }));
+            if (!texts) throw BadRequest(400, "stop takes a text or an array of texts");
             if (stop->isString()) params.stop.push_back(stop->asString());
-            else if (stop->isArray())
-                for (const auto& s : stop->asArray())
-                    if (s.isString()) params.stop.push_back(s.asString());
+            else for (const auto& s : stop->asArray()) params.stop.push_back(s.asString());
             if (params.stop.size() > infer::Sampling::stop_texts) throw BadRequest(400, "stop takes at most " + std::to_string(infer::Sampling::stop_texts) + " texts");
             for (const std::string& s : params.stop)
                 if (s.size() > infer::Sampling::stop_bytes) throw BadRequest(400, "stop takes texts of at most " + std::to_string(infer::Sampling::stop_bytes) + " bytes");

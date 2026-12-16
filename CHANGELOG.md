@@ -117,6 +117,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A layer split over two ROCm cards on Windows gives the right text; its crossings go through the host there ([ROCm](docs/ROCM.md#windows)).
 - A draft model (`--drafter FILE`) no longer drafts the end token, so under `--ignore-eos` its drafts are kept ([SPECULATIVE](docs/SPECULATIVE.md)).
 - `llmx pull` retries a connection or TLS error after the Hub's redirect instead of failing the file ([pull](docs/src/hub.md)).
+- The server answers a known path asked with the wrong method 405 with `Allow`, and refuses a `stop` that is not text with 400 ([API](docs/API.md)).
 - ROCm serving keeps more KV tokens, most with a drafter: prompt rows no longer reserve attention scratch ([GPU backend](docs/src/backends-gpu.md)).
 - The [Chat](tools/chat_ui/README.md) live status now lines up with the reply on wide screens.
 - DeepSeek-V4.1-Flash-1214 reads control-token text in a request as plain text ([DeepSeek-V4.1](docs/DEEPSEEK4.md#46-tokenizer-and-chat)).

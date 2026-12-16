@@ -20,6 +20,7 @@
 #include "core/json.hpp"
 #include "format/gguf.hpp"
 #include "image/image.hpp"
+#include "inference/media.hpp"
 #include "model/arch/registry.hpp"
 #include "model/encoder.hpp"
 #include "model/place.hpp"
@@ -74,8 +75,7 @@ int main(int argc, char** argv) {
         return usage(e.what());
     }
     try {
-        gguf::GGUFModel file = gguf::read_gguf(positional[0]);
-        gguf::map_payload(file);
+        const gguf::GGUFModel file = gguf::read_gguf(positional[0]);
         const infer::VisionWeights weights = infer::vision_weights(file);
         std::vector<backend::BackendPtr> backends = backend::make_backends(backend::device_specs(device), profile);
         if (backends.size() != 1) throw std::runtime_error("--device: the encoder runs on one device");
@@ -87,14 +87,14 @@ int main(int argc, char** argv) {
         else if (dtype == "bf16") requested = backend::Dtype::bf16;
         else if (dtype != "auto") throw std::invalid_argument("--dtype takes auto, f32, f16 or bf16");
         const infer::DtypePlan plan = infer::resolve_dtype(weights.declared_dtype, backends, {device}, requested);
-        infer::VisionEncoder encoder(weights.arch, weights.tensors, *backends[0], plan.effective);
+        const std::unique_ptr<infer::Vision> vision = infer::open_encoder(positional[0], *backends[0], plan.effective, max_tokens);
+        infer::VisionEncoder& encoder = *vision->encoder;
         std::ifstream in(positional[1], std::ios::binary);
         if (!in) throw std::runtime_error("cannot open " + positional[1]);
-        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        const image::Raster raster = image::decode_image(bytes.data(), bytes.size());
-        const image::Params params = weights.arch->preprocess(max_tokens);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const infer::PreparedImage read = infer::prepare_image(*vision, bytes);
         const auto t0 = std::chrono::steady_clock::now();
-        const image::Prepared prepared = image::prepare(raster, params);
+        const image::Prepared prepared = image::patches(*read.resized, vision->params);
         const auto t1 = std::chrono::steady_clock::now();
         const std::vector<float> rows = encoder.encode(prepared);
         const auto t2 = std::chrono::steady_clock::now();
@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
         const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
         std::cout << "{\"grid\":[" << prepared.grid_h << "," << prepared.grid_w << "],\"tokens\":" << encoder.architecture().tokens(prepared.grid_h, prepared.grid_w)
                   << ",\"width\":" << encoder.plan().out_width << ",\"dtype\":" << jmini::quote(backend::dtype_name(plan.effective))
-                  << ",\"prepare_ms\":" << jmini::number(float(ms(t0, t1))) << ",\"encode_ms\":" << jmini::number(float(ms(t1, t2)));
+                  << ",\"prepare_ms\":" << jmini::number(float(read.resize_ms + ms(t0, t1))) << ",\"encode_ms\":" << jmini::number(float(ms(t1, t2)));
         if (!again.empty()) {
             std::cout << ",\"again_ms\":[";
             for (size_t i = 0; i < again.size(); ++i) std::cout << (i ? "," : "") << jmini::number(float(again[i]));

@@ -2,9 +2,10 @@
 
 The one owner of a prompt that holds images ([VISION](../VISION.md), sections 4 and 9), in namespace `infer`.
 
-`open_vision(path, model, tokenizer, dtype, max_tokens)` opens a vision encoder's `mmproj` file beside a text model and keeps it mapped while the encoder reads it, as a `Vision`.
+`open_encoder(path, backend, dtype, max_tokens)` opens a vision encoder's `mmproj` file on a backend and keeps it mapped while the encoder reads it, as a `Vision`; `llmx-encode-image` (`tools/encode_image.cpp`) opens its encoder through it alone.
+`open_vision(path, model, tokenizer, dtype, max_tokens)` opens it beside a text model through `open_encoder`.
 It refuses a model that takes no image rows (`Model::takes_images`), an encoder whose rows are not the width of the model's embedding, an encoder that places its rows other than as a grid (`VisionPositions::grid`, the one placement the model runs) and a vocabulary without the token the encoder's `token_texts()` names for an image's rows.
-The encoder runs on the backend of the model's embedding (`Model::embedding_backend`) at the dtype it is given, and `max_tokens` bounds a resized image's tokens, which the encoder's module turns into its own resize bound (`VisionArchitecture::preprocess`); on a device that is not the host's memory it makes the encoder's buffers at that bound (`VisionEncoder::hold`).
+Under `open_vision` the encoder runs on the backend of the model's embedding (`Model::embedding_backend`) at the dtype it is given, and `max_tokens` bounds a resized image's tokens, which the encoder's module turns into its own resize bound (`VisionArchitecture::preprocess`); on a device that is not the host's memory it makes the encoder's buffers at that bound (`VisionEncoder::hold`).
 `vision_memory(path, backends, max_tokens)` reads the file's header alone, before the model is placed, and gives what that encoder keeps beside the embedding (`VisionEncoder::memory`, its K and V in the largest block of `backends`), which the CLI hands the fit as `PlacementRequest::encoder` for `generate`, `logits` and `serve`.
 
 `prepare_image(vision, bytes, identity)` decodes and resizes one image file and gives a `PreparedImage`: its patch grid, its rows, its resized pixels and each stage's time; given the encoder file's identity it also gives the image's digest ([VISION](../VISION.md), section 5), SHA-256 (`sha256_bytes`) over the identity, the preprocessing settings, the grid and the resized pixels.

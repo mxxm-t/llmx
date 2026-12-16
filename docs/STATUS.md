@@ -14,6 +14,12 @@
 - **Left:** gates: the Vulkan build, `vulkan-buffer` on an MI50, `dead-code` and `docs`; the Radeon VII check at the landing head.
 - **Gotchas:** none.
 
+## The encoder tool opens its encoder as the product does (2026-12-16, branch refactor/open-encoder on main 2c66173e1, issue 1370 item 2)
+- **Goal:** `llmx-encode-image` times the functions the product runs, and `image::prepare`, which only it and a test called, goes (structure review issue 1370).
+- **Done:** `infer::open_encoder(path, backend, dtype, max_tokens)` opens an encoder file on a backend and holds a device encoder's buffers at their bound; `open_vision` calls it before its model checks. The tool opens through it, decodes and resizes with `prepare_image` and cuts patches with `image::patches`, so on a device its first encode no longer grows the buffers; its `prepare_ms` is still the resize and the patches. `image-decode` holds `patches` of `resize_for` to the processor. No product output changes; a refused encoder now holds its device buffers before the refusal frees them.
+- **Left:** gates: build with tools, CTest `image-decode` and the vision CTests, the `vision` component, `dead-code` and `docs`.
+- **Gotchas:** none.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

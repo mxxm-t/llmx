@@ -30,23 +30,29 @@ struct Vision {
     uint32_t pad = 0;   // the text model's id of the token its template marks an image with
 };
 
-// The encoder of `path` beside `model`, whose rows must be the embedding's width and whose pad token the tokenizer must hold; `max_tokens` bounds the tokens of a resized image where given, which the encoder turns into its own resize bound.
-inline std::unique_ptr<Vision> open_vision(const std::string& path, Model& model, const bpe::Tokenizer& tok, backend::Dtype dtype,
-                                           std::optional<uint64_t> max_tokens = {}) {
-    if (!model.takes_images()) throw std::runtime_error("inference: the model takes no image rows");
+// The encoder of `path` on `b` and the preprocessing its images take, `max_tokens` bounding the tokens of a resized image where given, which the encoder turns into its own resize bound.
+inline std::unique_ptr<Vision> open_encoder(const std::string& path, backend::Backend& b, backend::Dtype dtype, std::optional<uint64_t> max_tokens = {}) {
     auto v = std::make_unique<Vision>();
     v->file = gguf::read_gguf(path);
     gguf::map_payload(v->file);
     v->weights = vision_weights(v->file);
-    v->encoder = std::make_unique<VisionEncoder>(v->weights.arch, v->weights.tensors, model.embedding_backend(), dtype);
+    v->encoder = std::make_unique<VisionEncoder>(v->weights.arch, v->weights.tensors, b, dtype);
+    v->params = v->weights.arch->preprocess(max_tokens);
+    // A device makes the encoder's buffers at their bound now, as the fit charged them (vision_memory); the host's grow with the images.
+    if (!b.memory_is_host()) v->encoder->hold(v->params);
+    return v;
+}
+
+// The encoder of `path` beside `model` (open_encoder on its embedding's backend), whose rows must be the embedding's width and whose pad token the tokenizer must hold.
+inline std::unique_ptr<Vision> open_vision(const std::string& path, Model& model, const bpe::Tokenizer& tok, backend::Dtype dtype,
+                                           std::optional<uint64_t> max_tokens = {}) {
+    if (!model.takes_images()) throw std::runtime_error("inference: the model takes no image rows");
+    auto v = open_encoder(path, model.embedding_backend(), dtype, max_tokens);
     if (v->encoder->plan().out_width != model.embedding_width())
         throw std::runtime_error("inference: the vision encoder's rows are " + std::to_string(v->encoder->plan().out_width) + " wide and the model's embedding " +
                                  std::to_string(model.embedding_width()));
     if ((v->weights.arch->positions() == VisionPositions::text) != model.text_position_images())
         throw std::runtime_error("inference: the vision encoder places its rows in a way the model does not");
-    v->params = v->weights.arch->preprocess(max_tokens);
-    // A device makes the encoder's buffers at their bound now, as the fit charged them (vision_memory); the host's grow with the images.
-    if (!model.embedding_backend().memory_is_host()) v->encoder->hold(v->params);
     const std::string pad = v->weights.arch->token_texts().pad;
     const auto it = tok.token_to_id.find(pad);
     if (it == tok.token_to_id.end()) throw std::runtime_error("inference: the model's vocabulary has no " + pad + " to mark an image with");

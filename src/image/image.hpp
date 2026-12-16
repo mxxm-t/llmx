@@ -443,7 +443,4 @@ inline Prepared patches(const Raster& r, const Params& p) {
     return out;
 }
 
-// The image sized, resized and cut into its normalized patches, as the processor prepares it.
-inline Prepared prepare(const Raster& img, const Params& p) { return patches(resize_for(img, p), p); }
-
 }  // namespace image

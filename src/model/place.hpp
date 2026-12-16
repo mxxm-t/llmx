@@ -1691,6 +1691,9 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             const size_t floor_checkpoints = placed.checkpoint_kv_tokens;
             const std::string floor_context = placed.kv_kept_context;
             const int floor_chunk = preferred;
+            // Where the split at the floor fits the commit room, the filled budget has to fit it too, and the floor stands where it does not.
+            const bool floor_commits = commits();
+            std::string short_commit;
             try {
                 options = fitted_kv(chosen, plan, backends, request, unfitted, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
                                     nullptr, host_room, preferred ? &preferred : nullptr, nullptr, narrower);
@@ -1699,6 +1702,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 options.device_dtypes = floored.device_dtypes;
                 options.copies = floored.copies;
                 if (kv_tokens(plan, options) < kv_tokens(plan, floored) || !fits()) throw std::runtime_error("the filled budget does not hold the chosen tables");
+                if (floor_commits && !commits()) {
+                    short_commit = why;
+                    throw std::runtime_error(why);
+                }
             } catch (const std::runtime_error&) {
                 options = floored;
                 budgets = floor_read;
@@ -1709,6 +1716,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
             placed.kv_cut = kv_tokens(plan, options) < asked;
             if (placed.lookup_why.size() != candidates.size()) placed.lookup_why.assign(candidates.size(), {});
+            for (size_t i = 0; i < candidates.size(); ++i)
+                if (!short_commit.empty())
+                    placed.lookup_why[i] += (placed.lookup_why[i].empty() ? "" : "; ") + std::string("the automatic KV budget stays at the floor of ") +
+                                            std::to_string(kv_tokens(plan, floored)) + " tokens, since the split filled past it does not fit the commit room (" + short_commit + ")";
             for (size_t i = 0; i < candidates.size(); ++i)
                 if (placed.lookups[i] == LookupStorage::device)
                     placed.lookup_why[i] += (placed.lookup_why[i].empty() ? "" : "; ") + std::string("placed before the automatic KV budget, beside a floor of ") +

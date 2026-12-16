@@ -1062,6 +1062,8 @@ On Windows `auto` also counts the system commit, the commit limit less the commi
 The AMD HIP and Vulkan drivers charge a device's memory to it as they allocate it, byte for byte or a little more.
 So a table in host memory or on the devices is taken only where that room holds the split's host memory, `--host-cache-bytes` and every device allocation beside the table.
 A table that does not fit it is read from its file, which takes no commit; the load line says so in parentheses.
+Where that room holds the split at the floor the tables were placed beside, an automatic KV budget then fills what the tables leave only as far as the room holds the filled split, and stays at the floor where it does not; each table's load line then says the budget stayed at the floor and names the room, a table read from its file included.
+In a room that does not hold even the split at the floor, the budget fills what the tables leave without that limit, as it does where no room is stated.
 
 `host` holds the whole table in ordinary host memory, read from the file once at load and counted against the host's free memory, and copies each pass's rows from it to the devices as `file` does from the file, so the devices keep their memory for weights and KV and no row is read from the file after the load.
 A host without room for the table refuses the load, naming the storage.

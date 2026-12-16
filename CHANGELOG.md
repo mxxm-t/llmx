@@ -122,6 +122,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx pull` retries a connection or TLS error after the Hub's redirect instead of failing the file ([pull](docs/src/hub.md)).
 - The server answers a known path asked with the wrong method 405 with `Allow`, and refuses a `stop` that is not text with 400 ([API](docs/API.md)).
 - Chat logins no longer sign other accounts out or hold up other requests ([Chat](tools/chat_ui/README.md#storage-and-deployment)).
+- On Windows the automatic KV budget beside lookup tables stays within what the system can commit ([CLI](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - ROCm serving keeps more KV tokens, most with a drafter: prompt rows no longer reserve attention scratch ([GPU backend](docs/src/backends-gpu.md)).
 - The [Chat](tools/chat_ui/README.md) live status now lines up with the reply on wide screens.
 - DeepSeek-V4.1-Flash-1214 reads control-token text in a request as plain text ([DeepSeek-V4.1](docs/DEEPSEEK4.md#46-tokenizer-and-chat)).

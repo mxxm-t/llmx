@@ -477,6 +477,14 @@
 - **Left:** the hosted run of the head that lands.
 - **Gotchas:** none.
 
+## The automatic KV fill after lookup tables keeps to the commit room (2026-12-16, branch fix/kv-fill-commit-room on main deb35dcc5; issue 1150)
+
+- **Goal:** on Windows, where a GPU driver charges device memory to the system commit, an automatic KV budget filled after the lookup tables cannot push a load past the commit limit (error 1450 class).
+- **Done:** `plan_placement`'s fill checks the filled split against the commit room where the split at the floor fitted it, and keeps the floor otherwise, naming the room in every table's `lookup_why`, one read from its file included; placement tests at the least room that holds the table beside the floor, at a room that holds the filled split (the free budget) and at a room that holds the split at the floor alone with the table out of host memory; docs/CLI.md, docs/src/model-place.md, CHANGELOG.md.
+- **Left:** one load on the R9700 box near its commit limit (hand check: the hosted Windows runner has no GPU driver that charges commit), recording the KV tokens with the fill and at the floor so issue 1473 knows the size of the fallback; a fill that searches the largest budget inside the room instead of falling back to the floor, and a room below the floor's own need, where the budget still fills without limit as on main, are issue 1473.
+- **Gates:** placement CTest fails on the test commit and passes on the fix, on Linux and on Windows; `commit_room` is nullopt off Windows, so Linux placement is unchanged by construction; `docs` and `dead-code`.
+- **Gotchas:** every plan of the test's commit case waits about 5 s for the fixture device's memory to settle (kSettleQuiet reads of kSettleWait), so the case reads its edge rooms from the table's line at one byte of room and checks each side, 7 plans in place of the 61 a search took (361 s of placement on Windows against its 240 s limit).
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

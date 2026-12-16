@@ -11,11 +11,8 @@ extern "C" const unsigned char llmx_rocm_f32_module[], llmx_rocm_int16_module[];
 #if defined(LLMX_ROCM_DOT_MODULE)
 extern "C" const unsigned char llmx_rocm_int16dot_module[];
 #endif
-#if defined(LLMX_ROCM_TILE_MODULE)
-extern "C" const unsigned char llmx_rocm_tile256_module[];
-#endif
 #if defined(LLMX_ROCM_SET_MODULE)
-extern "C" const unsigned char llmx_rocm_gfx906set_module[];
+extern "C" const unsigned char llmx_rocm_tile256_module[], llmx_rocm_gfx906set_module[];
 #endif
 
 namespace backend {
@@ -31,16 +28,12 @@ constexpr const unsigned char* kInt16DotModule = llmx_rocm_int16dot_module;
 #else
 constexpr const unsigned char* kInt16DotModule = nullptr;
 #endif
-// The 256-wide prompt tile in gfx906 assembly (gpu/kernels/attention_tile256_gfx906.s), only where the build lists gfx906.
-#if defined(LLMX_ROCM_TILE_MODULE)
-constexpr const unsigned char* kTileModule = llmx_rocm_tile256_module;
-#else
-constexpr const unsigned char* kTileModule = nullptr;
-#endif
-// The gfx906 kernel set (rocm/sets/gfx906), run by default where it loads, only where the build lists gfx906.
+// The gfx906 kernel set (rocm/sets/gfx906), run by default where it loads, only where the build lists gfx906: its 256-wide prompt tile and its Q4_K tiles, a module each.
 #if defined(LLMX_ROCM_SET_MODULE)
+constexpr const unsigned char* kTileModule = llmx_rocm_tile256_module;
 constexpr const unsigned char* kSetModule = llmx_rocm_gfx906set_module;
 #else
+constexpr const unsigned char* kTileModule = nullptr;
 constexpr const unsigned char* kSetModule = nullptr;
 #endif
 

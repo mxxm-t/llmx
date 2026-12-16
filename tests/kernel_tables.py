@@ -233,8 +233,9 @@ def built_sources(texts):
     """The device sources CMake compiles: the portable kernels by their stems and the assembled ones by name."""
     cmake = texts["CMakeLists.txt"]
     stems = re.search(r"set\(LLMX_ROCM_KERNELS ([^)]*)\)", cmake).group(1).split()
-    return [DEVICE_DIR + s + ".gpu" for s in stems] + [
-        (DEVICE_DIR if top == "LLMX_GPU_KERNEL_DIR" else "") + rest for top, rest in re.findall(r"set\(source \$\{(\w+)\}/([\w/]+\.s)\)", cmake)]
+    # The assembled sources are the files llmx_rocm_assemble names, in the one directory its body reads them from.
+    where = re.search(r"set\(source \$\{CMAKE_CURRENT_SOURCE_DIR\}/([\w/]+/)\$\{name\}\.s\)", cmake).group(1)
+    return [DEVICE_DIR + s + ".gpu" for s in stems] + [where + n + ".s" for n in re.findall(r"llmx_rocm_assemble\(\w+ (\w+)\)", cmake)]
 
 
 def all_defined(texts):

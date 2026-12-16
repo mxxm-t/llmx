@@ -92,7 +92,7 @@ REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 SHARED = "llmx_attention_gated_shared256"
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
 PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
-# The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.
+# The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
 TILE_CODE = {"v_fma_mix_f32": 512, "ds_read_b128": 66, "ds_bpermute_b32": 13, "s_waitcnt": 84, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}

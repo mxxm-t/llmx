@@ -4711,8 +4711,8 @@ void scratch_reserved(const std::string& file, int index) {
 // Whether the device's f16 cache takes the prompt tiles that stage halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile_h).
 bool tile_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
 
-// The gfx906 assembly tile's module (kernels/attention_tile256_gfx906.s), null in a build without it, as the backend takes it.
-#if defined(LLMX_ROCM_TILE_MODULE)
+// The gfx906 assembly tile's module (rocm/sets/gfx906/attention_tile256_gfx906.s), null in a build without it, as the backend takes it.
+#if defined(LLMX_ROCM_SET_MODULE)
 extern "C" const unsigned char llmx_rocm_tile256_module[];
 constexpr const unsigned char* tile_module = llmx_rocm_tile256_module;
 constexpr bool tile_built = true;

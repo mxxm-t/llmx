@@ -1,5 +1,19 @@
 # llmx - Development Status
 
+## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336)
+
+- **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.
+- **Done:** `attention_tile256_gfx906.s` moves from `src/backends/gpu/kernels/` to `src/backends/rocm/sets/gfx906/`, CMake assembles it from there, and its description moves from docs/src/backends-gpu.md to docs/src/backends-rocm.md.
+  CMake assembles both set files through one function, `llmx_rocm_assemble`, which `tests/kernel_tables.py` reads for the assembled sources, and one macro, `LLMX_ROCM_SET_MODULE`, embeds both modules in place of `LLMX_ROCM_TILE_MODULE` beside it.
+  The two bundles stay two: `tile256.hipfb` holds the prompt tile alone and `gfx906set.hipfb` the Q4_K tiles, since one code object would need the two files' metadata merged by hand and would move the tile's code within it, which code layout makes part of the measurement.
+- **Gates:** Kernel and device build code. ROCm builds of this branch and of main 72669f0f1, each from an archive of its commit, both with no compiler cache, for gfx906, and for all 13 default targets: `rocm-isa` and `rocm-isa-loops` pass in all four.
+  `tile256.hipfb` and `gfx906set.hipfb` are byte-identical to main's in the gfx906 and the all-target builds, and the f32, int16 and int16dot code objects for gfx906 have no kernel whose instructions differ (their bytes differ in the per-path HIP compile id alone).
+  On one MI50, `bench --profile` of Qwen3.5-4B Q4_K_M at a 2048-token prompt launches `llmx_attention_tile256_gfx906` by default and `llmx_attention_tile256` under `--kernels generic`; 64 greedy tokens after prompts of 602 and about 2000 tokens on Qwen3.5-0.8B and Qwen3.5-4B Q4_K_M, by default and under `--kernels generic`, give main's text in all 8 cells, and `llmx-backend-rocm-test` passes in full.
+  One timing round on that card, 3 rotations, Qwen3.5-4B Q4_K_M, medians: a 2048-token synthetic prompt at 1742.5 tok/s against main's 1739.6 (+0.2%), decode of 128 after 2048 at 124.1 against 118.6 and forced decode at 125.3 against 127.5, inside their own spreads of 10 to 20 tok/s, as code that does not differ gives; machine activity was not monitored.
+  `docs` and `dead-code` pass on this tree.
+  The numerics fingerprint changes, since the moved file's path and comments are among its sources.
+- **Gotchas:** The plan rows that pick the set's kernels (`attention_tile:0`, `set_tile`) are tables of the shared GPU core, reached through `Api::tile_module` and `Api::set_module`, which only the ROCm backend fills.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

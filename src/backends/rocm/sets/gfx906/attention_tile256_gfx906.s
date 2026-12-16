@@ -1,6 +1,6 @@
 // llmx_attention_tile256_gfx906: the 256-wide prompt tile over an f16 cache, written in gfx906 assembly for two waves a SIMD.
-// Its C++ twin and reference is llmx_attention_tile256_h (kernels/f32.gpu): the same arguments and bits, the operations of a row in the same order.
-// It needs 256 threads a group, blocks of a multiple of 8 tokens, 1 <= heads_kv <= n_head and K and V of halves, which the launch holds (backend_core.hpp).
+// Its C++ twin and reference is llmx_attention_tile256_h (gpu/kernels/f32.gpu): the same arguments and bits, the operations of a row in the same order.
+// It needs 256 threads a group, blocks of a multiple of 8 tokens, 1 <= heads_kv <= n_head and K and V of halves, which the launch holds (gpu/backend_core.hpp).
 // Built for xnack- alone: the fetches load over their address registers, so a replayed load would read a wrong address.
 // O holds the totals between folds, as the twin's.
 // VGPR: q 0-31, acc 32-63, partial scores and weights 64-71, two read banks 72-103 (temporaries outside the phases), keys 104-107 and values 108-111 ahead.

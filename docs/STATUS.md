@@ -56,6 +56,20 @@
 - **Left:** `kAttentionTileRows` and `kAttentionTileRowsOne`, the prompt attention tile's rows, join `shapes.glsl` once the kernel plan's tile change (PR 1407), which edits that shader and those lines, has landed.
 - **Gotchas:** `shapes.glsl` carries only `#define`s and comments, under its own guard, since the row kernels' bodies include it inside a function and the host includes it as a header.
 
+## One list of Vulkan modules (2026-12-16, branch refactor/vulkan-module-list on main 2c66173e1, issue 1352 step 3)
+
+- **Goal:** each Vulkan kernel module is named once: `cmake/vulkan_shaders.cmake` holds the list, compiles every entry and generates the header of their `kSpv` arrays, in place of the two CMake lists and the 446 arrays written by hand in `vulkan_kernels.hpp` (about 1,350 lines).
+- **Done:** `LLMX_VK_MODULES` takes the entries of `LLMX_VK_SHADERS` and `LLMX_VK_VARIANTS` in the order the arrays had, with the arrays' group comments; the loop that compiled them moves with it and writes `vulkan_modules.inc` into the generated include directory, an array `kSpv` and the entry's name in camel case each.
+  25 arrays whose names did not follow that rule take it in the kernel table (`kSpvKvWriteKV16` is `kSpvKvWriteKv16`, `kSpvCodeMessages` is `kSpvSigmoidGateRows`); no array, word or table row changes otherwise.
+  The `shader` check of `tests/dead_code.py` reads the one list and derives each array's name, so a module the list holds is embedded by construction.
+- **Gates:** measured on rig MI50s (Linux, Vulkan) against main 2c66173e1 built the same way, at ad37d9165, which differs from this head in how `tests/dead_code.py` reads a CMake list (comments first, since one in the list holds a parenthesis) and this line: CTest -R vulkan 29/29.
+  The generated SPIR-V equals main's and the llmx `.text` is byte-identical to main's, so the device suite is main's; greedy ids, 128 tokens, equal main's on vulkan:0 for Qwen3-0.6B Q8_0, Qwen3-4B Q4_K_M and Qwen3.5-9B Q4_K_M.
+  Timing on one MI50, 3 rotated rounds, medians -1.5 to +1.8% against main, beside -2.1 to +2.4% for a comment-only layout control.
+  Radeon VII (Windows, Vulkan): CTest and greedy ids equal to main pass. docs and dead-code pass on the rig at this head; the PR comment "Gates measured" has the table.
+  The head rebases onto the main wave 2 leaves and reruns its builds and CTest there.
+- **Left:** nothing.
+- **Gotchas:** an entry is a source, or `name=source=DEFINE` with defines joined by `+`; `LLMX_VK_SHADERS_13` still names the modules built for Vulkan 1.3.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

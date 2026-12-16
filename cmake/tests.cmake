@@ -550,7 +550,7 @@ if(LLMX_HAS_BACKEND_VULKAN)
     add_test(NAME backend-vulkan COMMAND llmx-backend-vulkan-test)
     # Its write-set check reads each kernel's shader, the source every shader and variant entry names, as "name=source,...".
     set(LLMX_VK_SHADER_SOURCES)
-    foreach(entry IN LISTS LLMX_VK_SHADERS LLMX_VK_VARIANTS)
+    foreach(entry IN LISTS LLMX_VK_MODULES)
         string(REPLACE "=" ";" parts ${entry})
         list(GET parts 0 shader)
         set(source ${shader})

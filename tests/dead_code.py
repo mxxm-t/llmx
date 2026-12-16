@@ -545,6 +545,7 @@ def override_findings(texts):
 VK = "src/backends/vulkan/vulkan_kernels.hpp"   # the kernel table and the embedded modules
 VK_DIR = "src/backends/vulkan/"                 # the backend's sources, whose dispatches name the kernels
 SHADERS = "src/backends/vulkan/shaders/"
+VK_MODULES = "cmake/vulkan_shaders.cmake"     # the modules, each compiled and embedded
 
 
 class Layout(Exception):
@@ -559,15 +560,16 @@ def find(text, what, path, start=0):
 
 
 def cmake_text(texts):
-    """The CMake registrations: the root file and the tests' and tools' (cmake/tests.cmake)."""
-    return texts["CMakeLists.txt"] + "\n" + texts.get("cmake/tests.cmake", "")
+    """The CMake registrations: the root file, the Vulkan modules' (cmake/vulkan_shaders.cmake) and the tests' and tools' (cmake/tests.cmake)."""
+    return texts["CMakeLists.txt"] + "\n" + texts.get("cmake/vulkan_shaders.cmake", "") + "\n" + texts.get("cmake/tests.cmake", "")
 
 
 def cmake_list(cmake, name):
-    m = re.search(r"set\(" + name + r"\s+(.*?)\)", cmake, re.S)
+    m = re.search(r"set\(" + name + r"\s", cmake)
     if not m:
         raise Layout("CMakeLists.txt no longer sets " + name)
-    return re.sub(r"#[^\n]*", "", m.group(1)).split()
+    body = re.sub(r"#[^\n]*", "", cmake[m.end():])  # comments go first, as one may hold a parenthesis
+    return body[:body.index(")")].split()
 
 
 def shader_findings(texts):
@@ -578,19 +580,19 @@ def shader_findings(texts):
     def add(path, name, why):
         found[("shader", path, name)] = [why]
 
-    entries = {e: (e, []) for e in cmake_list(cmake, "LLMX_VK_SHADERS")}
-    for e in cmake_list(cmake, "LLMX_VK_VARIANTS"):
-        name, src, defs = e.split("=")
-        entries[name] = (src, defs.split("+"))
+    entries = {}
+    for e in cmake_list(cmake, "LLMX_VK_MODULES"):
+        parts = e.split("=")
+        entries[parts[0]] = (parts[1], parts[2].split("+")) if len(parts) == 3 else (e, [])
     shader_texts = {p[len(SHADERS):]: t for p, t in texts.items() if p.startswith(SHADERS)}
     comps = sorted(p[:-5] for p in shader_texts if p.endswith(".comp"))
     sources = {src for src, _ in entries.values()}
     for c in comps:
         if c not in sources:
-            add(SHADERS + c + ".comp", "not built", "no entry of LLMX_VK_SHADERS or LLMX_VK_VARIANTS compiles it")
+            add(SHADERS + c + ".comp", "not built", "no entry of LLMX_VK_MODULES compiles it")
     for name, (src, _) in entries.items():
         if src not in comps:
-            add("CMakeLists.txt", name, "names %s.comp, which does not exist" % src)
+            add(VK_MODULES, name, "names %s.comp, which does not exist" % src)
 
     def includes(path):
         return [i for i in re.findall(r'#\s*include\s+"([^"]+)"', shader_texts.get(path, "")) if i in shader_texts]
@@ -605,10 +607,8 @@ def shader_findings(texts):
         add(SHADERS + g, "not included", "no built shader includes it")
 
     code = code_of(vk)
-    arrays = dict((m.group(2), m.group(1)) for m in re.finditer(r'const uint32_t (kSpv\w+)\[\] = \{\s*#include "vulkan/(\w+)\.inc"', vk))
-    for name in entries:
-        if name not in arrays:
-            add(VK, name + ".inc", "built but no kSpv array includes it")
+    # cmake/vulkan_shaders.cmake embeds each module as kSpv and its name in camel case.
+    arrays = {name: "kSpv" + "".join(w[:1].upper() + w[1:] for w in name.split("_")) for name in entries}
     catalog_start = find(code, "#define LLMX_VULKAN_KERNELS(X)", VK)
     catalog_end = find(code, "#define LLMX_KERNEL_ID", VK, catalog_start)
     catalog = code[catalog_start:catalog_end]
@@ -659,7 +659,7 @@ def shader_findings(texts):
         for d in defs:
             set_by[(src, d)].append(name)
             if d not in t:
-                add("CMakeLists.txt", name + " " + d, "%s.comp and its includes never test %s, so the variant is the base module" % (src, d))
+                add(VK_MODULES, name + " " + d, "%s.comp and its includes never test %s, so the variant is the base module" % (src, d))
     all_defs = {d for _, defs in entries.values() for d in defs}
 
     def reach(path, seen):

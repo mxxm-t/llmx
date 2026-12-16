@@ -2108,9 +2108,10 @@ int main(int argc, char** argv) {
         takes("a gate mix item with its down step mixed in place", 1, "llmx_normed_gate_mix");
         takes("three normed gate mix items with their down steps after an int8 product", 3, "llmx_normed_gate_mix_twin8");
     }
-    {
+    for (const unsigned wave : {64u, 32u}) {
         // Two calls of one column's group are a pair launch and three or four a list launch under a rows_pair row on a 64-lane wave, and --kernels generic launches each call's own product and no row.
-        fake.wave = 64, fake.units = 64;
+        // A 32-lane wave runs no walk, so its two 16-bit calls take the plain pair under the row that holds no walk pairs.
+        fake.wave = wave, fake.units = 64;
         auto core_p = make_core();
         fake.wave = 32, fake.units = 4;
         GpuBackend<FakeApi>& core = *core_p;
@@ -2145,6 +2146,10 @@ int main(int argc, char** argv) {
             require(g.find(generic + " ") != std::string::npos && g.find("_pair") == std::string::npos && g.find("_list") == std::string::npos && g.find('[') == std::string::npos,
                     what + " under --kernels generic takes " + generic + " and no row: " + g);
         };
+        if (wave == 32) {
+            takes("two 16-bit calls of 2048 of a group on a 32-lane wave", 2, Dtype::f16, "rows_pair:5", "llmx_q8_0_rows16_1_pair", "llmx_q8_0_rows16_1");
+            continue;
+        }
         takes("two int8 calls of 2048 of a group", 2, Dtype::int8, "rows_pair:0", "llmx_q8_0_half8_1h2_pair", "llmx_q8_0_half8_1");
         takes("three int8 calls of 2048 of a group", 3, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");
         takes("four int8 calls of 2048 of a group", 4, Dtype::int8, "rows_pair:2", "llmx_q8_0_half8_1h2_list", "llmx_q8_0_half8_1");

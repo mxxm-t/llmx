@@ -49,6 +49,7 @@ row	dense_group:0	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx
 row	dense_group:1	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	dense_group:2	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	dense_group:3	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
+row	dense_group:4	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	attention_lanes:0	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	prompt_stand_in:0	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	routed_rows:0	gfx906
@@ -174,6 +175,7 @@ size	llmx_matmul_cols_many_bf16	gfx906=1115 gfx908=1115 gfx90a=1064 gfx942=938 g
 size	llmx_matmul_cols_many_f16	gfx906=1084 gfx908=1084 gfx90a=1065 gfx942=938 gfx950=938 gfx1030=1368 gfx1100=1280 gfx1151=1279 gfx1201=1346
 size	llmx_matmul_cols_many_f32	gfx906=1068 gfx908=1068 gfx90a=1028 gfx942=914 gfx950=914 gfx1030=1236 gfx1100=1068 gfx1151=1070 gfx1201=1133
 size	llmx_matmul_group_bf16	gfx906=634 gfx908=634 gfx90a=594 gfx942=520 gfx950=520 gfx1030=687 gfx1100=694 gfx1151=693 gfx1201=733
+size	llmx_matmul_group_f32	gfx906=576 gfx908=576 gfx90a=515 gfx942=475 gfx950=473 gfx1030=790 gfx1100=801 gfx1151=801 gfx1201=821
 size	llmx_matmul_normed_f32	gfx906=9564 gfx908=9565 gfx90a=8039 gfx942=8012 gfx950=8013 gfx1030=1006 gfx1100=1010 gfx1151=1025 gfx1201=1044
 size	llmx_matmul_rows_staged_bf16	gfx906=1761
 size	llmx_matmul_rows_staged_f32	gfx906=1092

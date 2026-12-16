@@ -37,6 +37,7 @@ MAX_LOGIN_BODY = 16 * 1024
 MAX_BACKUP = 256 * 1024 * 1024
 MAX_CONNECTIONS = 64
 MAX_LOGIN_CLIENTS = 1024
+SESSIONS_PER_ACCOUNT = 64
 MAX_ACCOUNTS = 32
 DEFAULTS = dict(model="", system="", temperature=0.7, top_p=0.95, top_k=40, max_tokens=None, thinking="default", tools=[])
 
@@ -372,21 +373,30 @@ class Application(ChatState):
             failures = self.failures.get(client, [])
             if len(failures) >= 10 or (client not in self.failures and len(self.failures) >= MAX_LOGIN_CLIENTS):
                 raise ValueError("Too many attempts. Try again in one minute.")
-            if self.accounts:
-                account = self.accounts.get(username)
-                expected = self.account_digests.get(username, self.unknown_digest)
-                valid = hmac.compare_digest(self.digest(password, username), expected)
-            else:
-                account = self
-                valid = not self.password or hmac.compare_digest(self.digest(password), self.password)
+            # The attempt counts as a failure while its password is hashed outside the lock, so parallel attempts stay within the limit.
+            self.failures.setdefault(client, []).append(now)
+        if self.accounts:
+            account = self.accounts.get(username)
+            expected = self.account_digests.get(username, self.unknown_digest)
+            valid = hmac.compare_digest(self.digest(password, username), expected)
+        else:
+            account = self
+            valid = not self.password or hmac.compare_digest(self.digest(password), self.password)
+        with self.auth_lock:
             if account is None or not valid:
-                self.failures.setdefault(client, []).append(now)
                 raise PermissionError("Incorrect username or password" if self.accounts else "Incorrect password")
+            attempts = self.failures.get(client, [])
+            if now in attempts:
+                attempts.remove(now)
+                if not attempts:
+                    del self.failures[client]
             token = secrets.token_urlsafe(32)
+            now = time.monotonic()
             self.sessions = {key: session for key, session in self.sessions.items() if session[0] > now}
-            if len(self.sessions) >= 64:
-                self.sessions.pop(next(iter(self.sessions)))
-            self.sessions[token] = (time.monotonic() + 12 * 3600, account)
+            own = [key for key, session in self.sessions.items() if session[1] is account]
+            if len(own) >= SESSIONS_PER_ACCOUNT:
+                self.sessions.pop(own[0])
+            self.sessions[token] = (now + 12 * 3600, account)
             return token
 
     def logout(self, raw):

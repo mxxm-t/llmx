@@ -332,6 +332,13 @@
 - **Left:** nothing; lands after PR 1465, which makes tools/gen_baseline.py ASCII.
 - **Gates:** the `docs` component fails on the test commit (three files) and passes on the fix; `dead-code`. Tests and tools only, so no inference gate.
 
+## Chat sessions per account and the password check outside the auth lock (2026-12-16, branch fix/chat-session-evict on main 2c66173e1; issue 1174)
+
+- **Goal:** a member cannot sign the owner or other members out by logging in 64 times, and a flood of logins does not stall every request behind PBKDF2.
+- **Done:** `Application.login` hashes the password outside `auth_lock`, counting the attempt toward its address's limit meanwhile, and keeps at most `SESSIONS_PER_ACCOUNT` (64) sessions per account, ending that account's oldest; tests in `tools/chat_ui/test_accounts.py`; the chat README and CHANGELOG.md.
+- **Left:** nothing.
+- **Gates:** the three new tests (session eviction, the hash outside the lock, logins in the hash counted toward the limit) fail on the test commit and pass on the fix; `test_accounts` and `test_server` (44 tests) pass; `docs` and `dead-code`. Tools only, so no inference gate.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

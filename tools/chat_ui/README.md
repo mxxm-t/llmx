@@ -154,6 +154,10 @@ one minute block further attempts from that socket's source address until the
 failures expire. Forwarded address headers are not trusted, so clients behind
 one proxy or NAT share a limit. Failure records are bounded to 1024 active
 addresses, with new addresses refused while that table is full.
+A login in progress counts toward its address's limit while its password is
+checked, and the check runs without holding up other requests. Each account
+keeps at most 64 sessions; another login ends that account's oldest one and
+leaves other accounts signed in.
 
 The service admits at most 64 simultaneous HTTP connections, including event
 streams. Excess connections are closed before a handler thread is started.

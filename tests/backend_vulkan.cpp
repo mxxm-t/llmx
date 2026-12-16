@@ -4279,6 +4279,7 @@ size_t check_weight_dispatch() {
                                      (p.prefer_integer_dot && !floating && e.type != 8 && e.type != 39 && !tq)) expected += "_dot";
                         }
                         vk.kernel_times();
+                        (void)vk.take_kernel_paths();
                         const backend::RowRun run{1, extent};
                         if (routed) {
                             const backend::Backend::Routing routing{{ids.get(), 0}, {}, 1, 1};
@@ -4303,6 +4304,15 @@ size_t check_weight_dispatch() {
                             ++products;
                         }
                         require(products == 1, "weight dispatch did not witness exactly one product kernel");
+                        // The cooperative-matrix rows of another order count the calls their builds take and name those launches, and no other call's.
+                        const backend::KernelPaths record = vk.take_kernel_paths();
+                        const std::string row = e.type == 14 ? (routed ? "routed_tile:1" : "prompt_tile:0") : e.type == 12 && routed ? "routed_tile:0" : "";
+                        const bool counted = matrix && tile && !row.empty();
+                        for (const std::string r : {"prompt_tile:0", "routed_tile:0", "routed_tile:1"})
+                            require(record.took.count(r) == size_t(counted && r == row), ("the record counts " + r + " exactly for a call its cooperative-matrix build takes, " + expected).c_str());
+                        size_t named = 0;
+                        for (const auto& [l, n] : record.launches) named += counted && l.rfind(row + " " + expected, 0) == 0 ? n : 0;
+                        require(!counted || named != 0, ("the record names " + row + "'s launch of " + expected).c_str());
                         ++checks;
                     }
                     vk.relaxed_numerics(false);
@@ -6587,6 +6597,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     const auto a = [](int k, int v, unsigned long long dim, uint16_t flags) { return gpu_plan::Call{{k, v, gpu_plan::kAnyType}, 1, dim, 1, 1, flags}; };
     const auto g = [](int k, int v, unsigned long long dim, unsigned long long heads, uint16_t flags) { return gpu_plan::Call{{k, v, gpu_plan::kAnyType}, 1, dim, 1, heads, flags}; };
     constexpr int kSides[4][2] = {{F32, F32}, {F16, F32}, {F32, F16}, {F16, F16}};
+    // A prompt product's or a routed product's type and its 256 rows of 2048 inputs.
+    const auto m = [](int type) { return gpu_plan::Call{{type, gpu_plan::kAnyType, gpu_plan::kAnyType}, 256, 2048, 256, 1}; };
     const auto tile = [&](int i) {
         const int k = kSides[i][0], v = kSides[i][1], other = k == F32 ? F16 : F32;
         return twin_checks::FastPath{Op::attention_tile, uint8_t(i), {a(k, v, 128, FI), a(k, v, 128, FI | I8)}, {a(k, v, 128, 0), a(k, v, 256, FI), a(other, v, 128, FI)}, "", ""};
@@ -6618,6 +6630,10 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         // A decode row's query heads share a workgroup, 2, 3 or 4 of a KV head, once its history reaches attention_group_from: rows by head width (128, 256, any other) and cache sides.
         grouped(0, 128), grouped(1, 128), grouped(2, 128), grouped(3, 128), grouped(4, 256), grouped(5, 256), grouped(6, 256), grouped(7, 256),
         grouped(8, 64), grouped(9, 64), grouped(10, 64), grouped(11, 64),
+        // Rows of another order, live only under --numerics relaxed: Q6_K prompts on the cooperative-matrix tile and routed Q4_K and Q6_K prompts on its routed builds.
+        {Op::prompt_tile, 0, {m(Q6K)}, {m(Q4K), m(Q8)}, "", ""},
+        {Op::routed_tile, 0, {m(Q4K)}, {m(Q6K), m(Q8)}, "", ""},
+        {Op::routed_tile, 1, {m(Q6K)}, {m(Q8)}, "", ""},
     };
     return rows;
 }
@@ -6731,6 +6747,20 @@ void check_plan(backend::Backend& vk) {
     // The fused step routes by its last workgroup, which needs subgroups of 32 or 64 lanes, under a profile preferring the integer dot.
     const bool fused = (caps.subgroup_size == 32 || caps.subgroup_size == 64) && prof.prefer_integer_dot;
     require(live.count("moe_step:0") == size_t(fused), "the record names moe_step:0 live exactly where the device fuses a routed decode step");
+    // The cooperative-matrix rows are of another order, each naming the frozen F16 budget of its build, and live only under --numerics relaxed where the profile prefers the matrix tile.
+    const std::pair<gpu_plan::Op, uint8_t> coop_rows[] = {{gpu_plan::Op::prompt_tile, 0}, {gpu_plan::Op::routed_tile, 0}, {gpu_plan::Op::routed_tile, 1}};
+    for (const auto& [op, i] : coop_rows) {
+        const gpu_plan::Row* r = backend::vulkan_row_at(op, i);
+        require(r && r->tier == gpu_plan::Tier::order && r->budget != gpu_plan::Budget::twin && r->budget != gpu_plan::Budget::by_hand, "each cooperative-matrix row is of another order naming a frozen budget");
+        require(live.count(twin_checks::rule_id(op, i)) == 0, "no cooperative-matrix row is live without --numerics relaxed");
+    }
+    {
+        const Relaxed relaxed(vk);
+        std::set<std::string> loose;
+        for (const std::string& r : vk.take_kernel_paths().live) loose.insert(r);
+        for (const auto& [op, i] : coop_rows)
+            require(loose.count(twin_checks::rule_id(op, i)) == size_t(prof.prefer_matrix), "each cooperative-matrix row is live under --numerics relaxed exactly where the profile prefers the matrix tile");
+    }
     for (const char* r : {"rows_place:0", "rows_place:1"})
         require(live.count(r) == size_t(paired), (std::string("the record names ") + r + " live exactly where the device has 64-lane subgroups and the Q8_0 decode tree and half-block forms").c_str());
     check_paired_decode(vk, paired && prof.prefer_integer_dot);

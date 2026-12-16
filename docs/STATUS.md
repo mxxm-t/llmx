@@ -84,6 +84,13 @@
 - **Left:** nothing.
 - **Gates:** the `deepseek4` component, which runs the tool on the writer's file, with the loader line removed (fails) and present (passes); `docs` and `dead-code`. Tests only, so no inference gate.
 
+## Indexer tie-rule checks follow HF's one-query top-k (2026-12-16, branch fix/qwen4-ties-tests on main 2c66173e1; issue 1159)
+
+- **Goal:** the reference-generator component passes where torch is installed; its two tie-rule checks failed on main on Windows since the tool's rule began to take one query's top-k after its visible keys.
+- **Done:** `tests/reference_qwen4exp.py` scores each query's row after a nonzero of its visible keys, as HF's indexer does, and checks the rule's refusal of a batched or unplaced top-k; docs/TESTS.md.
+- **Left:** nothing.
+- **Gates:** `Qwen4ExpReferenceHooks` under torch 2.7.1 (CPU, Linux): main 2 errors, the branch 5 of 5; the reference-generator component on the Windows PC; `docs` and `dead-code`. Tests only, so no inference gate.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

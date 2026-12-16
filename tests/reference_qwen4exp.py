@@ -200,41 +200,62 @@ class Qwen4ExpReferenceHooks(unittest.TestCase):
             setattr(model.layer.indexer, key, value)
         return model
 
-    def run_ties(self, scores, k):
+    def run_ties(self, rows, k):
+        """Each query's row scored as HF's indexer scores it: the query's visible keys taken with nonzero, then one top-k over its row."""
         import torch
 
-        model = self.indexer_model(lambda _self, x: torch.topk(x, k, dim=-1))
+        def forward(_self, rows):
+            picks = []
+            for query, row in enumerate(rows):
+                torch.nonzero(torch.ones(query + 1, dtype=torch.bool))
+                picks.append(torch.topk(row, k, dim=-1))
+            return picks
+
+        model = self.indexer_model(forward)
         ties = reference._IndexerTies(model, torch)
         try:
             with ties.mode:
-                values, indices = model.layer.indexer(scores)
+                picks = model.layer.indexer(rows)
         finally:
             ties.close()
-        return ties, values, indices
+        return ties, picks
 
     def test_tie_rule_takes_one_row_of_block_scores(self):
         import torch
 
-        ties, values, indices = self.run_ties(torch.tensor([1.0, 2.0, 2.0, 0.0]), 1)
-        self.assertEqual((values.tolist(), indices.tolist()), ([2.0], [1]))
+        ties, picks = self.run_ties(torch.tensor([[1.0, 2.0, 2.0, 0.0]]), 1)
+        self.assertEqual((picks[0][0].tolist(), picks[0][1].tolist()), ([2.0], [1]))
         self.assertEqual(ties.record(), {"equal_score_cuts": 1, "other_cuts": 0, "minimum_cut_margin": None,
                                          "minimum_distance_from_equal_scores": 1.0})
 
-    def test_tie_rule_takes_batched_rows_with_unselectable_blocks(self):
+    def test_tie_rule_takes_query_rows_with_unselectable_blocks(self):
         import torch
 
         inf = math.inf
-        scores = torch.tensor([[[3.0, 1.0, 1.0, 0.0, -inf], [2.0, 2.0, 2.0, -inf, -inf],
-                                [5.0, -inf, -inf, -inf, -inf], [4.0, 1.0, 3.0, -inf, -inf]]])
-        ties, values, indices = self.run_ties(scores, 2)
-        self.assertEqual(tuple(indices.shape), (1, 4, 2))
-        self.assertEqual(indices[0, 0].tolist(), [0, 1])
-        self.assertEqual(indices[0, 1].tolist(), [0, 1])
-        self.assertEqual(indices[0, 2, 0].item(), 0)
-        self.assertEqual(indices[0, 3].tolist(), [0, 2])
-        self.assertEqual(values[0, 3].tolist(), [4.0, 3.0])
+        rows = torch.tensor([[3.0, 1.0, 1.0, 0.0, -inf], [2.0, 2.0, 2.0, -inf, -inf],
+                             [5.0, -inf, -inf, -inf, -inf], [4.0, 1.0, 3.0, -inf, -inf]])
+        ties, picks = self.run_ties(rows, 2)
+        self.assertEqual(picks[0][1].tolist(), [0, 1])
+        self.assertEqual(picks[1][1].tolist(), [0, 1])
+        self.assertEqual(picks[2][1][0].item(), 0)
+        self.assertEqual(picks[3][1].tolist(), [0, 2])
+        self.assertEqual(picks[3][0].tolist(), [4.0, 3.0])
         self.assertEqual(ties.record(), {"equal_score_cuts": 2, "other_cuts": 1, "minimum_cut_margin": 2.0,
                                          "minimum_distance_from_equal_scores": 1.0})
+        near = ties.record(refuse=False)
+        self.assertEqual((near["cuts_within_floor"], near["tie_clear"]), (0, True))
+
+    def test_tie_rule_refuses_a_batched_or_unplaced_top_k(self):
+        import torch
+
+        for forward in (lambda _self, x: torch.topk(x[0], 1, dim=-1), lambda _self, x: (torch.nonzero(torch.ones(2, dtype=torch.bool)), torch.topk(x, 1, dim=-1))):
+            model = self.indexer_model(forward)
+            ties = reference._IndexerTies(model, torch)
+            try:
+                with ties.mode, self.assertRaisesRegex(RuntimeError, "no longer scores one query after its visible keys"):
+                    model.layer.indexer(torch.tensor([[1.0, 2.0], [3.0, 0.0]]))
+            finally:
+                ties.close()
 
     def test_margins_leave_out_unselectable_blocks(self):
         import torch

@@ -207,7 +207,9 @@ round:
            slice adds at most kMaxStepGapMs to when the last stage is
            through them while someone waits behind it, slice_capped;
            before they are priced a lone prompt about a
-           2S-th of it and any other a ubatch; next_slice), the
+           2S-th of it, or the fewest equal slices of a ubatch where
+           the model streams experts, and any other a ubatch;
+           next_slice), the
            generated tokens a resume recomputes
            at most 64 a request, each counting ubatch / 64, at least 1;
            while both wait, on a split a pass of the replies packed by

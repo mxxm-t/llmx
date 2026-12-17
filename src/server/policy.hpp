@@ -667,9 +667,10 @@ struct InFlight {
 // A reply's bound is the service rule's chunk (chunk_plan), not this cap (docs/SERVER.md, The service rule).
 inline bool slice_capped(bool admission_open, size_t newcomer_rows, size_t left, size_t ubatch) { return admission_open || newcomer_rows < std::min(left, ubatch); }
 // A prompt's next slice on a split (infer::prompt_slice): the fastest equal cut after the passes in flight, at most `gap_ms` more at the last stage when `capped` (slice_capped) and every pass in flight is priced.
-// Uncapped beside other ready prompts (`others_ready`), or not alone without a line for every stage, it is a ubatch (docs/src/model-slicing.md).
+// Uncapped beside other ready prompts (`others_ready`), or not alone without a line for every stage, it is a ubatch; `streamed` is the model's Model::streams_experts (docs/src/model-slicing.md).
 template <class Lines>
-size_t next_slice(size_t at, size_t left, size_t stages, const Lines& lines, size_t ubatch, const std::vector<InFlight>& flying, bool alone, bool capped, bool others_ready, double gap_ms = kMaxStepGapMs) {
+size_t next_slice(size_t at, size_t left, size_t stages, const Lines& lines, size_t ubatch, const std::vector<InFlight>& flying, bool alone, bool capped, bool others_ready, double gap_ms = kMaxStepGapMs,
+                  bool streamed = false) {
     if (stages < 2 || (!capped && others_ready) || (!alone && lines(depth_band(at + left / 2)).size() != stages)) return std::min(left, ubatch);
     std::vector<double> backlog(stages, 0.0);
     double cap = capped ? gap_ms : std::numeric_limits<double>::infinity();
@@ -683,7 +684,7 @@ size_t next_slice(size_t at, size_t left, size_t stages, const Lines& lines, siz
             cap = std::numeric_limits<double>::infinity();
         }
     }
-    return infer::prompt_slice(at, left, stages, lines, ubatch, backlog, cap);
+    return infer::prompt_slice(at, left, stages, lines, ubatch, backlog, cap, streamed);
 }
 // A reply's tokens a step over its last kSteps steps, a verify's kept drafts and its pick or one decoded token; 1 until it has that many, so one lucky verify cannot widen the gap.
 class StepTokens {

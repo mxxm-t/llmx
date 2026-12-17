@@ -811,6 +811,7 @@ public:
             std::vector<size_t> device;
             for (const Stage& st : stages_) device.push_back(st.device);
             periods_.set_devices(std::move(device));
+            periods_.set_streamed(streams_experts());
         }
         // The drafter's cache is one more layer of the head's device's storage, KV the last stage reserves and commits with its own, or a state layer of each device holding a stage; the head sits on the last stage's device.
         if (plan_.drafter) {
@@ -1310,6 +1311,8 @@ public:
     size_t stage_devices() const { return stage_devices_; }
     // Whether passes may be in flight together: several stages, the embedding on the first stage's device, the head on the last's and every feed-forward block beside its mixer.
     bool pipelined() const { return pipelined_; }
+    // Whether some layer's routed experts stream to its mixer's device, which a pass reads again in every prompt slice it takes (docs/src/model-slicing.md).
+    bool streams_experts() const { return std::any_of(stream_device_.begin(), stream_device_.end(), [](int d) { return d >= 0; }); }
     // The passes a server keeps in flight where none is asked for: one more than the stages' devices on a pipelined split, so a prompt's next chunk continues beside replies (docs/SERVER.md, The service rule), else one.
     // Where slots miss experts, passes in flight evict each other's, which only devices with near even layers win back (kCachedOverlap).
     size_t default_passes() const {

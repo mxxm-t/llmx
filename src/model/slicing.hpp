@@ -189,11 +189,11 @@ struct SliceCut {
     size_t next(double& size, size_t left, size_t cap) const { return std::min({left, cap, std::max<size_t>(1, (size_t)(size *= ratio))}); }
 };
 
-// The cut of a prompt's `rows` rows from `start` that the stages' `lines(band)` finish first after their `backlog`, of the equal cuts and the kSliceRatios cuts near the best one, else the 2S cut's first slice.
+// The cut of a prompt's `rows` rows from `start` that the stages' `lines(band)` finish first after their `backlog`, of the equal cuts and the kSliceRatios cuts near the best one, else the cut without prices.
 // A finite `increment_ms` bounds how much later than the backlog a cut's first slice leaves the last stage, else a slice of kSliceFloor rows (docs/src/model-slicing.md).
 template <class Lines>
 SliceCut prompt_cut(size_t start, size_t rows, size_t stages, const Lines& lines, size_t cap, std::vector<double> backlog = {},
-                    double increment_ms = std::numeric_limits<double>::infinity(), const std::vector<size_t>& device = {}) {
+                    double increment_ms = std::numeric_limits<double>::infinity(), const std::vector<size_t>& device = {}, bool streamed = false) {
     cap = std::max<size_t>(1, cap);
     if (!rows) return {};
     if (stages < 2) return {std::min(rows, cap), 0};
@@ -207,7 +207,9 @@ SliceCut prompt_cut(size_t start, size_t rows, size_t stages, const Lines& lines
     const size_t mid = depth_band(start + rows / 2) - lo;
     // A slice starting in a band without a line of its own takes the cut without prices, not a deeper band's price; a band later in the cut without one takes the line below it.
     const size_t paced = rounds ? *std::max_element(device.begin(), device.end()) + 1 : stages;   // what the pipeline's depth is on, its devices where they run several stages
-    if (bands[0].empty() || bands[mid].empty()) return {std::min({rows, cap, std::max(std::min(kSliceFloor, cap), equal(2 * paced))}), 0};
+    // The cut without prices: the 2S cut, so every stage has a slice to read, or where `streamed` passes read streamed experts, which every slice reads again, the fewest slices of the cap cut equal.
+    if (bands[0].empty() || bands[mid].empty())
+        return {streamed ? equal((rows + cap - 1) / cap) : std::min({rows, cap, std::max(std::min(kSliceFloor, cap), equal(2 * paced))}), 0};
     for (size_t b = 1; b < bands.size(); ++b)
         if (bands[b].empty()) bands[b] = bands[b - 1];
     backlog.resize(stages, 0.0);
@@ -275,8 +277,8 @@ SliceCut prompt_cut(size_t start, size_t rows, size_t stages, const Lines& lines
 // The first slice of prompt_cut's cut: the rows to read next.
 template <class Lines>
 size_t prompt_slice(size_t start, size_t rows, size_t stages, const Lines& lines, size_t cap, std::vector<double> backlog = {},
-                    double increment_ms = std::numeric_limits<double>::infinity()) {
-    return prompt_cut(start, rows, stages, lines, cap, std::move(backlog), increment_ms).first;
+                    double increment_ms = std::numeric_limits<double>::infinity(), bool streamed = false) {
+    return prompt_cut(start, rows, stages, lines, cap, std::move(backlog), increment_ms, {}, streamed).first;
 }
 
 // A pipelined prefill's own prices by the band its slices start in: each stage's least-squares line through the device time each slice held it (Backend::busy_ms), the fixed costs calibrated by whole prefills.
@@ -304,7 +306,7 @@ public:
                 // Under rounds `finish` is priced whole at the end, so a later cut starts from the slices taken so far priced together, or from an empty pipeline where one had no price.
                 std::vector<double> backlog = finish;
                 if (rounds_ && held.size() == parts.size()) predict(backlog, held, parts, start);
-                size = double(n = (plan = prompt_cut(start + i, rows - i, stages, at, cap, std::move(backlog), std::numeric_limits<double>::infinity(), device_)).first);
+                size = double(n = (plan = prompt_cut(start + i, rows - i, stages, at, cap, std::move(backlog), std::numeric_limits<double>::infinity(), device_, streamed_)).first);
             }
             const auto l = stages > 1 ? at(depth_band(start + i)) : std::vector<StageLine>{};
             if (stages > 1 && l.empty() && parts.size() == 1) n = std::max<size_t>(1, n / 2);
@@ -326,6 +328,8 @@ public:
         rounds_ = std::unique(sorted.begin(), sorted.end()) != sorted.end();
         device_ = rounds_ ? std::move(device) : std::vector<size_t>{};
     }
+    // Whether the model's passes read streamed experts (Model::streams_experts), so the cut without prices takes the fewest slices (prompt_cut).
+    void set_streamed(bool streamed) { streamed_ = streamed; }
 
     // Starts a prompt's observation id so slices fed incrementally share one prefill number (docs/src/model-slicing.md).
     size_t begin_prefill() { return prefills_++; }
@@ -415,6 +419,7 @@ private:
     };
     std::map<size_t, std::vector<std::vector<Point>>> points_;   // each band's points, a list a stage
     std::vector<size_t> device_;   // each stage's device where a device runs several, else empty
+    bool streamed_ = false;        // the passes read streamed experts (set_streamed)
     bool rounds_ = false;
 
     double depth_ = 0;   // depth_coefficient over every band's points

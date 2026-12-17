@@ -1313,7 +1313,7 @@ private:
             r.slice_plan_.clear();
             r.slice_finish_.clear();
             r.slice_plan_idx_ = 0;
-            n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready, gap_ms);
+            n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready, gap_ms, model_.streams_experts());
         }
         const bool priced = !lines(depth_band(at + left / 2)).empty();
         if (int(priced) != slices_priced_) {

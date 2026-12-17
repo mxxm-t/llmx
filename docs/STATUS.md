@@ -20,6 +20,13 @@
 - **Left.** Review and land the test change through the usual pipeline.
 - **Gotchas.** A collective test name may follow the two fields that describe the kernels and their properties.
 
+## Prompt cut by expert reads (2026-12-17, branch perf/expert-read-cut on main 273be7ac9, issue 1590)
+
+- **Goal:** a long prompt of a model whose experts stream to the cards reads each layer's picked experts fewer times: the cut without prices takes the fewest equal slices of the cap rather than the 2S cut's shrinking ones, since every slice reads its picked experts again (DS-1214 on four MI50s read 1.82 TiB of experts for a 17002-token prompt, read-bound at 1.73 GB/s).
+- **Done:** `prompt_cut` and `prompt_slice` take `streamed`, `SlicePeriods::set_streamed` passes it to `Model::prefill`'s cut and the scheduler's `next_slice` passes `Model::streams_experts`, which says whether any layer streams; a priced cut is unchanged. The test first (server-passes), failing on main by its missing interface; on the head server-passes passes (offload, Linux Release). CPU gates pass at dc2c463f0 (ctest-cpu, suite:cpu, Qwen3-0.6B ids on the CPU against main 273be7ac9), and the whole suite passes on vulkan:0 (MI50). DeepSeek-V4.1-Flash-1214 MXFP4 on four MI50s, the 17002-token prompt served in rounds main/branch/branch/main on main 273be7ac9: the branch reads 1357 GB of experts against main's 2042 GB (-33.5%), with time to first token 1059.5 and 1033.3 s against main's 1092.2 and 1444.6 s (-17.5% on the means) and the same greedy ids in all four. The shared pool ran at about 2 GB/s in every round, other jobs taking about 0.2 GB/s of it in the first round and 0.6-0.75 GB/s in the others, so the pair under like load is -27% and the first main round's quiet pool gives -3 to -5%.
+- **Left:** the landing. Layer-major prompts, the next step of issue 1590, go on a branch of their own.
+- **Gotchas:** the halved second slice of `SlicePeriods::cut` without prices stays, so a 17002-row prompt at 2048 is 9 slices (1890, 944, then 7 of 2024). The decision reads only what the load placed (streamed layers), never a model name or a row count.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

@@ -300,6 +300,9 @@ delegated to a `backend::Backend`.
     can still stream. `resolve_tensors` reuses this decision. A layer kept
     home this way is named in `stream_note`, one line a reason (the type or
     op its destination lacks), which the CLI prints after the load.
+    `streams_experts` says whether any layer streams, which a prompt's cut
+    without prices reads (`SlicePeriods::set_streamed`, the server's
+    `next_slice`; [model-slicing](model-slicing.md)).
     In the same pass over the layers, every op a layer's plan names
     (`LayerPlan::ops`) must be one the backend of its part's device
     implements (`Backend::implements`), or the model is refused with a text

@@ -1697,10 +1697,21 @@ int main(int argc, char** argv) {
     {
         // Where stream word waits do not hold another device's stream, as HIP's on Windows, a handoff serves no reader and the crossings go through the host.
         auto sender = make_core(0), reader = make_core(1);
+        // A tensor group's sums wait on the same words, so the same fact refuses a group.
+        const std::vector<Backend*> pair = {sender.get(), reader.get()};
+        const auto group_refused = [&] {
+            try {
+                sender->member_order(pair, 2, 1, 16);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
         FakeApi::crossing_words = false;
-        const bool refused = sender->handoff({reader.get()}) == nullptr;
+        const bool refused = sender->handoff({reader.get()}) == nullptr, group_off = group_refused();
         FakeApi::crossing_words = true;
         require(refused && sender->handoff({reader.get()}) != nullptr, "a handoff serves no reader exactly where stream word waits do not cross devices");
+        require(group_off && !group_refused(), "a tensor group is refused exactly where stream word waits do not cross devices");
     }
     // The pick of a member order names a time only where the group was timed.
     require(order_times(1.25, 2.5, 8) == "1.250 ms of sums of 8 floats in all against 2.500 as listed", "a timed pick names both times: " + order_times(1.25, 2.5, 8));

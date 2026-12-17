@@ -418,6 +418,37 @@ void check_signed_sqrt_gate(std::mt19937& rng) {
                         [](float x) { return x == 47.0f; }), "signed gate wrote before refusing a short value");
 }
 
+
+// The gate's dot at an Engram width of 5120 sums within 4 units of float of the exact sum, about an F32 tree sum such as the reference's (issue 1572).
+// Products are all negative near -1, so the gate is sigmoid(-y) with y near 8.5, whose relative change is y / 2 times the score's.
+void check_signed_sqrt_gate_width() {
+    std::mt19937 rng(1572);
+    constexpr size_t rows = 16, groups = 2, dim = 5120;
+    constexpr size_t width = groups * dim, count = rows * width;
+    const auto key = random_values(rng, count, 0.5f, 1.5f);
+    const auto query = random_values(rng, count, -1.5f, -0.5f);
+    const auto value = random_values(rng, rows * dim, 1.0f, 2.0f);
+    Backend& cpu = *active_backend;
+    auto kb = upload(cpu, key), qb = upload(cpu, query), vb = upload(cpu, value);
+    auto out = zeros(cpu, count);
+    cpu.signed_sqrt_gate({out.get(), 0}, {kb.get(), 0}, {qb.get(), 0}, {vb.get(), 0}, rows, groups, dim);
+    const auto y = download(cpu, *out, count);
+    size_t outside = 0;
+    for (size_t r = 0; r < rows; ++r)
+        for (size_t g = 0; g < groups; ++g) {
+            const size_t o = r * width + g * dim;
+            double dot = 0;
+            for (size_t d = 0; d < dim; ++d) dot += double(key[o + d]) * query[o + d];
+            const double root = std::sqrt(-dot / std::sqrt(double(dim))), gate = 1.0 / (1.0 + std::exp(root));
+            // 4 units of the sum, 3 more for the score's division and root, and 4 for the exponential and the products.
+            const double bound = root / 2 * 7 * U + 4 * U;
+            for (size_t d = 0; d < dim; ++d) {
+                const double expected = double(value[r * dim + d]) * gate;
+                outside += std::fabs(y[o + d] - expected) > bound * expected;
+            }
+        }
+    require(!outside, "signed gate puts " + std::to_string(outside) + " of " + std::to_string(count) + " outputs outside 4 units of float of the exact dot over " + std::to_string(dim));
+}
 struct TwinConsumer {
     BufferPtr weights, output;
     std::vector<backend::RowRun> row_runs;
@@ -836,6 +867,7 @@ int main(int argc, char** argv) {
         check_mix_streams(rng);
         check_inject_streams(rng);
         check_signed_sqrt_gate(rng);
+        check_signed_sqrt_gate_width();
         check_twin_producers(rng);
         check_zero_sign(rng);
         std::puts("Qwen4Exp stream ops: grouped RMSNorm, scaled SiLU, stream mixing/injection and signed gate with both zero signs passed");

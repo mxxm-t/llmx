@@ -330,6 +330,7 @@ inline std::vector<DeviceBudget> group_budgets(const std::vector<DeviceBudget>& 
             b.bytes = b.bytes && devices[m].bytes ? std::optional<size_t>(std::min(*b.bytes, *devices[m].bytes)) : std::nullopt;
             b.host_side = backend::size_add(b.host_side, devices[m].host_side);
             b.scratch = std::max(b.scratch, devices[m].scratch);
+            b.events = b.events || devices[m].events;
         }
         // Each member prices its own scratch, and the group fits its most.
         std::vector<std::function<size_t(const backend::PassWidths&)>> members;
@@ -1791,6 +1792,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         }
         if (!split) std::rethrow_exception(refused);
         placed.placement = placement_for(*split, request.width);
+        placed.placement.event_crossings = one_sequence(request);
         placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
         // Beside the CPU added at index 0 every device moves up one, and the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.
         if (experts_host) {

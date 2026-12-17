@@ -1677,6 +1677,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<Handoff> h;
         try {
             h = sender->handoff({reader.get()});
+            same = !h->by_events();
             for (int round = 1; round <= 3; ++round) {
                 h->begin();
                 const std::vector<uint8_t> sent(kBytes, (uint8_t)round);
@@ -1692,7 +1693,7 @@ int main(int argc, char** argv) {
             error = e.what();
         }
         fake.blocks_bound = false;
-        require(error.empty() && same, "a handoff's sender and reader streams both take its counts where a driver binds a small pinned block to the device that made it: " + error);
+        require(error.empty() && same, "a handoff orders by counters that its sender and reader streams both take where a driver binds a small pinned block to the device that made it: " + error);
     }
     {
         // Where stream word waits do not hold another device's stream, as HIP's on Windows, a handoff still serves its reader, ordered by events: each side's stream waits for the other's event, and no word is waited for or written.
@@ -1716,7 +1717,7 @@ int main(int argc, char** argv) {
         std::string error;
         try {
             std::unique_ptr<Handoff> h = sender->handoff({reader.get()});
-            same = h && h->serves(0);
+            same = h && h->serves(0) && h->by_events();
             fake.waited_word = nullptr;
             for (int round = 1; same && round <= 3; ++round) {
                 fake.stream_waits.clear();
@@ -1736,7 +1737,7 @@ int main(int argc, char** argv) {
         }
         const bool no_words = fake.waited_word.load() == nullptr, freed = fake.events == events;
         FakeApi::crossing_words = true;
-        require(error.empty() && same && crossed && no_words && freed, "a handoff where stream word waits do not cross devices serves its reader by events on both streams, and frees them: " + error);
+        require(error.empty() && same && crossed && no_words && freed, "a handoff where stream word waits do not cross devices serves its reader by events on both streams, says so, and frees them: " + error);
         require(group_off && !group_refused(), "a tensor group is refused exactly where stream word waits do not cross devices");
     }
     // The pick of a member order names a time only where the group was timed.

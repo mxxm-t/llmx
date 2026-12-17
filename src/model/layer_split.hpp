@@ -99,6 +99,7 @@ struct DeviceBudget {
     std::function<size_t(size_t)> allocated = nullptr;                    // what a buffer of so many bytes takes there (Backend::allocation_bytes)
     std::optional<size_t> allocation_limit;                               // the most one buffer may take there (Backend::allocation_limit)
     std::vector<char> serves;   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
+    bool events = false;        // its handoffs order by events (Handoff::by_events), whose crossings decode cannot pay at every stage round
 };
 
 // The layers a stage round takes at least: for one sequence alone with every crossing served on the devices, a device running k layers takes them in max(1, k / kRunLayers) runs (split_layers, docs/MULTI-DEVICE.md).
@@ -165,6 +166,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
             if (e != d) to.push_back(backends[e].get());
         const std::unique_ptr<backend::Handoff> h = to.empty() ? nullptr : backends[d]->handoff(to);
         budgets[d].serves.assign(backends.size(), 0);
+        budgets[d].events = h && h->by_events();
         for (size_t e = 0, r = 0; h && e < backends.size(); ++e)
             if (e != d) budgets[d].serves[e] = h->serves(r++);
     }
@@ -574,13 +576,15 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     out.embed_device = (int)used.front();
     out.output_device = (int)used.back();
     // Stage rounds (docs/MULTI-DEVICE.md, Placement and balance): R runs of layers a device, `rounds` where given and else the rule, at least a layer a run and fewer where a device or the host does not hold them.
-    // The rule takes rounds only where every crossing is served on the devices, none through the host inside a layer, and the split runs one sequence with no passes in flight (`alone`: bench, generate, perplexity).
+    // The rule takes rounds only where every crossing is served on the devices by counters, none by events or through the host inside a layer, and the split runs one sequence with no passes in flight (`alone`: bench, generate, perplexity).
     int least = INT32_MAX;
     for (size_t d : used) least = std::min(least, count[d]);
     bool served = std::none_of(fp.host_ffn.begin(), fp.host_ffn.end(), [](char h) { return h != 0; });
-    for (size_t a : used)
+    for (size_t a : used) {
+        served = served && !devices[a].events;
         for (size_t b : used)
             served = served && (a == b || (b < devices[a].serves.size() && devices[a].serves[b]));
+    }
     size_t R = rounds ? rounds : served && alone ? (size_t)std::max(1, least / kRunLayers) : 1;
     R = used.size() > 1 ? std::min(R, (size_t)least) : 1;
     // What device d holds running `runs`, its parts written into `st`.

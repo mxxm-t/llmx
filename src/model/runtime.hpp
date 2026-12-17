@@ -90,6 +90,8 @@ struct Placement {
     size_t kept_experts = 0;  // the bytes of those layers' other experts, which the host keeps in memory from the load; zero reads them from their file (keeps_experts, model/place.hpp)
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
+    // Whether a handoff that orders by events (Handoff::by_events) serves crossings: one sequence alone takes them, and a server or a batched bench crosses through the host (docs/MULTI-DEVICE.md, Placement and balance).
+    bool event_crossings = true;
 };
 
 // Choices made once at construction, before the caches are allocated: how each cache side is stored (backend.hpp KVType, the CLI's --cache-type-k and --cache-type-v), the same on every backend or refused.
@@ -913,7 +915,7 @@ public:
             for (size_t r : dev.readers) to.push_back(devices_[r]->b.get());
             const auto h = dev.b->handoff(to);
             dev.served.assign(dev.readers.size(), 0);
-            for (size_t r = 0; h && r < dev.readers.size(); ++r) dev.served[r] = h->serves(r);
+            for (size_t r = 0; h && r < dev.readers.size(); ++r) dev.served[r] = h->serves(r) && (place_.event_crossings || !h->by_events());
         }
         // A tensor group's other members hold the layers and caches its first member does and run what it runs, each on its shards; the residual leaves the group from its first member.
         if (width_ > 1) {

@@ -67,7 +67,7 @@ struct CudaApi {
     static constexpr bool seen_args = false;   // kernels/port.h, LLMX_SEEN
     static constexpr bool early_stamps = false;
 #if defined(_WIN32)
-    static constexpr bool crossing_words = false;   // no Windows run is claimed (docs/CUDA.md), so its handoffs cross through the host and its tensor groups are refused there
+    static constexpr bool crossing_words = false;   // no Windows run is claimed (docs/CUDA.md), so its handoffs order by events and its tensor groups are refused there
 #else
     static constexpr bool crossing_words = true;   // a stream word wait holds another device's stream (GpuHandoff)
 #endif

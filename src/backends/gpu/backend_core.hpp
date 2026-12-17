@@ -8379,7 +8379,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
 
     // A stream operation held until the next flush, which issues them in order: a kernel with its packed arguments, a copy, a zero fill, or a wait for or write of a 64-bit word, `bytes` its value (docs/src/backends-gpu.md, records).
     struct Held {
-        enum Kind : uint8_t { kernel, copy, fill, wait_word, write_word, wait_event } kind;
+        enum Kind : uint8_t { kernel, copy, fill, wait_word, write_word, wait_event, wait_peer, record } kind;
         typename Api::Function f;
         unsigned gx, gy, gz, threads;
         const char* name;
@@ -8454,6 +8454,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     void hold_write(uint64_t* word, uint64_t value) { hold({Held::write_word, nullptr, 0, 0, 0, 0, "write_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
     // The stream waits for the work before the event's last record when this is flushed, on another stream of this device.
     void hold_wait_event(typename Api::Event event) { hold({Held::wait_event, nullptr, 0, 0, 0, 0, "stream_wait_event", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
+    // A handoff's marks where stream words do not cross devices: the stream waits for another device's event, as for a word, or records one once the work before it is done.
+    void hold_wait_peer(typename Api::Event event) { hold({Held::wait_peer, nullptr, 0, 0, 0, 0, "wait_peer", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
+    void hold_record(typename Api::Event event) { hold({Held::record, nullptr, 0, 0, 0, 0, "record", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
     // The next host ring slot, its use's wait held before the device touches it: the host's copy-out of its last use, or the host's fill of this one.
     void open_slot(bool to_plain) {
         // A pending take launches first, so a launch that throws leaves no slot open without its wait.
@@ -8648,8 +8651,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 // A gated stream runs nothing until the chunk is out, so no wait for it comes inside one.
                 if constexpr (Api::kStreamPackets) pace(!gate);
                 // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
-                if (!started_ && !beside_open_ && op.kind == Held::wait_word) waited_ = true;
-                if (!started_ && !beside_open_ && op.kind != Held::wait_word && op.kind != Held::wait_event) {
+                const bool peer = op.kind == Held::wait_word || op.kind == Held::wait_peer;
+                if (!started_ && !beside_open_ && peer) waited_ = true;
+                if (!started_ && !beside_open_ && !peer && op.kind != Held::wait_event) {
                     start();
                     started_ = true;
                 }
@@ -8681,6 +8685,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                     launch_check(Api::write_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
                 } else if (op.kind == Held::wait_event) {
                     launch_check(Api::stream_wait_event(stream_, (typename Api::Event)op.dst), op.name);
+                } else if (op.kind == Held::wait_peer) {
+                    launch_check(Api::stream_wait_event(beside_open_ ? host_stream_ : stream_, (typename Api::Event)op.dst), op.name);
+                } else if (op.kind == Held::record) {
+                    launch_check(Api::event_record((typename Api::Event)op.dst, beside_open_ ? host_stream_ : stream_), op.name);
                 } else {
                     launch_check(Api::zero_async(op.dst, op.bytes, stream_), op.name);
                 }

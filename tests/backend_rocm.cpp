@@ -6335,12 +6335,18 @@ void busy_times() {
         h->taken(0);
         const Ticket took = d[1]->submit(), sent = d[0]->submit();
         d[1]->wait(took);
+        const double read = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
         d[0]->wait(sent);
         const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count(), sender = d[0]->busy_ms(ahead, sent), took_ms = d[1]->busy_ms(last, took);
-        std::printf("backend-rocm: a reader held %.3f ms of %.3f ms behind %.3f ms of the sender's copies (%d copies, attempt %d)\n", took_ms, waited, sender, count, attempt + 1);
+        std::printf("backend-rocm: a reader held %.3f ms of %.3f ms (its take done after %.3f ms) behind %.3f ms of the sender's copies (%d copies, attempt %d)\n", took_ms, waited, read, sender, count, attempt + 1);
         require(took_ms >= 0 && took_ms < 10, "a reader's busy time counted its wait for the sender's copies");
+#if defined(_WIN32)
+        // HIP on Windows may stamp the sender's end, recorded behind its running copies, early (docs/src/backends-gpu.md, Device times), so its span is not read; the host's wait for the reader's take shows it stood behind them.
+        behind = read >= 45;
+#else
         behind = sender >= 45 && waited >= 0.9 * sender;
         if (sender > 0 && sender < 45) one = std::min(one, sender / count);
+#endif
     }
     require(behind, "no attempt held a reader 45 ms behind the sender's copies");
 }
@@ -6437,6 +6443,10 @@ void handoffs() {
             }
         }
     }
+#if defined(_WIN32)
+    // On Windows the handoff orders by events and writes no count or mark (docs/ROCM.md, Windows), so a refused write has nothing to reach; gpu-core holds the event path's order.
+    std::cout << "backend-rocm: the handoff orders by events on Windows, so no refused count or mark write is checked\n";
+#else
     {
         // A count or mark whose write HIP refuses: taken and sent throw, and neither the sender's next begin nor any sync waits for the dropped write.
         HipFn& f = hip();
@@ -6464,6 +6474,7 @@ void handoffs() {
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
         require(s < 2.0, "a handoff whose writes HIP refused waited " + std::to_string(s) + " s, past 2 s");
     }
+#endif
     {
         // A reader's first copy from a buffer: a second host-visible buffer of the same sender after the first is warm tells a cost per buffer from one per device pair.
         const BufferPtr box2 = d[0]->alloc(bytes, Memory::host_visible);

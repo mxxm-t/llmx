@@ -792,6 +792,8 @@ public:
     virtual ~Handoff() = default;
     // Whether reader `reader` (an index into the readers handoff was given) copies through this handoff; one it does not serve takes the host path, its host waiting for the sender's submission.
     virtual bool serves(size_t reader) const = 0;
+    // Whether its order is events, each crossing a device-side wait that a token pays at every round, rather than counters in host memory (docs/MULTI-DEVICE.md, stage rounds).
+    virtual bool by_events() const = 0;
     // On the sender, before it writes the buffer: its queue waits until every served reader's last taken() is done.
     virtual void begin() = 0;
     // On the sender, after its writes: the rows are there for the served readers.

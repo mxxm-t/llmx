@@ -1439,15 +1439,28 @@ std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& m
 }
 
 // A crossing's host-visible buffer that readers of this backend copy from on their own streams, and that the sender writes again behind each reader's last copy (docs/src/backends-gpu.md, handoffs).
-// The order is counters in coherent host memory that stream memory operations write and wait for, since a HIP event waited for on another device's stream holds the host until it completes.
+// The order is counters in host memory that stream memory operations write and wait for, or events each side's stream waits for where those waits do not hold another device's stream (Api::crossing_words false).
 template <class Api>
 class GpuHandoff final : public Handoff {
 public:
     GpuHandoff(GpuBackend<Api>& sender, std::vector<GpuBackend<Api>*> readers)
-        : sender_(sender), readers_(std::move(readers)), counted_(1 + readers_.size()), words_(counted_.host()), counts_(readers_.size(), 0), waited_(readers_.size(), 0) {}
+        : sender_(sender), readers_(std::move(readers)), counted_(1 + readers_.size()), words_(counted_.host()), counts_(readers_.size(), 0), waited_(readers_.size(), 0) {
+        if (events_) {
+            took_.assign(readers_.size(), nullptr);
+            try {
+                make_event(sender_, sent_);
+                for (size_t r = 0; r < readers_.size(); ++r)
+                    if (readers_[r]) make_event(*readers_[r], took_[r]);
+            } catch (...) {
+                drop_events();
+                throw;
+            }
+        }
+    }
     ~GpuHandoff() override { release(); }
 
     bool serves(size_t reader) const override { return reader < readers_.size() && readers_[reader]; }
+    bool by_events() const override { return events_; }
     // The sender waits for each reader's count of takes to reach the takes it has recorded.
     void begin() override {
         for (size_t r = 0; r < readers_.size(); ++r)
@@ -1483,13 +1496,31 @@ public:
 
 private:
     // Held with the backend's other stream operations, so they keep its order.
-    static void wait_for(GpuBackend<Api>& on, uint64_t* word, uint64_t value) { on.hold_wait(word, value); }
-    static void write(GpuBackend<Api>& on, uint64_t* word, uint64_t value) { on.hold_write(word, value); }
-    // The counters outlive every operation queued on them, each side's stream drained first.
+    // With events, a word stands for its event (the sends, then each reader's takes), and the host's order of begin, sent, take and taken makes the event's last record the count waited for.
+    void wait_for(GpuBackend<Api>& on, uint64_t* word, uint64_t value) {
+        if (!events_) on.hold_wait(word, value);
+        else on.hold_wait_peer(event_of(word));
+    }
+    void write(GpuBackend<Api>& on, uint64_t* word, uint64_t value) {
+        if (!events_) on.hold_write(word, value);
+        else on.hold_record(event_of(word));
+    }
+    typename Api::Event event_of(const uint64_t* word) const { return word == words_ ? sent_ : took_[(size_t)(word - words_) - 1]; }
+    static void make_event(GpuBackend<Api>& on, typename Api::Event& e) {
+        Api::check(Api::set_device(on.dev_.index), "set_device");
+        Api::check(Api::event_create(&e, false), "event_create");
+    }
+    void drop_events() noexcept {
+        if (sent_) (void)Api::event_destroy(sent_);
+        for (typename Api::Event e : took_)
+            if (e) (void)Api::event_destroy(e);
+    }
+    // The counters and events outlive every operation queued on them, each side's stream drained first.
     void release() noexcept {
         for (GpuBackend<Api>* b : readers_)
             if (b) b->sync();
         sender_.sync();
+        drop_events();
     }
     GpuBackend<Api>& sender_;
     std::vector<GpuBackend<Api>*> readers_;   // per reader, null for one this handoff does not serve
@@ -1498,10 +1529,12 @@ private:
     std::vector<uint64_t> counts_;   // per reader, its takes so far, written on its thread before the sender's next begin reads it
     std::vector<uint64_t> waited_;   // per reader, the send its stream last waited for
     std::atomic<uint64_t> sends_{0};   // sent calls so far, read on the readers' threads
+    const bool events_ = !Api::crossing_words;   // read once, so a handoff keeps one kind of mark
+    typename Api::Event sent_{};   // with events: recorded on the sender's device after each send
+    std::vector<typename Api::Event> took_;   // with events: per reader, recorded on its device after each take
 };
 
-// Every reader of this backend is served, since it copies from the sender's host memory and needs no peer access, where stream word waits hold another device's stream.
-// Where they do not (Api::crossing_words, HIP and CUDA on Windows) none is, and the crossings go through the host.
+// Every reader of this backend is served, since it copies from the sender's host memory and needs no peer access; where stream word waits do not hold another device's stream (Api::crossing_words) the handoff orders by events.
 template <class Api>
 std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& readers) {
     std::vector<GpuBackend<Api>*> to;
@@ -1511,7 +1544,7 @@ std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& r
         to.push_back(r);
         any = any || r;
     }
-    if (!any || !Api::crossing_words) return nullptr;
+    if (!any) return nullptr;
     return std::make_unique<GpuHandoff<Api>>(*this, std::move(to));
 }
 

@@ -3251,7 +3251,7 @@ void member_order_followed() {
     ++checked;
 }
 
-// Stage rounds (docs/MULTI-DEVICE.md): the rule gives a pair served on the devices max(1, least layers / kRunLayers) rounds and a pair crossing through the host one, and an asked count overrides it.
+// Stage rounds (docs/MULTI-DEVICE.md): the rule gives a pair served on the devices by counters max(1, least layers / kRunLayers) rounds and a pair crossing by events or through the host one, and an asked count overrides it.
 // Placed at 3 and 4 rounds on two CPUs, recording on the caller's thread and, playing devices, on the stages' own, every prompt and decode row is one device's to the bit.
 void stage_rounds() {
     const int K = infer::kRunLayers;
@@ -3267,7 +3267,11 @@ void stage_rounds() {
     };
     const infer::LayerSplit on_devices = infer::split_layers(fp, pair(true), 2), on_host = infer::split_layers(fp, pair(false), 2);
     const infer::LayerSplit asked = infer::split_layers(fp, pair(false), 2, {}, std::nullopt, 1, std::nullopt, 0, 3);
-    require(on_devices.rounds == 2 && on_host.rounds == 1 && asked.rounds == 3, "the stage rounds rule: a served pair of 2 * kRunLayers layers each not in two rounds, a host pair not in one, or an asked count not taken");
+    auto evented = pair(true);
+    evented[1].events = true;
+    const infer::LayerSplit by_events = infer::split_layers(fp, evented, 2), asked_events = infer::split_layers(fp, evented, 2, {}, std::nullopt, 1, std::nullopt, 0, 3);
+    require(on_devices.rounds == 2 && on_host.rounds == 1 && asked.rounds == 3 && by_events.rounds == 1 && asked_events.rounds == 3,
+            "the stage rounds rule: a pair served by counters of 2 * kRunLayers layers each not in two rounds, a host pair or one device's events not in one, or an asked count not taken");
     // A split that does not run one sequence alone (a server, a batched bench) takes one round; one sequence keeps the rule (server_rounds holds which requests are which).
     auto groups = pair(true);
     for (auto& g : groups) g.collective_per_row = 64;
@@ -3395,22 +3399,28 @@ void host_ffn_balances_on_card() {
 
 void server_rounds() {
     struct Served : backend::Handoff {
+        bool events = false;
+        explicit Served(bool e) : events(e) {}
         bool serves(size_t) const override { return true; }
+        bool by_events() const override { return events; }
         void begin() override {}
         void sent() override {}
         void take(size_t, backend::Buffer&, size_t, const backend::Buffer&, size_t, size_t) override {}
         void taken(size_t) override {}
     };
     struct ServedDevice : SizedDevice {
-        std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(); }
+        bool events = false;
+        std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(events); }
         bool caches_experts() override { return true; }
     };
     const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true), moe = tiny_qwen_moe(4 * infer::kRunLayers, 2 * 128, true);
     const infer::ModelWeights views = infer::gguf_weights(weights), moe_views = infer::gguf_weights(moe);
-    const auto rounds = [&](size_t slots, size_t sequences, size_t asked, int cpu_moe = 0, size_t expert_cache = 0) {
+    bool event_crossings = false;
+    const auto rounds = [&](size_t slots, size_t sequences, size_t asked, int cpu_moe = 0, size_t expert_cache = 0, bool events = false) {
         std::vector<backend::BackendPtr> two;
         for (int i = 0; i < 2; ++i) {
             auto d = std::make_shared<ServedDevice>();
+            d->events = events;
             d->room = size_t(1) << 30;
             d->set_threads(1);
             two.push_back(d);
@@ -3424,6 +3434,7 @@ void server_rounds() {
         request.cpu_moe = cpu_moe;
         request.expert_cache = expert_cache;
         const infer::PlannedModel planned = infer::plan_placement(cpu_moe ? moe_views : views, std::move(two), request, infer::ModelOptions{}, {}, false, std::nullopt);
+        event_crossings = planned.placement.event_crossings;
         const std::vector<int>& at = planned.placement.mixer_device;
         size_t runs = at.empty() ? 0 : 1;
         for (size_t l = 1; l < at.size(); ++l) runs += at[l] != at[l - 1];
@@ -3434,6 +3445,9 @@ void server_rounds() {
     require(rounds(3, 1, 0) == 1 && rounds(1, 1, 0) == 1, "a server of --max-seqs 1 with passes in flight placed in more than one round a device");
     require(rounds(3, 16, 0) == 1, "a server of 16 requests placed in more than one round a device");
     require(rounds(3, 1, 2) == 2, "an asked count of rounds not taken beside a server's passes in flight");
+    // Devices whose handoffs order by events give one sequence one round and its crossings by events, and a server or a batched bench its crossings through the host.
+    require(rounds(0, 1, 0, 0, 0, true) == 1 && event_crossings, "one sequence over devices whose handoffs order by events not in one round with its crossings by events");
+    require(rounds(3, 4, 0, 0, 0, true) == 1 && !event_crossings && rounds(0, 4, 0, 0, 0, true) == 1 && !event_crossings, "a server's or a batched bench's crossings taken by events");
     // A layer whose experts run on the host crosses through it inside the layer, so one sequence takes one round there as a server does, and an asked count is still taken.
     require(rounds(0, 0, 0, 1) == 1 && rounds(0, 1, 0, -1) == 1, "one sequence whose layers' experts run on the host placed in more than one round a device");
     require(rounds(0, 0, 2, 1) == 2, "an asked count of rounds not taken beside experts on the host");

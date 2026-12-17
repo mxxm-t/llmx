@@ -134,6 +134,8 @@ struct QueueCalls {
     std::shared_ptr<backend::Device> device;
     VkBuffer pending[128]{};
     size_t count = 0;
+    VkBuffer gone[128]{};   // destroyed buffers, in order
+    size_t gone_count = 0;
     int premature = 0, allocations = 0, fail_allocation = 0, copies = 0, fail_copy = 0;
     bool fail_after_copy = false, copied = false;
     explicit QueueCalls(backend::VulkanBackend& b) : device(backend::VulkanLifetimeTest::device(b)) {
@@ -151,6 +153,10 @@ struct QueueCalls {
         original.vkDeviceWaitIdle(device->device);
         device->fn = original;
         queue_calls = nullptr;
+    }
+    bool destroyed(VkBuffer b) const {
+        for (size_t i = 0; i < gone_count; ++i) if (gone[i] == b) return true;
+        return false;
     }
     void mark(VkBuffer b) {
         for (size_t i = 0; i < count; ++i) if (pending[i] == b) return;
@@ -175,6 +181,7 @@ struct QueueCalls {
     static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice d, VkBuffer b, const VkAllocationCallbacks* alloc) {
         auto& q = *queue_calls;
         for (size_t i = 0; i < q.count; ++i) if (q.pending[i] == b) ++q.premature;
+        if (q.gone_count < 128) q.gone[q.gone_count++] = b;
         q.original.vkDestroyBuffer(d, b, alloc);
     }
     static VKAPI_ATTR VkResult VKAPI_CALL wait(VkDevice d, const VkSemaphoreWaitInfo* info, uint64_t timeout) {
@@ -695,7 +702,7 @@ int loader_weight_checks() {
 
 int queue_checks() {
     int failures = 0;
-    for (int kind = 0; kind < 8; ++kind) {
+    for (int kind = 0; kind < 9; ++kind) {
         auto base = backend::make_vulkan_backend(0);
         auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
         QueueCalls q(b);
@@ -735,6 +742,22 @@ int queue_checks() {
             { auto dropped = b.adopt(bytes.data(), bytes.size()); }
             exercised = q.count >= 2;
             b.sync();
+        } else if (kind == 8) {
+            // Buffers a recorded copy reads, dropped before its submission and before it retires, outlive the copy and go once it has (issue 1160).
+            auto dst = b.alloc(256, backend::Memory::device);
+            auto recorded = b.alloc(256, backend::Memory::device);
+            auto submitted = b.alloc(256, backend::Memory::device);
+            b.sync();
+            q.gone_count = 0;
+            const VkBuffer held[2] = {backend::as_vulkan(*recorded).handle(), backend::as_vulkan(*submitted).handle()};
+            b.copy(*dst, 0, *submitted, 0, 256);
+            b.submit();
+            submitted.reset();
+            b.copy(*dst, 0, *recorded, 0, 256);
+            recorded.reset();
+            exercised = q.count >= 2;
+            b.sync();
+            exercised = exercised && q.destroyed(held[0]) && q.destroyed(held[1]);
         } else {
             std::vector<unsigned char> bytes((1 << 20), 0);
             const auto first = backend::VulkanLifetimeTest::args(b, bytes.data(), bytes.size() - 16);
@@ -758,7 +781,7 @@ int queue_checks() {
                   << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
     }
-    std::cout << "vulkan queue ownership: 8 cases, " << failures << " failures (transfers intercepted)\n";
+    std::cout << "vulkan queue ownership: 9 cases, " << failures << " failures (transfers intercepted)\n";
     return failures ? 1 : 0;
 }
 }

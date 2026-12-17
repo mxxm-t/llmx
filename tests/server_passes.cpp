@@ -1828,6 +1828,18 @@ void service_by_hand() {
                     require(infer::prompt_slice(rows - left, left, S, unpriced_lines, cap) == old, "an unpriced lone prompt's slices were not lone_slice's");
                     left -= old;
                 }
+    // Where a pass reads streamed experts every slice reads its picked experts again, so the cut without prices takes the fewest slices of at most the cap, cut equal, in the scheduler as in prompt_slice.
+    for (size_t S = 2; S <= 5; ++S)
+        for (size_t cap : {64, 256, 2048})
+            for (size_t rows : {1, 127, 300, 2048, 5000, 17002})
+                for (size_t left = rows; left;) {
+                    const size_t n = (left + cap - 1) / cap, equal = (left + n - 1) / n;
+                    require(infer::prompt_slice(rows - left, left, S, unpriced_lines, cap, {}, std::numeric_limits<double>::infinity(), true) == equal &&
+                                server::next_slice(rows - left, left, S, unpriced_lines, cap, {}, true, false, false, server::kMaxStepGapMs, true) == equal &&
+                                server::next_slice(rows - left, left, S, unpriced_lines, cap, {}, true, true, false, server::kMaxStepGapMs, true) == equal,
+                            "a prompt reading streamed experts was not cut into the fewest equal slices without prices");
+                    left -= equal;
+                }
     {
         uint64_t seed = 7;
         const auto next = [&] { return (seed = seed * 6364136223846793005ull + 1442695040888963407ull) >> 33; };
@@ -2067,6 +2079,11 @@ void service_by_hand() {
         for (size_t at = 0; at < 2 * infer::kBandTokens; at += 512)
             require(infer::prompt_slice(at, 16384 - at, 4, deep_only, 512) == infer::prompt_slice(at, 16384 - at, 4, unpriced_lines, 512), "a band without a line of its own was cut by a deeper band's line");
         require(infer::prompt_slice(8192, 8192, 4, deep_only, 512) < 512, "a band's own line did not cut its slices");
+        // Streamed experts change only the cut without prices: a priced cut follows its lines, and a band without a line takes the streamed cut without prices.
+        const double inf = std::numeric_limits<double>::infinity();
+        require(infer::prompt_slice(0, 2048, 4, even_at, 1024, {}, inf, true) == 293 && infer::prompt_slice(8192, 8192, 4, deep_only, 512, {}, inf, true) == infer::prompt_slice(8192, 8192, 4, deep_only, 512) &&
+                    infer::prompt_slice(0, 16384, 4, deep_only, 512, {}, inf, true) == 512,
+                "streamed experts changed a priced cut, or a band without a line did not take the streamed cut without prices");
     }
     // A slice cost line (infer::fit_line): none before two sizes or for a line without a positive fixed cost and cost a row, the line itself through measures on it, and the weighted least-squares line through measures off it.
     require(!infer::fit_line({{64, 50.0}}) && !infer::fit_line({{64, 50.0}, {64, 60.0}}) && !infer::fit_line({{64, 10.0}, {128, 30.0}}) && !infer::fit_line({{64, 50.0}, {128, 0.0}}) &&
@@ -2124,6 +2141,16 @@ void service_by_hand() {
         // Without prices the second slice is halved, so the first prefill's points already tell each stage's fixed cost from its rows.
         const auto first = p.cut(0, 2048, 4, 512, 0, finish);
         require(finish.empty() && first.size() > 3 && 2 * first[1].second <= first[0].second && first[1].second < first[2].second, "an unpriced cut did not halve its second slice");
+        // A model reading streamed experts takes the fewest equal slices of the cap without prices, its second halved: 17002 rows at 2048 are 9 slices, not the 2S cut's 30 or so.
+        {
+            infer::SlicePeriods streamed;
+            streamed.set_streamed(true);
+            std::vector<double> f;
+            const auto parts = streamed.cut(0, 17002, 4, 2048, 0, f);
+            require(f.empty() && parts.size() == 9 && parts[0].second == 1890 && parts[1].second == 944 &&
+                        std::all_of(parts.begin() + 2, parts.end(), [](const auto& part) { return part.second == 2024; }) && p.cut(0, 17002, 4, 2048, 0, f).size() > 20,
+                    "a prefill reading streamed experts was not cut into the fewest equal slices without prices");
+        }
         const auto [slices, busy] = held(first, truth);
         p.observe(slices, busy, 1000, finish);
         require(same(p.lines(0, 4), truth, 1) && same(p.lines(2, 4), truth, 1) && p.lines(0, 3).empty(),

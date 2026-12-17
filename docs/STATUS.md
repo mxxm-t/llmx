@@ -131,22 +131,6 @@
 - **Gotchas:** quantized files do not reach the row, since their projections are quantized: on the two quantized models `dense_group:4` is live with no takes and the base launches no `llmx_matmul_group_f32` either. Any F32 file on a ROCm or CUDA device does, one row a decode step through `matmul_group` (qwen3.hpp, qwen35.hpp, blocks.hpp), so there `--kernels generic` now runs each projection's own product where it ran the group launch before.
 
 ## Kernel plan F12: the CPU backend joins the plan (2026-12-15, branch kplan/cpu-plan on stack land-20261215c's code head 5cda2b3b4; landed with land-20261216 by fast-forward)
-## Kernel plan: the GPU core's fused step is the row moe_step:0 (2026-12-16, branch kplan/gpu-step on main 441af4713 with PR 1344, issue 1392)
-
-- **Goal:** the GPU core's fused routed step, which runs on 64-lane waves and is built in full only for gfx906 (tests/data/rocm_rows.tsv), is a fast path of the op `moe_step` whose twin is the base's ops (`Backend::moe_step`), so `--kernels generic` runs the unfused step on every backend, as the CPU (PR 1344) and Vulkan (PR 1395) do.
-- **Done:** layer backends, owner the GPU core's plan tables in `backend_core.hpp` (`docs/src/backends-gpu.md`, Kernel selection).
-  `kMoeStepRows` holds row `moe_step:0` (pick `step_fused`, rule `step_blocks`): int8 calls on a 64-lane wave, 256 to 2560 inputs, a feed-forward width of 32 to 640 and 1 to 10 picks; `fused_row` asks it where `fused_step` holds, `moe_step` and `lookup_step` take the fused step only under it, and the step's launches no inner row takes record under it.
-  The plan twin lists the row; `counted_ran` counts a `moe_step` row's inner rows' launches as its own (`kStepInner`).
-- **Checked:** measured on MI50s (gfx906), head built as llmx 0.3.0+g722270c896df (the head differs from it in docs and tests/data/rocm_rows.tsv alone), main 441af4713 and a layout control 4d0c1b47f (main with `rows &&` before the fused step's test in `moe_step`), all three built the same way on the ROCm image for gfx906.
-  backend-rocm plan, step and moe pass on the head; the plan twin prints `moe_step:0: llmx_moe_step_down_q6_k_c2 llmx_moe_step_down_q8_0 llmx_moe_step_route` and takes every inside call, the two-row Q4_K/Q6_K/Q4_K call and the 2560-input corner included; plan fails on the test commit with `moe_step:0: a listed row is the plan's`.
-  Greedy ids equal main on Qwen4-35B-A3B Q8_0 int8 at tensor width 2 and Qwen3.6-35B-A3B Q4_K_M int8 on one card, default with prompts of 2154 and 17449 tokens, and `--kernels generic` with 2154, where the head runs the unfused step and main the fused one.
-  rocm-isa on the all-targets build passes with the rows written again: `moe_step:0` is defined on gfx906 alone, the one target that builds its two down kernels.
-  Timing, 3 rotated rounds, medians in tok/s: Qwen3.6-35B-A3B Q4_K_M bench pp512 / tg128 on one card, main 2407.7 / 147.6, head 2405.1 / 148.2, head generic 2306.3 / 117.9, control 2410.0 / 150.3; Qwen4-35B-A3B Q8_0 tw2 generate after a 519-token prompt, main 2583.6 / 149.6, head 2592.6 / 150.3, head generic 2512.1 / 71.2, control 2592.0 / 150.2; the head is within the control's band of main.
-  On one RTX 3090 backend-cuda of 7dd224994 printed `moe_step:0: not live here` and one FAIL line main 441af4713 lacks (main fails 21, the issue 1295 lines PR 1373 fixes): the unfused step's 2560-input and 640-input products launch two held half-block builds of `rows_half:1` once each, which the plan twin counted as one kernel short; the test commit now counts `rows_half:0` and `rows_half:1` as rows whose call launches one of their builds.
-- **Left:** a CUDA card run of the head with that count (batched with the stack's head once PR 1373 lands), then the landing gates of its stack.
-- **Gotchas:** rebase on main once PR 1344 lands; the row's kernels are the builds the plan twin's steps launch, so a change of those calls changes the list.
-
-## Kernel plan F12: the CPU backend joins the plan (2026-12-15, branch kplan/cpu-plan on stack land-20261215c's code head 5cda2b3b4)
 
 - **Goal:** the CPU's fast paths are kernel plan rows with generic twins, so `--kernels generic` takes effect on the CPU and `take_kernel_paths` names its live rows in `matrix-paths` (kernel plan F12).
 - **Done:** layer backends, owner the CPU plan tables in `cpu_backend.hpp` (`docs/src/backends-cpu.md`, Kernel plan).
@@ -170,15 +154,30 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216).
 - **Gotchas:** the base must have F10's `src/backends/kernel_plan.hpp`; rebase on main once stack land-20261215c lands.
 
-## R9700 backend-rocm test expectations (2026-12-15, branch fix/rocm-wave32-test-names on main 72669f0f1, issue 1149)
+## Kernel plan: the GPU core's fused step is the row moe_step:0 (2026-12-16, branch kplan/gpu-step on main 441af4713 with PR 1344, issue 1392; landed with land-20261216b by fast-forward)
+
+- **Goal:** the GPU core's fused routed step, which runs on 64-lane waves and is built in full only for gfx906 (tests/data/rocm_rows.tsv), is a fast path of the op `moe_step` whose twin is the base's ops (`Backend::moe_step`), so `--kernels generic` runs the unfused step on every backend, as the CPU (PR 1344) and Vulkan (PR 1395) do.
+- **Done:** layer backends, owner the GPU core's plan tables in `backend_core.hpp` (`docs/src/backends-gpu.md`, Kernel selection).
+  `kMoeStepRows` holds row `moe_step:0` (pick `step_fused`, rule `step_blocks`): int8 calls on a 64-lane wave, 256 to 2560 inputs, a feed-forward width of 32 to 640 and 1 to 10 picks; `fused_row` asks it where `fused_step` holds, `moe_step` and `lookup_step` take the fused step only under it, and the step's launches no inner row takes record under it.
+  The plan twin lists the row; `counted_ran` counts a `moe_step` row's inner rows' launches as its own (`kStepInner`).
+- **Checked:** measured on MI50s (gfx906), head built as llmx 0.3.0+g722270c896df (the head differs from it in docs and tests/data/rocm_rows.tsv alone), main 441af4713 and a layout control 4d0c1b47f (main with `rows &&` before the fused step's test in `moe_step`), all three built the same way on the ROCm image for gfx906.
+  backend-rocm plan, step and moe pass on the head; the plan twin prints `moe_step:0: llmx_moe_step_down_q6_k_c2 llmx_moe_step_down_q8_0 llmx_moe_step_route` and takes every inside call, the two-row Q4_K/Q6_K/Q4_K call and the 2560-input corner included; plan fails on the test commit with `moe_step:0: a listed row is the plan's`.
+  Greedy ids equal main on Qwen4-35B-A3B Q8_0 int8 at tensor width 2 and Qwen3.6-35B-A3B Q4_K_M int8 on one card, default with prompts of 2154 and 17449 tokens, and `--kernels generic` with 2154, where the head runs the unfused step and main the fused one.
+  rocm-isa on the all-targets build passes with the rows written again: `moe_step:0` is defined on gfx906 alone, the one target that builds its two down kernels.
+  Timing, 3 rotated rounds, medians in tok/s: Qwen3.6-35B-A3B Q4_K_M bench pp512 / tg128 on one card, main 2407.7 / 147.6, head 2405.1 / 148.2, head generic 2306.3 / 117.9, control 2410.0 / 150.3; Qwen4-35B-A3B Q8_0 tw2 generate after a 519-token prompt, main 2583.6 / 149.6, head 2592.6 / 150.3, head generic 2512.1 / 71.2, control 2592.0 / 150.2; the head is within the control's band of main.
+  On one RTX 3090 backend-cuda of 7dd224994 printed `moe_step:0: not live here` and one FAIL line main 441af4713 lacks (main fails 21, the issue 1295 lines PR 1373 fixes): the unfused step's 2560-input and 640-input products launch two held half-block builds of `rows_half:1` once each, which the plan twin counted as one kernel short; the test commit now counts `rows_half:0` and `rows_half:1` as rows whose call launches one of their builds.
+- **Left:** nothing; on one RTX 3090 backend-cuda of this change rebased on main 2c66173e1 prints the one FAIL line main prints, `rows_pair:4` (issue 1508), and issue 1461 is closed. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
+- **Gotchas:** rebase on main once PR 1344 lands; the row's kernels are the builds the plan twin's steps launch, so a change of those calls changes the list.
+
+## R9700 backend-rocm test expectations (2026-12-15, branch fix/rocm-wave32-test-names on main 72669f0f1, issue 1149; landed with land-20261216b by fast-forward)
 
 - **Goal:** `llmx-backend-rocm-test`'s full run and its `plan`, `inkling2` and `moe` sections pass on a 32-lane gfx12 device under Windows, where they failed on 64-lane and Linux assumptions; tests only.
 - **Done:** `rel_lanes_order` merges a part's lane groups by the wave width; `experts_tile` and the experts of 1 to 33 entries (`tests/moe_checks.hpp`) accept `llmx_q4_k_routed_tile16_mat` alone where `routed_tile:0` takes a 16-bit Q4_K call; `tile_checks`, `sparse_dense_route` and gated attention accept the builds a 32-lane device runs; on Windows the group and sum checks print that they are skipped and `group_refusal` holds the refusal; `tests/twin_checks.hpp` moves two plan calls to shapes a 32-lane device reaches. docs/TESTS.md describes them.
 - **Gates:** measured on two R9700s (gfx1201, Windows, HIP) at this tree with fix/cuda-plan-twins applied over it: `plan`, `inkling2` and `moe` pass, and the full run fails only `handoff round 2 reader 1 reads the rows sent to it`, the product bug of issue 1381 that fix/rocm-windows-handoff fixes; with the first half of this change alone the full run had 14 FAIL lines. No hosted runner has a gfx12 device or Windows HIP, so the R9700 run is the hand check. No product code changes.
-- **Left:** lands after fix/cuda-plan-twins (PR 1373), which holds the plan twins on any unit count and wave width.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gotchas:** a 32-lane wave's shuffle 32 lanes apart doubles a part's sums and weights alike, which the row's quotient cancels exactly, so only the merge order differs from a 64-lane wave.
 
-## Kernel plan row for the relative prompt tile at three heads a block (2026-12-15, branch kplan/rel-tile-g1 on main 72669f0f1)
+## Kernel plan row for the relative prompt tile at three heads a block (2026-12-15, branch kplan/rel-tile-g1 on main 72669f0f1; landed with land-20261216b by fast-forward)
 
 - **Goal:** F7c-1's last `known_findings.txt` line: `llmx_attention_rel_tile_g3` is chosen by a row of a new op `rel_tile`, so `--kernels generic` runs the one-head tile, which gives g3's bits.
 - **Done:** `llmx_attention_rel_tile` is `attention_rel_tile_group` at one head a block (32 rows of 16 lanes, 256 threads, two waves a SIMD), the body g3 builds at three, so a row's sums are the same over both and the old 8-lane REL form of `attention_tile` goes. Row `rel_tile:0` (pick `rel_tile_g3`, a call's width the query heads a kv head serves, 3) owns g3; plan_twins and backend-rocm's inkling2 section hold it to the one-head build's bits, and the `known_findings.txt` line goes. At one head a block the table's three values a thread are read when the step stores them, which keeps that build at 128 VGPRs with no spill on gfx906 (docs/DEVICE-TUNING.md, The relative prompt tile at one head a block from the head-group body).
@@ -194,10 +193,10 @@
   | decode 64 after 16384 | 81.0 [80.4-81.6] | 81.1 [80.9-81.3] (+0.1%) | 80.7 [80.6-80.7] (-0.4%) | 66.0 [65.8-66.3] |
 
   The 16384 prompt deficit is the layout control's too, which runs main's code, so the change is level with main within the layout band; one slice of the change's second 2048 run read 1469.1 and is kept. `--kernels generic` turns off every set kernel, not g3 alone, so its column is not g3's gain. The change lands by fast-forward with the next stack.
-- **Left:** issue 1329, the one-head build's 4 spilled VGPRs on gfx942, which runs only under `--kernels generic` or at a head ratio no shipped model has, unmeasured for want of a gfx942 card.
+- **Left:** issue 1329, the one-head build's 4 spilled VGPRs on gfx942, which runs only under `--kernels generic` or at a head ratio no shipped model has, unmeasured for want of a gfx942 card. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gotchas:** on one MI50 g3 is 8 to 12% faster than the one-head build at 2048 rows and with a 1024-row window, and 2 to 4% slower at 16384 rows without one (docs/DEVICE-TUNING.md); the row keeps it on every call of three heads a kv head, since 40 of Inkling-2's 48 execution layers attend over that window.
 
-## Exact recovery of PR 988's rel-tile fold cost (2026-12-15, branch perf/rel-fold-quads on kplan/rel-tile-g1 e48719a8b, issue 1261)
+## Exact recovery of PR 988's rel-tile fold cost (2026-12-15, branch perf/rel-fold-quads on kplan/rel-tile-g1 e48719a8b, issue 1261; landed with land-20261216b by fast-forward)
 
 - **Goal:** Issue 1261: win back, without changing a bit, the prompt time PR 988 cost Inkling-2-Mini when it made `llmx_attention_rel_tile_g3` fold each block of 128 keys into the row's output.
 - **Done:** `attention_rel_tile_group` (`kernels/f32.gpu`), the body both `llmx_attention_rel_tile` and `llmx_attention_rel_tile_g3` build, reads and writes a row's output in 16-byte words at each fold and at the final division, in place of 8 scalar loads and stores a row each, with the same operations on each value.
@@ -225,29 +224,29 @@
   Host activity: a monitor beside the run logged the 1-minute load (8.9 to 34.2, median 15.4) and the cards' use every 10 s, but no disk counters, so the host's disk activity during the run is unknown.
   An earlier round on main 72669f0f1, before the rebase, gave +0.65% at 16384 and +0.24% at 512 against a control's -0.23% and +0.0%.
   Remaining landing gates: CPU byte identity against main, the suite on a device and the hosted run, at the stack's head.
-- **Left:** The rest of PR 988's cost stays open on issue 1261: g3 is still 9 to 15% slower than the pre-988 body, and by the two runs' figures (PR 988's 3.8%, this change's 0.83%) about 3% of the 16384-token prompt rate stays lost; the fold itself and the rescales after each block's restart at -inf hold it (DEVICE-TUNING.md, Exact recovery of the rel tile's fold).
+- **Left:** The rest of PR 988's cost stays open on issue 1261: g3 is still 9 to 15% slower than the pre-988 body, and by the two runs' figures (PR 988's 3.8%, this change's 0.83%) about 3% of the 16384-token prompt rate stays lost; the fold itself and the rescales after each block's restart at -inf hold it (DEVICE-TUNING.md, Exact recovery of the rel tile's fold). The gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
   Lands by fast-forward in a landing stack.
 - **Gotchas:** The relaxed old order is no way back: with every g3 call on the pre-988 order `backend-rocm` inkling2 fails its frozen bound at 374.76 ulps (bound 256) on main 72669f0f1.
 
-## llmx pull retries a connect or TLS failure after the Hub's redirect (2026-12-16, branch fix/pull-tls-retry on main 2c66173e1; issue 1282)
+## llmx pull retries a connect or TLS failure after the Hub's redirect (2026-12-16, branch fix/pull-tls-retry on main 2c66173e1; issue 1282; landed with land-20261216b by fast-forward)
 
 - **Goal:** one stream's TLS connect error while following the Hub's 302 to its CDN (curl exit 35) no longer fails the whole file; the stream retries it like any transient failure.
 - **Done:** `hub::pull_detail::transient` counts curl exits 5, 6, 7 and 35 as transient before any response or after a 3xx; `tests/hub_pull.cpp` holds exits 7 and 35 with the 302 status to one retry; docs/src/hub.md says what transient means.
-- **Left:** nothing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** hub-pull CTest fails at the test commit and passes with the fix (see the PR); CLI host code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity and the hosted run.
 
-## The server answers a wrong method 405 and refuses a stop of the wrong type (2026-12-16, branch fix/server-method-stop on main 2c66173e1; issues 1165, 1166)
+## The server answers a wrong method 405 and refuses a stop of the wrong type (2026-12-16, branch fix/server-method-stop on main 2c66173e1; issues 1165, 1166; landed with land-20261216b by fast-forward)
 
 - **Goal:** a known path asked with a method it does not take gets 405 with `Allow`, in the path's error shape, rather than 404; a `stop` that is not a text or an array of texts gets 400 rather than running without the stop the client asked for.
 - **Done:** `Api::method_of` names the one method of each path, `handle` answers 405 from it; `stop` is read only as a string or an array of strings, `null` still absent; `check_methods_and_stop` in the server component; docs/API.md.
-- **Left:** nothing here; issue 1167 (the too-many-connections 503 in the path's shape) is the stacked branch fix/server-refuse-shape.
+- **Left:** nothing here; issue 1167 (the too-many-connections 503 in the path's shape) is the stacked branch fix/server-refuse-shape. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** the new server check fails at the test commit and passes with the fix (see the PR); server code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity, the server component on an MI50 and the hosted run.
 
-## tensor-split and drafters skip their sidecar cases without numpy (2026-12-16, branch fix/numpy-skip-dspine on main 2c66173e1; issue 1263)
+## tensor-split and drafters skip their sidecar cases without numpy (2026-12-16, branch fix/numpy-skip-dspine on main 2c66173e1; issue 1263; landed with land-20261216b by fast-forward)
 
 - **Goal:** a suite run where numpy is absent, such as the rig's Vulkan test image, reports the two components' sidecar cases as skipped instead of failing both components with a traceback.
 - **Done:** `fixture_dspine.has_numpy`; `tensor_split.check_drafter` and `drafters.run` skip the cases whose sidecars it draws, with a line, and fail under `--require-tools`; docs/TESTS.md.
-- **Left:** nothing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** both components with numpy blocked (skip lines, rc 0), with numpy (unchanged checks), and with numpy blocked under `--require-tools` (fail); `docs` and `dead-code`. Tests only, so no inference gate.
 
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
@@ -267,12 +266,12 @@
 - **Checked:** measured at 01535dd3f (this commit less this block) on the ROCm image: gpu-core, `backend-rocm twins` and the whole `backend-rocm` pass on two MI50s (renderD130 and renderD131, 0 FAIL), the CUDA build compiles `backend-cuda`, and the MSVC gpu-core builds and passes. A mutant whose `twin_out` writes no producer twin passes every bit check the base had and fails the new ones 110 times (106 in `producer_twins`, 4 in `vec_twin`), the gap the old test left. No source under src/ changes: the all-targets `llmx` differs from the base's (built at ba2c9a821, whose src/ is caacbe80b's) in its 20-byte build id and 12-character revision alone, so greedy ids and timing are the base's by construction and no card timing round was run. dead-code and docs pass.
 - **Gotchas:** a Q4_K or Q6_K tile may make its own twin after a producer of a matching layout, since a producer writes the half sums only after a tiled product that read them, so the witness there asks at most one twin of the product.
 
-## Kernel plan row for the held walk's sum (2026-12-15, branch kplan/push-rows on main 441af4713)
+## Kernel plan row for the held walk's sum (2026-12-15, branch kplan/push-rows on main 441af4713; landed with land-20261216b by fast-forward)
 
 - **Goal:** F7a item 3 (#1275): the held builds that push a tensor group's sum, `llmx_q8_0_half8_1h{2..9}{p,w}`, are chosen by a row of the kernel plan, so `--kernels generic` runs the product and the sum apart and the record of the paths names the row.
 - **Done:** the pushing builds `llmx_q8_0_half8_1h{2..9}p` were reached by no model and are removed. `push_rows` pushed without the take only for a lane's sum or one from a later partial row, which no held product of one column precedes, and there it compared the launch's rows with the partial's start rather than the sum's first row, so a lane's sum of the second row after a held product of the first sent the first row's values (gpu-core witnesses it on the base). The collective now arms the push only for a one-shot on the member's own stream from its first partial row, which the walk takes. One new op `rows_push` and its row `rows_push:0` (pick `q8_held_walk`, 64-lane waves, int8, widths 1025 to `kHeldSpans` x 1024, columns the members from 2) hold the walking builds `llmx_q8_0_half8_1h{2..9}w`; `push_rows` asks it, returns whether the walk took the sum, and moves the held row's call and launch in the record to the walk's row. Main's held walk change (7e1d79e99) already stores a walk's own rows in its own slot and removed the pushed flag, its memory and `GroupTail.pushed`, but kept the pushing builds and the `takes == 0` path; this change removes those. `GroupTail.takes` stays, always 1: without it the struct has 4 bytes of padding, and its bytes key a graph run, so the walk's code is unchanged and its `!t.takes` test, never taken, stays with it (#1288, closed). fast_paths lists the row, held by backend-rocm `held_push`, plan_twins runs its one-backend held product, tests/data/kernel_ops.txt names the op and pick and drops the `{p,w}` form line, its known_findings line goes, docs/KERNELS.md is regenerated, and tests/data/rocm_rows.tsv gains the row and loses the pushing builds.
 - **Checked:** measured at 3ed77c7df on main 441af4713, built as llmx 0.3.0+g3ed77c7dfb47 (the head differs from it in this block alone) on the ROCm image for all targets, with Vulkan and with CUDA, against main 441af4713 (llmx 0.3.0+g441af47132af) and a layout control f14bb9f24, main with a dead check in `push_rows`. CTest ROCm passes 115 of 115 on four MI50s, backend-rocm's `collective` passes with three cards visible, so `held_push` runs over three and four members, and the test commit 5242d01a3 fails gpu-core and `collective` in the new cases alone (8 and 204). rocm-isa passes on every target with the record as committed, and `--write` from the same build gives the same file, so the record differs from main's in this change's lines alone: the row, the walk's 8 size lines and the 8 removed pushing builds. The size drift the first base showed (`llmx_expert_look` gfx906 213 against 189, `llmx_hc_entry` on 32-lane targets 64 against 1) was that base's record, which PR 1274's change carried from before main's rewrite 6a4c0eb47; main's record has the build's sizes, and no kernel or compiler changed (#1362). The walk's code in its 112 symbols is main's on every target and module. On Qwen3.6-27B Q8_0 at int8 over four MI50s at tensor width 4, a plain 512-token bench records `rows_push:0` taking 15372 to 16002 launches a member as `llmx_q8_0_half8_1h2w` and `_1h5w`, no `1h*p` build, and no `rows_push` row under `--kernels generic`, where main records the same launches under `rows_half:0`; greedy ids equal main's under the default and `--kernels generic`. Timing on that model and placement in 3 rounds rotated, medians in tok/s, main / control / change: pp512 1348.8 / 1348.9 / 1347.5 (-0.10%), tg64 81.50 / 81.40 / 81.29 (-0.26%), pp16384 1304.2 / 1303.2 / 1302.9 (-0.10%), tg32 after 16384 78.55 / 78.58 / 78.65 (+0.13%), level with main, as the control moved tg64 by -0.12%; rig load ran 22 to 46 in every arm. The MSVC gpu-core builds and passes. The gates of the earlier bases are in PR 1290's comments 7987 and 8201.
-- **Left:** nothing in this branch. A run under `--profile` holds no launches, so the walk never arms there and the witness reads a plain run's `matrix-paths` record (#1363, closed).
+- **Left:** nothing in this branch. A run under `--profile` holds no launches, so the walk never arms there and the witness reads a plain run's `matrix-paths` record (#1363, closed). The gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gotchas:** `held_push_members` and the one-shot over peer writes stay the collective's conditions, outside the row, so a fake device's profile must set `held_push_members` for the walk to arm; under `--kernels generic` the held row is off, so the push never arms.
 
 ## Kernel plan rows for the Q8_0 pair and list launches (2026-12-15, branch kplan/rows-pair on kplan/producer-tests fd42ecb28; landed with land-20261215c by fast-forward)
@@ -3629,6 +3628,57 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261216b (2026-12-16, 16 commits on main 2c66173e1, lands by fast-forward)
+
+**What lands.** In order, each in its block above: the kernel plan row `rows_push:0` for the held walk's sum (PR 1290, issue 1275), the R9700 backend-rocm test expectations (PR 1393, issue 1149), the kernel plan row `rel_tile:0` for the relative prompt tile at three heads a block (PR 1317), the exact recovery of part of PR 988's rel-tile fold cost (PR 1412, issue 1261), the GPU core's fused step as the row `moe_step:0` (PR 1460, issue 1392), `llmx pull` retrying a connect or TLS failure after the Hub's redirect (PR 1462, issue 1282), the server's 405 for a wrong method and 400 for a stop of the wrong type (PR 1463, issues 1165 and 1166), `tensor-split` and `drafters` skipping their sidecar cases without numpy (PR 1464, issue 1263) and `tools/gen_baseline.py` written in ASCII (PR 1465, issue 1299, no block).
+The 16th commit writes `tests/data/rocm_rows.tsv` from an all-targets ROCm build of the code head 409bdb0ef, since PRs 1290, 1317, 1412 and 1460 add plan rows and change kernels whose sizes it records; `rocm_isa.py` checks the same build against it with no fault.
+This record is a 17th commit of Markdown only.
+
+**What does not land.** PRs 1342 and 1395 (kernel plan F10) go to the next stack.
+
+**Builds.** The code head is 409bdb0ef, and every gate and timing arm ran at it or at the rows commit 914f865f8 over it, which changes only the rows record.
+The timing arms are main's code head 0058cdd6c (M), the code head 409bdb0ef (T) and a layout control, main with an unused function at the end of `backend_core.hpp` and `cpu_backend.hpp` and an unused kernel before the rel tiles in `f32.gpu` (K, ecd05d767), all built the same way for every ROCm target; the Vulkan arms are M and T in the Vulkan build image.
+
+**Gates.** At the rows commit 914f865f8: CTest passes 115 of 115 on ROCm, `rocm-isa` included, and 128 of 128 on Vulkan; `backend-rocm plan` passes, 111 of the 131 rows of the family's bits running with the generic path's bits, 116 rows live, 188 kernels over 286 calls; `moe`, `inkling2`, `collective` on three and on four MI50s and the full `backend-rocm` run pass.
+The suite on ROCm passes as four parts on a card each, and on `vulkan:0` all 57 components pass, `tensor-split` and `drafters` now among them with PR 1464; `server` passes on `vulkan:0`, and `moe` and `server` on two MI50s.
+`server` on `rocm:0` failed once of three runs in `check_paused_prefill`, the race of issue 1155 that main shows at the same rate, and passed the other two.
+The CPU build's CTest passes 99 of 99 and its suite passes but for `server`, which timed out in `check_uncapped` at host load 46 on 44 threads, the known overloaded-host timeout, and passed both reruns alone (805 s and 945 s).
+Greedy ids are identical to main in every gate cell: Qwen3-0.6B, Qwen3-8B and Qwen3.5-9B on ROCm at f16 and int8 with 2048- and 16384-token prompts, Qwen3-0.6B at f16 and f32 on the CPU, Qwen3-0.6B and Qwen3-8B on Vulkan, Qwen3.6-35B-A3B Q4_K_M on one MI50 at int8 by default and under `--kernels generic`, Inkling-2-Mini Q8_0 on one MI50 at int8 and at tensor width 2 at int8 and f16, by default and under `--kernels generic`, Qwen4-35B-A3B Q8_0 at tensor width 2 by default and under `--kernels generic`, and Qwen3.8-27B Q8_0 over four MI50s at tensor widths 2 and 4.
+The rows' witness: by default `matrix-paths` records `rows_push:0` 1830 times on Qwen3.8-27B at tensor width 4, `moe_step:0` 600 times on Qwen4-35B-A3B Q8_0 at tensor width 2 and on Qwen3.6-35B-A3B Q4_K_M on one card, and `rel_tile:0` 96 times on Inkling-2-Mini at tensor width 2, and under `--kernels generic` no row at all.
+On one RTX 3090 `backend-cuda` of PR 1460 rebased on main 2c66173e1 prints the one FAIL line main prints, `rows_pair:4` (issue 1508).
+On one R9700 (gfx1201, Windows, HIP) at 409bdb0ef, `backend-rocm` `inkling2` and `moe` pass, and the full run and `plan` fail only on `rows_pair:4 launches each of its 4 kernels`, main's failure on 32-lane waves, where the row is live but its walk kernels never launch (issue 1508, fixed by PR 1510 in the next stack).
+Over the tree that lands `dead-code` and `docs` pass.
+Hosted run 49984929225 of the rows commit 914f865f8 is the landing gate; this record changes only Markdown over it.
+
+**Windows.** The Windows Vulkan build at 409bdb0ef passes CTest 125 of 126 at three jobs, `vulkan-lifetime` failing on its hold time under load (p99 11.2 ms) and passing alone twice; on the Radeon VII `backend-vulkan` and `vulkan-quantization` pass.
+`server-spec-vulkan` lost the device (`VK_ERROR_DEVICE_LOST`) in 3 of 5 runs on the stack and in 2 of 3 on main's build, interleaved with the stack's, the failure of issue 1160.
+This run did not run the Windows CPU suite or the device runs of `moe`, `server`, `baseline` and `f32`.
+
+**Flags.** llmx adds, renames and removes no flag; with PRs 1290, 1317 and 1460 `--kernels generic` also turns off the rows `rows_push:0`, `rel_tile:0` and `moe_step:0`, as `docs/src/backends-gpu.md` says.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/SERVER.md`, `docs/API.md`, `README.md`, `docs/OPERATING.md`, the `docs/src` pages of the changed files and `CHANGELOG.md`.
+
+**Timing** (measured at 409bdb0ef over main 2c66173e1, whose code head is 0058cdd6c, MI50s, ROCm unless named, `--dtype int8` on ROCm unless named and f16 on Vulkan, main / stack / control rotated on one timing lane with other cards' work going on beside them, tok/s, medians of 3 rounds, 6 where named; the stack arm is T).
+
+| model and cell | devices | pp main / stack | tg main / stack | control pp / tg |
+|---|---|---|---|---|
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1358.10 / 1353.95 (-0.3%) | 88.90 / 88.71 (-0.2%) | 1353.84 / 88.26 |
+| Qwen3.6-35B-A3B Q4_K_M, `bench`, 512 and 128 tokens | one | 2409.05 / 2404.41 (-0.2%) | 148.53 / 151.47 (+2.0%) | 2407.19 / 151.00 |
+| Qwen4-35B-A3B Q8_0, `generate`, 512-token prompt | two, tensor width 2 | 2588.72 / 2590.03 (+0.1%) | 150.01 / 147.81 (-1.5%) | 2593.76 / 147.62 |
+| Qwen4-35B-A3B Q8_0, `generate`, 16384-token prompt | two, tensor width 2 | 3115.85 / 3116.67 (+0.0%) | 138.68 / 138.98 (+0.2%) | 3116.37 / 137.31 |
+| Qwen4-35B-A3B Q4_K_M, `generate`, 512-token prompt | two, tensor width 2 | 2516.20 / 2513.30 (-0.1%) | 132.18 / 131.13 (-0.8%) | 2512.11 / 132.09 |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1076.58 / 1076.52 (-0.0%) | 80.43 / 79.51 (-1.1%) | 1068.25 / 79.94 |
+| Inkling-2-Mini Q8_0 at f16, `bench`, 512 and 64 tokens, 6 rounds | two, tensor width 2 | 1605.33 / 1610.90 (+0.3%) | 93.83 / 93.43 (-0.4%) | 1607.20 / 93.82 |
+| Inkling-2-Mini Q8_0 at f16, `bench`, 16384 and 16 tokens | two, tensor width 2 | 1531.61 / 1623.04 (+6.0%) | 84.83 / 82.90 (-2.3%) | 1645.58 / 83.30 |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, 512 and 128 tokens, 6 rounds | two, tensor width 2 | 1393.33 / 1392.48 (-0.1%) | 112.83 / 111.22 (-1.4%) | not run |
+| Qwen4-35B-A3B Q8_0, `serve`, 4 requests of 512-token prompts and 256 tokens; prompt a request, output in all | two, tensor width 2 | 798.5 / 799.0 (+0.1%) | 234.7 / 236.5 (+0.8%) | 797.0 / 232.7 |
+
+The control moves up to 1.6% (Qwen4 Q8_0 decode) and its single rounds up to 3.6% (Qwen3.8-27B decode) with no executed change, so every cell within that of main is level: no cell of the stack is a loss outside the layout band, and no cell is a gain outside it.
+Inkling-2-Mini's 512-token prompt read -3.8% over the first 3 rounds, one stack round at 1499.8 under host load 30 to 45 against 1580.9 to 1670.1 in the others; 3 more rounds of each arm, interleaved, read 1610.7 to 1611.6 for the stack against 1604.4 to 1606.3 for main, beside one main round of 1543.7 flagged under a busy host, and the 6 rounds' medians are level, so PRs 1317 and 1412, which change the tile that prompt runs, take nothing from it.
+Inkling-2-Mini's 16384-token prompt is noisy in every arm (main 1522.5 to 1679.6, the stack 1536.5 to 1691.9, the control 1626.1 to 1671.3), and its decode after it sits 0.5 points from the control's.
+On Vulkan the stack changes no source the backend runs; of 6 rounds of each arm two (one each) ran under a busy host and are kept, the decode rounds overlap (main 110.4 to 115.2, the stack 108.2 to 114.6), and the forced decode reads 113.22 / 113.10 (-0.1%).
+Serving 4 Qwen4-35B-A3B Q8_0 requests, the 4 replies are the same bytes in every round of every arm.
+No cell gains or loses outside the layout band: the largest stack readings over main are Qwen3.6-35B-A3B decode at +2.0% (control +1.7%) and Inkling-2-Mini's noisy 16384-token prompt at +6.0% (control +7.4%), the largest below it Inkling-2-Mini's decode after that prompt at -2.3% and Qwen4-35B-A3B Q8_0 decode after 512 tokens at -1.5% (control -1.6%).
 
 ## Landing stack land-20261216 (2026-12-16, 25 commits on main 441af4713, lands by fast-forward)
 

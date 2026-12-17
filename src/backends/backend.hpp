@@ -67,6 +67,8 @@ using Ticket = uint64_t;
 class TicketLedger {
 public:
     Ticket last() const noexcept { return last_.load(std::memory_order_acquire); }
+    // The greatest ticket seen retired.
+    Ticket done() const noexcept { return done_.load(std::memory_order_acquire); }
     Ticket take() noexcept { return ++last_; }
     // The last ticket taken, given back by a submission that failed before its work was queued.
     void give_back() noexcept { --last_; }

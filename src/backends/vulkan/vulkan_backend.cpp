@@ -1003,6 +1003,8 @@ public:
             check(fn.vkCreateSemaphore(d.device, &si, nullptr, &copy_timeline_), "vkCreateSemaphore");
         }
         plan_rows();
+        // From here a dropped buffer waits for the work recorded before the drop; the probe's buffers went at once.
+        dev_->watch(&tickets_);
     }
 
     ~VulkanBackend() override {
@@ -1012,6 +1014,8 @@ public:
         // The ring's reader waits on this backend's tickets, so it ends before the device is idle and the queue goes.
         expert_ring_.reset();
         d.fn.vkDeviceWaitIdle(d.device);
+        dev_->watch(nullptr);
+        dev_->free_graves();
         for (auto& p : pending_) p.clear();
         for (auto& a : arena_) a.buffer.reset();
         for (auto& variants : role_free_)
@@ -1372,6 +1376,7 @@ public:
         s.wait_values.swap(wait_values_);
         open_ = false;
         s.ticket = tickets_.take();
+        dev_->recording.store(false, std::memory_order_release);
         lent_.store(true, std::memory_order_relaxed);
         return s;
     }
@@ -1914,6 +1919,7 @@ public:
         if (expert_ring_) expert_ring_->drain();
         // Every slot has retired, so the buffers kept for their work go now rather than when each slot is reopened, as a model given up after a failed build needs (build_fitted).
         if (!open_) for (auto& p : pending_) p.clear();
+        dev_->free_graves();
     }
 
     void read(const Buffer& src_b, size_t off, void* dst, size_t bytes) override;
@@ -3308,6 +3314,7 @@ private:
         if (open_) return ring_[ring_index_];
         waited(host_.slot_ms, ring_ticket_[ring_index_]);
         pending_[ring_index_].clear();
+        dev_->free_graves();
         arena_[ring_index_].used = 0;
         VkCommandBuffer cmd = ring_[ring_index_];
         check(dev_->fn.vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
@@ -3322,6 +3329,7 @@ private:
             dev_->fn.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, busy_pool_, q);
         }
         open_ = true;
+        dev_->recording.store(true, std::memory_order_release);
         // A device with no dispatch left running starts on the first few, rather than waiting while the host records a whole chunk.
         chunk_limit_ = done(dispatched_) ? kFirstChunk : dev_->profile.dispatch_chunk;
         return cmd;
@@ -3511,6 +3519,7 @@ private:
     static constexpr size_t kLargeFrom = (size_t)1 << 20;
     size_t alloc_bytes(size_t bytes) const;
     void probe_memory();
+    std::shared_ptr<VulkanBuffer> make_buffer(size_t bytes, bool host_visible, bool uncached = false);
     size_t small_unit_ = (size_t)2 << 20, large_unit_ = (size_t)2 << 20;
     // Which ids moe_tab_ groups: their location and count, cleared by every routing, by a new buffer (drop_tags) and by any write, copy or dispatch over its ids (forget_written).
     struct GroupTag { VkDescriptorBufferInfo ids{}; size_t entries = 0, n_expert = 0, chunk = 0; };

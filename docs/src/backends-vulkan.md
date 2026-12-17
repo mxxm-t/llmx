@@ -442,6 +442,14 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 - `relaxed_numerics(on)`: sets `relaxed_`, which `matrix_tile` and the routed tile read; on a device whose profile does not set `prefer_matrix` it changes nothing, and the first time it is turned on there it writes one note on stderr.
 - `row_class(extent)`: a generated token is a class of its own; a longer extent's class is which of the profile's crossovers it has reached (the matmul tile of both type families at both row widths, the routed tile of every family and the attention tile) and, once it can take the tile, its split (`split_tiles_of`), so every extent from 449 on is one class.
 
+## Dropped buffers
+
+Ops bind a buffer's raw handle and keep no reference to it, so a buffer dropped while work recorded before the drop is still queued, such as the arena of a context dropped before its pass was read, cannot be freed at once (issue 1160).
+`VulkanBuffer`'s destructor hands its objects to its `Device` (`bury`), which holds them until the ticket covering that work has retired: the last ticket taken, or the next one while a command buffer is open (`Device::recording`).
+The backend frees the retired ones (`free_graves`) when it reopens a ring slot, in `sync` and `memory_available`, and all of them at teardown, after which a drop frees at once, as it does before the constructor ends.
+Where the device is out of memory, `alloc` and `alloc_weight` wait for the last submitted ticket and try once more if that freed any (`make_buffer`).
+This is the GPU backend's `Graves` (`backends-gpu.md`) without a thread of its own, since the Vulkan backend reaches each freeing point on its recording thread.
+
 ## Kernel plan
 
 The backend chooses its specialized kernels by the kernel plan (`docs/src/backends-kernel_plan.md`), with its tables beside `plan_rows` in the class and listed once in `tables`.

@@ -165,6 +165,13 @@
 - **Left:** the hosted run of the head that lands.
 - **Gotchas:** none.
 
+## Vulkan frees a dropped buffer after its queued work (2026-12-17, branch fix/vulkan-dropped-buffers on main 2c66173e1, issue 1160)
+
+- **Goal:** a context dropped before its pass is read no longer frees memory its queued passes read; on the Radeon VII `server-spec-vulkan --flash-only` lost the device 3 of 4 times as is and passed 4 of 4 with each context read before it drops (issue 1160, comment 9598).
+- **Done:** the first commit adds a `vulkan-lifetime` queue case that drops two buffers a recorded copy reads, one submitted and one not, and requires neither destroyed before the copy retires. The fix holds a dropped `VulkanBuffer`'s objects in its `Device` until the ticket covering the work recorded before the drop retires, freed at slot reuse, `sync`, `memory_available` and teardown, with one retry of an allocation the device refused once those are freed (docs/src/backends-vulkan.md, Dropped buffers).
+- **Gates:** on the Radeon VII `vulkan-lifetime` fails on the test commit, two buffers destroyed before the copy retires, and passes twice on the fix, `vulkan-buffer` passes and `server-spec-vulkan --flash-only` passes 4 of 4; `docs` and `dead-code` pass.
+- **Left:** the landing-head gates: CTest and the suite on an MI50, byte identity and one timing round against main.
+- **Gotchas:** the ticket is read after the open flag, since a submission takes its ticket before it clears the flag; a drop before the backend's constructor ends or after its teardown frees at once.
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

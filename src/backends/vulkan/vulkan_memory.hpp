@@ -16,6 +16,7 @@ namespace {
 
 // What the device-local heap can still take: the driver's budget, at most the ceiling the heap stated when it was last full (Device::ceiling), less what is in use; without the budget extension the heap's size, which overstates.
 inline std::optional<size_t> VulkanBackend::memory_available() const {
+    dev_->free_graves();
     const Fn& fn = dev_->fn;
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
     budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
@@ -173,9 +174,21 @@ inline size_t VulkanBackend::resident_bytes(uint32_t type, size_t nin, size_t ro
     return alloc_bytes(bytes) + (product && pads_f32(type, nin) ? alloc_bytes(rows * (nin + kF32Pad) * sizeof(float)) : 0);
 }
 
+// A new buffer; where the device is out of memory, made again once the dropped buffers held for submitted work are freed, which waits for that work.
+inline std::shared_ptr<VulkanBuffer> VulkanBackend::make_buffer(size_t bytes, bool host_visible, bool uncached) {
+    try {
+        return std::make_shared<VulkanBuffer>(dev_, bytes, host_visible, uncached);
+    } catch (const AllocationError&) {
+        if (!dev_->holds_graves()) throw;
+        wait(tickets_.last());
+        if (!dev_->free_graves()) throw;
+        return std::make_shared<VulkanBuffer>(dev_, bytes, host_visible, uncached);
+    }
+}
+
 inline BufferPtr VulkanBackend::alloc(size_t bytes, Memory where) {
     drop_tags();
-    auto b = std::make_shared<VulkanBuffer>(dev_, bytes, where != Memory::device, where == Memory::host_coherent);
+    auto b = make_buffer(bytes, where != Memory::device, where == Memory::host_coherent);
     if (bytes && where == Memory::host_coherent) std::memset(b->mapped(), 0, bytes);
     if (bytes && !b->host_visible()) {
         // Zeroed like every other allocation, in stream order.
@@ -192,7 +205,7 @@ inline BufferPtr VulkanBackend::alloc(size_t bytes, Memory where) {
 // Device-local and not filled, since the caller writes every byte before an op reads it; adopted, so a float tile keeps a padded copy of it as it does of any adopted weight.
 inline BufferPtr VulkanBackend::alloc_weight(size_t bytes) {
     drop_tags();
-    auto b = std::make_shared<VulkanBuffer>(dev_, bytes, false);
+    auto b = make_buffer(bytes, false);
     b->adopted = true;
     return b;
 }

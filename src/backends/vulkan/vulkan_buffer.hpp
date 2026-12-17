@@ -239,7 +239,9 @@ public:
             throw;
         }
     }
-    ~VulkanBuffer() override { release(); }
+    ~VulkanBuffer() override {
+        if (buffer_ || memory_) dev_->bury(buffer_, memory_, mapped_ != nullptr);
+    }
     VulkanBuffer(const VulkanBuffer&) = delete;
     VulkanBuffer& operator=(const VulkanBuffer&) = delete;
 
@@ -257,11 +259,8 @@ public:
     bool host_visible() const { return mapped_ != nullptr; }
 
 private:
-    void release() noexcept {
-        if (mapped_) dev_->fn.vkUnmapMemory(dev_->device, memory_);
-        if (buffer_) dev_->fn.vkDestroyBuffer(dev_->device, buffer_, nullptr);
-        if (memory_) dev_->fn.vkFreeMemory(dev_->device, memory_, nullptr);
-    }
+    // A buffer whose construction failed, which no op has named.
+    void release() noexcept { dev_->free_buffer(buffer_, memory_, mapped_ != nullptr); }
 
     std::shared_ptr<Device> dev_;
     size_t size_ = 0;

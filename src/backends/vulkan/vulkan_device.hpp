@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -341,6 +342,63 @@ struct Device {
         bi.queueFamilyIndexCount = family_count;
         bi.pQueueFamilyIndices = families;
     }
+
+    // A buffer's objects, destroyed at once.
+    void free_buffer(VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
+        if (mapped) fn.vkUnmapMemory(device, memory);
+        if (buffer) fn.vkDestroyBuffer(device, buffer, nullptr);
+        if (memory) fn.vkFreeMemory(device, memory, nullptr);
+    }
+    // A dropped buffer's objects, held while work recorded before the drop may still read them, since ops bind raw handles (docs/src/backends-vulkan.md, Dropped buffers).
+    void bury(VkBuffer buffer, VkDeviceMemory memory, bool mapped) noexcept {
+        {
+            std::lock_guard<std::mutex> lock(graves_m);
+            if (tickets) {
+                // The flag first: a submission takes its ticket before it clears the flag, so a cleared flag is read with that ticket counted.
+                const bool open = recording.load(std::memory_order_acquire);
+                const Ticket after = tickets->last() + (open ? 1 : 0);
+                if (after > tickets->done()) {
+                    try {
+                        graves.push_back({after, buffer, memory, mapped});
+                        return;
+                    } catch (const std::bad_alloc&) {}
+                }
+            }
+        }
+        free_buffer(buffer, memory, mapped);
+    }
+    // Frees the held buffers whose covering ticket has retired, and says whether there were any.
+    bool free_graves() noexcept {
+        std::lock_guard<std::mutex> lock(graves_m);
+        const Ticket done = tickets ? tickets->done() : ~Ticket(0);
+        size_t kept = 0;
+        for (const Grave& g : graves) {
+            if (g.after <= done) free_buffer(g.buffer, g.memory, g.mapped);
+            else graves[kept++] = g;
+        }
+        const bool freed = kept != graves.size();
+        graves.resize(kept);
+        return freed;
+    }
+    bool holds_graves() noexcept {
+        std::lock_guard<std::mutex> lock(graves_m);
+        return !graves.empty();
+    }
+    // The backend's ledger, read by drops from any thread; null before the backend records and once it is idle, so a drop frees at once.
+    void watch(const TicketLedger* ledger) {
+        std::lock_guard<std::mutex> lock(graves_m);
+        tickets = ledger;
+    }
+    std::atomic<bool> recording{false};   // the backend has a command buffer open, whose ticket a drop also waits for
+    struct Grave {
+        Ticket after;   // the ticket whose retirement frees it
+        VkBuffer buffer;
+        VkDeviceMemory memory;
+        bool mapped;
+    };
+    std::mutex graves_m;
+    std::vector<Grave> graves;
+    const TicketLedger* tickets = nullptr;
 
     // Guarded per handle: construction can fail between creating a handle and loading its destroy function.
     ~Device() {

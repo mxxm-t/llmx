@@ -172,6 +172,17 @@
 - **Gates:** on the Radeon VII `vulkan-lifetime` fails on the test commit, two buffers destroyed before the copy retires, and passes twice on the fix, `vulkan-buffer` passes and `server-spec-vulkan --flash-only` passes 4 of 4; `docs` and `dead-code` pass.
 - **Left:** the landing-head gates: CTest and the suite on an MI50, byte identity and one timing round against main.
 - **Gotchas:** the ticket is read after the open flag, since a submission takes its ticket before it clears the flag; a drop before the backend's constructor ends or after its teardown frees at once.
+## mHC sums of squares as wide as the reference's (2026-12-16, branch fix/hc-sum-lanes on main 2c66173e1, issue 1495)
+
+- **Goal:** DeepSeek-V4.1's `hc_coeffs` and `hc_collapse_norm` stay within the reference's own F32 error, which the DeepSeek-V4.1-Flash-1214 gate's Part A found them over in every layer.
+- **Done:** the cause is the sum of squares: `hc_coeffs` summed a row's 20480 squares in one FMA chain and the collapse norm 5120 in one accumulator of 8 lanes, up to 4.5e-5 off in relative terms on the 1214 file's streams against the reference's 1.8e-7.
+  The CPU's `squares_raw<Accs>` sums in Accs accumulators of 8 lanes; the mHC ops take 8 (at most 1.9e-7 off there), `rms_norm_raw` keeps one, so every other model's RMSNorm keeps its bits, and the HIP and CUDA collapse sum in the same order (`cpu_squares<64>`) so they keep the CPU's bits.
+  `deepseek4-ops` `mhc_sums` bounds both ops' sums at 4 F32 units over 256 rows of 4 x 5120; on main's source `hc_coeffs` misses it in 214 rows and the collapse in 1.
+- **Checked** (fix built at f3f5f4e22, main at 2c66173e1, both clean clones in one image; this commit differs from f3f5f4e22 in this block and its message): CTest deepseek4, sensenova, cpu and backend 7 of 7 on the CPU; the HF suite components under unchanged bounds, main against fix: `deepseek4` logits 1.84e-6 and 1.40e-6 of the reference (bound 2e-5, 14x headroom on the fix), its image prompt 1.94e-6 and 1.90e-6 (bound 2.42e-5), `sensenova-loop` 1.92e-6 and 2.25e-6 of HF (bound 2e-5, 8.9x headroom); Qwen3-0.6B f32 and f16 and Qwen3-8B f16 byte-identical to main on the CPU; rocm-isa and backend-rocm on one MI50 pass, the collapse bit for bit against the CPU; Qwen3-0.6B f32 and f16 and Qwen3-8B f16 byte-identical to main on an MI50 under ROCm.
+  The 1214 gate's Part A on the fixed binary's own inputs over blocks 0 to 39, against blocks 0 to 35 before, has rows over its bound in `pre` 32 against 6184, `fin` 19 against 2476, `mid` 2 against 2028 and `out` 3 against 1209, and its fresh raw and tool prompts pass the frozen limits with 1.70x to 3.70x headroom.
+- **Left:** the rows `pre` still has over the bound come from the F32 product of the mixes, whose CPU dot sums 20480 products in one chain of 8 lanes, as the window KV's product does in the KV code flips (issue 1518).
+- **Gotchas:** Engram's and qwen4exp's grouped RMS norm (`group_rms_norm`) keep one accumulator; the device `hc_coeffs` block tree and Vulkan's tree sums were as wide already.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

@@ -1595,22 +1595,40 @@ public:
         }
     }
 
-    void rms_norm_raw(float* dst, const float* src, const float* w, size_t n, float eps) {
-        // Sum of squares (vectorized), then a vectorized weighted scale.
-        __m256 acc = _mm256_setzero_ps();
+    // The sum of n squares in Accs accumulators of 8 lanes, 8 * Accs values a step and the last whole vectors one to each in turn, added in a pairwise tree, then across lanes and the tail in order.
+    // One accumulator is the RMSNorm's order; 8 keep 20480 squares within about the error of an F32 tree sum (docs/src/backends-cpu.md).
+    template <size_t Accs>
+    static float squares_raw(const float* src, size_t n) {
+        static_assert(Accs && !(Accs & (Accs - 1)), "a power of two of accumulators");
+        __m256 acc[Accs];
+        for (size_t a = 0; a < Accs; ++a) acc[a] = _mm256_setzero_ps();
         size_t i = 0;
-        for (; i + 8 <= n; i += 8) {
-            __m256 x = _mm256_loadu_ps(src + i);
-            acc = _mm256_fmadd_ps(x, x, acc);
+        for (; i + 8 * Accs <= n; i += 8 * Accs)
+            for (size_t a = 0; a < Accs; ++a) {
+                const __m256 x = _mm256_loadu_ps(src + i + 8 * a);
+                acc[a] = _mm256_fmadd_ps(x, x, acc[a]);
+            }
+        for (size_t a = 0; i + 8 <= n; i += 8, ++a) {
+            const __m256 x = _mm256_loadu_ps(src + i);
+            acc[a] = _mm256_fmadd_ps(x, x, acc[a]);
         }
-        __m256 h = _mm256_hadd_ps(acc, acc);
+        for (size_t step = 1; step < Accs; step *= 2)
+            for (size_t a = 0; a + step < Accs; a += 2 * step) acc[a] = _mm256_add_ps(acc[a], acc[a + step]);
+        __m256 h = _mm256_hadd_ps(acc[0], acc[0]);
         h = _mm256_hadd_ps(h, h);
         float s = _mm256_cvtss_f32(h);
         s += _mm_cvtss_f32(_mm256_extractf128_ps(h, 1));
         for (; i < n; i++) s = std::fma(src[i], src[i], s);
+        return s;
+    }
+
+    // The sum of squares, then a vectorized weighted scale.
+    template <size_t Accs = 1>
+    void rms_norm_raw(float* dst, const float* src, const float* w, size_t n, float eps) {
+        const float s = squares_raw<Accs>(src, n);
         float r = 1.0f / std::sqrt(s / (float)n + eps);
         __m256 rv = _mm256_set1_ps(r);
-        i = 0;
+        size_t i = 0;
         for (; i + 8 <= n; i += 8) {
             __m256 x = _mm256_loadu_ps(src + i);
             __m256 wv = _mm256_loadu_ps(w + i);
@@ -2009,9 +2027,7 @@ public:
         const float* base = at(base_s);
         spread(rows, [&](size_t r) {
             const float* xr = x + r * width;
-            float squares = 0.0f;
-            for (size_t i = 0; i < width; ++i) squares = std::fma(xr[i], xr[i], squares);
-            const float rs = 1.0f / std::sqrt(squares / float(width) + norm_eps);
+            const float rs = 1.0f / std::sqrt(squares_raw<8>(xr, width) / float(width) + norm_eps);
             const float* m = mixes + r * mix;
             for (size_t k = 0; k < hc; ++k) {
                 pre[r * hc + k] = sigmoid_of(std::fma(m[k] * rs, scale[0], base[k])) + eps;
@@ -2069,7 +2085,7 @@ public:
                 for (size_t k = 1; k < hc; ++k) sum = std::fma(p[k], xr[k * dim + d], sum);
                 u[d] = sum;
             }
-            rms_norm_raw(u, u, w, dim, eps);
+            rms_norm_raw<8>(u, u, w, dim, eps);
         });
     }
 

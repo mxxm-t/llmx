@@ -7718,32 +7718,38 @@ GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 
-// The sum of squares of n floats as the CPU's rms_norm_raw forms it: eight lanes of multiply-adds over whole groups of eight, their pairs added as two hadds leave them, then the tail's multiply-adds.
-// Every thread of the block receives the sum.
+// The sum of squares of n floats in the CPU's squares_raw<Chains / 8> order: chain c multiply-adds the values at c modulo Chains, then a pairwise tree of the chains' vectors of eight, two hadds and the tail's multiply-adds.
+// Eight chains are rms_norm_raw's order; every thread of the block receives the sum, and lds holds Chains + 1 floats.
+template <unsigned Chains = 8u>
 __device__ float cpu_squares(const float* x, unsigned n, float* lds) {
+    static_assert(Chains >= 8u && !(Chains & (Chains - 1u)), "a power of two of chains, eight or more");
     const unsigned t = threadIdx.x, whole = n / 8u * 8u;
-    if (t < 8u) {
+    if (t < Chains) {
         float a = 0.0f;
         unsigned i = t;
-        for (; i + 120u < whole; i += 128u) {
+        for (; i + 15u * Chains < whole; i += 16u * Chains) {
             float v[16];
 #pragma unroll
-            for (unsigned u = 0; u < 16u; ++u) v[u] = x[i + 8u * u];
+            for (unsigned u = 0; u < 16u; ++u) v[u] = x[i + Chains * u];
 #pragma unroll
             for (unsigned u = 0; u < 16u; ++u) a = fmaf(v[u], v[u], a);
         }
-        for (; i < whole; i += 8u) a = fmaf(x[i], x[i], a);
+        for (; i < whole; i += Chains) a = fmaf(x[i], x[i], a);
         lds[t] = a;
+    }
+    for (unsigned step = 8u; step < Chains; step *= 2u) {
+        __syncthreads();
+        if (t < Chains && t % (2u * step) < 8u) lds[t] += lds[t + step];
     }
     __syncthreads();
     if (t == 0) {
         float s = (lds[0] + lds[1]) + (lds[2] + lds[3]);
         s += (lds[4] + lds[5]) + (lds[6] + lds[7]);
         for (unsigned i = whole; i < n; ++i) s = fmaf(x[i], x[i], s);
-        lds[8] = s;
+        lds[Chains] = s;
     }
     __syncthreads();
-    const float s = lds[8];
+    const float s = lds[Chains];
     __syncthreads();
     return s;
 }
@@ -7837,7 +7843,7 @@ constexpr unsigned kCollapseStage = 8192;
 template <unsigned S, unsigned T>
 __device__ void hc_collapse_row(unsigned long long r, float* __restrict__ dst, const float* __restrict__ x, const float* __restrict__ pre, const float* __restrict__ w, unsigned hc,
                                 unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major) {
-    __shared__ float lds[16], stage[kCollapseStage];
+    __shared__ float lds[65], stage[kCollapseStage];
     const float* xr = x + r * hc * dim;
     const float* p = pre + r * hc;
     float* u = dst + r * dim;
@@ -7865,7 +7871,7 @@ __device__ void hc_collapse_row(unsigned long long r, float* __restrict__ dst, c
     }
     __syncthreads();
     // Each branch names its array, so the staged one reads LDS directly rather than through a generic pointer.
-    const float rs = 1.0f / sqrtf((staged ? cpu_squares(stage, dim, lds) : cpu_squares(u, dim, lds)) / (float)dim + eps);
+    const float rs = 1.0f / sqrtf((staged ? cpu_squares<64u>(stage, dim, lds) : cpu_squares<64u>(u, dim, lds)) / (float)dim + eps);
     if (staged) collapse_scale<S, T>(u, stage, w, rs, dim, r * dim, tq, td, ts, tlevel, tm, major);
     else collapse_scale<S, T>(u, u, w, rs, dim, r * dim, tq, td, ts, tlevel, tm, major);
 }

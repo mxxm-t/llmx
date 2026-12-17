@@ -1801,9 +1801,9 @@ public:
         const size_t width = streams * dim;
         const bool inject = m.inject.data.buffer != nullptr;
         group_rms_norm(m.normed, x, m.norm, rows, streams, dim, eps, runs);
-        // The Q8_0 decode products share their activation and write distinct slots.
-        if (inject && rows == 1 && (!runs.n || runs.runs[0].extent == 1) && dtype == Dtype::f16 &&
-            m.down.type == quant::GGML_TYPE_Q8_0 && m.inject.type == m.down.type) {
+        // Both Q8_0 products read the normalized streams and write distinct slots.
+        if (inject && m.down.type == quant::GGML_TYPE_Q8_0 && m.inject.type == m.down.type &&
+            (dtype == Dtype::int8 || (rows == 1 && dtype == Dtype::f16)) && rows && generated_rows(rows, runs)) {
             matmul_group({{m.down, m.low, low_rank}, {m.inject, m.inject_gates, streams}}, m.normed, width, rows, runs, dtype);
         } else {
             if (inject) unordered(true);
@@ -1933,6 +1933,12 @@ public:
     // The pooled rows of `layer`'s groups each view's rows complete, in view order and each view's groups in order, stored into their blocks as kv_write stores token rows; a row is the storage's pool width.
     virtual void pool_write(size_t /*layer*/, const KVView* /*views*/, size_t /*n_views*/, CSlice /*rows*/) { lacks(Op::pool_write); }
 protected:
+    // Whether every run is a generated row, as a call without runs is when it holds one row.
+    static bool generated_rows(size_t rows, RowRuns runs) {
+        bool generated = runs.n ? true : rows == 1;
+        for (size_t r = 0; r < runs.n; ++r) generated = generated && runs.runs[r].extent == 1;
+        return generated;
+    }
     void record_matrix_path(MatrixPath path) { matrix_paths_.record(path); }
     // group_rms_norm's product of its normed rows, for a backend that runs it as its own call.
     void norm_product(CSlice normed, const NormProduct& into, size_t rows, size_t width, RowRuns runs) {

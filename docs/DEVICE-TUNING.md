@@ -4785,3 +4785,50 @@ ten samples. These are operator times, including submission.
 
 Branching on the denominator instead cost 4.6 percent for injection
 at 512 rows, against 1.8 percent with a constant scale.
+
+## Grouped Q8_0 hyper-connection products
+
+On one MI50 the down and injection matrices of the Flash-Next Q8_0
+draft layer share 10240 inputs and write 320 and four outputs.
+At one INT8 column their two serial launches took 23.04 us against
+14.72 us grouped. At five columns 40.80 became 23.36 us. All eight
+widths matched bit for bit over the real weights and synthetic inputs.
+The two serial controls and two grouped launches rotated for 60 rounds.
+The driver recorded CPU pressure on all 15 samples. A separate repeat
+at one and five columns without pressure gave 22.88 vs 14.56 us and
+40.72 vs 23.20 us. These timings do not include overlap between kernels.
+
+An earlier one-output wave used five live columns for the down product.
+It won in isolation but did not remove the two-output product across
+the pass. Flash-Next Q8_0 adaptive generation on five MI50s went from
+92.89 to 92.38 tokens/s, inside a 0.74 percent baseline spread. Its
+profile check failed because the two-output product still ran on each
+card. That wave is excluded from the grouped change.
+
+Flash-Next Q8_0, ROCm INT8, five MI50s with equal layer shares, file
+lookup, direct loading, MTP with four drafts, 128 input and 64 output
+tokens, five repeats per arm in ABBA order. Both builds had the same
+short projection and expert readers. Only grouping changed on this path.
+
+| Metric | Separate | Grouped | First pair | Reverse pair |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill tokens/s | 640.65 | 638.74 | -0.68% | +0.09% |
+| Forced IDs/s | 61.06 | 62.56 | +2.01% | +2.90% |
+| Adaptive tokens/s | 94.32 | 97.62 | +3.18% | +3.81% |
+| Verify four drafts, ms | 34.915 | 33.603 | -3.32% | -4.19% |
+
+All 64 generated IDs, five verification IDs and draft acceptance counts
+matched. IO pressure exceeded 10 percent in 114 of 129 timing samples.
+The profile lost 96 dispatches per verification pass at every width,
+including 1051 to 955 at five columns.
+
+The original comparison failed its identical graph count check.
+A separate instrumented pair reproduced every count. The ordered
+kernels in each device's graph segments agreed after removing the
+second adjacent Q8_0 projection before SiLU. Shorter command lists
+changed how the backend divided the work into graph runs.
+Across all five adaptive repeats, 3825 eligible runs became 3400.
+Both issued 82 of those directly, accounting for 425 fewer graph
+launches. Forced generation had 10240 versus 8240 eligible runs and
+93 versus 88 direct runs, accounting for 1995 fewer graph launches.
+The rates include this change in graph execution.

@@ -140,6 +140,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Q8_0 down and injection projections (2026-12-16)
+
+- **Goal.** Read the same normalized hyper-connection input once for down and injection on generated INT8 rows.
+- **Done.** Use the existing grouped product for two Q8_0 weights and keep prompt products separate.
+  CPU and ROCm agree with separate products. Vulkan agrees with the stream gate repair from issue 1542.
+  On five MI50s adaptive generation rose from 94.32 to 97.62 tokens/s in the joint build. The original graph count check failed.
+  A trace accounts for every changed graph launch (docs/DEVICE-TUNING.md, Grouped Q8_0 hyper-connection products).
+- **Left.** Check the final build against main and a layout control on ROCm and Vulkan at INT8 and run the applicable device and hosted checks.
+- **Gotchas.** The grouped call is in `Backend::hyper_mix`, so INT8 generated rows take it on every backend. The five-device experiment had the short Q8_0 row readers in both arms, which main does not have. Serial microbenchmarks miss possible graph overlap.
+
 ### Normal outputs of negative stream gates (2026-12-16, issue 1542)
 
 - **Goal.** Keep finite normal results across repeated Vulkan stream gates.

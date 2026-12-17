@@ -293,7 +293,8 @@ Background `prefetch` (`prefetch_checks`) verifies `can_prefetch()` state transi
 `arch-qwen4exp` checks the qwen4exp module's metadata refusals and its exact per-layer n-gram row ids against the pinned HF fixture, end-of-text boundaries and follow-up tokens included, 32 HF rows of a file whose multipliers wrap int64 and five floor-modulo folds of negative int64 values, the refusal of a multiplier or head size no int64 holds and of a head size of 0, and its rotary table at the 16K boundary against 40 cells of original HF.
 It also reads a recurrent array of the target layers alone beside a `block_count` that counts a drafter block, as a file joined to a DFly2 drafter carries it.
 `qwen4exp-graph` checks the per-layer embedding and hyper-connection helpers against intermediate tensors captured from the pinned HF forward pass: the projections, the gate and dilated convolution, the recurrent convolution replay, learned stream mixing and residual injection, sliced state updates included.
-It also compares the grouped Q8_0 decode projections with their separate products at the released model's widths, including the injection output's guards.
+It also compares the grouped Q8_0 down and injection projections with separate products at the released model's widths, including the injection output's guards.
+It checks one F16 decode row and generated INT8 rows from one to nine, 16 and 17.
 It runs on the CPU by default; `llmx-qwen4exp-graph-test --device vulkan:N` or `--device rocm:N` selects a device backend.
 
 `qwen4exp-dfly2` writes a tiny Qwen4Exp target, whose recurrent array names its own layers alone as the real file's does, and a DFly2 drafter file with hashed weights, joins them, prefills 6 tokens and at 6 greedy points checks the 7 draft ids and their logits within 5e-5 of `tests/data/qwen4exp_dfly2.txt`.

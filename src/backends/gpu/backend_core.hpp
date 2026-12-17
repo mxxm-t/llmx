@@ -2475,12 +2475,6 @@ public:
     // llmx_delta_step's limits: K and V heads up to kDeltaHead wide in multiples of 4, rows a view, views a launch and its (view, K head) counters.
     static constexpr size_t kDeltaHead = 128, kDeltaRows = 8, kDeltaViews = 64, kDeltaCounters = 4096;
     static_assert(kConvTaps == 4, "llmx_delta_step's conv takes four taps");
-    // Whether every run is a generated row, as a call without runs is when it holds one row.
-    static bool generated_rows(size_t rows, RowRuns runs) {
-        bool generated = runs.n ? true : rows == 1;
-        for (size_t r = 0; r < runs.n; ++r) generated = generated && runs.runs[r].extent == 1;
-        return generated;
-    }
     // Whether F32 products of `weight` over these rows take each row's one-row bits: no prompt row takes an F32 tile (product, half_product), whose alignment is assumed met.
     bool f32_rows_exact(const WeightView& weight, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
         return prompt_tile(*type_kernels(quant::GGML_TYPE_F32), weight, nullptr, nullptr, nin, rows, runs, dtype) == kKernels || generated_rows(rows, runs);
@@ -2691,8 +2685,7 @@ public:
     void hyper_mix(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low_rank, float eps, RowRuns runs, Dtype dtype) override {
         const bool inj = m.inject.data.buffer != nullptr;
         const size_t width = streams * dim;
-        bool generated = runs.n ? rows > 0 : rows == 1;
-        for (size_t r = 0; r < runs.n; ++r) generated = generated && runs.runs[r].extent == 1;
+        const bool generated = rows && generated_rows(rows, runs);
         // Q8_0 and Q4_K rows mix at int8 alone; the f16 class keeps the chain (docs/src/backends-gpu.md).
         const bool q8 = m.down.type == quant::GGML_TYPE_Q8_0;
         bool fits = dtype == Dtype::int8 && dev_.caps.subgroup_size == 64 && streams && dim % 32 == 0 && low_rank && low_rank % 32 == 0 &&

@@ -1582,6 +1582,54 @@ void lookup_storage_planned() {
                  std::string(infer::lookup_storage_name(short_commit.lookups[0])) + ", " + (short_commit.lookup_why.empty() ? "" : short_commit.lookup_why[0])).c_str());
     }
 
+    // The automatic budget fills what the tables leave only as far as a stated commit room holds it: at the least room that keeps the table in host memory beside the KV floor, the fill stops at the floor.
+    // Every plan here waits for the fixture device's memory to settle (kSettleQuiet reads), so the edge rooms are read from the table's line at a room no split fits, then checked on both sides.
+    {
+        const size_t roomy = size_t(1) << 30;
+        infer::PlacementRequest served = request;
+        served.slots = 3;
+        served.kv_auto = true;
+        const auto with = [&](std::optional<size_t> commit) { return infer::plan_placement(weights, {device}, served, options, candidates, false, roomy, commit); };
+        const auto free = with(std::nullopt);
+        const size_t floor = std::min(free.architecture.context_length, infer::kLookupKvFloor);
+        require(free.lookups[0] == infer::LookupStorage::host && free.options.kv_tokens > floor, "the commit fill fixture's automatic budget did not grow past the floor");
+        // At one byte of room the table goes to its file, and its line gives the commit the split at the floor takes with the table in host memory, then on the device.
+        const auto none = with(1);
+        const std::string mark = "the split takes ";
+        std::vector<size_t> takes;
+        for (size_t at = none.lookup_why.empty() ? std::string::npos : none.lookup_why[0].find(mark); at != std::string::npos; at = none.lookup_why[0].find(mark, at + 1))
+            takes.push_back(size_t(std::stoull(none.lookup_why[0].substr(at + mark.size()))));
+        require(none.lookups[0] == infer::LookupStorage::file && none.options.kv_tokens > floor && takes.size() == 2 && takes[1] < takes[0],
+                ("the commit fill fixture at one byte of room did not name the host's and the device's commit beside an unbounded fill: " +
+                 std::string(infer::lookup_storage_name(none.lookups[0])) + (none.lookup_why.empty() ? std::string() : ", " + none.lookup_why[0])).c_str());
+        const size_t hi = takes[0], fhi = takes[1];
+        const auto least = with(hi);
+        require(least.lookups[0] == infer::LookupStorage::host && least.options.kv_tokens == floor && least.lookup_why.size() == 1 &&
+                    least.lookup_why[0].find("commit room") != std::string::npos,
+                ("the automatic KV budget filled past a commit room that holds the table only beside the floor: " + std::string(infer::lookup_storage_name(least.lookups[0])) + ", " +
+                 std::to_string(least.options.kv_tokens) + " tokens of " + std::to_string(free.options.kv_tokens) + ", floor " + std::to_string(floor) +
+                 (least.lookup_why.empty() ? std::string() : ", " + least.lookup_why[0])).c_str());
+        // A room that holds the filled split, the floor's room and the cache the fill adds, gives the budget the free one has, so the fill neither refuses nor overcounts a room that holds it.
+        const size_t added = (free.options.kv_tokens - floor) * infer::kv_bytes_per_position(free.architecture, free.options) * free.architecture.layers.size();
+        const auto filled = with(hi + added);
+        require(filled.lookups[0] == infer::LookupStorage::host && filled.options.kv_tokens == free.options.kv_tokens,
+                ("a commit room that holds the filled split kept the automatic KV budget short: " + std::to_string(filled.options.kv_tokens) + " tokens of " +
+                 std::to_string(free.options.kv_tokens) + " at " + std::to_string(hi) + " + " + std::to_string(added) + " bytes" +
+                 (filled.lookup_why.empty() ? std::string() : ", " + filled.lookup_why[0])).c_str());
+        // Below the least room for the table in host memory the device takes it, and where the split at the floor still fits the room and the filled one does not, the budget stays at the floor and the table's line says so.
+        const auto below = with(hi - 1);
+        require(below.lookups[0] != infer::LookupStorage::host && below.options.kv_tokens == floor,
+                "the commit fill fixture's table out of host memory did not stay at the floor below the room that holds it there");
+        const auto off_host = with(fhi);
+        require(off_host.lookups[0] != infer::LookupStorage::host && off_host.options.kv_tokens == floor && off_host.lookup_why.size() == 1 &&
+                    off_host.lookup_why[0].find("stays at the floor") != std::string::npos && off_host.lookup_why[0].find("commit room") != std::string::npos,
+                ("a table out of host memory whose filled split the commit room does not hold did not say the automatic KV budget stayed at the floor: " +
+                 std::string(infer::lookup_storage_name(off_host.lookups[0])) + (off_host.lookup_why.empty() ? std::string() : ", " + off_host.lookup_why[0])).c_str());
+        // One byte less holds no split at the floor, so the fill is not held to the room.
+        const auto short_room = with(fhi - 1);
+        require(short_room.options.kv_tokens > floor, "the automatic KV budget stayed at the floor below the least room that holds the split at the floor");
+    }
+
     device->room = size_t(8) << 20;
     const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);
     require(hosted.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} && hosted.options.kv_tokens == resident.architecture.context_length,

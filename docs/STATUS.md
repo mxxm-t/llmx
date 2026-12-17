@@ -369,6 +369,17 @@
   No hosted runner has a Vulkan device, so the wider warm-up is covered by that hand check; the CPU path's warm-up is unchanged and the hosted `server` component covers it.
 - **Gotchas:** RADV caches pipelines under `~/.cache`, so a measurement of first use needs an empty cache directory per run.
 
+## A lone prompt keeps one pass queued (2026-12-17, branch perf/serve-prompt-one-pass on main 2c66173e1, split from PR 1033)
+
+- **Goal:** a request arriving while the server reads a long prompt alone waits for at most two of that prompt's passes, not for all of them.
+- **Done:** `Scheduler::retire` makes a pass that wants no logits wait for the pass retired before it to leave the last stage's device, with one pass in flight always and on a layer split while no request replies (docs/SERVER.md, The round); CTest `server-passes-cpu` (`prompt_queue_bounded`) holds it over one and two devices and fails on main.
+  PR 1033's one round on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2 and `--ubatch 512` (main 55ef9fc28, load average 25 to 40, no timing lane) measured the first token of a 512-token prompt 0.3 s behind one of 8192 tokens at 711 ms against main's 2070, and behind 16384 tokens at 783 against 2111.
+  Gates (ORPH3, ORPH4, ORPH7 on head 09d87f66d over main deb35dcc5): CTest 115/115, the CPU suite and its `server` component, Qwen3-0.6B greedy ids equal main's, and the suite's `server` component on an MI50 pass.
+  Serving on two MI50s at tensor width 2 and int8, medians of 3 rotated rounds against main and a layout control (the same binary with the wait never taken), with greedy ids equal main's in every cell: a 512-token request arriving in the middle of a 16384-token prompt gets its first token 7.5% sooner on Qwen4-35B-A3B Q8_0 (4358 against 4711 ms) and 5.2% sooner on Qwen3.8-27B Q8_0 (15413 against 16250 ms).
+  The cost, accepted as a recorded tradeoff: on Qwen3.8-27B a 16384-token prompt arriving beside one decoding request gets its first token 2.5% later (31249 against 30501 ms, above main in all 3 rounds while the control is level, so the wait causes it); on Qwen4-35B-A3B that cell is level (-0.3%). Issue 1667 removes it.
+- **Left:** issue 1667, the stall-1 cost on Qwen3.8-27B.
+- **Gotchas:** the wait is the scheduler thread's `Backend::wait` on a ticket another thread records; the backend's tickets are safe for that (`TicketLedger`, backend-rocm's cross-thread wait test). The serve chunk default of PR 1033 is not part of this branch.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

@@ -2094,6 +2094,11 @@ private:
             fail_pass(active, k, e.what(), taken);
             return;
         }
+        // A pass without logits retires once recorded, so while its prompt has the devices, or on one pass in flight, this thread waits for the pass before it to leave the last stage.
+        // The devices keep this whole pass queued, and an arrival is seen before the prompt's other passes (docs/SERVER.md, The round).
+        const bool waits = !f.want && (passes_ == 1 || !replying(active));
+        if (waits && before_.backend) before_.backend->wait(before_.sent);
+        before_ = waits ? model_.stage_sent(ctx_, k) : infer::Model::StageSent{};
         model_.end_pass(ctx_, k);
         // A void row of a fed pass leaves the history, which then holds what its request has published, as a pass formed on the host would have left it.
         if (f.fed) {
@@ -3398,6 +3403,7 @@ private:
     double formed_chains_ms_ = 0;         // and its drafters' chains, counted as drafting
     infer::ExecContext ctx_;
     std::vector<Slot> slots_;
+    infer::Model::StageSent before_{};    // the last submission of the pass retired last where it wanted no logits, which the next such retire waits for
     LogitRows logit_rows_;
     const Pools pools_;                        // the model's cache pools, which never change size
     uint64_t formed_ = 0;                      // passes formed, which orders them

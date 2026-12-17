@@ -238,6 +238,9 @@ A failed pass is abandoned in the model (`abort_pass`, which drains every device
 A round the scheduler's own rules cannot go on with, a pass that came out empty with nothing in flight or a pass that found no logits rows, abandons every pass in flight and ends every active request with the error, rather than leave the loop to spin; the oldest request sits a pass out only while a capped request holds room, so with nothing in flight some active request always has rows to add.
 Stopping abandons every pass in flight first and then ends everything, so every pool is left with nothing taken or promised.
 With one pass in flight a round that records a stage before the last one only relays, and the pass's logits are read the round after its last stage, which is the order `Model::forward` runs a pass in.
+A pass that wants no logits, a prompt's before its last, retires once its last stage is recorded, and its retire waits until the pass before it has left that stage's device.
+So a prompt alone keeps the pass that runs and one whole pass behind it on the device, never all of its passes, and an arrival rides the pass formed next, at most two passes after it came; the device is never left without work, since the wait ends with a whole pass queued.
+With several passes in flight the same wait holds while no request replies, so a prompt alone on a layer split has at most its slots in flight and one retired pass on the last device; while some request replies, the pacing and the service rule bound the chunks and nothing waits there, since the wait would hold up the replies' passes.
 
 Prefill of a long prompt is chunked at `ubatch`, so a 16k prompt does not
 stall the decoding requests for a whole pass: they advance one token a

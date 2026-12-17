@@ -1102,6 +1102,27 @@ void experts_checks(const std::string& path) {
             }
         }
     }
+    // A fit with the host alone that falls short of the whole request takes its first reading, since host memory comes back at once and no device memory has to settle (settle, model/place.hpp).
+    // A host that reports no available memory has no limit to fall short of, so the case is skipped there.
+    if (!core::host_memory_available()) {
+        std::cout << "load-progress: skipped the host-only fit that falls short, since this host reports no available memory\n";
+    } else {
+        infer::PlacementRequest request;
+        request.names = {"cpu"};
+        infer::ModelOptions options;
+        options.kv_tokens = size_t(1) << 34;
+        const infer::ModelWeights weights = infer::gguf_weights(source);
+        const auto start = std::chrono::steady_clock::now();
+        bool fell_short = false;
+        try {
+            fell_short = infer::plan_placement(weights, {backend::make_cpu_backend()}, request, options).options.kv_tokens < options.kv_tokens;
+        } catch (const std::exception&) {
+            fell_short = true;
+        }
+        const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        require(fell_short, "a host-only fit of 2^34 KV tokens did not fall short of them");
+        require(waited < 2.0, "a host-only fit that falls short waited for the free memory to settle");
+    }
 }
 
 // A split over two copying devices with a tied head: the embedding reaches the first device and, as the head, the second, each write goes to storage its own device gave, and the logits are those of the model built in memory.

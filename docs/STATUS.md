@@ -106,28 +106,28 @@
 - **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261217).
 - **Gotchas:** a store still opens its lock file and then locks it in two calls, so a sweep landing between them can still take it; that window is two adjacent calls wide, where the one this closes spanned the directory's making, its permissions and the lock.
 
-## cuda-sass lists the spills of the default targets (2026-12-17, branch fix/cuda-sass-default-spills on main deb35dcc5, issue 1157)
+## cuda-sass lists the spills of the default targets (2026-12-17, branch fix/cuda-sass-default-spills on main deb35dcc5, issue 1157; landed with land-20261217b by fast-forward)
 
 - **Goal:** `cuda-sass` passes on a build of the default targets (sm_70 to sm_120), where main fails it on two kernels that spill outside the listed families.
 - **Done:** `tests/cuda_sass.py` lists `llmx_delta_step_split` (8 bytes on sm_120 at its two-block bound of 128) and `llmx_kv_index_select` (4 bytes on sm_80 at 32 registers and on sm_120 at 40), each with its reason, read from ptxas's reports of `f32.gpu` at toolkit 12.9 on main deb35dcc5 (offload 20261217-132449-ISSUES12-sassm2-10203); `llmx_attention_rel_tile`, which spilled 4 bytes on sm_100 at 2c66173e1, spills on no default target since it became `attention_rel_tile_group` (1b210ce21); a build for sm_86 alone passes on main and still does.
 - **Left:** removing the spills needs a card of those targets to time the change; `llmx_kv_index_select`'s local frame is its runtime-indexed score and bin arrays, and the kernel is shared with ROCm.
 - **Gates:** tests only: `cuda-sass` on a default-target build of this branch, failing on main deb35dcc5 with the same toolkit; `docs` and `dead-code`.
 
-## The server's paused-prefill check runs its scenario again on a miss (2026-12-17, branch fix/paused-prefill-retry on main deb35dcc5, issue 1155)
+## The server's paused-prefill check runs its scenario again on a miss (2026-12-17, branch fix/paused-prefill-retry on main deb35dcc5, issue 1155; landed with land-20261217b by fast-forward)
 
 - **Goal:** `check_paused_prefill` of the `server` component stops failing when a host under load sends the long request after the short one has already grown, so its long reply runs with no pause part-way and the check fails though the server is right.
 - **Done:** a run whose long reply succeeds with no pause seen part-way through prefill is a miss, and the scenario runs again on a fresh server, up to 3 times, failing with each miss's health; a failed long reply still fails the check at once, and a run that pauses keeps every check it had.
 - **Left:** a pause the test forces through the scheduler would remove the race; the C++ `server-resume` test forces it on its fixture, and the server has no test-only flag to reach it from the suite. The ROCm hang under load in this check, a full HIP queue, is main's own fault and is not this race.
 - **Gates:** tests only: the `server` component on the CPU and on an MI50, and `docs` and `dead-code`.
 
-## One trait refuses Windows tensor groups and handoffs (2026-12-17, branch fix/windows-crossing-trait on main deb35dcc5, issue 1405)
+## One trait refuses Windows tensor groups and handoffs (2026-12-17, branch fix/windows-crossing-trait on main deb35dcc5, issue 1405; landed with land-20261217b by fast-forward)
 
 - **Goal:** one switch holds the fact that stream word waits do not hold another device's stream: the tensor group refusal (`refuse_windows_group`) was an `#if defined(_WIN32)` for every Api, the handoff refusal the trait `Api::crossing_words`.
 - **Done:** the first commit makes `gpu-core` expect a member order of two fake devices at width 2 to refuse the group exactly where the fake Api's `crossing_words` is false. The fix makes `refuse_windows_group` read `!Api::crossing_words` with its message unchanged, and sets `crossing_words` false for CUDA on Windows, where no run is claimed (docs/CUDA.md), so a CUDA build there keeps refusing groups and now also crosses through the host instead of serving handoffs nobody has run. ROCm keeps its values, so nothing changes for HIP on Windows or Linux.
 - **Gates:** `gpu-core` on Linux (GCC): the test commit fails with the one new FAIL line, the fix passes. `gpu-core` on Windows (MSVC): the same, the test commit failing on that line and the fix passing.
 - **Gotchas:** lifting the group refusal for CUDA on Windows needs the group checks on a CUDA card under Windows first, then `crossing_words` true there.
 
-## The 16-bit Q8_0 pair row on a 32-lane wave (2026-12-16, branch fix/cuda-rows-pair-walks on main deb35dcc5, issue 1508)
+## The 16-bit Q8_0 pair row on a 32-lane wave (2026-12-16, branch fix/cuda-rows-pair-walks on main deb35dcc5, issue 1508; landed with land-20261217b by fast-forward)
 
 - **Goal:** backend-cuda's `plan twins` passes `rows_pair:4` on an RTX 3090 (32-lane warps), where main's fails `rows_pair:4 launches each of its 4 kernels, ran llmx_q8_0_rows16_1_pair` (issue 1508).
 - **Done:** `rows_pair:4` listed the 16-bit build's pair and its three walks' pairs on every wave, but `gpu_shape::walk_passes` gives a walk only to a 64-lane wave, so on a 32-lane card the row was live with three kernels no call can reach.
@@ -138,7 +138,7 @@
 - **Left:** nothing.
 - **Gotchas:** an MI50 cannot show this fault, as it walks; a 32-lane device is the check.
 
-## One owner of the Q8_0 half-block decode and the block sum barrier (2026-12-17, branch refactor/q8-half-owner on main deb35dcc5, issue 1356 steps 1 and 3)
+## One owner of the Q8_0 half-block decode and the block sum barrier (2026-12-17, branch refactor/q8-half-owner on main deb35dcc5, issue 1356 steps 1 and 3; landed with land-20261217b by fast-forward)
 - **Goal:** the Q8_0 half-block lane decode and the block sum tree each have one owner in `kernels/rows.h` (structure review issue 1356).
 - **Done:** `Q8Half`, `q8_half_unpack`, `q8_half_dot`, `q8_half_dot_fma` and `q8_half_fma` in `kernels/rows.h` replace the decode copies of `half_steps`, `half_words` and `half_word_dot`, `q8_0_rows_half`, `q8_0_half_pair`, the hyper-connection mixes (`HcQ8Unpacked`, `hc_q8_dot`, `hc_q8_dot_fma`) and the MoE step rows (`q8_unpacked_dot`, `q8_unpacked_dot_fma`).
   `block_sum<N, LDS>` takes its barrier from `block_barrier<LDS>`, so `hc_block_sum` goes, and the half-wave `q8_half_row` of `kernels/int16.gpu` is `q8_half_wave_row`.
@@ -151,28 +151,28 @@
 - **Left:** step 2 of the issue, the activation twin's rounding as one `twin_code`, changes `llmx_hc_mix_q8c` and `llmx_hc_wide_prep` on gfx90a, gfx942 and gfx950 and is not taken; step 4 waits for the next change of a decoder (issue 1356).
 - **Gotchas:** the order of the source decides the schedule even where the arithmetic is the same: decoding the scale before the word dots, or passing the twin's `int4` by reference, moved instructions in about 40 kernels a target; only the source order of main's sites keeps their code objects.
 
-## Host widening from one owner (2026-12-16, branch struct/load-widening on main deb35dcc5, issue 1353)
+## Host widening from one owner (2026-12-16, branch struct/load-widening on main deb35dcc5, issue 1353; landed with land-20261217b by fast-forward)
 - **Goal:** the F32, F16 and BF16 host widening of the loaders is written once, in `quant/quant.hpp` (structure review issue 1353, finding LOWER-1).
 - **Done:** `quant::to_f32(type, src, dst, n)` widens a contiguous array through the registry's F16 and BF16 decoders and copies F32; `quant::float_at(type, src, i)` widens one value for the readers that permute. `format/weight_scales.hpp`'s `fp8_grid`, `inference/load.hpp`'s 16-bit vectors, `hf_config`'s converted tensors, DeepSeek-V4.1's `source_floats` and Inkling-2's tables call them in place of their own type switches. The CTest `half-weights` holds both to the widening oracle on every finite F16 and BF16 code and to unchanged F32 bits. No output byte changes.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%.
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
-## Strict JSON checks from one owner (2026-12-16, branch struct/strict-json on main deb35dcc5, issue 1353)
+## Strict JSON checks from one owner (2026-12-16, branch struct/strict-json on main deb35dcc5, issue 1353; landed with land-20261217b by fast-forward)
 - **Goal:** the strict JSON checks of the HF file readers are written once, in `core/json.hpp` (structure review issue 1353, finding LOWER-2).
 - **Done:** `jmini::file_text`, `parse_file`, `unique_keys`, `scalar_text` and `one_of` take the copies of `tokenizer/hf_tokenizer.hpp` (`read_text`, `read_json`'s key walk, `text`, the `|` walk of `check`), `model/arch/hf_config.hpp` (`text`, `allowed`, two key walks), `format/safetensors.hpp` (`unique_keys`, the index read) and `inference/directory.hpp` (the config read), with the same messages. A repeated key is now refused before the reader walks the object, so a file with both a repeated key and another fault names the repeated key. The CTest `json` checks the helpers' messages.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%.
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
-## Vulkan frees a dropped buffer after its queued work (2026-12-17, branch fix/vulkan-dropped-buffers on main 2c66173e1, issue 1160)
+## Vulkan frees a dropped buffer after its queued work (2026-12-17, branch fix/vulkan-dropped-buffers on main 2c66173e1, issue 1160; landed with land-20261217b by fast-forward)
 
 - **Goal:** a context dropped before its pass is read no longer frees memory its queued passes read; on the Radeon VII `server-spec-vulkan --flash-only` lost the device 3 of 4 times as is and passed 4 of 4 with each context read before it drops (issue 1160, comment 9598).
 - **Done:** the first commit adds a `vulkan-lifetime` queue case that drops two buffers a recorded copy reads, one submitted and one not, and requires neither destroyed before the copy retires. The fix holds a dropped `VulkanBuffer`'s objects in its `Device` until the ticket covering the work recorded before the drop retires, freed at slot reuse, `sync`, `memory_available` and teardown, with one retry of an allocation the device refused once those are freed (docs/src/backends-vulkan.md, Dropped buffers).
 - **Gates:** on the Radeon VII `vulkan-lifetime` fails on the test commit, two buffers destroyed before the copy retires, and passes twice on the fix, `vulkan-buffer` passes and `server-spec-vulkan --flash-only` passes 4 of 4; `docs` and `dead-code` pass.
-- **Left:** the landing-head gates: CTest and the suite on an MI50, byte identity and one timing round against main.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** the ticket is read after the open flag, since a submission takes its ticket before it clears the flag; a drop before the backend's constructor ends or after its teardown frees at once.
-## Engram gate dot as wide as the reference's (2026-12-17, branch fix/engram-gate-dot on PR 1571's fix/hc-sum-lanes 748b615ec, issue 1572)
+## Engram gate dot as wide as the reference's (2026-12-17, branch fix/engram-gate-dot on PR 1571's fix/hc-sum-lanes 748b615ec, issue 1572; landed with land-20261217b by fast-forward)
 
 - **Goal:** DeepSeek-V4.1's Engram `signed_sqrt_gate` stays within the reference's own F32 error on the CPU, as the 1214 gate's Part A rows ask.
 - **Done:** the gate summed each 5120-wide key and query dot in one FMA chain; `squares_raw<Accs>` becomes `dot_raw<Accs>` (a row's squares are its dot with itself, same bits), and the gate takes `dot_raw<8>`.
@@ -185,7 +185,7 @@
   It lands after PR 1571, on which it depends.
 - **Gotchas:** the device gates sum in a block tree already and are not CPU twins; `stream-ops` compares them to the double reference under the same bound.
 
-## mHC sums of squares as wide as the reference's (2026-12-16, branch fix/hc-sum-lanes on main 2c66173e1, issue 1495)
+## mHC sums of squares as wide as the reference's (2026-12-16, branch fix/hc-sum-lanes on main 2c66173e1, issue 1495; landed with land-20261217b by fast-forward)
 
 - **Goal:** DeepSeek-V4.1's `hc_coeffs` and `hc_collapse_norm` stay within the reference's own F32 error, which the DeepSeek-V4.1-Flash-1214 gate's Part A found them over in every layer.
 - **Done:** the cause is the sum of squares: `hc_coeffs` summed a row's 20480 squares in one FMA chain and the collapse norm 5120 in one accumulator of 8 lanes, up to 4.5e-5 off in relative terms on the 1214 file's streams against the reference's 1.8e-7.
@@ -196,7 +196,7 @@
 - **Left:** the rows `pre` still has over the bound come from the F32 product of the mixes, whose CPU dot sums 20480 products in one chain of 8 lanes, as the window KV's product does in the KV code flips (issue 1518).
 - **Gotchas:** Engram's and qwen4exp's grouped RMS norm (`group_rms_norm`) keep one accumulator; the device `hc_coeffs` block tree and Vulkan's tree sums were as wide already.
 
-## Multi-request draft pricing and chain scheduling (2026-12-17, branch fix/multi-draft-price on main deb35dcc5, issue 1458, issue 1252)
+## Multi-request draft pricing and chain scheduling (2026-12-17, branch fix/multi-draft-price on main deb35dcc5, issue 1458, issue 1252; landed with land-20261217b by fast-forward)
 
 - **Goal:** Fix multi-request draft pricing under- and over-estimation that left `Qwen4-35B-A3B` MTP `copy n=8` bimodal or resting (issue 1458, issue 1252) without regressing `Qwen3.8-27B` DFlash2 or lone-request cells.
 - **Done:** Two commits on main `deb35dcc5`: five failing-first unit tests in `tests/sampler.cpp` (`eeb3413ee`, documented in `docs/TESTS.md`) and the fix (`src/inference/spec.hpp`, `src/server/scheduler.hpp`, `docs/SERVER.md`, `docs/src/inference-spec.md`, `CHANGELOG.md`).
@@ -210,10 +210,10 @@
   - 2xMI50 rotated timing with host activity monitoring (clean detached gfx906 ROCm builds: `main` `llmx 0.3.0+gdeb35dcc5246` sha256 `389863d0ff14da6a`, `ctrl` `llmx 0.3.0+gcc2b593d87ff` sha256 `ab606b82e7350918` with an unused function in `src/inference/spec.hpp`, `cand` `llmx 0.3.0+g1840d8e7c0c8` sha256 `d9c4f8c8e6ae5456`; 0 token ID diffs across every cell):
     - `Qwen4-35B-A3B Q8_0` tw2 + MTP (`--draft-max 2 --lookup-storage host`, 768 tok, 3 rotated rounds, load 20-35): `copy n=8` 419.2 / 422.4 / 435.9 tok/s (`main` / `ctrl` / `cand`, +4.0% vs main, +3.2% vs ctrl; rounds `[435.9, 439.9, 422.4]`, `dr/kp` `[568/561, 3052/2980, 3795/3375]` vs main `[101/91, 63/57, 40/31]`, `ttft_max` 1120 vs 1200 ms); `chat n=1` 140.7 / 143.8 / 146.6 tok/s (+4.2% vs main, +1.9% vs ctrl); `chat n=8` 432.3 / 434.8 / 434.8 tok/s (+0.6% vs main, `ttft_max` 806 vs 863 ms); `copy n=1` 215.6 / 217.7 / 216.9 tok/s (+0.6% vs main).
     - `Qwen3.8-27B Q8_0` tw2 + DFlash2 (`--draft-max 5`): `copy n=4` (512 tok, 6 rotated rounds, load 32-43) 165.4 / 163.8 tok/s (`main` / `cand`, -1.0%, `ttft_max` 1021 vs 916 ms -10.3%; 5/5 clean rounds full-drafting 1661-1675 tok at median 164.6, round 5 `126.0` flagged `cc1plus` by host monitor and retained); `chat n=1` (768 tok, 3 rotated rounds, load 23-47) 66.7 / 67.7 / 65.9 tok/s (-1.2% vs main, `ctrl` +1.6%, `cand` ran under load 34-47 vs `ctrl` 23-34); `chat n=4` 140.8 / 140.9 / 139.4 tok/s (-1.0% vs main); `chat n=8` 206.7 / 210.0 / 203.6 tok/s (-1.5% vs main, `ctrl` +1.6%, decode rate 27.7 vs main 27.6 and ctrl 27.7 tok/s).
-- **Left:** lone-request `plan_single` narrow-width probing and keep-estimate refresh on issue 1458 are handled separately without overlapping these functions; lands by fast-forward after review.
+- **Left:** lone-request `plan_single` narrow-width probing and keep-estimate refresh on issue 1458 are handled separately without overlapping these functions; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** Skipping `f.generated == 0` plain decode samples after prompt completion lowered `plain(4)` by ~1.3 ms right on the early `tr=2` break-even cliff on `Qwen3.8-27B` DFlash2 `copy n=4`, causing 1-in-6 rest flips; keeping `f.generated == 0` samples eliminated the flip across clean rounds.
 
-## A lone request takes its deeper drafts again after a short hard stretch (2026-12-17, branch fix/lone-draft-depth on main deb35dcc5, issue 1458)
+## A lone request takes its deeper drafts again after a short hard stretch (2026-12-17, branch fix/lone-draft-depth on main deb35dcc5, issue 1458; landed with land-20261217b by fast-forward)
 
 - **Goal:** recover the lone-request drafting loss main took with PR 1049 (issue 1458): Qwen3.8-27B with DFlash2 and Qwen4-35B-A3B with MTP, one chat request, decoded slower than main without PR 1049, and Qwen3.8-Flash-Next with MTP from a cold start stopped drafting (issue 1548).
 - **Done:** the cause, read from a traced Qwen4 copy reply: the second draft's chance fell to about 0.25 in the first 16 verifies of a hard opening, the plan then fed one draft, and `Acceptance::keeps` weighed that position with one prior verify, so it rose only by the 0.99 decay, 0.25 to 0.48 over 80 passes, below the 0.6 where a second draft pays.
@@ -235,7 +235,7 @@
 - **Left:** the Flash-Next cold start (issue 1548): main and this change verify 2 drafts in each of the 5 runs, keep none and rest past the 64 tokens, where main without PR 1049 keeps 11 of 18 and 8 of 17 in the first two runs; the cause is not diagnosed. fix/multi-draft-price (several requests, issue 1458's other half) merges with this change without a conflict and `sampler` passes on the merge; the gates of the landing stack.
 - **Gotchas:** the Qwen4 chat 1 loss measured 0.8% in this run, inside the band, where earlier runs measured more; the draft counts of fd and vc vary between rounds, as the policy reads measured pass times.
 
-## Host steps the backends wrote each (2026-12-16, branch refactor/backend-shared-helpers on main 2c66173e1, issue 1355)
+## Host steps the backends wrote each (2026-12-16, branch refactor/backend-shared-helpers on main 2c66173e1, issue 1355; landed with land-20261217b by fast-forward)
 
 - **Goal:** issue 1355 (structure review VULKAN-2, VULKAN-7, VULKAN-13, GPUHOST-8, GPUHOST-9), steps 1 and 4: the host steps the GPU core, Vulkan and the model wrote each have one owner.
 - **Done:** `backend::scale_runs` replaces the five run-scaling loops (`matmul_grouped`, both cached steps, Vulkan's step, qwen4exp's hyper-connection streams); `backend::check_runs` replaces the core's `check_runs` and Vulkan's `validate_runs`; `split_tiles_of` is `device_profile.hpp`'s; `gpu_shape::kGroupExperts` in `kernels/shapes.h` replaces three host constants and `llmx_moe_group`'s histogram size; `AllocationUnits` in `backend.hpp` holds both GPU backends' probe and rounding; the collective's held-sum marking is `mark_held` and `leave_other_groups`, once.
@@ -243,16 +243,16 @@
 - **Gotchas:** `tile_from_for` and `sparse_few_two`/`sparse_few_heads` stay in `device_profile.hpp`: eleven Vulkan tests read the first, and the second serve the GPU core of two products and `tests/deepseek4_checks.hpp`. The GPU core rounds to words before `AllocationUnits::rounded`, Vulkan does not, so the fit's numbers do not move. `AllocationUnits` names its fields `small_unit` and `large_unit`: `small` is a macro under `windows.h` (`rpcndr.h`), which broke the MSVC build of `llmx-prefill-placement-test`.
 - **Gates:** GPU host and model code. Linux Release builds of main 2c66173e1 (a) and this branch (b): at a1f36fe80 the Vulkan build of every target passes CTest 128/128, and `dead-code` and `docs` pass on the rig; at 666721be4, which differs only in the two `AllocationUnits` field names, the ROCm build's code objects equal main's (2 of 2) and the CPU suite passes. On MI50s, `backend-rocm`, `gpu-core` and `backend-vulkan` pass, and the suite on `--device vulkan:0` passes, `drafters` and `tensor-split` rerun with numpy beside the image. Logits of the last 16 positions and 64 greedy tokens equal main's on ROCm (Qwen3-0.6B Q8_0 at f16 and int8, Qwen3-8B Q8_0, Qwen3.6-35B-A3B Q4_K_M, and Qwen4-35B-A3B Q8_0 and Qwen3-8B over two cards at tensor width 2) and on Vulkan (Qwen3-0.6B, Qwen3-8B, Qwen3.5-0.8B, Qwen3.6-35B-A3B, and Qwen4-35B-A3B over two cards), and Vulkan's `--verbose` fit on Qwen3.6-35B-A3B equals main's. Radeon VII on Windows at a1f36fe80: `backend-vulkan` and the `server` and `tensor-split` components pass, ids equal main's, and CTest passes 128 of 129, `server-spec-vulkan` failing with VK_ERROR_DEVICE_LOST as it does on main on that card. Timing on one MI50, Qwen3-8B Q8_0, `bench -p 512 -n 64` medians of 3 rotated rounds: ROCm int8 pp 1350.7 against main's 1348.7 tok/s (+0.1%) and tg 89.83 against 89.82 (0.0%), Vulkan pp 848.9 against 846.6 (+0.3%) and tg 75.82 against 75.91 (-0.1%); a 16384-token ROCm prompt read 710.4 against 695.4 tok/s as the mean of 3 runs (+2.2%) and decoded 41.79 against 40.55, at a host load near 40, so flagged as noisy.
 
-## The KV storage's test-only overloads go (2026-12-16, branch refactor/kv-test-only-overloads on main 2c66173e1, issue 1370 item 1)
+## The KV storage's test-only overloads go (2026-12-16, branch refactor/kv-test-only-overloads on main 2c66173e1, issue 1370 item 1; landed with land-20261217b by fast-forward)
 - **Goal:** product headers hold no function only tests reach (structure review issue 1370).
 - **Done:** the const `k`, `v`, `kraw` and `vraw` of `CpuKVStorage` and `KVSequence`'s move assignment go; `kv-cache` reads the storage it holds mutable, and its ownership case keeps destruction and the move constructor; their five `known_findings.txt` lines go. No product function changes.
-- **Left:** gates: build, CTest `kv-cache`, `dead-code` (with `--linked` in the Vulkan job) and `docs`.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
-## The stage time a ready prompt had moves to the replay (2026-12-16, branch refactor/ready-prompt-attained on main 2c66173e1, issue 1370 item 5)
+## The stage time a ready prompt had moves to the replay (2026-12-16, branch refactor/ready-prompt-attained on main 2c66173e1, issue 1370 item 5; landed with land-20261217b by fast-forward)
 - **Goal:** `server::ReadyPrompt` holds only what the server's share rule reads (structure review issue 1370, review comment on PR 1369).
 - **Done:** `ReadyPrompt::attained_ms`, which the scheduler set to 0 and only the replay's `least_attained` rule read, goes; the replay hands its rule each prompt's stage time beside the views. The served order is unchanged.
-- **Left:** gates: CTest (`server-passes`, `server-cpu`), the CPU suite, Qwen3-0.6B byte identity against main, the `server` component on an MI50, the hosted run.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
@@ -490,11 +490,11 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216b).
 - **Gates:** hub-pull CTest fails at the test commit and passes with the fix (see the PR); CLI host code, so the landing runs CTest, the CPU suite, Qwen3-0.6B byte identity and the hosted run.
 
-## The too-many-connections 503 in the path's error shape (2026-12-16, branch fix/server-refuse-shape on fix/server-method-stop 9d16943e5, PR 1463; issue 1167)
+## The too-many-connections 503 in the path's error shape (2026-12-16, branch fix/server-refuse-shape on fix/server-method-stop 9d16943e5, PR 1463; issue 1167; landed with land-20261217b by fast-forward)
 
 - **Goal:** a client of the compatible routes can read the 503 the server sends a connection past its cap, which came in the native shape for every route because the refusal is made before the request is read.
 - **Done:** `Front::refuse` hands the connection to `http::Lingering::refuse`, which reads the request line off the accept thread for at most `Limits::peek_ms` (100 ms), answers in that path's shape (`Api::compat_shape`), the native one where no line came, then drains as before; a connection the limit closes early, or one still waiting when `Lingering` stops, is answered first; server test, native `http` cases for `Lingering::refuse` (path, silent client, cut and over-long lines, the limit and the stop), docs/API.md, docs/src/server.md, CHANGELOG.md.
-- **Left:** nothing; lands after PR 1463, whose test function sits beside this one in tests/server.py.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gates:** the server component fails on the test commit and passes on the fix; CTest `http` (its new cases also run under the hosted TSan job); `docs` and `dead-code`; CTest `http` and `--only server` pass on Windows (platform socket layer); at the landing head CTest, the CPU suite, Qwen3-0.6B byte identity, the server component on an MI50 and the hosted run (server code).
 
 ## The server answers a wrong method 405 and refuses a stop of the wrong type (2026-12-16, branch fix/server-method-stop on main 2c66173e1; issues 1165, 1166; landed with land-20261216b by fast-forward)
@@ -531,7 +531,7 @@
 - **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261217).
 - **Gates:** the three new tests (session eviction, the hash outside the lock, logins in the hash counted toward the limit) fail on the test commit and pass on the fix; `test_accounts` and `test_server` (44 tests) pass; `docs` and `dead-code`. Tools only, so no inference gate.
 
-## kernel_times accepts a 0 ms launch when the launches' sum is positive (2026-12-16, branch fix/kernel-times-zero on main deb35dcc5; issue 1375)
+## kernel_times accepts a 0 ms launch when the launches' sum is positive (2026-12-16, branch fix/kernel-times-zero on main deb35dcc5; issue 1375; landed with land-20261217b by fast-forward)
 
 - **Goal:** backend-rocm's `kernel_times` check stops failing when the HIP event timer gives 0 ms to the few-microsecond output head, as it did once on the R9700 under Windows.
 - **Done:** `twin_checks::kernel_times` requires each kernel's time to be at least 0 and the sum over the kernels to be positive, except on a coarse reading (`KernelTimes::coarse`, HIP's early stamps under Windows), where it checks the names and counts only: on the R9700 under Windows the F32 product and head summed to -0.435 ms in 1 of 3 runs at 5ec7b7853 (ISSUES13, 2026-12-17), as docs/src/backends-gpu.md (Device times) says such kernels read; docs/TESTS.md.
@@ -539,42 +539,42 @@
 - **Gates:** backend-rocm on an MI50 and on the R9700 under Windows, `timing` alone, repeated; `docs` and `dead-code`. Tests only, so no inference gate.
   `timing` passed 3 of 3 on one MI50 at 46c1ecbce (the reading is not coarse there) and, rebased on main deb35dcc5, 2 of 2 on one R9700 (gfx1201, Windows, HIP), where the full run fails only main's `rows_pair:4` (issue 1508); `docs` and `dead-code` pass at 4d57fc541.
 
-## The disk tier's files from the load (2026-12-16, branch refactor/disk-model-files on refactor/server-prepare, issue 1353)
+## The disk tier's files from the load (2026-12-16, branch refactor/disk-model-files on refactor/server-prepare, issue 1353; landed with land-20261217b by fast-forward)
 - **Goal:** the disk tier takes the model's files from the load instead of dispatching on the path and reading every shard's header again (structure review issue 1353).
 - **Done:** `infer::model_files(path, read)` in `inference/directory.hpp` lists the files from the read the load makes, before `hf_quant`, the architecture's joins and a paired drafter's blocks change the table; `infer::LoadedModel::files` holds them, `server::prepare` hands them to `DiskOptions::files`, and `server::model_files(path)` goes. The identity text is unchanged, so entries a main server wrote are still adopted.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** the list must be taken from the raw read: a directory file whose tensors `hf_quant` or `join_parts` all drop would leave the table's segments, and a joined DFly2 sidecar would enter them, either changing the identity against main.
 
-## CLI/server load path, step 3: the server's start in server/ (2026-12-15, branch refactor/server-prepare on refactor/spec-attach, issue 1347)
+## CLI/server load path, step 3: the server's start in server/ (2026-12-15, branch refactor/server-prepare on refactor/spec-attach, issue 1347; landed with land-20261217b by fast-forward)
 - **Goal:** the checks and defaults of a server's start live in the server, the CLI keeping flags, listener and printing (structure review issue 1347, UPPER-2).
 - **Done:** `server::prepare` in `server/api.hpp` takes the start from the CLI's `serve_loaded`, with `vision_identity`; `server::serve` takes the host cache `prepare` set, the one default. The tensor-group refusals are `infer::tensor_group_refusal` in `inference/load.hpp`, which the CLI throws as a usage error (UPPER-12). No output byte changes.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** the disk tier's default directory is the CLI's (hub paths), passed as a function so it is asked at the same point as before.
 
-## CLI/server load path, step 2: drafting set up in inference (2026-12-15, branch refactor/spec-attach on refactor/load-shape, issue 1347)
+## CLI/server load path, step 2: drafting set up in inference (2026-12-15, branch refactor/spec-attach on refactor/load-shape, issue 1347; landed with land-20261217b by fast-forward)
 - **Goal:** the choice of proposer, the draft model's load and the verify's rows live in inference, the CLI parsing the flags alone (structure review issue 1347, UPPER-3).
 - **Done:** `infer::spec::Drafts` in the new `src/inference/drafts.hpp` holds what `--drafter` and `--draft-max` ask, its mark and logits rows, the load shape of one drafting sequence and `attach`, which picks the embedded drafter or the draft model and refuses a draft model for a server. The CLI keeps `drafts_flag`, `check_drafts` and `attach_drafts`, whose opener loads a draft model with the CLI's display. No output byte changes.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
-- **Left:** step 3 (`server::prepare`).
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** `attach` takes the opener as a function because the draft model's display and its flags (no chat template, automatic lookup storage) are the CLI's.
 
-## CLI/server load path, step 1: the load shape by name (2026-12-15, branch refactor/load-shape on main deb35dcc5, issue 1347)
+## CLI/server load path, step 1: the load shape by name (2026-12-15, branch refactor/load-shape on main deb35dcc5, issue 1347; landed with land-20261217b by fast-forward)
 - **Goal:** the CLI fills what a load holds by name and calls down, holding no load-shape or server rules (AGENTS.md, Principles), as structure review issue 1347 (UPPER-1) asks.
 - **Done:** `infer::LoadShape` and `infer::load_shaped` beside `load_model` take the rows, sequences, marks and drafter rules from the CLI's 21-parameter `open_model`; the CLI's `Open` names its display and devices, and `open_model` makes them before the file is read, as it did. `server::load_shape` in `server/api.hpp` gives `serve` and `bench --seqs` their passes, logits rows, draft rows and marks, the one copy of the pre-load bound the `Scheduler` constructor shrinks from, in place of the CLI's two. `open_model` calls no server function. The unused `history_tokens` parameter is gone, every caller having passed 0. No output byte changes.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture); the `server` component passes on an MI50 over Vulkan; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory).
-- **Left:** steps 2 (`infer::spec` drafting attach) and 3 (`server::prepare`, one host-cache default, one tensor-group check) of issue 1347, each its own branch on this one.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** `serve` and `bench --seqs` count the listed devices before `open_model`, as they did, so a bad `--device` list is still refused before the flags' other refusals.
 
-## The CLI reaches kernel statistics through the Backend (2026-12-15, branch refactor/backend-kernel-stats on main deb35dcc5, issue 1354)
+## The CLI reaches kernel statistics through the Backend (2026-12-15, branch refactor/backend-kernel-stats on main deb35dcc5, issue 1354; landed with land-20261217b by fast-forward)
 - **Goal:** the CLI names no concrete backend; the one Vulkan call it made goes through the Backend interface (structure review issue 1354, UPPER-14).
 - **Done:** `Backend::kernel_statistics`, empty by default, which Vulkan overrides; `vulkan_kernel_statistics` and its cast go, and `main.cpp` no longer includes `backends/vulkan/vulkan_backend.hpp`. `bench --profile` prints the same lines.
 - **Gates:** On main deb35dcc5, Linux Vulkan build (offload, `llmx-build-vk` image): CTest 128/128, the CPU suite 56 PASS and 1 SKIP (`baseline`, no fixture), its `qwen35` component, which timed out a request on the loaded build host, passing 3 of 3 alone; Qwen3-0.6B Q8_0 text, ids, replies and kernel lists equal main's on the CPU and on an MI50 over Vulkan, the files that differ differing only in run-state lines (draft counters, passes recorded ahead, sampling threads, KV tokens and host MiB from free memory). This head's `llmx` is byte-identical to its build on 409bdb0ef, as deb35dcc5 changes no source, so that build's checks carry: timing, Qwen3-0.6B Q8_0 `bench -p 512 -n 128 -r 3` in 3 rotated rounds on one MI50 and its CPU lane with a layout control, is within 0.7% of main on Vulkan and no CPU cell is more than 1% below main, where the control moved cells by up to 1.5%; on the Radeon VII the ids and the `server` component match main's Windows build, and CTest's one failure, `server-spec-vulkan` losing the device in the full run, is main's issue 1160 (it passes alone 5 of 5).
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
-## The automatic KV fill after lookup tables keeps to the commit room (2026-12-16, branch fix/kv-fill-commit-room on main deb35dcc5; issue 1150)
+## The automatic KV fill after lookup tables keeps to the commit room (2026-12-16, branch fix/kv-fill-commit-room on main deb35dcc5; issue 1150; landed with land-20261217b by fast-forward)
 
 - **Goal:** on Windows, where a GPU driver charges device memory to the system commit, an automatic KV budget filled after the lookup tables cannot push a load past the commit limit (error 1450 class).
 - **Done:** `plan_placement`'s fill checks the filled split against the commit room where the split at the floor fitted it, and keeps the floor otherwise, naming the room in every table's `lookup_why`, one read from its file included; placement tests at the least room that holds the table beside the floor, at a room that holds the filled split (the free budget) and at a room that holds the split at the floor alone with the table out of host memory; docs/CLI.md, docs/src/model-place.md, CHANGELOG.md.
@@ -582,7 +582,7 @@
 - **Gates:** placement CTest fails on the test commit and passes on the fix, on Linux and on Windows; `commit_room` is nullopt off Windows, so Linux placement is unchanged by construction; `docs` and `dead-code`.
 - **Gotchas:** every plan of the test's commit case waits about 5 s for the fixture device's memory to settle (kSettleQuiet reads of kSettleWait), so the case reads its edge rooms from the table's line at one byte of room and checks each side, 7 plans in place of the 61 a search took (361 s of placement on Windows against its 240 s limit).
 
-## The host ring's copy helpers are a core::JobThreads (2026-12-16, branch refactor/host-ring-job-threads on main 441af4713, issue 1357)
+## The host ring's copy helpers are a core::JobThreads (2026-12-16, branch refactor/host-ring-job-threads on main 441af4713, issue 1357; landed with land-20261217b by fast-forward)
 
 - **Goal:** The structure review's GPUHOST-6: `HostRing` kept its own helper-thread pool for what `core::JobThreads::run` does for the loader, the scheduler and Vulkan.
 - **Done:** `HostRing` holds a `core::JobThreads(kHostCopyThreads - 1)` and one leader thread; `copy` hands the job's `kHostCopyThreads` equal ranges to `run`, so the leader and its helper take them as they come free, where a fixed range waited for its own thread before. The ranges and their bytes are unchanged.
@@ -592,7 +592,7 @@
   `tools/server_mix_check.py --uncapped` on Qwen3-0.6B Q8_0 on one MI50, 4 rounds rotated, serves its 12 requests together in 328.2 s at the median against main's 329.2 (-0.3%), inter-token p50 3.86 ms against 3.84 and p99 13.95 ms against 14.84, with 0 of 12 requests differing in every run and the greedy ids byte for byte equal to main's in all 4 rounds.
   At this head on main 441af4713, `server_mix_check --uncapped` on one MI50 gives greedy ids byte for byte equal to main's, with 0 of 12 requests differing in either arm.
   The suite on one MI50 per shard (`--gate rocm --device rocm:0`, 4 shards) passes 57 components with every skip listed, and CTest passes 115 of 115 tests on an MI50 from a gfx906-only build, whose `rocm-isa` skips of the 8 targets it did not build are its only gate faults.
-- **Left:** the hosted run of the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** the helpers stay asleep after `stop` until the ring is destroyed, since `JobThreads` stops in its destructor.
 
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
@@ -3023,7 +3023,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   The suite's `server` component on an MI50 (`--device vulkan:0`) passes at 0bf54fa7f, and the timings above were taken there: 0bf54fa7f has this change's `src/` and differs from it only in `tests/server_passes_cpu.cpp`, `docs/TESTS.md` and this file, which neither reaches, so both carry over.
 - **Left:** (1) Only one pass in flight shares; on a layer split, several passes in flight, the prompt still waits `kPromptWaitMs` where no layout fits. (2) A replies' pass alone of `kMaxStepGapMs`, 500 ms, over the stages or more leaves the chunk no budget, so it is not shared and the prompt keeps the 10 s bound there (Qwen3-8B Q8_0 at 2 CPU threads, about 620 ms a token). (3) No suite check times a real 125 to 500 ms pass: none of the hosted runners gives one reliably, so `reply_share` at 150 ms on priced stages covers it. (4) The CUDA FP8 cell of the timing round was skipped and is still to run. This change landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below).
 - **Gotchas:** between 62.5 and 125 ms a token of the replies' pass neither the share nor the out-of-reach rule binds, and the gap's rule decides as before.
-## Share `Model`'s `SlicePeriods` between `Model::prefill` and `server::Scheduler` (2026-12-13, branch feat/slice-periods-owner, rebased 2026-12-17 on main 2c66173e1)
+## Share `Model`'s `SlicePeriods` between `Model::prefill` and `server::Scheduler` (2026-12-13, branch feat/slice-periods-owner, rebased 2026-12-17 on main 2c66173e1; landed with land-20261217b by fast-forward)
 
 - **Goal:** eliminate the duplicate slice price record (`ServiceRecord::chunk_line` / `PriceTable`) for pipelined prompt slicing in `serve` so `Model::prefill` and `server::Scheduler` read and feed the model's one `SlicePeriods` record, with a closed-admission single-request server taking the exact cut `Model::prefill` runs while an open-admission server keeps `kMaxStepGapMs` capping (`next_slice`).
 - **Done:** exposed mutex-guarded `Model::slice_lines`, `Model::slice_cut`, `Model::begin_slice_run`, `Model::observe_slice`, and `Model::calibrate_slices` in `src/model/runtime.hpp` (honoring `partial_cache_` on both paths); added `SliceRun` per-slice observation and `ServiceRecord::finish_slice_run` / `on_slices` in `src/server/service_record.hpp`; routed `Scheduler::slice_rows` through `Model::slice_cut` when alone and uncapped with only its own slices in flight and through `next_slice` over `Model::slice_lines` otherwise (`src/server/scheduler.hpp`); added standalone CTest `slice-parity` (`tests/slice_parity.cpp`, `cmake/tests.cmake`, including mid-prompt observation case 5); updated `docs/SERVER.md`, `docs/src/model-slicing.md`, `docs/src/model-runtime.md`, `docs/src/server.md`, `docs/TESTS.md`, and `CHANGELOG.md`.
@@ -3037,7 +3037,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   | `serve --max-seqs 4 c4` (4 concurrent requests) | 80.9 / 82.3 / 81.7 | +0.94% / -0.71% |
 
 - **Fixed 2026-12-17:** the first form returned a whole ubatch for every slice on a split that is not pipelined, so a slice beside another prompt's rows passed `kMaxStepGapMs` and the whole `server-spec` failed in `unpipelined_slices` (412 rows beside 100 where main reads fewer); such a split has no slice periods in the model, and its slices are priced by each stage's class line again (`ServiceRecord::chunk_line`), as on main.
-- **Left:** full CPU suite, Radeon VII check, and hosted CI at landing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
@@ -4032,6 +4032,59 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261217b (2026-12-17, 36 commits on main 273be7ac9, lands by fast-forward)
+
+**What lands.** In order, each in its block above: `docs/src/backends-gpu.md` lists `kernels/group.h` once (PR 1618, issue 1616); `cuda-sass` lists the two kernels that spill on the default CUDA targets (PR 1583, issue 1157); `kernel_times` takes a 0 ms launch when the launches' sum is positive (PR 1498, issue 1375); `check_paused_prefill` runs its scenario again on a miss (PR 1629, issue 1155); one trait, `Api::crossing_words`, refuses Windows tensor groups and handoffs (PR 1622, issue 1405); `rows_pair:4` on 64-lane waves and `rows_pair:5` for the plain 16-bit Q8_0 pair on 32-lane waves (PR 1510, issue 1508); one owner of the Q8_0 half-block decode and the block sum barrier in `kernels/rows.h` (PR 1615, issue 1356 steps 1 and 3); issue 1347's CLI/server load path, the load shape by name (PR 1376), drafting set up in inference (PR 1377) and the server's start in `server/` (PR 1378), with the disk tier taking the model's files from the load (PR 1418, issue 1353); the CLI reaching kernel statistics through the Backend (PR 1379, issue 1354); host widening (PR 1492) and the strict JSON checks (PR 1493) from one owner each (issue 1353); the automatic KV fill after the lookup tables keeping to the commit room (PR 1470, issue 1150); Vulkan freeing a dropped buffer only after its queued work (PR 1570, issue 1160); the too-many-connections 503 in the path's error shape (PR 1472, issue 1167); DeepSeek-V4.1's mHC sums of squares (PR 1571, issue 1495) and the CPU Engram gate dot (PR 1593, issue 1572) in 8 accumulators of 8 lanes; multi-request draft pricing and chain scheduling (PR 1611) and a lone request's deeper drafts after a short hard stretch (PR 1602, issue 1458); `SlicePeriods` shared between `Model::prefill` and the server's prompt slices (PR 971); and the four of issue 1603: HostRing's copy helpers on `core::JobThreads` (PR 1521), the host steps the backends each wrote with one owner each (PR 1488, issue 1355), the KV storage's test-only overloads gone (PR 1523) and `ReadyPrompt` without `attained_ms` (PR 1525), issue 1370 items 1 and 5.
+PR 1470 left wave 3a on a `placement` CTest time of 345 s; with its test reworked, `placement` takes 75 s on the MI50 machine and 79 s on Windows here, inside the limit of 240 s.
+The four of issue 1603 left wave 3a when the `server` component over two MI50s failed 3 of 12 runs with them; here it passes 8 of 8 runs at the code head, after 8 of 8 at the stack with PR 1557 and 4 of 4 at the stack's first part with PR 1521 alone of the four.
+PRs 1472 and 971 were amended while stacking, after the hosted run of this record's first commit failed two jobs.
+PR 1472 moved the server's front to `refuse`, which left `http::Lingering::add` called only by `tests/http.cpp`, and the linked dead-code check found it; `add` goes, and the test's two cases of it take `refuse` with a 503 answer and no wait for the request line, squashed into PR 1472's commit.
+PR 971's new `slice-parity` failed its case 2 on the UBSan build: `SlicePeriods::calibrate_prefill` adds each prompt's wall time beyond its predicted finish to the fixed costs, within half the least fixed cost, so the cuts the test compares follow the host's speed against the scripted stage times, and the sanitizer's wall time moved the record between the scheduler's last prompt and the next prefill.
+Its exact cases now script stage times in seconds, squashed into PR 971's test commit; with the host made as slow as the slower stage for the scheduler's first two prompts and fast for the third, the earlier test fails case 2 with the hosted run's two cuts in 3 of 3 runs and the amended one passes 3 of 3, and on the UBSan build the amended test passes 10 of 10 runs, 4 of them at once.
+Neither amendment changes code a product binary runs.
+
+**What does not land.** PR 1557 leaves the wave: at the stack with it, the Windows Release build's CTest `server-resume-cache` failed its new case `waiting_holders_pinned` when rerun alone ("blockers did not occupy both seats") after passing in the parallel run 20 minutes earlier, so the case depends on timing; the stack was rebuilt without its commits and every gate below ran at the new head.
+PRs 1486 and 1551 do not stack on main 273be7ac9 without a rebase by their authors: 1486 conflicts in `backend_core.hpp`'s kernel list, and 1551's module list moved to `cmake/vulkan_shaders.cmake` with PR 1514.
+
+This record is a 37th commit of Markdown only.
+
+**Builds.** The code head is d340a238a; it differs from c41c2342e, where the gates below ran unless named, in `tests/http.cpp`, `tests/slice_parity.cpp`, comments and an uncalled member of `src/server/http.hpp`, and docs. An all-targets ROCm build of it writes `tests/data/rocm_rows.tsv` with no change and `rocm_isa.py` checks it with no fault, so the stack has no rows commit.
+The timing arms are main's code head a9d197790 (M), the code head c41c2342e (T) and a layout control, main with an unused function at the end of `backend_core.hpp` and `cpu_backend.hpp` and an unused kernel before the relative tiles in `f32.gpu` (K), all built the same way for every ROCm target; the Vulkan arms are M, T and K in the Vulkan build image.
+
+**Gates.** At d340a238a: CTest passes 116 of 116 on ROCm, `rocm-isa` included, 129 of 129 on Vulkan and 100 of 100 on the CPU; the CPU suite passes; `server` passes on one Vulkan card, on one MI50 and in 2 of 2 runs over two MI50s; the linked dead-code check passes on a Vulkan build; and on Windows CTest `http` passes 3 of 3 runs.
+The greedy ids, the timing, `plan` and the R9700 run carry from c41c2342e, since no product code changed.
+At c41c2342e: CTest passes 116 of 116 on ROCm, `rocm-isa` included, 129 of 129 on Vulkan and 100 of 100 on the CPU, `placement` in 75 s; the CPU suite passes, `server` included; the suite passes 57 of 57 components on one Vulkan card; `backend-rocm plan` passes, 111 of the 132 rows of the family's bits running with the generic path's bits, 116 rows live, 188 kernels over 290 calls; `server` passes on one Vulkan card, on one MI50 and in 8 of 8 runs over two MI50s, and `moe` and `server` together pass over two MI50s.
+Greedy ids are identical to main in every gate cell: Qwen3-0.6B at f16 and int8, Qwen3-8B at int8 and f16 and Qwen3.5-9B at int8 on ROCm with 2048- and 16384-token prompts; Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 by default and under `--kernels generic` with 2048- and 16384-token prompts; Qwen3.6-35B-A3B Q4_K_M on one MI50 both ways with the same prompts; Qwen3.8-27B Q8_0 over four MI50s at tensor width 2 and 4; Qwen3-0.6B at f16 and f32 on the CPU; and Qwen3-0.6B and Qwen3-8B on one Vulkan card.
+On one R9700 (gfx1201, Windows, HIP) at 20e80c2ee, the tree of the stack with PR 1557, `backend-rocm` passes in full, `plan` passes with `rows_pair:4` no longer failing on 32-lane waves (issue 1508, PR 1510), and the `timing` part passes 2 of 2 runs, `kernel_times` included (PR 1498); PR 1557 changes only server cache code, so this carries to c41c2342e.
+No CUDA build ran at the stack; PR 1583's `cuda-sass` list was read on a default-target build of main deb35dcc5, as its block says.
+Over the tree that lands `dead-code` and `docs` pass.
+The hosted run of this record's commit is the landing gate; this record changes only Markdown over the code head.
+
+**Windows.** The Windows Vulkan build at c41c2342e passes CTest 127 of 127, `placement` in 79 s, and a rerun of `server-resume-cache` alone; `server-spec-vulkan` passes, on the Radeon VII `backend-vulkan` and `vulkan-quantization` pass, and the suite's `chat` and `server` components pass.
+This run did not run the rest of the Windows CPU suite or the device runs of `moe`, `baseline` and `f32`.
+
+**Flags.** llmx adds, renames and removes no flag.
+Read for flags: `docs/CLI.md`, `docs/USAGE.md`, `print_usage` in `src/cli/main.cpp`, `docs/SERVER.md`, `docs/API.md`, `README.md`, `docs/OPERATING.md`, the `docs/src` pages of the changed files and `CHANGELOG.md`.
+
+**Timing** (measured at c41c2342e over main 273be7ac9, whose code head is a9d197790, MI50s, ROCm unless named, `--dtype int8` on ROCm and f16 on Vulkan, main / stack / control rotated on one timing lane with other cards' work going on beside them, tok/s, medians of 3 rounds; the stack arm is T).
+
+| model and cell | devices | pp main / stack | tg main / stack | control pp / tg |
+|---|---|---|---|---|
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 1355.40 / 1351.10 (-0.3%) | 88.79 / 88.70 (-0.1%) | 1348.93 / 88.26 |
+| Qwen3.6-35B-A3B Q4_K_M, `bench`, 512 and 128 tokens | one | 2406.30 / 2406.18 (-0.0%) | 149.36 / 152.02 (+1.8%) | 2405.28 / 149.01 |
+| Qwen4-35B-A3B Q8_0, `generate`, 512-token prompt | two, tensor width 2 | 2599.61 / 2593.84 (-0.2%) | 148.97 / 149.08 (+0.1%) | 2594.29 / 148.21 |
+| Qwen4-35B-A3B Q8_0, `generate`, 16384-token prompt | two, tensor width 2 | 3118.37 / 3118.28 (-0.0%) | 138.09 / 134.65 (-2.5%) | 3116.80 / 138.09 |
+| Qwen3.8-27B Q8_0, `generate`, 269-token prompt | four, tensor width 4 | 1076.07 / 1076.96 (+0.1%) | 79.47 / 79.65 (+0.2%) | 1074.72 / 79.71 |
+| Qwen3.6-35B-A3B Q4_K_M, `bench`, Vulkan at f16, 512 and 128 tokens | one | 1323.37 / 1323.01 (-0.0%) | 129.14 / 129.02 (-0.1%) | 1323.49 / 128.96 |
+| Qwen3.5-35B-A3B UD-Q8_K_XL, `bench`, Vulkan at f16, 512 and 128 tokens | two, tensor width 2 | 1395.73 / 1394.14 (-0.1%) | 112.48 / 113.39 (+0.8%) | 1392.79 / 112.37 |
+| Qwen4-35B-A3B Q8_0, `serve`, 4 requests of 512-token prompts and 256 tokens; prompt a request, output in all | two, tensor width 2 | 795.4 / 795.1 (-0.0%) | 234.7 / 235.2 (+0.2%) | 795.7 / 233.8 |
+
+The control moves up to 1.4% (Qwen3.6-35B-A3B forced decode on one MI50, where the stack reads +1.5%), so every cell within that of main is level: no cell of the stack is a loss outside the layout band, and Qwen3.6-35B-A3B decode after 512 tokens, +1.8% against the control's -0.2%, sits at its edge.
+Qwen4-35B-A3B Q8_0 decode after the 16384-token prompt read -2.5% over the first 3 rounds, the stack's rounds at 138.59, 109.27 and 134.65 under a busy host against main's 137.33 to 138.60; 5 rounds of each arm run again, rotated on another pair of cards, read the stack level, 133.75 against main's 130.96 (+2.1%) and the control's 129.64 (-1.0%), every arm spread wide by the busy host (main 108.93 to 137.41, the stack 104.06 to 137.12, the control 124.00 to 136.59), with the prompt at 3118.63 against 3117.22.
+One of those 15 runs, a stack round, gave other greedy ids from the sixth token on: it ran on renderD136 and renderD137, the card that gives other results now and then on main too, so no correctness check runs on it, and the other 4 stack rounds there and every gate cell above, run on other cards, are identical to main.
+Serving 4 Qwen4-35B-A3B Q8_0 requests, the 4 replies are the same bytes in every round of every arm.
+Runs under a busy host are flagged and kept: 7 of the first round's and 10 of the rerun's.
 
 ## Landing stack land-20261217 (2026-12-17, 27 commits on main deb35dcc5, lands by fast-forward)
 
@@ -22807,8 +22860,8 @@ Step 6, the head split, was measured on 2, 3, 4 and 8 cards and not merged (the 
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
-| CLI/server load path (issue 1347) | In progress: steps 1 and 2 of 3 on `refactor/load-shape` and `refactor/spec-attach` (blocks above) |
-| CLI names no concrete backend (issue 1354) | In progress on `refactor/backend-kernel-stats` (block above) |
+| CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks above) |
+| CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block above) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
 | [Find and reuse a sent attachment](../tools/chat_ui/README.md#conversations) | Done on `fa8197474`. Files are listed by turn on the selected branch. Chrome checked text and image reuse, both versions of a filename, conflict handling, focus and zero server writes. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |

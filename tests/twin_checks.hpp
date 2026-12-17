@@ -31,6 +31,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2098,6 +2099,7 @@ inline void kernel_times(Backend& timed, Backend& plain, const Launches& launche
 }
 
 // A host 1 ms behind its device between each timed op's start event and its launch shows as idle, not as op time, at a chunk of one op and at the profile's chunk.
+// A coarse reading (KernelTimes::coarse) is held to the idle alone, since its few-microsecond ops read wrong.
 inline void host_stall(Backend& timed, const std::function<DeviceProfile&(Backend&)>& profile, const std::function<void(Backend&, std::chrono::microseconds)>& delay,
                        const Require& require) {
     const size_t n = 1024, ops = 6;
@@ -2117,13 +2119,13 @@ inline void host_stall(Backend& timed, const std::function<DeviceProfile&(Backen
         double ms = 0, idle = 0;
         for (const auto& k : t.kernels) ms += k.second;
         for (double g : t.gaps) idle += g;
-        return std::make_pair(ms, idle);
+        return std::make_tuple(ms, idle, t.coarse);
     };
     (void)run(1, std::chrono::microseconds(0));
     for (const uint32_t at : {uint32_t(1), chunk}) {
-        const auto [ms, idle] = run(at, std::chrono::microseconds(1000));
-        std::printf("  host stall of 1 ms an op at a chunk of %u: %.3f ms of op time, %.3f ms idle over %zu ops\n", at, ms, idle, ops);
-        require(ms < 0.5 * ops, "a host stall before each launch at a chunk of " + std::to_string(at) + " is not op time: " + std::to_string(ms) + " ms over " + std::to_string(ops) + " ops");
+        const auto [ms, idle, coarse] = run(at, std::chrono::microseconds(1000));
+        std::printf("  host stall of 1 ms an op at a chunk of %u: %.3f ms of op time%s, %.3f ms idle over %zu ops\n", at, ms, coarse ? " (coarse, not held)" : "", idle, ops);
+        require(coarse || ms < 0.5 * ops, "a host stall before each launch at a chunk of " + std::to_string(at) + " is not op time: " + std::to_string(ms) + " ms over " + std::to_string(ops) + " ops");
         if (at == 1) require(idle >= 0.9 * (ops - 1), "a host stall before each flush is idle between the ops: " + std::to_string(idle) + " ms");
     }
 }

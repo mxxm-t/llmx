@@ -623,6 +623,15 @@
 - **Gates:** backend-vulkan on the R9700 box with no `--device` and with `--device 1`, on two MI50s (collective unchanged); `docs` and `dead-code`. Tests only, so no inference gate.
   On the R9700 box at f42c0129a (before the rebase onto deb35dcc5, which changes no test or source line), with no `--device` the collective of devices 0 and 1 (both R9700s) ran 49 sums, and with `--device 1` the check printed `device 2 (AMD Radeon(TM) Graphics) is not of device 1's kind (AMD Radeon AI PRO R9700), so no collective`, 0 FAIL in each; on two MI50s at f9d4c85e6 the collective of devices 0 and 1 ran 37 sums, 0 FAIL in each of 2 runs; `docs` and `dead-code` pass at the head.
 
+## host_stall holds a coarse reading to its idle alone (2026-12-17, branch fix/host-stall-coarse on fix/kernel-times-zero 53ab8aa22; issue 1623)
+
+- **Goal:** backend-rocm's `host_stall` check stops failing on the R9700 under Windows, where part of a 1 ms stall per op read as the time of six few-microsecond adds, 27.8 and 33.4 ms in 2 of 26 runs at a chunk of one op and 5.0 ms in 1 at the profile's chunk (issue 1623).
+- **Done:** `twin_checks::host_stall` keeps its idle bound and, on a coarse reading (`KernelTimes::coarse`, HIP's early stamps under Windows), prints the op time and does not hold it, as `kernel_times` does there after PR 1498; docs/TESTS.md.
+  It sits on PR 1498's branch, since both change the same docs/TESTS.md line, and lands after it.
+- **Left:** nothing.
+- **Gates:** backend-rocm `timing` on the R9700 under Windows, repeated, and on an MI50, where the reading is not coarse and the check is unchanged; `docs` and `dead-code`. Tests only, so no inference gate.
+  At 750c4e636, `timing 0` passed 6 of 6 on one R9700 (gfx1201, Windows, HIP, card 0700), each reading printed `(coarse, not held)` with 0.003 to 0.52 ms of op time and 72.7 to 78.7 ms idle at a chunk of one; on one MI50 (gfx906, Linux) it passed 3 of 3 with readings not coarse and held, 0.050 ms of op time and 5.3 ms idle at a chunk of one; `docs` and `dead-code` pass.
+
 ## Vulkan says when --kernels generic or --numerics relaxed changes nothing (2026-12-14, branch fix/vulkan-kernels-flag on main c07ef6d9f; landed with land-20261215b by fast-forward)
 
 - **Goal:** Kernel plan step F10, small part: a Vulkan device no longer accepts `--kernels generic`, or `--numerics relaxed` where it has no relaxed path, in silence.

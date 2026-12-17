@@ -36,6 +36,9 @@ struct Moe {
     twin_checks::Launches launches;
     std::function<void(Backend&, std::string)> route_only;   // the routed tile builds a call may take, by name, empty for all
     twin_checks::Require require;
+    bool q51_stream16 = false;
+
+    bool stream16(uint32_t type) const { return type == quant::GGML_TYPE_Q8_0 || (q51_stream16 && type == quant::GGML_TYPE_Q5_1); }
 
     void close(const std::vector<float>& got, const std::vector<float>& want, const std::string& what) const { require(twin_checks::f32_close(got, want), what); }
     void exact_close(const std::vector<float>& got, const DoubleSums& d, const std::string& what) const { require(twin_checks::exact_close(got, d), what); }
@@ -410,7 +413,7 @@ struct Moe {
             auto xb = g.adopt(x.data(), x.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
             for (Dtype dt : {Dtype::f16, Dtype::int8}) {
                 const std::string at = name + " " + std::to_string(nin) + ", " + dtype_name(dt);
-                const std::string tile = "llmx_" + tname + "_routed_tile" + (dt == Dtype::int8 ? "8" : "16"), narrow = "llmx_" + tname + (dt == Dtype::int8 ? (tname == "q8_0" ? "_routed_stream16" : tname == "q4_k" || tname == "q6_k" ? "_routed_stream8" : "_routed_stream16_8") : (tname == "q8_0" ? "_routed_thin16" : "_routed_narrow16"));
+                const std::string tile = "llmx_" + tname + "_routed_tile" + (dt == Dtype::int8 ? "8" : "16"), narrow = "llmx_" + tname + (dt == Dtype::int8 ? (stream16(type) ? "_routed_stream16" : tname == "q4_k" || tname == "q6_k" ? "_routed_stream8" : "_routed_stream16_8") : (tname == "q8_0" ? "_routed_thin16" : "_routed_narrow16"));
                 for (bool down : {false, true}) {
                     const size_t from = tile_from_at(type, dt, down);
                     require(g.row_class(from - 1) != g.row_class(from), at + (down ? ", down" : ", gate and up") + ": extents " + std::to_string(from - 1) + " and " + std::to_string(from) + " are different row classes");
@@ -610,9 +613,14 @@ struct Moe {
                                 ran.find("_routed_mid") == std::string::npos && ran.find("_routed_thin") == std::string::npos && ran.find("_routed_stream") == std::string::npos,
                             at + ": a " + std::to_string(rows) + "-row prompt that routed_tile:0 takes runs its groups of every size on the matrix tile alone, ran " + ran);
                 }
-                const bool narrow = dt == Dtype::int8 && type != quant::GGML_TYPE_Q8_0 && type != quant::GGML_TYPE_Q4_K && type != quant::GGML_TYPE_Q6_K, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
-                const bool q8 = type == quant::GGML_TYPE_Q8_0;
-                require(mat || ((dt == Dtype::int8 && !q8 && !narrow && type != quant::GGML_TYPE_MXFP4 ? ran.find("_routed_stream16_8") == std::string::npos : ran.find(narrow ? "_routed_stream16_8" : q8 ? (dt == Dtype::f16 ? "_routed_thin" : "_routed_stream16") : "_routed_narrow") != std::string::npos) && ran.find("_routed_tile") != std::string::npos && (ran.find(q8 ? "_routed_stream16" : "_routed_stream8") != std::string::npos) == (dt == Dtype::int8)),
+                const bool q8 = type == quant::GGML_TYPE_Q8_0, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
+                const auto has = [&](const char* part) { return ran.find(part) != std::string::npos; };
+                const bool first = has("_routed_stream8"), second = has("_routed_stream16_8");
+                const bool both = has("_routed_stream16") && !second;
+                const bool ranges = dt != Dtype::int8 ? !first && !second && !both && has(q8 ? "_routed_thin" : "_routed_narrow")
+                                  : stream16(type) ? both && !first
+                                  : first && !both && second == (type != quant::GGML_TYPE_Q4_K && type != quant::GGML_TYPE_Q6_K);
+                require(mat || (ranges && has("_routed_tile")),
                         at + ": a " + std::to_string(rows) + "-row prompt takes the routed tile and the narrow build, the stream in int8 only, ran " + ran);
                 require(mat || type == quant::GGML_TYPE_Q8_0 || (ran.find(streams ? "_routed_stream32_8" : "_routed_mid") != std::string::npos && (ran.find("_routed_thin") != std::string::npos) == (dt == Dtype::f16 && type == quant::GGML_TYPE_MXFP4)),
                         at + ": a K-type's groups of 17 to 32 entries take its mid build, and MXFP4's of up to 8 its thin build in f16, ran " + ran);
@@ -655,10 +663,10 @@ struct Moe {
                 require(tile_from_at(type, dt, false) <= rows, name + " " + dtype_name(dt) + ": a prompt of " + std::to_string(rows) + " rows takes the routed tile");
                 const auto expect = [&](size_t n) -> std::string {
                     const bool narrow = dt == Dtype::int8 && ktype, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
-                    const bool q8f16 = type == quant::GGML_TYPE_Q8_0 && dt == Dtype::f16, q8i8 = type == quant::GGML_TYPE_Q8_0 && dt == Dtype::int8;
-                    // Q8_0's 8-bit stream takes every group of up to 16 entries, as it has no 8-bit narrow tile; Q4_K's and Q6_K's 8-row stream launch runs their groups of 9 to 16 too.
+                    const bool q8f16 = type == quant::GGML_TYPE_Q8_0 && dt == Dtype::f16;
+                    // Q8_0 and gfx906 Q5_1 use stream16. Q4_K and Q6_K cover both ranges in stream8.
                     const bool stream_narrow = dt == Dtype::int8 && (type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q6_K);
-                    return q8i8 && n <= 16 ? "stream16" : n <= 8 ? (dt == Dtype::int8 ? "stream8" : type == quant::GGML_TYPE_MXFP4 || q8f16 ? "thin" : "narrow") : n <= 16 ? (stream_narrow ? "stream8" : narrow ? "stream16" : q8f16 ? "thin" : "narrow") : n <= 32 && (ktype || q8f16) ? (streams ? "stream32" : "mid") : "tile";
+                    return dt == Dtype::int8 && stream16(type) && n <= 16 ? "stream16" : n <= 8 ? (dt == Dtype::int8 ? "stream8" : type == quant::GGML_TYPE_MXFP4 || q8f16 ? "thin" : "narrow") : n <= 16 ? (stream_narrow ? "stream8" : narrow ? "stream16" : q8f16 ? "thin" : "narrow") : n <= 32 && (ktype || q8f16) ? (streams ? "stream32" : "mid") : "tile";
                 };
                 const auto call = [&](const std::string& only) {
                     const std::vector<uint32_t> fill(rows * ff, sentinel);

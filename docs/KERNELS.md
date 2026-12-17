@@ -311,6 +311,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp80_tile`<br>`llmx_exp80_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the exp80 layout | exact | gfx906 |
 | `llmx_exp20_tile`<br>`llmx_exp20_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_stream` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
+| `llmx_q5_1_routed_stream16` | the INT8 Q5_1 expert groups of up to sixteen prompt entries in one stream on gfx906 | Q5_1 weights, at --dtype int8 | exact | gfx906 |
 
 ### Q8_0 matrix product of one decode row whose result a ring convolution reads (`conv_rows`)
 

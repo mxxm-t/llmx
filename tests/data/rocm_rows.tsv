@@ -120,6 +120,7 @@ row	routed_tile:0	gfx1201
 row	routed_tile:1	gfx906
 row	routed_tile:2	gfx906
 row	routed_tile:3	gfx906
+row	routed_tile:4	gfx906
 row	conv_rows:0	gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1151 gfx1201
 row	routed_glu:0	gfx906 gfx908 gfx90a gfx942 gfx950
 row	routed_glu:1	gfx906 gfx908 gfx90a gfx942 gfx950
@@ -287,6 +288,7 @@ size	llmx_q4pair_row	gfx906=823
 size	llmx_q4pair_stream	gfx906=3727
 size	llmx_q4pair_tile	gfx906=2245
 size	llmx_q4pair_up	gfx906=1354
+size	llmx_q5_1_routed_stream16	gfx906=2946
 size	llmx_q8_0_half8_11	gfx906=1006 gfx908=1480 gfx90a=1529 gfx942=1394 gfx950=1394 gfx1030=1251 gfx1100=1292 gfx1151=1290 gfx1201=1245
 size	llmx_q8_0_half8_12	gfx906=1067 gfx908=1571 gfx90a=1572 gfx942=1517 gfx950=1517 gfx1030=1336 gfx1100=1386 gfx1151=1384 gfx1201=1342
 size	llmx_q8_0_half8_13	gfx906=1158 gfx908=1688 gfx90a=1678 gfx942=1594 gfx950=1594 gfx1030=1493 gfx1100=1459 gfx1151=1457 gfx1201=1411
@@ -1007,6 +1009,7 @@ dot	llmx_q5_1_routed8_g8	gfx906
 dot	llmx_q5_1_routed_mid16	gfx906
 dot	llmx_q5_1_routed_mid8	gfx906
 dot	llmx_q5_1_routed_narrow16	gfx906
+dot	llmx_q5_1_routed_stream16	gfx906
 dot	llmx_q5_1_routed_stream16_8	gfx906
 dot	llmx_q5_1_routed_stream8	gfx906
 dot	llmx_q5_1_routed_tile16	gfx906

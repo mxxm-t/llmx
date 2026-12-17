@@ -4043,12 +4043,12 @@ template <> struct StreamScalar<rq::Q4_1> { static constexpr bool value = true; 
 template <> struct StreamScalar<rq::Q5_0> { static constexpr bool value = true; };
 template <> struct StreamScalar<rq::Q5_1> { static constexpr bool value = true; };
 
-template <typename KT, unsigned LO = 0, unsigned HI = kStreamRows, int Packed = 0, bool Pair = false>
+template <typename KT, unsigned LO = 0, unsigned HI = kStreamRows, int Packed = 0, bool Pair = false, unsigned Chunk = kStreamBlocks, bool SCALAR = StreamScalar<KT>::value>
 __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const signed char* q, const float* dx) {
-    constexpr bool Q8 = std::is_same<KT, rq::Q8_0>::value, SCALAR = StreamScalar<KT>::value;
+    constexpr bool Q8 = std::is_same<KT, rq::Q8_0>::value;
     constexpr int H = StreamDecode<KT>::H, SUBS = KT::values / 32, R = (int)HI;
     constexpr int NB = KT::values >= 256 ? 1 : 128 / KT::values;   // blocks a lane loads at once
-    constexpr unsigned KB = Pair ? SUBS : Packed == 20 ? 20 : kStreamBlocks;
+    constexpr unsigned KB = Pair ? SUBS : Packed == 20 ? 20 : Chunk;
     static_assert(KB % (NB * SUBS) == 0, "a chunk holds whole loads");
     const unsigned pi = tile_proj(c, blockIdx.x);
     const unsigned long long gi = tg.first + blockIdx.y;
@@ -4670,6 +4670,14 @@ template <typename KT> constexpr bool kStreamNarrow = __is_same(KT, rq::Q4_K) ||
         routed_stream<KT>(c, g, q, dx); \
         if constexpr (kStreamNarrow<KT>) routed_stream<KT, kStreamRows, kNarrowRows>(c, g, q, dx); \
     }
+#if defined(__gfx906__)
+// Q5_1 stages eight blocks of activations for up to sixteen entries.
+// The scalar loads used by the two separate ranges spill registers on gfx906.
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_q5_1_routed_stream16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::Q5_1, 0, kNarrowRows, 0, false, 8, false>(c, g, q, dx);
+}
+#endif
+
 // Q8_0's 8-bit stream takes every group of up to kNarrowRows entries, in place of a stream to kStreamRows beside a narrow tile (docs/DEVICE-TUNING.md).
 extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_q8_0_routed_stream16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) { routed_stream<rq::Q8_0, 0, kNarrowRows>(c, g, q, dx); }
 

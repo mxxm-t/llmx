@@ -56,7 +56,7 @@ class Guide:
         labels = dict(re.findall(r"(\w+)=([^,]+)", labels))
         if row["pick"] == "expert_repack":
             labels["rows"] = "experts per stack"
-        types = [re.sub(r"^.*GGML_TYPE_", "", {"kQ8T": "Q8_0", "kQ4KT": "Q4_K", "kQ6KT": "Q6_K", "kF32T": "F32", "kMXFP4T": "MXFP4"}.get(t, t)) for t in row["types"] if t != "kAnyT"]
+        types = [re.sub(r"^.*GGML_TYPE_", "", {"kQ8T": "Q8_0", "kQ4KT": "Q4_K", "kQ51T": "Q5_1", "kQ6KT": "Q6_K", "kF32T": "F32", "kMXFP4T": "MXFP4"}.get(t, t)) for t in row["types"] if t != "kAnyT"]
         parts = ["%s weights" % " and ".join(sorted(set(types), key=types.index))] if types else []
         want = re.findall(r"k[A-Z]\w*", row["flags"])
         for flag in re.findall(r"k[A-Z]\w*", row["fields"][4]):

@@ -141,6 +141,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### One Q5_1 expert prompt stream on gfx906
+
+- **Goal.** Stage eight activation blocks for groups of one through sixteen entries in one launch. Other targets keep their two streams.
+- **Done.** The linked reader matched all 43 cases with 688 CPU checks. The host test checks the launch choice with and without the optional entry. The forced generic test reproduced the wrong choice before registration and all 1136 host checks passed with the plan row. The registered stream passed the MI50 expert and plan tests at 32 and 64 tokens after correcting a fixture that supplied only 16 tokens. The all-target ROCm build recorded the new row only on gfx906. On four MI50s with INT8, Qwen3.8-Flash-Next 35B UD-Q4_K_XL prefill went from 663.87 to 677.56 tokens/s with equal token IDs and graph counts. See [the timing record](DEVICE-TUNING.md#q5_1-routed-int8-prefill-on-gfx906). These checks predate the port to the resident expert layout, which keeps the three packed readers in place and adds the Q5_1 stream at routed_tile:4.
+  With the plan row registered, prefill gained 1.99% against the parent and 1.79% against the same GPU modules with the row disabled. Generation did not show a consistent benefit.
+- **Left.** Review the registered row and run the applicable landing checks, including a layout control and the draft verification times.
+- **Gotchas.** Combining the launches for all targets would change unmeasured devices. The first timing branch did that and is not for landing.
+
 ### One need for the host's expert tier, part one (2026-12-22, on main b203829fc)
 
 - **Goal:** one need ranks where an expert is kept, on a card, in host memory or only in its file; one read queue with its own threads for a decode step's pulls; one thread woken a piece; nothing on main slower, greedy ids equal, a gain where there is one.

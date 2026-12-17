@@ -65,6 +65,7 @@ struct FakeState {
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
+    bool q51_stream = false;   // the loaded module offers one Q5_1 stream through sixteen entries
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
@@ -477,6 +478,7 @@ struct FakeApi {
     // A function is its name's copy for its module's device, and as under HIP only a thread whose current device is that one may launch it or build a run of it.
     static Error module_function(Function* f, Module m, const char* name) {
         if (missing && !std::strcmp(missing, name)) return kNoBinary;
+        if (!fake.q51_stream && !std::strcmp(name, "llmx_q5_1_routed_stream16")) return kRefused;
         if (std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
         std::lock_guard<std::mutex> lock(fake.functions_m);
         *f = fake.functions[*m].insert(name).first->c_str();
@@ -2707,6 +2709,40 @@ int main(int argc, char** argv) {
                                           std::to_string(fake.mallocs - made) + " made");
     }
     fake.units = 4;
+    // A module with the Q5_1 stream through sixteen takes both ranges in one launch.
+    // The other modules still launch each range once.
+    for (int mode : {0, 1, 2}) {
+        const bool offered = mode != 0, generic = mode == 2;
+        fake.wave = 64;
+        fake.q51_stream = offered;
+        auto core = make_core();
+        Backend& b = *core;
+        b.generic_kernels(generic);
+        const size_t rows = 128, experts = 4, nin = 640, nout = 128;
+        BufferPtr w = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q5_1, nin, nout) * experts, Memory::device);
+        BufferPtr x = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr y = b.alloc(rows * nout * sizeof(float), Memory::device);
+        BufferPtr ids = b.alloc(rows * sizeof(unsigned), Memory::device);
+        BufferPtr weights = b.alloc(rows * sizeof(float), Memory::device);
+        const WeightView view{quant::GGML_TYPE_Q5_1, {w.get(), 0}};
+        const Backend::Routing routing{{ids.get(), 0}, {weights.get(), 0}, 1, experts};
+        fake.watched.clear();
+        fake.watching = true;
+        const RowRun prompt{rows, rows};
+        b.matmul_experts({{view, {y.get(), 0}, nout}}, {x.get(), 0}, nin, rows, routing, {&prompt, 1}, Dtype::int8);
+        b.wait(b.submit());
+        fake.watching = false;
+        const auto count = [](const char* name) {
+            return std::count_if(fake.watched.begin(), fake.watched.end(), [&](const GroupLaunch& l) { return l.name == name; });
+        };
+        const int combined = offered && !generic ? 1 : 0;
+        require(count("llmx_q5_1_routed_stream16") == combined && count("llmx_q5_1_routed_stream8") == 1 - combined &&
+                    count("llmx_q5_1_routed_stream16_8") == 1 - combined,
+                generic ? "generic Q5_1 keeps both streams on a device with the combined entry" : offered ? "one Q5_1 stream covers both group ranges" : "Q5_1 keeps both streams without a combined entry");
+        fake.q51_stream = false;
+        fake.wave = 32;
+    }
+
     // Consecutive routed matmuls on unchanged ids (e.g. gate+up, silu_mul, down) reuse moe_tab_ and launch llmx_moe_group once; writing ids invalidates it.
     {
         auto core_p = make_core();

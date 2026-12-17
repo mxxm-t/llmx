@@ -288,6 +288,8 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(Q4K, Q4K, A, 20, 2560, 1280, 1, I8, P4), c(Q4K, Q4K, A, 20, 2560, 1280, 2, I8)}, "", ""},
         {Op::routed_tile, 3, {c(Q4K, Q4K, A, 1280, 2560, 1280, 2, I8, P4)},
          {c(Q4K, Q4K, A, 1280, 2560, 640, 2, I8, P4), c(Q4K, Q4K, A, 1280, 2560, 1280, 2, I8)}, "", ""},
+        {Op::routed_tile, 4, {c(Q51, A, A, 256, 512, 128, 2, I8), c(Q51, A, A, 512, 256, 128, 1, I8)},
+         {c(Q51, A, A, 256, 512, 128, 2), c(Q4K, A, A, 256, 512, 128, 2, I8)}, "llmx_q5_1_routed_stream16", ""},
     };
     return rows;
 }

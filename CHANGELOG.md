@@ -81,6 +81,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Prompt stream mix, inject and wide group RMSNorm use 16-byte GPU fast paths, speeding Qwen4-35B-A3B prompts by 1.2-2.1% on MI50 ([ROCm](docs/ROCM.md)).
 - Windows keeps prompt workers on separate physical cores at any `--threads` count that fits, not only 6 ([device tuning](docs/DEVICE-TUNING.md)).
 - MoE experts read from disk stay in host memory, the most pulled first; `--expert-host` caps it ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- [ROCm](docs/DEVICE-TUNING.md#q5_1-routed-int8-prefill-on-gfx906) processes small Q5_1 expert groups in one INT8 prefill launch on MI50.
 - Vulkan notes once when `--numerics relaxed` changes nothing on a device ([Vulkan](docs/VULKAN.md#selection-and-reporting)).
 - Inkling-2-Mini reads 16k-token prompts 0.8% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-27B Q8_0 decodes 1.7% faster over four MI50s at tensor width 4 ([device tuning](docs/DEVICE-TUNING.md)).

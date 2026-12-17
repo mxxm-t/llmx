@@ -7096,28 +7096,28 @@ private:
                 t.xs = xs;
                 // A group runs in one build by its entries: thin or stream up to 8 (Q8_0's to 16), narrow up to 16, a K-type's mid up to 32, the 64-row tile past; a type's 8-bit narrow, or narrow and mid, builds are streams.
                 // Where stream_narrow is set the 8-bit stream also runs the narrow range; the other builds' workgroups return at once, and the thin build takes four output tiles a workgroup, a thread an output.
-                const Ruled packed_rule = packed ? plan(gpu_plan::Op::routed_tile, kRoutedTileRows,
-                    {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : Ruled{};
-                if (packed && packed_rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing prompt reader for packed experts");
+                const Ruled rule = packed || int8 || route_only_.empty()
+                    ? plan(gpu_plan::Op::routed_tile, kRoutedTileRows, {{(int)type, packed ? (int)type : kAnyT, kAnyT}, entries, nin,
+                           packed ? c.c.total : gx * kTileOut, nproj, int8 ? (uint32_t)gpu_plan::kInt8 : 0u, layout}) : Ruled{};
+                if (packed && rule.pick != gpu_plan::Pick::expert_rows) throw std::logic_error("missing prompt reader for packed experts");
                 const Kernel thin = int8 ? kKernels : kinds.twin->routed_thin;
                 using Ranges = typename TwinKernels::Ranges;
                 const unsigned narrow = int8 && kinds.twin->ranges != Ranges::tiles ? kStreamLanes : kThreads, mid = int8 && kinds.twin->ranges == Ranges::both ? kStreamLanes : kThreads;
-                const std::pair<Kernel, unsigned> builds[5] = {{q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads}, {q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid}, {int8 && kinds.twin->stream_narrow ? kKernels : kinds.twin->routed_narrow[int8], narrow},
-                                                               {thin, kThreads}, {q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes}};
-                // A gfx12 device runs the 16-bit Q4_K groups of every size on its matrix unit in place of the generic builds, with their bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
-                const Ruled mat_rule = !int8 && kinds.twin->routed_tile[0] == kRoutedTileQ4K16 && kernels_[kRoutedTileQ4K16Mat] && route_only_.empty()
-                    ? plan(gpu_plan::Op::routed_tile, kRoutedTileRows, {{kQ4KT, kAnyT, kAnyT}, entries, nin, gx * kTileOut, nproj}) : Ruled{};
-                const bool mat = mat_rule.pick == gpu_plan::Pick::routed_mat_tile;
+                // Packed weights keep their readers. Only the matrix tile replaces every range.
+                const bool combined = rule.pick == gpu_plan::Pick::q51_stream;
+                const bool mat = rule.pick == gpu_plan::Pick::routed_mat_tile;
+                const std::pair<Kernel, unsigned> builds[5] = {{q4 ? kQ4PairTile : down ? kExp20Tile : packed ? kExp80Tile : kinds.twin->routed_tile[int8], kThreads}, {q4 ? kQ4PairMid : kinds.twin->routed_mid[int8], mid}, {combined || (int8 && kinds.twin->stream_narrow) ? kKernels : kinds.twin->routed_narrow[int8], narrow},
+                                                               {thin, kThreads}, {q4 ? kQ4PairStream : down ? kExp20Stream : packed ? kExp80Stream : combined ? kRoutedQ51Stream16 : int8 ? kinds.twin->routed_stream : kKernels, kStreamLanes}};
                 for (size_t first = 0; mat && first < groups; first += kGridY) {
                     tg.first = first;
                     const Args args(t, tg, q, d);
-                    launch(mat_rule, kRoutedTileQ4K16Mat, (unsigned)gx, (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, kThreads);
+                    launch(rule, kRoutedTileQ4K16Mat, (unsigned)gx, (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, kThreads);
                 }
                 for (const auto& [kernel, threads] : builds)
                     for (size_t first = 0; !mat && kernel != kKernels && first < groups && (route_only_.empty() || std::strstr(kKernelRows[kernel].name, route_only_.c_str())); first += kGridY) {
                         tg.first = first;
                         const Args args(t, tg, q, d);
-                        launch(packed_rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
+                        launch(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
                     }
             } else if (rk.groups(entries, routing.n_expert, int8) && routing.n_expert <= gpu_shape::kGroupExperts && !one_entry) {
                 // One expert's entries a group of the narrowest grouped build that holds their average, up to 8, each column the bits of its one-column product.
@@ -7520,7 +7520,7 @@ private:
     void generic_kernels(bool on) override { generic_ = on, plan_rows(); }
     void relaxed_numerics(bool on) override { relaxed_ = on, plan_rows(); }
     // The plan's rows, a table an op (kernel_plan.hpp); a needed kernel is written as its id plus one, and each box's measurement is in docs/DEVICE-TUNING.md (Regime table).
-    static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K, kMXFP4T = (int)quant::GGML_TYPE_MXFP4;
+    static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ51T = (int)quant::GGML_TYPE_Q5_1, kQ6KT = (int)quant::GGML_TYPE_Q6_K, kMXFP4T = (int)quant::GGML_TYPE_MXFP4;
     // At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
     // Then 16-bit Q8_0's walk of 2, 3 or 5 passes on many outputs, int8's half-block build in single steps below a wave's lanes of blocks, and the walks that add the weighted sum (walk_combine), alone or with a convolution in their store.
     static constexpr gpu_plan::Row kRoutedRows[] = {
@@ -7909,6 +7909,7 @@ private:
         {gpu_plan::Pick::expert_rows, {kQ8T, kAnyT, kAnyT}, {kExp20Tile + 1, kExp20Stream + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
          gpu_plan::kInt8, gpu_plan::kInt8, {}, {640, 640}, {2560, 2560}, {1, 1}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp20},
         {gpu_plan::Pick::expert_rows, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairTile + 1, kQ4PairMid + 1, kQ4PairStream + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {1280, 1280}, {2, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
+        {gpu_plan::Pick::q51_stream, {kQ51T, kAnyT, kAnyT}, {kRoutedQ51Stream16 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8},
     };
     // Each table's live rows, a bit each, among those whose modules, wave size, profile and kernels this backend has: the rows of the family's bits unless --kernels generic, and the rows of another order under --numerics relaxed.
     // A repack row is live only where a live row of another table reads the layout it writes, so no load writes a layout nothing reads.

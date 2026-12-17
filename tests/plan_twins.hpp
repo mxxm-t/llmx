@@ -357,7 +357,7 @@ inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, si
     return read(g, *y, nout);
 }
 // A prompt's `entries` picks, eight a row where they divide, over experts of uneven shares: `cols` projections of the rows, or with one the weighted sum added to the rows' values.
-inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout, size_t entries, size_t cols, size_t n_expert = 24) {
+inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout, size_t entries, size_t cols, size_t n_expert = 24, Dtype dt = Dtype::f16) {
     const size_t k = entries % 8 ? 1 : 8, rows = entries / k;
     std::vector<uint32_t> picks(entries);
     for (size_t r = 0; r < rows; ++r)
@@ -369,11 +369,11 @@ inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout,
     const Backend::Routing routing{{ids.get(), 0}, {by.get(), 0}, k, n_expert};
     if (cols == 1) {
         const BufferPtr y = held(g, row_classes::values(nout * rows, 584));
-        g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {run, 1}, Dtype::f16);
+        g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {run, 1}, dt);
         return read(g, *y, nout * rows);
     }
     const BufferPtr ya = g.alloc(entries * nout * 4), yb = g.alloc(entries * nout * 4);
-    g.matmul_experts({{{type, {w.get(), 0}}, {ya.get(), 0}, nout}, {{type, {w2.get(), 0}}, {yb.get(), 0}, nout}}, {x.get(), 0}, nin, rows, routing, {run, 1}, Dtype::f16);
+    g.matmul_experts({{{type, {w.get(), 0}}, {ya.get(), 0}, nout}, {{type, {w2.get(), 0}}, {yb.get(), 0}, nout}}, {x.get(), 0}, nin, rows, routing, {run, 1}, dt);
     Floats all = read(g, *ya, entries * nout);
     append(all, read(g, *yb, entries * nout));
     return all;
@@ -1006,7 +1006,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rows_push:
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
         case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
-        case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols);
+        case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols, 24, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         // A call that fills the device (kFills) runs four rows a compute unit for a norm, 512 rows for a clip and a row a compute unit for a query mix.
         case Op::norm_rows: return norms(g, c.flags & gpu_plan::kFills ? 4 * compute_units : rows, nin);
         case Op::clip_rows: return clips(g, c.flags & gpu_plan::kFills ? 512 : rows, nin, nout);

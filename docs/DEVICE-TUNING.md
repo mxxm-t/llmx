@@ -4944,3 +4944,102 @@ Measured 4x MI50 layer-split gate on Mistral 5 Nano 95B-A7B MXFP4 (warm, default
 | bench `d16k` `tg-forced32` | 40.00 | 39.72 | 40.82 | +2.05% / +2.77% | 40.00 | 0.00% / +0.70% |
 
 Part 1 (`O1`) clears `C`'s layout band on `serve auto` `prose_c1`/`code_c1` (`+3.85%`/`+3.65%` `sum_dec` vs `C`, `+3.73%`/`+3.55%` wall; every `O1` round `41.44-41.63` beats every `M`/`C` round `36.07-40.72`) and `bench` `tg-forced32` (`+3.73%` at `d512`, `+2.77%` at `d16k` vs `C`); `serve auto` `prose_c2` (`+2.70%` vs `C`, all 3 `O1` rounds above `M`/`C`) and `serve int8` `prose_c4` (`+2.85%` vs `M`, `+5.08%` vs `C`, all 3 `O1` rounds above `M`/`C`) are marginal beside `C`'s `-2.1%` to `+1.5%` move on `c2`/`c4`, and `auto c4` and `int8` outside `c4` sit inside the layout band. Part 2 (`O2`) measured null across every `auto`/`int8` serve and bench cell with a slight `int8 c1` loss (`-2.12%`/`-2.51%` vs `M`) and was dropped without opening a PR.
+
+### Q5_1 routed INT8 prefill on gfx906
+
+One through sixteen entries share a stream with eight activation blocks
+in shared memory at a time. Both scalar streams spilled 42 scalar registers
+each into vector registers on MI50. The single stream used 83 vector and
+84 scalar registers with no spill and 5120 bytes of shared memory.
+The sums, block order and weight layout stay the same.
+
+A forced generic run first took the combined stream. Registering it as
+routed_tile:1 restored the two original launches under the generic switch.
+The later port keeps the three resident expert rows in place and appends this row as routed_tile:4.
+The first MI50 plan test then requested the prompt tile with 128 entries.
+Eight picks per token gave it only 16 tokens, below the 32-token threshold.
+With 256 and 512 entries the plan test reached llmx_q5_1_routed_stream16
+and matched the generic results bit for bit. The MoE test passed in both
+runs. Only the test cases changed between the two runs.
+
+For Qwen3.8-Flash-Next 35B UD-Q4_K_XL expert down at 2560 by 640,
+the first linked build matched 35966400 outputs and 688 CPU samples.
+Median kernel time fell from 704.99 to 601.39 us on short windows and
+829.39 to 629.76 us at 512 tokens. Staging without combining the launches
+cost 3.61% on short windows in the preceding sweep. Keep four weight
+blocks per lane load. Loading two or one was slower.
+
+The initial four-card model timing with host lookup and four draft tokens
+failed the graph-count check. P128 changed by +2.71% and -11.85% across
+the two orders. The mean changes were -4.57% for prefill, -6.26% for
+forced generation and -5.11% for adaptive generation. The original runs
+are retained. The kernel result alone does not establish a model gain.
+
+The guarded version was measured against its registry parent on four
+MI50s, twelve layers each, with the same model, host lookup, INT8 and a
+Q8_0 drafter at depth four. Each load ran five repetitions with a 128-token
+prompt, a 128-token microbatch and 64 generated tokens. Both load orders
+matched all 64 IDs, placements, prompt slices, draft inputs, accepted
+drafts and graph counts. The table gives means of the two loads per build.
+
+| Measurement | Two streams | One stream | First order | Reverse |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill, tokens/s | 663.865 | 677.555 | +1.90% | +2.23% |
+| Forced generation, tokens/s | 61.990 | 62.075 | -0.43% | +0.72% |
+| Adaptive generation, tokens/s | 60.695 | 62.395 | +4.97% | +0.71% |
+| Verify one draft, ms | 22.326 | 22.773 | +2.06% | +1.95% |
+| Verify two drafts, ms | 26.419 | 26.865 | +1.43% | +1.95% |
+| Verify three drafts, ms | 31.243 | 31.684 | +1.34% | +1.49% |
+| Verify four drafts, ms | 37.613 | 37.709 | -0.08% | +0.60% |
+
+The prefill gain exceeded the 0.23% spread of the two baseline loads.
+The adaptive gain was inside the 3.95% baseline spread. Verification of
+one to three drafts slowed in both orders. In separate eight-token
+profiles, only prefill used these streams on any of the four devices.
+Their summed sampled time fell from 24.935 to 20.534 ms. The Q4_K
+stream stayed within 0.1%. The profiles do not attribute the verification
+change to the prompt kernel. CPU pressure exceeded 10% in 215 of 269
+timing samples and I/O pressure in 126. Keep the claim to prefill and
+check the verification cost against a layout control at landing.
+
+The registered stream (51d6f0679) ran against the parent (4cd6a2580)
+and separately against a control (799528273) with the same GPU modules
+and only this plan row disabled. Each comparison used four MI50s with
+equal layer shares, Qwen3.8-Flash-Next 35B UD-Q4_K_XL, INT8 activations,
+host lookup, direct loads and the Q8_0 v2 MTP head with up to four drafts.
+Each arm measured five repetitions of 128 prompt and 64 generated tokens.
+The order was baseline, candidate, candidate, baseline. The table shows
+means over the two loads of each arm and changes within each pair.
+
+| Comparison, tok/s | Before | Stream | Change | First pair | Reverse pair |
+|---|---:|---:|---:|---:|---:|
+| Parent, prefill | 663.87 | 677.07 | +1.99% | +1.95% | +2.03% |
+| Parent, adaptive generation | 62.44 | 62.35 | -0.14% | -0.02% | -0.25% |
+| Parent, forced IDs | 62.33 | 61.90 | -0.68% | -1.22% | -0.14% |
+| Control, prefill | 665.27 | 677.17 | +1.79% | +1.54% | +2.03% |
+| Control, adaptive generation | 63.05 | 62.64 | -0.64% | -0.11% | -1.17% |
+| Control, forced IDs | 62.47 | 62.08 | -0.62% | +0.16% | -1.39% |
+
+The 64 token IDs, accepted drafts, graph counts, slices and placements
+matched in each comparison. In separate eight-token profiles only prefill
+took the new stream. The sum of its sampled times across the four devices
+fell from 25.064 to 20.761 ms against the parent and from 25.051 to 20.857 ms
+against the control. These sums count device work, not elapsed time.
+
+| Drafts verified | Change in time vs parent | Change in time vs control |
+|---|---:|---:|
+| 1 | +1.49% | -0.25% |
+| 2 | +1.06% | +0.68% |
+| 3 | +0.69% | +0.01% |
+| 4 | -0.44% | +0.13% |
+
+Against the parent, CPU pressure exceeded 10% in 102 of 234 timing samples and I/O pressure in 216.
+Against the control, CPU pressure exceeded 10% in 142 of 206 timing samples and I/O pressure in 145.
+
+The prefill gain exceeded 1% in both orders of each comparison. The
+verification timings cover work outside the changed prompt launch.
+The earlier audit stopped when it saw an additional plan row. Its rerun
+counted exactly 43 selections per prompt across all devices. A copied
+container label failed the local audit of that rerun. Replay checked
+the exact label in the pinned script and each container ID, exit code
+and affinity. The control used its own label from the start.

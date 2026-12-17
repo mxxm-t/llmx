@@ -574,7 +574,8 @@ void tile_checks(Backend& g) {
 }
 // The routed experts' checks (moe_checks.hpp) at this device's wave, with ROCm's launches and routed-build filter.
 moe_checks::Moe& moe() {
-    static moe_checks::Moe m{rocm_device(used[0]).caps.subgroup_size, rocm_take_launches, rocm_route_only, require};
+    static const auto device = rocm_device(used[0]);
+    static moe_checks::Moe m{device.caps.subgroup_size, rocm_take_launches, rocm_route_only, require, device.arch.rfind("gfx906", 0) == 0};
     return m;
 }
 // Two and three F32 projections of a row, or of three rows keeping one-row bits, take one launch and three prompt rows of a wide weight take the matmul's tile, each output its matmul's bits, at a wide row and at 16 or 32 lanes an output.

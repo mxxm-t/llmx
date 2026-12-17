@@ -128,6 +128,7 @@ enum class Pick : uint8_t {
     mxfp4_quad,
     column_builds,
     routed_mat_tile,
+    q51_stream,
     q8_conv,
     q8_walk_add,
     q8_add_conv,

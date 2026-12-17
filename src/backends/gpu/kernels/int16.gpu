@@ -420,20 +420,14 @@ __device__ inline HalfWords half_words(const unsigned* w, unsigned bd, unsigned 
     const unsigned start = bd * kQ8 + 18 * hl, sh = start & 2, wi = start >> 2;
     return {{w[wi], w[wi + 1], w[wi + 2], w[wi + 3], w[wi + 3 + (hl == 0 || sh ? 1 : 0)]}};
 }
+__device__ __forceinline__ Q8Half q8_unpack_half(const HalfWords& h, unsigned bd, unsigned hl) {
+    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl);
+    return q8_half_unpack(h.t[0], h.t[1], h.t[2], h.t[3], h.t[4], hl, sh, s0);
+}
 // The lane's share of the block from its words and its int4 of the twin, the even lane handing the scale on, added to acc as q8_0_rows_half's steps chain it.
 __device__ inline float half_word_dot(const HalfWords& h, int4 xq, float xd, unsigned bd, unsigned hl, float acc = 0.0f) {
-    const unsigned start = bd * kQ8 + 18 * hl, sh = start & 2, s0 = sh + 2 * (1 - hl);
-    const unsigned t0 = h.t[0], t1 = h.t[1], t2 = h.t[2], t3 = h.t[3], t4 = h.t[4];
-    const bool next = s0 == 4;
-    const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3;
-    int s = word_dot((int)byte_align(u1, u0, n), xq.x, 0, (signed char)0);
-    s = word_dot((int)byte_align(u2, u1, n), xq.y, s, (signed char)0);
-    s = word_dot((int)byte_align(u3, u2, n), xq.z, s, (signed char)0);
-    s = word_dot((int)byte_align(t4, u3, n), xq.w, s, (signed char)0);
-    const int own = (int)(t0 >> (8 * sh)) & 0xffff;
-    const int partner = pair_lane(own);
-    const float dw = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
-    return fmaf(dw * xd, (float)s, acc);
+    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl);
+    return q8_half_fma<signed char>(h.t[0], h.t[1], h.t[2], h.t[3], h.t[4], hl, sh, s0, xq, xd, acc);
 }
 
 // One column of the 16-bit twin, a row a wave, for rows of (H - 1) * 512 to H * 512 values (gpu_shape::walk_passes): on gfx9 each lane keeps its parts of the twin as byte planes, so a row step reads weights alone.
@@ -525,21 +519,14 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
                 if constexpr (C > G) load(G);
                 schedule_barrier();
             }
-            unsigned wq[R][4];
+            int4 wq[R];
             float dw[R];
 #pragma unroll
             for (int j = 0; j < R; ++j) {
                 const unsigned t0 = ahead ? tw[j][0] : w[j][wi], t1 = ahead ? tw[j][1] : w[j][wi + 1], t2 = ahead ? tw[j][2] : w[j][wi + 2], t3 = ahead ? tw[j][3] : w[j][wi + 3],
                                t4 = ahead ? tw[j][4] : w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
-                const bool next = s0 == 4;
-                const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3;
-                wq[j][0] = byte_align(u1, u0, n);
-                wq[j][1] = byte_align(u2, u1, n);
-                wq[j][2] = byte_align(u3, u2, n);
-                wq[j][3] = byte_align(t4, u3, n);
-                const int own = (int)(t0 >> (8 * sh)) & 0xffff;
-                const int partner = pair_lane(own);
-                dw[j] = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
+                wq[j] = q8_half_words(q8_half_src(t0, t1, t2, t3, t4, s0));
+                dw[j] = q8_half_scale(t0, hl, sh);
             }
 #pragma unroll
             for (int g = 0; g < C; g += G) {
@@ -555,10 +542,7 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
                     if (whole ? g + c >= C : g + c >= ncols) continue;
 #pragma unroll
                     for (int j = 0; j < R; ++j) {
-                        int t = word_dot((int)wq[j][0], xq[k][c].x, 0, (signed char)0);
-                        t = word_dot((int)wq[j][1], xq[k][c].y, t, (signed char)0);
-                        t = word_dot((int)wq[j][2], xq[k][c].z, t, (signed char)0);
-                        t = word_dot((int)wq[j][3], xq[k][c].w, t, (signed char)0);
+                        const int t = q8_half_isum<signed char>(wq[j], xq[k][c]);
                         acc[j][g + c] = fmaf(dw[j] * xd[k][c], (float)t, acc[j][g + c]);
                     }
                 }
@@ -805,16 +789,7 @@ __device__ void q8_0_half_pair(const RowCall& rc, const signed char* q, const fl
         // Both lanes of a block take or skip it together, so the scale's exchange reads an active partner.
         if (bd < blocks) {
             const unsigned t0 = w[wi], t1 = w[wi + 1], t2 = w[wi + 2], t3 = w[wi + 3], t4 = w[wi + 3 + (hl == 0 || sh ? 1 : 0)];
-            const bool next = s0 == 4;
-            const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3;
-            int s = word_dot((int)byte_align(u1, u0, n), xq.x, 0, (signed char)0);
-            s = word_dot((int)byte_align(u2, u1, n), xq.y, s, (signed char)0);
-            s = word_dot((int)byte_align(u3, u2, n), xq.z, s, (signed char)0);
-            s = word_dot((int)byte_align(t4, u3, n), xq.w, s, (signed char)0);
-            const int own = (int)(t0 >> (8 * sh)) & 0xffff;
-            const int partner = pair_lane(own);
-            const float dw = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
-            v = fmaf(dw * xd, (float)s, 0.0f);
+            v = q8_half_fma<signed char>(t0, t1, t2, t3, t4, hl, sh, s0, xq, xd, 0.0f);
         }
         const float sum = wave_sum(v + 0.0f, 16);
         if (sl == 0 && o < rc.total) *r.y = add ? *r.y + sum : sum;
@@ -5739,9 +5714,8 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
     }
 #endif
 }
-struct HcQ8Unpacked { int4 q; float d; };
 struct HcQ8Raw { QWords<4> t4; unsigned tv; };
-__device__ __forceinline__ HcQ8Unpacked hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
+__device__ __forceinline__ Q8Half hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
     const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl), wi = start >> 2;
     const QWords<4> t4 = *(const QWords<4>*)(w + wi);
     const unsigned tv = w[wi + 3u + (hl == 0u || sh ? 1u : 0u)];
@@ -5752,36 +5726,13 @@ __device__ __forceinline__ HcQ8Unpacked hc_q8_unpack(const unsigned* w, unsigned
     return {{(int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(tv, u3, n)},
             __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)))};
 }
-__device__ __forceinline__ HcQ8Unpacked hc_q8_unpack_raw(const HcQ8Raw& r, unsigned hl, unsigned sh, unsigned s0) {
+__device__ __forceinline__ Q8Half hc_q8_unpack_raw(const HcQ8Raw& r, unsigned hl, unsigned sh, unsigned s0) {
     const bool next = s0 == 4u;
     const unsigned u0 = next ? r.t4.y : r.t4.x, u1 = next ? r.t4.z : r.t4.y, u2 = next ? r.t4.w : r.t4.z, u3 = next ? r.tv : r.t4.w, n = s0 & 3u;
     const int own = (int)(r.t4.x >> (8u * sh)) & 0xffff;
     const int partner = pair_lane(own);
     return {{(int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(r.tv, u3, n)},
             __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)))};
-}
-__device__ __forceinline__ float hc_q8_dot_fma(const HcQ8Unpacked& w, int4 xq, float xd, float acc) {
-    int s = word_dot(w.q.x, xq.x, 0, dot8{});
-    s = word_dot(w.q.y, xq.y, s, dot8{});
-    s = word_dot(w.q.z, xq.z, s, dot8{});
-    s = word_dot(w.q.w, xq.w, s, dot8{});
-    return fmaf(w.d * xd, (float)s, acc);
-}
-__device__ __forceinline__ float hc_q8_dot(const HcQ8Unpacked& w, int4 xq, float xd) {
-    int s = word_dot(w.q.x, xq.x, 0, dot8{});
-    s = word_dot(w.q.y, xq.y, s, dot8{});
-    s = word_dot(w.q.z, xq.z, s, dot8{});
-    s = word_dot(w.q.w, xq.w, s, dot8{});
-    return (w.d * xd) * (float)s;
-}
-__device__ __forceinline__ float hc_block_sum(float v, float* lds) {
-    lds[threadIdx.x] = v;
-    lds_sync();
-    block_tree<kThreads>(lds);
-    lds_sync();
-    const float r = lds[0];
-    lds_sync();
-    return r;
 }
 // Part pq of SP of stream role s0 on a block of its own: the block sums the whole stream's squares as the role's one block does, then norms, twins and stores its kHcJoinA / SP values a thread.
 // The injected values of its part stay in xk until every block has read x, since the inject's output may be x itself (hc_mix_q8c stores them after its first barrier).
@@ -5821,7 +5772,7 @@ __device__ __forceinline__ void hc_q8c_part(const HcMix& a, const float* __restr
 #pragma unroll
     for (unsigned k = 0; k < kHcJoinA; ++k)
         if (t + k * kThreads < E) sq = fmaf(xv[k], xv[k], sq);
-    const float r = 1.0f / sqrtf(hc_block_sum(sq, lds) / (float)E + a.eps);
+    const float r = 1.0f / sqrtf(block_sum<kThreads, true>(sq, lds) / (float)E + a.eps);
     if (t == 0 && pq == 0u) a.rr[s0] = r;
     float v[KV], am[KV];
 #pragma unroll
@@ -5862,7 +5813,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
     if (down_block) {
         if (wv == 0) grid_arrive(a.bar);
         const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8c_stop, B + G * t, 1024u);
-        HcQ8Unpacked dl[NS];
+        Q8Half dl[NS];
         if (down) {
             const unsigned* __restrict__ w = (const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8);
             const unsigned hl = lane & 1u, bd0 = lane >> 1;
@@ -5905,8 +5856,8 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
                     const int4 x0 = q0[qi], x1 = q1[qi];
                     const float f0 = d0[di], f1 = d1[di];
                     if (ok) {
-                        acc0 = hc_q8_dot_fma(dl[s], x0, f0, acc0);
-                        acc1 = hc_q8_dot_fma(dl[s], x1, f1, acc1);
+                        acc0 = q8_half_dot_fma<dot8>(dl[s], x0, f0, acc0);
+                        acc1 = q8_half_dot_fma<dot8>(dl[s], x1, f1, acc1);
                     }
                 }
                 const float v0 = wave_sum(acc0), v1 = wave_sum(acc1);
@@ -5957,7 +5908,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
 #pragma unroll
             for (unsigned k = 0; k < kHcJoinA; ++k)
                 if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
-            const float r = 1.0f / sqrtf(hc_block_sum(s, lds) / (float)E + a.eps);
+            const float r = 1.0f / sqrtf(block_sum<kThreads, true>(s, lds) / (float)E + a.eps);
             if (t == 0) rr_p[s0] = r;
             float v[kHcJoinA], am[kHcJoinA];
 #pragma unroll
@@ -5999,7 +5950,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
                     if (lane == 0u) a.injg[s0] = val;
                 }
             } else {
-                const float tot = hc_block_sum(hc_chain(a.inj + (unsigned long long)so * R, nv, t, R, 0.0f), lds);
+                const float tot = block_sum<kThreads, true>(hc_chain(a.inj + (unsigned long long)so * R, nv, t, R, 0.0f), lds);
                 if (t == 0u) a.injg[s0] = tot;
             }
         }
@@ -6008,7 +5959,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
         const unsigned p = lane & 15u, tm = lane >> 4, ublocks = L / 32u, urow = ublocks * kQ8;
         const unsigned ob = tm * E + B * 32u + wv * (unsigned)kHcUpHeld, d = B * 32u + (lane & 31u);
         const bool p_ok = (p >> 1) < ublocks;
-        HcQ8Unpacked ul[kHcUpHeld];
+        Q8Half ul[kHcUpHeld];
         if (p_ok) {
             const unsigned bd = p >> 1, hl = p & 1u;
             const unsigned start0 = bd * kQ8 + 18u * hl, sh = start0 & 2u, s0 = sh + 2u * (1u - hl), wi0 = start0 >> 2;
@@ -6043,7 +5994,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
                 float gv[kHcUpHeld];
 #pragma unroll
                 for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j)
-                    gv[j] = wave_sum((p_ok ? hc_q8_dot(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
+                    gv[j] = wave_sum((p_ok ? q8_half_dot<dot8>(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
                 if (p == 0u) {
                     float* __restrict__ gp = a.gates + c * R + ob;
                     *(float4*)(gp + 0u) = make_float4(gv[0], gv[1], gv[2], gv[3]);
@@ -6166,7 +6117,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a
     if (c_beg >= c_end) return;
     const unsigned wave = bx * 4u + wv;
     const bool active = wave < L;
-    HcQ8Unpacked dl[8];
+    Q8Half dl[8];
     if (active) {
         const unsigned* w = (const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8);
 #pragma unroll
@@ -6192,8 +6143,8 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a
                     const unsigned bd = (lane >> 1) + s * 32u, hl = lane & 1u;
                     if (bd < blocks) {
                         const unsigned idx = bd * 2u + hl;
-                        acc0 = hc_q8_dot_fma(dl[s], l_nq[0][idx], l_nd[0][bd], acc0);
-                        acc1 = hc_q8_dot_fma(dl[s], l_nq[1][idx], l_nd[1][bd], acc1);
+                        acc0 = q8_half_dot_fma<dot8>(dl[s], l_nq[0][idx], l_nd[0][bd], acc0);
+                        acc1 = q8_half_dot_fma<dot8>(dl[s], l_nq[1][idx], l_nd[1][bd], acc1);
                     }
                 }
                 const float v0 = wave_sum(acc0), v1 = wave_sum(acc1);
@@ -6207,7 +6158,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a
 #pragma unroll
                 for (unsigned s = 0; s < 8u; ++s) {
                     const unsigned bd = (lane >> 1) + s * 32u, hl = lane & 1u;
-                    if (bd < blocks) acc0 = hc_q8_dot_fma(dl[s], l_nq[0][bd * 2u + hl], l_nd[0][bd], acc0);
+                    if (bd < blocks) acc0 = q8_half_dot_fma<dot8>(dl[s], l_nq[0][bd * 2u + hl], l_nd[0][bd], acc0);
                 }
                 const float v0 = wave_sum(acc0);
                 if (lane == 0u) {
@@ -6234,7 +6185,7 @@ extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LL
     if (c_beg >= c_end) return;
     const unsigned ob = tm * E + bx * 32u + wv * 4u, d = bx * 32u + (lane & 31u);
     const bool p_ok = (p >> 1) < ublocks;
-    HcQ8Unpacked ul[4];
+    Q8Half ul[4];
     if (p_ok) {
 #pragma unroll
         for (unsigned j = 0; j < 4u; ++j)
@@ -6256,7 +6207,7 @@ extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LL
                 const float xd = p_ok ? ld[ci + b8][p >> 1] : 0.0f;
                 float gv[4];
 #pragma unroll
-                for (unsigned j = 0; j < 4u; ++j) gv[j] = wave_sum((p_ok ? hc_q8_dot(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
+                for (unsigned j = 0; j < 4u; ++j) gv[j] = wave_sum((p_ok ? q8_half_dot<dot8>(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
                 if (p == 0u) {
                     float* gp = a.gates + (unsigned long long)c * R + ob;
 #pragma unroll
@@ -6333,7 +6284,7 @@ __device__ inline float ent_sum32(float v) {
     for (int o = 16; o > 0; o >>= 1) v += shuffle_xor(v, o, 32);
     return v;
 }
-// hc_block_sum's tree on LDS-only barriers, so its bits with the weight loads still in flight.
+// block_sum<kThreads, true>'s tree on LDS-only barriers, so its bits with the weight loads still in flight.
 __device__ inline float ent_block_sum(float v, float* lds) {
     lds[threadIdx.x] = v;
     lds_sync();
@@ -6864,7 +6815,7 @@ __device__ inline float q8_half_lane(const unsigned* w, const int4* lq, const fl
 }
 
 // One Q8_0 row of at most 16 blocks on a half wave, sl the lane of the half, with llmx_q8_0_half8_1p's bits; every lane of the half returns the sum.
-__device__ inline float q8_half_row(const unsigned* w, const signed char* q, const float* dx, unsigned blocks, unsigned sl) {
+__device__ inline float q8_half_wave_row(const unsigned* w, const signed char* q, const float* dx, unsigned blocks, unsigned sl) {
     return wave_sum(q8_half_lane(w, (const int4*)q, dx, sl >> 1, blocks, sl & 1) + 0.0f, 16);
 }
 
@@ -7145,7 +7096,7 @@ __device__ inline void down(const MfDown& a) {
         } else if (sb <= 16) {
             for (unsigned rr = hw; rr < RB; rr += 8) {
                 const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
-                const float s = q8_half_row((const unsigned*)r.w, sq, sdx, sb, sl);
+                const float s = q8_half_wave_row((const unsigned*)r.w, sq, sdx, sb, sl);
                 if (sl == 0) shv[rr] = s;
             }
         } else {
@@ -7518,36 +7469,6 @@ struct MfUpG {
 static_assert(offsetof(MfUpG, g_stride) == 120 && offsetof(MfUpG, u_stride) == 128 && offsetof(MfUpG, ff) == 136 && offsetof(MfUpG, k) == 140 && sizeof(MfUpG) == 144,
               "host packs MfUpG by these offsets");
 
-struct Q8HalfUnpacked {
-    int4 q;
-    float d;
-};
-__device__ __forceinline__ Q8HalfUnpacked q8_unpack_half(const HalfWords& h, unsigned bd, unsigned hl) {
-    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl);
-    const unsigned t0 = h.t[0], t1 = h.t[1], t2 = h.t[2], t3 = h.t[3], t4 = h.t[4];
-    const bool next = (s0 == 4u);
-    const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3u;
-    Q8HalfUnpacked r;
-    r.q = make_int4((int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(t4, u3, n));
-    const int own = (int)(t0 >> (8u * sh)) & 0xffff;
-    const int partner = pair_lane(own);
-    r.d = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
-    return r;
-}
-__device__ __forceinline__ float q8_unpacked_dot_fma(const Q8HalfUnpacked& w, const int4& xq, float xd, float acc) {
-    int s = word_dot(w.q.x, xq.x, 0, (signed char)0);
-    s = word_dot(w.q.y, xq.y, s, (signed char)0);
-    s = word_dot(w.q.z, xq.z, s, (signed char)0);
-    s = word_dot(w.q.w, xq.w, s, (signed char)0);
-    return fmaf(w.d * xd, (float)s, acc);
-}
-__device__ __forceinline__ float q8_unpacked_dot(const Q8HalfUnpacked& w, const int4& xq, float xd) {
-    int s = word_dot(w.q.x, xq.x, 0, (signed char)0);
-    s = word_dot(w.q.y, xq.y, s, (signed char)0);
-    s = word_dot(w.q.z, xq.z, s, (signed char)0);
-    s = word_dot(w.q.w, xq.w, s, (signed char)0);
-    return (w.d * xd) * (float)s;
-}
 
 // Expert-grouped Q8_0 gate+up+SiLU with R_BLK output channels per block (8 for decode/small batch -> 4x finer CU fill; 32 for prefill -> max input reuse).
 // Twin quantization of act/sact is performed on the fly inside llmx_moe_step_down_q8_0_g, removing 32-channel coupling and epilogue barriers here.
@@ -7659,13 +7580,13 @@ __device__ __forceinline__ void moe_step_up_q8_g(const MfUpG& a) {
             const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
             const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
             const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
-            const Q8HalfUnpacked ug0 = q8_unpack_half(hg0, b0, hl), ug1 = q8_unpack_half(hg1, b0 + 32u, hl);
-            const Q8HalfUnpacked uu0 = q8_unpack_half(hu0, b0, hl), uu1 = q8_unpack_half(hu1, b0 + 32u, hl);
+            const Q8Half ug0 = q8_unpack_half(hg0, b0, hl), ug1 = q8_unpack_half(hg1, b0 + 32u, hl);
+            const Q8Half uu0 = q8_unpack_half(hu0, b0, hl), uu1 = q8_unpack_half(hu1, b0 + 32u, hl);
             for (unsigned ci = 0; ci < cnt; ++ci) {
                 const int4 qa0 = l_hq[ci * (NIN / 16u) + k0], qa1 = l_hq[ci * (NIN / 16u) + k1];
                 const float da0 = l_hd[ci * NB + b0], da1 = l_hd[ci * NB + b0 + 32u];
-                const float g = wave_sum(q8_unpacked_dot_fma(ug1, qa1, da1, q8_unpacked_dot_fma(ug0, qa0, da0, 0.0f)));
-                const float u = wave_sum(q8_unpacked_dot_fma(uu1, qa1, da1, q8_unpacked_dot_fma(uu0, qa0, da0, 0.0f)));
+                const float g = wave_sum(q8_half_dot_fma<signed char>(ug1, qa1, da1, q8_half_dot_fma<signed char>(ug0, qa0, da0, 0.0f)));
+                const float u = wave_sum(q8_half_dot_fma<signed char>(uu1, qa1, da1, q8_half_dot_fma<signed char>(uu0, qa0, da0, 0.0f)));
                 if (lane == 0u) {
                     const unsigned e0 = s_ent[ci];
                     float v = g / (1.0f + expf(-g)) * u;
@@ -7688,20 +7609,20 @@ __device__ __forceinline__ void moe_step_up_q8_g(const MfUpG& a) {
             const unsigned lr = it * W + wave;
             const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
             const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
-            const Q8HalfUnpacked ug0 = q8_unpack_half(hg0, b0, hl), ug1 = q8_unpack_half(hg1, b0 + 32u, hl);
+            const Q8Half ug0 = q8_unpack_half(hg0, b0, hl), ug1 = q8_unpack_half(hg1, b0 + 32u, hl);
             for (unsigned ci = 0; ci < cnt; ++ci) {
                 const int4 qa0 = l_hq[ci * (NIN / 16u) + k0], qa1 = l_hq[ci * (NIN / 16u) + k1];
                 const float da0 = l_hd[ci * NB + b0], da1 = l_hd[ci * NB + b0 + 32u];
-                const float g = wave_sum(q8_unpacked_dot_fma(ug1, qa1, da1, q8_unpacked_dot_fma(ug0, qa0, da0, 0.0f)));
+                const float g = wave_sum(q8_half_dot_fma<signed char>(ug1, qa1, da1, q8_half_dot_fma<signed char>(ug0, qa0, da0, 0.0f)));
                 if (lane == 0u) s_g[ci][lr] = g;
             }
             const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
             const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
-            const Q8HalfUnpacked uu0 = q8_unpack_half(hu0, b0, hl), uu1 = q8_unpack_half(hu1, b0 + 32u, hl);
+            const Q8Half uu0 = q8_unpack_half(hu0, b0, hl), uu1 = q8_unpack_half(hu1, b0 + 32u, hl);
             for (unsigned ci = 0; ci < cnt; ++ci) {
                 const int4 qa0 = l_hq[ci * (NIN / 16u) + k0], qa1 = l_hq[ci * (NIN / 16u) + k1];
                 const float da0 = l_hd[ci * NB + b0], da1 = l_hd[ci * NB + b0 + 32u];
-                const float u = wave_sum(q8_unpacked_dot_fma(uu1, qa1, da1, q8_unpacked_dot_fma(uu0, qa0, da0, 0.0f)));
+                const float u = wave_sum(q8_half_dot_fma<signed char>(uu1, qa1, da1, q8_half_dot_fma<signed char>(uu0, qa0, da0, 0.0f)));
                 if (lane == 0u) {
                     const float g = s_g[ci][lr];
                     const unsigned e0 = s_ent[ci];
@@ -7787,7 +7708,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
             float sv[R_OUT];
 #pragma unroll
             for (unsigned r = 0; r < R_OUT; ++r) {
-                float s = (bd < nb ? q8_unpacked_dot(q8_unpack_half(hw_raw[r], bd, hl), xq, xd) : 0.0f) + 0.0f;
+                float s = (bd < nb ? q8_half_dot<signed char>(q8_unpack_half(hw_raw[r], bd, hl), xq, xd) : 0.0f) + 0.0f;
 #pragma unroll
                 for (int m = 8; m > 0; m >>= 1) s += lane_xor(s, m);
                 sv[r] = s;
@@ -7807,7 +7728,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
                     hw_raw[r] = half_words((const unsigned*)(wbase + (unsigned long long)(sub * R_OUT + r) * row_bytes), bd, hl);
             }
             __syncthreads();
-            Q8HalfUnpacked hw[R_OUT];
+            Q8Half hw[R_OUT];
             if (bd < nb) {
 #pragma unroll
                 for (unsigned r = 0; r < R_OUT; ++r) hw[r] = q8_unpack_half(hw_raw[r], bd, hl);
@@ -7819,7 +7740,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
                 float sv[R_OUT];
 #pragma unroll
                 for (unsigned r = 0; r < R_OUT; ++r) {
-                    float s = (bd < nb ? q8_unpacked_dot(hw[r], xq, xd) : 0.0f) + 0.0f;
+                    float s = (bd < nb ? q8_half_dot<signed char>(hw[r], xq, xd) : 0.0f) + 0.0f;
 #pragma unroll
                     for (int m = 8; m > 0; m >>= 1) s += lane_xor(s, m);
                     sv[r] = s;

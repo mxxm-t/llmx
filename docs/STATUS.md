@@ -138,6 +138,19 @@
 - **Left:** nothing.
 - **Gotchas:** an MI50 cannot show this fault, as it walks; a 32-lane device is the check.
 
+## One owner of the Q8_0 half-block decode and the block sum barrier (2026-12-17, branch refactor/q8-half-owner on main deb35dcc5, issue 1356 steps 1 and 3)
+- **Goal:** the Q8_0 half-block lane decode and the block sum tree each have one owner in `kernels/rows.h` (structure review issue 1356).
+- **Done:** `Q8Half`, `q8_half_unpack`, `q8_half_dot`, `q8_half_dot_fma` and `q8_half_fma` in `kernels/rows.h` replace the decode copies of `half_steps`, `half_words` and `half_word_dot`, `q8_0_rows_half`, `q8_0_half_pair`, the hyper-connection mixes (`HcQ8Unpacked`, `hc_q8_dot`, `hc_q8_dot_fma`) and the MoE step rows (`q8_unpacked_dot`, `q8_unpacked_dot_fma`).
+  `block_sum<N, LDS>` takes its barrier from `block_barrier<LDS>`, so `hc_block_sum` goes, and the half-wave `q8_half_row` of `kernels/int16.gpu` is `q8_half_wave_row`.
+  The held rows (`held_dot`, `HalfLoads`) keep their own text and the Q8Half dots take the twin's words by value, since the shared call or a reference there rescheduled `llmx_q8_0_half8_1h*`, `llmx_hc_mix` and `llmx_hc_mix8`.
+- **Gates:** measured with the same kernel sources on main 409bdb0ef, whose kernel inputs equal deb35dcc5's.
+  On 13 targets (ROCm 7.2.1) every f32, int16 and int16dot kernel is byte-identical to main's but `llmx_q8_0_half8_1p` on 11, which keeps main's instruction, VGPR and SGPR counts with no scratch or spill; the 13-target kernel build and rocm-isa pass.
+  On one MI50 CTest backend-rocm passes, its `rows_half:2` twin running `llmx_q8_0_half8_1p` at the one-row build's bits; no gate model launches that kernel (int8 Q8_0 one-column rows of at most 512 inputs), and greedy text equals main's in 12 cells: Qwen3-0.6B Q8_0 at int8 and f16 on one MI50 and Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 on two, default and generic kernels, 600- and 2000-token prompts.
+  Qwen4-35B-A3B Q8_0 bench on two MI50s, rounds main, this, control, this, control, main: tg256 at depth 512 152.0 and 152.2 tok/s against main's 144.0 (first run, +-4.2) and 152.1 and a layout control's 151.2 and 150.0; pp512 2731.8 and 2732.0 against 2712.9 and 2734.2 and 2732.1 and 2728.8.
+  docs and dead-code pass; the branch lands by fast-forward.
+- **Left:** step 2 of the issue, the activation twin's rounding as one `twin_code`, changes `llmx_hc_mix_q8c` and `llmx_hc_wide_prep` on gfx90a, gfx942 and gfx950 and is not taken; step 4 waits for the next change of a decoder (issue 1356).
+- **Gotchas:** the order of the source decides the schedule even where the arithmetic is the same: decoding the scale before the word dots, or passing the twin's `int4` by reference, moved instructions in about 40 kernels a target; only the source order of main's sites keeps their code objects.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

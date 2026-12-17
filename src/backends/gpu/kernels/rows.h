@@ -29,15 +29,21 @@ __device__ inline void block_tree(float* lds) {
         if (threadIdx.x == 0) lds[0] = a;
     }
 }
-// The sum of each thread's value over a block of N threads, the same tree for every block and wave width.
-template <int N>
-__device__ inline float block_sum(float v, float* lds) {
+// The block's barrier: on every memory, or with LDS on shared memory alone (lds_sync), which leaves global loads in flight.
+template <bool LDS>
+__device__ __forceinline__ void block_barrier() {
+    if constexpr (LDS) lds_sync();
+    else __syncthreads();
+}
+// The sum of each thread's value over a block of N threads, the same tree for every block and wave width, between barriers of block_barrier<LDS>.
+template <int N, bool LDS = false>
+__device__ __forceinline__ float block_sum(float v, float* lds) {
     lds[threadIdx.x] = v;
-    __syncthreads();
+    block_barrier<LDS>();
     block_tree<N>(lds);
-    __syncthreads();
+    block_barrier<LDS>();
     const float r = lds[0];
-    __syncthreads();
+    block_barrier<LDS>();
     return r;
 }
 
@@ -65,6 +71,64 @@ __device__ inline int word_dot(int a, int b, int s, dot8) {
 #else
     return word_dot(a, b, s, (signed char)0);
 #endif
+}
+
+// A lane's half of a Q8_0 block in the half-block order (two lanes a block): its 16 weights as four words of four, and the block's scale, which the even lane hands on.
+struct Q8Half {
+    int4 q;
+    float d;
+};
+// The five words t0..t4 that hold the half's 16 weights, from the one its first weight byte is in, `s0` that byte's offset in t0 (sh + 2 for the even lane, sh for the odd, sh the scale's offset, 2 or 0).
+struct Q8HalfSrc {
+    unsigned u[5], n;
+};
+__device__ __forceinline__ Q8HalfSrc q8_half_src(unsigned t0, unsigned t1, unsigned t2, unsigned t3, unsigned t4, unsigned s0) {
+    const bool next = s0 == 4u;
+    return {{next ? t1 : t0, next ? t2 : t1, next ? t3 : t2, next ? t4 : t3, t4}, s0 & 3u};
+}
+// Weight word i of the half: its four weights i * 4 to i * 4 + 3.
+__device__ __forceinline__ int q8_half_word(const Q8HalfSrc& a, int i) { return (int)byte_align(a.u[i + 1], a.u[i], a.n); }
+__device__ __forceinline__ int4 q8_half_words(const Q8HalfSrc& a) { return make_int4(q8_half_word(a, 0), q8_half_word(a, 1), q8_half_word(a, 2), q8_half_word(a, 3)); }
+// The block's scale at byte sh of t0, which the even lane holds and hands on to the odd one.
+__device__ __forceinline__ float q8_half_scale(unsigned t0, unsigned hl, unsigned sh) {
+    const int own = (int)(t0 >> (8u * sh)) & 0xffff;
+    const int partner = pair_lane(own);
+    return __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
+}
+// The four word dots of the half's weights w with the twin's words xq on the word dot of tag T (word_dot).
+template <class T>
+__device__ __forceinline__ int q8_half_isum(const int4& w, int4 xq) {
+    int s = word_dot(w.x, xq.x, 0, T());
+    s = word_dot(w.y, xq.y, s, T());
+    s = word_dot(w.z, xq.z, s, T());
+    return word_dot(w.w, xq.w, s, T());
+}
+__device__ __forceinline__ Q8Half q8_half_unpack(unsigned t0, unsigned t1, unsigned t2, unsigned t3, unsigned t4, unsigned hl, unsigned sh, unsigned s0) {
+    Q8Half r;
+    r.q = q8_half_words(q8_half_src(t0, t1, t2, t3, t4, s0));
+    r.d = q8_half_scale(t0, hl, sh);
+    return r;
+}
+// The unpacked half's dot with the twin's xq, xd, scaled by both scales and added to acc in one fmaf, or alone.
+template <class T>
+__device__ __forceinline__ float q8_half_dot_fma(const Q8Half& w, int4 xq, float xd, float acc) {
+    const int s = q8_half_isum<T>(w.q, xq);
+    return fmaf(w.d * xd, (float)s, acc);
+}
+template <class T>
+__device__ __forceinline__ float q8_half_dot(const Q8Half& w, int4 xq, float xd) {
+    const int s = q8_half_isum<T>(w.q, xq);
+    return (w.d * xd) * (float)s;
+}
+// The half's dot from its words, added to acc: each weight word aligned at its dot and the scale decoded after them, the order the int16 row kernels are scheduled in.
+template <class T>
+__device__ __forceinline__ float q8_half_fma(unsigned t0, unsigned t1, unsigned t2, unsigned t3, unsigned t4, unsigned hl, unsigned sh, unsigned s0, const int4& xq, float xd, float acc) {
+    const Q8HalfSrc a = q8_half_src(t0, t1, t2, t3, t4, s0);
+    int s = word_dot(q8_half_word(a, 0), xq.x, 0, T());
+    s = word_dot(q8_half_word(a, 1), xq.y, s, T());
+    s = word_dot(q8_half_word(a, 2), xq.z, s, T());
+    s = word_dot(q8_half_word(a, 3), xq.w, s, T());
+    return fmaf(q8_half_scale(t0, hl, sh) * xd, (float)s, acc);
 }
 
 // v of lane (this lane xor m) across the whole wave, m a power of two: DPP for 1 and 2 and swizzles up to 16, which wait on no LDS queue as a permute does; the same partner, so a sum over them keeps its bits.
@@ -116,21 +180,10 @@ __device__ inline void half_steps(const unsigned* const (&w)[R], const signed ch
         const unsigned bd = b + d * span, start = bd * kQ8 + 18 * hl, sh = start & 2, s0 = sh + 2 * (1 - hl);
         // Both lanes of a block take or skip a step together, so the scale's exchange reads an active partner.
         if (TAIL && bd >= blocks) continue;
-        const bool next = s0 == 4;
 #pragma unroll
         for (int j = 0; j < R; ++j) {
-            const unsigned t0 = t[d][j][0], t1 = t[d][j][1], t2 = t[d][j][2], t3 = t[d][j][3], t4 = t[d][j][4];
-            const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3;
-            const unsigned wq[4] = {byte_align(u1, u0, n), byte_align(u2, u1, n), byte_align(u3, u2, n),
-                                    byte_align(t4, u3, n)};
-            int s = word_dot((int)wq[0], xq[d].x, 0, QT());
-            s = word_dot((int)wq[1], xq[d].y, s, QT());
-            s = word_dot((int)wq[2], xq[d].z, s, QT());
-            s = word_dot((int)wq[3], xq[d].w, s, QT());
-            const int own = (int)(t0 >> (8 * sh)) & 0xffff;
-            const int partner = pair_lane(own);
-            const float dw = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
-            acc[j] = fmaf(dw * xd[d], (float)s, acc[j]);
+            const int s = q8_half_isum<QT>(q8_half_words(q8_half_src(t[d][j][0], t[d][j][1], t[d][j][2], t[d][j][3], t[d][j][4], s0)), xq[d]);
+            acc[j] = fmaf(q8_half_scale(t[d][j][0], hl, sh) * xd[d], (float)s, acc[j]);
         }
     }
     b += NS * span;

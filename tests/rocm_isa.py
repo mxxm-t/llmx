@@ -134,8 +134,10 @@ EARLY = "llmx_delta_step"
 
 # The one-row delta step on the 64-lane targets: its registers as built, and its state's sixteen vectors a direction, which pass the caches on gfx906 alone.
 ROW = "llmx_delta_step_row"
+ROW_OCC2 = "llmx_delta_step_row_occ2"
 ROW_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 ROW_META = {"gfx906": {".vgpr_count": "149", ".sgpr_count": "65"}, "gfx942": {".vgpr_count": "162", ".sgpr_count": "65"}}
+ROW_OCC2_META = {"gfx906": {".vgpr_count": "117", ".sgpr_count": "72"}, "gfx942": {".vgpr_count": "154", ".sgpr_count": "68"}}
 ROW_VECTORS = 16
 # The state pointer's offset in the kernel's arguments (DeltaStepArgs::st).
 ROW_STATE = 0x50
@@ -424,7 +426,7 @@ def width_finding(notes, kernel, want):
     return None if width == str(want) else "built for %s threads a block, not %d" % (width, want)
 
 
-def row_finding(dis, notes, target):
+def row_finding(dis, notes, target, kernel=ROW, meta=ROW_META):
     """None when the one-row delta step holds its two barriers, its one counter under a lane mask behind a waited fence, its state past the caches on gfx906 alone, no scalar read of the state and its registers without a spill, else what is wrong.
 
     Places are found by text order, and the lane mask by the compare that last names its register.
@@ -504,11 +506,11 @@ def row_finding(dis, notes, target):
             return "the scalar load %s reads the state" % t
         if op.startswith("s_") and dest:
             state = state | dest if used & state else state - dest
-    keys = metadata(notes, ROW)
+    keys = metadata(notes, kernel)
     if keys is None:
         return "no metadata"
-    wrong = ["%s %s, want %s" % (k, keys.get(k, "absent"), v) for k, v in ROW_META.get(target, {}).items() if keys.get(k) != v]
-    spill = spill_finding(notes, ROW)
+    wrong = ["%s %s, want %s" % (k, keys.get(k, "absent"), v) for k, v in meta.get(target, {}).items() if keys.get(k) != v]
+    spill = spill_finding(notes, kernel)
     return ", ".join(wrong + ([spill] if spill else [])) or None
 
 
@@ -1345,12 +1347,14 @@ def main():
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
         fails += read_entries(sym, t + " f32.hipfb")
-        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_TARGETS)]
-        row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_TARGETS else []
+        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW, ROW_OCC2] * (t in ROW_TARGETS)]
+        row = [(ROW, lambda d, s, n: row_finding(d, notes, t, ROW, ROW_META), "two barriers, the counter behind its fence, state loads and stores, and registers as written"),
+               (ROW_OCC2, lambda d, s, n: row_finding(d, notes, t, ROW_OCC2, ROW_OCC2_META), "two barriers, the counter behind its fence, state loads and stores, and 2-block/CU registers as written")] if t in ROW_TARGETS else []
         # A target of 32-lane waves builds no one-row step.
-        if t not in ROW_TARGETS and any(l.split()[-1:] == [ROW] for l in sym.splitlines()):
-            print("FAIL %s: %s is built for a target it is not written for" % (t, ROW))
-            fails += 1
+        for rk in (ROW, ROW_OCC2):
+            if t not in ROW_TARGETS and any(l.split()[-1:] == [rk] for l in sym.splitlines()):
+                print("FAIL %s: %s is built for a target it is not written for" % (t, rk))
+                fails += 1
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]

@@ -16,6 +16,7 @@ The completion target is what the ROCm backend covers: the text architectures, t
 Unimplemented operations and weight types are refused at load through `implements` and `supports_type`, before any upload.
 
 Windows is a later scope line only: the driver library loads the same way there, but no Windows build or run is claimed until a card has run it.
+Until then `crossing_words` is false for CUDA on Windows, as for HIP there, so a handoff serves no reader and a tensor group is refused (docs/src/backends-gpu.md).
 Cards older than Ampere are not a target; nothing in the design rules them out, and nothing claims them.
 
 The backend links against nothing from the toolkit.

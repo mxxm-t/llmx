@@ -66,7 +66,11 @@ struct CudaApi {
     static constexpr bool dot4_everywhere = true;     // every CUDA target compiles GPU_DOT4 (kernels/port.h), so the f32 module has the integer index tile
     static constexpr bool seen_args = false;   // kernels/port.h, LLMX_SEEN
     static constexpr bool early_stamps = false;
+#if defined(_WIN32)
+    static constexpr bool crossing_words = false;   // no Windows run is claimed (docs/CUDA.md), so its handoffs cross through the host and its tensor groups are refused there
+#else
     static constexpr bool crossing_words = true;   // a stream word wait holds another device's stream (GpuHandoff)
+#endif
     // A launch passes its parameters through the command stream, which the device loads before the kernel starts, so held kernels launch one at a time (docs/src/backends-gpu.md, runs).
     static constexpr bool kRunGraphs = false;
     static constexpr size_t kStreamPackets = 0;   // the driver's command stream takes any number of launches, so the core bounds none (docs/src/backends-gpu.md, Packets in flight)

@@ -120,6 +120,13 @@
 - **Left:** a pause the test forces through the scheduler would remove the race; the C++ `server-resume` test forces it on its fixture, and the server has no test-only flag to reach it from the suite. The ROCm hang under load in this check, a full HIP queue, is main's own fault and is not this race.
 - **Gates:** tests only: the `server` component on the CPU and on an MI50, and `docs` and `dead-code`.
 
+## One trait refuses Windows tensor groups and handoffs (2026-12-17, branch fix/windows-crossing-trait on main deb35dcc5, issue 1405)
+
+- **Goal:** one switch holds the fact that stream word waits do not hold another device's stream: the tensor group refusal (`refuse_windows_group`) was an `#if defined(_WIN32)` for every Api, the handoff refusal the trait `Api::crossing_words`.
+- **Done:** the first commit makes `gpu-core` expect a member order of two fake devices at width 2 to refuse the group exactly where the fake Api's `crossing_words` is false. The fix makes `refuse_windows_group` read `!Api::crossing_words` with its message unchanged, and sets `crossing_words` false for CUDA on Windows, where no run is claimed (docs/CUDA.md), so a CUDA build there keeps refusing groups and now also crosses through the host instead of serving handoffs nobody has run. ROCm keeps its values, so nothing changes for HIP on Windows or Linux.
+- **Gates:** `gpu-core` on Linux (GCC): the test commit fails with the one new FAIL line, the fix passes. `gpu-core` on Windows (MSVC): the same, the test commit failing on that line and the fix passing.
+- **Gotchas:** lifting the group refusal for CUDA on Windows needs the group checks on a CUDA card under Windows first, then `crossing_words` true there.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

@@ -1278,14 +1278,10 @@ void timing_failed(GroupPath& path, const std::vector<int>& ids, const std::exce
     core::note("%stensor group of devices %s sums by peer pulls, since %s", Api::prefix.c_str(), device_list(ids).c_str(), path.why.c_str());
 }
 
-// The collective's stream word waits are unproven on the Windows HIP runtime (docs/ROCM.md, Windows), so a group is refused there rather than run.
+// A group's sums wait on stream words across its devices, so a group is refused where those waits do not hold another device's stream (Api::crossing_words, the handoff's fact too).
 template <class Api>
 void refuse_windows_group(size_t members) {
-#if defined(_WIN32)
-    if (members > 1) throw std::runtime_error(Api::name + std::string(": tensor groups (--tensor-width above 1) are not supported on Windows"));
-#else
-    (void)members;
-#endif
+    if (!Api::crossing_words && members > 1) throw std::runtime_error(Api::name + std::string(": tensor groups (--tensor-width above 1) are not supported on Windows"));
 }
 
 // The permutation of the listing whose groups of `width` sum rows x summed floats fastest in all, by one swap descent from the listing over every pair of devices (docs/TENSOR-SPLIT.md, section 4.1).
@@ -1514,7 +1510,7 @@ private:
 };
 
 // Every reader of this backend is served, since it copies from the sender's host memory and needs no peer access, where stream word waits hold another device's stream.
-// Where they do not (Api::crossing_words, HIP on Windows) none is, and the crossings go through the host.
+// Where they do not (Api::crossing_words, HIP and CUDA on Windows) none is, and the crossings go through the host.
 template <class Api>
 std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& readers) {
     std::vector<GpuBackend<Api>*> to;

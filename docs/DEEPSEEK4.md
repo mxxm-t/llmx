@@ -314,6 +314,7 @@ The rest of the table's handling is the cache plan's, unchanged:
   F32 stays for the router, the compressor, mHC, the index scores and the head's mix, as in the reference.
   The engine's FP8 activation quantization, the new FP8 of `o` among it, and its BF16 index scores are not emulated (question 7).
 - **mHC sums of squares as wide as the reference's:** `hc_coeffs` over the 4 x 5120 flattened streams and `hc_collapse_norm`'s norm over 5120 sum in 8 accumulators of 8 lanes on the CPU, and in the same order on the HIP and CUDA collapse, which keeps them within about an F32 tree sum's error, as torch's `square().mean()`; the block tree of the device `hc_coeffs` and Vulkan's tree sums are as wide already.
+- **Engram gate dot as wide as the reference's:** `signed_sqrt_gate` sums each 5120-wide key and query dot in the same 8 accumulators of 8 lanes on the CPU (issue 1572), where one FMA chain was about 18 F32 units off the exact sum at the median; the device gates sum in a block tree already.
 - **One site per function** (exp, rsqrt, the pool's division), identical in C++ and GLSL where byte identity is claimed, else an ULP bound in the op's gate.
 
 ### 4.6 Tokenizer and chat

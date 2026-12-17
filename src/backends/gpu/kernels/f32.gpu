@@ -7718,7 +7718,7 @@ GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 
-// The sum of squares of n floats in the CPU's squares_raw<Chains / 8> order: chain c multiply-adds the values at c modulo Chains, then a pairwise tree of the chains' vectors of eight, two hadds and the tail's multiply-adds.
+// The sum of squares of n floats in the CPU's dot_raw<Chains / 8> order of a row with itself: chain c multiply-adds the values at c modulo Chains, then a pairwise tree of the chains' vectors of 8, two hadds and the tail's multiply-adds.
 // Eight chains are rms_norm_raw's order; every thread of the block receives the sum, and lds holds Chains + 1 floats.
 template <unsigned Chains = 8u>
 __device__ float cpu_squares(const float* x, unsigned n, float* lds) {

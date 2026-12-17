@@ -1595,37 +1595,31 @@ public:
         }
     }
 
-    // The sum of n squares in Accs accumulators of 8 lanes, 8 * Accs values a step and the last whole vectors one to each in turn, added in a pairwise tree, then across lanes and the tail in order.
+    // The dot of n floats in Accs accumulators of 8 lanes, 8 * Accs values a step and the last whole vectors one to each in turn, added in a pairwise tree, then across lanes and the tail in order.
     // One accumulator is the RMSNorm's order; 8 keep 20480 squares within about the error of an F32 tree sum (docs/src/backends-cpu.md).
     template <size_t Accs>
-    static float squares_raw(const float* src, size_t n) {
+    static float dot_raw(const float* a, const float* b, size_t n) {
         static_assert(Accs && !(Accs & (Accs - 1)), "a power of two of accumulators");
         __m256 acc[Accs];
-        for (size_t a = 0; a < Accs; ++a) acc[a] = _mm256_setzero_ps();
+        for (size_t j = 0; j < Accs; ++j) acc[j] = _mm256_setzero_ps();
         size_t i = 0;
         for (; i + 8 * Accs <= n; i += 8 * Accs)
-            for (size_t a = 0; a < Accs; ++a) {
-                const __m256 x = _mm256_loadu_ps(src + i + 8 * a);
-                acc[a] = _mm256_fmadd_ps(x, x, acc[a]);
-            }
-        for (size_t a = 0; i + 8 <= n; i += 8, ++a) {
-            const __m256 x = _mm256_loadu_ps(src + i);
-            acc[a] = _mm256_fmadd_ps(x, x, acc[a]);
-        }
+            for (size_t j = 0; j < Accs; ++j) acc[j] = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8 * j), _mm256_loadu_ps(b + i + 8 * j), acc[j]);
+        for (size_t j = 0; i + 8 <= n; i += 8, ++j) acc[j] = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc[j]);
         for (size_t step = 1; step < Accs; step *= 2)
-            for (size_t a = 0; a + step < Accs; a += 2 * step) acc[a] = _mm256_add_ps(acc[a], acc[a + step]);
+            for (size_t j = 0; j + step < Accs; j += 2 * step) acc[j] = _mm256_add_ps(acc[j], acc[j + step]);
         __m256 h = _mm256_hadd_ps(acc[0], acc[0]);
         h = _mm256_hadd_ps(h, h);
         float s = _mm256_cvtss_f32(h);
         s += _mm_cvtss_f32(_mm256_extractf128_ps(h, 1));
-        for (; i < n; i++) s = std::fma(src[i], src[i], s);
+        for (; i < n; i++) s = std::fma(a[i], b[i], s);
         return s;
     }
 
     // The sum of squares, then a vectorized weighted scale.
     template <size_t Accs = 1>
     void rms_norm_raw(float* dst, const float* src, const float* w, size_t n, float eps) {
-        const float s = squares_raw<Accs>(src, n);
+        const float s = dot_raw<Accs>(src, src, n);
         float r = 1.0f / std::sqrt(s / (float)n + eps);
         __m256 rv = _mm256_set1_ps(r);
         size_t i = 0;
@@ -2027,7 +2021,7 @@ public:
         const float* base = at(base_s);
         spread(rows, [&](size_t r) {
             const float* xr = x + r * width;
-            const float rs = 1.0f / std::sqrt(squares_raw<8>(xr, width) / float(width) + norm_eps);
+            const float rs = 1.0f / std::sqrt(dot_raw<8>(xr, xr, width) / float(width) + norm_eps);
             const float* m = mixes + r * mix;
             for (size_t k = 0; k < hc; ++k) {
                 pre[r * hc + k] = sigmoid_of(std::fma(m[k] * rs, scale[0], base[k])) + eps;
@@ -2720,10 +2714,7 @@ public:
         spread(rows, [&](size_t r) {
             for (size_t g = 0; g < groups; ++g) {
                 const size_t offset = r * width + g * dim;
-                float dot = 0.0f;
-                // Written as an FMA so every build of the loop, inlined for one row or not, rounds alike.
-                for (size_t d = 0; d < dim; ++d) dot = std::fma(key[offset + d], query[offset + d], dot);
-                const float score = dot / sqrt_dim;
+                const float score = dot_raw<8>(key + offset, query + offset, dim) / sqrt_dim;
                 const float magnitude = std::max(std::fabs(score), 1e-6f);
                 const float at_zero = zero == ZeroSign::kept ? std::copysign(1.0f, score) : 0.0f;
                 const float sign = score > 0.0f ? 1.0f : score < 0.0f ? -1.0f : score == 0.0f ? at_zero : score;

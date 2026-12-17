@@ -172,6 +172,19 @@
 - **Gates:** on the Radeon VII `vulkan-lifetime` fails on the test commit, two buffers destroyed before the copy retires, and passes twice on the fix, `vulkan-buffer` passes and `server-spec-vulkan --flash-only` passes 4 of 4; `docs` and `dead-code` pass.
 - **Left:** the landing-head gates: CTest and the suite on an MI50, byte identity and one timing round against main.
 - **Gotchas:** the ticket is read after the open flag, since a submission takes its ticket before it clears the flag; a drop before the backend's constructor ends or after its teardown frees at once.
+## Engram gate dot as wide as the reference's (2026-12-17, branch fix/engram-gate-dot on PR 1571's fix/hc-sum-lanes 748b615ec, issue 1572)
+
+- **Goal:** DeepSeek-V4.1's Engram `signed_sqrt_gate` stays within the reference's own F32 error on the CPU, as the 1214 gate's Part A rows ask.
+- **Done:** the gate summed each 5120-wide key and query dot in one FMA chain; `squares_raw<Accs>` becomes `dot_raw<Accs>` (a row's squares are its dot with itself, same bits), and the gate takes `dot_raw<8>`.
+  `stream-ops` bounds the gate at 4 F32 units of the exact dot over 16 rows of 2 x 5120; one chain misses it.
+- **Gates:** CPU code with a change of numerics. J3 (offload 20261217-083537-DSFIX4-17840) built the test and fix at their pre-rebase commits ec3c26b73 and 3f8c779e5 on PR 1571's 748b615ec, whose rebase onto 1571's b301f13a3 differs in one comment and changelog context: `stream-ops` fails on the test commit (127633 of 163840 outputs outside 4 F32 units) and passes on the fix, and CTest passes on the fix.
+  The HF suite components under unchanged bounds, PR 1571's base against this fix: `deepseek4` logits 1.40e-6 and 6.45e-6 of the reference (bound 2e-5, 3.1x headroom on the fix), its NLL 1.29e-6 and 3.98e-6 (bound 1e-5), its image prompt 1.94e-6 both, and `sensenova-loop` 2.25e-6 both.
+  The `deepseek4` rise is not the gate's order: on the fixture's 64-wide rows the 8 x 8 lane dot is closer to float64 and to torch than one chain, and the torch reference with any gate order stays within 9e-7 of its golden logits, while llmx's prompt path carries a 3e-7 Engram difference about 20x through attention (PR comment 9957, follow-up issue 1597).
+  J5 (offload 20261217-111227-DSFIX5-19769) at 15290b21b: CTest 99 of 99 on a build for every target, `stream-ops` failing on 1d26c26db, and the suite's `dead-code` and `docs` components pass.
+  The 1214 gate's Part A on llmx dumps with this fix (llmx5) against the reference's F32 bound: Engram layers 1 and 14 have 0 rows over it, at most 1.9e-7 and 1.8e-7 against bounds 4.7e-7 and 3.1e-7, where llmx4 without it had 16 and 19 rows over; every other op of both layers has 0 rows over.
+  It lands after PR 1571, on which it depends.
+- **Gotchas:** the device gates sum in a block tree already and are not CPU twins; `stream-ops` compares them to the double reference under the same bound.
+
 ## mHC sums of squares as wide as the reference's (2026-12-16, branch fix/hc-sum-lanes on main 2c66173e1, issue 1495)
 
 - **Goal:** DeepSeek-V4.1's `hc_coeffs` and `hc_collapse_norm` stay within the reference's own F32 error, which the DeepSeek-V4.1-Flash-1214 gate's Part A found them over in every layer.

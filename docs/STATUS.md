@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Read only active ROCm fast paths (2026-12-17)
+
+- **Goal.** Check every live row in fast_paths(), including qualified operation names.
+- **Done.** Added the reviewer cases to the rocm-isa fault checks.
+- **Left.** Bound the reader to the initializer and check every property list.
+- **Gotchas.** This follows the wrapped row fix in PR 1640.
+
 ## Read wrapped ROCm kernel checks (2026-12-17)
 
 - **Goal.** Check every fast path's compiled code properties even when the row wraps in the C++ table.

@@ -707,13 +707,18 @@ def planted():
     }
     bad = []
     rows = """
+        {Op::rows_columns, 0, {}, {}, "outside", "no-spill"},
+        static const std::vector<FastPath> rows = {
+        // {Op::rows_columns, 0, {}, {}, "disabled", "no-spill"},
         {Op::rows_columns, 0, {}, {}, "a", "no-spill"},
+        {gpu_plan::Op::rows_columns, 3, {}, {}, "qualified", "no-spill"},
         {Op::rows_columns, 1, {c(Q8, A, A, 1, 2560, 16384, 5, I8)},
          {}, "b a", "prefetch no-spill"},
         {Op::rows_columns, 2, {}, {}, "c", "", "no-spill"},
+        };
     """
-    if fast_path_kernels("no-spill", rows) != ["a", "b"]:
-        bad.append("wrapped fast path and optional test name")
+    if fast_path_kernels("no-spill", rows) != ["a", "qualified", "b"]:
+        bad.append("live fast paths in the table and optional test name")
     try:
         fast_path_kernels("no-spill", rows.replace('"b a"', 'missing'))
     except ValueError:

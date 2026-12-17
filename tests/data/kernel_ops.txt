@@ -21,7 +21,7 @@ op | attention_tile | Prompt attention | nin=head width
 op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
-op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
+op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width, nout=heads
 op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows one launch takes
 op | dense_group | Several matrices that read the same input | rows=input rows, nin=input width, cols=matrices
 op | attention_lanes | Decode attention with relative positions |
@@ -95,6 +95,7 @@ pick | hc_mix8_q4k | one launch for the mix of 2 to 8 rows, Q4_K matrices
 pick | hc_join_q4k | the mix with the pending add, and a pair's sum where one is pending, in its first blocks, Q4_K matrices
 pick | select_coop | several blocks share one row's selection
 pick | index_tile | scores a tile of rows and positions together
+pick | index_int_row | low-row integer-dot indexer over 32 heads and 128-wide FP4 power keys | each key decoded once into LDS and scored against register-held quantized queries
 pick | index_int_tile | scores 4-bit keys with the integer dot
 pick | columns_wide | every group of 16 input rows and a last group of 9 to 15 in one launch
 pick | group_bf16 | all the matrices in one launch

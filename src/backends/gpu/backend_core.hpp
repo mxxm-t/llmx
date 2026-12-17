@@ -54,7 +54,7 @@ constexpr size_t kBlockTokens = 64;        // tokens a KV block holds
 static_assert(kBlockTokens % 8 == 0, "a prompt tile reads one KV block");
 constexpr size_t kRawIndexRows = 16, kRawIndexThreads = 256;   // llmx_raw_index_scores' rows a block and its threads (kernels/f32.gpu)
 constexpr size_t kIndexTileRows = 16, kIndexTilePositions = 32, kIndexTileThreads = 128, kIndexTileFixed = 16 * 32 * 4;   // llmx_indexer_scores_tile's tile and its static shared bytes (kernels/f32.gpu)
-constexpr size_t kIndexIntRows = 32, kIndexIntPositions = 128, kIndexIntDim = 128;   // llmx_indexer_scores_int's tile and the one dim it reads (kernels/f32.gpu)
+constexpr size_t kIndexIntRows = 32, kIndexIntPositions = 128, kIndexIntDim = 128, kIndexIntRowPositions = 64;   // llmx_indexer_scores_int's tile and the one dim it reads (kernels/f32.gpu)
 constexpr size_t kSparseWideRows = 8, kSparseTileWide = 128;   // the rows from which the sparse tile pair runs, and its tile width (kernels/f32.gpu, kSparseTileWide)
 constexpr size_t kSparseTileHeads32 = 32, kSparseTileWide32 = 256;   // the heads up to which the pair's 32-head build runs, and its tile width (kernels/f32.gpu, kSparseTileWide32)
 // The few-row sparse pair's tile width and its heads a block, 16 at most and 2 at least: 2 heads of 16 lanes keep a block a wave of the narrowest devices (kernels/f32.gpu, LLMX_SPARSE_FEW).
@@ -3895,13 +3895,15 @@ public:
         bool has_first = false;
         for (size_t vi = 0; vi < n_views; ++vi) has_first = has_first || views[vi].first != 0;
         if (!has_first) {
-            const Ruled tile_rule = plan(gpu_plan::Op::index_scores, kIndexScoreRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, 1, 1, (uint16_t)((key_format == ModelFormat::fp4_power ? gpu_plan::kFp4Keys : 0) | (fills ? gpu_plan::kFills : 0))});
+            const Ruled tile_rule = plan(gpu_plan::Op::index_scores, kIndexScoreRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, heads, 1, (uint16_t)((key_format == ModelFormat::fp4_power ? gpu_plan::kFp4Keys : 0) | (fills ? gpu_plan::kFills : 0))});
             const gpu_plan::Pick tile = tile_rule.pick;
             if (tile != gpu_plan::Pick::family) {
                 const Args args(o, qp, aux, tab, wp, bp, nn, u32(rows), h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws);
-                // FP4 power keys of the one dim the integer tile reads take it: the model rounds the query to FP4 power values first (deepseek4's model_format_qdq).
+                // FP4 power keys of the one dim the integer builds read take them: the model rounds the query to FP4 power values first (deepseek4's model_format_qdq).
                 if (tile == gpu_plan::Pick::index_int_tile)
                     return launch(tile_rule, kIndexerScoresInt, u32((n + kIndexIntPositions - 1) / kIndexIntPositions), u32((rows + kIndexIntRows - 1) / kIndexIntRows), args);
+                if (tile == gpu_plan::Pick::index_int_row)
+                    return launch(tile_rule, kIndexerScoresIntRow, u32((n + kIndexIntRowPositions - 1) / kIndexIntRowPositions), u32(rows), args);
                 return launch(tile_rule, kIndexerScoresTile, u32((n + kIndexTilePositions - 1) / kIndexTilePositions), u32((rows + kIndexTileRows - 1) / kIndexTileRows), args, 1, kIndexTileThreads,
                               u32(tile_shared));
             }
@@ -7453,6 +7455,7 @@ private:
     static constexpr gpu_plan::Row kIndexScoreRows[] = {
         {gpu_plan::Pick::index_int_tile, {kAnyT, kAnyT, kAnyT}, {kIndexerScoresInt + 1}, 0, gpu_plan::kFp4Keys | gpu_plan::kFills, gpu_plan::kFp4Keys | gpu_plan::kFills, {}, {kIndexIntDim, kIndexIntDim}},
         {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {kIndexerScoresTile + 1}, 0, gpu_plan::kFills, gpu_plan::kFills},
+        {gpu_plan::Pick::index_int_row, {kAnyT, kAnyT, kAnyT}, {kIndexerScoresIntRow + 1}, 0, gpu_plan::kFp4Keys | gpu_plan::kFills, gpu_plan::kFp4Keys, {}, {kIndexIntDim, kIndexIntDim}, {32, 32}},
     };
     // Q8_0's half-block rows' every chunk in one launch past kColumns, from kColumns + 9, the fewest chunk_columns gives a launch.
     static constexpr gpu_plan::Row kColumnRows[] = {
@@ -8100,7 +8103,7 @@ private:
     }
     // Kernels whose arguments or grid follow the decode position: a ring slot, the count of pooled groups or the first row an index pool writes, so no two tokens' runs share an exec (docs/src/backends-gpu.md, Runs).
     static constexpr bool positional(Kernel k) {
-        return k == kCompressPool || k == kIndexerScores || k == kIndexerScoresTile || k == kIndexerScoresInt || k == kTopkRows || k == kKvIndexPool ||
+        return k == kCompressPool || k == kIndexerScores || k == kIndexerScoresTile || k == kIndexerScoresInt || k == kIndexerScoresIntRow || k == kTopkRows || k == kKvIndexPool ||
                k == kKvIndexScores || k == kKvIndexScoresTile || k == kKvIndexSelect || k == kKvIndexSelectWide || k == kKvIndexSelectCoop;
     }
     // A fused step's launch, which writes only the outputs moe_step forgets after it.

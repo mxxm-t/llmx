@@ -10641,3 +10641,114 @@ extern "C" __global__ void __launch_bounds__(64) llmx_pack_q8_0_tile8(const unsi
 #pragma unroll
     for (int i = 0; i < 8; ++i) d1[i] = sq[8 + i];
 }
+
+#if GPU_DOT4_TAKEN
+constexpr unsigned kIndexIntRowPositions = 64u;
+// Four FP4 E2M1 nibbles packed one a byte decoded into doubled signed int8 values in [-12..12] via byte_perm, matching int16.gpu's mx_signed.
+__device__ __forceinline__ unsigned index_mx_signed(unsigned x) {
+    const unsigned idx = x & 0x07070707u, y = x << 4, neg = byte_perm(y, y << 8, 0x0B090A08u);
+    const unsigned pos = byte_perm(0x0C080604u, 0x03020100u, idx), minus = byte_perm(0xF4F8FAFCu, 0xFDFEFF00u, idx);
+    return (pos & ~neg) | (minus & neg);
+}
+// Low-row 32-head 128-dim FP4-power indexer_scores (index_scores:2): each block holds one row's quantized 32-head query in registers and scores up to kIndexIntRowPositions positions in 8-position teams.
+// Each key is decoded once by 16 lanes of a 32-lane team, scored by all 32 head lanes via dot4_i8, and summed in llmx_indexer_scores' head order, matching its bits wherever the block sums are exact.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_row(float* out, const float* q, const float* aux, const unsigned* rows, const float* w,
+                                                                                   const unsigned* blocks, unsigned n, unsigned nrows, unsigned heads, unsigned dim, float w_scale,
+                                                                                   unsigned tokens, unsigned bt, unsigned long long block_floats, unsigned rows_floats, unsigned width,
+                                                                                   unsigned block_k, unsigned block_size, unsigned key_format, unsigned key_words) {
+    constexpr unsigned TP = kIndexIntRowPositions, D = 128u, H = 32u, NB = D / 32u;
+    (void)nrows;
+    (void)heads;
+    (void)dim;
+    (void)key_format;
+    __shared__ unsigned qc_sh[H][32];
+    __shared__ float qs_sh[H][NB], ws_sh[H];
+    __shared__ unsigned kc[8][32];
+    __shared__ float ks[8][NB], dots[8][H];
+    __shared__ unsigned char seen[TP];
+    const unsigned tid = threadIdx.x, r = blockIdx.y, t_start = blockIdx.x * TP;
+    const unsigned t_end = t_start + TP < n ? t_start + TP : n, count = t_end > t_start ? t_end - t_start : 0u;
+    const unsigned visible = rows[2u * r + 1u] / tokens, live = visible < n ? visible : n;
+    if (t_start >= live) {
+        if (tid < count) out[(unsigned long long)r * n + t_start + tid] = -INFINITY;
+        return;
+    }
+    if (tid < TP) seen[tid] = !block_k;
+    if (block_k) {
+        __syncthreads();
+        mark_blocks(seen, 0u, blocks + (unsigned long long)r * block_k, block_k, block_size, t_start, count, tid, kThreads);
+    }
+    if (tid < H) ws_sh[tid] = w[(unsigned long long)r * H + tid] * w_scale;
+    if (tid < H * NB) {
+        const unsigned hh = tid >> 2, bb = tid & 3u;
+        const float* qb = q + ((unsigned long long)r * H + hh) * D + bb * 32u;
+        float mx = 0.0f;
+        for (unsigned i = 0; i < 32u; ++i) mx = fmaxf(mx, fabsf(qb[i]));
+        const int eb = int((__float_as_uint(mx) >> 23) & 255u), e = eb > 3 ? eb : 3;
+        const float inv = ldexpf(1.0f, 130 - e);
+        qs_sh[hh][bb] = mx > 0.0f ? ldexpf(1.0f, e - 130) : 0.0f;
+        for (unsigned j = 0; j < 8u; ++j) {
+            unsigned pk = 0u;
+            for (unsigned c = 0; c < 4u; ++c) pk |= (unsigned(int(qb[j * 4u + c] * inv)) & 255u) << (8u * c);
+            qc_sh[hh][bb * 8u + j] = pk;
+        }
+    }
+    __syncthreads();
+    if (tid < TP) seen[tid] = seen[tid] && (t_start + tid) < live;
+    const unsigned team = tid >> 5, h = tid & 31u;
+    uint4 qr[8];
+    float qsr[NB];
+#pragma unroll
+    for (unsigned i = 0; i < 8u; ++i) qr[i] = ((const uint4*)qc_sh[h])[i];
+#pragma unroll
+    for (unsigned i = 0; i < NB; ++i) qsr[i] = qs_sh[h][i];
+    __syncthreads();
+    for (unsigned t0 = t_start; t0 < t_end; t0 += 8u) {
+        const unsigned t = t0 + team;
+        const bool in_n = t < t_end, ok = in_n && seen[t - t_start];
+        if (ok && h < 16u) {
+            const unsigned b_dec = h >> 2, q4 = h & 3u;
+            constexpr unsigned A[4] = {0u, 4u, 8u, 13u}, RS[4] = {1u, 2u, 3u, 0u}, SW[4] = {0u, 4u, 8u, 12u};
+            const unsigned* rw = (const unsigned*)(aux + pooled_at(rows, r, t, tokens, bt, block_floats, rows_floats, width) + width - key_words);
+            const unsigned base_w = A[b_dec] + 2u * (q4 & 1u), rs_b = RS[b_dec], sh_q = q4 >= 2u ? 4u : 0u;
+            const unsigned r0 = rw[base_w], r1 = rw[base_w + 1u], r2 = rs_b ? rw[base_w + 2u] : 0u;
+            const unsigned d0 = rs_b ? byte_align(r1, r0, rs_b) : r0, d1 = rs_b ? byte_align(r2, r1, rs_b) : r1;
+            kc[team][b_dec * 8u + q4 * 2u] = index_mx_signed((d0 >> sh_q) & 0x0F0F0F0Fu);
+            kc[team][b_dec * 8u + q4 * 2u + 1u] = index_mx_signed((d1 >> sh_q) & 0x0F0F0F0Fu);
+            if (q4 == 0u) {
+                const unsigned eb = (rw[SW[b_dec]] >> (8u * b_dec)) & 0xFFu;
+                ks[team][b_dec] = eb ? ldexpf(1.0f, int(eb) - 128) : 0.0f;
+            }
+        }
+        __syncthreads();
+        if (ok) {
+            float dot = 0.0f;
+#pragma unroll
+            for (unsigned b = 0; b < NB; ++b) {
+                int acc = 0;
+                const uint4 ka = ((const uint4*)kc[team])[2u * b], kb = ((const uint4*)kc[team])[2u * b + 1u];
+                acc = dot4_i8(int(qr[2u * b].x), int(ka.x), acc);
+                acc = dot4_i8(int(qr[2u * b].y), int(ka.y), acc);
+                acc = dot4_i8(int(qr[2u * b].z), int(ka.z), acc);
+                acc = dot4_i8(int(qr[2u * b].w), int(ka.w), acc);
+                acc = dot4_i8(int(qr[2u * b + 1u].x), int(kb.x), acc);
+                acc = dot4_i8(int(qr[2u * b + 1u].y), int(kb.y), acc);
+                acc = dot4_i8(int(qr[2u * b + 1u].z), int(kb.z), acc);
+                acc = dot4_i8(int(qr[2u * b + 1u].w), int(kb.w), acc);
+                dot = fmaf(float(acc) * qsr[b], ks[team][b], dot);
+            }
+            dots[team][h] = fmaxf(dot, 0.0f);
+        }
+        __syncthreads();
+        if (in_n && h == 0u) {
+            float sum = -INFINITY;
+            if (ok) {
+                sum = 0.0f;
+#pragma unroll
+                for (unsigned hh = 0; hh < H; ++hh) sum = fmaf(dots[team][hh], ws_sh[hh], sum);
+            }
+            out[(unsigned long long)r * n + t] = sum;
+        }
+    }
+}
+#endif

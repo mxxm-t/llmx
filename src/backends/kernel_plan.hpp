@@ -59,6 +59,7 @@ enum class Pick : uint8_t {
     select_coop,
     index_tile,
     index_int_tile,
+    index_int_row,
     columns_wide,
     group_bf16,
     group_f32,

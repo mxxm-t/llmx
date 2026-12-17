@@ -3528,3 +3528,12 @@ The change stays 0.57 times the int8 tiles and 0.43 times vLLM's AWQ prompt rate
 
 The SASS of the int16 module against the base on all 8 default targets differs in the two new kernels alone, apart from one or two unrelated routed 16-bit tiles on sm_70 to sm_90 of the class two builds of main also differ in; the f32 module is the same on every target.
 From sm_80 to sm_120 `llmx_q4_k_tile16_mma` has 1312 to 1680 instructions with 32 IMMA.16832 S8.S8 and S8.U8, and `llmx_q6_k_tile16_mma` 1704 to 2104 with 64 IMMA.16816 of both forms, each with no I2F, no local loads or stores and no spill.
+
+## Low-row integer indexer scores on MI50s (2026-12-20, perf/ds4-decode-indexer-int on f2a961323)
+
+DeepSeek-V4.1-Flash's decode scores every cached position of 8 indexer layers against 32 heads of 128 values with FP4 power keys, and at 17k positions `llmx_indexer_scores` took about 207 us a call on one MI50 while the card was far from full.
+`llmx_indexer_scores_int_row` (`index_scores:2`) quantizes the row's query once, holds a head a lane in registers, decodes each key once into LDS for 8 positions a team and scores it with `dot4_i8`, summing heads in the same order, so its bits equal the generic kernel's.
+On one MI50 at the real shape a 1-row call over 16965 positions takes 73.4 against 207.4 us (2.8x), and 4 rows over 17325 positions 239.56 against 764.45 us (3.19x); the gfx906 code has 92 VGPRs and no spill or scratch.
+
+In the model, DeepSeek-V4.1-Flash-1214 MXFP4 on nine MI50s with the experts on the host, 256 greedy tokens after a 16965-token prompt over 2 rounds, decode is 20.56 tok/s at the median against main's 20.27 (+1.5%) and 20.10 for the same tree with the kernel switched off (+2.3%), close to the 2.2% the kernel timing predicts; ids are equal in all 12 runs.
+An earlier cell with the host's experts sharing all 16 threads with other jobs showed -25%, and on threads no other job used it does not reappear: a decode cell whose experts run on the host is only read on threads held for it.

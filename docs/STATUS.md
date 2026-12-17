@@ -171,6 +171,34 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** backend-cuda on an RTX 3090 at the rebased head, at landing; the 4090 and 5090; the landing gates of a kernel change after perf/cuda-tile16-mma lands; a multi-projection twin call for the prompt tiles, which the twin case cannot form yet (issue 1923).
 - **Gotchas:** Q6_K's 8-bit staging gives its weights less 32 as signed bytes, so its sum is the 16-bit tile's `isum - 32 * xsum` and its term `ds * isum` with no twin sum.
 
+### Low-row FP4-power integer indexer scores (2026-12-19, branch perf/ds4-decode-indexer-int on main efcee9371)
+
+- **Goal:** cut DeepSeek-V4.1-Flash's decode indexer score time (8 indexer layers, 32 heads of 128 values, FP4 power keys) without changing `llmx_indexer_scores`' bits.
+- **Done:** `index_scores:2` (`Pick::index_int_row`) sends FP4 power calls over 32 heads of 128 values whose work does not fill the card to `llmx_indexer_scores_int_row` (`kernels/f32.gpu`, built under `GPU_DOT4_TAKEN` as the integer tile is, so gfx906 and every CUDA target).
+  A block takes one row and 64 positions: it rounds the row's query to signed bytes once and holds a head a lane in registers, 16 lanes of each 8-position team decode a key once into shared memory, and all 32 head lanes score it with `dot4_i8` before the head sum in h order.
+  Both unmasked and candidate-blocked layers take it; `llmx_indexer_scores_int_row` follows the decode position, so it is one of the positional kernels that no two tokens' graph runs share.
+  `tests/twin_checks.hpp` has the row's inside and outside edges and `tests/plan_twins.hpp` unmasked and candidate-blocked bit twins.
+- **Measured (kernel timing on an MI50, real 17k shape, width 89; not a model tok/s figure):** 1 row over 17325 positions 206.78 to 74.82 us (2.76x, about -1.06 ms a token over the 8 layers, estimated), 4 rows 764.45 to 239.56 us (3.19x), 1 row over 32 candidate blocks of 64 59.03 to 37.04 us (1.59x), 4 rows 201.81 to 140.56 us (1.44x), every case with `--kernels generic`'s bits.
+- **Measured (model, 2026-12-20):** DeepSeek-V4.1-Flash-1214 MXFP4 on nine MI50s with the experts on the host (`--cpu-moe`, expert cache and host tier), a 16965-token prompt and 256 greedy tokens, 2 rounds of main, change, control, control, change, main, with the containers on 4 host threads no other job used.
+  The arms are main f2a961323, this change's code at 697ac525c and a control 8ac77a6cf, the same tree with `index_scores:2` asking 33 heads so the kernel is never taken; all three are all-targets builds.
+  Greedy ids are equal in all 12 runs, and `index_scores:2` ran 255 times a device in every run of the change and never in main or the control.
+
+  | arm | decode tok/s, 4 runs | median | against main |
+  |---|---|---:|---:|
+  | main f2a961323 | 20.28, 20.32, 20.08, 20.25 | 20.27 | |
+  | control 8ac77a6cf | 20.07, 20.12, 18.78, 20.14 | 20.10 | -0.8% |
+  | change 697ac525c | 19.91, 20.63, 20.61, 20.51 | 20.56 | +1.5% |
+
+  The change is 2.3% faster than its own control, and the kernel timing predicts about 2.2% (1.06 ms of 49.3 ms a token, estimated).
+  The prompt, whose path the change does not reach, reads at 322 to 349 tok/s in every arm.
+  An earlier cell of 128 tokens over 3 rounds, with the experts on all 16 host threads under a load average of 28 to 56 from other jobs, gave main 16.65 against 12.48 tok/s (-25%) with main's own runs spanning 52%; on host threads no other job used the loss does not reappear, so it was host noise.
+  A per-kernel rocprofv3 trace of both arms was planned beside the timing and did not run, because the image's rocprofv3 lacks `libdw.so.1`.
+- **Gotchas:** the kernel reads only 32 heads of 128 values; the row's spans hold it there, and every other call keeps `index_scores:1` or the family.
+- **Left:** lands with a landing stack.
+- **Gates:** rebased onto `efcee9371`, keeping the `KVView::first` guard and main's cache-side `sparse_vec` twin call; the figures above were taken on f2a961323 before that rebase.
+  On one MI50 at 697ac525c (this change on main f2a961323), `backend-rocm plan` and `gpu-core` fail at the test commit and pass with the change, and `backend-rocm deepseek4` passes; the card-free CUDA CTest (gpu-port, gpu-core, cuda-driver, cuda-sass) passes on the default sm targets.
+  On the rebased head an all-targets ROCm build passes `rocm-isa`, `rocm_rows.tsv` included, and `rocm-isa-loops`.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

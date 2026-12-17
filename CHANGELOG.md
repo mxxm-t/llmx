@@ -87,6 +87,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The `matrix-paths` line names each ROCm, CUDA and Vulkan device's kernel plan rows, their launches and fallbacks ([CLI](docs/CLI.md#precision)).
 - `--kernels generic` also turns off Vulkan's specialized kernels ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - `--kernels generic` also turns off Vulkan's paired Q8_0 decode build ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
+- DeepSeek-V4.1-Flash decodes 1.5% faster after a 17k prompt on gfx906, from an integer indexer kernel ([GPU backend](docs/src/backends-gpu.md)).
 - `--kernels generic` also turns off the CPU's fast paths, and `matrix-paths` names them ([kernel plan](docs/src/backends-cpu.md#kernel-plan)).
 - `--kernels generic` also turns off the fused MoE decode step on ROCm ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
 - `--kernels generic` also turns off Vulkan's wide float tile and indexer scores tile ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).

@@ -1,0 +1,210 @@
+// backend::ExpertTier through ExpertRing::copy_wave: a later pull of a kept expert reads no file bytes, and a hot expert outranks a newer cold one.
+// A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and where not all fit the load warms the routing profile's most picked.
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "backends/expert_ring.hpp"
+#include "backends/expert_tier.hpp"
+#include "core/job_threads.hpp"
+#include "format/file_reader.hpp"
+
+namespace {
+
+int checks = 0;
+
+void require(bool ok, const std::string& what) {
+    if (!ok) throw std::runtime_error(what);
+    ++checks;
+}
+
+using Ring = backend::ExpertRing;
+using Tier = backend::ExpertTier;
+
+constexpr size_t kExperts = 16;
+constexpr size_t kStride[3] = {4096, 4096, 8192};
+
+// The file: two regions of three stacks of kExperts experts each, the second holding other bytes, so a pull whose source points at it shows whether the file was read.
+struct Fixture {
+    std::filesystem::path path;
+    std::vector<uint8_t> bytes;
+    uint64_t at(int region, int i) const {
+        uint64_t a = uint64_t(region) * kExperts * (kStride[0] + kStride[1] + kStride[2]);
+        for (int j = 0; j < i; ++j) a += kExperts * kStride[j];
+        return a;
+    }
+    uint8_t byte(int region, int i, size_t e, size_t k) const { return bytes[at(region, i) + e * kStride[i] + k]; }
+};
+
+Fixture make_file(const std::filesystem::path& dir) {
+    Fixture f;
+    f.path = dir / "experts.bin";
+    f.bytes.resize(2 * kExperts * (kStride[0] + kStride[1] + kStride[2]));
+    uint32_t x = 20261217;
+    for (uint8_t& b : f.bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
+    std::ofstream(f.path, std::ios::binary).write((const char*)f.bytes.data(), (std::streamsize)f.bytes.size());
+    return f;
+}
+
+struct Wave {
+    std::vector<uint32_t> pairs;
+    explicit Wave(std::initializer_list<std::pair<uint32_t, uint32_t>> pulls) {
+        for (const auto& [slot, e] : pulls) pairs.push_back(slot << 16 | e), pairs.push_back(0);
+    }
+    size_t n() const { return pairs.size() / 2; }
+};
+
+struct Reader {
+    const Fixture& f;
+    format::FileReader file;
+    Tier* tier;
+    core::JobThreads pool{2};
+    std::vector<uint8_t> ring[3];
+    Reader(const Fixture& fx, Tier* t) : f(fx), file(fx.path.u8string()), tier(t) {
+        for (int i = 0; i < 3; ++i) ring[i].assign(Ring::kMaxHalf * kStride[i], 0);
+    }
+    // Copies a wave with the file's experts at `region`; the pulls served from host memory.
+    size_t copy(const Wave& w, int region, bool one_row = true) {
+        Ring::Source s{};
+        for (int i = 0; i < 3; ++i) s.stride[i] = kStride[i], s.file[i] = &file, s.file_at[i] = f.at(region, i);
+        s.tier = tier, s.tier_layer = 0, s.one_row = one_row;
+        if (tier) tier->tick(1);
+        uint8_t* const to[3] = {ring[0].data(), ring[1].data(), ring[2].data()};
+        return Ring::copy_wave(s, w.pairs.data(), w.n(), to, 0, pool);
+    }
+    // Whether pull p of the wave holds expert e's bytes of `region`.
+    bool holds(size_t p, size_t e, int region) const {
+        for (int i = 0; i < 3; ++i)
+            for (size_t k = 0; k < kStride[i]; k += 509)
+                if (ring[i][p * kStride[i] + k] != f.byte(region, i, e, k)) return false;
+        return true;
+    }
+};
+
+size_t frame() { return (kStride[0] + kStride[1] + kStride[2] + core::page_size() - 1) / core::page_size() * core::page_size(); }
+
+// With room for 4 experts, a second use of each kept expert reads no file bytes: its source pointing at other bytes still gives the first read's.
+void reuse_reads_no_file(const Fixture& f) {
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); });
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    Reader r(f, &tier);
+    const Wave first{{0, 3}, {1, 5}, {2, 7}, {3, 9}};
+    require(r.copy(first, 0) == 0, "a first read was served from host memory");
+    for (size_t p = 0; p < first.n(); ++p) require(r.holds(p, first.pairs[2 * p] & 0xffff, 0), "a first read did not copy its expert");
+    require(tier.counts().fills == 4 && tier.counts().used == 4, "the tier did not keep what it read");
+    const Wave again{{4, 9}, {5, 3}, {6, 7}, {7, 5}};
+    require(r.copy(again, 1) == 4, "a kept expert's second pull was not served from host memory");
+    for (size_t p = 0; p < again.n(); ++p) require(r.holds(p, again.pairs[2 * p] & 0xffff, 0), "a kept expert's second pull read the file");
+    // Past its room a cold expert is read alone, and the plain reader with no tier reads the file every time.
+    require(r.copy(Wave{{8, 11}}, 1) == 0 && r.holds(0, 11, 1) && !tier.holds(0, 11), "a cold expert past the room took a frame");
+    Reader plain(f, nullptr);
+    require(plain.copy(first, 1) == 0 && plain.holds(0, 3, 1), "the reader without a tier did not read the file");
+}
+
+// Eviction by decayed pulls keeps the hot expert over newer cold ones, which take the stalest cold one's frame.
+// An expert that outlived its layer's slots' worth of pulls on a card goes first, since the card holds it.
+void hot_outranks_cold(const Fixture& f) {
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); });
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    Reader r(f, &tier);
+    r.copy(Wave{{0, 0}}, 0), r.copy(Wave{{1, 1}}, 0), r.copy(Wave{{2, 2}}, 0), r.copy(Wave{{3, 3}}, 0);
+    for (int i = 0; i < 3; ++i) r.copy(Wave{{0, 0}}, 1);
+    for (uint32_t e = 4; e < 10; ++e) r.copy(Wave{{e, e}}, 0);
+    require(tier.holds(0, 0), "the hot expert went for newer cold ones");
+    require(tier.holds(0, 9) && !tier.holds(0, 1) && tier.counts().evicted == 6, "a newer cold expert did not take the stalest cold one's frame");
+
+    Tier card(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(2 * frame()); });
+    card.add_layer(kExperts, 2, kStride, {}, {});
+    Reader c(f, &card);
+    for (int i = 0; i < 4; ++i) c.copy(Wave{{0, 6}}, 0);
+    c.copy(Wave{{1, 7}}, 0);
+    require(card.holds(0, 6) && card.holds(0, 7), "the tier did not keep its first two experts");
+    c.copy(Wave{{1, 8}}, 0);
+    require(!card.holds(0, 6) && card.holds(0, 7) && card.holds(0, 8), "the hot expert a card has held through its slots' pulls kept its frame over a newcomer");
+}
+
+// A shrink gives back every frame nothing holds and keeps the one a wave is copying from.
+void shrink_frees_idle(const Fixture& f) {
+    std::optional<size_t> room = (100 + 4) * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 100 * frame(), [&] { return room; });
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    Reader r(f, &tier);
+    r.copy(Wave{{0, 0}, {1, 1}, {2, 2}, {3, 3}}, 0);
+    require(tier.counts().held == 4, "the tier did not take its room");
+    const Wave hold{{4, 2}};
+    Tier::Use uses[1];
+    tier.take(0, hold.pairs.data(), 1, true, uses);
+    require(uses[0].frame && !uses[0].fill, "a kept expert's pull was not given its frame");
+    room = 0;
+    tier.refresh(true);
+    require(tier.counts().held == 1 && tier.holds(0, 2) && tier.counts().dropped == 3, "a shrink freed a frame in use or kept idle ones");
+    tier.done(uses, 1, true);
+    tier.refresh(true);
+    require(tier.counts().held == 0 && !tier.holds(0, 2), "a shrink kept a frame nothing holds");
+    require(r.copy(Wave{{5, 2}}, 1) == 0 && r.holds(0, 2, 1), "a tier with no room served a pull");
+}
+
+// The load fills warm frames inside the budget and none past it, and the first pull of a warmed expert reads no file bytes; a tier of no frames serves nothing.
+void warm_serves_first_pull(const Fixture& f) {
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(3 * frame()); });
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    for (uint32_t e = 0; e < 4; ++e) {
+        uint8_t* to = tier.warm(0, e);
+        require((to != nullptr) == (e < 3), "a warm frame was refused inside the budget or given past it");
+        for (int i = 0, off = 0; to && i < 3; off += int(kStride[i]), ++i) std::memcpy(to + off, f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i]);
+    }
+    require(tier.counts().warmed == 3 && tier.holds(0, 2) && !tier.holds(0, 3) && tier.holds(0, 2) + frame() <= tier.data() + tier.size(), "the tier does not hold what the load filled");
+    Reader r(f, &tier);
+    require(r.copy(Wave{{0, 0}, {1, 1}, {2, 2}}, 1) == 3 && r.holds(0, 0, 0) && r.holds(2, 2, 0), "a warmed expert's first pull read the file");
+    // Past the warm budget an expert is read from the file, and its newer pull outranks the warm frames' older ones of the same count.
+    require(r.copy(Wave{{3, 3}}, 1) == 0 && r.holds(0, 3, 1) && tier.counts().fills == 1 && tier.counts().evicted == 1, "an expert past the warm budget was served, or did not take the stalest frame");
+
+    Tier none(kStride[0] + kStride[1] + kStride[2], 0, 0, [] { return std::optional<size_t>(64 * frame()); });
+    none.add_layer(kExperts, 64, kStride, {}, {});
+    Reader n(f, &none);
+    require(!none.warm(0, 1) && n.copy(Wave{{0, 1}, {1, 2}}, 1) == 0 && n.holds(1, 2, 1) && none.counts().held == 0 && none.counts().passed == 2, "a tier of no frames kept or served a pull");
+}
+
+// Where not every expert fits, the load warms the routing profile's most picked experts of every layer up to the budget, none a card starts with and none the profile never picked; with `every`, those too.
+void warm_ranked_takes_profile_top() {
+    std::vector<double> a(kExperts, 0.0), b(kExperts, 0.0);
+    a[1] = 0.30, a[5] = 0.20, a[7] = 0.05, b[2] = 0.25, b[9] = 0.10, b[11] = 0.02;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); });
+    tier.add_layer(kExperts, 2, kStride, {1}, a);
+    tier.add_layer(kExperts, 2, kStride, {}, b);
+    require(tier.warm_ranked(false) == 4 && tier.counts().warmed == 4, "the load did not warm as many experts as the budget holds");
+    require(tier.holds(1, 2) && tier.holds(0, 5) && tier.holds(1, 9) && tier.holds(0, 7) && !tier.holds(0, 1) && !tier.holds(1, 11), "the load warmed other than the profile's most picked experts without a card");
+
+    Tier roomy(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(64 * frame()); });
+    roomy.add_layer(kExperts, 2, kStride, {1}, a);
+    roomy.add_layer(kExperts, 2, kStride, {}, b);
+    require(roomy.warm_ranked(false) == 5 && !roomy.holds(0, 0) && !roomy.holds(0, 1), "the load warmed an expert the profile never picked, or a card's");
+    require(roomy.warm_ranked(true) == 2 * kExperts - 6 && roomy.counts().warmed == 2 * kExperts - 1 && !roomy.holds(0, 1), "with every expert, the load did not warm each one without a card");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc != 2) throw std::runtime_error("usage: llmx-expert-tier-test DIRECTORY");
+        const std::filesystem::path dir = std::filesystem::u8path(argv[1]);
+        std::filesystem::create_directories(dir);
+        const Fixture f = make_file(dir);
+        reuse_reads_no_file(f);
+        hot_outranks_cold(f);
+        shrink_frees_idle(f);
+        warm_serves_first_pull(f);
+        warm_ranked_takes_profile_top();
+        std::cout << "expert tier: " << checks << " checks passed\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "expert tier: " << e.what() << "\n";
+        return 1;
+    }
+}

@@ -106,6 +106,13 @@
 - **Left:** nothing. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261217).
 - **Gotchas:** a store still opens its lock file and then locks it in two calls, so a sweep landing between them can still take it; that window is two adjacent calls wide, where the one this closes spanned the directory's making, its permissions and the lock.
 
+## cuda-sass lists the spills of the default targets (2026-12-17, branch fix/cuda-sass-default-spills on main deb35dcc5, issue 1157)
+
+- **Goal:** `cuda-sass` passes on a build of the default targets (sm_70 to sm_120), where main fails it on two kernels that spill outside the listed families.
+- **Done:** `tests/cuda_sass.py` lists `llmx_delta_step_split` (8 bytes on sm_120 at its two-block bound of 128) and `llmx_kv_index_select` (4 bytes on sm_80 at 32 registers and on sm_120 at 40), each with its reason, read from ptxas's reports of `f32.gpu` at toolkit 12.9 on main deb35dcc5 (offload 20261217-132449-ISSUES12-sassm2-10203); `llmx_attention_rel_tile`, which spilled 4 bytes on sm_100 at 2c66173e1, spills on no default target since it became `attention_rel_tile_group` (1b210ce21); a build for sm_86 alone passes on main and still does.
+- **Left:** removing the spills needs a card of those targets to time the change; `llmx_kv_index_select`'s local frame is its runtime-indexed score and bin arrays, and the kernel is shared with ROCm.
+- **Gates:** tests only: `cuda-sass` on a default-target build of this branch, failing on main deb35dcc5 with the same toolkit; `docs` and `dead-code`.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

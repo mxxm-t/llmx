@@ -61,6 +61,8 @@ SPILL_ALLOWED = {
     "llmx_conv_ring": "Inkling-2-Mini's ring convolution builds: 4 to 52 bytes on sm_100, 16 on sm_70 and 132 in the query-mix build on sm_120, where ptxas holds 40 to 128 registers for blocks an SM; no card has run them (docs/INKLING2.md)",
     "llmx_query_mix_norm": "Inkling-2-Mini's query mix: 4 bytes on sm_100 at 128 registers, where ptxas trades them for a second block an SM; no card has run it (docs/INKLING2.md)",
     "llmx_matmul_normed_f32": "the normed F32 matmul's IEEE row scale: 24 bytes on sm_70 at 48 registers, where ptxas trades them for blocks an SM; no card of sm_70 has run it (docs/INKLING2.md)",
+    "llmx_delta_step_split": "the gated delta step split over V columns: 8 bytes on sm_120 at the 128 registers of its two-block bound; no card of sm_120 has run it (docs/KERNELS.md)",
+    "llmx_kv_index_select": "step 8, the deepseek4 operations: the one-block-a-row selection spills 4 bytes at 32 registers on sm_80 and at 40 on sm_120 beside the 64 to 80 bytes of local frame its runtime-indexed score and bin arrays take; no card of those targets has run it (docs/KERNELS.md)",
     "llmx_rms_norm_16_twin": "the held norm's 16-level twin builds: 8 bytes on sm_80 at its 32 registers since the norm's K reads issue before the first sum (docs/STATUS.md)",
 }
 

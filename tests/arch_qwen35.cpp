@@ -1395,6 +1395,7 @@ void checkpoint_fit() {
         auto d = std::make_shared<Room>();
         d->room = size_t(1) << 30;
         d->rise_after = 2;
+        d->device = true;
         const infer::PlacedModel placed_settled = infer::place_model(w, std::vector<backend::BackendPtr>{d}, one, options);
         const auto& settled = placed_settled.model;
         require(settled->checkpoint_slots() == 4 && settled->kv_tokens_total() == 512 && placed_settled.checkpoint_kv_tokens == 0,
@@ -1403,10 +1404,19 @@ void checkpoint_fit() {
     }
     // A device whose free memory first holds the whole budget alone, as a card still taking back an ended process's memory may: the fit waits for that memory and then takes the budget with every checkpoint and mark asked for.
     {
+        // A card, not the CPU, since the fit waits only for a device's memory; its first two reads give `early` bytes.
+        const auto late = [](size_t early, size_t room = size_t(1) << 30) {
+            auto d = std::make_shared<Room>();
+            d->room = room;
+            d->early = early;
+            d->rise_after = 2;
+            d->device = true;
+            return std::vector<backend::BackendPtr>{d};
+        };
         const auto least = [&](const infer::ModelOptions& o) {
             const auto holds = [&](size_t room) {
                 try {
-                    infer::split_layers(infer::footprint(w, plan, o), infer::budgets_for(alone(room), one.names), infer::kDefaultUbatch, {},
+                    infer::split_layers(infer::footprint(w, plan, o), infer::budgets_for(late(room, room), one.names), infer::kDefaultUbatch, {},
                                         core::host_memory_available());
                     return true;
                 } catch (const std::runtime_error&) {
@@ -1419,13 +1429,6 @@ void checkpoint_fit() {
                 (holds(mid) ? h : l) = mid;
             }
             return h;
-        };
-        const auto late = [](size_t early) {
-            auto d = std::make_shared<Room>();
-            d->room = size_t(1) << 30;
-            d->early = early;
-            d->rise_after = 2;
-            return std::vector<backend::BackendPtr>{d};
         };
         infer::ModelOptions bare = options;
         bare.checkpoint_slots = 0;

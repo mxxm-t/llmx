@@ -885,19 +885,27 @@ inline constexpr std::chrono::milliseconds kSettleWait{250};
 inline constexpr int kSettleQuiet = 20;
 inline constexpr int kSettleReads = 120;
 
-// Whether a fit of `request` over `backends` waits for their free memory to stay level before reading it: several backends, one reporting free memory, whose layers or automatic KV budget follow it (no shares given, or kv_auto).
-// A fit that holds there does not show a card has given back an ended process's memory, another taking the layers it would hold.
-inline bool level_first(const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
-    if (backends.size() < 2 || (!request.shares.empty() && !request.kv_auto)) return false;
+// Whether a backend of the fit is a device that reports its free memory, the memory an ended process gives back over seconds; host memory comes back at once.
+inline bool reports_device_memory(const std::vector<backend::BackendPtr>& backends) {
     return std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && b->memory_available(); });
 }
 
-// A process that has just ended gives a device its memory back over a few seconds, so a fit `settled` says falls short is retried while the free memory rises, until kSettleQuiet reads find it no higher or kSettleReads have passed.
+// Whether a fit of `request` over `backends` waits for their free memory to stay level before reading it: several backends, one reporting free memory, whose layers or automatic KV budget follow it (no shares given, or kv_auto).
+// A fit that holds there does not show a card has given back an ended process's memory, another taking the layers it would hold.
+inline bool level_first(const std::vector<backend::BackendPtr>& backends, const PlacementRequest& request) {
+    return backends.size() >= 2 && (request.shares.empty() || request.kv_auto) && reports_device_memory(backends);
+}
+
+// An ended process gives a device its memory back over seconds, so a fit `settled` refuses is retried while reported device memory rises (reports_device_memory), until kSettleQuiet reads find it no higher or kSettleReads have passed.
 // With `level` (level_first) the reads go on until that memory has risen no further, and `settled` is asked of that reading alone; `budgets` holds the last read.
 template <class Settled>
 inline void settle(std::vector<DeviceBudget>& budgets, const std::vector<backend::BackendPtr>& backends, const std::vector<std::string>& names, Settled settled,
                    bool level = false) {
     if (!level && settled()) return;
+    if (!reports_device_memory(backends)) {
+        if (level) settled();
+        return;
+    }
     for (int read = 0, steady = 0; read < kSettleReads && steady < kSettleQuiet; ++read) {
         std::this_thread::sleep_for(kSettleWait);
         std::vector<DeviceBudget> again = budgets_for(backends, names);
@@ -1151,7 +1159,8 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
             if (fits(1)) throw std::runtime_error("placement: drafting does not fit beside the model even at one KV token (" + drafted + ")");
         }
         if (!fits(1))
-            throw std::runtime_error("placement: the model does not fit the devices' free memory even without its KV, which stayed level for five seconds (" + why + ")");
+            throw std::runtime_error(std::string("placement: the model does not fit the devices' free memory even without its KV") +
+                                     (reports_device_memory(backends) ? ", which stayed level for five seconds (" : " (") + why + ")");
         fits(block);
         throw std::runtime_error("placement: no room for one KV block of " + std::to_string(block) +
                                  " tokens beside the weights, the activations and the recurrent states (" + why + ")");

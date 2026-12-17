@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## A fit with the host alone takes its first reading (2026-12-17, branch fix/cpu-settle on main 273be7ac9, issue 1617)
+
+- **Goal:** a placement whose backends are the CPU alone and whose host room falls short of the whole request takes its first reading, where it reread the free memory for at least 5 s and up to 30 s on a busy host.
+- **Done:** `settle` (`model/place.hpp`) waits only where a device reports its free memory (`reports_device_memory`, which `level_first` also asks); host memory comes back at once. load-progress expects a CPU-only fit of 2^34 KV tokens, more than host memory holds, to fall short in under 2 s; on main it fails after 6.6 s.
+- **Left:** CTest and the CPU suite; Qwen3-0.6B byte identity against main on the CPU.
+- **Gotchas:** test backends that play a device (`CopyingBackend`) say they are not the CPU and still wait, so the test uses a real CPU backend; `--cpu-moe` on the CPU alone is refused before the fit, and the wait rereads only what the backends report as free, not the host room.
+
 ## Arguments as UTF-8 and the block floor, one owner each (2026-12-18, branch refactor/utf8-args-block-floor on main 93a4a11c5, issue 1360)
 
 - **Goal:** issue 1360's SUPPORT-9 and UPPER-4: the Windows argument conversion and the rounding of a token count to whole cache blocks each have one owner.

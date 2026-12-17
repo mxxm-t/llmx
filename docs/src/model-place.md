@@ -70,6 +70,7 @@ backends its caller made. It reads the plan
   fit says, and asks the fit of that reading alone,
   since there a fit that holds does not show a card has given its memory
   back: the other devices would take the layers it would hold.
+  A fit with no device that reports its free memory (`reports_device_memory`), the host alone, takes its first reading, since host memory comes back at once.
   A plain split, with no table read from its file and no experts on the host, defers that wait (`fitted_kv`'s `deferred`): where the first reading holds the whole request and no automatic budget is asked, `place_model` takes it at once if its split equals the split of devices with unbounded memory, and otherwise waits for level memory and fits the split again.
   That is lossless: `split_layers` keeps the first best plan that fits, memory coming back only adds plans that fit, so a plan both the first reading and unbounded memory give is the plan of every reading between them, and a budget the first reading holds whole stays whole.
   On two idle MI50s a tiny model's `logits` took 0.56 to 0.77 s this way, against 5.57 to 6.04 s with the wait (`docs/STATUS.md`); a restarted server, whose budget is automatic, and a card still holding an ended process's memory, whose split is uneven, wait as before.

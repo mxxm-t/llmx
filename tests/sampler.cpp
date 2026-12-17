@@ -767,9 +767,8 @@ void cautious_drafts() {
         infer::spec::Record r;
         if (paid) r.proposer.paid();
         for (int i = 0; i < 2; ++i) r.proposer.verified(0, 7);
-        // One that paid until now rests the span first (paid_probe_rest).
-        const size_t least = paid ? 16 : 101;
-        require(alone.plan_one(r, 63, false) == 0 && r.proposer.resting(least - 1) && (!paid || !r.proposer.resting(least)), "two empty verifies of twice a plain step's time rested a source that had " + std::string(paid ? "paid other than the span of 16" : "never paid 100 tokens or fewer"));
+        // Paid or not, a source rests the span first (paid_probe_rest, lone_cold_rest).
+        require(alone.plan_one(r, 63, false) == 0 && r.proposer.resting(15) && !r.proposer.resting(16), "two empty verifies of twice a plain step's time rested a source that had " + std::string(paid ? "paid" : "never paid") + " other than the span of 16");
     }
 }
 
@@ -990,7 +989,30 @@ void lone_unfed_depth() {
     require(k == 2, "a lone source whose 8 missed second drafts were followed by 128 verifies of one kept draft took " + std::to_string(k) + ", holding those misses as its second draft's chance");
 }
 
-// A lone source whose two probes cost more than five plain steps still drafts again within 512 tokens, the span's bound, though its probes then take more than 2% of the time.
+// A lone source whose first two verifies kept nothing rests the span and then probes, as one that paid does, so a short reply whose text turns copyable drafts again within it (issue 1548).
+// Qwen3.8-Flash-Next UD-Q4_K_XL with MTP over four MI50s: a plain step of 17.0 ms and a verify of 4 drafts with its chain 45.6 ms, whose two probes 2 percent would rest about 170 tokens.
+void lone_cold_rest() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 17.0, true);
+    for (int i = 0; i < 2; ++i) p.observe(5, 4, 1, 45.6);
+    infer::spec::Record r;
+    for (int i = 0; i < 2; ++i) r.proposer.verified(0, 4);
+    require(p.plan_one(r, 4, true) == 0 && r.proposer.resting(), "two empty first verifies of 4 drafts did not rest a lone source");
+    size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(rest == 16 && r.proposer.probing(), "a lone source whose first two verifies kept nothing rests " + std::to_string(rest) + " tokens, not the span of 16, before its probes");
+    for (int i = 0; i < 2; ++i) {
+        const size_t probe = p.plan_one(r, 4, true);
+        require(probe > 0, "a lone source whose first rest ended took no probe");
+        r.proposer.verified(0, probe);
+    }
+    require(p.plan_one(r, 4, true) == 0 && r.proposer.resting(), "a lone source whose probes after its first rest kept nothing drafted");
+    rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(rest >= 100, "a lone source whose probes after its first rest kept nothing rests " + std::to_string(rest) + " tokens, not its probe share");
+}
+
+// A lone source whose probes after the span kept nothing, and whose two probes cost more than five plain steps, still drafts again within 512 tokens, the span's bound, though its probes then take more than 2% of the time.
 // A plain step of 1 ms and verifies of 8 and 16 rows at 40 and 80 ms put two probe drafts at about 11 ms past it, which 2% would rest about 1100 tokens.
 void lone_rest_bound() {
     infer::spec::DraftPolicy p;
@@ -1000,6 +1022,9 @@ void lone_rest_bound() {
     for (int i = 0; i < 2; ++i) r.proposer.verified(0, 7);
     require(p.plan_one(r, 63, false) == 0 && r.proposer.resting(), "two empty verifies of dear probes did not rest a lone source");
     size_t rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped();
+    for (int i = 0; i < 2; ++i) r.proposer.verified(0, p.plan_one(r, 63, false));
+    require(p.plan_one(r, 63, false) == 0 && r.proposer.resting(), "empty probes after the span did not rest a lone source");
     while (r.proposer.resting()) r.proposer.stepped(), ++rest;
     require(rest >= 256 && rest <= 512 && r.proposer.probing(), "a lone source whose probes cost about 11 plain steps rests " + std::to_string(rest) + " tokens, not 256 to 512 before its probes");
 }
@@ -2015,6 +2040,7 @@ int main() {
         dear_drafts_rest();
         probe_chain_rest();
         lone_rest_bound();
+        lone_cold_rest();
         lone_narrow_price();
         lone_unfed_depth();
         stale_plain_price();

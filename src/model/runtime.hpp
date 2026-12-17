@@ -1321,6 +1321,8 @@ public:
     }
     // Whether stage s runs on the host, whose backend computes as its work is recorded, so recording it holds the calling thread for the stage's whole time.
     bool stage_on_host(size_t s) const { return devices_[stages_.at(s).device]->b->is_cpu(); }
+    // Whether stage s builds its kernels on first use; a tensor group's devices are of one kind.
+    bool stage_builds_on_first_use(size_t s) const { return devices_[stages_.at(s).device]->b->builds_on_first_use(); }
     // Whether stage s is a tensor group's, whose members wait on each other at every sum on the devices, not on the host.
     bool stage_grouped(size_t s) const { return stages_.at(s).device < devices_.size() && width_ > 1; }
     // Whether recording stage s waits on its devices: a tensor group's stage, and a device's on a pipelined split that receives the stage before it through the host, not served on the devices (Device::served).

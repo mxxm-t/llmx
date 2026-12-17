@@ -1240,6 +1240,8 @@ public:
 
     std::optional<size_t> memory_available() const override;
     bool memory_is_host() const override;
+    // Each pipeline is built on its kernel's first dispatch (VulkanBackend::kernel).
+    bool builds_on_first_use() const override { return true; }
     size_t host_resident() const override;
 
     // A generated token is a class of its own; a longer extent's class is which of the profile's crossovers it has reached, of every type and row width (matmul_runs, expert_runs, attention), and the tile's split once it can take the tile.

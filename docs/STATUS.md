@@ -285,6 +285,19 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261217b).
 - **Gotchas:** none.
 
+## Server warm-up for long prompts and wide decode (2026-12-17, branch fix/server-warm-wide on main deb35dcc5, issue 1182)
+
+- **Goal:** on a backend that builds its kernels on first use (Vulkan), a server's first long prompt and first decode of three or more sequences pay no pipeline builds inside a request's time to first token.
+- **Done:** `Backend::builds_on_first_use` (true on Vulkan) and `Model::stage_builds_on_first_use`; where a stage answers true, `Scheduler::warm` runs `--max-seqs` requests, the first a whole ubatch's prompt and request i generating 3 + i tokens, held to half the smallest KV pool (docs/SERVER.md, Warm-up). Other backends keep the two 16-token requests, so the CPU and ROCm starts are unchanged.
+- **Checked:** on one MI50 under RADV (renderD136, Qwen3-0.6B Q8_0, `--device vulkan:0`, an empty shader cache per run, 4 rounds alternating main deb35dcc5 and this change, both built alike on the offload worker), first-token times by curl in ms, medians over the rounds:
+  a cold 566-token prompt 334 on main against 167 here, where a second 566-token prompt of other text, warm on both, takes 179; four cold requests at once take 190 at the slowest on main against 161, where four more take 153 and 155 (main over 3 rounds); the first short request takes 140 against 99.
+  The start to the `serving` line takes 7428 ms on main and 9325 here at the median (6624 to 8949 and 7014 to 13197), the pipelines the wider warm-up builds; a container that keeps `~/.cache` pays them once.
+- **Left:** nothing.
+- **Gates:** on the offload worker's CPU build of this change, CTest passes (`server-resume-device` skips with no device) and the suite passes 56 of 57 components, `docs` failing on a CHANGELOG.md line and a scheduler.hpp comment that this commit shortens; with that fixed, `docs` and `dead-code` pass at the head.
+  Qwen3-0.6B Q8_0 greedy ids equal main deb35dcc5's on the CPU (`tools/landing_gate.py ids`, fec970312 against deb35dcc5), and the `server` component passes on one MI50 under Vulkan (`--device vulkan:0`, renderD136).
+  No hosted runner has a Vulkan device, so the wider warm-up is covered by that hand check; the CPU path's warm-up is unchanged and the hosted `server` component covers it.
+- **Gotchas:** RADV caches pipelines under `~/.cache`, so a measurement of first use needs an empty cache directory per run.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

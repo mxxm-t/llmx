@@ -729,6 +729,8 @@ A model path with nothing there is refused before the server listens; a SIGTERM 
 ### Warm-up
 
 Before it publishes its routes, the scheduler runs two requests of its own through the passes a reply takes (`Scheduler::warm`): a 16-token prompt of token 0 and three generated tokens each, one greedy and one sampled at temperature 0.8, side by side.
+Where a stage's backend builds its kernels on first use (`Backend::builds_on_first_use`, Vulkan), the warm-up is `--max-seqs` requests, greedy and sampled in turn: the first prompt is a whole ubatch, the others 16 tokens, and request i generates 3 + i tokens, so its passes take a ubatch's prompt kernels and decode at every width from `--max-seqs` down to one.
+They hold at most half of the smallest KV pool, so the warm-up never waits for room; a request that would pass that is shortened or left out.
 What those passes make on first use is then paid by the start and not by the first client: a Vulkan device builds each kernel's pipeline on its first dispatch, which the driver compiles unless its own shader cache already holds it.
 On Qwen3-0.6B Q8_0 on one MI50 under RADV with an empty shader cache, as in a fresh container, the first request's eleven pipelines took about 360 ms, against a first token in about 70 ms once they are built, as docs/STATUS.md records.
 The warm-up is no request: it takes no id, keeps no prefix and writes no request line.
@@ -737,7 +739,7 @@ A device's expert cache takes back what the load gave it (`Model::restore_homes`
 The `serving` line, or `Ready for requests` on a terminal, follows the forget, so a client that waits for that line is served at once.
 A warm-up that fails ends the start with its error.
 RADV keeps the pipelines it compiles in its shader cache under the user's `~/.cache`, so a container that mounts a volume there, `-v llmx-cache:/root/.cache` for the release images, builds them once rather than at every start.
-A prompt long enough for the prompt kernels of the device's long rows, and decode of more sequences than two, still build theirs on first use.
+A prompt longer than a ubatch, and a prompt pass of a row count the warm-up did not take, may still build kernels on first use.
 
 ## Gates
 

@@ -904,18 +904,35 @@ public:
 
     ~Scheduler() { model_.on_stage_wait({}); }
 
-    // Runs a greedy and a sampled request of a few tokens through the passes a reply takes, while run() serves, before the server takes requests (docs/SERVER.md, Warm-up).
+    // Runs greedy and sampled requests through run() and a reply's passes before the server serves, and where a stage builds kernels on first use a whole ubatch's prompt and every decode width to max_seqs (docs/SERVER.md, Warm-up).
     // What those passes make on first use, such as a device's kernel builds, is then paid by the start rather than by the first client; once they retire, run() forgets what they counted (forget_warm_up).
     void warm() {
+        bool builds = false;
+        for (size_t s = 0; s < model_.stage_count(); ++s) builds = builds || model_.stage_builds_on_first_use(s);
+        // Half the smallest pool, in whole blocks, so the warm-up never waits for room.
+        size_t room = SIZE_MAX / 2, block = 1;
+        for (size_t p = 0; p < pools_.blocks.size(); ++p) {
+            room = std::min(room, pools_.blocks[p] * pools_.block_tokens[p] / 2);
+            block = std::max(block, pools_.block_tokens[p]);
+        }
+        room = room / block * block;
+        const size_t count = builds ? std::max<size_t>(2, max_seqs_) : 2;
         std::vector<std::shared_ptr<Request>> warming;
-        for (const float temp : {0.0f, 0.8f}) {
+        for (size_t i = 0; i < count; ++i) {
             SampleParams p;
-            p.temp = temp;
+            p.temp = i % 2 ? 0.8f : 0.0f;
             p.seed = 1;
-            p.max_tokens = kWarmGenerated;
+            p.max_tokens = kWarmGenerated + (builds ? int(i) : 0);
             p.ignore_eos = true;
-            const size_t n = std::min(kWarmPrompt, prompt_room(p));
-            if (!n) return;
+            const size_t want = builds && i == 0 ? std::max(kWarmPrompt, ubatch_) : kWarmPrompt;
+            const size_t reply = size_t(p.max_tokens);
+            size_t n = std::min(want, prompt_room(p));
+            if (builds) n = std::min(n, room + 1 > reply + block ? room + 1 - reply - block : 0);
+            if (!n) {
+                if (warming.empty()) return;
+                break;
+            }
+            if (builds) room -= (n + reply + block - 1) / block * block;
             auto r = make(std::vector<uint32_t>(n, 0u), p, 0, 0, Request::Clock::now(), {}, {}, {});
             r->warm_ = true;
             {

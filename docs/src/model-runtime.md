@@ -205,7 +205,9 @@ delegated to a `backend::Backend`.
     such slots are fewer than the experts and the layers are fewer than
     `kCachedOverlap` times the busiest device's. `stage_on_host(s)` says whether stage s runs
     on the CPU, which computes as it is recorded, so a caller records it
-    after its device stages, `stage_waits(s)` whether recording it waits on
+    after its device stages, `stage_builds_on_first_use(s)` whether its
+    backend builds its kernels on first use (`Backend::builds_on_first_use`),
+    which the server's warm-up asks, `stage_waits(s)` whether recording it waits on
     its devices, as a tensor group's stage and each device stage of a
     pipelined layer split past the first do, so a caller
     keeping passes in flight may record it on a thread of that stage's,

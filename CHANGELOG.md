@@ -40,6 +40,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - A lone request drafts deeper again after a few missed drafts; Qwen3.8-27B with DFlash2 decodes 2.4% faster on two MI50s ([speculative](docs/SPECULATIVE.md)).
+- A Vulkan server builds its long-prompt and wide-decode kernels before serving, so first requests skip those builds ([Warm-up](docs/SERVER.md#warm-up)).
 - Vulkan notes once when `--numerics relaxed` changes nothing on a device ([Vulkan](docs/VULKAN.md#selection-and-reporting)).
 - Inkling-2-Mini reads 16k-token prompts 0.8% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-27B Q8_0 decodes 1.7% faster over four MI50s at tensor width 4 ([device tuning](docs/DEVICE-TUNING.md)).

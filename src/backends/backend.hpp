@@ -1084,6 +1084,9 @@ public:
     // Whether this backend is the CPU itself, so experts placed on the CPU beside it are already where they run; a device may read in place and still not be the CPU.
     virtual bool is_cpu() const { return false; }
 
+    // Whether this backend builds a kernel on its first launch, so the first pass of each shape pays the build; a server warms such a backend's shapes before it serves (docs/SERVER.md, Warm-up).
+    virtual bool builds_on_first_use() const { return false; }
+
     // Prompt rows a pass takes on this backend, as a member of a tensor group of `width` in a split of `stages`, where the caller names none and the fit leaves room for them (plan_placement); 0 leaves the model's default.
     virtual size_t prompt_rows(size_t /*width*/, size_t /*stages*/) const { return 0; }
 

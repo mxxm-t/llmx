@@ -213,6 +213,28 @@
 - **Left:** lone-request `plan_single` narrow-width probing and keep-estimate refresh on issue 1458 are handled separately without overlapping these functions; lands by fast-forward after review.
 - **Gotchas:** Skipping `f.generated == 0` plain decode samples after prompt completion lowered `plain(4)` by ~1.3 ms right on the early `tr=2` break-even cliff on `Qwen3.8-27B` DFlash2 `copy n=4`, causing 1-in-6 rest flips; keeping `f.generated == 0` samples eliminated the flip across clean rounds.
 
+## A lone request takes its deeper drafts again after a short hard stretch (2026-12-17, branch fix/lone-draft-depth on main deb35dcc5, issue 1458)
+
+- **Goal:** recover the lone-request drafting loss main took with PR 1049 (issue 1458): Qwen3.8-27B with DFlash2 and Qwen4-35B-A3B with MTP, one chat request, decoded slower than main without PR 1049, and Qwen3.8-Flash-Next with MTP from a cold start stopped drafting (issue 1548).
+- **Done:** the cause, read from a traced Qwen4 copy reply: the second draft's chance fell to about 0.25 in the first 16 verifies of a hard opening, the plan then fed one draft, and `Acceptance::keeps` weighed that position with one prior verify, so it rose only by the 0.99 decay, 0.25 to 0.48 over 80 passes, below the 0.6 where a second draft pays.
+  `keeps` now weighs each draft past the first with `kPrior` (4) verifies at the chance before it, the first unchanged at `kSinglePrior` one half; a source that paid until now rests the span of 16 tokens first and takes the 2 percent probe share only once the probes after that rest did not pay; a lone source that drafts verifies once a narrower width that the line from the plain step to its narrowest verify says pays better, so its price comes from its own pass.
+  `sampler`'s `lone_unfed_depth`, `paid_probe_rest` and `lone_narrow_price` fail on main and pass here (`docs/TESTS.md`).
+- **Checked** (arms n main deb35dcc5, m49 main without PR 1049 afcb205eb, fd this change 5fe81c821, vc a layout control 299c19b92 with main's behaviour, built the same way on the rig; served 6 rounds rotated, tok/s at the median; greedy ids equal in every arm, cell and round):
+
+  | cell | main | without 1049 | this change | control | change vs main |
+  |---|---|---|---|---|---|
+  | 27B Q8_0 DFlash2 draft-max 5, tw2, chat 1 | 67.2 | 68.7 | 68.8 | 67.4 | +2.4% |
+  | Qwen4 Q8_0 MTP draft-max 2, tw2, chat 1 | 170.0 | 171.3 | 170.4 | 169.4 | +0.2% |
+  | Qwen4 chat 8 | 436.6 | 436.0 | 437.4 | 433.0 | +0.2% |
+  | Qwen4 copy 1 | 186.3 | 183.4 | 183.9 | 182.2 | -1.3% |
+  | Qwen4 copy 8 | 429.6 | 430.0 | 424.4 | 418.6 | -1.2% |
+  | Flash-Next UD-Q4_K_XL int8 MTP draft-max 4, 4 MI50s layer split, cold start, bench P2049 G64 (3 fresh processes) | 56.68 | 64.11 | 56.58 | 56.63 | -0.2% |
+
+  The control moved from main by -0.4 to -2.6% across the Qwen4 cells, so the copy cells' -1.3 and -1.2% are inside the layout band; the rig's load average was 15 to 43 from unrelated jobs, the same in every arm.
+  CTest `sampler`, `server-spec`, `server-passes-cpu`, `spec`, `draft-policy-parity` and `draft-round-parity` pass on fd on the rig; the suite's `dead-code` and `docs` components pass on the rig on this tree.
+- **Left:** the Flash-Next cold start (issue 1548): main and this change verify 2 drafts in each of the 5 runs, keep none and rest past the 64 tokens, where main without PR 1049 keeps 11 of 18 and 8 of 17 in the first two runs; the cause is not diagnosed. fix/multi-draft-price (several requests, issue 1458's other half) merges with this change without a conflict and `sampler` passes on the merge; the gates of the landing stack.
+- **Gotchas:** the Qwen4 chat 1 loss measured 0.8% in this run, inside the band, where earlier runs measured more; the draft counts of fd and vc vary between rounds, as the policy reads measured pass times.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

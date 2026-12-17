@@ -333,6 +333,8 @@ public:
     // Whether the next verify only measures a narrower width for DraftPolicy, which keeps its drafts out of these figures.
     void measuring(bool on) { measuring_ = on; }
     bool has_paid() const { return paid_; }
+    // Whether no verify has paid since its last rest.
+    bool after_rest() const { return after_rest_; }
     // Whether verifies after a rest still probe at the reach, which the cost rule does not decide.
     bool probing() const { return probes_ > 0; }
     // The most drafts its next verify takes: twice what its last one kept, so a draft that other requests' record makes look deep proves itself first.
@@ -363,12 +365,13 @@ public:
         }
         return chance;
     }
-    // Single-request chance of keeping draft i with Laplace smoothing (kSinglePrior = 1.0): avoids pooling a standalone request toward 0.50 with kPrior = 4.0 phantom verifies.
+    // A request alone: the first draft weighed with kSinglePrior verifies at one half, so it is not pooled toward one half, and each later one with kPrior at the chance before it.
+    // A depth the plan stops feeding after a few misses so returns toward the depth before it as those verifies age (docs/SPECULATIVE.md, section 3).
     double keeps(size_t i) const {
         double chance = 1.0, before = 0.5;
         for (size_t j = 0; j <= i; ++j) {
-            const double r = reached_at(j);
-            const double c = (kept_at(j) + kSinglePrior * before) / (r + kSinglePrior);
+            const double r = reached_at(j), w = j ? kPrior : kSinglePrior;
+            const double c = (kept_at(j) + w * before) / (r + w);
             chance *= c;
             if (r > 0) before = c;
         }
@@ -1119,21 +1122,30 @@ private:
             std::vector<Cell>& cells = q.chained && has_verify_cells(coupled_cells_) ? coupled_cells_ : pass_cells_;
             if (Cell* up = takes[0] + 2 < cells.size() ? &cells[takes[0] + 2] : nullptr; up && up->ms > 0 && passes_ - up->at >= kStale) up->at = passes_, ++takes[0];
         }
-        if (!takes[0] && narrow > 1 && !a.has_paid()) {
+        // The take where widths narrower than any measured verify are priced on the line from the plain step to the narrowest one, not at its cost.
+        const auto line_take = [&]() {
             PassCost line = c;
             const double wide_ms = pass_ms(c, narrow + 1);
             for (size_t r = 2; r <= narrow && r < line.rows_ms.size(); ++r)
                 line.rows_ms[r] = c.rows_ms[1] + (wide_ms - c.rows_ms[1]) * (double)(r - 1) / (double)narrow;
             std::vector<size_t> probe;
             draft_depths(line, 1, keeps, probe, &ch);
-            if (probe[0]) {
+            return probe[0];
+        };
+        if (!takes[0] && narrow > 1 && !a.has_paid()) {
+            if (line_take()) {
                 a.measuring(true);
                 takes[0] = std::min(k, narrow / 2);
                 return;
             }
+        } else if (takes[0] && narrow > 1) {
+            // A narrower width that line says pays better is verified once to measure it, so its price comes from its own pass and not from the narrowest measured verify.
+            const size_t t = line_take();
+            if (t && t < narrow && t < takes[0]) a.measuring(true), takes[0] = t;
         }
         if (paid_take) a.paid();
-        else if (!takes[0]) a.unpaid(probe_rest(c, 1, q.chained), 1 + waiting);
+        // A source that paid until now rests the span first, so text that is hard for a few tokens costs no long rest; the probe share holds once that rest's probes did not pay either.
+        else if (!takes[0]) a.unpaid(a.has_paid() && !a.after_rest() ? 0 : probe_rest(c, 1, q.chained), 1 + waiting);
     }
 
     bool priced_ = true;

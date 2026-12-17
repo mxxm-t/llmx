@@ -81,7 +81,7 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
     constexpr uint16_t CU = gpu_plan::kColumnsUpto;
     constexpr uint32_t CM = gpu_plan::kCombine, CS = gpu_plan::kConvStore, SH = gpu_plan::kShortRow, SC = gpu_plan::kSlotsCover;
-    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin;
+    constexpr uint32_t HW = gpu_plan::kHalfWave, WT = gpu_plan::kWideTwin, PU = gpu_plan::kPastUnits;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680)}, "", ""},
@@ -216,8 +216,9 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(A, A, A, 1, 2304, 6, 1, FI), c(A, A, A, 1, 2336, 3, 1, FI), c(A, A, A, 1, 2304, 3)}, "", ""},
         {Op::query_mix_few, 0, {c(A, A, A, 1, 2304, 4), c(A, A, A, 1, 64, 1)}, {c(A, A, A, 1, 2304, 5)}, "", ""},
         {Op::delta_rule, 0, {c(A, A, A, 1, 128, 1), c(A, A, A, 2, 128, 8)}, {c(A, A, A, 1, 128, 9)}, "", ""},
-        {Op::delta_step, 0, {c(A, A, A, 32, 128, 128), c(A, A, A, 1024, 128, 128)}, {c(A, A, A, 2049, 128, 128), c(A, A, A, 32, 64, 128), c(A, A, A, 32, 128, 64), c(A, A, A, 32, 128, 128, 2)}, "", ""},
+        {Op::delta_step, 0, {c(A, A, A, 32, 128, 128), c(A, A, A, 1024, 128, 128)}, {c(A, A, A, 2049, 128, 128), c(A, A, A, 32, 64, 128), c(A, A, A, 32, 128, 64), c(A, A, A, 32, 128, 128, 2), c(A, A, A, 32, 128, 128, 1, PU)}, "", ""},
         {Op::delta_step, 1, {c(A, A, A, 1, 128, 128, 2, FI), c(A, A, A, 1, 128, 64, 8, FI)}, {c(A, A, A, 1, 128, 128, 2), c(A, A, A, 1, 128, 80, 2, FI), c(A, A, A, 1, 128, 32, 2, FI), c(A, A, A, 1, 128, 128, 9, FI)}, "", ""},
+        {Op::delta_step, 2, {c(A, A, A, 64, 128, 128, 1, PU), c(A, A, A, 1024, 128, 128, 1, PU)}, {c(A, A, A, 2049, 128, 128, 1, PU), c(A, A, A, 64, 64, 128, 1, PU), c(A, A, A, 64, 128, 128), c(A, A, A, 64, 128, 128, 2, PU)}, "", ""},
         {Op::moe_combine, 0, {c(A, A, A, 8, 1, 2048), c(A, A, A, 2, 1, 4)}, {c(A, A, A, 8, 1, 2046), c(A, A, A, 2, 1, 6)}, "", ""},
         {Op::hyper_entry, 0, {c(Q8, A, A, 4, 2560, 320, 1, I8), c(Q8, A, A, 4, 1280, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 2560, 320, 2, I8), c(Q8, A, A, 4, 2560, 320, 1), c(Q4K, A, A, 4, 2560, 320, 1, I8)}, "", ""},
         {Op::hyper_entry, 1, {c(Q8, A, A, 4, 2560, 320, 2, I8), c(Q8, A, A, 4, 1280, 256, 8, IJ | I8)}, {c(Q8, A, A, 4, 2560, 320, 9, I8), c(Q8, A, A, 4, 2560, 320, 1, I8), c(Q8, A, A, 4, 2560, 320, 2)}, "", ""},

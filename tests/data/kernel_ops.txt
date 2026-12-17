@@ -105,6 +105,7 @@ pick | query_few | the build for at most four rows an item, four waves a SIMD
 pick | delta_short | the build for at most 8 rows a view
 pick | delta_row | one row each of many views, its four waves splitting the step
 pick | delta_split | several rows of few views, each V head in blocks of 32 columns
+pick | delta_row_two | the row build at two blocks a compute unit, for views whose whole heads pass the compute units
 pick | combine4 | four outputs a thread with 16-byte loads and stores
 pick | hc_entry | the mix of one row with the held inject, and a tensor group's sum where one is held, in one launch
 pick | hc_entry_rows | one launch for the mix of 2 to 8 rows
@@ -209,6 +210,7 @@ flag | kShortRow | fewer blocks than a wave has lanes |
 flag | kSlotsCover | every pick expected in a slot at least three times in four (kLookCover) |
 flag | kHalfWave | one 8-row tile over more than 3 and up to 6 16-output blocks a compute unit |
 flag | kWideTwin | two or four tiles under one 16-output block a compute unit, or two tiles at 3 to 4 a compute unit (3 to 5 for a group) |
+flag | kPastUnits | more blocks, views times V heads, than the card has compute units (60 on an MI50)
 flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
 
 family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>

@@ -873,7 +873,12 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // The CPU's decode step, its types the experts', their down's and the shared expert's.
         case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, 64, false, h.decode);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
-        case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);
+        // Its views' blocks pass the compute units where the call says kPastUnits and stay within them where it does not.
+        case Op::delta_step: {
+            if (c.flags & gpu_plan::kFills) return deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout);
+            const size_t asked = std::max<size_t>(1, rows / 16), units = compute_units / 16;
+            return deltas(g, c.flags & gpu_plan::kPastUnits ? std::max(asked, units + 1) : std::max<size_t>(1, std::min(asked, units)), c.cols, 16, 16, nin, nout);
+        }
         default: return {};
     }
 }

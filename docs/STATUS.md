@@ -380,6 +380,16 @@
 - **Left:** issue 1667, the stall-1 cost on Qwen3.8-27B.
 - **Gotchas:** the wait is the scheduler thread's `Backend::wait` on a ticket another thread records; the backend's tickets are safe for that (`TicketLedger`, backend-rocm's cross-thread wait test). The serve chunk default of PR 1033 is not part of this branch.
 
+## Delta step row build at two blocks a compute unit (2026-12-17, branch perf/delta-step-row-occ2 on main 2c66173e1, PR 995)
+
+- **Goal:** a one-row-a-view delta step whose blocks pass the compute units runs in one round, without slowing the steps of fewer views.
+- **Done:** `llmx_delta_step_row_occ2`, `llmx_delta_step_row`'s step and bits at two blocks a compute unit (117 VGPRs on gfx906), is the plan row `delta_step:2` (`delta_row_two`), taken where the call's `kPastUnits` says views times V heads pass the compute units; `delta_step:0` leaves those calls to it.
+  The first form took every step and decoded one request 0.9% slower (Qwen4-35B-A3B Q8_0, int8, two MI50s at tensor width 2, stack187 rounds of 12-12); one request's 16 blocks a card take the row build again.
+  Gates: backend-rocm in full on two MI50s PASS with the plan twin `delta_step:2` held to the generic bits (ORPH3, 73da396a2); every default ROCm target builds with rocm-isa, rocm-isa-loops, gpu-core, gpu-core-host-ring, docs and dead-code passing on 5768431d1 (ORPH6).
+  Qwen3.8-27B Q8_0 serving on two MI50s at tensor width 2 and int8, 3 rotated rounds against main deb35dcc5 and a layout control, greedy ids equal main's in every cell: level, with decode from -1.5% to +2.2% and first-token times from -3.9% to +3.2% at the median, inside the control's spread; 4 requests decode at 31.2 against 31.3 tok/s.
+- **Left:** nothing on this branch.
+- **Gotchas:** the module-load fallback names both row kernels, as a target without 64-lane waves builds neither.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

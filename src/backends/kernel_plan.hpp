@@ -70,6 +70,7 @@ enum class Pick : uint8_t {
     delta_short,
     delta_row,
     delta_split,
+    delta_row_two,
     combine4,
     hc_entry,
     hc_entry_rows,
@@ -173,6 +174,8 @@ enum : uint32_t { kWholeSum = 1u << 17 };
 enum : uint32_t { kHalfWave = 1u << 18, kWideTwin = 1u << 19 };
 // A product at --dtype bf16, whose float tiles read their inputs as BF16.
 enum : uint32_t { kBF16 = 1u << 20 };
+// A delta step of one row a view whose blocks, views times V heads, pass the card's compute units, which the build of two blocks a unit runs in one round.
+enum : uint32_t { kPastUnits = 1u << 21 };
 constexpr double kLookCover = 0.75;
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;

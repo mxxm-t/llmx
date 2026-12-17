@@ -348,8 +348,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_delta_step_row` | one row each of many views, its four waves splitting the step | views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
+| `llmx_delta_step_row` | one row each of many views, its four waves splitting the step | not more blocks, views times V heads, than the card has compute units (60 on an MI50), views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
 | `llmx_delta_step_split` | several rows of few views, each V head in blocks of 32 columns | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, V head width 64 to 128, most rows a view holds 2 to 8, V heads of whole blocks of 32 columns | exact | all |
+| `llmx_delta_step_row_occ2` | the row build at two blocks a compute unit, for views whose whole heads pass the compute units | more blocks, views times V heads, than the card has compute units (60 on an MI50), views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
 
 ### Adding the picked experts' results to each row (`moe_combine`)
 

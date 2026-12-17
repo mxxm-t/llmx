@@ -471,9 +471,69 @@ public:
     // Called on the scheduler thread, under its lock at some sites, with each loss of rows or of a state, so a test matches it to the history it was of; set before run.
     // A handler takes nothing of the scheduler's: it copies what it needs and returns.
     std::function<void(const Moved&)> on_move;
+    // Pins holders matched by waiting requests for one admission pass so eviction and write-back take idle holders first; under the lock.
+    struct WaitingPin {
+        Cache& c;
+        explicit WaitingPin(Cache& cache) : c(cache) {}
+        WaitingPin(const WaitingPin&) = delete;
+        WaitingPin& operator=(const WaitingPin&) = delete;
+        ~WaitingPin() { c.clear_waiting(); }
+    };
+    WaitingPin pin_waiting(const std::vector<std::shared_ptr<Request>>& active, const std::deque<std::shared_ptr<Request>>& paused, const std::deque<std::shared_ptr<Request>>& queue) {
+        clear_waiting();
+        if (active.size() >= max_seqs_ || (donors_.empty() && host_.empty() && bounds_.empty())) return WaitingPin{*this};
+        const size_t seats = max_seqs_ - active.size();
+        size_t live = 0;
+        for (const auto& w : paused) if (!w->cancel_.load()) ++live;
+        for (const auto& w : queue) if (!w->cancel_.load()) ++live;
+        if (live < 2) return WaitingPin{*this};
+        size_t seen = 0;
+        const auto mark = [&](const std::shared_ptr<Request>& w) {
+            if (w->cancel_.load()) return;
+            ++seen;
+            if (const size_t own = own_donor(*w); own < donors_.size()) {
+                waiting_donors_.push_back({donors_[own].id, w.get()});
+                return;
+            }
+            const auto ask = asked(*w);
+            const std::vector<uint64_t> hashes = block_hashes(ask.first.data(), ask.first.size(), model_.kv_block_tokens());
+            const Served s = served(ask.first, ask.second, w.get(), &active, {}, &hashes);
+            if (s.kind == Served::Kind::donor) {
+                waiting_donors_.push_back({donors_[s.index].id, w.get()});
+            } else if (s.kind == Served::Kind::host) {
+                waiting_host_.push_back({host_[s.index].id, w.get()});
+            } else if (s.kind == Served::Kind::bound) {
+                const Boundary& b = bounds_[s.index];
+                waiting_bounds_.push_back({b.id, w.get()});
+                bool on_device = false;
+                for (const Donor& dn : donors_)
+                    if (holds(b, dn.tokens, dn.classes, dn.seq.length())) {
+                        waiting_donors_.push_back({dn.id, w.get()});
+                        on_device = true;
+                        break;
+                    }
+                if (!on_device)
+                    for (const HostDonor& h : host_)
+                        if (holds(b, h.tokens, h.classes, h.history.length)) {
+                            waiting_host_.push_back({h.id, w.get()});
+                            break;
+                        }
+            }
+        };
+        for (size_t pi = 0, qi = 0; seen < seats && (pi < paused.size() || qi < queue.size());) {
+            const bool first = pi < paused.size() && (qi == queue.size() || paused[pi]->line_ < queue[qi]->line_);
+            mark(first ? paused[pi++] : queue[qi++]);
+        }
+        return WaitingPin{*this};
+    }
     // Admits a queued or paused request if make_room finds room without pausing anyone, reserving its history and max_tokens, or uncapped a growth step: its own donor taken back, a fork of what `served` found, or a fresh sequence.
     // A donor it takes back or shares every full block of goes first, one it forks otherwise last, and a forked donor make_room takes is consumed, the shared blocks counted once; under the lock.
     bool enter(const std::shared_ptr<Request>& r, std::vector<std::shared_ptr<Request>>& active) {
+        struct Admitting {
+            const Request*& who;
+            ~Admitting() { who = nullptr; }
+        } admitting{admitting_};
+        admitting_ = r.get();
         std::vector<size_t> need = pools_.blocks_for(kGrowth.entry(history_tokens(*r), r->params_.until_limit, (size_t)r->params_.max_tokens, r->gen_.size()));
         size_t shared = 0;
         size_t d = own_donor(*r);
@@ -654,6 +714,7 @@ public:
         r->edge_steps_ = 1;
         r->stepped_ = Clock::now();
         active.insert(std::upper_bound(active.begin(), active.end(), r, [](const auto& a, const auto& b) { return a->admission_ < b->admission_; }), r);
+        unpin_waiting(r.get());
         return true;
     }
     void host_pressure();
@@ -1672,6 +1733,24 @@ private:
     std::deque<Boundary> bounds_;                 // under the lock, oldest first, in host_held_
     uint64_t pinned_bound_ = 0;                   // the boundary a request being admitted forks (enter), which nothing drops meanwhile
     uint64_t promoting_ = 0;                      // the host entry being promoted, which no room it makes releases
+    std::vector<std::pair<uint64_t, const Request*>> waiting_donors_, waiting_host_, waiting_bounds_;   // holders matched by requests waiting in the admission line (pin_waiting), under the lock
+    const Request* admitting_ = nullptr;          // the request enter() is admitting right now, whose own waiting pins do not hold back its own room
+    void clear_waiting() {
+        waiting_donors_.clear();
+        waiting_host_.clear();
+        waiting_bounds_.clear();
+    }
+    void unpin_waiting(const Request* r) {
+        const auto drop = [&](std::vector<std::pair<uint64_t, const Request*>>& v) {
+            v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& p) { return p.second == r; }), v.end());
+        };
+        drop(waiting_donors_);
+        drop(waiting_host_);
+        drop(waiting_bounds_);
+    }
+    bool waiting_has(const std::vector<std::pair<uint64_t, const Request*>>& v, uint64_t id) const {
+        return std::any_of(v.begin(), v.end(), [&](const auto& p) { return p.first == id && p.second != admitting_; });
+    }
     uint64_t reading_for_ = 0;                    // the host entry whose rows a state about to be read alone is for, while that read's room is made (read_source)
     size_t bound_hits_ = 0;                       // under the lock
     size_t misses_ = 0;                           // turns that reused little (note_miss), under the lock
@@ -2072,17 +2151,17 @@ inline Cache::Rank Cache::rank(const Boundary& b) const {
 // Whether donor d's write to disk is in flight, which pins it: the donor count and room take it last (A19).
 inline bool Cache::writing(const Donor& d) const { return disk_ && disk_->writing_of(digests(d), model_.kv_block_tokens()).second > 0; }
 
-// donors_ in rank order, least worth first, a donor whose write is in flight last; make_room takes its victims in this order.
+// donors_ in rank order, least worth first, a donor matched by another waiting request behind idle donors, and one whose write is in flight last; make_room takes its victims in this order.
 inline std::vector<size_t> Cache::ranked() const {
-    std::vector<std::pair<std::pair<bool, Rank>, size_t>> keys;
-    for (size_t d = 0; d < donors_.size(); ++d) keys.push_back({{writing(donors_[d]), rank(donors_[d])}, d});
+    std::vector<std::pair<std::tuple<bool, bool, Rank>, size_t>> keys;
+    for (size_t d = 0; d < donors_.size(); ++d) keys.push_back({{writing(donors_[d]), waiting_has(waiting_donors_, donors_[d].id), rank(donors_[d])}, d});
     std::stable_sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<size_t> order;
     for (const auto& k : keys) order.push_back(k.second);
     return order;
 }
 
-// The host tier's entries, boundaries and copies, in the order room releases them: ranked below `above`, least worth first, a write in flight last, never one pinned (a boundary being admitted, a copy being promoted, a read's source).
+// Host tier victims ranked below `above`, least worth first and writes in flight last, skipping pinned entries (admitting, promoting, read sources or waiting matches).
 // With `outranked`, whether an entry was passed over for ranking at or above `above`.
 inline std::vector<std::pair<bool, uint64_t>> Cache::host_victims(const Rank& above, bool* outranked) const {
     std::vector<std::pair<std::pair<bool, Rank>, std::pair<bool, uint64_t>>> keys;
@@ -2091,9 +2170,9 @@ inline std::vector<std::pair<bool, uint64_t>> Cache::host_victims(const Rank& ab
         else if (outranked) *outranked = true;
     };
     for (const Boundary& b : bounds_)
-        if (b.id != pinned_bound_) add(true, b.id, rank(b));
+        if (b.id != pinned_bound_ && !waiting_has(waiting_bounds_, b.id)) add(true, b.id, rank(b));
     for (const HostDonor& h : host_)
-        if (h.id != promoting_ && !read_source(h.id)) add(false, h.id, rank(h));
+        if (h.id != promoting_ && !waiting_has(waiting_host_, h.id) && !read_source(h.id)) add(false, h.id, rank(h));
     std::stable_sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<std::pair<bool, uint64_t>> out;
     for (const auto& k : keys) out.push_back(k.second);

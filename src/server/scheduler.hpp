@@ -805,7 +805,8 @@ public:
                     // A request whose history is being read from disk keeps its place, and those behind it that fit pass it (docs/design/DISK-TIER.md, Restore); one submitted since the round began is looked for first.
                     cache_.prefetch(active, lines());
                     using Waiting = std::deque<std::shared_ptr<Request>>;
-                    if (!stalled)
+                    if (!stalled) {
+                        const auto waiting = cache_.pin_waiting(active, paused_, queue_);
                         admit_waiting(paused_, queue_, [&] { return active.size() < max_seqs_; },
                                       [&](Waiting& q, size_t i) {
                                           if (!q[i]->cancel_.load()) return false;
@@ -819,6 +820,7 @@ public:
                                           return true;
                                       },
                                       [](const std::shared_ptr<Request>& r) { return r->line_; });
+                    }
                     active_count_.store(requests(active));
                     paused_count_.store(paused_.size());
                 }

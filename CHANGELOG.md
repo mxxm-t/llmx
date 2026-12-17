@@ -45,6 +45,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A model with streamed experts reads a long prompt's experts a third less, so DeepSeek-V4.1-Flash answers sooner ([slicing](docs/src/model-slicing.md)).
 - A short request arriving during a long prompt gets its first token 4.6 to 7.5% sooner on two MI50s ([server](docs/SERVER.md#the-round)).
 - ROCm: Qwen4-35B-A3B Q8_0 decodes 8 rows 2.6% faster and serves 4 requests 12.9% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
+- Server admission pins waiting requests' matched cache holders so concurrent promotions evict idle donors first ([Server](docs/src/server.md)).
 - Vulkan notes once when `--numerics relaxed` changes nothing on a device ([Vulkan](docs/VULKAN.md#selection-and-reporting)).
 - Inkling-2-Mini reads 16k-token prompts 0.8% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-27B Q8_0 decodes 1.7% faster over four MI50s at tensor width 4 ([device tuning](docs/DEVICE-TUNING.md)).

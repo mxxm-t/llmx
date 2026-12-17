@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #include "core/bf16.hpp"
 #include "model/arch/registry.hpp"
@@ -115,6 +117,39 @@ void arithmetic() {
     require(testq::take_matrix_paths(cpu) == std::vector<std::string>{"block-int16"}, "integer path missing from witness");
     const float block = float(std::nearbyint(double(x[1]) * 32767.0 / 2.0) * (2.0 / 32767.0));
     require(std::fabs(y[0] - block) < 2e-7f && y[0] != x[1] && y[0] != 1.0078125f, "16-bit activation path was not witnessed");
+}
+
+// F32 rows of 5120 and 20480 positive products stay within 4 units of the exact sum in prompt columns of 3, 2 and 1 and in a decode row; 258 rows reach the two-row tail.
+void float_dot_width() {
+    backend::CpuBackend cpu;
+    cpu.set_threads(1);
+    uint32_t state = 12345u;
+    const auto uniform = [&state] { state = state * 1664525u + 1013904223u; return float(state >> 8) * (1.0f / 16777216.0f); };
+    const size_t nout = 258;
+    for (size_t nin : {size_t(5120), size_t(20480)}) {
+        std::vector<float> w(nout * nin), x(3 * nin), y(3 * nout);
+        for (float& v : w) v = uniform();
+        for (float& v : x) v = uniform();
+        const auto wb = cpu.adopt(w.data(), w.size() * sizeof(float)), xb = cpu.adopt(x.data(), x.size() * sizeof(float));
+        const auto yb = cpu.adopt(y.data(), y.size() * sizeof(float));
+        for (size_t nbatch : {size_t(3), size_t(2), size_t(1), size_t(0)}) {
+            const size_t cols = nbatch ? nbatch : 1;
+            const backend::RowRun run[1] = {{cols, nbatch ? size_t(512) : size_t(1)}};
+            cpu.matmul({quant::GGML_TYPE_F32, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nout, cols, {run, 1}, backend::Dtype::f32);
+            require(testq::take_matrix_paths(cpu) == std::vector<std::string>{"f32"}, "F32 matmul took another path");
+            double worst = 0;
+            for (size_t c = 0; c < cols; ++c)
+                for (size_t o = 0; o < nout; ++o) {
+                    double sum = 0;
+                    for (size_t i = 0; i < nin; ++i) sum += double(w[o * nin + i]) * double(x[c * nin + i]);
+                    worst = std::max(worst, std::fabs(double(y[c * nout + o]) - sum) / (sum * std::ldexp(1.0, -24)));
+                }
+            if (worst > 4.0) {
+                std::cerr << "F32 dot of width " << nin << (nbatch ? ", prompt columns " : ", decode") << (nbatch ? std::to_string(nbatch) : "") << ": " << worst << " units\n";
+                require(false, "an F32 dot is more than 4 units of its sum off");
+            }
+        }
+    }
 }
 
 void exact(const std::vector<float>& a, const std::vector<float>& b) {
@@ -329,7 +364,7 @@ void failed_witness() {
 
 int main() {
     try {
-        conversions(); arithmetic(); resolution(); models(false); models(true); failed_witness();
+        conversions(); arithmetic(); float_dot_width(); resolution(); models(false); models(true); failed_witness();
         std::cout << "dtype: exact BF16 conversions, six matrix calls, model isolation and split pass\n";
         return 0;
     } catch (const std::exception& e) {

@@ -227,8 +227,9 @@ inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backe
     return read(g, *out, rows * heads * dim);
 }
 // Scores of 640 rows over 2048 pooled keys of `dim` values, F32 or packed in FP4, 4 heads.
-inline Floats scores(Backend& g, size_t dim, bool fp4) {
-    const size_t ratio = 4, entry = 24, tokens = 8192, n = tokens / ratio, rows = 640, heads = 4, bt = g.kv_layout().block_tokens, blocks = (tokens + bt - 1) / bt;
+inline Floats scores(Backend& g, size_t dim, bool fp4, bool fills = true, size_t req_rows = 1, size_t req_heads = 4) {
+    const size_t ratio = 4, entry = 24, tokens = fills ? 8192 : 2048, n = tokens / ratio;
+    const size_t rows = fills ? 640 : req_rows, heads = fills ? 4 : req_heads, bt = g.kv_layout().block_tokens, blocks = (tokens + bt - 1) / bt;
     const ModelFormat format = fp4 ? ModelFormat::fp4_power : ModelFormat::f32;
     const size_t words = backend::format_words(format, dim), width = entry + words;
     const auto st = g.kv_alloc(1, 0, 0, tokens, KVType::f32, KVType::f32, {0}, {{ratio, width}});
@@ -245,7 +246,16 @@ inline Floats scores(Backend& g, size_t dim, bool fp4) {
     const KVView all{st.get(), map.data(), map.size(), 0, tokens}, last{st.get(), map.data(), map.size(), tokens - rows, rows};
     g.pool_write(0, &all, 1, {pool.get(), 0});
     g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
-    return read(g, *o, rows * n);
+    Floats out = read(g, *o, rows * n);
+    if (!fills) {
+        const size_t bk = 2, bs = 64;
+        std::vector<uint32_t> cids(rows * bk);
+        for (size_t r = 0; r < rows; ++r) cids[r * bk] = 0u, cids[r * bk + 1] = uint32_t((r + 3) % (n / bs));
+        const BufferPtr cb = g.adopt(cids.data(), cids.size() * 4);
+        g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n, {cb.get(), 0}, bk, bs);
+        append(out, read(g, *o, rows * n));
+    }
+    return out;
 }
 // A group of `count` projections of one input, 2 to 6, of `nout` and then 128 outputs, in one matmul_group call.
 inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, Dtype dt, size_t count) {
@@ -859,7 +869,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::sparse_vec:
             if (c.types[0] != gpu_plan::kAnyType) return sparse_vec(g, (compute_units + 1) / 2, nin, h.profile.sparse_phased, h.profile, 2 * c.cols, cache_side(c.types[0]), cache_side(c.types[1]));
             return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
-        case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
+        case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0, (c.flags & gpu_plan::kFills) != 0, rows, nout);
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);
         // Past one row, a group of exact projections at f32 that the column rows take in one launch.

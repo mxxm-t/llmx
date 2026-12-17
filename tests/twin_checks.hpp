@@ -131,6 +131,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG), c(A, A, A, 16, 5120, 1, 2, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},
         {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 64, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
         {Op::index_scores, 1, {c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 64, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 128, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1)}, "", ""},
+        {Op::index_scores, 2, {c(A, A, A, 1, 128, 32, 1, FP4), c(A, A, A, 4, 128, 32, 1, FP4)}, {c(A, A, A, 1, 128, 32, 1, FP4 | FI), c(A, A, A, 1, 128, 16, 1, FP4), c(A, A, A, 1, 64, 32, 1, FP4), c(A, A, A, 1, 128, 32, 1)}, "", ""},
         {Op::dense_columns, 0, {c(Q8, A, A, 16, 1024, 256, 25), c(Q8, A, A, 16, 1024, 1024, 25), c(Q8, A, A, 16, 1024, 3072, 25), c(Q8, A, A, 16, 1024, 3072, 48)}, {c(Q8, A, A, 16, 1024, 1024, 16), c(Q8, A, A, 16, 1024, 1024, 24), c(Q4K, A, A, 16, 1024, 1024, 25)}, "", ""},
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},

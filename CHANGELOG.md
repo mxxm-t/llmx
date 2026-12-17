@@ -120,6 +120,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Vulkan no longer loses the device when a context is dropped before its pass is read ([Vulkan](docs/src/backends-vulkan.md#dropped-buffers)).
 - DeepSeek-V4.1 on the CPU sums its hyper-connection squares as precisely as the reference ([DEEPSEEK4](docs/DEEPSEEK4.md#45-numerics)).
 - DeepSeek-V4.1 on the CPU sums its Engram gate's dots as precisely as the reference ([DEEPSEEK4](docs/DEEPSEEK4.md#45-numerics)).
+- Multi-request `serve` drafting keeps accurate verify prices and wakes waiting-prompt rests ([server drafts](docs/SERVER.md#drafts)).
 - A layer split over two ROCm cards on Windows gives the right text; its crossings go through the host there ([ROCm](docs/ROCM.md#windows)).
 - A draft model (`--drafter FILE`) no longer drafts the end token, so under `--ignore-eos` its drafts are kept ([SPECULATIVE](docs/SPECULATIVE.md)).
 - `llmx pull` retries a connection or TLS error after the Hub's redirect instead of failing the file ([pull](docs/src/hub.md)).

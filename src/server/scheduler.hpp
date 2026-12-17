@@ -1381,7 +1381,7 @@ private:
         policy_asks_.clear();
         for (const auto& w : o.wanting) {
             Request& r = *w;
-            r.record_.requests(o.wanting.size());
+            r.record_.requests(o.wanting.size(), 0);
             if (policy_.plain_next(r.record_, *proposer_, r.prompt_, r.gen_, o.fed ? 1 : 0, 1)) continue;
             infer::spec::Record& record = r.record_;
             const size_t at = r.seq_.length() + 1, room = std::min(reserved_tokens(r), token_limit());
@@ -2162,7 +2162,7 @@ private:
             const size_t at = r->seq_.length(), room = std::min(reserved_tokens(*r), token_limit());
             const size_t left = (size_t)r->params_.max_tokens - r->gen_.size(), positions = room > at ? room - at : 0;
             infer::spec::Record& record = r->record_;
-            record.requests(rs.size() + prompts);
+            record.requests(rs.size() + prompts, prompts);
             record.drafted = Source::proposer;
             size_t k = 0;
             // Its history goes into the ask it would be this pass's next asker of, where the proposer's ask finds it again.
@@ -2275,7 +2275,7 @@ private:
             const Clock::time_point start = Clock::now();
             const double start_ms = policy_.now_ms();
             try {
-                if (queues_chains()) {
+                if (queues_chains() || (proposer_->on_head() && recorders_.back() && plain && !prompts && chains == rs.size())) {
                     queued = queue_chain(chains, steps);
                 } else if (proposer_->on_device() && (!proposer_->on_head() || recorders_.back())) {
                     const Held still(*this);
@@ -2480,7 +2480,7 @@ private:
         }
         const double ms = ms_since(start);
         round_.drafting_ms += ms;
-        retirement_.chain_ms += ms;
+        retirement_.chain_ms += c.record_ms + ms;
     }
 
     // Request r's work outside a pass on a stage: queued to the stage's thread, or run here where the stage has none.

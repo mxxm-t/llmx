@@ -315,15 +315,18 @@ public:
     void stepped(size_t n = 1) { rest_ -= std::min(rest_, n); }
     // Drafts that would not pay for their round's cost (DraftPolicy::plan): a rest of the span, doubling to kSpanMost, or of `least` where that is longer, then kProbes verifies at the reach.
     // `least` holds those probes to a small share of the time (DraftPolicy::probe_rest), and `requests` are those of the pass it was priced at, decoding or waiting for their prompt.
-    void unpaid(size_t least = 0, size_t requests = 1) {
+    void unpaid(size_t least = 0, size_t requests = 1, size_t waiting = 0) {
         rest_ = std::max({rest_, span_, least});
         rested_for_ = requests;
-        span_ = std::min(2 * span_, kSpanMost);
-        probes_ = kProbes;
-        after_rest_ = true;
-        // Clear the decayed counts so post-rest probes judge the new text on its own verifies rather than carrying pre-rest failures.
-        std::fill(kept_w_.begin(), kept_w_.end(), 0.0);
-        std::fill(reached_w_.begin(), reached_w_.end(), 0.0);
+        rested_waiting_ = waiting;
+        if (!waiting) {
+            span_ = std::min(2 * span_, kSpanMost);
+            probes_ = kProbes;
+            after_rest_ = true;
+            // Clear decayed counts so post-rest probes judge new text on its own verifies.
+            std::fill(kept_w_.begin(), kept_w_.end(), 0.0);
+            std::fill(reached_w_.begin(), reached_w_.end(), 0.0);
+        }
     }
     // Drafts that pay by their measured cost: the next rest is the shortest span.
     void paid() { span_ = kSpan, paid_ = true, after_rest_ = false; }
@@ -335,9 +338,9 @@ public:
     // The most drafts its next verify takes: twice what its last one kept, so a draft that other requests' record makes look deep proves itself first.
     size_t window() const { return window_; }
     bool resting(size_t after = 0) const { return rest_ > after; }
-    // A pass of `n` requests: a rest priced at more ends without probes, so the plan prices the drafts again at n (docs/SERVER.md, Drafts).
-    void requests(size_t n) {
-        if (rest_ && n < rested_for_) rest_ = 0, probes_ = 0, rested_for_ = 0;
+    // A pass of `n` requests (`waiting` prefilling): a cost rest ends once fewer requests run or fewer prompts wait.
+    void requests(size_t n, size_t waiting = SIZE_MAX) {
+        if (rest_ && (n < rested_for_ || waiting < rested_waiting_)) rest_ = 0, probes_ = 0, rested_for_ = 0, rested_waiting_ = 0;
     }
     // The plan's chance of keeping each draft its next verify feeds (DraftPolicy::plan), which that verify's kept drafts are weighed against.
     void promise(std::vector<double> chances) { promised_ = std::move(chances); }
@@ -378,7 +381,7 @@ private:
     double kept_at(size_t i) const { return i < kept_w_.size() ? kept_w_[i] : 0.0; }
     double reached_at(size_t i) const { return i < reached_w_.size() ? reached_w_[i] : 0.0; }
     double average_ = 2.0, promised_w_ = 0, realised_w_ = 0;
-    size_t rest_ = 0, span_ = kSpan, probes_ = 0, window_ = kWindow, misses_ = 0, rested_for_ = 0;
+    size_t rest_ = 0, span_ = kSpan, probes_ = 0, window_ = kWindow, misses_ = 0, rested_for_ = 0, rested_waiting_ = 0;
     bool paid_ = false, measuring_ = false, after_rest_ = false;
     std::vector<size_t> drafted_, kept_, reached_;   // by position, the drafts fed, those kept and those fed after every draft before them was kept
     std::vector<double> kept_w_, reached_w_;          // the kept and reached the chances read, each verify weighing kForget of the next
@@ -416,9 +419,9 @@ struct Record {
     void stepped() {
         for (Acceptance* a : all()) a->stepped();
     }
-    // A pass of `n` requests, decoding or waiting for their prompt (Acceptance::requests).
-    void requests(size_t n) {
-        for (Acceptance* a : all()) a->requests(n);
+    // A pass of `n` requests, `waiting` prefilling (Acceptance::requests).
+    void requests(size_t n, size_t waiting = SIZE_MAX) {
+        for (Acceptance* a : all()) a->requests(n, waiting);
     }
     // History bucket b about to price a draft: with no verify of its own yet it starts from the next shorter bucket that has one, not resting, so a longer match is not priced as a fresh record.
     void seed(size_t b) {
@@ -534,7 +537,10 @@ inline double pass_ms(const PassCost& c, size_t rows) {
     for (size_t r = 0; r < c.rows_ms.size(); ++r)
         if (c.rows_ms[r] > 0) first = std::min(first, r), last = r;
     if (first == c.rows_ms.size()) return c.base_ms + c.row_ms * (double)rows;
-    if (rows > last) return c.rows_ms[last] + c.row_ms * (double)(rows - last);
+    if (rows > last) {
+        const double from_last = c.rows_ms[last] + c.row_ms * (double)(rows - last);
+        return c.plain_ms > 0 ? std::max(from_last, c.base_ms + c.row_ms * (double)rows) : from_last;
+    }
     if (rows < first) return std::max(0.0, c.rows_ms[first] - c.row_ms * (double)(first - rows));
     size_t lo = rows, hi = rows;
     while (!(c.rows_ms[lo] > 0)) --lo;
@@ -579,7 +585,7 @@ public:
         const double was = p.ms;
         if (p.seen > 2) p.ms = ms < p.ms ? ms : p.ms + (std::min(ms, kOutlier * p.ms) - p.ms) / 8.0;
         else if (p.seen == 2) p.ms = std::min(p.held, ms);
-        if (was > 0) extra_.shift(was - p.ms);
+        if (was > 0 && p.extra.w > 0) p.extra.shift(was - p.ms);
         p.held = ms;
         p.seen = std::min<size_t>(p.seen + 1, 3);
     }
@@ -593,20 +599,29 @@ public:
     void plain_asked(size_t decoders) {
         if (decoders < plains_.size()) plains_[decoders].asked = ran_;
     }
-    // What a verify of `drafts` beside as many decoders takes past their plain pass: the first is not taken, and a stall is taken as kOutlier times what is expected.
+    // What a verify of `drafts` beside as many decoders takes past their plain pass: each concurrency keeps its own line, skipping its first sample.
     void verify(size_t decoders, size_t drafts, double ms) {
         ++ran_;
         const double plain = plain_ms(decoders);
-        if (!(plain > 0) || extra_seen_++ == 0) return;
+        if (!(plain > 0)) return;
+        Plain& p = plains_[decoders];
+        if (p.extra_seen++ == 0) return;
         double at0 = 0, slope = 0;
-        extra(at0, slope);
-        if (extra_.w >= 2) ms = std::min(ms, kOutlier * (plain + at0 + slope * (double)drafts));
-        extra_.add((double)drafts, std::max(0.0, ms - plain));
+        const bool have = extra(decoders, at0, slope);
+        const double capped = have && (p.extra.w >= 2 || extra_.w >= 2) ? std::min(ms, kOutlier * (plain + at0 + slope * (double)drafts)) : ms;
+        const double diff = std::max(0.0, capped - plain);
+        p.extra.add((double)drafts, diff);
+        extra_.add((double)drafts, diff);
     }
-    // What verifies take past the plain pass beside them, whatever their decoders: a cost each and one a draft, false before one is measured.
-    bool extra(double& at0, double& slope) const {
-        if (!extra_.fit(at0, slope)) at0 = extra_.mean(), slope = 0;
-        return extra_.w > 0;
+    // What verifies take past the plain pass: `decoders`' own line where fitted, else an origin-anchored slope so cross-concurrency knees cannot invent a steep line.
+    bool extra(size_t decoders, double& at0, double& slope) const {
+        const bool own = decoders < plains_.size() && plains_[decoders].extra.w > 0;
+        const Line& src = own ? plains_[decoders].extra : extra_;
+        if (own && src.fit(at0, slope)) return true;
+        if (!(src.w > 0)) return false;
+        at0 = src.xx > 0.0 ? 0.0 : src.mean();
+        slope = src.xx > 0.0 ? std::max(0.0, src.xy / src.xx) : 0.0;
+        return true;
     }
     // Chains of `steps` drafts, measured both as that many steps and as one, an autoregressive drafter's and a block drafter's.
     void chain(size_t steps, size_t chains, double ms) {
@@ -657,12 +672,12 @@ private:
     static constexpr uint64_t kStale = 64;
     struct Plain {
         double ms = 0, held = 0;
-        size_t seen = 0;
+        size_t seen = 0, extra_seen = 0;
         uint64_t at = 0, asked = 0;
+        Line extra;
     };
     std::vector<Plain> plains_;   // by decoders, their plain passes' mean
     Line extra_;                  // verifies' time past those, by drafts
-    size_t extra_seen_ = 0;
     uint64_t ran_ = 0;            // the passes seen, plain and verifying
     std::vector<uint8_t> seen_;   // by rows, the passes of them run, counted to 3
     std::vector<double> held_;    // by rows, the last pass of them not yet taken
@@ -770,7 +785,8 @@ public:
         } else if (rows == 0 && chains > 0) {
             if (chain_steps > 0) {
                 if (chains == 1) record_cell(chain_cells_, chain_steps, ms);
-                if (chain_seen_++ > 0) times_.chain(chain_steps, chains, ms);
+                if (chain_seen_.size() <= chains) chain_seen_.resize(chains + 1, 0);
+                if (chain_seen_[chains]++ > 0) times_.chain(chain_steps, chains, ms);
             }
         } else if (rows > 0 && chains > 0) {
             record_cell(coupled_cells_, rows, ms);
@@ -887,7 +903,7 @@ private:
             else if (!takes[i]) {
                 // The rest is shortened by the source's record only where drafts kept at that record would pay at this pass's cost, so a request no worse than its source rests the whole probe share.
                 const double likely = record_pays(c, decoders, asks[i], ch[i], waiting) ? asks[i].prior->keeps(0, *asks[i].prior) : 0.0;
-                a.unpaid((size_t)(std::min(1.0, 2.0 * (1.0 - likely)) * (double)probe_rest(c, decoders, asks[i].chained)), decoders + waiting);
+                a.unpaid((size_t)(std::min(1.0, 2.0 * (1.0 - likely)) * (double)probe_rest(c, decoders, asks[i].chained)), decoders + waiting, waiting);
             }
         }
     }
@@ -1048,13 +1064,15 @@ private:
         PassCost c = times_.cost(block);
         c.step_ms *= 1.0 + stall;
         c.step_row_ms *= 1.0 + stall;
+        const bool has_plain = plain_stage_ms > 0 || times_.plain_ms(decoders) > 0;
         if (overlay && !overlay->empty() && !has_clock()) {
             c.rows_ms.resize(overlay->size(), 0.0);
-            for (size_t r = 0; r < overlay->size(); ++r) c.rows_ms[r] = server_ms((*overlay)[r], plain_stage_ms > 0);
+            const size_t from_r = has_plain ? decoders + 1 : 0;
+            for (size_t r = from_r; r < overlay->size(); ++r) c.rows_ms[r] = server_ms((*overlay)[r], plain_stage_ms > 0);
             c.plain_ms = server_ms(plain_stage_ms, false);
         }
         double at0 = 0, slope = 0;
-        if (const double plain = times_.plain_ms(decoders); plain > 0 && times_.extra(at0, slope)) {
+        if (const double plain = times_.plain_ms(decoders); plain > 0 && times_.extra(decoders, at0, slope)) {
             // Verifies have been measured against plain passes, so a width without a price of its own is priced by what they took past them.
             c.plain_ms = plain;
             c.row_ms = slope;
@@ -1119,7 +1137,8 @@ private:
     }
 
     bool priced_ = true;
-    size_t plain_due_ = 0, since_plain_ = 0, chain_seen_ = 0, passes_ = 0;
+    size_t plain_due_ = 0, since_plain_ = 0, passes_ = 0;
+    std::vector<size_t> chain_seen_;
     double unfed_ms_ = 0;   // what unfed plain passes took past the fed ones since the last verify (unfed)
     Clock clock_;
     std::vector<Cell> pass_cells_, chain_cells_, coupled_cells_;   // one request's, by rows or chain steps

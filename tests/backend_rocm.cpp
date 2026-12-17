@@ -6286,19 +6286,6 @@ void sums_in_flight(const std::vector<Backend*>& group, Collective& c, size_t wi
     }
 }
 
-// Stream word waits do not hold a reader's copy on the Windows HIP runtime (docs/ROCM.md, Windows), so a ROCm handoff there serves no reader and its crossings go through the host.
-// On Windows this requires the refusal and names the check it skips; elsewhere it checks nothing.
-bool handoffs_refused(Backend& sender, Backend& reader, const char* what) {
-#if defined(_WIN32)
-    require(sender.handoff({&reader}) == nullptr, "a ROCm handoff on Windows serves no reader");
-    std::cout << "backend-rocm: " << what << " skipped, a ROCm handoff on Windows serves no reader\n";
-    return true;
-#else
-    (void)sender, (void)reader, (void)what;
-    return false;
-#endif
-}
-
 // Backend::busy_ms: a known run of copies holds the device a positive time below the host's wall time around it, and a reader whose take waits behind the sender's 50 ms of copies is held for its copy alone.
 void busy_times() {
     std::vector<BackendPtr> d = rocm_devices(2);
@@ -6318,7 +6305,6 @@ void busy_times() {
         std::cout << "backend-rocm: one device, so no busy time across a wait on another\n";
         return;
     }
-    if (handoffs_refused(*d[0], *d[1], "busy time across a handoff")) return;
     const std::unique_ptr<Handoff> h = d[0]->handoff({d[1].get()});
     require(h != nullptr, "a ROCm handoff to a ROCm reader is made");
     if (!h) return;
@@ -6369,7 +6355,6 @@ void handoffs() {
         std::cout << "backend-rocm: one device, so no handoff between devices\n";
         return;
     }
-    if (handoffs_refused(*d[0], *d[1], "handoffs between devices")) return;
     const size_t n = 4099, bytes = n * sizeof(float), big = (size_t)64 << 20;
     std::vector<Backend*> readers;
     for (size_t r = 1; r < d.size(); ++r) readers.push_back(d[r].get());

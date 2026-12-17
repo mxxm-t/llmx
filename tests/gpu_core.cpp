@@ -1695,9 +1695,9 @@ int main(int argc, char** argv) {
         require(error.empty() && same, "a handoff's sender and reader streams both take its counts where a driver binds a small pinned block to the device that made it: " + error);
     }
     {
-        // Where stream word waits do not hold another device's stream, as HIP's on Windows, a handoff serves no reader and the crossings go through the host.
+        // Where stream word waits do not hold another device's stream, as HIP's on Windows, a handoff still serves its reader, ordered by events: each side's stream waits for the other's event, and no word is waited for or written.
         auto sender = make_core(0), reader = make_core(1);
-        // A tensor group's sums wait on the same words, so the same fact refuses a group.
+        // A tensor group's sums wait on words, so the same fact refuses a group.
         const std::vector<Backend*> pair = {sender.get(), reader.get()};
         const auto group_refused = [&] {
             try {
@@ -1707,10 +1707,36 @@ int main(int argc, char** argv) {
             }
             return false;
         };
+        constexpr size_t kBytes = 64;
+        BufferPtr from = sender->alloc(kBytes, Memory::host_visible), to = reader->alloc(kBytes, Memory::device);
         FakeApi::crossing_words = false;
-        const bool refused = sender->handoff({reader.get()}) == nullptr, group_off = group_refused();
+        const bool group_off = group_refused();
+        const int events = fake.events;
+        bool same = true, crossed = false;
+        std::string error;
+        try {
+            std::unique_ptr<Handoff> h = sender->handoff({reader.get()});
+            same = h && h->serves(0);
+            fake.waited_word = nullptr;
+            for (int round = 1; same && round <= 3; ++round) {
+                fake.stream_waits.clear();
+                h->begin();
+                const std::vector<uint8_t> sent(kBytes, (uint8_t)round);
+                sender->write(*from, 0, sent.data(), kBytes);
+                h->sent();
+                h->take(0, *to, 0, *from, 0, kBytes);
+                h->taken(0);
+                std::vector<uint8_t> got(kBytes);
+                reader->read(*to, 0, got.data(), kBytes);
+                same = got == sent;
+                crossed = crossed || std::any_of(fake.stream_waits.begin(), fake.stream_waits.end(), [](const std::pair<int*, int*>& w) { return w.first != w.second; });
+            }
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        const bool no_words = fake.waited_word.load() == nullptr, freed = fake.events == events;
         FakeApi::crossing_words = true;
-        require(refused && sender->handoff({reader.get()}) != nullptr, "a handoff serves no reader exactly where stream word waits do not cross devices");
+        require(error.empty() && same && crossed && no_words && freed, "a handoff where stream word waits do not cross devices serves its reader by events on both streams, and frees them: " + error);
         require(group_off && !group_refused(), "a tensor group is refused exactly where stream word waits do not cross devices");
     }
     // The pick of a member order names a time only where the group was timed.

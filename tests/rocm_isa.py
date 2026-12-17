@@ -37,9 +37,12 @@ MAT_TILE, MAT_TARGETS, MAT_PRODUCTS = "llmx_q4_k_tile16_mat", ["gfx1200", "gfx12
 MAT_TILES = {MAT_TILE: MAT_PRODUCTS, "llmx_q4_k_routed_tile16_mat": 24}
 
 
-def fast_path_kernels(prop):
+def fast_path_kernels(prop, source=None):
     """The fast paths' kernels held to `prop` (twin_checks.hpp, FastPath), each once in list order."""
-    return list(dict.fromkeys(k for m in (FAST_PATH.match(l) for l in open(TWIN_CHECKS, encoding="utf-8")) if m and prop in m.group(4).split() for k in m.group(3).split()))
+    if source is None:
+        with open(TWIN_CHECKS, encoding="utf-8") as f:
+            source = f.read()
+    return list(dict.fromkeys(k for m in (FAST_PATH.match(l) for l in source.splitlines()) if m and prop in m.group(4).split() for k in m.group(3).split()))
 
 
 KERNELS += fast_path_kernels("prefetch")
@@ -694,6 +697,14 @@ def planted():
         "good": (good, False),
     }
     bad = []
+    rows = """
+        {Op::rows_columns, 0, {}, {}, "a", "no-spill"},
+        {Op::rows_columns, 1, {c(Q8, A, A, 1, 2560, 16384, 5, I8)},
+         {}, "b a", "prefetch no-spill"},
+        {Op::rows_columns, 2, {}, {}, "c", "", "no-spill"},
+    """
+    if fast_path_kernels("no-spill", rows) != ["a", "b"]:
+        bad.append("wrapped fast path and optional test name")
     sym = lambda a: "   1: %016x   100 FUNC GLOBAL PROTECTED 7 k\n   2: %016x    64 OBJECT GLOBAL PROTECTED 6 k.kd\n   3: %016x     8 FUNC LOCAL HIDDEN 7 k_stop\n" % (a, a, a + 0x2004)
     for name, text, fails in (("entry page", sym(0x2000), False), ("entry 256", sym(0x2100), True), ("entry none", "", True)):
         if (entry_finding(text) is not None) != fails:

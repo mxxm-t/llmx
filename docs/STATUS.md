@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Read wrapped ROCm kernel checks (2026-12-17)
+
+- **Goal.** Check every fast path's compiled code properties even when the row wraps in the C++ table.
+- **Done.** Added a failing example to the fault cases in rocm-isa.
+- **Left.** Check all rows on main and the two expert and verification branches.
+- **Gotchas.** A collective test name may follow the two fields that describe the kernels and their properties.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

@@ -910,6 +910,62 @@ struct Wide : backend::CpuBackend {
     }
 };
 
+// A CPU that counts its submissions as a device's, done only once something waited for them; asking whether one is done, as the service record does from its thread, waits for nothing.
+struct Queued : backend::CpuBackend {
+    std::atomic<backend::Ticket> sent{0}, waited{0};
+    Queued() { set_threads(1); }
+    backend::Ticket submit() override { return sent = CpuBackend::submit(); }
+    void wait(backend::Ticket t) noexcept override {
+        for (backend::Ticket w = waited; w < t && !waited.compare_exchange_weak(w, t);) {}
+    }
+    bool done(backend::Ticket t) noexcept override { return t <= waited; }
+};
+
+// A prompt alone, on one device and over two, keeps one whole pass queued behind the one the last device runs, never all of them, so an arrival waits for few passes and not for the prompt (docs/SERVER.md, The round).
+void prompt_queue_bounded(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    for (const size_t stages : {1, 2}) {
+        const std::string where = " of a prompt alone over " + std::to_string(stages) + " devices";
+        std::shared_ptr<Queued> last;
+        auto model = on(weights, [&] {
+            std::vector<backend::BackendPtr> v;
+            for (size_t i = 0; i < stages; ++i) v.push_back(last = std::make_shared<Queued>());
+            return v;
+        })(32 * kBlock, 256);
+        server::Scheduler sched(*model, tok, kSeqs, 64);
+        const Req long_one{prompt_of(62, 2000, vocab), 2};
+        // What the last device had been given and what had been waited for there as each prompt pass retired; a pass recorded on its thread may already be given then.
+        const backend::Ticket base = last->sent;
+        backend::Ticket given = 0;
+        std::vector<backend::Ticket> waited;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            if (t.from[0] >= long_one.prompt.size()) return;
+            given = last->sent - base;
+            waited.push_back(last->waited);
+        };
+        auto r = sched.submit(long_one.prompt, params_of(long_one));
+        std::thread runner([&] { sched.run(); });
+        try {
+            drain(*r);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        const size_t n = waited.size();
+        require(n >= 8 && given % n == 0, std::to_string(n) + " passes" + where + " gave the last device " + std::to_string(given) + " submissions");
+        const auto sent = [&](size_t p) { return base + (p + 1) * (given / n); };
+        for (size_t p = 2; p < n; ++p) {
+            require(waited[p] >= sent(p - 2), "pass " + std::to_string(p) + where + " retired with more than two passes before it on the last device");
+            // The last pass has waited for its own logits by then.
+            require(p + 1 == n || waited[p] < sent(p - 1), "pass " + std::to_string(p) + where + " retired only once the last device had run dry");
+            ++checks;
+        }
+    }
+}
+
 // A host proposer that drafts each request's reply on, with the last token wrong where `miss` is set, so a verify of two drafts or more keeps some and retracts one.
 struct Replies final : infer::spec::Proposer {
     const std::vector<Req>* reqs = nullptr;
@@ -2198,6 +2254,7 @@ int main() {
         made_and_destroyed(served(kSplit));
         equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
+        prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
         passes_choice(served(kSplit), (uint32_t)kSplit.vocab);
         shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         cold_start(served(kSplit), (uint32_t)kSplit.vocab);

@@ -49,6 +49,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts about 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts a further 7.6% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Flash-Next Q8_0 with MTP checks four drafts about 2% faster at `--dtype int8` on MI50s ([GPU kernels](docs/src/backends-gpu.md)).

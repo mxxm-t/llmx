@@ -140,6 +140,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### F32 prompt rows for 2560 inputs and 512 outputs on MI50 (2026-12-16)
+
+- **Goal.** Read the Flash-Next router in its existing layout and compute twelve outputs per block with the same sums.
+- **Done.** For 128 rows on one MI50 the unpadded F32 tile cut kernel time by 13.09% and 12.29% in the two orders.
+  At 512 rows the reductions were 19.17% and 18.90%. All tested outputs matched the linked F32 product bit for bit.
+  The linked tile kept all tested logits and cut the Q4 model's P128 prefill time in 38 of 40 pairs.
+  The paired rate gain was 0.60% in one load across four MI50s.
+  The device check of staged rows passed 307 cases with 198 staged launches.
+  The default 13-target build found the added kernel on gfx906 alone.
+  The kernel guide now takes the weight type list from the family table so a prompt tile cannot add a type.
+  On Q8_0 the wider tile won 39 of 40 pairs with a 0.53% paired gain.
+- **Left.** Qualify the landing build and check layout sensitivity.
+- **Gotchas.** The faster padded copy costs another 246 MiB over 48 layers. Keep the 2048-wide product and the BF16 path unchanged.
+
 ### Q8_0 down and injection projections (2026-12-16)
 
 - **Goal.** Read the same normalized hyper-connection input once for down and injection on generated INT8 rows.

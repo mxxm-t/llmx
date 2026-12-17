@@ -70,8 +70,8 @@ op | expert_slots | Experts streamed from the host: a step that looks its picks 
 pick | q4_k_place | decodes the file's rows where they lie
 pick | q8_walk1 | four output rows a wave, each read in one pass
 pick | q8_row_wave | a whole wave for each output row
-pick | staged_f32 | loads the weights through shared memory in stages
-pick | staged_bf16 | 12 outputs by 8 input rows a block, without waiting between its threads
+pick | staged_f32 | computes 8 input rows per block, with 8 outputs at width 2048 and 12 at width 2560
+pick | staged_bf16 | computes 12 outputs by 8 input rows per block and reduces the sums through shared memory
 pick | set_tile | handwritten gfx906 assembly for Q4_K prompts
 pick | set_q8_tile | handwritten gfx906 assembly for Q8_0 prompts over packed 64-row tiles
 pick | mat_tile | a 16-bit prompt tile on the matrix units with the generic tile's bits: Q4_K and Q8_0 on gfx1200 and gfx1201, Q8_0, Q4_K and Q6_K as byte planes on CUDA

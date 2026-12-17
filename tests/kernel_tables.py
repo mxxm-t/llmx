@@ -305,9 +305,9 @@ class Kernels:
         self.tables = t = Tables(texts)
         self.defined = all_defined(texts)
         self.ops = read_ops(texts)
-        self.types = [n[len("llmx_matmul_rows_"):] for n in t.names if n.startswith("llmx_matmul_rows_") and "staged" not in n]
         self.row_owned = {t.name[k] for r in t.rows for k in r["needs"] + r["built"] if k in t.name}
         self.family_owned = {t.name[k] for k in t.families}
+        self.types = [n[len("llmx_matmul_rows_"):] for n in t.names if n in self.family_owned and n.startswith("llmx_matmul_rows_")]
 
     def family_names(self, pattern):
         """The family kernels a pattern names, <t> being any weight type, as [(kernel, type)]."""

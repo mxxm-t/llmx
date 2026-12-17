@@ -4832,3 +4832,36 @@ Both issued 82 of those directly, accounting for 425 fewer graph
 launches. Forced generation had 10240 versus 8240 eligible runs and
 93 versus 88 direct runs, accounting for 1995 fewer graph launches.
 The rates include this change in graph execution.
+
+## F32 prompt rows at 2560 inputs and 512 outputs on MI50 (2026-12-17)
+
+The F32 router can use the BF16 tile's 12 outputs by 8 prompt rows without rounding the weights.
+Keep the 8-output tile up to 64 rows.
+The wider tile reads the original weights and keeps the generic sums in order.
+A padded copy was faster in isolation but would add 246 MiB across 48 layers.
+
+The table gives the paired median change in kernel time against the faster of two generic controls in each order.
+Both add modes matched bit for bit on the first layer's router weights and synthetic inputs.
+The shared source also changed the compiled BF16 schedule, with measured changes between -1.18% and +0.50% against the two BF16 controls.
+
+| Prompt rows | First order | Reverse |
+|---:|---:|---:|
+| 65 | -9.49% | -10.36% |
+| 128 | -14.12% | -13.70% |
+| 512 | -18.82% | -19.04% |
+| 2048 | -22.64% | -22.68% |
+
+In a single warm load of Qwen3.8-Flash-Next 35B UD-Q4_K_XL, median prefill rose from 659.25 to 662.81 tokens/s at 128 tokens.
+Four MI50s split the layers equally with INT8 activations, host lookup, direct loading, a microbatch of 128 and draft depth 4.
+Each prompt used 48 router products and one slice.
+All 84 final logit vectors matched bit for bit.
+After two warmup pairs the wider tile won 38 of 40 pairs, with median rate gains of 0.51% and 0.66% in the two orders.
+The 95% interval for the paired gain was 0.46% to 0.66% over 50000 resamples of adjacent pairs of opposite orders.
+CPU and IO pressure exceeded 10% in 39 and 48 of the 66 observations respectively.
+On Q8_0 with five MI50s the same comparison gave 633.36 and 637.11 tokens/s.
+All 84 final logit vectors matched bit for bit.
+The wider tile won 39 of 40 pairs, with median rate gains of 0.49% and 0.58% in the two orders.
+The paired gain was 0.53% with a 95% interval of 0.48% to 0.60% by the same method.
+IO pressure exceeded 10% in 47 of 57 observations and CPU pressure in none.
+All samples are included.
+These intervals measure variation within one load per model.

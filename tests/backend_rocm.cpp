@@ -1848,8 +1848,8 @@ void exact_rows(Backend& g) {
                               quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
                             rocm_take_launches, require, staged_bf16);
 }
-// F32 and BF16 rows 2048 wide take llmx_matmul_rows_staged_* on gfx906, each output the bits of its one-row product, added or not, from product's row block and half_product's column runs.
-// Another width or a misaligned X takes llmx_matmul_rows_*, which a device without the staged rows takes at every width; outputs past a multiple of 8 reach the build's weight tail.
+// Check staged F32 and BF16 rows against one-row products on gfx906, with and without addition.
+// Cover aligned 2048-wide vectors and the wider scalar tiles.
 void staged_rows_bits(Backend& g) {
     const bool built = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
     const DeviceProfile& profile = rocm_profile(g);
@@ -1997,6 +1997,32 @@ void staged_rows_bits(Backend& g) {
             ++cases;
             launches += l.count("llmx_matmul_rows_staged_bf16");
         }
+    }
+    // The F32 scalar tile ends in eight live outputs. Include a partial row block and the first row count it takes.
+    {
+        constexpr size_t width = 2560, outputs = 512, limit = 128;
+        const auto weights = row_classes::values(width * outputs, 99), inputs = row_classes::values(width * limit, 100), initial = row_classes::values(outputs * limit, 101);
+        auto wb = g.adopt(weights.data(), weights.size() * 4), input = g.adopt(inputs.data(), inputs.size() * 4), out = g.alloc(initial.size() * 4);
+        const WeightView wt{quant::GGML_TYPE_F32, {wb.get(), 0}};
+        for (size_t n : {size_t(64), size_t(65), limit})
+            for (bool add : {false, true}) {
+                std::vector<float> want;
+                for (bool generic : {true, false}) {
+                    g.generic_kernels(generic);
+                    g.write(*out, 0, initial.data(), initial.size() * 4);
+                    rocm_take_launches(g);
+                    if (add) g.matmul_add(wt, {input.get(), 0}, {out.get(), 0}, width, outputs, n, {}, Dtype::f32);
+                    else g.matmul(wt, {input.get(), 0}, {out.get(), 0}, width, outputs, n, {}, Dtype::f32);
+                    const auto l = rocm_take_launches(g);
+                    const auto got = read(g, *out, initial.size());
+                    const bool wide = built && !generic && n >= 65 && !profile.exact_on_columns(n);
+                    require(l.count("llmx_matmul_rows_f32_12") == size_t(wide), "2560 x 512 F32 selects the expected tile");
+                    if (generic) want = got;
+                    else require(std::memcmp(want.data(), got.data(), got.size() * 4) == 0, "2560 x 512 F32 keeps the generic bits and tail");
+                    launches += l.count("llmx_matmul_rows_f32_12");
+                    ++cases;
+                }
+            }
     }
     std::cout << "backend-rocm: staged rows, " << cases << " cases, " << launches << " staged launches" << (built ? "" : " (no staged build)") << "\n";
 }

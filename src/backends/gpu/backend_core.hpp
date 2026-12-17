@@ -5758,7 +5758,7 @@ private:
     static constexpr size_t kNormPart = 256;        // the values a held norm's part writes, where the measured gain levels off
     static constexpr size_t kColumns = 16;   // the row kernel's columns (kernels/int16.gpu)
     static constexpr size_t kRowsOut = 8, kRowsIn = 8;   // the blocked exact product's outputs and rows a block (kernels/f32.gpu)
-    static constexpr size_t kStagedWidth = 2048, kStagedOutBF16 = 12;   // the one width of F32's staged rows build and the outputs a block of BF16's takes (kernels/f32.gpu)
+    static constexpr size_t kStagedWidth = 2048, kRowsWideOut = 12;   // the width of the vector loads and the output count of the wider scalar tile (kernels/f32.gpu)
     static constexpr size_t kTileOut = 64, kTileOutTall = 128, kTileRows = 64, kTileRowsTall = 128;   // the prompt tile's outputs, its tall build's, its rows and the K-quants' square build's (kernels/int16.gpu)
     static_assert(kTileRows == 64, "split_tiles_of counts the prompt tile's rows");
     static constexpr unsigned kStreamLanes = 64;   // a routed stream block's lanes, an output each, so its grid is the tile's (kernels/int16.gpu, routed_stream)
@@ -6333,8 +6333,8 @@ private:
     }
     // Whether a prompt of `extent` rows reaches the profile's stand_in_rows_from, below which the exact product is faster than the stand-in tile (kStandInRows); a call without runs counts as one prompt.
     uint16_t stand_in_reach(size_t extent) const { return extent >= dev_.profile.stand_in_rows_from ? gpu_plan::kStandInReach : 0; }
-    // A blocked exact product's launch: the type's staged build where a row of kStagedRows holds the call, else exact_rows, with the same bits.
-    // The rows of kStagedWidth inputs, F32's and BF16's below kStagedOutBF16 outputs, also need 16-byte aligned rows and byte offsets within 31 bits.
+    // Use staged rows when the plan covers the product, otherwise use exact_rows.
+    // Only the 2048-wide vector loads require aligned rows and 31-bit offsets.
     void rows_launch(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, float* y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
         Args args(w, x, y, nin, nout, nrows, add);
         put_scales(args, kinds, weight);
@@ -6342,8 +6342,9 @@ private:
         const bool fits = ((uintptr_t)w | (uintptr_t)x) % 16 == 0 && (nrows + kRowsIn) * nin * 4 <= limit && (nout + kRowsOut) * nin * 4 <= limit;
         const Ruled asked = ask(gpu_plan::Op::rows_staged, kStagedRows, {{(int)kinds.type, kAnyT, kAnyT}, nrows, nin, nout});
         const Ruled rule = asked.id && (fits || kStagedRows[asked.rule].nin.lo != kStagedWidth) ? took(asked) : Ruled{};
-        const size_t outs = rule.pick == gpu_plan::Pick::staged_bf16 ? kStagedOutBF16 : kRowsOut;
-        launch_writing(rule, {{y, size_mul(nout, nrows)}}, rule.id ? (Kernel)(kStagedRows[rule.rule].need_kernels[0] - 1) : kinds.rows, (unsigned)((nout + outs - 1) / outs), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
+        const Kernel kernel = rule.id ? (Kernel)(kStagedRows[rule.rule].need_kernels[0] - 1) : kinds.rows;
+        const size_t outs = kernel == kRowsStagedBF16 || kernel == kRowsF32x12 ? kRowsWideOut : kRowsOut;
+        launch_writing(rule, {{y, size_mul(nout, nrows)}}, kernel, (unsigned)((nout + outs - 1) / outs), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
     }
     // The exact_columns row that takes rows of an exact product on the type's column builds, asked and counted at the launch (exact_columns); past it a call, a prompt's among them, takes the 8-by-8 row block with the same bits.
     Ruled on_columns(const TypeKernels& kinds, size_t rows, size_t nin) const { return ask(gpu_plan::Op::exact_columns, kExactColRows, columns_call((int)kinds.type, rows, nin)); }
@@ -7505,13 +7506,14 @@ private:
         {gpu_plan::Pick::q8_walk, {kQ8T, kAnyT, kAnyT}, {kRows16x1Walk2 + 1, kRows16x1Walk3 + 1, kRows16x1Walk5 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs, gpu_plan::kManyOutputs, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
         {gpu_plan::Pick::mxfp4_quad, {kMXFP4T, kAnyT, kAnyT}, {kQuadRowsMXFP48x1 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, 8192}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width},
     };
-    // F32's 2048-wide staged rows in the boxes where they beat exact_rows, the band between them losing up to 24%, then BF16's staged rows from a whole block's outputs, or below it at that width.
+    // The 2048-wide F32 vector tile skips the band where it lost up to 24%. The twelve-output tiles read scalar weights.
     static constexpr gpu_plan::Row kStagedRows[] = {
         {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsStagedF32 + 1}, 0, 0, 0, {0, 512}, {2048, 2048}, {}, {}, {}, {0, 3072}},
         {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsStagedF32 + 1}, 0, 0, 0, {}, {2048, 2048}, {0, 256}, {}, {}, {65536, ~0ull}},
         {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsStagedF32 + 1}, 0, 0, 0, {}, {2048, 2048}, {257, ~0ull}, {}, {}, {81920, ~0ull}},
-        {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {256, ~0ull}, {kStagedOutBF16, ~0ull}},
-        {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {2048, 2048}, {0, kStagedOutBF16 - 1}},
+        {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {256, ~0ull}, {kRowsWideOut, ~0ull}},
+        {gpu_plan::Pick::staged_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kRowsStagedBF16 + 1}, 0, 0, 0, {}, {2048, 2048}, {0, kRowsWideOut - 1}},
+        {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {kRowsF32x12 + 1}, 0, 0, 0, {65, ~0ull}, {2560, 2560}, {512, 512}},
     };
     // The gfx906 set's Q4_K prompt tile for one projection, where it timed faster than the generic 8-bit tile: four boxes of file rows, then two of lt8 records, each from 16 rows (docs/DEVICE-TUNING.md, gfx906 kernel set).
     // A group stays generic, as the set launches once a projection, and a group mixing layouts runs a call a layout anyway, each of one projection.

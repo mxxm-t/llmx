@@ -83,8 +83,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_matmul_rows_staged_f32` | loads the weights through shared memory in stages | F32 weights, input rows up to 512, input width 2048, outputs times rows up to 3072<br>or F32 weights, input width 2048, output width up to 256, outputs times rows from 65536<br>or F32 weights, input width 2048, output width from 257, outputs times rows from 81920 | exact | gfx906 |
-| `llmx_matmul_rows_staged_bf16` | 12 outputs by 8 input rows a block, without waiting between its threads | BF16 weights, input width from 256, output width from 12<br>or BF16 weights, input width 2048, output width up to 11 | exact | gfx906 |
+| `llmx_matmul_rows_staged_f32` | computes 8 input rows per block, with 8 outputs at width 2048 and 12 at width 2560 | F32 weights, input rows up to 512, input width 2048, outputs times rows up to 3072<br>or F32 weights, input width 2048, output width up to 256, outputs times rows from 65536<br>or F32 weights, input width 2048, output width from 257, outputs times rows from 81920 | exact | gfx906 |
+| `llmx_matmul_rows_staged_bf16` | computes 12 outputs by 8 input rows per block and reduces the sums through shared memory | BF16 weights, input width from 256, output width from 12<br>or BF16 weights, input width 2048, output width up to 11 | exact | gfx906 |
+| `llmx_matmul_rows_f32_12` | computes 8 input rows per block, with 8 outputs at width 2048 and 12 at width 2560 | F32 weights, input rows from 65, input width 2560, output width 512 | exact | gfx906 |
 
 ### Matrix product of prompt rows (`prompt_tile`)
 

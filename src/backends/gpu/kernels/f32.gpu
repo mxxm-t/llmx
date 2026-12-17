@@ -2274,9 +2274,11 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
                                                                                       unsigned long long nrows, int add) {
     staged_rows<false>(W, X, Y, (int)nin, (int)nout, (int)nrows, add);
 }
-// Zero-barrier 12x8 BF16 exact rows kernel on 256 threads (2 WGs/CU): 3.43 FLOPs/byte (+29% over 8x8), bit-identical to exact_rows<ExactBF16> for any nin/nout/nrows.
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_staged_bf16(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
-                                                                                       unsigned long long nrows, int add) {
+// Twelve outputs by eight prompt rows. Each lane keeps the same chain of inputs as exact_rows.
+__device__ __forceinline__ float row_weight(unsigned short u) { return __uint_as_float((unsigned)u << 16); }
+__device__ __forceinline__ float row_weight(float v) { return v; }
+template <typename Word>
+__device__ __forceinline__ void rows12(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
     constexpr int BO = 12, BR = 8, CHUNK = kThreads / 16;
     __shared__ float lds[CHUNK][kThreads + 16];
     const unsigned gx = gridDim.x, gy = gridDim.y;
@@ -2289,7 +2291,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
     const unsigned strip_w = (strip_o + kGroupO <= gx) ? kGroupO : (gx - strip_o);
     const unsigned long long o0 = (unsigned long long)(strip_o + (rem % strip_w)) * BO;
     const unsigned long long r0 = (unsigned long long)(rem / strip_w) * BR;
-    const unsigned short* wb = (const unsigned short*)W;
+    const Word* wb = (const Word*)W;
     const unsigned t = threadIdx.x;
     const bool full_o = (o0 + BO <= nout);
     const bool full_r = (r0 + BR <= nrows);
@@ -2301,7 +2303,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
         for (int r = 0; r < BR; ++r) s[o][r] = 0.0f;
 
     if (full_o && full_r) {
-        const unsigned short* w0 = wb + o0 * nin + t;
+        const Word* w0 = wb + o0 * nin + t;
         const float* x0 = X + r0 * nin + t;
         for (unsigned long long i = t; i < nin; i += kThreads) {
             float v[BR];
@@ -2309,7 +2311,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
             for (int r = 0; r < BR; ++r) v[r] = x0[r * nin];
             float w[BO];
 #pragma unroll
-            for (int o = 0; o < BO; ++o) w[o] = __uint_as_float((unsigned)w0[o * nin] << 16);
+            for (int o = 0; o < BO; ++o) w[o] = row_weight(w0[o * nin]);
 #pragma unroll
             for (int o = 0; o < BO; ++o)
 #pragma unroll
@@ -2329,7 +2331,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
 #pragma unroll
             for (int o = 0; o < BO; ++o) {
                 const unsigned long long oo = o0 + o < nout ? o0 + o : nout - 1;
-                w[o] = __uint_as_float((unsigned)wb[oo * nin + i] << 16);
+                w[o] = row_weight(wb[oo * nin + i]);
             }
 #pragma unroll
             for (int o = 0; o < BO; ++o)
@@ -2364,6 +2366,14 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_stage
         }
         __syncthreads();
     }
+}
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_staged_bf16(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
+                                                                                       unsigned long long nrows, int add) {
+    rows12<unsigned short>(W, X, Y, nin, nout, nrows, add);
+}
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_f32_12(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
+                                                                                       unsigned long long nrows, int add) {
+    rows12<float>(W, X, Y, nin, nout, nrows, add);
 }
 #endif
 // One row's grouped RMS norm ahead of its F32 product, a wave an output as llmx_matmul_f32 takes them: every block forms the normed row in shared memory, llmx_group_rms_norm's chains, tree and x * (r * w) a group, and runs exact_wave over it.

@@ -12,6 +12,7 @@ row	rows_staged:1	gfx906
 row	rows_staged:2	gfx906
 row	rows_staged:3	gfx906
 row	rows_staged:4	gfx906
+row	rows_staged:5	gfx906
 row	prompt_tile:0	gfx906
 row	prompt_tile:1	gfx906
 row	prompt_tile:2	gfx906
@@ -231,6 +232,7 @@ size	llmx_matmul_cols_many_f32	gfx906=1068 gfx908=1068 gfx90a=1028 gfx942=914 gf
 size	llmx_matmul_group_bf16	gfx906=634 gfx908=634 gfx90a=594 gfx942=520 gfx950=520 gfx1030=687 gfx1100=694 gfx1151=693 gfx1201=733
 size	llmx_matmul_group_f32	gfx906=576 gfx908=576 gfx90a=515 gfx942=475 gfx950=473 gfx1030=790 gfx1100=801 gfx1151=801 gfx1201=821
 size	llmx_matmul_normed_f32	gfx906=9564 gfx908=9565 gfx90a=8039 gfx942=8012 gfx950=8013 gfx1030=1006 gfx1100=1010 gfx1151=1025 gfx1201=1044
+size	llmx_matmul_rows_f32_12	gfx906=1731
 size	llmx_matmul_rows_staged_bf16	gfx906=1761
 size	llmx_matmul_rows_staged_f32	gfx906=1092
 size	llmx_mix_streams_four	gfx906=799 gfx908=799 gfx90a=833 gfx942=823 gfx950=824 gfx1030=751 gfx1100=905 gfx1151=906 gfx1201=986

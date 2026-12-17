@@ -3,8 +3,11 @@
 ## Read only active ROCm fast paths (2026-12-17)
 
 - **Goal.** Check every live row in fast_paths(), including qualified operation names.
-- **Done.** Added the reviewer cases to the rocm-isa fault checks.
-- **Left.** Bound the reader to the initializer and check every property list.
+- **Done.** The reader skips comments and checks every row of the initializer.
+  The reviewer cases fail before the change and pass with it.
+  Seven property lists match on each of eight source fixtures, including when the rows wrap.
+  The gfx906 instruction check passed on 516ca3e8b, as did docs and dead code.
+- **Left.** Review and land after the wrapped row fix.
 - **Gotchas.** This follows the wrapped row fix in PR 1640.
 
 ## Read wrapped ROCm kernel checks (2026-12-17)
@@ -12,9 +15,8 @@
 - **Goal.** Check every fast path's compiled code properties even when the row wraps in the C++ table.
 - **Done.** The planted case failed with the line reader and passes with complete rows.
   All seven property lists on main were unchanged.
-  The reader recovered the spill checks for
-  llmx_q8_0_half8_5_r4 and llmx_q4pair_up in the original wrapped fixtures.
-  The gfx906 instruction check, docs and dead code passed on 7da82a3ed.
+  The reader recovered the spill checks for llmx_q8_0_half8_5_r4 and llmx_q4pair_up in the original wrapped fixtures.
+  The gfx906 instruction check, docs and dead code passed on 7da82a3ed. Only this status entry changed in d12153357, where docs and dead code passed again.
 - **Left.** Review and land the test change through the usual pipeline.
 - **Gotchas.** A collective test name may follow the two fields that describe the kernels and their properties.
 

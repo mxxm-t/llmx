@@ -29,8 +29,9 @@ STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TIL
 # The plan's fast paths (twin_checks.hpp, fast_paths) name the kernels whose code is read here and what each is held to.
 TWIN_CHECKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "twin_checks.hpp")
 # Each FastPath ends in kernels and properties, then an optional collective test name.
-FAST_PATH_START = re.compile(r'\{\s*Op::')
-FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\}')
+FAST_PATH_TABLE = re.compile(r'\bstd::vector<FastPath>\s+rows\s*=\s*\{([^;]*)\}\s*;')
+FAST_PATH_START = re.compile(r'\{\s*(?:gpu_plan::)?Op::')
+FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\}\s*,?\s*')
 
 
 # The gfx12 matrix tile: in the plain int16 module of the targets with the 8-bit matrix product alone, 16 products a step of two sub-blocks.
@@ -44,9 +45,14 @@ def fast_path_kernels(prop, source=None):
     if source is None:
         with open(TWIN_CHECKS, encoding="utf-8") as f:
             source = f.read()
+    source = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/', ' ', source)
+    table, = FAST_PATH_TABLE.findall(source)
+    prefix, *rows = FAST_PATH_START.split(table)
+    if prefix.strip() or not rows:
+        raise ValueError("unreadable fast path table")
     kernels = []
-    for row in FAST_PATH_START.split(source)[1:]:
-        fields = FAST_PATH.match(row)
+    for row in rows:
+        fields = FAST_PATH.fullmatch(row)
         if not fields:
             raise ValueError("unreadable fast path: " + row[:64])
         if prop in fields[2].split():

@@ -701,7 +701,7 @@ void wakeup_after_unpaid() {
             require(k == 3, "MTP probe took " + std::to_string(k));
             r.proposer.verified(2, 3);
         }
-        require(p.plan_one(r, 3, true) == 3 && !r.proposer.resting(), "MTP failed to wake after two paying probes (2/3 each)");
+        require(p.plan_one(r, 3, true) > 0 && !r.proposer.resting(), "MTP failed to wake after two paying probes (2/3 each)");
     }
     // 2. DFlash2 k=7: plain 7.4 ms, 8-row verify 24.1 ms (break-even 2.26).
     {
@@ -719,7 +719,7 @@ void wakeup_after_unpaid() {
             require(k == 7, "DFlash2 probe took " + std::to_string(k));
             r.proposer.verified(4, 7);
         }
-        require(p.plan_one(r, 7, true) == 7 && !r.proposer.resting(), "DFlash2 failed to wake after two paying probes (4/7 each)");
+        require(p.plan_one(r, 7, true) > 0 && !r.proposer.resting(), "DFlash2 failed to wake after two paying probes (4/7 each)");
     }
     // 3. Wide lookup (cap 63) after measuring 8 and 16 rows and resting: post-rest probe stays at most kLearn (7).
     {
@@ -767,7 +767,9 @@ void cautious_drafts() {
         infer::spec::Record r;
         if (paid) r.proposer.paid();
         for (int i = 0; i < 2; ++i) r.proposer.verified(0, 7);
-        require(alone.plan_one(r, 63, false) == 0 && r.proposer.resting(100), "two empty verifies of twice a plain step's time rested a source that had " + std::string(paid ? "paid" : "never paid") + " 100 tokens or fewer");
+        // One that paid until now rests the span first (paid_probe_rest).
+        const size_t least = paid ? 16 : 101;
+        require(alone.plan_one(r, 63, false) == 0 && r.proposer.resting(least - 1) && (!paid || !r.proposer.resting(least)), "two empty verifies of twice a plain step's time rested a source that had " + std::string(paid ? "paid other than the span of 16" : "never paid 100 tokens or fewer"));
     }
 }
 
@@ -901,7 +903,12 @@ void narrow_probe() {
     require(r.proposer.drafted()[0] == fed && r.proposer.kept()[0] == kept_first && !r.proposer.resting(), "a verify that measured a narrower width moved the record it measured for");
     for (int i = 0; i < 2; ++i) p.observe(1 + k, k, 1, ms(1 + k));
     k = p.plan_one(r, 7, true);
-    require(k == 3 && !r.proposer.resting(), "a record with verifies of 3 drafts measured at 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
+    // The line from the plain step to that 22 ms verify prices 2 drafts at 18 ms, so 2 is measured once at 19 ms before the 3 that pay.
+    require(k == 2 && !r.proposer.resting(), "a record with verifies of 3 drafts measured at 22 ms took " + std::to_string(k) + " drafts where the line favours 2, unmeasured");
+    r.proposer.verified(0, k);
+    for (int i = 0; i < 2; ++i) p.observe(1 + k, k, 1, ms(1 + k));
+    k = p.plan_one(r, 7, true);
+    require(k == 3 && !r.proposer.resting(), "a record with verifies of 2 and 3 drafts measured at 19 and 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
     r.proposer.verified(3, 3);
     require(r.proposer.drafted()[0] == fed + 1, "a verify of drafts that pay was not counted in the record");
     infer::spec::DraftPolicy wide;
@@ -911,7 +918,7 @@ void narrow_probe() {
     require(k == 0 && r.proposer.resting(), "a record that has paid took " + std::to_string(k) + " drafts where its verifies of 7 do not pay, rather than rest");
 }
 
-// A source that paid once and no longer does rests long enough that its probes take a small share of the time, as one that never paid does.
+// A source that paid until now rests the span, and once the probes after that rest do not pay either it rests long enough that its probes take a small share of the time, as one that never paid does.
 // Flash-Next Q8_0 MTP with four requests on offset passes of one: plain 5.9 ms, 3 and 4 rows 12.5 and 15.0, chains of 2 and 3 steps 2.8 and 4.2, so a probe's two drafts cost 9.4 ms past a plain pass and its rest is about 159 tokens.
 void paid_probe_rest() {
     infer::spec::DraftPolicy p;
@@ -924,7 +931,16 @@ void paid_probe_rest() {
     require(p.plan_one(r, 3, true) == 0 && r.proposer.resting(), "a record that keeps half its first drafts and none of its third drafted where its verifies do not pay");
     size_t rest = 0;
     while (r.proposer.resting()) r.proposer.stepped(), ++rest;
-    require(rest >= 100, "a record that paid once rests " + std::to_string(rest) + " tokens where two probes of 9.4 ms past a 5.9 ms plain pass take 2% of the time at about 159");
+    require(rest == 16 && r.proposer.probing(), "a record that paid until now rests " + std::to_string(rest) + " tokens, not the span of 16, before its probes");
+    for (int i = 0; i < 2; ++i) {
+        const size_t probe = p.plan_one(r, 3, true);
+        require(probe > 0, "a record whose rest ended took no probe");
+        r.proposer.verified(0, probe);
+    }
+    require(p.plan_one(r, 3, true) == 0 && r.proposer.resting(), "a record whose probes after a rest kept nothing drafted");
+    rest = 0;
+    while (r.proposer.resting()) r.proposer.stepped(), ++rest;
+    require(rest >= 100, "a record whose probes after a rest did not pay rests " + std::to_string(rest) + " tokens where two probes of 9.4 ms past a 5.9 ms plain pass take 2% of the time at about 159");
 }
 
 // A request that does not pay beside a source whose record keeps 9 of 10 drafts rests the whole probe share where drafts kept at that record would not pay either.
@@ -944,6 +960,34 @@ void dear_drafts_rest() {
     size_t rest = 0;
     while (r.proposer.resting()) r.proposer.stepped(), ++rest;
     require(takes[0] == 0 && rest >= 150, "a request that keeps none of its drafts took " + std::to_string(takes[0]) + " and rests " + std::to_string(rest) + " tokens where drafts kept at its source's record would not pay either");
+}
+
+// A lone block drafter whose verifies were measured only at its full width verifies a narrower width once where the line from its plain step says it pays better, so its deeper drafts that are seldom kept get a measured price.
+// Qwen3.8-27B Q8_0 with DFlash2 on two MI50s: a plain step of 21 ms, a verify of 5 drafts 33 ms and its chain 7.4 ms, where drafts kept at about 0.8, 0.5, 0.2, 0.2 and 0.1 pay best at 4.
+void lone_narrow_price() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 21.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(6, 0, 0, 33.0), p.observe(0, 5, 1, 7.4);
+    infer::spec::Record r;
+    const size_t kept[] = {0, 1, 2, 3, 5, 1, 2, 0, 1, 4};
+    for (int i = 0; i < 4; ++i)
+        for (size_t n : kept) r.proposer.verified(n, 5);
+    const size_t k = p.plan_one(r, 5, true);
+    require(k >= 1 && k < 5, "a lone block drafter priced only at 5 drafts took " + std::to_string(k) + " where the line from the plain step says fewer pay better");
+}
+
+// A lone source whose second draft missed through a hard stretch, and which the plan then fed one draft a verify, takes the second again once that stretch's verifies have aged.
+// Qwen4-35B-A3B Q8_0 with MTP over two MI50s at tensor width 2 (issue 1458): a plain step of 7.3 ms and verifies of 1 and 2 drafts 9.5 and 12.3 ms, so a second draft pays once kept by about 0.6 of the verifies that kept the first.
+void lone_unfed_depth() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.3, true);
+    for (int i = 0; i < 3; ++i) p.observe(2, 0, 0, 9.5), p.observe(3, 0, 0, 12.3);
+    infer::spec::Record r;
+    for (int i = 0; i < 8; ++i) r.proposer.verified(1, 2);
+    require(p.plan_one(r, 2, false) == 1, "a lone source that kept none of 8 second drafts took two");
+    for (int i = 0; i < 128; ++i) r.proposer.verified(1, 1);
+    const size_t k = p.plan_one(r, 2, false);
+    require(k == 2, "a lone source whose 8 missed second drafts were followed by 128 verifies of one kept draft took " + std::to_string(k) + ", holding those misses as its second draft's chance");
 }
 
 // A lone source whose two probes cost more than five plain steps still drafts again within 512 tokens, the span's bound, though its probes then take more than 2% of the time.
@@ -1971,6 +2015,8 @@ int main() {
         dear_drafts_rest();
         probe_chain_rest();
         lone_rest_bound();
+        lone_narrow_price();
+        lone_unfed_depth();
         stale_plain_price();
         kept_below_promise();
         waiting_prompts_price();

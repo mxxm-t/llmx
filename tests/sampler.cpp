@@ -1073,7 +1073,7 @@ void rest_ends_with_fewer_requests() {
     std::vector<std::vector<double>> keeps;
     p.plan(8, asks, takes, keeps);
     require(takes[0] == 0 && r.proposer.resting(), "a request that does not pay among eight did not rest");
-    r.requests(8);
+    r.requests(8, 6);
     require(r.proposer.resting(), "a rest priced at eight requests ended in a pass of eight");
     r.requests(7);
     require(!r.proposer.resting() && !r.proposer.probing(), "a rest priced at eight requests did not end in a pass of seven, or ended into probes");
@@ -1090,6 +1090,122 @@ void rest_ends_with_fewer_requests() {
     require(low.proposer.resting(), "kept drafts below break-even did not rest");
     low.requests(1);
     require(low.proposer.resting(), "a rest for kept drafts below break-even ended with the request count");
+}
+
+// A narrow verify cell from one decoder must not underprice wider multi-decoder verifies when extra has only one draft width.
+void narrow_overlay_does_not_underprice_wide() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.0, true, 1);
+    for (int i = 0; i < 4; ++i) p.observe(3, 0, 0, 10.3, false, 1);
+    for (int i = 0; i < 4; ++i) p.observe(4, 0, 0, 11.9, true, 4);
+    for (int i = 0; i < 4; ++i) p.observe(0, 2, 1, 1.8);
+    // Overlay has only the 3-row single-request verify cell; widths 4..12 are unmeasured (0).
+    std::vector<double> overlay(13, 0.0);
+    overlay[3] = 10.3;
+    infer::spec::Acceptance prior;
+    for (int i = 0; i < 40; ++i) prior.verified(2, 2);
+    std::vector<infer::spec::Record> rs(2);
+    for (auto& r : rs)
+        for (int i = 0; i < 10; ++i) r.proposer.verified(2, 2);
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(4, {{&rs[0], &prior, 2, true, true}, {&rs[1], &prior, 2, true, true}}, takes, keeps, 0.0, &overlay, false, 11.9, true, 4);
+    require(takes[0] == 0 && takes[1] == 0, "two decoders with four waiting prompts drafted [" + std::to_string(takes[0]) + "," + std::to_string(takes[1]) + "] from a 3-row overlay cell");
+}
+
+// Lowering one concurrency's plain price must shift only that concurrency's verify extra, never another concurrency's.
+void plain_drop_does_not_shift_other_decoders() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.0, true, 1);
+    for (int i = 0; i < 4; ++i) p.observe(3, 0, 0, 9.0, false, 1);
+    for (int i = 0; i < 4; ++i) p.observe(0, 1, 1, 0.8);
+    // Two decoders observe slow plain passes first (20 ms) with zero verifies, then drop to 10 ms.
+    for (int i = 0; i < 4; ++i) p.observe(2, 0, 0, 20.0, true, 2);
+    p.observe(2, 0, 0, 10.0, true, 2);
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 17.0, true, 8);
+    infer::spec::Acceptance prior;
+    for (int i = 0; i < 40; ++i) prior.verified(2, 2);
+    std::vector<infer::spec::Record> rs(8);
+    std::vector<infer::spec::DraftPolicy::Ask> asks;
+    for (auto& r : rs) {
+        for (int i = 0; i < 10; ++i) r.proposer.verified(2, 2);
+        asks.push_back({&r, &prior, 2, true, true});
+    }
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps, 0.0, nullptr, false, 0.0, true, 0);
+    size_t sum = 0;
+    for (size_t t : takes) sum += t;
+    require(sum > 0, "eight high-acceptance decoders drafted 0 after an unrelated 2-decoder plain drop shifted extra");
+}
+
+// A rest priced while prompts waited ends once fewer prompts wait even if total requests stay equal, keeping its acceptance intact.
+void waiting_rest_ends_when_prompts_finish() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(2, 0, 0, 8.7, true, 2);
+    for (int i = 0; i < 4; ++i) p.observe(4, 0, 0, 13.0, false, 2), p.observe(6, 0, 0, 17.5, false, 2);
+    infer::spec::Acceptance prior;
+    for (int i = 0; i < 40; ++i) prior.verified(2, 2);
+    infer::spec::Record r;
+    for (int i = 0; i < 10; ++i) r.proposer.verified(2, 2);
+    const double kept_before = r.proposer.keeps(0, prior);
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(2, {{&r, &prior, 2, false}}, takes, keeps, 0.0, nullptr, false, 0.0, true, 6);
+    require(takes[0] == 0 && r.proposer.resting(), "two decoders with six waiting prompts did not rest");
+    r.requests(8, 6);
+    require(r.proposer.resting(), "waiting rest ended while six prompts still waited");
+    r.requests(8, 0);
+    require(!r.proposer.resting() && !r.proposer.probing(), "waiting rest did not end once waiting prompts finished");
+    require(std::fabs(r.proposer.keeps(0, prior) - kept_before) < 1e-9, "waiting rest wiped request acceptance");
+}
+
+// The first chain at a new width pays one-time launch costs and must not bend the chain line on its own.
+// Mixing a narrow in-kernel verify (5 drafts, +10.4 ms) with a wider past-knee verify (10 drafts, +36.15 ms) must not invent a negative intercept and steepen slope into pricing out wider high-acceptance verifies.
+void cross_knee_extra_does_not_steepen_slope() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 20.7, true, 1), p.observe(2, 0, 0, 24.5, true, 2), p.observe(4, 0, 0, 28.2, true, 4);
+    for (int i = 0; i < 6; ++i) p.observe(6, 0, 0, 31.1, false, 1);
+    for (int i = 0; i < 3; ++i) p.observe(12, 0, 0, 60.6, false, 2);
+    // Cold first verify at dec=4 (graph capture stall) must not poison shared extra_ either.
+    p.observe(20, 0, 0, 140.0, false, 4);
+    for (int i = 0; i < 3; ++i) p.observe(0, 5, 4, 24.0);
+    infer::spec::Acceptance prior;
+    for (int i = 0; i < 40; ++i) prior.verified(4, 5);
+    std::vector<infer::spec::Record> rs(4);
+    std::vector<infer::spec::DraftPolicy::Ask> asks;
+    for (size_t i = 0; i < 4; ++i) {
+        for (int j = 0; j < 6; ++j) rs[i].proposer.verified(i < 3 ? 5 : 1, 5);
+        asks.push_back({&rs[i], &prior, 5, true, false});
+    }
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(4, asks, takes, keeps);
+    const size_t total = takes[0] + takes[1] + takes[2] + takes[3];
+    require(total >= 15, "cross-knee extra fit steepened slope and dropped 4-request drafts to " + std::to_string(total));
+}
+
+void first_chain_at_new_width_skipped() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(8, 0, 0, 17.0, true, 8);
+    for (int i = 0; i < 4; ++i) p.observe(12, 0, 0, 23.0, false, 8), p.observe(16, 0, 0, 29.0, false, 8);
+    for (int i = 0; i < 4; ++i) p.observe(0, 1, 1, 0.85);
+    // One cold first 8-chain spikes to 6.0 ms; steady-state 8-chains cost 1.8 ms.
+    p.observe(0, 1, 8, 6.0);
+    infer::spec::Acceptance prior;
+    for (int i = 0; i < 40; ++i) prior.verified(2, 2);
+    std::vector<infer::spec::Record> rs(8);
+    std::vector<infer::spec::DraftPolicy::Ask> asks;
+    for (auto& r : rs) {
+        for (int i = 0; i < 10; ++i) r.proposer.verified(2, 2);
+        asks.push_back({&r, &prior, 2, true, true});
+    }
+    std::vector<size_t> takes;
+    std::vector<std::vector<double>> keeps;
+    p.plan(8, asks, takes, keeps, 0.0, nullptr, false, 0.0, true, 0);
+    size_t sum = 0;
+    for (size_t t : takes) sum += t;
+    require(sum > 0, "one cold first 8-request chain stopped eight high-acceptance decoders from drafting");
 }
 
 // A width priced from its first slow passes is measured again once the plan has left it for a while, so its price follows what it costs now.
@@ -1859,6 +1975,11 @@ int main() {
         kept_below_promise();
         waiting_prompts_price();
         rest_ends_with_fewer_requests();
+        narrow_overlay_does_not_underprice_wide();
+        plain_drop_does_not_shift_other_decoders();
+        waiting_rest_ends_when_prompts_finish();
+        first_chain_at_new_width_skipped();
+        cross_knee_extra_does_not_steepen_slope();
         stale_width_price();
         pass_price();
         censored_depth();

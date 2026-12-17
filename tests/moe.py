@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import tempfile
 
@@ -201,12 +202,21 @@ CACHE_CONFIG = dict(CONFIG, embedding_length=64, expert_feed_forward_length=16, 
 
 # The expert cache's line where both routed layers have a slot for every expert.
 WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their device"
+TIER = re.compile(r"expert tier: (\d+) experts in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, (\d+) frames given back$")
+
+
+def tier_counts(said):
+    """The host tier's line of a verbose run: experts held, filled at the load, pulls served, kept as read, read past it, let go and frames given back; None without one."""
+    found = [TIER.match(line) for line in said if line.startswith("expert tier: ")]
+    assert len(found) <= 1 and all(found), "expert tier: a line not of the tier's form (%s)" % [line for line in said if line.startswith("expert tier: ")]
+    return tuple(int(x) for x in found[0].groups()) if found else None
 
 
 def check_expert_cache(directory, devices):
     """On `devices` GPU devices, one or a layer split, --cpu-moe --expert-cache gives every logit and generated token of the experts all on the devices, bit for bit; False where the device keeps no cache.
     Three slots a layer of eight experts, filled from the load, run a prompt in rounds and a generated token misses, hits and evicts, and a chat's second turn takes experts from the slots its first turn left.
-    Eight slots, with a routing profile or without, hold each layer whole from the load: it runs as a layer on the device and nothing goes through the cache."""
+    Eight slots, with a routing profile or without, hold each layer whole from the load: it runs as a layer on the device and nothing goes through the cache.
+    Three slots read the others from the file through the host's tier, which gives the same logits holding none of them (--expert-host 0), five, or all from the load."""
     model = write_model(os.path.join(directory, "cache-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe",
                         chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
     if common.device_lacks_expert_cache(model):
@@ -229,7 +239,7 @@ def check_expert_cache(directory, devices):
             assert len(counts) == 1, "expert cache: no count of experts in slots and pulled"
             if args[0] == "logits":
                 homes = "expert homes: %d experts of 2 of those layers in device slots from the load" % (2 * slots)
-                assert any(line == homes or line.startswith(homes + ", the others in ") for line in said), "expert cache: the load did not fill the slots (%s)" % [line for line in said if line.startswith("expert homes: ")]
+                assert homes in said, "expert cache: the load did not fill the slots (%s)" % [line for line in said if line.startswith("expert homes: ")]
             if slots == 8:
                 assert counts[0] == WHOLE_LAYERS, "expert cache: layers with a slot for every expert ran through the cache (%s)" % counts[0]
                 print("moe: --expert-cache %s with a slot for every expert identical to the experts on the device; %s  [ok]" % (args[0], counts[0]))
@@ -241,7 +251,29 @@ def check_expert_cache(directory, devices):
             if args[0] == "chat":
                 assert hits, "expert cache: the second turn took no expert from a slot (%s)" % counts[0]
             print("moe: --expert-cache %s with %d slots identical to the experts on the device; %s  [ok]" % (args[0], slots, counts[0]))
+            if args[0] == "logits" and os.environ.get("LLMX_LOAD_MODE") != "direct":
+                check_expert_tier(args + cached + ["--verbose"], untimed[0], expert)
     return True
+
+
+def check_expert_tier(args, expected, expert):
+    """Three slots a layer of eight read the other ten experts of the two layers through the host's tier, whose room changes where a pull's bytes come from and never the logits.
+    With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads; with room for all the load fills the ten and the prompt reads none from the file."""
+    for host, label in ((0, "no room"), (5 * expert, "five frames"), (None, "room for all")):
+        run = common.run_process(args + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
+        assert run.returncode == 0, "expert tier: " + run.stderr.decode("utf-8", "replace")
+        assert [line for line in run.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] == expected, "expert tier: logits with %s differ from the experts on the device" % label
+        said = run.stderr.decode("utf-8", "replace").splitlines()
+        held, warmed, served, fills, passed, evicted = tier_counts(said)[:6]
+        served_cache = int([line for line in said if line.startswith("expert cache: ")][0].split(", ")[-1].split()[0])
+        if host == 0:
+            assert held == 0 and served == 0 and fills == 0 and passed > 0, "expert tier: a tier with no room served or kept a pull (%s)" % ((held, served, fills, passed),)
+        elif host:
+            assert held == 5 and fills >= 5 and warmed == 0 and passed + evicted > 0, "expert tier: five frames did not keep five of the experts read (%s)" % ((held, fills, warmed, passed, evicted),)
+        else:
+            assert held == warmed == 10 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert without a home (%s)" % ((held, warmed, fills, passed, served),)
+        assert served_cache == served, "expert tier: the cache counts %d pulls from host memory and the tier %d" % (served_cache, served)
+        print("moe: --expert-cache logits through the host tier with %s identical to the experts on the device; %d held, %d served  [ok]" % (label, held, served))
 
 
 def read_profile(path):
@@ -316,9 +348,17 @@ def check_expert_homes(directory, devices):
                 assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
             else:
                 assert int(total[0].split(", ")[1].split()[0]), "expert homes: no pick found its expert in a slot (%s)" % total[0]
-                # The host keeps the experts without a home from the load, so a pull of one copies it from memory; a pull of a home a later expert took the slot of reads the file.
+                # The host's tier keeps the experts without a home from the load, so a pull of one copies it from memory; a pull of a home a later expert took the slot of reads the file.
                 # A direct load has every expert in memory already.
-                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or placed[0].endswith(" GiB of host memory") and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (placed[0], total[0])
+                tier = tier_counts(homed.stderr.decode("utf-8", "replace").splitlines())
+                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or tier and tier[1] == 2 * (n - 3) and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (tier, total[0])
+                if args[0] == "logits" and os.environ.get("LLMX_LOAD_MODE") != "direct":
+                    # With room for five of the ten experts without a home, the load fills five, the profile's most picked of them.
+                    five = common.run_process(args + ["--cpu-moe", "--expert-profile", profile, "--verbose", "--expert-host", str(5 * expert)] + extra, cache="f32")
+                    assert five.returncode == 0, "expert homes: " + five.stderr.decode("utf-8", "replace")
+                    assert [line for line in five.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:", b"kv:", b"ahead:"))] == untimed, "expert homes: logits with five frames warmed differ from the experts all on the device"
+                    part = tier_counts(five.stderr.decode("utf-8", "replace").splitlines())
+                    assert part and part[0] == 5 and part[1] == 5, "expert homes: room for five experts did not warm five from the profile (%s)" % (part,)
                 if args[0] == "logits":
                     # The prompt picks every expert, and those in slots run first without a wave, so a layer's waves, of up to eight experts, bring only the others, a round of its slots at a time.
                     held = [int(line.split(": ")[1].split()[0]) for line in lines(homed, "expert cache layer ")]
@@ -330,7 +370,7 @@ def check_expert_homes(directory, devices):
                     first = [next(x for x in ranked if x[1] == l) for l in range(2)]
                     held = first + [x for x in ranked if x not in first][:2 * 3 - 2]
                     share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
-                    assert placed[0].split(", the others in ")[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
+                    assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
             print("moe: expert homes %s with %d slots a layer identical to the experts on the device; %s  [ok]" % (args[0], slots, placed[0]))
     args = ["logits", model, TEXTS[-1], "--top", "257", "--cpu-moe"]
     with open(profile, "rb") as src, open(model + ".routes", "wb") as dst:

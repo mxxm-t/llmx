@@ -121,10 +121,11 @@ Then add `--expert-profile q35.routes` to the command that runs the model.
 On one MI50, `generate` with `--cpu-moe --expert-profile q35.routes --verbose` gave the same reply as above at 62.1 tokens a second, against 6.6 with `--cpu-moe` alone in the run above, and its load printed:
 
 ```text
-expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.8% of the routing profile's picks, the others in 5.98 GiB of host memory
+expert homes: 8320 experts of 40 of those layers in device slots from the load, 99.8% of the routing profile's picks
 ```
 
 So the slots held 99.8% of the picks the profile counted, and the experts left over stay in system memory, copied to a slot when a token picks one.
+Where system memory has room for all of them, the load reads them in with the slots'; otherwise it keeps those that tokens pick most as it reads them, and the `expert tier:` line at exit says how many it holds and how many copies it served (`--expert-host SIZE` caps that memory).
 At exit, a run with slots prints a line for each layer's slots, its hit rate and the time spent copying, and one line for all of them.
 Without `--expert-profile`, a load takes the model's own profile if it sits beside the model file as `<model file>.routes`.
 Which profile you take changes only which experts start in slots, never the output: every expert runs on the card, with the bits it gives when the whole model is there.
@@ -197,14 +198,14 @@ A routing profile made with `llmx route-profile Qwen3.8-Flash-Next-Q8_0-00001-of
 The same `generate` with `--expert-profile fn.routes` gave the same ids, though its 32 tokens came at 6.65 tokens a second against 31.17 without the profile, and its load printed:
 
 ```text
-expert homes: 414 experts of 2 of those layers in device slots from the load, 81.2% of the routing profile's picks, the others in 2.97 GiB of host memory
+expert homes: 414 experts of 2 of those layers in device slots from the load, 81.2% of the routing profile's picks
 ```
 
 With the profile, `--cpu-moe` is no longer refused: the slots take the cards' memory left beside the rest of the model, and only the experts left over need the host.
 `llmx bench` with `--cpu-moe --expert-profile fn.routes` on the same cards printed at load:
 
 ```text
-expert homes: 23592 experts of 48 of those layers in device slots from the load, 100.0% of the routing profile's picks, the others in 4.79 GiB of host memory
+expert homes: 23592 experts of 48 of those layers in device slots from the load, 100.0% of the routing profile's picks
 ```
 
 and at exit `expert cache: 40 layers whole in slots ran as layers on their device`, so 40 of the 48 layers ran as if no expert had left the cards; it was the fastest of these runs (How fast, below).
@@ -250,6 +251,7 @@ Over a 16,384-token prompt (`-p 16384 -n 128`, the second row's flags, f16, 3 ro
 | `--n-cpu-moe N` | `0` | Keep the experts of the first `N` layers on the CPU; take the smallest `N` that fits. |
 | `--expert-cache SIZE` | `0`, none | Give those experts slots on the card, at most SIZE, such as `12gb`. |
 | `--expert-profile PATH` | the model's `.routes` file, if any | Fill the slots with the most picked experts from the start. |
+| `--expert-host SIZE` | what the host may still take, less 4 GiB | Cap the host memory that keeps the experts read from the file, the most pulled first. |
 | `--moe-stream-from N` | `0`, never | Copy those experts to the card for each prompt of at least `N` tokens, which pays only for long prompts; not with `--expert-cache`. |
 | `--threads N` | `0`, the CPUs llmx may use | Set the CPU workers that run the experts. |
 

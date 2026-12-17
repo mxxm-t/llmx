@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "backends/backend.hpp"
+#include "backends/expert_tier.hpp"
 #include "core/job_threads.hpp"
 #include "format/file_reader.hpp"
 
@@ -62,9 +63,9 @@ public:
         size_t stride[3];
         const format::FileReader* file[3];
         uint64_t file_at[3];
-        const uint8_t* kept[3];
-        const uint32_t* kept_at;
         ExpertSlots::RingCounts* counts;
+        ExpertTier* tier;
+        uint32_t tier_layer;
         bool one_row;
     };
     // The source of a cached step over layer `c`, with the layer's counts, in which a one-row step is counted.
@@ -72,22 +73,54 @@ public:
         Source s{};
         for (int i = 0; i < 3; ++i) {
             const ExpertSlots::Stack& st = c.stack[i];
-            s.at[i] = st.host, s.stride[i] = st.stride, s.file[i] = st.file, s.file_at[i] = st.file_at, s.kept[i] = st.kept;
+            s.at[i] = st.host, s.stride[i] = st.stride, s.file[i] = st.file, s.file_at[i] = st.file_at;
         }
-        s.kept_at = c.kept_at;
         s.counts = c.counts;
+        s.tier = c.tier, s.tier_layer = c.tier_layer;
         s.one_row = rows == 1;
         if (s.counts && s.one_row) s.counts->one_steps.fetch_add(1, std::memory_order_relaxed);
+        if (s.tier) s.tier->tick(rows);
         return s;
     }
 
-    // Bytes [at, at + len) of expert e of stack i where the reader takes them: the host's kept copy, the host's memory, or the file.
+    // Bytes [at, at + len) of expert e of stack i where the reader takes them: the host's memory or the file.
     static void copy_expert(const Source& s, int i, size_t e, size_t at, uint8_t* to, size_t len) {
         const size_t stride = s.stride[i];
-        const uint32_t kept = s.kept_at ? s.kept_at[e] : 0;
-        if (kept) std::memcpy(to, s.kept[i] + (kept - 1) * stride + at, len);
-        else if (!s.file[i]) std::memcpy(to, s.at[i] + e * stride + at, len);
+        if (!s.file[i]) std::memcpy(to, s.at[i] + e * stride + at, len);
         else if (s.file[i]->read(s.file_at[i] + e * stride + at, to, len) != len) throw std::runtime_error("expert ring: a short read of an expert");
+    }
+
+    // A wave's `n` pulls, pairs[2 p] = slot << 16 | expert, copied in pieces over `pool` into ring entries base + p of each stack, through the host's tier where the source has one; the pulls the host served from memory.
+    static size_t copy_wave(const Source& s, const uint32_t* pairs, size_t n, uint8_t* const ring[3], size_t base, core::JobThreads& pool) {
+        ExpertTier::Use uses[kMaxHalf];
+        if (n > kMaxHalf) throw std::runtime_error("expert ring: a wave of more pulls than its want list");
+        if (s.tier) s.tier->take(s.tier_layer, pairs, n, s.one_row, uses);
+        try {
+            size_t pieces[3], off[3] = {0, s.stride[0], s.stride[0] + s.stride[1]};
+            for (int i = 0; i < 3; ++i) pieces[i] = (s.stride[i] + ExpertSlots::kPiece - 1) / ExpertSlots::kPiece;
+            const size_t per = pieces[0] + pieces[1] + pieces[2];
+            pool.run(n * per, [&](size_t job) {
+                const size_t p = job / per;
+                size_t q = job % per;
+                int i = 0;
+                while (q >= pieces[i]) q -= pieces[i++];
+                const size_t e = pairs[2 * p] & 0xffffu, stride = s.stride[i], at = q * ExpertSlots::kPiece, len = std::min(ExpertSlots::kPiece, stride - at);
+                uint8_t* to = ring[i] + (base + p) * stride + at;
+                const ExpertTier::Use& u = s.tier ? uses[p] : ExpertTier::Use{};
+                if (!u.frame) return copy_expert(s, i, e, at, to, len);
+                uint8_t* kept = u.frame + off[i] + at;
+                if (u.fill && s.file[i]->read(s.file_at[i] + e * stride + at, kept, len) != len) throw std::runtime_error("expert ring: a short read of an expert");
+                std::memcpy(to, kept, len);
+            });
+        } catch (...) {
+            if (s.tier) s.tier->done(uses, n, false);
+            throw;
+        }
+        size_t host = 0;
+        if (!s.tier) return 0;
+        for (size_t p = 0; p < n; ++p) host += uses[p].frame && !uses[p].fill;
+        s.tier->done(uses, n, true);
+        return host;
     }
 
     // A fault from a pull or a short round, thrown once the device is idle by the backend's next check of its results or by the next cached step.
@@ -245,19 +278,10 @@ private:
         }
         if (!n) return;
         bool failed = n > half_;
+        size_t host = 0;
         if (!failed) {
             try {
-                size_t pieces[3];
-                for (int i = 0; i < 3; ++i) pieces[i] = (r.s.stride[i] + ExpertSlots::kPiece - 1) / ExpertSlots::kPiece;
-                const size_t per = pieces[0] + pieces[1] + pieces[2];
-                pool_.run(n * per, [&](size_t job) {
-                    const size_t p = job / per;
-                    size_t q = job % per;
-                    int i = 0;
-                    while (q >= pieces[i]) q -= pieces[i++];
-                    const size_t e = load(w + kPairs + 2 * p) & 0xffffu, stride = r.s.stride[i], at = q * ExpertSlots::kPiece, len = std::min(ExpertSlots::kPiece, stride - at);
-                    copy_expert(r.s, i, e, at, ring_[i] + (base + p) * stride + at, len);
-                });
+                host = copy_wave(r.s, w + kPairs, n, ring_, base, pool_);
                 for (size_t p = 0; p < n; ++p) w[kPairs + 2 * p + 1] = uint32_t(base + p);
             } catch (const std::exception&) {
                 failed = true;
@@ -268,18 +292,18 @@ private:
             c->read_ns.fetch_add(t, std::memory_order_relaxed);
             if (!failed) {
                 c->pulled.fetch_add(n, std::memory_order_relaxed);
-                size_t kept = 0;
-                for (size_t p = 0; r.s.kept_at && p < n; ++p) kept += r.s.kept_at[load(w + kPairs + 2 * p) & 0xffffu] != 0;
-                c->kept.fetch_add(kept, std::memory_order_relaxed);
+                c->kept.fetch_add(host, std::memory_order_relaxed);
                 c->bytes.fetch_add(n * (r.s.stride[0] + r.s.stride[1] + r.s.stride[2]), std::memory_order_relaxed);
             }
             if (r.s.one_row) {
                 c->one_pulled.fetch_add(n, std::memory_order_relaxed);
+                if (!failed) c->one_kept.fetch_add(host, std::memory_order_relaxed);
                 c->one_read_ns.fetch_add(t, std::memory_order_relaxed);
             }
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         reinterpret_cast<std::atomic<uint64_t>*>(w + kTicket)->store(r.seq | (failed ? uint64_t(1) << 63 : 0), std::memory_order_release);
+        if (r.s.tier) r.s.tier->refresh();
     }
 
     Backend& b_;

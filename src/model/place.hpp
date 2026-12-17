@@ -446,6 +446,8 @@ struct PlacementRequest {
     LookupStorage lookup_storage = LookupStorage::automatic;
     // The host budget the lookup tables' hot rows share with a server's evicted prefixes (host_shares): a server's --host-cache-bytes, none to take it from the host memory available.
     std::optional<size_t> host_budget;
+    // The most host memory the tier of experts read from their file takes (--expert-host), none for what the host may still take less a reserve.
+    std::optional<size_t> expert_host;
     // A media encoder the caller opens beside the model once it is placed (--mmproj): charged on the embedding's device before the KV budget is fitted, its scratch made with the model's.
     EncoderMemory encoder;
 };
@@ -614,13 +616,7 @@ inline std::string host_experts_line(const Placement& place) {
         for (const std::vector<uint32_t>& h : place.homes) homes += h.size(), layers += h.empty() ? 0 : 1;
         char share[64] = "";
         if (!place.home_cover.empty()) std::snprintf(share, sizeof(share), ", %.1f%% of the routing profile's picks", 100.0 * place.home_picks);
-        s += "expert homes: " + std::to_string(homes) + " experts of " + std::to_string(layers) + " of those layers in device slots from the load" + share;
-        if (place.kept_experts) {
-            char gib[24];
-            std::snprintf(gib, sizeof(gib), "%.2f", double(place.kept_experts) / double(size_t(1) << 30));
-            s += std::string(", the others in ") + gib + " GiB of host memory";
-        }
-        s += "\n";
+        s += "expert homes: " + std::to_string(homes) + " experts of " + std::to_string(layers) + " of those layers in device slots from the load" + share + "\n";
     }
     return s;
 }
@@ -843,17 +839,19 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
     return homes;
 }
 
-// The bytes of the experts without a home in the layers whose slots a profile fills, where the host keeps them all in memory from the load (Placement::kept_experts), else zero.
-// They may take half of what `room` leaves beside `host`, the split's own, and the host budget, since a server's host cache takes half of what is free once the model is loaded.
-inline size_t keeps_experts(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const Placement& place, std::optional<size_t> room, size_t host) {
-    const size_t used = backend::size_add(host, request.host_budget.value_or(0));
-    if (!room || *room <= used) return 0;
-    size_t bytes = 0;
-    for (size_t l = 0; l < plan.layers.size() && l < place.homes.size(); ++l)
-        for (const Role& role : plan.layers[l].roles)
-            if (!place.homes[l].empty() && role.stream == Stream::window && role.tensor && place.homes[l].size() < role.experts)
-                bytes = backend::size_add(bytes, weights.tensors[*role.tensor].bytes / role.experts * (role.experts - place.homes[l].size()));
-    return bytes <= (*room - used) / 2 ? bytes : 0;
+// The host's tier of the experts read from the file (backends/expert_tier.hpp), seeded by each expert's share of its layer's profile picks.
+// It leaves the host budget and kTierReserve of what the host may still take, and holds at most --expert-host.
+inline constexpr size_t kTierReserve = size_t(4) << 30;
+inline void plans_expert_tier(const PlacementRequest& request, Placement& place) {
+    place.expert_tier = true;
+    place.tier_reserve = backend::size_add(request.host_budget.value_or(0), kTierReserve);
+    place.tier_limit = request.expert_host.value_or(SIZE_MAX);
+    place.expert_share.assign(request.expert_picks.size(), {});
+    for (size_t l = 0; l < request.expert_picks.size(); ++l) {
+        double sum = 0;
+        for (const uint32_t n : request.expert_picks[l]) sum += n;
+        for (const uint32_t n : request.expert_picks[l]) place.expert_share[l].push_back(sum > 0 ? n / sum : 0.0);
+    }
 }
 
 // The expert bytes a generated token of `picks` experts a layer reads past the slots the split leaves, by the routing profile's picks, or without them by the experts that have no slot.
@@ -1840,7 +1838,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                     if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
                 place.expert_slots = cached_slots(weights, plan, request, *split, group_budgets(budgets, request.width, sum_width(plan)));
                 place.homes = expert_homes(plan, request, *split, place.expert_slots, place.home_picks, place.home_cover);
-                if (experts_mapped) place.kept_experts = keeps_experts(weights, plan, request, place, split_room(), split->host);
+                if (experts_mapped) plans_expert_tier(request, place);
             }
         }
     } else if (!experts_host) {
@@ -1868,7 +1866,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                                              request.rounds, one_sequence(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
             place.homes = expert_homes(plan, request, split, place.expert_slots, place.home_picks, place.home_cover);
-            if (experts_mapped) place.kept_experts = keeps_experts(weights, plan, request, place, split_room(), split.host);
+            if (experts_mapped) plans_expert_tier(request, place);
         }
         placed.placement = std::move(place);
     }

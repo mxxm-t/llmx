@@ -92,6 +92,7 @@ struct ExecOptions {
     int moe_stream_from = 0;      // prompt length from which those experts are copied to the device for a pass; 0 never
     uint64_t expert_cache = 0;    // the most device bytes for slots of those experts, which every step reads them through; 0 none
     std::string expert_profile;   // the routing profile whose most picked experts those slots hold from the load; empty takes the model's own `.routes` where it has one
+    std::optional<uint64_t> expert_host;  // the most host memory for the tier of those experts read from the file; none takes what the host may still take less a reserve
     infer::RouteHook routes;      // route-profile's counter, which no flag sets
     infer::LoadMode load_mode{};  // how weights are read; the default is the loader's first mode
     bool generic_kernels = false; // --kernels generic: the generic kernels on every device in place of the kernel plan's faster kernels
@@ -149,6 +150,7 @@ constexpr OptionSpelling kOptionSpellings[] = {
     {"--moe-stream-from", "-msf"},
     {"--expert-cache", "-ec"},
     {"--expert-profile", "-ep"},
+    {"--expert-host", "-eh"},
     {"--lookup-storage", "-lks"},
     {"--load-mode", "-lm"},
     {"--kernels", "-k"},
@@ -646,6 +648,7 @@ bool exec_flag(int argc, char** argv, int& i, const std::string& a, std::string_
     else if (f == "--moe-stream-from") exec.moe_stream_from = count_arg(argc, argv, i, a, 0);
     else if (f == "--expert-cache") exec.expert_cache = bytes_arg(argc, argv, i, a);
     else if (f == "--expert-profile") exec.expert_profile = nonempty_value(argc, argv, i, a, "a path");
+    else if (f == "--expert-host") exec.expert_host = bytes_arg(argc, argv, i, a);
     else if (f == "--threads") exec.threads = int_arg(argc, argv, i, a, 0);
     else if (batch_threads && f == "--threads-batch") exec.threads_batch = int_arg(argc, argv, i, a, 0);
     else if (f == "--ubatch") exec.ubatch = count_arg(argc, argv, i, a, 1);
@@ -714,6 +717,7 @@ std::vector<std::string> exec_specs(const ExecOptions& exec) {
     if (exec.moe_stream_from && !exec.cpu_moe) throw UsageError("--moe-stream-from streams the experts on the CPU; give --n-cpu-moe or --cpu-moe");
     if (exec.yarn_original && !exec.yarn) throw UsageError("--yarn-original-ctx is the length --yarn scales from; give --yarn");
     if (exec.expert_cache && !exec.cpu_moe) throw UsageError("--expert-cache caches the experts on the CPU; give --n-cpu-moe or --cpu-moe");
+    if (exec.expert_host && !exec.expert_cache) throw UsageError("--expert-host sizes the host's tier of the experts --expert-cache reads from the file; give --expert-cache");
     const auto specs = backend::device_specs(exec.device);
     const std::string refusal = infer::tensor_group_refusal((size_t)exec.tensor_width, specs, layer_shares(exec.layer_shares).size());
     if (!refusal.empty()) throw UsageError(refusal);
@@ -765,6 +769,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.stream_from = (size_t)exec.moe_stream_from;
     request.expert_cache = (size_t)exec.expert_cache;
     request.expert_profile = exec.expert_profile;
+    request.expert_host = exec.expert_host;
     request.lookup_storage = exec.lookup_storage;
     request.ubatch = exec.ubatch;
     // The vision encoder opened once the model is placed, charged beside its embedding before the KV takes the room.
@@ -2317,6 +2322,10 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --expert-profile PATH   Routing profile (llmx route-profile) whose most picked experts\n"
             << "                          of those layers fill their devices' room from the load\n"
             << "                          (default: the model's own .routes file beside it, if any).\n"
+            << "  --expert-host SIZE      Most host memory for the experts --expert-cache reads from\n"
+            << "                          the file, which the host keeps as it reads them, the most\n"
+            << "                          pulled first (default: what the host may still take, less\n"
+            << "                          4 GiB and a server's --host-cache-bytes).\n"
             << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ").\n"
             << "                          Device keeps the whole table on the devices, giving up KV room if it must.\n"
             << "                          File reads each pass's rows from the model file.\n"

@@ -356,7 +356,7 @@ def check_option_inventory(options):
 
     add("generate chat serve logits perplexity route-profile bench",
         "device dtype yarn yarn-original-ctx layer-shares tensor-width threads ubatch kv-tokens cache-type-k cache-type-v "
-        "n-cpu-moe cpu-moe moe-stream-from expert-cache expert-profile lookup-storage load-mode kernels numerics")
+        "n-cpu-moe cpu-moe moe-stream-from expert-cache expert-profile expert-host lookup-storage load-mode kernels numerics")
     add("generate chat perplexity route-profile", "threads-batch")
     add("generate chat", "max-tokens stop ignore-eos temp top-k top-p penalty presence-penalty frequency-penalty min-p seed")
     add("chat", "system")
@@ -411,7 +411,7 @@ def check_help():
     synthetic = ["bench", "--p", "1", "--n", "1"]
     # The image flags are taken together and with --chat, but serve's, which take an encoder alone and size its images with it; --draft-max is taken with a drafter.
     serve_company = {"--mmproj": [], "--image-max-tokens": ["--mmproj", "missing.gguf"]}
-    company = {"--profile": ["--device", "vulkan:0"], "--moe-stream-from": ["--cpu-moe"], "--expert-cache": ["--cpu-moe"], "--image": ["--chat", "--mmproj", "missing.gguf"],
+    company = {"--profile": ["--device", "vulkan:0"], "--moe-stream-from": ["--cpu-moe"], "--expert-cache": ["--cpu-moe"], "--expert-host": ["--cpu-moe", "--expert-cache", "1gb"], "--image": ["--chat", "--mmproj", "missing.gguf"],
                "--mmproj": ["--chat", "--image", "missing.png"], "--image-max-tokens": ["--chat", "--mmproj", "missing.gguf", "--image", "missing.png"],
                "--yarn-original-ctx": ["--yarn", "4"], "--draft-max": ["--drafter", "embedded"]}
     # The disk cache's other flags set the tier --disk-cache-bytes sizes, which they are refused without.

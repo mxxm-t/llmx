@@ -1046,8 +1046,8 @@ void experts_checks(const std::string& path) {
     for (size_t i = 0; i < source.tensors.size(); ++i)
         if (source.tensors[i].name.find("blk.0.") == 0 && source.tensors[i].name.find("_exps.") != std::string::npos) layer_expert += source.tensor_bytes(i) / 2;
     const std::vector<std::vector<uint32_t>> picks = {{1, 5}, {5, 1}};
-    // Where the host has room the experts no slot holds are read by the same stream into its memory; a host budget of all its memory leaves them in the file.
-    // A host that states no free memory, as macOS, which has neither /proc/meminfo nor available pages from sysconf, has no room (keeps_experts).
+    // Where the host's tier has room for them all, the experts no slot holds are read by the same stream into its frames; a host budget of all its memory leaves them in the file.
+    // A host that states no free memory, as macOS, which has neither /proc/meminfo nor available pages from sysconf, has no room (backend::ExpertTier).
     const bool stated = core::host_memory_available().has_value();
     for (const auto& [slots, room] : {std::pair<size_t, bool>{2, true}, {1, false}, {1, true}}) {
         size_t at_mode = 0;
@@ -1061,7 +1061,6 @@ void experts_checks(const std::string& path) {
             const bool kept = slots == 1 && room && stated;
             auto device = std::make_shared<CachingBackend>();
             const auto loaded = infer::load_model(path, {device}, request, {}, {}, mode);
-            require((loaded->plan.find(" of host memory") != std::string::npos) == (kept && mode != infer::LoadMode::direct), "the host keeps the experts no slot holds where it has no room or no need, or leaves them in the file where it has");
             size_t stacks = 0, homes = 0, runs = 0;
             for (size_t i = 0; i < source.tensors.size(); ++i) {
                 if (source.tensors[i].name.find("_exps.") == std::string::npos) continue;

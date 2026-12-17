@@ -94,6 +94,8 @@ ROWS = [
     ("moe-stream-alone", "generate", G + ["--moe-stream-from", "1"], refuses("--moe-stream-from"), "base", True),
     ("expert-cache", "generate", G + ["--cpu-moe", "--expert-cache", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-cache")), "base", False),
     ("expert-profile", "generate", G + ["--cpu-moe", "--expert-profile", "x.routes"], elsewhere("moe", "--expert-profile"), "base", False),
+    ("expert-host-alone", "generate", G + ["--cpu-moe", "--expert-host", "1mb"], refuses("--expert-host"), "base", True),
+    ("expert-host", "generate", G + ["--cpu-moe", "--expert-cache", "1mb", "--expert-host", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-host")), "base", False),
     ("lookup-file", "generate", G + ["--lookup-storage", "file"], by(lookup=works(r"^lookup reads|^load:|^lookup table .*: file"), other=refuses("--lookup-storage")), "base", False),
     ("lookup-device", "generate", G + ["--lookup-storage", "device"], by(lookup_cpu=equal("base"), lookup=works(r"^lookup table .*: device"), other=refuses("--lookup-storage")), "base", False),
     ("lookup-host", "generate", G + ["--lookup-storage", "host"], by(lookup=works(r"^lookup table .*: host"), other=refuses("--lookup-storage")), "base", False),

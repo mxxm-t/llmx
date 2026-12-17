@@ -46,6 +46,44 @@
   |---|---|---|---|---|
   | Qwen3-8B Q8_0 `--dtype f32` pp256, 10 rounds | 23.41 | 22.01 (-6.0%) | 23.66 (+1.1%) | 23.53 (+0.5%) |
   | Qwen3-0.6B Q8_0 `--dtype f32` pp512, 4 rounds | 277.75 | 245.97 (-11.4%) | 265.66 (-4.4%) | 267.73 (-3.6%) |
+## A lone request rests the span before its probe share at a cold start (2026-12-17, branch fix/lone-cold-rest on main 273be7ac9 and fix/lone-draft-depth, issue 1548)
+
+- **Goal:** recover Qwen3.8-Flash-Next's cold-start drafting that main lost with PR 1049 (issue 1548): with MTP over four MI50s, bench P2049 G64 decoded at 56.6 tok/s against 64.1 without PR 1049.
+- **Done:** the cause: `plan_single` gave a source that had never paid the 2 percent probe share (`probe_rest`, about 170 tokens at those prices, at most 512) on its first rest, so the two learning verifies at the start, which kept nothing, ended drafting for the whole 64-token reply; before PR 1049 such a source rested the span of 16 tokens and probed.
+  A lone request's source now rests the span first whether or not it has paid, and takes the probe share only once the probes after that rest did not pay either (`Acceptance::after_rest`); the multi-request plan is unchanged.
+  `sampler`'s `lone_cold_rest`, at the traced Flash-Next prices of a 17.0 ms plain step and a 45.6 ms verify of 4 drafts with its chain, fails on fix/lone-draft-depth and passes here; `lone_rest_bound` and `cautious_drafts` now expect the span first for a source that never paid (`docs/TESTS.md`).
+- **Checked** (rig MI50s, gfx906 builds on the build host from clones at their own commits, int8, rotated rounds, a fresh process each; greedy ids equal in every arm, cell and round):
+
+  | cell | main | this branch | change |
+  |---|---|---|---|
+  | Flash-Next UD-Q4_K_XL MTP draft-max 4, 4 MI50s layer split, bench P2049 G64 r5, cold start (2 rounds, on deb35dcc5) | 56.68 | 63.63 | +12.3% |
+  | Qwen4-35B-A3B Q8_0 MTP draft-max 2, tw2, chat 1 (3 rounds, on 273be7ac9) | 168.3 | 172.9 | +2.7% |
+  | Qwen4 chat 8 | 437.8 | 439.2 | +0.3% |
+  | Qwen4 copy 1 | 185.7 | 186.1 | +0.2% |
+  | Qwen4 copy 8 | 436.8 | 436.3 | -0.1% |
+  | Qwen3.8-27B Q8_0 DFlash2 draft-max 5, tw2, chat 1 | 67.3 | 68.9 | +2.4% |
+
+  The Flash-Next row was measured at the change on fix/lone-draft-depth over deb35dcc5 (701f06e63, code equal to this branch's), beside main without PR 1049 at 62.95 (61.22 and 64.68), fix/lone-draft-depth at 56.58 and a layout control at 56.59: the change keeps 10 of 17 and 6 of 15 drafts in the first two runs, as main without PR 1049 keeps 11 of 18 and 8 of 17, where main keeps 0 of 2. In that 6-round run the change against fix/lone-draft-depth measured -0.7, -1.6, 0.0 and -2.8% on the Qwen4 cells and -0.4% on the 27B, where the layout control moved from main by -0.8 to +3.7% and the change reaches the 8-request cells only at their tail, where one request is left; the other rows are fe0ca5335 against main 273be7ac9.
+  CPU (the build host, Linux): CTest 99/99, the CPU suite passes but for `docs`, whose findings were this file's long CHANGELOG line, fixed here, and a script outside the tree; greedy text of Qwen3-0.6B Q8_0 at 160 tokens equals main's for 3 prompts with `--drafter lookup` at draft-max 8 and 63 and without drafts. `sampler` fails at 8c8c08b8f and passes here.
+- **Left:** the gates of the landing stack; this branch stacks on fix/lone-draft-depth (PR 1602).
+- **Gotchas:** the draft counts vary between rounds and arms, as the policy reads measured pass times.
+
+## A lone request takes its deeper drafts again after a short hard stretch (2026-12-17, branch fix/lone-draft-depth on main deb35dcc5, issue 1458)
+
+- **Goal:** recover the lone-request drafting loss main took with PR 1049 (issue 1458): Qwen3.8-27B with DFlash2 and Qwen4-35B-A3B with MTP, one chat request, decoded slower than main without PR 1049, and Qwen3.8-Flash-Next with MTP from a cold start stopped drafting (issue 1548).
+- **Done:** the cause, read from a traced Qwen4 copy reply: the second draft's chance fell to about 0.25 in the first 16 verifies of a hard opening, the plan then fed one draft, and `Acceptance::keeps` weighed that position with one prior verify, so it rose only by the 0.99 decay, 0.25 to 0.48 over 80 passes, below the 0.6 where a second draft pays.
+  `keeps` now weighs each draft past the first with `kPrior` (4) verifies at the chance before it, the first unchanged at `kSinglePrior` one half; a source that paid until now rests the span of 16 tokens first and takes the 2 percent probe share only once the probes after that rest did not pay; a lone source that drafts verifies once a narrower width that the line from the plain step to its narrowest verify says pays better, so its price comes from its own pass.
+  `sampler`'s `lone_unfed_depth`, `paid_probe_rest` and `lone_narrow_price` fail on main and pass here (`docs/TESTS.md`).
+- **Checked** (arms n main deb35dcc5, m49 main without PR 1049 afcb205eb, fd this change 5fe81c821, vc a layout control 299c19b92 with main's behaviour, built the same way on the rig; served 6 rounds rotated, tok/s at the median; greedy ids equal in every arm, cell and round):
+
+  | cell | main | without 1049 | this change | control | change vs main |
+  |---|---|---|---|---|---|
+  | 27B Q8_0 DFlash2 draft-max 5, tw2, chat 1 | 67.2 | 68.7 | 68.8 | 67.4 | +2.4% |
+  | Qwen4 Q8_0 MTP draft-max 2, tw2, chat 1 | 170.0 | 171.3 | 170.4 | 169.4 | +0.2% |
+  | Qwen4 chat 8 | 436.6 | 436.0 | 437.4 | 433.0 | +0.2% |
+  | Qwen4 copy 1 | 186.3 | 183.4 | 183.9 | 182.2 | -1.3% |
+  | Qwen4 copy 8 | 429.6 | 430.0 | 424.4 | 418.6 | -1.2% |
+  | Flash-Next UD-Q4_K_XL int8 MTP draft-max 4, 4 MI50s layer split, cold start, bench P2049 G64 (3 fresh processes) | 56.68 | 64.11 | 56.58 | 56.63 | -0.2% |
 
   This change is inside the control's band on both cells (paired against the control -0.9% and -0.8%); decode is level.
   Background git and python processes took 1.3 to 3.3 cores in rounds 2 to 4 and 10 across all arms, and every round is kept.

@@ -1144,8 +1144,8 @@ private:
             if (t && t < narrow && t < takes[0]) a.measuring(true), takes[0] = t;
         }
         if (paid_take) a.paid();
-        // A source that paid until now rests the span first, so text that is hard for a few tokens costs no long rest; the probe share holds once that rest's probes did not pay either.
-        else if (!takes[0]) a.unpaid(a.has_paid() && !a.after_rest() ? 0 : probe_rest(c, 1, q.chained), 1 + waiting);
+        // A source rests the span first, so a few misses on a cold start or on text hard for a few tokens cost no long rest; the probe share holds once that rest's probes did not pay either.
+        else if (!takes[0]) a.unpaid(a.after_rest() ? probe_rest(c, 1, q.chained) : 0, 1 + waiting);
     }
 
     bool priced_ = true;

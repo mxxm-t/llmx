@@ -140,6 +140,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Normal outputs of negative stream gates (2026-12-16, issue 1542)
+
+- **Goal.** Keep finite normal results across repeated Vulkan stream gates.
+- **Done.** Reproduced a varying number of zero outputs with a fixed input to scaled SiLU on an MI50.
+- **Left.** Check all three gates with the same large denominator, then verify the repair against the separate Q8_0 products.
+- **Gotchas.** The same effect occurs with activation packing disabled. The exponential alone was stable.
+
 ### Resident expert layouts for Flash-Next on MI50 INT8 (2026-12-21)
 
 - **Goal.** Reuse the weights of experts selected by several inputs.

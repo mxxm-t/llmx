@@ -261,6 +261,42 @@ void check_silu_scaled(std::mt19937& rng) {
                         [](float value) { return value == 29.0f; }), "scaled SiLU wrote before refusing a short source");
 }
 
+// exp(73.8) and its reciprocal are both normal F32 values. A zero here is not underflow.
+void check_negative_gates() {
+    Backend& b = *active_backend;
+    constexpr size_t rows = 256, streams = 4, dim = 1, n = rows * streams;
+    constexpr float x = -73.8f;
+    const double sigmoid = 1.0 / (1.0 + std::exp(-double(x)));
+    // Relative: the exponential's bound in Vulkan, 3 + 2|x| ULP, and 16 half ULPs for the division, the scale and the sums; the results are far below any absolute allowance.
+    const double rel = ((3 + 2 * std::fabs(double(x))) * 2 + 16) * U;
+    auto gate = upload(b, std::vector<float>(n, x));
+    auto scaled = upload(b, std::vector<float>(n, x * streams));
+    auto ones = upload(b, std::vector<float>(n, 1.0f));
+    auto result = zeros(b, n);
+    std::vector<float> first;
+    for (int pass = 0; pass < 3; ++pass) {
+        b.silu_scaled({result.get(), 0}, {scaled.get(), 0}, rows, streams, 0.25f);
+        const auto values = download(b, *result, n);
+        for (float v : values) {
+            require(v < 0, "negative scaled SiLU lost a normal result");
+            close_to(v, x * sigmoid, rel * std::fabs(x * sigmoid), "negative scaled SiLU");
+        }
+        if (!pass) first = values;
+        require(same_bits(values, first), "negative scaled SiLU changed on replay");
+    }
+    b.mix_streams({result.get(), 0}, {ones.get(), 0}, {gate.get(), 0}, rows, streams, dim);
+    for (float v : download(b, *result, rows)) {
+        require(v > 0, "negative stream mix lost a normal result");
+        close_to(v, sigmoid, rel * sigmoid, "negative stream mix");
+    }
+    auto target = upload(b, std::vector<float>(n, 0.0f));
+    b.inject_streams({target.get(), 0}, {ones.get(), 0}, {scaled.get(), 0}, rows, streams, dim);
+    for (float v : download(b, *target, n)) {
+        require(v > 0, "negative stream injection lost a normal result");
+        close_to(v, 2 * sigmoid, rel * 2 * sigmoid, "negative stream injection");
+    }
+}
+
 void check_mix_streams(std::mt19937& rng) {
     constexpr size_t rows = 9, streams = 4, dim = 13;
     constexpr size_t width = streams * dim, src_count = rows * width, out_count = rows * dim;
@@ -864,6 +900,7 @@ int main(int argc, char** argv) {
         check_group_rms_norm(rng);
         check_matmul_group_six(rng);
         check_silu_scaled(rng);
+        check_negative_gates();
         check_mix_streams(rng);
         check_inject_streams(rng);
         check_signed_sqrt_gate(rng);

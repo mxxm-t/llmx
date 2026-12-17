@@ -1180,6 +1180,20 @@ def load_findings(tables, funcs, present, targets):
     return out
 
 
+def dead_findings(tables, funcs, present, targets):
+    """The kernels a target's code object holds where the loader never takes them: a row the flags skip there, as the loader reads them, whose function its module still builds."""
+    out = []
+    dot_targets = {t for t in targets if (HOMES["dot"], t) in funcs}
+    for t in targets:
+        for k, h in tables.home.items():
+            f = tables.flags[k]
+            b = HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
+            skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets)
+            if skipped and b in present and tables.name[k] in funcs.get((b, t), ()):
+                out.append("%s %s: %s builds it, and the loader never takes it there (%s), so the kernel's guard should leave it out" % (t, tables.name[k], b, " ".join(sorted(f & {"kWave64", "kDot4"}))))
+    return out
+
+
 def rows_findings(want, got, unseen, targets, sizes_held):
     """What differs between the record and the build on the targets both hold, beyond the band for instruction counts."""
     out = []
@@ -1239,6 +1253,10 @@ def rows_planted():
         "a required kernel its module lacks": (load_findings(Fake, missing, every, targets), True),
         "an optional kernel its module lacks": (load_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kOptional"})}), missing, every, targets), False),
         "a wave64 kernel a wave32 target lacks": (load_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kWave64"})}), {**funcs, ("int16.hipfb", "gfx1100"): {"llmx_b", "llmx_c"}}, every, targets + ["gfx1100"]), False),
+        "a wave64 kernel no wave32 target builds": (dead_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kWave64"})}), {**funcs, ("int16.hipfb", "gfx1100"): {"llmx_b", "llmx_c"}}, every, targets + ["gfx1100"]), False),
+        "a wave64 kernel a wave32 target builds": (dead_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kD={"kWave64"})}), {**funcs, ("int16.hipfb", "gfx1100"): set(int16)}, every, targets + ["gfx1100"]), True),
+        "a dot4 kernel only the dot targets build": (dead_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kA={"kDot4"})}), {**funcs, ("f32.hipfb", "gfx942"): set()}, every, targets), False),
+        "a dot4 kernel a target without the dot module builds": (dead_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kA={"kDot4"})}), funcs, every, targets), True),
         "the table read back": (parse_rows(render_rows(good, "clang A", targets, ["rows_place:0", "repack:1"]))[0] != good, False),
     }
     cases["a home the test does not know"] = (loader_rule(type("T", (), {"home": {"kA": "planted"}})) is not None, False)
@@ -1302,7 +1320,7 @@ def rows_check(gen, bin_dir, tmp, built, write):
     sizes_held = compiler == held_compiler
     if not sizes_held:
         print("SKIP instruction counts not held: compiler expected %s, found %s" % (held_compiler, compiler))
-    found = rows_findings(want, got, unseen, targets, sizes_held) + load_findings(tables, funcs, present, built)
+    found = rows_findings(want, got, unseen, targets, sizes_held) + load_findings(tables, funcs, present, built) + dead_findings(tables, funcs, present, built)
     for why in found:
         print("FAIL " + why)
     for t in targets:

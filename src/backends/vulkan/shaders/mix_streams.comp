@@ -3,6 +3,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #include "float_controls.glsl"
+#include "stream_gate.glsl"
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint rows; uint streams; uint dim; uint quant; uint n; uint major; } p;
 layout(set = 0, binding = 0) writeonly buffer D { float dst[]; };
@@ -10,7 +11,6 @@ layout(set = 0, binding = 1) readonly buffer S { float src[]; };
 layout(set = 0, binding = 2) readonly buffer G { float gate[]; };
 layout(set = 0, binding = 3) writeonly buffer Q { uint xq[]; };
 #include "xquant.glsl"
-float sigmoid(float x) { return 1.0 / (1.0 + exp(-x)); }
 vec4 mixed(uint row, uint d) {
     vec4 sum = vec4(0.0);
     for (uint s = 0u; s < p.streams; ++s)
@@ -18,7 +18,7 @@ vec4 mixed(uint row, uint d) {
         uint i = (row * p.streams + s) * p.dim + 4u * d;
         vec4 x = vec4(src[i], src[i + 1u], src[i + 2u], src[i + 3u]);
         vec4 g = vec4(gate[i], gate[i + 1u], gate[i + 2u], gate[i + 3u]);
-        sum += x * (vec4(1.0) / (vec4(1.0) + exp(-g)));
+        sum += x * stream_gate(vec4(1.0), g);
     }
     return sum / float(p.streams);
 }
@@ -43,7 +43,7 @@ void main() {
         for (uint s = 0u; s < p.streams; ++s)
         {
             uint j = (row * p.streams + s) * p.dim + d;
-            sum += src[j] * sigmoid(gate[j]);
+            sum += src[j] * stream_gate(1.0, gate[j]);
         }
         float v = sum / float(p.streams);
         dst[i] = v;

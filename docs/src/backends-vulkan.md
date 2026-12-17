@@ -1098,6 +1098,14 @@ The host gives a group as many slices as fill four workgroups a compute unit, at
 Each slice's first chunk is loaded before the reduction so its latency overlaps it.
 Groups aligned to 32 values also produce the activation twin for a later matrix consumer through the word writer (`xquant_word`), in the tile's layout where the tile reads it next and otherwise in the lane writer's; other widths leave packing to the consumer.
 
+### `src/backends/vulkan/shaders/stream_gate.glsl`
+
+Scaled SiLU, stream mixing and injection divide by one plus the exponential of the negated input.
+An MI50 can return zero for the reciprocal of a large denominator even when the result is normal.
+The scalar and vector forms multiply both operands by 2^-64 before dividing.
+SiLU skips this scaling for a numerator smaller than one in magnitude so the multiplication cannot underflow.
+The sigmoid numerator is one, so its scale is constant.
+
 ### `src/backends/vulkan/shaders/silu_scaled.comp`
 
 Elementwise SiLU after a scalar multiplier, with exact in-place output allowed.

@@ -4763,3 +4763,25 @@ unchanged. Register counts, scratch and shared memory also match.
 The host layout control added 240 bytes of host code and kept all five
 GPU bundles identical to the parent. These checks isolate the compiled
 device code. They cannot rule out a change in host dispatch time.
+
+## Vulkan stream gate reciprocals
+
+On an MI50, repeated scaled SiLU at -73.8 sometimes gave zero even
+though the result is a normal float. A shader probe found no zeros
+in the exponential but 7140 in 46080 reciprocals. Width 319 showed
+the same effect without activation packing. Multiplying both operands
+by 2^-64 keeps the reciprocal in range. The numerator decides when
+to scale, so the sigmoid path can use a constant factor.
+
+Vulkan stream-ops medians in us per call, four matched pairs in
+ABBA BAAB order after warming both arms. No host pressure flags in
+ten samples. These are operator times, including submission.
+
+| Operation | 1 row before / after | 4 rows | 64 rows | 512 rows |
+| --- | ---: | ---: | ---: | ---: |
+| Scaled SiLU | 7.010 / 7.065 | 5.685 / 5.645 | 4.995 / 5.035 | 7.180 / 7.310 |
+| Mix | 8.825 / 8.790 | 7.660 / 7.715 | 14.730 / 14.835 | 78.055 / 78.045 |
+| Inject | 4.830 / 4.675 | 5.135 / 5.155 | 15.010 / 15.195 | 83.260 / 84.720 |
+
+Branching on the denominator instead cost 4.6 percent for injection
+at 512 rows, against 1.8 percent with a constant scale.

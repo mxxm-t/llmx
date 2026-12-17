@@ -144,7 +144,10 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal.** Keep finite normal results across repeated Vulkan stream gates.
 - **Done.** Reproduced a varying number of zero outputs with a fixed input to scaled SiLU on an MI50.
-- **Left.** Check all three gates with the same large denominator, then verify the repair against the separate Q8_0 products.
+  The regression test failed before the repair. Rescaling the numerator and denominator together passed stream-ops and the 474 checks of the Q8_0 graph experiment on the same MI50.
+  At 512 rows, injection took 84.72 us against 83.26 us before the fix (docs/DEVICE-TUNING.md, Vulkan stream gate reciprocals).
+  The hand check is `llmx-stream-ops-test --device vulkan:0` on an MI50, since the hosted runners' software driver does not lose these reciprocals.
+- **Left.** Check the final stack on the other devices and run the numerical, performance and hosted gates. Other shaders divide by the same sum (issue 2075).
 - **Gotchas.** The same effect occurs with activation packing disabled. The exponential alone was stable.
 
 ### Resident expert layouts for Flash-Next on MI50 INT8 (2026-12-21)

@@ -10501,3 +10501,79 @@ extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out,
     __syncthreads();
     if (t == 0 && left_s) atomic_store_relaxed_system(unplaced, left_s);
 }
+
+// Single-slice wide group RMS norm for dim in [1024, 2048] on 16-byte operands: stages src once into LDS with float4 loads, sums in exact scalar order, and writes float4 output and twin.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_group_rms_norm_cached(float* dst, const float* src0, const float* src1, unsigned long long stride0, unsigned long long stride1, unsigned split, const float* w, unsigned groups,
+                                                                                  unsigned dim, float eps, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major) {
+    __shared__ float lds[kThreads];
+    __shared__ __attribute__((aligned(16))) float cache[2048];
+    const unsigned long long o = (unsigned long long)blockIdx.x * dim, row = blockIdx.x / groups;
+    const unsigned grp = blockIdx.x % groups;
+    const float* wg = w + (unsigned long long)grp * dim;
+    const float* src = (grp < split ? src0 + row * stride0 + (unsigned long long)grp * dim : src1 + row * stride1 + (unsigned long long)(grp - split) * dim);
+    const unsigned i0 = 4u * threadIdx.x, i1 = 1024u + i0;
+    float4 x0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), x1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (i0 < dim) { x0 = *(const float4*)(src + i0); *(float4*)(cache + i0) = x0; }
+    if (i1 < dim) { x1 = *(const float4*)(src + i1); *(float4*)(cache + i1) = x1; }
+    __syncthreads();
+    float s = 0.0f;
+    for (unsigned i = threadIdx.x; i < dim; i += kThreads) {
+        const float x = cache[i];
+        s = fmaf(x, x, s);
+    }
+    const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)dim + eps);
+    if (i0 < dim) {
+        const float4 g = *(const float4*)(wg + i0);
+        const float4 v = make_float4(x0.x * (r * g.x), x0.y * (r * g.y), x0.z * (r * g.z), x0.w * (r * g.w));
+        *(float4*)(dst + o + i0) = v;
+        if (tlevel) {
+            const unsigned long long b = major ? twin_block(tm, (o + i0) / 32) : (o + i0) / 32;
+            if (tlevel == 2) twin_four<signed char, 127>(v, o + i0, b, (signed char*)tq, td, ts);
+            else twin_four<short, 32767>(v, o + i0, b, (short*)tq, td, ts);
+        }
+    }
+    if (i1 < dim) {
+        const float4 g = *(const float4*)(wg + i1);
+        const float4 v = make_float4(x1.x * (r * g.x), x1.y * (r * g.y), x1.z * (r * g.z), x1.w * (r * g.w));
+        *(float4*)(dst + o + i1) = v;
+        if (tlevel) {
+            const unsigned long long b = major ? twin_block(tm, (o + i1) / 32) : (o + i1) / 32;
+            if (tlevel == 2) twin_four<signed char, 127>(v, o + i1, b, (signed char*)tq, td, ts);
+            else twin_four<short, 32767>(v, o + i1, b, (short*)tq, td, ts);
+        }
+    }
+}
+// Vectorized mix_streams on 16-byte operands for multi-row prompts: identical sum order and twin bits to llmx_mix_streams.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_mix_streams_four(float* dst, const float* src, const float* gate, unsigned streams, unsigned dim, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major) {
+    const unsigned d = (blockIdx.x * kThreads + threadIdx.x) * 4u;
+    if (d >= dim) return;
+    const unsigned long long r = blockIdx.y, o = r * dim + d;
+    float4 sum = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (unsigned s = 0; s < streams; ++s) {
+        const unsigned long long j = (r * streams + s) * dim + d;
+        const float4 sv = *(const float4*)(src + j), gv = *(const float4*)(gate + j);
+        sum.x = fmaf(sv.x, 1.0f / (1.0f + expf(-gv.x)), sum.x);
+        sum.y = fmaf(sv.y, 1.0f / (1.0f + expf(-gv.y)), sum.y);
+        sum.z = fmaf(sv.z, 1.0f / (1.0f + expf(-gv.z)), sum.z);
+        sum.w = fmaf(sv.w, 1.0f / (1.0f + expf(-gv.w)), sum.w);
+    }
+    const float4 v = make_float4(sum.x / (float)streams, sum.y / (float)streams, sum.z / (float)streams, sum.w / (float)streams);
+    *(float4*)(dst + o) = v;
+    if (!tlevel) return;
+    const unsigned long long b = major ? twin_block(tm, o / 32) : o / 32;
+    if (tlevel == 2) twin_four<signed char, 127>(v, o, b, (signed char*)tq, td, ts);
+    else twin_four<short, 32767>(v, o, b, (short*)tq, td, ts);
+}
+// Vectorized inject_streams on 16-byte operands for multi-row prompts: reads block once across streams, identical bits to llmx_inject_streams.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_inject_streams_four(float* dst, const float* block, const float* gate, unsigned streams, unsigned dim) {
+    const unsigned d = (blockIdx.x * kThreads + threadIdx.x) * 4u;
+    if (d >= dim) return;
+    const unsigned long long r = blockIdx.y;
+    const float4 bv = *(const float4*)(block + r * dim + d);
+    for (unsigned s = 0; s < streams; ++s) {
+        const float weight = 2.0f * (1.0f / (1.0f + expf(-(gate[r * streams + s] / (float)streams))));
+        float4* dp = (float4*)(dst + (r * streams + s) * dim + d);
+        const float4 dv = *dp;
+        *dp = make_float4(fmaf(bv.x, weight, dv.x), fmaf(bv.y, weight, dv.y), fmaf(bv.z, weight, dv.z), fmaf(bv.w, weight, dv.w));
+    }
+}

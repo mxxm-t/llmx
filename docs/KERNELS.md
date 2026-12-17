@@ -455,6 +455,24 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_attention_rel_tile_g3` | a block takes the three query heads of a kv head and reads each staged key once for them | query heads a kv head serves 3 | exact | all |
 
+### Grouped RMS norm over prompt rows (`group_norm`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_group_rms_norm_cached` | stages a single-slice wide group into shared memory with float4 loads and writes float4 output and twin | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, rows from 8, group width 1024 to 2048, keys in whole groups of 4 values | exact | all |
+
+### Hyper-connection stream mix over prompt rows (`stream_mix`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_mix_streams_four` | mixes four stream elements per thread on 16-byte operands | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, rows 8 to 65535, stream width from 4, keys in whole groups of 4 values | exact | all |
+
+### Hyper-connection stream injection over prompt rows (`stream_inject`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_inject_streams_four` | reads each block vector once as float4 and updates every stream | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, rows 8 to 65535, stream width from 4, keys in whole groups of 4 values | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.

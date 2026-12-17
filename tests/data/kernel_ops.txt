@@ -49,6 +49,9 @@ op | bf16_columns | BF16 decode rows at --dtype bf16 on the tensor cores, with t
 op | moe_step | MoE step of generated rows, whole | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked a row
 op | rows_push | A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last | nin=input width, nout=summed output rows, cols=members
 op | rel_tile | Prompt attention with relative positions | nin=query heads a kv head serves
+op | group_norm | Grouped RMS norm over prompt rows | rows=rows, nin=group width, nout=groups, kFills=16-byte single slice
+op | stream_mix | Hyper-connection stream mix over prompt rows | rows=rows, nin=stream width, nout=streams, kFills=16-byte aligned
+op | stream_inject | Hyper-connection stream injection over prompt rows | rows=rows, nin=stream width, nout=streams, kFills=16-byte aligned
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -173,6 +176,9 @@ pick | prompt_pairs | features paired across eight columns of the CPU prompt dot
 pick | group_dots | every projection of the group in one CPU pool dispatch over one quantized input
 pick | step_three | the CPU step in three pool dispatches
 pick | rel_tile_g3 | a block takes the three query heads of a kv head and reads each staged key once for them
+pick | group_norm_cached | stages a single-slice wide group into shared memory with float4 loads and writes float4 output and twin
+pick | stream_mix_four | mixes four stream elements per thread on 16-byte operands
+pick | stream_inject_four | reads each block vector once as float4 and updates every stream
 pick | step_fused | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |

@@ -113,6 +113,13 @@
 - **Left:** removing the spills needs a card of those targets to time the change; `llmx_kv_index_select`'s local frame is its runtime-indexed score and bin arrays, and the kernel is shared with ROCm.
 - **Gates:** tests only: `cuda-sass` on a default-target build of this branch, failing on main deb35dcc5 with the same toolkit; `docs` and `dead-code`.
 
+## The server's paused-prefill check runs its scenario again on a miss (2026-12-17, branch fix/paused-prefill-retry on main deb35dcc5, issue 1155)
+
+- **Goal:** `check_paused_prefill` of the `server` component stops failing when a host under load sends the long request after the short one has already grown, so its long reply runs with no pause part-way and the check fails though the server is right.
+- **Done:** a run whose long reply succeeds with no pause seen part-way through prefill is a miss, and the scenario runs again on a fresh server, up to 3 times, failing with each miss's health; a failed long reply still fails the check at once, and a run that pauses keeps every check it had.
+- **Left:** a pause the test forces through the scheduler would remove the race; the C++ `server-resume` test forces it on its fixture, and the server has no test-only flag to reach it from the suite. The ROCm hang under load in this check, a full HIP queue, is main's own fault and is not this race.
+- **Gates:** tests only: the `server` component on the CPU and on an MI50, and `docs` and `dead-code`.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

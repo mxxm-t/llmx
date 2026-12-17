@@ -2718,6 +2718,19 @@ def check_paused_prefill(model):
         assert status == 200, alone
     finally:
         srv.close()
+    # The long request must arrive between the witness and the short one's growth, which a host starved under load can miss (issue 1155).
+    # A miss, the long reply ending with no pause seen part-way, runs the scenario again on a fresh server.
+    misses = []
+    for _ in range(3):
+        missed = paused_prefill_attempt(model, flags, body, long_prompt, alone)
+        if missed is None:
+            return
+        misses.append(missed)
+    raise AssertionError(("long prompt was not paused part-way through prefill in 3 attempts", misses))
+
+
+def paused_prefill_attempt(model, flags, body, long_prompt, alone):
+    """One run of check_paused_prefill's scenario on a fresh server: None once its checks pass, or the health at the end of a run whose long request finished without a pause part-way through prefill."""
     srv = Server(model, "--kv-tokens", "1280", *flags)
     s = None
     drainer = None
@@ -2768,6 +2781,13 @@ def check_paused_prefill(model):
                 break
             assert time.time() < deadline, ("long prompt was not paused part-way through prefill", health)
             time.sleep(0.05)
+        if paused_prefill is None:
+            # Only a long reply that succeeded counts as a miss; a failed one fails the check.
+            later.join(timeout=30)
+            if failure:
+                raise failure[0]
+            assert result and result[0][0] == 200, result
+            return srv.get("/v1/health")
         try:
             s.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -2788,7 +2808,6 @@ def check_paused_prefill(model):
         assert reply["choices"][0]["finish_reason"] == "stop" and " ." not in text and want.startswith(text + " ."), (text, want)
         same_choice(alone["choices"][0], reply["choices"][0], "a prompt paused while prefilling")
         health = srv.get("/v1/health")
-        assert paused_prefill is not None, health
         assert health["requests"]["now"]["active"] == 0 and health["pressure"]["since_start"]["pauses"] >= 1, health
     finally:
         if s is not None:

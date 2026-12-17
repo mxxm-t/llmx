@@ -195,18 +195,10 @@ DeviceProfile& cuda_profile(Backend& backend) { return dynamic_cast<CudaBackend&
 DeviceCaps& cuda_caps(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).caps(); }
 
 std::unique_ptr<Collective> cuda_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {
-    std::vector<CudaBackend*> group;
-    for (Backend* b : members) group.push_back(&dynamic_cast<CudaBackend&>(*b));
-    return std::make_unique<GpuCollective<CudaApi>>(group, rows, width, std::vector<GroupTransport>{transport}, false, GpuSumPick{transport, form}, form == GpuSumForm::copies);
+    return forced_collective<CudaApi>(members, rows, width, form, transport);
 }
 std::unique_ptr<Collective> cuda_collective(const std::vector<Backend*>& members, size_t rows, size_t width, const std::map<size_t, GpuSumPick>& forms) {
-    std::vector<CudaBackend*> group;
-    for (Backend* b : members) group.push_back(&dynamic_cast<CudaBackend&>(*b));
-    bool copies = false;
-    for (const auto& [n, p] : forms) copies |= p.form == GpuSumForm::copies;
-    auto c = std::make_unique<GpuCollective<CudaApi>>(group, rows, width, named_transports(forms), false, std::nullopt, copies);
-    c->use(forms);
-    return c;
+    return forced_collective<CudaApi>(members, rows, width, forms);
 }
 
 } // namespace backend

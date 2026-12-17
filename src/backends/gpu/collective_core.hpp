@@ -1528,5 +1528,24 @@ std::unique_ptr<Handoff> GpuBackend<Api>::handoff(const std::vector<Backend*>& r
     return std::make_unique<GpuHandoff<Api>>(*this, std::move(to));
 }
 
+// The tests' collective over `members` (rocm_collective, cuda_collective), never probed, every fast sum taking `form` over `transport`; copies are staged where the form is copies and the backend has them.
+template <class Api>
+std::unique_ptr<Collective> forced_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {
+    std::vector<GpuBackend<Api>*> group;
+    for (Backend* b : members) group.push_back(&dynamic_cast<GpuBackend<Api>&>(*b));
+    return std::make_unique<GpuCollective<Api>>(group, rows, width, std::vector<GroupTransport>{transport}, false, GpuSumPick{transport, form}, form == GpuSumForm::copies);
+}
+// The same with each fast sum's pick by its size, `forms` from each size up, staging every transport they name and copies where one of them is copies.
+template <class Api>
+std::unique_ptr<Collective> forced_collective(const std::vector<Backend*>& members, size_t rows, size_t width, const std::map<size_t, GpuSumPick>& forms) {
+    std::vector<GpuBackend<Api>*> group;
+    for (Backend* b : members) group.push_back(&dynamic_cast<GpuBackend<Api>&>(*b));
+    bool copies = false;
+    for (const auto& [n, p] : forms) copies |= p.form == GpuSumForm::copies;
+    auto c = std::make_unique<GpuCollective<Api>>(group, rows, width, named_transports(forms), false, std::nullopt, copies);
+    c->use(forms);
+    return c;
+}
+
 } // namespace
 } // namespace backend

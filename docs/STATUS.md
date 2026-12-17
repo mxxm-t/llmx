@@ -20,6 +20,13 @@
 - **Left:** gates: build with tools, CTest `image-decode` and the vision CTests, the `vision` component, `dead-code` and `docs`.
 - **Gotchas:** none.
 
+## The tests' collectives made once in the GPU core (2026-12-16, branch refactor/gpu-test-collective on main 2c66173e1, issue 1370 item 4, first part)
+- **Goal:** ROCm and CUDA write no copy of the GPU core's test steps (structure review issue 1370).
+- **Done:** `forced_collective<Api>` in `gpu/collective_core.hpp` makes the tests' collectives, the copies flag derived there; `rocm_collective` and `cuda_collective` forward to it. On HIP the flag is ignored as before (`Api::copy_sums`), so no collective changes.
+- **Gates:** measured: the ROCm build and CTest of the five 1370 branches stacked (gfx906) pass, `backend-rocm` passes on two MI50s, the CUDA build for sm_86 compiles every target, and `dead-code` and `docs` pass. `llmx-backend-cuda-test` at 46f6f86da on one rented RTX 3090 has 137170 PASS and one failure, main's known `rows_pair:4` (issue 1508, fixed by PR 1510), and no new failure.
+- **Left:** the 11 forwarding hooks of each backend wait for the Api-free kernel tables (issue 1351).
+- **Gotchas:** none.
+
 ## gfx906 assembly prompt tile moves into the gfx906 kernel set (2026-12-15, branch fix/gfx906-attention-set on main 72669f0f1, issue 1336; landed with land-20261216 by fast-forward)
 
 - **Goal:** `llmx_attention_tile256_gfx906`, written before the kernel set rules (AGENTS.md, Device kernel sets), lives in the gfx906 set's directory beside the set's other assembly, with its kernel name, bits, plan row `attention_tile:0` and twin `llmx_attention_tile256_h` unchanged.

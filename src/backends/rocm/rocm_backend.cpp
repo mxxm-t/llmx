@@ -186,16 +186,10 @@ DeviceCaps& rocm_caps(Backend& backend) { return dynamic_cast<RocmBackend&>(back
 std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads) { return dynamic_cast<RocmBackend&>(backend).gated_shared_scratch(heads); }
 
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {
-    std::vector<RocmBackend*> group;
-    for (Backend* b : members) group.push_back(&dynamic_cast<RocmBackend&>(*b));
-    return std::make_unique<GpuCollective<HipApi>>(group, rows, width, std::vector<GroupTransport>{transport}, false, GpuSumPick{transport, form});
+    return forced_collective<HipApi>(members, rows, width, form, transport);
 }
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, const std::map<size_t, GpuSumPick>& forms) {
-    std::vector<RocmBackend*> group;
-    for (Backend* b : members) group.push_back(&dynamic_cast<RocmBackend&>(*b));
-    auto c = std::make_unique<GpuCollective<HipApi>>(group, rows, width, named_transports(forms));
-    c->use(forms);
-    return c;
+    return forced_collective<HipApi>(members, rows, width, forms);
 }
 
 } // namespace backend

@@ -30,6 +30,12 @@
 #else
 #define GPU_DOT4 0
 #endif
+// 1 where the backend takes the f32 module's 8-bit dot kernels, gfx906, the one target CMake builds the dot module for, whose load marks the dot; the other gfx9 targets leave them out.
+#if defined(__gfx906__)
+#define GPU_DOT4_TAKEN 1
+#else
+#define GPU_DOT4_TAKEN 0
+#endif
 // 1 where the int8 class runs in one module on the four-way dot and the 8-bit integer tensor cores: never under HIP, whose dot module (LLMX_DOT16) and delta step rows (rows.h, dot8) take dot4_i8.
 #define GPU_IMMA8 0
 // 1 where a 32-bit word load needs a 4-byte aligned address: CUDA; HIP's global loads take 2-aligned words.
@@ -358,6 +364,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 // Under CUDA a wave is a warp of 32 lanes; an exchange of a width names that width's lanes alone, since a kernel may run a loop whose trip count differs between the segments of one warp.
 #define GPU_WAVE 32
 #define GPU_DOT4 1
+#define GPU_DOT4_TAKEN 1
 #define GPU_DELTA_STATE_LATE 0
 #define GPU_REL_LANES_AHEAD 0
 // The delta step kernels state loads and stores, plain under CUDA until nontemporal ones are measured there.

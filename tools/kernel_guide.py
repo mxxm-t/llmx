@@ -79,7 +79,7 @@ class Guide:
     def row_cards(self, row):
         """The narrowest set of cards among the kernels a row needs and its backend properties, and for a repack the widest among the rows that read its layout.
         A repack row is live only where a live row of another table reads its layout (repack_layout in backends/gpu/backend_core.hpp)."""
-        t, order = self.kernels.tables, ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "AMD gfx9", "AMD gfx9, NVIDIA", "all")
+        t, order = self.kernels.tables, ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "gfx906, NVIDIA", "AMD gfx9", "AMD gfx9, NVIDIA", "all")
         have = {self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module|kCoopSelect", row["properties"]) else set())
         have |= {"AMD gfx9"} if "kWave64" in row["properties"] else set()
         readers = [self.row_cards(r) for r in t.rows if row["op"] == "repack" and r["op"] != "repack" and r["layout"] == row["layout"]]

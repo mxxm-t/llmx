@@ -277,6 +277,7 @@ CARDS = {
     "GPU_WAVE == 64": "AMD gfx9",
     "defined(__gfx1200__) || defined(__gfx1201__)": "gfx1200, gfx1201",
     "GPU_DOT4": "AMD gfx9, NVIDIA",
+    "GPU_DOT4_TAKEN": "gfx906, NVIDIA",
     "GPU_IMMA8": "NVIDIA",
     "GPU_FLOAT_MMA": "NVIDIA from sm_80",
     "defined(__CUDA_ARCH__)": "NVIDIA",

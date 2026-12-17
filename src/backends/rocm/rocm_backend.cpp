@@ -58,7 +58,7 @@ struct HipApi {
     static constexpr bool crossing_words = true;
     static constexpr bool early_stamps = false;
 #endif
-    static constexpr bool dot4_everywhere = false;   // gfx9 alone compiles GPU_DOT4, which the dot module's load marks
+    static constexpr bool dot4_everywhere = false;   // gfx906 alone builds the f32 module's 8-bit dot kernels (GPU_DOT4_TAKEN), which the dot module's load marks
     static inline const std::string prefix = "rocm: ";
     static constexpr const char* arch_option = "LLMX_ROCM_ARCHS";
     static constexpr const unsigned char* f32_module = kF32Module;

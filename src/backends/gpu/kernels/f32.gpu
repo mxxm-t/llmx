@@ -8392,7 +8392,7 @@ extern "C" __global__ void __launch_bounds__(kIndexTileThreads) llmx_indexer_sco
     }
 }
 
-#if GPU_DOT4
+#if GPU_DOT4_TAKEN
 constexpr unsigned kIndexIntRows = 32u, kIndexIntPositions = 128u, kIndexIntBytes = 128u + 16u;   // the tile of llmx_indexer_scores_int and its rows' padded bytes, a dim of 128
 // llmx_indexer_scores' values for FP4 power keys and a query of FP4 power values (model_format_qdq), a block kIndexIntRows rows by kIndexIntPositions positions, a thread 4 by 4.
 // Block sums are exact integer dots and each score adds its terms in llmx_indexer_scores' order, so it has that kernel's bits wherever those sums are exact (docs/src/backends-gpu.md).

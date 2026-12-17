@@ -4491,7 +4491,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const bool q4_join = fuses && sh.type == quant::GGML_TYPE_Q4_K && sh.streams == 4 && sh.dim <= 2048 && rows == 1;
             const bool folds = (fuses && q8_one && rows <= per && sh.dim % 256 == 0) || (q4_join && sh.dim % 256 == 0);
             const std::string fold_k = (q8_one && rows >= 16) ? "llmx_hc_wide_prep" : eight;
-            require(folded.count("llmx_inject_streams") == (folds ? 0u : 1u) && (!folds || rows == 1 || folded.count(fold_k) == 1), "the inject before " + std::to_string(rows) + " joining columns folds into the mix, " + at);
+            require((folded.count("llmx_inject_streams") + folded.count("llmx_inject_streams_four")) == (folds ? 0u : 1u) && (!folds || rows == 1 || folded.count(fold_k) == 1), "the inject before " + std::to_string(rows) + " joining columns folds into the mix, " + at);
             require(same(read(g, *xs[0], rows * width), read(g, *xs[1], rows * width)), "the injected streams are llmx_inject_streams', " + at);
             require(same(read(g, *j[0].out, rows * sh.dim), read(g, *j[1].out, rows * sh.dim)), "the mix after an inject has the chain's outputs, " + at);
             require(same(read(g, *j[0].normed, rows * width), read(g, *j[1].normed, rows * width)), "the mix after an inject has the chain's normed streams, " + at);
@@ -4910,7 +4910,7 @@ void hc_grids() {
                 }
                 const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c") : 0, part = streams * rows, base = (low + 3) / 4;
                 // With half the units the one-column join's grid is not resident, so the inject before the mix may launch on its own.
-                require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || div > 1 || !ran.count("llmx_inject_streams")), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
+                require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || div > 1 || (!ran.count("llmx_inject_streams") && !ran.count("llmx_inject_streams_four"))), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
                 least = std::max(least, got);
                 const bool four = base + 4 * part <= 2 * units;
                 if (got == base + 4 * part) {

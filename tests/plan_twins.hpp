@@ -556,6 +556,46 @@ inline Floats normed_mixes(Backend& g, size_t rows, size_t dim, size_t n, size_t
     }
     return all;
 }
+// A wide single-slice grouped RMS norm over `rows` rows of `groups` groups of `dim` values, standalone and with a following product at f16 and int8 for the kept twin.
+inline Floats group_norms(Backend& g, size_t rows, size_t dim, size_t groups) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t width = groups * dim, n = rows * width, nout = 32;
+    const BufferPtr x = held(g, row_classes::values(n, 631)), w = held(g, row_classes::values(width, 632)), m = held(g, matrix(q8, width, nout, 633));
+    const BufferPtr d = g.alloc(n * 4), y = g.alloc(rows * nout * 4);
+    const WeightView wv{q8, {m.get(), 0}};
+    g.group_rms_norm({d.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, groups, dim, 1e-6f);
+    Floats all = read(g, *d, n);
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        g.matmul(wv, {x.get(), 0}, {y.get(), 0}, width, nout, 1, {}, dt);
+        g.group_rms_norm({d.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, groups, dim, 1e-6f);
+        g.matmul(wv, {d.get(), 0}, {y.get(), 0}, width, nout, rows, {}, dt);
+        append(all, read(g, *d, n)), append(all, read(g, *y, rows * nout));
+    }
+    return all;
+}
+// A multi-row stream mix over `rows` rows of `streams` streams of `dim` values, with a following product at f16 and int8 for the kept twin.
+inline Floats stream_mixes(Backend& g, size_t rows, size_t dim, size_t streams) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t n = rows * streams * dim, out_n = rows * dim, nout = 32;
+    const BufferPtr x = held(g, row_classes::values(n, 634)), gt = held(g, row_classes::values(n, 635)), m = held(g, matrix(q8, dim, nout, 636));
+    const BufferPtr d = g.alloc(out_n * 4), y = g.alloc(rows * nout * 4);
+    const WeightView wv{q8, {m.get(), 0}};
+    Floats all;
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        g.matmul(wv, {x.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, dt);
+        g.mix_streams({d.get(), 0}, {x.get(), 0}, {gt.get(), 0}, rows, streams, dim);
+        g.matmul(wv, {d.get(), 0}, {y.get(), 0}, dim, nout, rows, {}, dt);
+        append(all, read(g, *d, out_n)), append(all, read(g, *y, rows * nout));
+    }
+    return all;
+}
+// A multi-row stream injection over `rows` rows of `streams` streams of `dim` values.
+inline Floats stream_injects(Backend& g, size_t rows, size_t dim, size_t streams) {
+    const size_t n = rows * streams * dim;
+    const BufferPtr d = held(g, row_classes::values(n, 637)), b = held(g, row_classes::values(rows * dim, 638)), gt = held(g, row_classes::values(rows * streams, 639));
+    g.inject_streams({d.get(), 0}, {b.get(), 0}, {gt.get(), 0}, rows, streams, dim);
+    return read(g, *d, n);
+}
 // Grouped norms of `rows` prompt rows of two groups of nin / 2 values into F32 products of nout outputs, `items` of them in one list call: the products.
 inline Floats norm_products(Backend& g, size_t rows, size_t nin, size_t nout, size_t items) {
     const BufferPtr x = held(g, row_classes::values(items * rows * nin, 641)), w = held(g, row_classes::values(nin * nout, 642)), nw = held(g, row_classes::values(nin, 643));
@@ -864,6 +904,9 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rows_pair: return pairs(g, nin, nout, c.cols, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16);
         case Op::tile_mix: return c.cols == 1 || c.cols == 3 ? tile_mixes(g, rows, nin, nout, c.cols) : Floats{};
         case Op::rel_tile: return rel_tiles(g, nin);
+        case Op::group_norm: return group_norms(g, (c.flags & gpu_plan::kFills) && nin > 1024 ? std::max(rows, (4 * compute_units + nout - 1) / nout) : rows, nin, nout);
+        case Op::stream_mix: return stream_mixes(g, rows, nin, nout);
+        case Op::stream_inject: return stream_injects(g, rows, nin, nout);
         case Op::rope_kv: return nout > 2 ? rope_writes(g, rows, nin, nout, false, 0, 0) : Floats{};
         case Op::rope_kv_aux: return nin >= 64 && (!nout || nout >= 64) ? rope_writes(g, rows, nin, 0, true, nout, c.cols) : Floats{};
         case Op::conv_ring: return ring_conv(g, rows, nin, nout, c.cols);

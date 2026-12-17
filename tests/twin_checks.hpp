@@ -250,6 +250,9 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::rows_push, 0, {c(Q8, A, A, 1, 1088, 256, 3, I8), c(Q8, A, A, 1, 3072, 256, 4, I8), c(Q8, A, A, 1, 4096, 256, 3, I8), c(Q8, A, A, 1, 5120, 256, 4, I8), c(Q8, A, A, 1, 6144, 256, 3, I8), c(Q8, A, A, 1, 7168, 256, 4, I8), c(Q8, A, A, 1, 8192, 256, 3, I8), c(Q8, A, A, 1, 9216, 256, 4, I8)},
          {c(Q8, A, A, 1, 1024, 256, 3, I8), c(Q8, A, A, 1, 9280, 256, 4, I8), c(Q8, A, A, 1, 5120, 256, 1, I8), c(Q8, A, A, 1, 5120, 256, 3)}, "", "", "backend-rocm held_push"},
         {Op::rel_tile, 0, {c(A, A, A, 1, 3, 1)}, {c(A, A, A, 1, 0, 1), c(A, A, A, 1, 1, 1), c(A, A, A, 1, 2, 1), c(A, A, A, 1, 4, 1), c(A, A, A, 1, 6, 1)}, "", ""},
+        {Op::group_norm, 0, {c(A, A, A, 8, 1024, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 8, 128, 32, 1, FI), c(A, A, A, 8, 2560, 4, 1, FI), c(A, A, A, 8, 1026, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
+        {Op::stream_mix, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
+        {Op::stream_inject, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
     };
     return rows;
 }
@@ -2639,7 +2642,7 @@ inline void group_norm_four(Backend& g, Dtype dt, const Require& require) {
     const std::string form = dt == Dtype::int8 ? "8-bit" : "16-bit";
     const size_t rows = 13, nout = 24;
     const RowRun decode[1] = {{rows, 1}}, mixed[3] = {{3, 1}, {10, 7}, {13, 1}};
-    for (const auto& [groups, dim] : {std::pair<size_t, size_t>{4, 256}, {1, 1024}, {1, 2560}}) {
+    for (const auto& [groups, dim] : {std::pair<size_t, size_t>{4, 256}, {1, 1024}, {4, 2048}, {1, 2560}}) {
         const size_t width = groups * dim, n = rows * width;
         const std::vector<uint8_t> m = q8_matrix(width, nout, 141);
         std::vector<float> a = row_classes::values(n + 1, 142), w = row_classes::values(width + 1, 143);
@@ -2661,6 +2664,38 @@ inline void group_norm_four(Backend& g, Dtype dt, const Require& require) {
             require(same(read(g, *o0, n), read(g, *o1, n, 1)), form + ": group_rms_norm on 16 bytes is not its output at an offset of one float, " + at);
             require(same(read(g, *y0, nout * rows), read(g, *y1, nout * rows)), form + ": a product of group_rms_norm's output on 16 bytes is not its product at an offset of one float, " + at);
         }
+    }
+    // mix_streams and inject_streams take float4 where operands lie on 16 bytes and scalar loads at a one-float offset: both give the same output and twin.
+    for (const size_t dim : {size_t(256), size_t(2048)}) {
+        const size_t streams = 4, width = streams * dim, n = rows * width, nb = rows * dim, ng = rows * streams;
+        const std::vector<uint8_t> m = q8_matrix(dim, nout, 144);
+        std::vector<float> a = row_classes::values(n + 1, 145), gts = row_classes::values(n + 1, 146);
+        std::vector<float> blk = row_classes::values(nb + 1, 147), ig = row_classes::values(ng + 1, 148);
+        auto mb = g.adopt(m.data(), m.size()), ab = g.adopt(a.data(), a.size() * 4), gb = g.adopt(gts.data(), gts.size() * 4);
+        auto blkb = g.adopt(blk.data(), blk.size() * 4), igb = g.adopt(ig.data(), ig.size() * 4);
+        auto a0 = g.alloc(n * 4), g0 = g.alloc(n * 4), blk0 = g.alloc(nb * 4), ig0 = g.alloc(ng * 4);
+        g.copy(*a0, 0, *ab, 4, n * 4);
+        g.copy(*g0, 0, *gb, 4, n * 4);
+        g.copy(*blk0, 0, *blkb, 4, nb * 4);
+        g.copy(*ig0, 0, *igb, 4, ng * 4);
+        auto mo0 = g.alloc(nb * 4), mo1 = g.alloc((nb + 1) * 4), y0 = g.alloc(nout * rows * 4), y1 = g.alloc(nout * rows * 4);
+        const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+        g.matmul(wv, {blk0.get(), 0}, {y0.get(), 0}, dim, nout, 1, {}, dt);
+        for (const RowRuns runs : {RowRuns{decode, 1}, RowRuns{mixed, 3}}) {
+            g.mix_streams({mo0.get(), 0}, {a0.get(), 0}, {g0.get(), 0}, rows, streams, dim, runs);
+            g.matmul(wv, {mo0.get(), 0}, {y0.get(), 0}, dim, nout, rows, runs, dt);
+            g.mix_streams({mo1.get(), 1}, {ab.get(), 1}, {gb.get(), 1}, rows, streams, dim, runs);
+            g.matmul(wv, {mo1.get(), 1}, {y1.get(), 0}, dim, nout, rows, runs, dt);
+            const std::string at = "4x" + std::to_string(dim) + (runs.n == 1 ? ", generated rows" : ", runs of both kernels");
+            require(same(read(g, *mo0, nb), read(g, *mo1, nb, 1)), form + ": mix_streams on 16 bytes is not its output at an offset of one float, " + at);
+            require(same(read(g, *y0, nout * rows), read(g, *y1, nout * rows)), form + ": a product of mix_streams' output on 16 bytes is not its product at an offset of one float, " + at);
+        }
+        auto io0 = g.alloc(n * 4), io1 = g.alloc((n + 1) * 4);
+        g.copy(*io0, 0, *a0, 0, n * 4);
+        g.copy(*io1, 4, *a0, 0, n * 4);
+        g.inject_streams({io0.get(), 0}, {blk0.get(), 0}, {ig0.get(), 0}, rows, streams, dim);
+        g.inject_streams({io1.get(), 1}, {blkb.get(), 1}, {igb.get(), 1}, rows, streams, dim);
+        require(same(read(g, *io0, n), read(g, *io1, n, 1)), form + ": inject_streams on 16 bytes is not its output at an offset of one float, 4x" + std::to_string(dim));
     }
 }
 

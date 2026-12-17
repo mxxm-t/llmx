@@ -28,7 +28,9 @@ F32_SRC = os.path.join(os.path.dirname(INT16_SRC), "f32.gpu")
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The plan's fast paths (twin_checks.hpp, fast_paths) name the kernels whose code is read here and what each is held to.
 TWIN_CHECKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "twin_checks.hpp")
-FAST_PATH = re.compile(r'^\s*\{Op::(\w+), (\d+), .*"([^"]*)", "([^"]*)"\},$')
+# Each FastPath ends in kernels and properties, then an optional collective test name.
+FAST_PATH_START = re.compile(r'\{\s*Op::')
+FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\}')
 
 
 # The gfx12 matrix tile: in the plain int16 module of the targets with the 8-bit matrix product alone, 16 products a step of two sub-blocks.
@@ -42,7 +44,14 @@ def fast_path_kernels(prop, source=None):
     if source is None:
         with open(TWIN_CHECKS, encoding="utf-8") as f:
             source = f.read()
-    return list(dict.fromkeys(k for m in (FAST_PATH.match(l) for l in source.splitlines()) if m and prop in m.group(4).split() for k in m.group(3).split()))
+    kernels = []
+    for row in FAST_PATH_START.split(source)[1:]:
+        fields = FAST_PATH.match(row)
+        if not fields:
+            raise ValueError("unreadable fast path: " + row[:64])
+        if prop in fields[2].split():
+            kernels.extend(fields[1].split())
+    return list(dict.fromkeys(kernels))
 
 
 KERNELS += fast_path_kernels("prefetch")
@@ -705,6 +714,12 @@ def planted():
     """
     if fast_path_kernels("no-spill", rows) != ["a", "b"]:
         bad.append("wrapped fast path and optional test name")
+    try:
+        fast_path_kernels("no-spill", rows.replace('"b a"', 'missing'))
+    except ValueError:
+        pass
+    else:
+        bad.append("unreadable fast path")
     sym = lambda a: "   1: %016x   100 FUNC GLOBAL PROTECTED 7 k\n   2: %016x    64 OBJECT GLOBAL PROTECTED 6 k.kd\n   3: %016x     8 FUNC LOCAL HIDDEN 7 k_stop\n" % (a, a, a + 0x2004)
     for name, text, fails in (("entry page", sym(0x2000), False), ("entry 256", sym(0x2100), True), ("entry none", "", True)):
         if (entry_finding(text) is not None) != fails:

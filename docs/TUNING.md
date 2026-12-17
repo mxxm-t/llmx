@@ -200,6 +200,29 @@ Qwen3.8-Flash-Next and Qwen4 files carry a large lookup table beside their layer
 | `file` | Read from the model file, only the rows each pass needs. | Neither the cards nor the system memory have room for it. |
 
 With `--verbose`, and always in `bench --model`, a line after the `load:` line gives a table read into system memory and how long reading it took.
+On two MI50s, Qwen4-35B-A3B Q8_0 at `--dtype int8` and tensor width 2 keeps its 20.27 GiB table in system memory under `auto`, and reads it from the file under `file`:
+
+```sh
+./llmx bench --model Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --device rocm:0,rocm:1 --tensor-width 2 --dtype int8 -p 512 -n 128
+./llmx bench --model Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --device rocm:0,rocm:1 --tensor-width 2 --dtype int8 -p 512 -n 128 --lookup-storage file
+```
+
+```text
+host: logits, tables and staging 20.29 GiB
+load: auto, 34.76 GiB read from 2 files buffered; construct 0.32 s, read 50.79 s, upload 8.10 s (35.49 GiB copied from the reads), waiting for reads 44.62 s
+load: 20.27 GiB of lookup tables read into host memory in 32.41 s
+bench: pp-synthetic512   2626.97 +- 7.14 tok/s  (3 runs)
+bench: tg128 @ d512    150.92 +- 1.69 tok/s  (3 runs)
+bench: lookup storage: layer 1=host
+
+host: logits, tables and staging 3.42 GiB
+load: auto, 34.76 GiB read from 2 files buffered; construct 0.31 s, read 33.50 s, upload 1.77 s (35.49 GiB copied from the reads), waiting for reads 31.73 s
+bench: pp-synthetic512   2629.48 +- 3.87 tok/s  (3 runs)
+bench: tg128 @ d512    151.88 +- 0.20 tok/s  (3 runs)
+bench: lookup storage: layer 1=file
+```
+
+Here the table read from the file costs neither prompt nor reply speed, takes 16.87 GiB less system memory and reads the files 17.29 s sooner, so `file` is the choice where system memory is short; the figures are one load each (llmx 0.3.0+gf9effbcde, ROCm, 2026-12-17).
 A model without a table refuses the setting:
 
 ```sh

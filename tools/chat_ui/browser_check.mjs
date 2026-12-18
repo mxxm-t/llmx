@@ -3280,7 +3280,9 @@ try {
     await pointerClick('#compact-context-retained summary');
     assert.equal(await evaluate("document.querySelector('#compact-context-recent').textContent.includes('Long turn tail sentinel')"), true);
     await pointerClick('#compact-context-retained summary');
+    const reviewWidth = await evaluate('innerWidth');
     await cdp('Emulation.setDeviceMetricsOverride', {width:320,height:800,deviceScaleFactor:1,mobile:true});
+    await wait('innerWidth===320', 'summary review at phone width');
     for (const theme of ['light', 'dark']) {
       await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme}]});
       assert.equal(await evaluate(`(() => {
@@ -3289,6 +3291,7 @@ try {
       })()`), true, 'summary review fits at 320 px in ' + theme);
     }
     await cdp('Emulation.clearDeviceMetricsOverride');
+    await wait('innerWidth===' + reviewWidth, 'summary review at the original width');
     await fill('#compact-context-summary', '   ');
     await pointerClick('#compact-context-submit');
     await wait("document.querySelector('#compact-context-error').textContent.includes('Enter a summary')", 'blank summary validation');
@@ -5807,7 +5810,7 @@ try {
   const submitted = await evaluate("fetch('/api/chats/'+"+JSON.stringify(submittedChat)+").then(r=>r.json()).then(d=>d.messages.find(m=>m.role==='user'&&m.content==='Submitted second request snapshot'))");
   assert.deepEqual(submitted?.attachments, secondSentBody.attachments, 'submitted request did not persist its original attachments');
   await click('[data-chat="'+submittedChat+'"]');
-  await wait("document.querySelector('.message.assistant')?.innerText.includes('The second submission completed.')", 'open retry source');
+  await wait("document.querySelector('.message.assistant')?.innerText.includes('The second submission completed.') && document.querySelector('#stop').hidden", 'open retry source');
   await cdp('Fetch.enable', {patterns: [{urlPattern: url+'/api/chats/'+submittedChat+'/runs', requestStage: 'Response'}]});
   await click('.message.assistant [data-action="retry"]');
   await wait(() => heldSendResponse !== null, 'hold admitted retry response');
@@ -5824,7 +5827,7 @@ try {
   assert.equal(runStreams.filter(stream => new URL(stream).pathname === '/api/runs/' + otherRun + '/events').length, retryStreamsBefore, 'old retry subscribed to the selected chat response again');
   assert.equal(await evaluate("document.querySelector('#draft').value"), 'Keep the destination draft');
   await click('[data-chat="'+submittedChat+'"]');
-  await wait("document.querySelector('.message.assistant')?.innerText.includes('The delayed retry completed.')", 'retry source remains completed');
+  await wait("document.querySelector('.message.assistant')?.innerText.includes('The delayed retry completed.') && document.querySelector('#stop').hidden", 'retry source remains completed');
   await evaluate(`(() => {
     const original = window.fetch;
     window.releaseRetrySnapshot = null;
@@ -5846,6 +5849,7 @@ try {
   await delay(300);
   assert.equal(await evaluate("document.querySelector('#chat-title').textContent"), 'Fresh reopened conversation', 'old retry snapshot replaced the reopened conversation');
   await cdp('Fetch.enable', {patterns: [{urlPattern: url+'/api/chats/'+submittedChat+'/runs', requestStage: 'Request'}]});
+  await wait("document.querySelector('#stop').hidden", 'reopened response finished before retry');
   await fill('#setting-system', 'Retry with these live settings.');
   await click('.message.assistant [data-action="retry"]');
   await wait(() => heldSendResponse !== null, 'hold retry before server admission');
@@ -5916,6 +5920,7 @@ try {
   await fill('#setting-system', 'Saved while the model was unavailable.');
   await click('[data-action="save-settings"]');
   await wait("fetch("+JSON.stringify('/api/chats/'+invalidModelChat)+").then(r=>r.json()).then(d=>d.chat.settings.system==='Saved while the model was unavailable.')", 'save settings while the model is unavailable');
+  await wait("!document.querySelector('#save-conversation-settings').disabled", 'settings save finished in Chat');
   const savedUnavailableModel = await evaluate(`fetch('/api/chats/${invalidModelChat}').then(r=>r.json()).then(d=>d.chat.settings.model)`);
   assert.equal(savedUnavailableModel, 'Qwen3.5-0.8B-Q8_0.gguf', 'opening an unavailable model erased saved settings');
   await evaluate(`document.querySelector('#model').value=${JSON.stringify(availableModel)};document.querySelector('#model').dispatchEvent(new Event('change',{bubbles:true}))`);

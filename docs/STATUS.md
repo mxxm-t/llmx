@@ -140,6 +140,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Chat browser test synchronization (2026-12-18, branch test/chat-browser-transitions on main 14b008f5e)
+
+- **Goal.** Exercise summary validation, Retry and model recovery in Chrome once
+  the page is ready for each action.
+- **Done.** Both Linux Chrome workflows passed. In a separate trace, waiting for
+  the viewport prevented the two misplaced clicks seen in 40 switches. Delaying
+  a settings response and the end of a reply reproduced the other two races.
+- **Left.** Review and the Chat checks for the landing head.
+- **Gotchas.** The reply text can arrive before generation ends. Settings can
+  be readable on the server before the browser finishes saving them.
+
 ### ROCm Q4_K repack checks without a tile reader
 
 - **Goal.** Check file-order reads when the build lacks a reader for the packed layout.

@@ -416,9 +416,9 @@ template <int M> __device__ __forceinline__ float add_lane_xor(float a, float b)
 }
 template <int H> __device__ __forceinline__ float row_down(float v) { return __shfl_down_sync(segment_lanes(16), v, H, 16); }
 // The pair's exchange names the pair alone: the 8-bit rows hand a block's scale to the odd lane in a loop whose trip count differs between pairs, and a full-warp mask there is undefined.
-// It waits for every named lane, so lanes already past the loop met it from the wave sum's shuffles and both exchanged wrong values (docs/STATUS.md, CUDA backend step 4).
+// It waits for every named lane, so lanes already past the loop met it from the wave sum's shuffles and both exchanged wrong values (docs/STATUS-2026-11.md, CUDA backend step 4).
 template <typename T> __device__ __forceinline__ auto pair_lane(T v) { return __shfl_xor_sync(segment_lanes(2), v, 1); }
-// A group's exchange names the group alone: the delta rule sums a token's eight lanes in a branch the other tokens' lanes of the warp skip (docs/STATUS.md, CUDA backend step 5).
+// A group's exchange names the group alone: the delta rule sums a token's eight lanes in a branch the other tokens' lanes of the warp skip (docs/STATUS-2026-11.md, CUDA backend step 5).
 template <int W, typename T> __device__ __forceinline__ auto group_xor(T v, int m) { return __shfl_xor_sync(segment_lanes(W), v, m, W); }
 template <typename T> __device__ __forceinline__ auto first_lane(T v) { return __shfl_sync(LLMX_FULL_WARP, v, 0); }
 __device__ __forceinline__ unsigned lane_at(unsigned v, unsigned l) { return __shfl_sync(LLMX_FULL_WARP, v, l); }
@@ -482,13 +482,13 @@ __device__ __forceinline__ void mma_bf16(float (&d)[4], const unsigned (&a)[4], 
         : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]), "f"(0.0f));
 }
-// The dense int8 tiles' blocks an SM: two hold a tile to 128 registers, which the tensor-core fragments pass otherwise (docs/STATUS.md, CUDA int8 tiles of every type on the tensor cores).
+// The dense int8 tiles' blocks an SM: two hold a tile to 128 registers, which the tensor-core fragments pass otherwise (docs/STATUS-2026-11.md, CUDA int8 tiles of every type on the tensor cores).
 #define LLMX_TILE8_BOUNDS(blocks) __launch_bounds__(kThreads, blocks)
 #define LLMX_WAVES_BOUNDS(threads, waves) __launch_bounds__(threads)
 #define LLMX_WAVES(waves)
 #define LLMX_UNROLL
 #define LLMX_BLOCK_BOUNDS(threads, blocks) __launch_bounds__(threads, blocks)
-// A kernel's by-value struct parameter read in place, since a kernel taking its address otherwise copies it to local memory (docs/STATUS.md, CUDA prompt gap).
+// A kernel's by-value struct parameter read in place, since a kernel taking its address otherwise copies it to local memory (docs/STATUS-2026-11.md, CUDA prompt gap).
 #define LLMX_GRID_CONST const __grid_constant__
 // A device helper inlined into its caller, whose call frame and argument copies otherwise spill a register-bound kernel.
 #define LLMX_FLAT __attribute__((always_inline))

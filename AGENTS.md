@@ -297,7 +297,7 @@ When you start (or pick up) a feature:
 - A branch lands as at most two commits: the failing test, where it has one, then the change with its tests, its documentation and its STATUS entry.
   Its working commits, review fixes and checkpoints are squashed into those before it lands, so main's history holds what changed and why, not how the branch got there; a docs-only branch lands as one commit.
 - Don't invent new directions - follow the roadmap. When the feature ships,
-  delete its block and mark the row `Done` in the STATUS table.
+  its block moves to the month's record file and its row in the STATUS table is marked `Done` (`docs/STATUS.md`, Working rules and ownership).
 
 ## Merge gates
 
@@ -429,7 +429,7 @@ The first set is ROCm's gfx906 set (`src/backends/rocm/sets/gfx906/`, `docs/src/
 
 ### Selection, location and gates
 
-- One flag, `--kernels default|generic`: `default` takes the set for each device in the `--device` list that has one and the generic path for every device that has none, and `generic` the generic path everywhere, the reference and a diagnostic.
+- One flag, `--kernels default|generic`: `default` takes the kernel plan's rows of the generic path's bits, a set's kernels among them, on each device in the `--device` list where they are live and the generic path for every call no row holds, and `generic` the generic path everywhere, the reference and a diagnostic.
   Every set reuses this flag (`docs/CLI.md`); no environment variable selects a set.
 - One owner per set: it lives under its backend, in `src/backends/<backend>/sets/<set>/`, and is reached through the same Backend calls as the generic kernels.
   Its host side, its code objects and its launches, lives there too, and the shared core reaches it through one hook of the backend's API (`Api::KernelSet`); a kernel the generic sources compile under a target guard is backend code, not set code.

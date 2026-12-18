@@ -682,7 +682,7 @@ def check_console(model):
 
 
 def check_kernel_record(model):
-    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): the devices, the CPU's included, name live rows by default and no row under --kernels generic.
+    """generate's matrix-paths line carries each device's kernel plan record (docs/CLI.md, Precision): the devices, the CPU's included, name live rows by default and no row under --kernels generic.
     Returns the live rows the default run named."""
     layer_split = ["--tensor-width", "1"] if common.tensor_width() > 1 else []
     live = 0

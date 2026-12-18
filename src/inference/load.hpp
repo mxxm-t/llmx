@@ -391,7 +391,7 @@ inline std::vector<Piece> plan_pieces(const std::vector<size_t>& tensors, const 
     return plan_pieces(whole, spans, file_of, granules, limit);
 }
 
-// The stream's reads in flight and its slots: eight 16 MiB reads keep a striped pool busy (docs/STATUS.md, Server startup profiled end to end).
+// The stream's reads in flight and its slots: eight 16 MiB reads keep a striped pool busy (docs/STATUS-2026-10.md, Server startup profiled end to end).
 inline constexpr size_t kStreamReaders = 8, kStreamSlots = 16;
 
 // Read `pieces` through the read ring (ReadRing) and, on this thread, send each part to every upload of its tensor (`destinations`) in order, then report its file and bytes to `streamed`.

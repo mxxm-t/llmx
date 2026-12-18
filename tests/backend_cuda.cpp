@@ -176,7 +176,7 @@ float tile_fold(uint32_t type, const uint8_t* row, const int16_t* xq, const floa
     return acc;
 }
 
-// The int8 prompt tiles against the host's fold of their order (docs/STATUS.md, CUDA int8 tiles of every type on the tensor cores): the sums are exact, so a tile matches the fold bit for bit, a split one part by part.
+// The int8 prompt tiles against the host's fold of their order (docs/STATUS-2026-11.md, CUDA int8 tiles of every type on the tensor cores): the sums are exact, so a tile matches the fold bit for bit, a split one part by part.
 void imma_tile(Backend& g, const backend::DeviceCaps& caps) {
     struct Shape { size_t nin, nout, rows; };
     std::vector<Shape> shapes = {{1024, 3072, 64}, {1024, 3072, 200}, {2048, 1000, 512}};

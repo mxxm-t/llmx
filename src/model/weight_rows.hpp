@@ -46,7 +46,7 @@ inline LookupStorage lookup_storage_of(std::string_view name) {
 // Its hot rows can be held in host memory (hold), or the whole table (hold_all, read_all), where a row is copied from and never read from the file (docs/src/model-weight_rows.md).
 class WeightRows {
 public:
-    // A cold row of a compressed file system costs a record's read and decompression, so a table's rows are read in parallel (docs/STATUS.md, Lookup rows read ahead).
+    // A cold row of a compressed file system costs a record's read and decompression, so a table's rows are read in parallel (docs/STATUS-2026-10.md, Lookup rows read ahead).
     static constexpr size_t kReadThreads = 16;
     // The span each reader reads at a time when read_all takes a whole table into host memory.
     static constexpr size_t kWholeChunk = size_t(8) << 20;

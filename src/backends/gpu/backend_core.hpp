@@ -5763,7 +5763,7 @@ private:
     static constexpr auto with_quarter = [](TwinKernels t, const TwinKernels* q) { t.quarter = q; return t; };
     static constexpr TwinKernels kQ50Twins = with_step(with_quarter(kQ50Base, &kQ50Quarter), kMoeStepUpQ50, kMoeStepDownQ50), kQ51Twins = with_step(with_quarter(kQ51Base, &kQ51Quarter), kMoeStepUpQ51, kMoeStepDownQ51);
     static constexpr TwinKernels kQ40Twins = with_step(with_quarter(kQ40Base, &kQ40Quarter), kMoeStepUpQ40, kMoeStepDownQ40), kQ41Twins = with_step(with_quarter(kQ41Base, &kQ41Quarter), kMoeStepUpQ41, kMoeStepDownQ41);
-    // MXFP4 alone has the thin build, which the narrow tile beat on Q4_K (docs/STATUS.md, DeepSeek-V4.1 ROCm kernels).
+    // MXFP4 alone has the thin build, which the narrow tile beat on Q4_K (docs/STATUS-2026-11.md, DeepSeek-V4.1 ROCm kernels).
     static constexpr TwinKernels kMXFP4Twins = [] { TwinKernels t = kMXFP4Base; t.routed_thin = kRoutedThinMXFP416; t.row_chains = 2; t.ranges = TwinKernels::Ranges::both; return t; }();
     static_assert(kQ6KTwins.tile[1] == kTileQ6K8 && kIQ4NLTwins.routed[1] == kRoutedIQ4NL8 && kIQ4NLTwins.grouped[1][2] == kGroupedIQ4NL8x8 && kIQ4NLTwins.routed_tile[1] == kRoutedTileIQ4NL8 && kIQ4NLTwins.routed_narrow[1] == kRoutedStream16IQ4NL8 && kIQ4NLTwins.routed_mid[1] == kRoutedMidIQ4NL8 && kQ4KTwins.routed_narrow[1] == kRoutedStream16Q4K8 && kQ4KTwins.routed_mid[1] == kRoutedMidQ4K8 && kQ5KTwins.routed_narrow[1] == kRoutedStream16Q5K8 && kQ5KTwins.routed_mid[1] == kRoutedMidQ5K8 && kQ6KTwins.routed_narrow[1] == kRoutedStream16Q6K8 && kQ6KTwins.routed_mid[1] == kRoutedMidQ6K8 && kIQ4NLTwins.routed_stream == kRoutedStreamIQ4NL8 && kMXFP4Twins.routed_stream == kRoutedStreamMXFP48 && kMXFP4Twins.routed_narrow[1] == kRoutedStream16MXFP48 && kMXFP4Twins.routed_mid[1] == kRoutedStream32MXFP48, "a K-type's kernels follow LLMX_KTYPE's order");
     static_assert(kQ41Quarter.two[0][4] == kQuarterQ4116x16 && kQ40Quarter.grouped[0][2] == kQuarterGroupedQ4016x8 && kQ41Twins.tile[1] == kTileQ418 && kQ40Twins.routed_mid[1] == kRoutedMidQ408 && kQ40Twins.routed_narrow[1] == kRoutedStream16Q408 && kQ41Twins.routed_narrow[1] == kRoutedStream16Q418 && kQ41Twins.routed_mid[1] == kRoutedMidQ418 && kQ50Twins.routed_narrow[1] == kRoutedStream16Q508 && kQ50Twins.routed_mid[1] == kRoutedMidQ508 && kQ51Twins.routed_narrow[1] == kRoutedStream16Q518 && kQ51Twins.routed_mid[1] == kRoutedMidQ518, "Q4_0's and Q4_1's kernels follow LLMX_KTYPE's and LLMX_KQUARTER's order");
@@ -7307,7 +7307,7 @@ private:
         for (size_t pi = 0; pi < nproj; ++pi) forget_written(proj[pi].y, proj[pi].nout * nbatch);
     }
     // The columns one row launch takes from column at, n left in the run: past kColumns the half-block build's every chunk in one launch, its chunk the grid's y (kernels/int16.gpu, llmx_q8_0_half8_16y).
-    // A last chunk of 9 to 15 columns goes inside that launch and 1 to 8 keep their narrower build after it (docs/STATUS.md, Dense Q8_0 past 16 columns in one launch).
+    // A last chunk of 9 to 15 columns goes inside that launch and 1 to 8 keep their narrower build after it (docs/STATUS-2026-12.md, Dense Q8_0 past 16 columns in one launch).
     size_t chunk_columns(const TwinKernels& rk, int form, const TwinMap& map, size_t at, size_t n, size_t rows, Ruled& rule) const {
         const size_t wide = n / kColumns * kColumns + (n % kColumns > 8 ? n % kColumns : 0);
         // Q8_0's half-block form alone has the chunked build, and its chunks read one contiguous map.
@@ -8872,7 +8872,7 @@ private:
         void* exec = nullptr;
         size_t launched = 0;   // run_calls_ at its last launch
     };
-    static constexpr size_t kMinRun = 8, kRuns = 64, kSeen = 1024;   // from where a graph launch's fixed cost is repaid (docs/STATUS.md, ROCm kernel arguments in device memory)
+    static constexpr size_t kMinRun = 8, kRuns = 64, kSeen = 1024;   // from where a graph launch's fixed cost is repaid (docs/STATUS-2026-11.md, ROCm kernel arguments in device memory)
     static constexpr size_t kRunBytes = size_t(2) << 20;   // device memory HIP takes an exec, its arguments in a page of their own (measured on an MI50)
     std::list<Run> runs_;   // the most recently launched first
     std::unordered_multimap<uint64_t, typename std::list<Run>::iterator> run_index_;

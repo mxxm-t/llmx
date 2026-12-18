@@ -1299,7 +1299,7 @@ void stale_width_price() {
     require(k == 3 && p.plan_one(r, 3, false) == 3, "4 rows that cost 34.5 ms where they were priced at 39.1 were not taken again in 100 rounds");
 }
 
-// Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
+// Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS-2026-11.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
 // The first pass is not taken and the stall is bounded, so the line keeps a row's cost, and a line clamped at a slope of 0 does not give every request its cap where the table prices the widths.
 void outlier_passes() {
     const double ms[] = {0, 16.07, 22.03, 26.86, 30.19};
@@ -1480,7 +1480,7 @@ void rotation_offset() {
     require(std::fabs(slowest.server_ms(40.0) - 40.0 - host) > 5, "the slowest stage's price left the host's offset too, so the case does not tell the prices apart");
 }
 
-// Production's case (docs/STATUS.md, Draft price at depth): a lone reply verified 22 drafts every pass on two stages, the narrower widths' cells left at old stalls' prices and the plain pass's at an old dear one.
+// Production's case (docs/STATUS-2026-11.md, Draft price at depth): a lone reply verified 22 drafts every pass on two stages, the narrower widths' cells left at old stalls' prices and the plain pass's at an old dear one.
 // Aged cells are priced as widths not measured, the plain width ages so a plain pass measures it again, and an aged cell's price starts again at the lesser of its next two measures, so the depth is the one the stages' costs give.
 void aged_cells() {
     const double host = 1.0;
@@ -1534,7 +1534,7 @@ void aged_cells() {
     require(c[5] == 40 && c[4] == 40 && close_to(c[3], 30 + 20.0 / 3, 1e-9) && c[7] == 40, "a width was read dearer than a fresh wider cell");
 }
 
-// A verify width's first priced measure stalled on every stage, a host cache job running beside it (docs/STATUS.md, Flash-Next serve price lockout).
+// A verify width's first priced measure stalled on every stage, a host cache job running beside it (docs/STATUS-2026-12.md, Flash-Next serve price lockout).
 // Taken alone it priced drafting out until the cell aged, so a cell is priced from the lesser of two measures and drafts resume within a few passes.
 void stalled_first_price() {
     const double host = 1.0;

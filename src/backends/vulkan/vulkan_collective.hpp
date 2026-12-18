@@ -45,7 +45,7 @@ inline size_t VulkanBackend::two_shot_crossover(size_t members) {
     return members < 3 ? SIZE_MAX : 327680;
 }
 
-// The largest sum the tagged route takes: 8192 floats at widths 2 to 4, the size switch frozen on four MI50 (docs/STATUS.md, Vulkan collective route).
+// The largest sum the tagged route takes: 8192 floats at widths 2 to 4, the size switch frozen on four MI50 (docs/STATUS-2026-11.md, Vulkan collective route).
 inline size_t VulkanBackend::tagged_crossover(size_t) { return 8192; }
 
 // One tagged sum's sender on this member (flag_push mode 16 | 8, lag 1) and the gate after it (mode 8, lag 0), which holds the stream until its own receiver acked the epoch.
@@ -1054,7 +1054,7 @@ private:
     std::shared_ptr<VulkanSubmitter> submitter_;        // the group's queue thread, from two members on
     size_t routed_ = 0;                                 // members routed through submitter_, given back on close
 
-    // The tagged route (docs/STATUS.md, Vulkan collective route), empty where tag() found a member without what it needs.
+    // The tagged route (docs/STATUS-2026-11.md, Vulkan collective route), empty where tag() found a member without what it needs.
     struct Run {
         size_t n;
         uint32_t base, epochs;   // the run's sums are epochs base + 1 to base + epochs

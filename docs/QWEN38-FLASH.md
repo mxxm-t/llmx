@@ -101,7 +101,7 @@ The released Qwen4-35B-A3B FP8 Hugging Face directory on two MI50s at `--dtype f
 Qwen4-35B-A3B drafts with the official MTP head as unsloth publishes it, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (Apache-2.0), given as `--drafter FILE` beside the model.
 That file marks token ids 248060 to 248065 control where llmx's conversion marks them user defined, and leaves out `expert_weights_norm` and `ssm.output_gate_activation`; it pairs as published, since the two kinds of special tokenize alike and the joined block runs under the target's configuration ([pair](src/inference-pair.md)).
 The recommended setting is the default, `--draft-max 3`, under which each request's draft length already follows its own acceptance by position and the pass cost (docs/SPECULATIVE.md, section 3).
-For information, on two MI50s at tensor width 2 and `--dtype int8`, greedy over 384 tokens, plain decode reads about 119 tok/s and drafting with this file reads 178.9 tok/s on code at depth 3, 143.6 on chat at depth 2 and 131.4 at depth 3, and 127.2 on prose at depth 2 and 118.7 at depth 3, one prompt each (docs/STATUS.md, Qwen4 MTP update).
+For information, on two MI50s at tensor width 2 and `--dtype int8`, greedy over 384 tokens, plain decode reads about 119 tok/s and drafting with this file reads 178.9 tok/s on code at depth 3, 143.6 on chat at depth 2 and 131.4 at depth 3, and 127.2 on prose at depth 2 and 118.7 at depth 3, one prompt each (docs/STATUS-2026-12.md, Qwen4 MTP update).
 
 The released Qwen4-35B-A3B Q8_0 and Q4_K_M files have 16k depth limits of their own against file-exact HF, checked by `tools/depth_gate.py` ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits); Qwen3.8-Flash-Next keeps the contract of section 6.
 
@@ -234,7 +234,7 @@ Hashing, row layout interpretation and the learned operations stay in the archit
 - `file` reads each pass's rows from the model file on the table's reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped` and direct reads in `direct`. Lookup reads do not use a mapping.
 - `auto` takes `device` where the table fits beside the fitted KV budget, and `file` otherwise.
 - `host` holds the whole table in ordinary host memory, read from the file once at load, and uploads each pass's rows from it as `file` does from the file; `auto` never chooses it.
-  A table registered with the devices and read in place stopped both GPUs for 52.5 s of a 146 s run while the kernel moved its pages, so the table is never registered (docs/STATUS.md, Lookup tables in host memory).
+  A table registered with the devices and read in place stopped both GPUs for 52.5 s of a 146 s run while the kernel moved its pages, so the table is never registered (docs/STATUS-2026-12.md, Lookup tables in host memory).
 
 The loader (`src/inference/load.hpp`) builds a `WeightRows` source over each table's exact file span, and placement (`plan_placement` in `src/model/place.hpp`) chooses each table's storage before the loader reads any whole table.
 A table read from its file is counted in the fit by its host and device row staging alone, and never joins the load's stream or the warming of `mapped`.

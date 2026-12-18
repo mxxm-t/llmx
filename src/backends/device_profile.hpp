@@ -63,15 +63,15 @@ struct DeviceProfile {
     // Row width below which the Q8_0 decode kernel's one-column chunk takes its build of two rows and one step, since a lane of a narrow row has too few blocks to load ahead.
     uint32_t q8_decode_narrow_below = 1024;
     // Output rows of a call from which a wider one-column chunk over 8-bit activations takes the build of two rows and two steps ahead rather than one row and four steps, which gives a call of few rows twice the subgroups.
-    // The Vulkan and ROCm backends both read it; on ROCm the knee measured between 1280 and 2560 rows (docs/STATUS.md, ROCm decode).
+    // The Vulkan and ROCm backends both read it; on ROCm the knee measured between 1280 and 2560 rows (docs/STATUS-2026-11.md, ROCm decode).
     uint32_t q8_decode_two_rows_from = 2560;
-    // Row blocks from which the ROCm Q8_0 decode build of two rows a wave loads four steps ahead rather than two; measured on the MI50 (docs/STATUS.md, ROCm decode steps).
+    // Row blocks from which the ROCm Q8_0 decode build of two rows a wave loads four steps ahead rather than two; measured on the MI50 (docs/STATUS-2026-11.md, ROCm decode steps).
     uint32_t q8_decode_four_steps_from = 256;
     // Output rows below which such a chunk over 16-bit activations takes the build of one row and four steps, and from which it keeps two rows and one step.
     uint32_t q8_decode_one_row_below_16bit = 1024;
-    // Fewest members of a tensor group whose held Q8_0 row launches push their rows to the peers as they finish, leaving the sum its take, or 0 for never; on an MI50 the push lost at two members (docs/STATUS.md, Tile push).
+    // Fewest members of a tensor group whose held Q8_0 row launches push their rows to the peers as they finish, leaving the sum its take, or 0 for never; on an MI50 the push lost at two members (docs/STATUS-2026-11.md, Tile push).
     uint32_t held_push_members = 0;
-    // Fewest rows from which a tensor group of two, four and eight members sums a residual with the next entry norm striped (Collective::sum_norm), or 0 for never (docs/STATUS.md, sums-lossless).
+    // Fewest rows from which a tensor group of two, four and eight members sums a residual with the next entry norm striped (Collective::sum_norm), or 0 for never (docs/STATUS-2026-11.md, Striped sum with the next entry norm).
     uint32_t striped_norm_from[3] = {0, 0, 0};
     // Waves per compute unit a decode row call must launch at four rows a cluster before it takes four (rows_a_cluster).
     // ROCm's two- to sixteen-column builds take it as is (with narrow int8 half-block builds taking row_four_waves_narrow), Vulkan's one-column builds times their kernel's class (docs/VULKAN.md, Kernels).

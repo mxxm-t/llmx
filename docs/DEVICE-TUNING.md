@@ -880,7 +880,7 @@ Each line is the arm, the reason as read at the time, and its numbers; "implemen
 | Member threads with a join at every part (two cards) | 96 joins a token on a loaded host | tw2 tg 21.98/20.75 vs 28.97/31.56 tok/s | inkspd4 a1 |
 | CUDA BF16 prompts, cols8, KT_FULL | | pp512 2988 vs 9379; cols8 912/938 vs 1245/1516 tok/s; no gain | cuda102, cuda121, cuda87kt |
 | route_norm loop rolled (unroll 1 or 4, x re-read for the store, same sums) to cut cold code | the warm loss exceeds the cold gain | route_step_f32 warm 14.4-14.7 to 18.6-19.5 us, after an I-cache thrash 17.0-17.1 to 20.3-21.9 | inkdec5/lr4 |
-| Code prefetch into L2 for the held norm | a 64-byte line a thread up to the end label in the ten held rms_norm builds; a warm norm is slower with it | slower in 18 of 40 cells of the simulated decode, so it is not in the tree (docs/STATUS.md, ROCm held norm code prefetch) | llmx_rms_norm_16 and llmx_rms_norm_32, MI50 ROCm |
+| Code prefetch into L2 for the held norm | a 64-byte line a thread up to the end label in the ten held rms_norm builds; a warm norm is slower with it | slower in 18 of 40 cells of the simulated decode, so it is not in the tree (docs/STATUS-2026-11.md, ROCm held norm code prefetch) | llmx_rms_norm_16 and llmx_rms_norm_32, MI50 ROCm |
 | Code prefetch in every block of the held Q8_0 products | line blockIdx.x + gridDim.x * threadIdx.x over a grid of about 1280 blocks: only thread 0 of the first 131 blocks loads a line, after block 0 has fetched the code on demand, and every block pays the pc, the bound and a volatile load before its first weight load | 27B Q8_0 int8 tw4 78.47-78.48 to 77.58-77.61 tok/s | measured before landing |
 | Walk takers norm the summed row (rms_norm and twin8 folded into the walking held build) | the norm's 20 parts of 256 values become the two taker blocks' shares of 2560, ten dependent load-scale-store rounds a thread, about 10 us against the 4.5 us launch saved; occupancy unchanged (84 against 83 VGPRs), 10 SGPR spills, 4.4 KB more code | 27B Q8_0 int8 tw4 78.21 to 71.59-71.63 tok/s, ids equal; untried: the norm as trailing blocks of the walk grid | measured before landing |
 | Code prefetch into L2 for the pre-expert chain; a warming kernel before it | the code is already in L2 and the cost is the per-CU instruction cache; walk and attention evict between | null in lr3 | inkdec4/lr3 |
@@ -2112,7 +2112,7 @@ A separate replay varied workgroup order at fixed tile width on the real Q8 weig
 
 ## gfx906 kernel set: the Q4_K prompt tile (2026-12-05, perf/qwen4-q4k-hand-tile)
 
-`--kernels tuned` runs `llmx_q4_k_tile8_gfx906` (docs/src/backends-rocm.md) in place of the generic 8-bit Q4_K 64-output and tall tiles on gfx906, one launch a projection with no partials buffer and no reduce kernel.
+By default (`--kernels default`, the branch's `--kernels tuned`), the kernel plan's `prompt_tile` rows run `llmx_q4_k_tile8_gfx906` (docs/src/backends-rocm.md, docs/KERNELS.md) in place of the generic 8-bit Q4_K 64-output and tall tiles on gfx906, one launch a projection with no partials buffer and no reduce kernel.
 It takes only a call the generic tile runs unsplit and covers the whole inner dimension, folding its sums into the output once, so its bits are the generic tile's; a split call runs the generic split.
 Split calls were taken at first, the kernel counting a part in blocks and adding it to the total every second block, but a device trace of Qwen3.8-Flash-Next at int8 on two MI50s (pp2048, 1024 rows a call, one device) showed the split classes losing in the model.
 Per class, generic against the hand tile: 8192 outputs 276.6 against 218.2 us (0.79x), 2048 outputs 330.7 against 310.7 us (0.94x) and 4096 outputs 740 against 724 us (0.98x) unsplit, while the 256-output calls, split 4 to 15 ways, took about 114 ms with their reduce against 176 ms, and the 64-output calls (8 parts) 23.1 against 90.5 us.
@@ -2286,7 +2286,7 @@ The encode rows of B are bit-identical to A for all three images (host load 20 t
 | 800x600, 300 | 185.2 | 173.9 | 196.7 | 0.88 |
 | 1080p, 1296 | 1080.3 | 866.7 | 959.0 | 0.90 |
 
-| `route_bf16` (`llmx_moe_step_route_j4_bf16` over a BF16 copy, `docs/src/backends-gpu.md`, BF16 route copy) | one row, width 2048, 256 outputs: a decode row's F32 router and its row gate, both BF16-exact | `llmx_moe_step_route_j4` | gfx906: 17.44 to 14.88 us a launch alone; in the model 17.61 us a call (main) and 17.49 (layout control) to 15.67 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, `bench --profile` tg8 over 4 rounds in a Latin square, device time a token 10131.7 (main) and 10036.0 (control) to 9951.4 us, tg8 125.74 and 125.27 to 128.66 tok/s, pp512 level, greedy ids identical (`docs/STATUS.md`, Qwen4 router reads a BF16 copy) |
+| `route_bf16` (`llmx_moe_step_route_j4_bf16` over a BF16 copy, `docs/src/backends-gpu.md`, BF16 route copy) | one row, width 2048, 256 outputs: a decode row's F32 router and its row gate, both BF16-exact | `llmx_moe_step_route_j4` | gfx906: 17.44 to 14.88 us a launch alone; in the model 17.61 us a call (main) and 17.49 (layout control) to 15.67 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, `bench --profile` tg8 over 4 rounds in a Latin square, device time a token 10131.7 (main) and 10036.0 (control) to 9951.4 us, tg8 125.74 and 125.27 to 128.66 tok/s, pp512 level, greedy ids identical (`docs/STATUS-2026-12.md`, Qwen4 router reads a BF16 copy) |
 
 ## F8_E4M3 decode columns on CUDA: compiled code (2026-12-10, perf/cuda-f8-columns on ec49c9239)
 
@@ -2339,7 +2339,7 @@ Windows has no dma-buf or sync files, so the group's exchange is host memory bot
 - **Fences:** a sum through the shared D3D12 fences, the producer's submission signalling and the peer's next one waiting, took about 107 us; a submission alone took 85 to 109 us, so a gate made of one submission per dispatch costs as much as the fence it would replace.
 - **What works:** each card spins on uncached host-visible memory of its own driver, and the peer writes into it through an import of that mapping, which the peer's stores reach while the receiver's dispatch polls.
   The receiver runs in the member's main stream after the push and its barrier, so a decode pass of Qwen3-8B makes all its sums by the gate (`group sums: tagged 9344, fenced 0` over 128 tokens) with greedy ids equal to the fenced group's, one card's and the CPU's on both files.
-  The timing of the gate against the fenced group and the layer split is not recorded yet (docs/STATUS.md, Vulkan tensor group on Windows).
+  The timing of the gate against the fenced group and the layer split is not recorded yet (docs/STATUS-2026-12.md, Vulkan tensor group on Windows).
 - **The bound:** the driver resets a device whose dispatch runs past 2 seconds, so the receiver gives up after half a second; an aborted batch in `backend-vulkan --collective` ended after 0.50 s and the sums after it were exact by fences.
 
 Routes that did not work:
@@ -2365,7 +2365,7 @@ p50 us a launch at 4 streams of 2560 and low rank 320, bits equal:
 The plan's target of 45 us for 4 rows is not met: 51.41 us measured.
 A first build with a runtime stream count in the mix loop lost at one row (31.50 us), and a build holding 3 up rows a thread spilled 13 to 17 vector registers with 56 to 72 bytes of scratch; 2 held up rows removed both.
 On gfx906 the builds keep 16 and 14 scalar registers in vector lanes (110 and 114 VGPRs, no scratch) and on gfx942 9 and 8 (111 and 115 VGPRs), not yet removed.
-In the model, Qwen3.8-Flash-Next UD-Q4_K_XL on four MI50s at int8 and tensor width 2, serving 4 requests decodes at 243.75 tok/s against main's 237.15 (+2.8%) and a layout control's 239.15 (+1.9%), median of 3 rotated rounds; one request is level (`docs/STATUS.md`, Multi-row hyper-connection entry).
+In the model, Qwen3.8-Flash-Next UD-Q4_K_XL on four MI50s at int8 and tensor width 2, serving 4 requests decodes at 243.75 tok/s against main's 237.15 (+2.8%) and a layout control's 239.15 (+1.9%), median of 3 rotated rounds; one request is level (`docs/STATUS-2026-12.md`, Multi-row hyper-connection entry).
 
 ## Fused mHC pre step on MI50s: no model gain (2026-12-12, perf/hc-pre-fused on 55ef9fc28, not landed)
 
@@ -3176,7 +3176,7 @@ On one MI50 at the model's tensor-width-2 shape (12 query heads over 4 kv heads,
 
 Reading and writing the output in 16-byte words at each fold and at the final division is the one exact gain, about a fifth to a third of the loss, and it is the change kept; skipping the rescale while a block's maximum is -inf gains nothing.
 The inexact arms bound the rest: not reading the output saves 5% at 16384 and folding once at the end 9.2%, so most of what remains is the fold itself and the rescales after each block restarts at -inf, which the order of operations fixes and the frozen bound forbids changing (the pre-988 order fails `backend-rocm` inkling2 at 374.76 ulps, bound 256).
-Rebased on PR 1317 (e48719a8b), where both tiles build this body, the change reads Inkling-2-Mini's 16384-token prompt 0.83% faster on two MI50s at tensor width 2 (1716.6 against 1702.4 tok/s, control -0.05%, 6 rotated rounds) and its 512-token prompt 0.34% faster (1664.2 against 1658.6, control +0.04%), every round of the change above every round of the base and the control; an earlier round on main 72669f0f1 gave +0.65% and +0.24% (docs/STATUS.md, Exact recovery of PR 988's rel-tile fold cost).
+Rebased on PR 1317 (e48719a8b), where both tiles build this body, the change reads Inkling-2-Mini's 16384-token prompt 0.83% faster on two MI50s at tensor width 2 (1716.6 against 1702.4 tok/s, control -0.05%, 6 rotated rounds) and its 512-token prompt 0.34% faster (1664.2 against 1658.6, control +0.04%), every round of the change above every round of the base and the control; an earlier round on main 72669f0f1 gave +0.65% and +0.24% (docs/STATUS-2026-12.md, Exact recovery of PR 988's rel-tile fold cost).
 
 ## Vulkan's fused routed step against its unfused twin (2026-12-16, kplan/vulkan-step at 12529f0b7 on 441af4713)
 

@@ -180,7 +180,7 @@ __device__ __forceinline__ void rms_norm_held(float* __restrict__ dst, const flo
     const float rr = norm_scale(lds, n, eps);
     float* y = dst + r * stride;
     // blockIdx.y's share of the row (part 0 in a mix build, whose blockIdx.y is its item), read here rather than held from the start, in whole twin blocks: every part sums the whole row the same way and writes only its share.
-    // The part count is an argument rather than gridDim.y, which would read a hidden kernel argument and measured 1.4 to 2.9 us a call on an MI50 (docs/STATUS.md, Held norm rows in parts).
+    // The part count is an argument rather than gridDim.y, which would read a hidden kernel argument and measured 1.4 to 2.9 us a call on an MI50 (docs/STATUS-2026-11.md, Held norm rows in parts).
     const int chunk = (int)(((unsigned)(n + 31) / 32 + parts - 1) / parts) * 32, lo = chunk * (MIX ? 0 : (int)blockIdx.y), hi = min(n, lo + chunk);
 #pragma unroll
     for (int j = 0; j < J; ++j) {

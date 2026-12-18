@@ -1969,7 +1969,7 @@ struct Bits {
                 const std::string what = "a Q8_0 int8 decode call of " + std::to_string(cols) + " columns, " + std::to_string(n) + " outputs";
                 std::string ran;
                 for (const auto& [k, v] : call(n, cols, what)) ran += k;
-                // 9 and 10 columns take the 11-column build (docs/STATUS.md, ROCm wide decode columns).
+                // 9 and 10 columns take the 11-column build (docs/STATUS-2026-11.md, ROCm wide decode columns).
                 const size_t build = cols <= 2 ? 2 : cols <= 4 ? 4 : cols <= 8 ? 8 : std::max<size_t>(cols, 11);
                 const bool four = build == 2 || build == 4 || build == 8 || build == 16;
                 const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four ? (build <= 4 ? r4_narrow : r4) : "");

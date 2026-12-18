@@ -196,7 +196,7 @@ __device__ __forceinline__ int plane_dot(int w0, int w1, const XPlanes& p) {
 #endif
 
 // A wave computes R output rows for up to C generated rows: four lanes a block, eight values each, each lane's part scaled into F32 in block order and folded by wave_sums, the bits of one shuffle tree whatever C and R.
-// With R rows each twin load serves every row and a row keeps its lanes and its order, so it has the bits of the one-row build (docs/STATUS.md, ROCm F16 decode rows).
+// With R rows each twin load serves every row and a row keeps its lanes and its order, so it has the bits of the one-row build (docs/STATUS-2026-11.md, ROCm F16 decode rows).
 template <int C, typename QT, int R, int G, typename M = Cols, bool Split = false>
 __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}, unsigned long long block = 0) {
 #if defined(__gfx906__) && defined(LLMX_DOT16)
@@ -207,7 +207,7 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
     // rows_build checks that the column group fits in the buffer offsets.
     const int lanes = warpSize, lane = threadIdx.x % lanes;
     const unsigned long long blocks = nin / 32, waves = (unsigned long long)gridDim.x * (kThreads / lanes);
-    // A wave takes rows o, o + R * waves, ...: the host launches a wave for R rows, and this loop form measured four times faster than an early return on rows of 2048 and 4096 (docs/STATUS.md, ROCm step 3).
+    // A wave takes rows o, o + R * waves, ...: the host launches a wave for R rows, and this loop form measured four times faster than an early return on rows of 2048 and 4096 (docs/STATUS-2026-10.md, ROCm step 3).
     for (unsigned long long o = R * ((Split ? block : (unsigned long long)blockIdx.x) * (kThreads / lanes) + threadIdx.x / lanes); o < rc.total; o += R * waves) {
         Row r[R];
 #pragma unroll
@@ -274,7 +274,7 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
 #pragma unroll
                 for (int c = 0; c < G; ++c) {
                     // A build wider than its group takes one 32-bit lane offset for every column, where a pointer a column held it to one wave a SIMD.
-                    // The narrower builds measured faster with a pointer a column (docs/STATUS.md, ROCm wide decode rows).
+                    // The narrower builds measured faster with a pointer a column (docs/STATUS-2026-11.md, ROCm wide decode rows).
                     const unsigned long long col = m.x(g + c < ncols ? g + c : 0) * blocks;
                     if constexpr (adjacent) {
                         float scale[1];
@@ -486,7 +486,7 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
             // The lane's bytes start sh bytes into word wi and its weights s0 bytes in, 4 meaning the next word.
             // The even lane's fifth word lies inside its block and the odd lane's, read only where its bytes do not start on a word, inside the block after it.
             const unsigned at = b * kQ8, start = at + 18 * hl, sh = start & 2, wi = start >> 2, s0 = sh + 2 * (1 - hl);
-            // Columns in groups of G: the first group's twin loads issue before the weights' and each group's before its products (docs/STATUS.md, ROCm wide decode rows).
+            // Columns in groups of G: the first group's twin loads issue before the weights' and each group's before its products (docs/STATUS-2026-11.md, ROCm wide decode rows).
             // Up to 8 columns, two buffers of a group's twin: group g + G's loads issue before group g's products, so it arrives under them; a wider build loads each group as it starts, which holds its registers to one group's twin.
             constexpr bool ahead = C <= 8;
             int4 xq[ahead ? 2 : 1][G];
@@ -638,7 +638,7 @@ __device__ inline float held_dot(const HeldLoads<NS>& l, const int4* sq, const f
 }
 
 // One row a wave, a row of at most NS spans of blocks: all of its steps' loads issue before any product, in one pass, so it gives the one-row build's bits.
-// A wave whose lanes all take the row's steps together measured 3 to 15 percent faster than the builds it replaces on an MI50 (docs/STATUS.md, Held one-column Q8_0 rows).
+// A wave whose lanes all take the row's steps together measured 3 to 15 percent faster than the builds it replaces on an MI50 (docs/STATUS-2026-11.md, Held one-column Q8_0 rows).
 template <int NS>
 __device__ void q8_0_half_held(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add, unsigned bx) {
     const int lanes = warpSize, lane = threadIdx.x % lanes;
@@ -768,7 +768,7 @@ __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const fl
 }
 
 // The one-row build of a row of at most 16 blocks on a 64-lane wave, each half of the wave a row: a lane holds one block, as the 32-lane tree's lanes do, whose first level adds the idle half's +0, so it gives the one-row build's bits.
-// A lane's loads issue together and its products follow without a step loop, which measured 30 percent faster than the stepped build at Flash-Next's HC up rows (docs/STATUS.md, ROCm decode loop).
+// A lane's loads issue together and its products follow without a step loop, which measured 30 percent faster than the stepped build at Flash-Next's HC up rows (docs/STATUS-2026-11.md, ROCm decode loop).
 __device__ void q8_0_half_pair(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add) {
     const int lane = threadIdx.x % 64, half = lane / 32, sl = lane % 32;
     const unsigned blocks = (unsigned)(nin / 32), hl = sl & 1, bd = sl >> 1;
@@ -3200,7 +3200,7 @@ LLMX_KVEC {
     // The tensor-core builds keep k_term for the zero-min types this body still runs there (IQ2_XS, IQ2_S, IQ1_M and NVFP4), so their bits stay put.
     constexpr bool EB = sizeof(QT) == 1 && (KRaw<KT>::offset != 0 || __is_same(KT, rq::IQ4_NL) || (KZeroMin<KT>::value && !GPU_IMMA8));
     // The staged words part-major, a thread part's WORDS / 4 rows of every step together and the parts PAD words apart, so a store's four parts fall in different banks and a part's rows stay whole rows apart.
-    // PAD is 8 where three blocks still fit a compute unit's 64 KB in 512-byte units with it, as the tile's occupancy needs (docs/STATUS.md, Prompt K tile staging 3), else 0; STAGED counts the arrays the tile reads.
+    // PAD is 8 where three blocks still fit a compute unit's 64 KB in 512-byte units with it, as the tile's occupancy needs (docs/STATUS-2026-11.md, Prompt K tile staging 3), else 0; STAGED counts the arrays the tile reads.
     constexpr bool MIN_READ = !(EB || KNoMin<KT>::value || KRaw<KT>::offset), XH_READ = KRaw<KT>::offset || MIN_READ;
     constexpr int NP = WORDS / 4, STAGED = 4 * (STEP * WORDS * (OUTS + ROWS) + STEP * H * OUTS * (MIN_READ ? 2 : 1) + STEP * ROWS + (XH_READ ? STEP * H * ROWS : 0));
     constexpr int PART_PAD = 8, PAD = (STAGED + 2 * 3 * PART_PAD * 4 + 511) / 512 * 512 * 3 <= 65536 ? PART_PAD : 0;
@@ -3227,7 +3227,7 @@ LLMX_KVEC {
     for (int i = 0; i < TO; ++i)
         for (int j = 0; j < TJ; ++j) acc[i][j] = 0.0f;
     // Weight row wr's sub-block takes four threads, part ws each; the twin's row r four threads, a quarter of a block each.
-    // A row's four lanes read its step's sub-blocks side by side, so a warp's load touches 8 rows rather than 32 (docs/STATUS.md, CUDA prompt gap).
+    // A row's four lanes read its step's sub-blocks side by side, so a warp's load touches 8 rows rather than 32 (docs/STATUS-2026-11.md, CUDA prompt gap).
     const int r = t / 4, seg = t % 4, wr = t / 4, ws = t % 4;
     const unsigned long long o = o0 + wr, b = b0 + r;
     const unsigned xr = ROUTED ? (b < nrows ? (unsigned)(ent[b] / tg.per) : 0u) : (unsigned)r;   // the twin row this thread stages
@@ -4249,7 +4249,7 @@ LLMX_HALF(llmx_q8_0_half8_15, 15, 2, 4)
 LLMX_HALF(llmx_q8_0_half8_16, 16, 2, 4)
 // Four rows a wave halve the twin loads a weight row takes, measured faster once the call gives row_four_waves_per_cu waves a compute unit (docs/STATUS.md, dense Q8_0 at 16 columns).
 LLMX_HALF(llmx_q8_0_half8_16_r4, 16, 4, 4)
-// A call past 16 columns in one launch, blockIdx.y its 16-column chunk, each chunk the 16-column build's body and so its bits; the last chunk may hold 9 to 15 columns (docs/STATUS.md, Dense Q8_0 past 16 columns in one launch).
+// A call past 16 columns in one launch, blockIdx.y its 16-column chunk, each chunk the 16-column build's body and so its bits; the last chunk may hold 9 to 15 columns (docs/STATUS-2026-12.md, Dense Q8_0 past 16 columns in one launch).
 // The chunk is the column map's first column, so the call's pointers stay the kernel's arguments: a CUDA target reads those from constant memory, where a pointer moved to the chunk holds registers through the block loop.
 struct ChunkCols {
     unsigned at;
@@ -4751,7 +4751,7 @@ LLMX_GROUPED(llmx_q8_0_routed_half8_g8, signed char, 8, q8_0_rows_half<8, 2, 4, 
     LLMX_KTILE_ROUTED(llmx_##t##_routed_mid16, KT, short, kMidRows)                                    \
     LLMX_MID8_##form(t, KT)
 // A type's 8-bit groups of 9 to 16 entries in the stream at 16 rows, and of 17 to 32 in the mid tile, or, for MXFP4 (form streams), in the stream at 32 rows.
-// The narrow tiles ran a layer's routed products 3 to 13 percent slower at 256 rows on every type, and the mid tile only MXFP4's (docs/STATUS.md, Routed prompt streams by type).
+// The narrow tiles ran a layer's routed products 3 to 13 percent slower at 256 rows on every type, and the mid tile only MXFP4's (docs/STATUS-2026-11.md, Routed prompt streams by type).
 #define LLMX_MID8_tiles(t, KT) LLMX_KTILE_ROUTED(llmx_##t##_routed_mid8, KT, signed char, kMidRows)
 #define LLMX_NARROW8(t, KT) \
     extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_##t##_routed_stream16_8(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) { routed_stream<KT, kStreamRows, kNarrowRows>(c, g, q, dx); }

@@ -103,7 +103,7 @@ struct DeviceBudget {
 };
 
 // The layers a stage round takes at least: for one sequence alone with every crossing served on the devices, a device running k layers takes them in max(1, k / kRunLayers) runs (split_layers, docs/MULTI-DEVICE.md).
-// The landing timing round set it, at four rounds a device of 16 layers (docs/STATUS.md, Stage rounds).
+// The landing timing round set it, at four rounds a device of 16 layers (docs/STATUS-2026-12.md, Stage rounds).
 inline constexpr int kRunLayers = 4;
 
 // The most layers a stage may run and still keep the pace of a split whose busiest stage runs `balanced`: one layer more, or 5% more where that is more, the fit's measured residual (docs/MULTI-DEVICE.md, Placement and balance).

@@ -22,7 +22,7 @@ A direct reader reads straight into the table's pages, each part into a region w
 A whole table counts its bytes and two granules of alignment slack; it has no windows.
 From then on every row is copied from memory and none read from the file, and a `start` before it throws.
 A `start` whose distinct rows come to at most `kInlineBytes` (64 KiB), a decode step's few rows, copies them on the calling thread with no task and no readers, which on a loaded host cost more than the copy; a larger read, a prompt chunk's, is dealt to the readers as a file table's is.
-The memory is never registered with a device: a host table registered with the devices let the kernel's page moves stop them (docs/STATUS.md, Lookup tables in host memory).
+The memory is never registered with a device: a host table registered with the devices let the kernel's page moves stop them (docs/STATUS-2026-12.md, Lookup tables in host memory).
 
 A read is `start` then `finish`, which a stage calls apart, across the layers before the one that uses the rows.
 `start` validates the request before changing output, sorts and deduplicates row IDs with packed 64-bit `(row_id, pos)` keys, and reads contiguous runs together.

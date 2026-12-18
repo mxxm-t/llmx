@@ -237,7 +237,7 @@ How `auto` chooses, and what each storage costs, is in [CLI](CLI.md#bounded-look
 
 ## Kernels: `--kernels`
 
-On an MI50 llmx runs its own kernels for some weight types, which give the same bits as the generic kernels every device has.
+On a GPU llmx runs faster kernels for many shapes, listed in [KERNELS](KERNELS.md) for ROCm and CUDA, which give the same bits as the generic kernels every card has.
 `--kernels generic` runs the generic ones, to check a problem against the reference:
 
 ```sh

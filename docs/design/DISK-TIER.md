@@ -197,7 +197,7 @@ A claim whose header was written but did not reach the disk keeps the entry and 
 Reads and writes of entries keep the tier's ordinary rule, a failed one dropping the entry (Disk eviction and room, above).
 
 **What it costs.** A proved conversation reads its files once and computes two stretches, its first block and the rows from its fork point to its end, so a conversation of two turns and more comes back in about the time of its last turn.
-Measured on Qwen3.8-27B Q8_0 over a tensor group of two MI50s with the embedded drafter, a chat of 29465 tokens in its fourth turn after a restart: 4.0 to 4.8 s to the first token read back by the build that wrote it, 5.4 to 5.6 s proved by another build, 31 of its 32 files claimed, and 93.9 s read again by that build without the flag (`docs/STATUS.md`, Another build's entries adopted and proved).
+Measured on Qwen3.8-27B Q8_0 over a tensor group of two MI50s with the embedded drafter, a chat of 29465 tokens in its fourth turn after a restart: 4.0 to 4.8 s to the first token read back by the build that wrote it, 5.4 to 5.6 s proved by another build, 31 of its 32 files claimed, and 93.9 s read again by that build without the flag (`docs/STATUS-2026-10.md`, Another build's entries adopted and proved).
 A build whose numerics did change costs each first conversation about twice a recompute, once: the proof's rows, then the history from the start; the deletion of that build's other files spares the rest.
 `reuse.disk.now.unproved` in `/v1/health` counts the unproved files, and `reuse.disk.since_start.proved` and `disproved` the files proofs claimed and deleted.
 

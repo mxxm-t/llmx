@@ -149,9 +149,9 @@ __device__ inline float wave_sum(float v, int from = warpSize / 2) {
 }
 
 // The one-column build of the half-block kernel: NS steps of a lane's loads for each of R rows issued before any of their products, then each step's products in block order, as the other builds sum.
-// The scheduling barrier keeps the loads together (docs/STATUS.md, ROCm decode rows); TAIL skips a step past the row in its loads and its products alike, so a lane's blocks keep their order.
+// The scheduling barrier keeps the loads together (docs/STATUS-2026-10.md, ROCm decode rows); TAIL skips a step past the row in its loads and its products alike, so a lane's blocks keep their order.
 constexpr int kSteps = 4;
-// The steps of the builds for a row under two spans of blocks (64 on a 64-lane wave): such a row cannot fill a second step a load, and each step held costs registers, 71 against 39 at one row (docs/STATUS.md, ROCm decode steps).
+// The steps of the builds for a row under two spans of blocks (64 on a 64-lane wave): such a row cannot fill a second step a load, and each step held costs registers, 71 against 39 at one row (docs/STATUS-2026-11.md, ROCm decode steps).
 constexpr int kNarrowSteps = 1;
 template <int NS, int R, bool TAIL = false, class QT = signed char>
 __device__ inline void half_steps(const unsigned* const (&w)[R], const signed char* q, const float* dx, unsigned& b, unsigned blocks, unsigned hl, float (&acc)[R]) {

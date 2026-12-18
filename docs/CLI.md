@@ -1102,7 +1102,7 @@ A draft model beside the model (`--drafter`) keeps its own.
 
 `--kernels default|generic`: by default each device runs the faster kernels of the kernel plan's rows that give the generic kernels' bits (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels for every call no row holds ([KERNELS](KERNELS.md)).
 `generic` runs the generic kernels and the file's weight layouts on every device, the reference.
-Both give the same bits; a fallback other than a shape the set leaves to the generic kernels is reported once on stderr (`docs/src/backends-rocm.md`).
+Both give the same bits; a fallback, a call a row would take and cannot, is counted in the `matrix-paths` record and reported once a kind on stderr, save `look_miss` and `pair_group`, which are counted silently (`docs/src/backends-gpu.md`, Kernel selection).
 
 `--numerics exact|relaxed` (default `exact`): `exact` keeps the reference sum order bit for bit on every model.
 `relaxed` enables reordered prompt tiles, each with its own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80).

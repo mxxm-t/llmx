@@ -4695,7 +4695,7 @@ void argmax_rates(Backend& g) {
     std::fflush(stdout);
 }
 
-// The per-row attention's bits on gfx906 after 100 and 3000 tokens, one split and several, pinned so a build that sums in another order fails here (docs/STATUS.md, ROCm block-major twin).
+// The per-row attention's bits on gfx906 after 100 and 3000 tokens, one split and several, pinned so a build that sums in another order fails here (docs/STATUS-2026-11.md, ROCm block-major twin).
 void vec_bits(Backend& g) {
     const int n_head = 8, n_head_kv = 2, head_dim = 128;
     const size_t qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim, rows = 3;

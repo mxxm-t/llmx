@@ -159,7 +159,7 @@ In Docker, `--device /dev/dri` passes every card; to give a container one card, 
 | `--device D` | `cpu` | Run on a GPU: `vulkan:0`, `rocm:0`, `cuda:0`; a comma-separated list splits the model over several ([Several GPUs](SEVERAL-GPUS.md)). |
 | `--dtype T` | `auto` | Trade exactness for speed, such as `int8` on an MI50 ([PRECISION](PRECISION.md)). |
 | `--kv-tokens N` | the model's context | Leave GPU memory free: the conversation memory is backed at load. |
-| `--kernels generic` | `default` | Check a result against the generic kernels, which every card runs; `default` takes a card's own kernel set where it has one, with the same bits. |
+| `--kernels generic` | `default` | Check a result against the generic kernels, which every card runs; `default` takes the faster kernels a card has for many shapes, with the same bits ([KERNELS](KERNELS.md)). |
 | `--verbose` | off | See the load, the passes and the kernel paths. |
 
 On a GPU `--threads` does nothing, unless the experts of a mixture-of-experts model run on the CPU beside it ([MoE offload](EXPERT-OFFLOAD.md)).

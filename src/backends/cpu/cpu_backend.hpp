@@ -782,127 +782,127 @@ public:
 
     // Rows fused per activation load: the width dot_f32_x4 handles.
     static constexpr int DOT_ROWS = 4;
+    // Values a four-row dot's lane chains run before they restart, their partials added to per-lane totals: one chain over a whole row of 20480 loses about five times what segments of 512 do (docs/src/backends-cpu.md).
+    static constexpr size_t DOT_SEGMENT = 512;
+
+    // A segment's accumulator added to its eight lane totals at t.
+    static void add_lane(float* t, __m256 acc) { _mm256_store_ps(t, _mm256_add_ps(_mm256_load_ps(t), acc)); }
+    // The last segment's accumulator added to its lane totals at t in a register and its eight lanes added in order through shuffles, so no accumulator is stored and read back.
+    // Then the tail from i in explicit FMAs, so a column rounds alike in every four-row dot whatever the compiler contracts.
+    static float total_then_tail(const float* t, __m256 acc, const float* row, const float* x, size_t i, size_t n) {
+        acc = _mm256_add_ps(_mm256_load_ps(t), acc);
+        const __m128 lo = _mm256_castps256_ps128(acc);
+        const __m128 hi = _mm256_extractf128_ps(acc, 1);
+        float v = _mm_cvtss_f32(lo);
+        v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(1, 1, 1, 1)));
+        v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(2, 2, 2, 2)));
+        v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(3, 3, 3, 3)));
+        v += _mm_cvtss_f32(hi);
+        v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(1, 1, 1, 1)));
+        v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(2, 2, 2, 2)));
+        v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(3, 3, 3, 3)));
+        for (size_t j = i; j < n; ++j) v = std::fma(row[j], x[j], v);
+        return v;
+    }
 
     // Four rows against three columns reuse seven loads across twelve FMAs, with twelve accumulators and three activation registers.
     static void dot_f32_x4x3(const float* r, size_t stride,
                              const float* xa, const float* xb, const float* xc,
                              size_t n, float* outa, float* outb, float* outc) {
-        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
-        __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
-        __m256 b0 = _mm256_setzero_ps(), b1 = _mm256_setzero_ps();
-        __m256 b2 = _mm256_setzero_ps(), b3 = _mm256_setzero_ps();
-        __m256 c0 = _mm256_setzero_ps(), c1 = _mm256_setzero_ps();
-        __m256 c2 = _mm256_setzero_ps(), c3 = _mm256_setzero_ps();
         const float* r0 = r;
         const float* r1 = r + stride;
         const float* r2 = r + 2 * stride;
         const float* r3 = r + 3 * stride;
+        alignas(32) float t[12 * 8] = {};
+        const size_t whole = n / 8 * 8;
         size_t i = 0;
-        for (; i + 8 <= n; i += 8) {
-            const __m256 xv = _mm256_loadu_ps(xa + i);
-            const __m256 yv = _mm256_loadu_ps(xb + i);
-            const __m256 zv = _mm256_loadu_ps(xc + i);
-            __m256 w = _mm256_loadu_ps(r0 + i);
-            a0 = _mm256_fmadd_ps(w, xv, a0); b0 = _mm256_fmadd_ps(w, yv, b0); c0 = _mm256_fmadd_ps(w, zv, c0);
-            w = _mm256_loadu_ps(r1 + i);
-            a1 = _mm256_fmadd_ps(w, xv, a1); b1 = _mm256_fmadd_ps(w, yv, b1); c1 = _mm256_fmadd_ps(w, zv, c1);
-            w = _mm256_loadu_ps(r2 + i);
-            a2 = _mm256_fmadd_ps(w, xv, a2); b2 = _mm256_fmadd_ps(w, yv, b2); c2 = _mm256_fmadd_ps(w, zv, c2);
-            w = _mm256_loadu_ps(r3 + i);
-            a3 = _mm256_fmadd_ps(w, xv, a3); b3 = _mm256_fmadd_ps(w, yv, b3); c3 = _mm256_fmadd_ps(w, zv, c3);
+        __m256 a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3;
+        for (;;) {
+            a0 = a1 = a2 = a3 = b0 = b1 = b2 = b3 = c0 = c1 = c2 = c3 = _mm256_setzero_ps();
+            for (const size_t end = std::min(whole, i + DOT_SEGMENT); i < end; i += 8) {
+                const __m256 xv = _mm256_loadu_ps(xa + i);
+                const __m256 yv = _mm256_loadu_ps(xb + i);
+                const __m256 zv = _mm256_loadu_ps(xc + i);
+                __m256 w = _mm256_loadu_ps(r0 + i);
+                a0 = _mm256_fmadd_ps(w, xv, a0); b0 = _mm256_fmadd_ps(w, yv, b0); c0 = _mm256_fmadd_ps(w, zv, c0);
+                w = _mm256_loadu_ps(r1 + i);
+                a1 = _mm256_fmadd_ps(w, xv, a1); b1 = _mm256_fmadd_ps(w, yv, b1); c1 = _mm256_fmadd_ps(w, zv, c1);
+                w = _mm256_loadu_ps(r2 + i);
+                a2 = _mm256_fmadd_ps(w, xv, a2); b2 = _mm256_fmadd_ps(w, yv, b2); c2 = _mm256_fmadd_ps(w, zv, c2);
+                w = _mm256_loadu_ps(r3 + i);
+                a3 = _mm256_fmadd_ps(w, xv, a3); b3 = _mm256_fmadd_ps(w, yv, b3); c3 = _mm256_fmadd_ps(w, zv, c3);
+            }
+            if (i == whole) break;
+            add_lane(t + 0, a0); add_lane(t + 8, a1); add_lane(t + 16, a2); add_lane(t + 24, a3); add_lane(t + 32, b0); add_lane(t + 40, b1); add_lane(t + 48, b2); add_lane(t + 56, b3); add_lane(t + 64, c0); add_lane(t + 72, c1); add_lane(t + 80, c2); add_lane(t + 88, c3);
         }
-        // Keep lane order without making every accumulator addressable on the stack.
-        const auto finish = [&](const __m256 acc, const float* row, const float* x) {
-            const __m128 lo = _mm256_castps256_ps128(acc);
-            const __m128 hi = _mm256_extractf128_ps(acc, 1);
-            float v = _mm_cvtss_f32(lo);
-            v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(1, 1, 1, 1)));
-            v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(2, 2, 2, 2)));
-            v += _mm_cvtss_f32(_mm_shuffle_ps(lo, lo, _MM_SHUFFLE(3, 3, 3, 3)));
-            v += _mm_cvtss_f32(hi);
-            v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(1, 1, 1, 1)));
-            v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(2, 2, 2, 2)));
-            v += _mm_cvtss_f32(_mm_shuffle_ps(hi, hi, _MM_SHUFFLE(3, 3, 3, 3)));
-            // Explicit FMAs, as in the two- and one-column dots, so a column rounds alike in all three whatever the compiler contracts.
-            for (size_t j = i; j < n; ++j) v = std::fma(row[j], x[j], v);
-            return v;
-        };
-        outa[0] = finish(a0, r0, xa);
-        outa[1] = finish(a1, r1, xa);
-        outa[2] = finish(a2, r2, xa);
-        outa[3] = finish(a3, r3, xa);
-        outb[0] = finish(b0, r0, xb);
-        outb[1] = finish(b1, r1, xb);
-        outb[2] = finish(b2, r2, xb);
-        outb[3] = finish(b3, r3, xb);
-        outc[0] = finish(c0, r0, xc);
-        outc[1] = finish(c1, r1, xc);
-        outc[2] = finish(c2, r2, xc);
-        outc[3] = finish(c3, r3, xc);
+        outa[0] = total_then_tail(t, a0, r0, xa, i, n); outa[1] = total_then_tail(t + 8, a1, r1, xa, i, n);
+        outa[2] = total_then_tail(t + 16, a2, r2, xa, i, n); outa[3] = total_then_tail(t + 24, a3, r3, xa, i, n);
+        outb[0] = total_then_tail(t + 32, b0, r0, xb, i, n); outb[1] = total_then_tail(t + 40, b1, r1, xb, i, n);
+        outb[2] = total_then_tail(t + 48, b2, r2, xb, i, n); outb[3] = total_then_tail(t + 56, b3, r3, xb, i, n);
+        outc[0] = total_then_tail(t + 64, c0, r0, xc, i, n); outc[1] = total_then_tail(t + 72, c1, r1, xc, i, n);
+        outc[2] = total_then_tail(t + 80, c2, r2, xc, i, n); outc[3] = total_then_tail(t + 88, c3, r3, xc, i, n);
     }
 
     // Four rows against two columns reuse six loads across eight FMAs, with eight accumulators and two activation registers.
     static void dot_f32_x4x2(const float* r, size_t stride,
                              const float* xa, const float* xb, size_t n,
                              float* outa, float* outb) {
-        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
-        __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
-        __m256 b0 = _mm256_setzero_ps(), b1 = _mm256_setzero_ps();
-        __m256 b2 = _mm256_setzero_ps(), b3 = _mm256_setzero_ps();
         const float* r0 = r;
         const float* r1 = r + stride;
         const float* r2 = r + 2 * stride;
         const float* r3 = r + 3 * stride;
+        alignas(32) float t[8 * 8] = {};
+        const size_t whole = n / 8 * 8;
         size_t i = 0;
-        for (; i + 8 <= n; i += 8) {
-            const __m256 xv = _mm256_loadu_ps(xa + i);
-            const __m256 yv = _mm256_loadu_ps(xb + i);
-            __m256 w = _mm256_loadu_ps(r0 + i);
-            a0 = _mm256_fmadd_ps(w, xv, a0); b0 = _mm256_fmadd_ps(w, yv, b0);
-            w = _mm256_loadu_ps(r1 + i);
-            a1 = _mm256_fmadd_ps(w, xv, a1); b1 = _mm256_fmadd_ps(w, yv, b1);
-            w = _mm256_loadu_ps(r2 + i);
-            a2 = _mm256_fmadd_ps(w, xv, a2); b2 = _mm256_fmadd_ps(w, yv, b2);
-            w = _mm256_loadu_ps(r3 + i);
-            a3 = _mm256_fmadd_ps(w, xv, a3); b3 = _mm256_fmadd_ps(w, yv, b3);
+        __m256 a0, a1, a2, a3, b0, b1, b2, b3;
+        for (;;) {
+            a0 = a1 = a2 = a3 = b0 = b1 = b2 = b3 = _mm256_setzero_ps();
+            for (const size_t end = std::min(whole, i + DOT_SEGMENT); i < end; i += 8) {
+                const __m256 xv = _mm256_loadu_ps(xa + i);
+                const __m256 yv = _mm256_loadu_ps(xb + i);
+                __m256 w = _mm256_loadu_ps(r0 + i);
+                a0 = _mm256_fmadd_ps(w, xv, a0); b0 = _mm256_fmadd_ps(w, yv, b0);
+                w = _mm256_loadu_ps(r1 + i);
+                a1 = _mm256_fmadd_ps(w, xv, a1); b1 = _mm256_fmadd_ps(w, yv, b1);
+                w = _mm256_loadu_ps(r2 + i);
+                a2 = _mm256_fmadd_ps(w, xv, a2); b2 = _mm256_fmadd_ps(w, yv, b2);
+                w = _mm256_loadu_ps(r3 + i);
+                a3 = _mm256_fmadd_ps(w, xv, a3); b3 = _mm256_fmadd_ps(w, yv, b3);
+            }
+            if (i == whole) break;
+            add_lane(t + 0, a0); add_lane(t + 8, a1); add_lane(t + 16, a2); add_lane(t + 24, a3); add_lane(t + 32, b0); add_lane(t + 40, b1); add_lane(t + 48, b2); add_lane(t + 56, b3);
         }
-        alignas(32) float t[8];
-        const __m256* accs[8] = { &a0, &a1, &a2, &a3, &b0, &b1, &b2, &b3 };
-        for (int k = 0; k < 8; k++) {
-            _mm256_store_ps(t, *accs[k]);
-            float v = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7];
-            const size_t row = (size_t)(k & 3);
-            const float* xt = (k < 4) ? xa : xb;
-            for (size_t j = i; j < n; j++) v = std::fma(r[row * stride + j], xt[j], v);
-            ((k < 4) ? outa : outb)[row] = v;
-        }
+        outa[0] = total_then_tail(t, a0, r0, xa, i, n); outa[1] = total_then_tail(t + 8, a1, r1, xa, i, n);
+        outa[2] = total_then_tail(t + 16, a2, r2, xa, i, n); outa[3] = total_then_tail(t + 24, a3, r3, xa, i, n);
+        outb[0] = total_then_tail(t + 32, b0, r0, xb, i, n); outb[1] = total_then_tail(t + 40, b1, r1, xb, i, n);
+        outb[2] = total_then_tail(t + 48, b2, r2, xb, i, n); outb[3] = total_then_tail(t + 56, b3, r3, xb, i, n);
     }
 
     // Reuse one activation load across four weight rows, reducing loads per four FMAs from eight to five.
     static void dot_f32_x4(const float* r, size_t stride, const float* x,
                            size_t n, float* out) {
-        __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
-        __m256 s2 = _mm256_setzero_ps(), s3 = _mm256_setzero_ps();
         const float* r0 = r;
         const float* r1 = r + stride;
         const float* r2 = r + 2 * stride;
         const float* r3 = r + 3 * stride;
+        alignas(32) float t[4 * 8] = {};
+        const size_t whole = n / 8 * 8;
         size_t i = 0;
-        for (; i + 8 <= n; i += 8) {
-            const __m256 xv = _mm256_loadu_ps(x + i);
-            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + i), xv, s0);
-            s1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + i), xv, s1);
-            s2 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + i), xv, s2);
-            s3 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + i), xv, s3);
+        __m256 s0, s1, s2, s3;
+        for (;;) {
+            s0 = s1 = s2 = s3 = _mm256_setzero_ps();
+            for (const size_t end = std::min(whole, i + DOT_SEGMENT); i < end; i += 8) {
+                const __m256 xv = _mm256_loadu_ps(x + i);
+                s0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + i), xv, s0);
+                s1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + i), xv, s1);
+                s2 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + i), xv, s2);
+                s3 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + i), xv, s3);
+            }
+            if (i == whole) break;
+            add_lane(t + 0, s0); add_lane(t + 8, s1); add_lane(t + 16, s2); add_lane(t + 24, s3);
         }
-        alignas(32) float t[8];
-        const __m256* acc[4] = { &s0, &s1, &s2, &s3 };
-        for (int k = 0; k < 4; k++) {
-            _mm256_store_ps(t, *acc[k]);
-            float v = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7];
-            for (size_t j = i; j < n; j++) v = std::fma(r[(size_t)k * stride + j], x[j], v);
-            out[k] = v;
-        }
+        out[0] = total_then_tail(t, s0, r0, x, i, n); out[1] = total_then_tail(t + 8, s1, r1, x, i, n);
+        out[2] = total_then_tail(t + 16, s2, r2, x, i, n); out[3] = total_then_tail(t + 24, s3, r3, x, i, n);
     }
 
     // Four independent accumulators hide FMA latency; changing the reduction order changes rounding.

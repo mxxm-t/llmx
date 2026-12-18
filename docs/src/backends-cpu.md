@@ -63,11 +63,11 @@ A compile without them stops at one `#error` at the top of the header.
   loop runs at FMA latency rather than throughput.
   Its paths, `embed` and the expert products all size a row by `quant::row_bytes`, so a row that ends inside a block is refused rather than truncated.
 - `dot_f32_x4x3` reuses four weight rows across three activation columns in
-  batched prefill; remaining columns/rows use the smaller kernels. Explicit
-  ordered lane reductions avoid making all 12 accumulators addressable after
-  the FMA loop. Per-lane accumulation, final addition order and tails remain
-  unchanged; the larger epilogue trades code size for less stack traffic.
-  A prompt row takes the three-, two- or one-column dot by its place in the batch, so the three give a column the same bits: FMAs per lane, the lanes added in order, then the tail's FMAs in order, which `backend-group` holds each column of all three to.
+  batched prefill; remaining columns/rows use the smaller kernels.
+  A prompt row takes the three-, two- or one-column dot by its place in the batch, so the three give a column the same bits: FMAs per lane within each `DOT_SEGMENT` of 512 values, each segment's lanes added to that lane's total in order, the eight totals added in order, then the tail's FMAs in order, which `backend-group` holds each column of all three to.
+  The segments bound a lane's chain: one chain of 8 lanes over a whole row was, in an emulation over uniform positive products, up to 5.5 units of the exact sum (2^-24 of the sum of the products' magnitudes) at 5120 and 12.6 at 20480, and the segments bring both to 2.1 and 2.6, where `dot_float`'s four accumulators give 2.5 and 2.6 (issue 1518, `dtype` holds 4 units).
+  A row of at most 512 values is one segment and keeps the bits of a single chain.
+  Every segment but the last is added to the totals in memory, outside the FMA loop; the last one is added to its totals in registers and `total_then_tail` reads the lanes with shuffles, so no accumulator is stored and read back; adding the last segment through memory as well left the Qwen3-8B F32 prompt 6.0% below the single chain on Windows, and this order is level with it (PR 1576).
 - F32 matrices use those same float dot kernels directly on resident host
   weights, without a dequantization buffer or row copy. Quantized inputs retain
   the existing row staging and fused decode paths.

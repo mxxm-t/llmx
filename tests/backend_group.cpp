@@ -183,7 +183,7 @@ static size_t check_collective() {
     return count;
 }
 
-// Every column of the prompt's three-, two- and one-column dots against one oracle: FMAs per lane, the lanes added in order, then the tail's FMAs in order.
+// Every column of the prompt's three-, two- and one-column dots against one oracle: FMAs per lane over segments of 512 values, each segment added to its lane's total, the totals added in order, then the tail's FMAs in order.
 // A prompt row lands in any of the three by its place in the batch, so all must give the oracle's bits; the target is built without contraction, so a tail the kernel leaves to the compiler fails here.
 static size_t check_prefill_reduction() {
     size_t count = 0;
@@ -204,9 +204,13 @@ static size_t check_prefill_reduction() {
             for (size_t c = 0; c < 3; ++c) for (size_t k = 0; k < 4; ++k) {
                 float lanes[8] = {};
                 size_t j = 0;
-                for (; j + 8 <= n; j += 8)
-                    for (size_t lane = 0; lane < 8; ++lane)
-                        lanes[lane] = std::fma(r[k * stride + j + lane], x[c * stride + j + lane], lanes[lane]);
+                while (j + 8 <= n) {
+                    float segment[8] = {};
+                    for (const size_t end = std::min(n / 8 * 8, j + 512); j < end; j += 8)
+                        for (size_t lane = 0; lane < 8; ++lane)
+                            segment[lane] = std::fma(r[k * stride + j + lane], x[c * stride + j + lane], segment[lane]);
+                    for (size_t lane = 0; lane < 8; ++lane) lanes[lane] += segment[lane];
+                }
                 float v = lanes[0];
                 for (size_t lane = 1; lane < 8; ++lane) v += lanes[lane];
                 for (; j < n; ++j) v = std::fma(r[k * stride + j], x[c * stride + j], v);

@@ -27,6 +27,32 @@
 - **Left:** the landing. Layer-major prompts, the next step of issue 1590, go on a branch of their own.
 - **Gotchas:** the halved second slice of `SlicePeriods::cut` without prices stays, so a 17002-row prompt at 2048 is 9 slices (1890, 944, then 7 of 2024). The decision reads only what the load placed (streamed layers), never a model name or a row count.
 
+## F32 prompt dots in segments of 512 (2026-12-17, branch fix/f32-dot-width on main 273be7ac9, issue 1518)
+
+- **Goal:** the CPU's float prompt matmul stays within the reference's own F32 error over wide rows; the DeepSeek-V4.1-Flash-1214 gate's Part A found the window KV product (`attn_kv` Q8_0, 5120 to 512) 1.6 to 2.4 times the reference F32 arm's row error in every block, and the 20480-wide mixes product behind the `pre` rows still over the bound.
+- **Done:** `dot_f32_x4x3`, `dot_f32_x4x2` and `dot_f32_x4`, the four-row dots of `float_rows`, restart their lane chains every `DOT_SEGMENT` (512) values and add each segment to a per-lane total, so a column keeps the same bits in all three; a row of at most 512 values keeps its bits.
+  The last segment is added to its totals in registers and read with shuffles (`total_then_tail`), which gives the same bits as adding it through memory and keeps the prompt speed of main.
+  `dot_float`, the decode row dot, already stays within 2.6 units and is unchanged, so decode bits of every model are unchanged.
+  `dtype` bounds F32 rows of 5120 and 20480 at 4 units of the exact sum over prompt columns of 3, 2 and 1, a decode row and a two-row tail; on main the prompt cases fail.
+- **Gates:** `dtype` fails on the test commit (prompt columns of 3 at 5120, 9.63 units) and passes on the fix.
+  HF components of the CPU suite against main under unchanged bounds, before the rebase: 21 of 31 equal, 7 lower, 3 higher and all under their bounds, the largest rise q3-k 3.85e-6 to 4.20e-6.
+  Qwen3 CPU byte identity changes by design in every prompt cell with rows over 512 values (0.6B top logit 21.153421 to 21.1524); decode bits are unchanged.
+  The 16k long-context checks, raw and chat template, batched and per token, pass in 16 of 16 cells against file-exact HF.
+  The registers-last order gives logits byte-identical to the memory-only order on Qwen3-0.6B F32 raw and chat 2k, Qwen3-0.6B BF16 raw 2k and Qwen3-8B F32 raw 600, so the 16k results carry.
+  Part A of the 1214 gate with this fix, PR 1571 and PR 1593 puts every op of layers 1 and 14 inside its bound.
+  CPU timing on a Ryzen 7 5800X, `bench --device cpu --threads 4`, MSVC Release fresh builds, rotated rounds with a contention monitor; main 273be7ac9, the memory-only order, this change and a layout control (main with the three-column finishes reordered), prompt tok/s at the median:
+
+  | cell | main | memory-only | this change | control |
+  |---|---|---|---|---|
+  | Qwen3-8B Q8_0 `--dtype f32` pp256, 10 rounds | 23.41 | 22.01 (-6.0%) | 23.66 (+1.1%) | 23.53 (+0.5%) |
+  | Qwen3-0.6B Q8_0 `--dtype f32` pp512, 4 rounds | 277.75 | 245.97 (-11.4%) | 265.66 (-4.4%) | 267.73 (-3.6%) |
+
+  This change is inside the control's band on both cells (paired against the control -0.9% and -0.8%); decode is level.
+  Background git and python processes took 1.3 to 3.3 cores in rounds 2 to 4 and 10 across all arms, and every round is kept.
+  CTest passes 99 of 99 and the CPU suite 56 of 57 with `baseline` skipped, on this head and on main alike.
+- **Left:** it lands with PRs 1571 and 1593 in the DeepSeek precision group.
+- **Gotchas:** this changes the bits of every CPU float-path prompt matmul with rows wider than 512 (F32, F16, BF16 and dequantized rows at `--dtype f32` or `bf16`), so the numerics gates apply; device float kernels are not CPU-order twins and keep their bounds.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

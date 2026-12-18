@@ -1081,7 +1081,7 @@ private:
 inline Ticket VulkanBackend::close_batches(bool report) { return VulkanCollective::close_open(*submitter_, this, report); }
 
 // A collective over Vulkan devices of one profile, each opened once, sharing memory and semaphores as dma-buf and opaque descriptors or as imported host memory and D3D12 fences, under any PCI roots; none where a device lacks both.
-std::unique_ptr<Collective> VulkanBackend::join(const std::vector<Backend*>& members, size_t rows, size_t width) {
+std::unique_ptr<Collective> VulkanBackend::join(const std::vector<Backend*>& members, size_t rows, size_t width, bool) {
     if (members.empty() || members[0] != this) throw std::logic_error("backend: a collective is joined by its first member");
     if (members.size() > kMaxTensorWidth) throw std::runtime_error("backend: a Vulkan collective of more than " + std::to_string(kMaxTensorWidth) + " devices");
     std::vector<VulkanBackend*> group;

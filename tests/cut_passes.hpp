@@ -42,7 +42,7 @@ struct BesideCpu final : backend::CpuBackend {
     std::shared_ptr<size_t> below = std::make_shared<size_t>(std::numeric_limits<size_t>::max());
     std::shared_ptr<Striping> striping = std::make_shared<Striping>();
 
-    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width) override {
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
         struct Beside final : backend::Collective {
             std::unique_ptr<backend::Collective> inner;
             std::shared_ptr<size_t> sends, below;
@@ -87,7 +87,7 @@ struct BesideCpu final : backend::CpuBackend {
             bool copies_beside(size_t floats) const override { return floats < *below; }
         };
         auto result = std::make_unique<Beside>();
-        result->inner = CpuBackend::join(members, rows, width);
+        result->inner = CpuBackend::join(members, rows, width, conv_reads);
         result->sends = sends;
         result->below = below;
         result->striping = striping;

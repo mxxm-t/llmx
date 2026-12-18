@@ -1073,7 +1073,7 @@ public:
     }
     // The runtime's private scratch for the kernels that spill, which it takes at their first launch, a group's signal block beside the staging collective_bytes_per_row counts, and the runs' graph execs (runs).
     size_t memory_kept(size_t) const override { return size_add(size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)), Api::kRunGraphs ? kRuns * kRunBytes : 0); }
-    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width) override;
+    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;
     std::vector<size_t> member_order(const std::vector<Backend*>& devices, size_t width, size_t rows, size_t summed) override;
     bool times_groups() const override { return true; }
     std::unique_ptr<Handoff> handoff(const std::vector<Backend*>& readers) override;
@@ -3238,9 +3238,6 @@ public:
     bool entry_mixes_ = false;
     bool flush_held_ = false;   // the operation just held is a whole sum, flushed by hold at once
     int conv_sum_per_cu_ = -1, conv_mix_per_cu_ = -1, select_coop_per_cu_ = -1;
-    // The rows the last one-shot sum in place here wrote, and whether a ring convolution has read such rows next, so a member's later sums hold for one (GpuCollective::sum_in_place); a backend no such convolution reaches keeps one launch a sum.
-    const float* summed_out_ = nullptr;
-    bool conv_sums_ = false;
     void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override {
         if (!streams || !dim) throw std::runtime_error(Api::prefix + "invalid stream injection dimensions");
         if (!rows) return;
@@ -3520,12 +3517,11 @@ public:
         args.cw = (unsigned)(kThreads / lanes);
         for (size_t i = 0; i < n_items; ++i) blocks += args.item[i].blocks = (args.item[i].C + args.cw - 1) / args.cw;
         // A pending whole sum of the one item's input, which the blocks push and take before they read it (kernels/f32.gpu, llmx_conv_ring_sum) under conv_ring:0 where the grid is resident.
-        // A member asks its collective to hold such sums whole (conv_sums_) only where that row is live, so under --kernels generic the sum is its own launch before llmx_conv_ring.
+        // A collective joined for ring convolutions holds such sums whole only where that row is live on every member (GpuCollective::sum_in_place), so under --kernels generic the sum is its own launch before llmx_conv_ring.
         const size_t C = args.item[0].C;
         const gpu_plan::Call whole{{kAnyT, kAnyT, kAnyT}, longest, C, 0, n_views, gpu_plan::kWholeSum};
         std::optional<TakeDesc> sum;
         Ruled sum_rule{};
-        if (n_items == 1 && summed_out_ && summed_out_ == args.item[0].x) conv_sums_ = ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum;
         if (pending_ && pending_->take && pending_->take->whole && !pending_->inject && n_items == 1) {
             const TakeDesc& k = *pending_->take;
             size_t covered = 0;
@@ -7936,7 +7932,6 @@ private:
             }
             live_[(size_t)op] = live;
         });
-        if (!(live_[(size_t)gpu_plan::Op::conv_ring] & 1)) conv_sums_ = false;
         uint64_t& repack = live_[(size_t)gpu_plan::Op::repack];
         for (size_t i = 0; i < std::size(kRepackRows); ++i)
             if (!(reads_layout >> kRepackRows[i].layout & 1)) repack &= ~(1ull << i);

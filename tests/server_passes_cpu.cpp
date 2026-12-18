@@ -753,9 +753,9 @@ struct NoCpu : backend::CpuBackend {
     bool is_cpu() const override { return joining; }
     // It cannot tell its free memory, so a fit does not wait for it to settle.
     std::optional<size_t> memory_available() const override { return std::nullopt; }
-    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width) override {
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
         joining = true;
-        std::unique_ptr<backend::Collective> c = CpuBackend::join(members, rows, width);
+        std::unique_ptr<backend::Collective> c = CpuBackend::join(members, rows, width, conv_reads);
         joining = false;
         return c;
     }
@@ -1140,9 +1140,9 @@ struct DeviceIds : backend::CpuBackend {
     // Not the CPU but while a tensor group joins, as NoCpu.
     bool is_cpu() const override { return NoCpu::joining; }
     std::optional<size_t> memory_available() const override { return std::nullopt; }
-    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width) override {
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
         NoCpu::joining = true;
-        std::unique_ptr<backend::Collective> c = CpuBackend::join(members, rows, width);
+        std::unique_ptr<backend::Collective> c = CpuBackend::join(members, rows, width, conv_reads);
         NoCpu::joining = false;
         return c;
     }

@@ -1934,6 +1934,7 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
     ctx.member_logits.resize(devices_.size());
     ctx.zeros.resize(devices_.size());
     const bool clears = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_experts) || (plan_.drafter && has_experts(*plan_.drafter));
+    const bool rings = std::any_of(plan_.layers.begin(), plan_.layers.end(), has_ring_convs) || (plan_.drafter && has_ring_convs(*plan_.drafter));
     for (size_t g = 0; g < devices_.size(); g += width_) {
         if (!devices_[g]->used || (ctx.collectives[g] && ctx.collective_rows >= rows)) continue;
         std::vector<backend::Backend*> members;
@@ -1943,7 +1944,7 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
         }
         // An argmax pass and a drafter's chain sum 3 floats a member a row in the same partials (Model::draft_record), more than a tiny model's row holds.
         const size_t sw = sum_width(plan_), cands = 3 * width_;
-        ctx.collectives[g] = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw);
+        ctx.collectives[g] = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw, rings);
         if (!ctx.collectives[g]) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
         // An allocation is zero-filled, and nothing writes this row.
         for (size_t m = g; clears && m < g + width_; ++m)

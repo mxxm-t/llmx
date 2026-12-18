@@ -190,10 +190,10 @@ template <class Api>
 class GpuCollective final : public Collective {
 public:
     // `transports` are the fast ones it stages for, peer writes first, or pulls alone; a probe bounds its members' waits by kProbeTimeoutMs, and `force` takes one pick for every fast sum.
-    // `copies` stages and times copies under host writes, where the backend has them (GroupPath::copies).
+    // `copies` stages and times copies under host writes, where the backend has them (GroupPath::copies), and `conv_reads` is join's: ring convolutions read the sums in place.
     GpuCollective(const std::vector<GpuBackend<Api>*>& members, size_t rows, size_t width, const std::vector<GroupTransport>& transports, bool probe = false,
-                  std::optional<GpuSumPick> force = std::nullopt, bool copies = false)
-        : members_(members), rows_(rows), width_(width), cap_((size_mul(rows, width) + 63) / 64 * 64), fast_(!transports.empty() && transports[0] != GroupTransport::pulls), copies_(Api::copy_sums && copies), probe_(probe), force_(force),
+                  std::optional<GpuSumPick> force = std::nullopt, bool copies = false, bool conv_reads = false)
+        : members_(members), rows_(rows), width_(width), cap_((size_mul(rows, width) + 63) / 64 * 64), fast_(!transports.empty() && transports[0] != GroupTransport::pulls), copies_(Api::copy_sums && copies), probe_(probe), force_(force), conv_reads_(conv_reads),
           ready_(members.size(), nullptr), timeout_(members.size(), 0), tick_(members.size(), 0), last_(members.size(), 0), before_(members.size(), 0),
           copy_stream_(members.size(), nullptr), added_(members.size(), nullptr), sent_(members.size(), nullptr) {
         if (transports.empty()) throw std::logic_error("backend: a collective of no transport");
@@ -278,14 +278,15 @@ public:
         std::vector<Slice> own;
         for (size_t m = 0; m < members_.size(); ++m) own.push_back(partial(m));
         const bool mixes = std::all_of(members_.begin(), members_.end(), [](const GpuBackend<Api>* b) { return b->entry_mixes_; });
+        // A sum is held whole for a ring convolution where the collective was joined for them and every member's plan takes conv_ring:0, so the first sum takes the path every later one does.
         // A convolution's grid is resident on its member's device alone, so members that share a device do not hold sums for it.
-        bool convs = std::all_of(members_.begin(), members_.end(), [](const GpuBackend<Api>* b) { return b->conv_sums_; });
+        const gpu_plan::Call whole{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, width, 0, 1, gpu_plan::kWholeSum};
+        bool convs = conv_reads_ && std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->ask(gpu_plan::Op::conv_ring, GpuBackend<Api>::kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum; });
         for (size_t i = 0; convs && i < members_.size(); ++i)
             for (size_t j = 0; convs && j < i; ++j) convs = members_[i]->dev_.index != members_[j]->dev_.index;
         // A width the entry's groups divide, or the one every member's fused K mix joins (GpuBackend::join_dim_).
         const bool joins = std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->join_dim_ == width; });
         summed(own, n, true, rows == 1 && (width % GpuBackend<Api>::kEntryGroup == 0 || joins) && mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
-        for (size_t m = 0; m < members_.size(); ++m) members_[m]->summed_out_ = GpuBackend<Api>::f32(own[m]);
     }
 
     // The striped sum (kernels/f32.gpu, group_sum_norm) under group_sum:0 over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
@@ -1087,6 +1088,7 @@ private:
     const bool copies_;   // copies are staged and timed under host writes
     const bool probe_;   // a probe at group formation, whose sums launch as they come rather than held under graph runs
     std::optional<GpuSumPick> force_;   // the pick every fast sum takes, else by size from forms_
+    const bool conv_reads_;   // the model's ring convolutions read the sums in place (join), so where conv_ring:0 is live every one is held whole for them
     std::map<size_t, GpuSumPick> forms_;
     std::vector<Areas> sets_;   // per staged transport, in the order given; the first is the conservative path's
     std::vector<BufferPtr> tile_bufs_;   // per member, the walking held build's tile counters, or none where its held builds do not push
@@ -1409,14 +1411,14 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
 
 // A collective over devices of this backend and one kind, each once, decided fast or conservative once per group by group_probe and reported on stderr.
 template <class Api>
-std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& members, size_t rows, size_t width) {
+std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads) {
     refuse_windows_group<Api>(members.size());
     std::vector<int> ids;
     const std::vector<GpuBackend<Api>*> group = group_of(members, ids);
     const std::string names = device_list(ids);
     GroupPath& g = group_path(group, ids);
     const size_t n = size_mul(rows, width);
-    std::unique_ptr<GpuCollective<Api>> c = std::make_unique<GpuCollective<Api>>(group, rows, width, staged_transports(g, n), false, std::nullopt, g.copies);
+    std::unique_ptr<GpuCollective<Api>> c = std::make_unique<GpuCollective<Api>>(group, rows, width, staged_transports(g, n), false, std::nullopt, g.copies, conv_reads);
     // The picks are timed on the group's own cards at its first collective past the sizes timed so far, its members idle, so the topology picks them (docs/TENSOR-SPLIT.md, section 4.3).
     if (!g.transports.empty() && group.size() > 1 && n > g.timed) {
         std::string times;
@@ -1426,7 +1428,7 @@ std::unique_ptr<Collective> GpuBackend<Api>::join(const std::vector<Backend*>& m
             timing_failed<Api>(g, ids, e);
             c.reset();
             timed_group(group, ids, g, {});
-            return std::make_unique<GpuCollective<Api>>(group, rows, width, std::vector<GroupTransport>{GroupTransport::pulls});
+            return std::make_unique<GpuCollective<Api>>(group, rows, width, std::vector<GroupTransport>{GroupTransport::pulls}, false, std::nullopt, false, conv_reads);
         }
         g.timed = n;
         timed_group(group, ids, g, times);

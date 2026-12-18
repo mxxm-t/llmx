@@ -336,6 +336,11 @@ inline bool has_experts(const LayerPlan& layer) {
     return false;
 }
 
+// Whether a layer issues ring convolutions, which read the rows of a tensor group's sums in place (Backend::join).
+inline bool has_ring_convs(const LayerPlan& layer) {
+    return std::any_of(layer.ops.begin(), layer.ops.end(), [](const OpUse& u) { return u.op == backend::Op::depthwise_conv_ring; });
+}
+
 // The floats a row of the slots a state layer's update writes take (LayerPlan::recur_writes), a layer's room in a rerun.
 inline size_t recur_floats(const ModelPlan& plan, const LayerPlan& layer) {
     size_t n = 0;

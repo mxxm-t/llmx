@@ -1522,7 +1522,7 @@ public:
     }
 
     const std::shared_ptr<Device>& device() const { return dev_; }
-    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width) override;
+    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;
     std::string pci_root() const override { return dev_->pci_root; }
     size_t collective_bytes_per_row(size_t members, size_t width) const override;
     static size_t two_shot_crossover(size_t members);

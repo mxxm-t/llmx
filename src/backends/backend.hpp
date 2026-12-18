@@ -999,8 +999,9 @@ public:
     virtual ~Backend() = default;
 
     // A collective over `members`, this backend first, every one of this backend's kind, for sums of up to `rows` rows of `width` floats; null where this backend has none on this platform.
-    virtual std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width) {
-        (void)members, (void)rows, (void)width;
+    // `conv_reads`: the model issues ring convolutions (Op::depthwise_conv_ring), which read the rows of its sums in place, so a backend may hold every such sum for the convolution's launch from the first.
+    virtual std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads = false) {
+        (void)members, (void)rows, (void)width, (void)conv_reads;
         return nullptr;
     }
     // The tensor groups of `width` over `devices`, this backend first, for sums of `rows` x `summed` floats: a permutation of `devices`, each consecutive `width` a group in member order.

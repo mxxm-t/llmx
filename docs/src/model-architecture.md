@@ -20,7 +20,8 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   between passes, its `Cache`: keys and values for every position, a
   recurrent state of fixed size, or nothing, its roles in adoption order,
   and the ops of its parts that some backends lack, each an `OpUse`: the
-  part and the `backend::Op`, and for a layer whose cache is a state the
+  part and the `backend::Op` (`has_ring_convs(layer)`, whether one of them is a ring
+  convolution, which a tensor group's collective is joined for), and for a layer whose cache is a state the
   inputs its state's update reads, each a `Saved`: an arena slot, the
   floats a row takes in it and which block of the pass's rows it is, so
   plane 1 starts `rows` rows in. `replicated` keeps a saved row whole on every

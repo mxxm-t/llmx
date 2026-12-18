@@ -3303,9 +3303,9 @@ struct Crossing final : backend::CpuBackend {
         require(devices.size() == 4 && width == 2, "placement did not ask for a pick of the whole listing");
         return {2, 0, 3, 1};
     }
-    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width) override {
+    std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override {
         ++joins;
-        return CpuBackend::join(members, rows, width);
+        return CpuBackend::join(members, rows, width, conv_reads);
     }
     size_t asked = 0, joins = 0;
 };

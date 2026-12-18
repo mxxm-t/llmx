@@ -465,7 +465,7 @@ public:
     BufferPtr wrap_host(void* memory, size_t bytes) override { return memory ? std::make_shared<CpuBuffer>(memory, bytes) : nullptr; }
 
     // A tensor group of CPU backends in this process: each member's partial rows in its own host memory, and the sum read in member order on this backend's workers, every member's residual gaining the same sum.
-    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width) override {
+    std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool = false) override {
         if (members.empty() || members[0] != this) throw std::logic_error("backend: a collective is joined by its first member");
         for (Backend* m : members)
             if (!m || !m->is_cpu() || !dynamic_cast<CpuBackend*>(m)) throw std::runtime_error("backend: a CPU collective over a backend that is not the CPU");

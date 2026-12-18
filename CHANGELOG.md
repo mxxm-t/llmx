@@ -41,6 +41,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Qwen4-35B-A3B Q8_0 verifies MTP drafts of 4 to 15 tokens 1.7 to 3.6% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).
 - A lone request drafts deeper again after a few missed drafts; Qwen3.8-27B with DFlash2 decodes 2.4% faster on two MI50s ([speculative](docs/SPECULATIVE.md)).
 - A Vulkan server builds its long-prompt and wide-decode kernels before serving, so first requests skip those builds ([Warm-up](docs/SERVER.md#warm-up)).

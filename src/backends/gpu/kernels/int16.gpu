@@ -5843,19 +5843,39 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
                 const float* __restrict__ d0 = ndp + c0 * blocks;
                 const float* __restrict__ d1 = ndp + c1 * blocks;
                 float acc0 = 0.0f, acc1 = 0.0f;
+                // Two steps' loads of both columns go out before their products, a step past the row dropped by select, so a pair waits a quarter of the round trips; more cost the third block a compute unit.
+                constexpr unsigned HS = 2;
 #pragma unroll
-                for (unsigned s = 0; s < (unsigned)NS; ++s) {
-                    const bool ok = bd0 + s * 32u < blocks;
-                    const unsigned qi = ok ? (lane + s * 64u) : 0u;
-                    const unsigned di = ok ? (bd0 + s * 32u) : 0u;
-                    const int4 x0 = q0[qi], x1 = q1[qi];
-                    const float f0 = d0[di], f1 = d1[di];
-                    if (ok) {
-                        acc0 = q8_half_dot_fma<dot8>(dl[s], x0, f0, acc0);
-                        acc1 = q8_half_dot_fma<dot8>(dl[s], x1, f1, acc1);
+                for (unsigned h = 0; h < (unsigned)NS; h += HS) {
+                    int4 x0[HS], x1[HS];
+                    float f0[HS], f1[HS];
+#pragma unroll
+                    for (unsigned j = 0; j < HS; ++j) {
+                        const unsigned s = h + j;
+                        const bool ok = bd0 + s * 32u < blocks;
+                        const unsigned qi = ok ? (lane + s * 64u) : 0u;
+                        const unsigned di = ok ? (bd0 + s * 32u) : 0u;
+                        x0[j] = q0[qi], x1[j] = q1[qi];
+                        f0[j] = d0[di], f1[j] = d1[di];
+                    }
+                    schedule_barrier();
+#pragma unroll
+                    for (unsigned j = 0; j < HS; ++j) {
+                        const bool ok = bd0 + (h + j) * 32u < blocks;
+                        const float n0 = q8_half_dot_fma<dot8>(dl[h + j], x0[j], f0[j], acc0);
+                        const float n1 = q8_half_dot_fma<dot8>(dl[h + j], x1[j], f1[j], acc1);
+                        acc0 = ok ? n0 : acc0;
+                        acc1 = ok ? n1 : acc1;
                     }
                 }
-                const float v0 = wave_sum(acc0), v1 = wave_sum(acc1);
+                // wave_sum's tree, xor 8 and 4 by DPP within each row of 16, the same partners.
+                float v0 = acc0, v1 = acc1;
+                v0 += lane_xor(v0, 32), v1 += lane_xor(v1, 32);
+                v0 += lane_xor(v0, 16), v1 += lane_xor(v1, 16);
+                v0 = add_lane_xor<8>(v0, v0), v1 = add_lane_xor<8>(v1, v1);
+                v0 = add_lane_xor<4>(v0, v0), v1 = add_lane_xor<4>(v1, v1);
+                v0 += lane_xor(v0, 2), v1 += lane_xor(v1, 2);
+                v0 += lane_xor(v0, 1), v1 += lane_xor(v1, 1);
                 if (lane == 0u) {
                     const float s0 = v0 * a.scale, s1 = v1 * a.scale;
                     lowp[c0 * L + wave] = s0 / (1.0f + expf(-s0));
@@ -5955,6 +5975,9 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
         const unsigned ob = tm * E + B * 32u + wv * (unsigned)kHcUpHeld, d = B * 32u + (lane & 31u);
         const bool p_ok = (p >> 1) < ublocks;
         Q8Half ul[kHcUpHeld];
+        // A lane past the low rank holds zeros, so its products, which a select leaves out, are defined.
+#pragma unroll
+        for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) ul[j] = {{0, 0, 0, 0}, 0.0f};
         if (p_ok) {
             const unsigned bd = p >> 1, hl = p & 1u;
             const unsigned start0 = bd * kQ8 + 18u * hl, sh = start0 & 2u, s0 = sh + 2u * (1u - hl), wi0 = start0 >> 2;
@@ -5975,10 +5998,25 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
 #pragma unroll 1
         for (unsigned c0 = 0; c0 < N; c0 += 4u) {
             const unsigned n = N - c0 < 4u ? N - c0 : 4u;
-            for (unsigned i = t; i < L * n; i += kThreads) {
-                const unsigned ci = i / L, k = i % L;
-                const float y = a.low[c0 * L + i];
-                (void)twin_value<signed char, 127>(y, twin_amax(y), lq[ci] + k, ld[ci] + k / 32u, (int)(k & 31u));
+            {
+                // A thread's at most 4 values (L * n <= 4 * kThreads) loaded at once, then twinned level by level with twin_value's bits.
+                float y[4], am[4];
+#pragma unroll
+                for (unsigned r = 0; r < 4u; ++r) {
+                    const unsigned i = t + r * kThreads;
+                    y[r] = i < L * n ? a.low[c0 * L + i] : 0.0f;
+                }
+                twin_amax_n(y, am);
+#pragma unroll
+                for (unsigned r = 0; r < 4u; ++r) {
+                    const unsigned i = t + r * kThreads, ci = i / L, k = i % L;
+                    float d;
+                    const int q = twin_code8(y[r], am[r], d);
+                    if (i < L * n) {
+                        lq[ci][k] = (signed char)q;
+                        if ((k & 31u) == 0u) ld[ci][k / 32u] = d;
+                    }
+                }
             }
             lds_sync();
 #pragma unroll 1
@@ -5987,9 +6025,20 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
                 const int4 xq = p_ok ? ((const int4*)lq[ci])[p] : int4{0, 0, 0, 0};
                 const float xd = p_ok ? ld[ci][p >> 1] : 0.0f;
                 float gv[kHcUpHeld];
+                // wave_sum(v, 8) over each team's row of 16 lanes, all rows level by level and by DPP alone, with its partners and so its bits.
 #pragma unroll
-                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j)
-                    gv[j] = wave_sum((p_ok ? q8_half_dot<dot8>(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) {
+                    const float v = q8_half_dot<dot8>(ul[j], xq, xd);
+                    gv[j] = (p_ok ? v : 0.0f) + 0.0f;
+                }
+#pragma unroll
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) gv[j] = add_lane_xor<8>(gv[j], gv[j]);
+#pragma unroll
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) gv[j] = add_lane_xor<4>(gv[j], gv[j]);
+#pragma unroll
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) gv[j] += lane_xor(gv[j], 2);
+#pragma unroll
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) gv[j] += lane_xor(gv[j], 1);
                 if (p == 0u) {
                     float* __restrict__ gp = a.gates + c * R + ob;
                     *(float4*)(gp + 0u) = make_float4(gv[0], gv[1], gv[2], gv[3]);
@@ -6031,7 +6080,7 @@ GPU_CODE_STOP(llmx_hc_mix_q8_stop)
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q8(HcRows a LLMX_SEEN) { hc_mix_q8<true>(a.m, &a); }
 GPU_CODE_STOP(llmx_hc_join_q8_stop)
 // Two to gpu_shape::kHcQ8Rows such columns a launch, with or without their pending inject (backend_core.hpp, hyper_mix).
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8c(HcRows a LLMX_SEEN) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }
+extern "C" __global__ void __launch_bounds__(kThreads, 3) llmx_hc_mix_q8c(HcRows a LLMX_SEEN) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }
 GPU_CODE_STOP(llmx_hc_mix_q8c_stop)
 #endif
 

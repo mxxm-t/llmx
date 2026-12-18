@@ -3235,3 +3235,33 @@ Measured on the R9700 box (Windows, MSVC Release CPU builds of main deb35dcc5, t
 Pinning each worker to its own core lost the prompt at 4 workers, every pinned round (452.0 to 463.0) below every main round (469.3 to 481.5): the pool's barrier waits on its slowest worker, and a pinned worker cannot leave a core that other work holds.
 The shared mask keeps the workers off each other's cores and lets them move, and reads level with main at 4 and 6 workers and 1.8% faster at 8; decode runs without placement and moves inside the control's band.
 The default worker count of an SMT machine exceeds its physical cores, so the default is unchanged; the counts that move are the ones `--threads` asks for.
+
+## Two steps of down loads in `llmx_hc_mix_q8c` on MI50s (2026-12-18, perf/hc-q8c-down-batch)
+
+A launch of `llmx_hc_mix_q8c` took about 4.4 us more for each column it mixes, 26.7 us at 2 columns and 84.6 at 15 on one MI50, and the in-model launches of 2 to 10 columns took 28.6 to 61.6 us.
+Removal arms at 12 columns put the column-dependent time in the down dots (no down phase: 67.6 to 49.6 us), the up dots (39.7) and the twin of the low values (49.9), and the compiled code showed why: the down loop of a column pair loaded and waited for one step at a time, 8 serial round trips a pair behind `if (ok)` branches, each of the up loop's 8 `wave_sum(., 8)` waited on 2 `ds_swizzle` reads, and the twin loaded and waited for one value an iteration.
+The change keeps every value's order of operations and so the bits: a down wave issues two steps' loads of both columns before their products and drops a step past the row by select, the two reductions xor 8 and 4 of `wave_sum` run by DPP, a thread twins its at most 4 low values at once with `twin_amax_n` and `twin_code8`, and an up lane sums its 8 products level by level by DPP.
+`__launch_bounds__(kThreads, 3)` holds the kernel to 84 VGPRs on gfx906, so 3 blocks a compute unit stay resident and the host's grid does not shrink.
+
+One MI50, Qwen4-35B-A3B's shape (4 streams of 2048, low rank 256), the kernel loaded from each arm's code object at the product's flags, us a launch at p50 over 7 rounds of 40 launches with the pending inject folded and 5 rounds without it; every output of every arm has the base's bytes at every count, and the base against a second copy of itself (the edited file with the change switched off) is within 0.16 us in every cell.
+
+| columns | base, inject | two steps, 84 VGPRs | old down loop, new twin and up, 83 | four steps, 106 | LDS-staged pair, 92 | base, no inject | two steps, no inject |
+|---|---|---|---|---|---|---|---|
+| 2 | 26.72 | 26.56 | 26.56 | 26.40 | 25.76 | 26.40 | 26.08 |
+| 3 | 31.20 | 29.60 | 30.40 | 29.12 | 29.76 | | |
+| 4 | 34.24 | 31.84 | 32.48 | 31.36 | 32.32 | 33.92 | 31.52 |
+| 6 | 43.20 | 39.68 | 40.64 | 39.68 | 39.84 | | |
+| 8 | 51.20 | 46.24 | 47.04 | 48.00 | 47.84 | 50.24 | 45.28 |
+| 10 | 60.16 | 53.92 | 54.88 | 55.36 | 55.20 | | |
+| 12 | 67.36 | 59.20 | 60.32 | 60.16 | 61.44 | 65.92 | 58.08 |
+| 15 | 84.64 | 73.60 | 75.84 | 77.60 | 78.72 | 81.12 | 70.08 |
+
+- Two steps at once are 0.6% faster at 2 columns and 5 to 13% at 3 to 15, and a column now costs about 3.6 us in place of 4.4.
+  The twin and up changes alone, with the old down loop, give 73 to 86% of that at 4 to 15 columns.
+- Four steps at once (106 VGPRs) win by up to 0.5 us at 2 to 4 columns and lose 1.0 to 4.0 us from 8 with the inject folded (without it they win at 8 and 12 columns, 44.80 and 56.96, and lose at 15, 71.36): they leave 2 blocks a compute unit, the grid at 8 columns falls from 128 to 96 blocks, and per-phase stamps showed the wait at the first grid barrier grow from 100 to 165 ticks at 8 columns as fewer stream blocks share the norm.
+  Eight steps need 128 VGPRs and spill 18.
+- A down phase that stages the column pair's codes and scales in LDS once a block, read with immediate offsets, needs 92 VGPRs at its smallest and spills under the 84 cap; at 92 it wins 0.8 us at 2 columns and loses up to 5 us at 15.
+- The prediction, 40 to 45 us at 12 columns from the per-phase stamps, missed: the remaining 3.6 us a column is not yet placed.
+
+In the model, Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2, `bench` in 3 rounds rotated over main, a layout control and this change verifies 4, 8, 12 and 15 MTP rows after 512 tokens in 10.58, 15.18, 20.25 and 23.86 ms against main's 10.76, 15.62, 20.84 and 24.76 (-1.7 to -3.6%; the control -0.6 to +2.1%), and 8 rows after 16384 tokens in 16.85 against 17.51 (-3.8%).
+A one-row step, which runs the unchanged `llmx_hc_mix_q8`, and plain decode stay level (154.1 against 153.6 tok/s), and 4 more rounds after 16384 tokens give 2, 3 and 4 rows -0.3, -1.0 and -2.6%.

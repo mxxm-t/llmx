@@ -1,5 +1,20 @@
 # llmx - Development Status
 
+## Two steps of down loads in `llmx_hc_mix_q8c` (2026-12-18, branch perf/hc-q8c-down-batch on main 93a4a11c5, issue 1250 part 2)
+
+- **Goal:** cut the per-column cost of `llmx_hc_mix_q8c`, about 4.4 us a column on an MI50, which MTP verify and parallel requests pay in every layer, with the same bits.
+- **Done:** layer backends, owner `GpuBackend::hyper_mix` and its kernel `hc_mix_q8c` (`src/backends/gpu/kernels/int16.gpu`), no second path: a down wave issues two steps' loads of a column pair before their products, the twin of the low values and the up reductions run level by level, and `__launch_bounds__(kThreads, 3)` keeps 3 blocks a compute unit (`docs/DEVICE-TUNING.md`, Two steps of down loads in `llmx_hc_mix_q8c` on MI50s).
+  `rocm-isa`'s size row of `llmx_hc_mix_q8c` takes the new counts.
+- **Gates:** compiled code of every module on 13 targets against main: only `llmx_hc_mix_q8c` changes, 5194 to 5488 instructions on gfx906 int16 (5196 to 5490 int16dot), VGPRs 79 to 84 on gfx906, 79 to 83 on gfx908 and 77 to 107 on gfx90a, gfx942 and gfx950, no scratch and no vector spill, scalar spills unchanged at 15 (14 on gfx942 and gfx950); `rocm-isa` passes.
+  On one MI50 at Qwen4-35B-A3B's shape every output's bytes equal the base's at 2 to 15 columns, and a launch takes 26.56, 31.84, 46.24, 59.20 and 73.60 us at p50 at 2, 4, 8, 12 and 15 columns against 26.72, 34.24, 51.20, 67.36 and 84.64.
+  CTest backend-rocm passes on two MI50s, `twins` (`hyper_mix_bits` at 2 to 15 columns, with the twin's bits) and the whole test.
+  Greedy text of Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2 equals main's in 8 cells, two prompts plain and with MTP draft-max 3, 7 and 14.
+  A bench of that model in 3 rounds rotated over main, a layout control (main with an unused copy of `llmx_hc_wide_injg`) and this change: an MTP verify after 512 tokens of 4, 8, 12 and 15 rows takes 10.58, 15.18, 20.25 and 23.86 ms against main's 10.76, 15.62, 20.84 and 24.76 (-1.7 to -3.6%, the control -0.6 to +2.1%), and of 8 rows after 16384 tokens 16.85 against 17.51 (-3.8%); plain decode reads 154.1 against 153.6 tok/s after 512 tokens and 153.6 against 153.5 after 16384.
+  Verify of 2 rows after 16384 tokens read +4.2% in that run, the control +3.8%, under host IO load; 4 more rounds of the 16384-token cell at MTP draft-max 3 give 9.47, 10.81 and 11.17 ms for 2, 3 and 4 rows against main's 9.50, 10.91 and 11.47 (-0.3, -1.0 and -2.6%), plain decode 152.2 against 152.3 tok/s, and MTP decode 193.5 against 195.7 tok/s at the median, its rounds 177 to 197 against 192 to 197.
+  docs and dead-code pass on the rig.
+- **Left:** the remaining 3.6 us a column is not yet placed (issue 1250).
+- **Gotchas:** four steps at once need 106 VGPRs, leave 2 blocks a compute unit and lose from 8 columns as the grid shrinks; an LDS-staged pair needs 92 VGPRs at its smallest and spills under the 84 cap.
+
 ## The cached expert step's frame in ExpertRing (2026-12-18, branch refactor/expert-step-frame on main 93a4a11c5, issue 1355 step 2)
 
 - **Goal:** the cached expert step's glue that the GPU core and Vulkan each wrote (the first refusal, the stack checks, the products, the run, the combine and the shared expert) has one owner, `ExpertRing`, the backends keeping their launches and routing (structure review VULKAN-2).

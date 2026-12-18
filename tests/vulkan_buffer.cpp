@@ -2520,7 +2520,9 @@ int tile_split_cap_checks(int device = 0) {
     const uint32_t units = dev->caps.compute_units;
     const size_t cap = backend::VulkanLifetimeTest::attention_scratch_cap(b);
     const uint32_t had_rows = dev->profile.attention_tile_per_thread;
-    const bool had_packed = dev->profile.attention_tile_packed_lds;
+    const bool had_packed = dev->profile.attention_tile_packed_lds, had_lanes = dev->profile.attention_tile_lanes;
+    // Without exact forms attention_tile.comp and attention_tile_lanes.comp give the same bits, so both modules run; with them only the profile's.
+    const std::vector<bool> lanes_arms = dev->profile.exact_forms ? std::vector<bool>{had_lanes} : std::vector<bool>{false, true};
     const backend::KernelId ids[] = {backend::K_ATTENTION_TILE, backend::K_ATTENTION_TILE_KV16, backend::K_ATTENTION_TILE_KV16_PACKED};
     int failed = 0;
     for (const backend::KVType t : {backend::KVType::f32, backend::KVType::f16}) {
@@ -2554,8 +2556,9 @@ int tile_split_cap_checks(int device = 0) {
         // Rows a lane are a specialization constant, so each setting drops the tile's pipelines and the run builds them again; the build that ran is the one that holds a pipeline.
         std::vector<std::vector<float>> runs;
         bool reached = true;
-        for (bool packed : {false, true}) {
-            if (packed && t != backend::KVType::f16) continue;
+        for (const bool lanes : lanes_arms) for (bool packed : {false, true}) {
+            if (packed && (t != backend::KVType::f16 || !dev->profile.exact_forms)) continue;   // packed staging keeps the unpacked bits only under exact forms (packed_tile_staging)
+            dev->profile.attention_tile_lanes = lanes;
             dev->profile.attention_tile_packed_lds = packed;
             b.generic_kernels(false);   // the plan's live rows follow the profile's staging: attention_tile:5 packed, attention_tile:4 not
             for (uint32_t per : {uint32_t(1), uint32_t(2), uint32_t(4)}) {
@@ -2573,12 +2576,14 @@ int tile_split_cap_checks(int device = 0) {
         bool same = true;
         for (const auto& r : runs) same = same && std::memcmp(runs[0].data(), r.data(), r.size() * sizeof(float)) == 0;
         std::cout << "tiled attention " << nq << " rows after " << hist << " tokens over " << (t == backend::KVType::f16 ? "f16" : "f32")
-                  << " K and V, whole and cut into pieces of one tile, 1/2/4 rows a lane" << (t == backend::KVType::f16 ? ", unpacked and packed LDS: " : ": ")
+                  << " K and V, whole and cut into pieces of one tile, 1/2/4 rows a lane" << (t == backend::KVType::f16 && dev->profile.exact_forms ? ", unpacked and packed LDS" : "")
+                  << (lanes_arms.size() > 1 ? ", both tile modules: " : ": ")
                   << (same ? "same bytes" : "differs") << (reached ? ", each build reached " : ", a build not reached ") << (same && reached ? "PASS\n" : "FAIL\n");
         failed += same && reached ? 0 : 1;
     }
     dev->profile.attention_tile_per_thread = had_rows;
     dev->profile.attention_tile_packed_lds = had_packed;
+    dev->profile.attention_tile_lanes = had_lanes;
     b.generic_kernels(false);
     return failed;
 }

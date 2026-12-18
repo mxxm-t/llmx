@@ -1,0 +1,161 @@
+#version 450
+// attention_tile.comp's causal GQA tile with subgroup probabilities, vec4 Q and O and (KV head, part)-outer order, where the profile sets attention_tile_lanes and in the packed build.
+// Row b of a view attends through its hist + b; the head width is 128 (256 in the LLMX_D256 build, whose 8-token tiles fit 16 KiB of shared memory), and TK, where the online softmax rescales, is a constant of it, never of the batch.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_quad : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256, local_size_x_id = 10) in;
+// Query rows a lane holds, specialization constant 9: 1, or in the paired build, a build of its own so the kernel plan can name it, 2 at 256 lanes or 4 at 128 (DeviceProfile::attention_tile_per_thread).
+layout(constant_id = 9) const uint SPEC_ROWS = 1u;
+// Specialization constant 18 spells the sums' multiply-adds as fma() where the device's profile asks for exact forms, whose NoContraction would otherwise split each into two roundings (DeviceProfile::exact_forms).
+layout(constant_id = 18) const uint FMA_FORMS = 0u;
+layout(push_constant) uniform P {
+    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint chunk; uint nsplit; uint wg0;
+} p;
+layout(set = 0, binding = 0) readonly buffer Q { vec4 q[]; };
+layout(set = 0, binding = 1) writeonly buffer O { vec4 o[]; };
+layout(set = 0, binding = 4) readonly buffer T { uint tab[]; };
+// With `quant` set every view of the batch is here and the batch's `rows` rows are read next by the integer-dot tile, and the output's 16-bit twin is written here (xquant_word).
+layout(set = 0, binding = 5) writeonly buffer XQ { uint xq[]; };
+// A split call's parts, per (dispatch row, head, part): the maximum, the sum, then the unscaled accumulation.
+layout(set = 0, binding = 6) writeonly buffer S { float scratch[]; };
+#include "views.glsl"
+#include "xquant.glsl"
+#ifdef LLMX_D256
+const uint DIM = 256u, TK = 8u;
+#define OWN_COUNT 1
+#define RUNS_COUNT 8
+#else
+const uint DIM = 128u, TK = 16u;
+#define OWN_COUNT 2
+#define RUNS_COUNT 4
+#endif
+const uint TQ = 32u, LANES = 8u, OWN = TK / LANES, RUNS = DIM / 32u;
+#ifdef LLMX_K16
+layout(set = 0, binding = 2) readonly buffer K { uvec4 kb[]; };
+#ifdef LLMX_PACKED_LDS
+shared uvec2 ks[TK * DIM / 4u];
+void k_stage8(uint i, bool ok, uint s) {
+    uvec4 w = ok ? kb[i / 8u] : uvec4(0u);
+    ks[s] = w.xy; ks[s + 1u] = w.zw;
+}
+vec4 k_read4(uint s) {
+    uvec2 u = ks[s];
+    return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y));
+}
+#else
+shared vec4 ks[TK * DIM / 4u];
+void k_stage8(uint i, bool ok, uint s) {
+    uvec4 w = ok ? kb[i / 8u] : uvec4(0u);
+    ks[s] = vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+    ks[s + 1u] = vec4(unpackHalf2x16(w.z), unpackHalf2x16(w.w));
+}
+vec4 k_read4(uint s) { return ks[s]; }
+#endif
+#else
+layout(set = 0, binding = 2) readonly buffer K { vec4 kb[]; };
+shared vec4 ks[TK * DIM / 4u];
+void k_stage8(uint i, bool ok, uint s) {
+    ks[s] = ok ? kb[i / 4u] : vec4(0.0);
+    ks[s + 1u] = ok ? kb[i / 4u + 1u] : vec4(0.0);
+}
+vec4 k_read4(uint s) { return ks[s]; }
+#endif
+#ifdef LLMX_V16
+layout(set = 0, binding = 3) readonly buffer V { uvec4 vb[]; };
+#ifdef LLMX_PACKED_LDS
+shared uvec2 vs[TK * DIM / 4u];
+void v_stage8(uint i, bool ok, uint s) {
+    uvec4 w = ok ? vb[i / 8u] : uvec4(0u);
+    vs[s] = w.xy; vs[s + 1u] = w.zw;
+}
+vec4 v_read4(uint s) {
+    uvec2 u = vs[s];
+    return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y));
+}
+#else
+shared vec4 vs[TK * DIM / 4u];
+void v_stage8(uint i, bool ok, uint s) {
+    uvec4 w = ok ? vb[i / 8u] : uvec4(0u);
+    vs[s] = vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+    vs[s + 1u] = vec4(unpackHalf2x16(w.z), unpackHalf2x16(w.w));
+}
+vec4 v_read4(uint s) { return vs[s]; }
+#endif
+#else
+layout(set = 0, binding = 3) readonly buffer V { vec4 vb[]; };
+shared vec4 vs[TK * DIM / 4u];
+void v_stage8(uint i, bool ok, uint s) {
+    vs[s] = ok ? vb[i / 4u] : vec4(0.0);
+    vs[s + 1u] = ok ? vb[i / 4u + 1u] : vec4(0.0);
+}
+vec4 v_read4(uint s) { return vs[s]; }
+#endif
+float attn_bfly(float lo, float hi, uint lane, uint h) {
+    bool upper = (lane & h) != 0u;
+    return (upper ? hi : lo) + subgroupShuffleXor(upper ? lo : hi, h);
+}
+#define ROWS 1
+#define WG_SIZE 256u
+#define SUBS 1
+#define TILE_ROWS tile_rows1
+#include "attention_tile_lanes_rows.glsl"
+#undef ROWS
+#undef WG_SIZE
+#undef SUBS
+#undef TILE_ROWS
+#ifndef LLMX_D256
+#define ROWS 2
+#define WG_SIZE 256u
+#define SUBS 2
+#define TILE_ROWS tile_rows2
+#include "attention_tile_lanes_rows.glsl"
+#undef ROWS
+#undef WG_SIZE
+#undef SUBS
+#undef TILE_ROWS
+#define ROWS 4
+#define WG_SIZE 128u
+#define SUBS 2
+#define TILE_ROWS tile_rows4
+#include "attention_tile_lanes_rows.glsl"
+#undef ROWS
+#undef WG_SIZE
+#undef SUBS
+#undef TILE_ROWS
+#endif
+
+void main() {
+    uint id = gl_WorkGroupID.x + p.wg0;
+    uint n = view_count();
+    uint v = 0u, first = 0u, tiles = 0u;
+#ifdef LLMX_D256
+    const uint wg_rows = TQ;
+#else
+    const uint wg_rows = SPEC_ROWS >= 2u ? 2u * TQ : TQ;
+#endif
+    for (uint i = 0u; i < n; ++i) {
+        tiles = (view_nq(i) + wg_rows - 1u) / wg_rows;
+        uint count = tiles * p.n_head * p.nsplit;
+        if (id < first + count) { v = i; break; }
+        first += count;
+    }
+    // Group workgroups by (kvh, part) outer and (tile, gqa_h) inner so concurrent tiles and GQA heads share one KV slice in L2.
+    uint local = id - first;
+    uint gqa = p.n_head / p.n_head_kv;
+    uint grp = tiles * gqa;
+    uint kp = local / grp;
+    uint inner = local - kp * grp;
+    uint kvh = kp / p.nsplit;
+    uint part = kp - kvh * p.nsplit;
+    uint tile = inner / gqa;
+    uint h = kvh * gqa + (inner - tile * gqa);
+#ifndef LLMX_D256
+    if (SPEC_ROWS == 4u) tile_rows4(v, tile * wg_rows, h, view_nq(v), part);
+    else if (SPEC_ROWS == 2u) tile_rows2(v, tile * wg_rows, h, view_nq(v), part);
+    else tile_rows1(v, tile * wg_rows, h, view_nq(v), part);
+#else
+    tile_rows1(v, tile * wg_rows, h, view_nq(v), part);
+#endif
+}

@@ -546,7 +546,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | tile_from_8bit, _other and narrow forms | 32/64 (- / 16-40) | arithmetic intensity: the tile wins once a weight byte feeds enough rows | measured crossover; moves with the driver |
 | moe_tile_from*, qtile_narrow_per_expert* | 32-96, 16 | the same, per expert's rows | measured; not derived |
 | prompt_rows_below | 2 (9 / -) | intensity, ROCm decode rows up to 8 columns | measured |
-| attention_split_chunk, _max, _max_wide, attention_tile_part | 32, 64, 64, 1024 | 3 along the history | measured; 1024 within 1% of 2048 and 4096 |
+| attention_split_chunk, _max, _max_wide, attention_tile_part | 32, 64, 64, 1024 (R9700 AMD part 4096) | 3 along the history | measured; 1024 within 1% of 2048 and 4096 on the MI50; the R9700 part is PR 1551's, its own arm still to be timed |
 | attention_group_from, sparse_split_ids, argmax_slice, select_wide_from | 2048, 256, 4096, 4096 | 1: keep workgroups a CU until the work is long enough | measured |
 | topk_chunk | 0 (MI50 HIP 4096) | 1: a block a row leaves 52 of 60 CUs idle at 8 to 16 rows; chunks a block, then a merge over their picks | measured on one MI50, 248320 scores, 16 picks: 8 rows 2.0 -> 0.18 ms, 15 rows 1.9-4.7 -> 0.23-0.28 ms, chunks 2048-16384 within 0.1 ms, ids equal |
 | dispatch_chunk | 64 | 4 and the host-overlap rule | not swept against per-launch cost |
@@ -554,6 +554,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
 | prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
 | attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
+| attention_tile_lanes, attention_tile_per_thread, attention_tile_packed_lds | false, 2, false (R9700 AMD true, 4, true) | exact 128-wide prompt tile in `shaders/attention_tile_lanes.comp` (subgroup probabilities, `vec4` Q and O, KV-head-outer order) in place of `attention_tile.comp`: 4 query rows a lane at 128 threads a workgroup and packed `uvec2` f16 shared staging (8 KiB, taken under exact forms alone, `packed_tile_staging`) for `v_fma_mix_f32` and 192 VGPRs (4 workgroups a CU), with the split tile's exact bits | R9700 exact pp512 d16384 0.6B 1754 to 3824 tok/s (2.18x), 8B 601 to 1291 tok/s (2.15x, tile 729.6 to 276.5 ms); MI50 RADV (2, false) 0.6B 1464 to 1568 tok/s (+7.1%), 8B 369 to 385 tok/s (+4.4%), 3 rotated rounds; all figures of PR 1551 at f1b822c4d, before its explicit fma forms were limited to exact-forms profiles; on one MI50 the lanes module without fma read 1336.7 against `attention_tile.comp`'s 1451.6 tok/s (0.6B pp512 d16384, -7.9%, one round), so the MI50 and Radeon VII keep `attention_tile.comp` |
 
 ### Numbers DeviceCaps lacks
 

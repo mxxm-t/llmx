@@ -1986,12 +1986,14 @@ public:
     // Its second build also writes the int8 twin (shaders/attention_tile.comp), and a row's bits do not depend on the pairing.
     static constexpr gpu_plan::Span kHead128{128, 128}, kHead256{256, 256}, kGroupHeads{2, 4};
     // Row 0 is the matrix build (shaders/attention_tile_mma.comp), of another order measured by hand against HF (docs/PRECISION.md), live under --numerics relaxed alone, for 128-wide heads over f16 K and V that no integer-dot tile reads.
+    // Rows 4 and 5 take two f16 sides, row 5 with the build staging them as packed halves where packed_tile_staging holds and row 4 where it does not.
     static constexpr gpu_plan::Row kAttentionRows[] = {
         {gpu_plan::Pick::coop_attention, {kF16T, kF16T, kAnyT}, {planned(K_ATTENTION_TILE_MMA, 0)}, gpu_plan::kMatrixAttention, gpu_plan::kInt8, 0, {}, kHead128, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
         {gpu_plan::Pick::tile_paired, {kF32T, kF32T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 0, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 0, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
         {gpu_plan::Pick::tile_paired, {kF16T, kF32T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 1, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 1, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
         {gpu_plan::Pick::tile_paired, {kF32T, kF16T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 2, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 2, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
-        {gpu_plan::Pick::tile_paired, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPairedTwin)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+        {gpu_plan::Pick::tile_paired, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPaired), kv_build(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, 3, kAttentionPairedTwin)}, gpu_plan::kUnpackedTile, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
+        {gpu_plan::Pick::tile_paired, {kF16T, kF16T, kAnyT}, {planned(K_ATTENTION_TILE_KV16_PACKED, kAttentionPaired), planned(K_ATTENTION_TILE_KV16_PACKED, kAttentionPairedTwin)}, gpu_plan::kPackedTile, gpu_plan::kFills, gpu_plan::kFills, {}, kHead128, {}, {}, {}, {}},
     };
     // A decode view's 2 to 4 query heads of a KV head share a workgroup once its history reaches the profile's attention_group_from (kFills), each head's arithmetic unchanged (shaders/attention_vec.comp).
     // Rows by head width, 128, 256 and any other, and cache sides; each names the builds without and with the int8 twin of each grouping.
@@ -2032,7 +2034,8 @@ public:
             f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows),
             f(gpu_plan::Op::prompt_tile, kMatrixRows), f(gpu_plan::Op::routed_tile, kRoutedMatrixRows);
     }
-    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 decode forms, step routing and matrix tiles the device has: a row of the family's bits unless --kernels generic, one of another order under --numerics relaxed.
+    // Each table's live rows, a bit a row, among those whose wave size, Q8_0 forms, step routing, matrix tiles and tile staging the device has.
+    // A row of the family's bits is live unless --kernels generic, one of another order under --numerics relaxed.
     void plan_rows() {
         const uint32_t forms = vec_forms(kVecPaired, dev_->profile);
         const bool pairs = (forms & kQ8Tree) && (forms & kQ8Half);
@@ -2042,7 +2045,8 @@ public:
                 const gpu_plan::Row& r = rows[i];
                 if ((r.tier == gpu_plan::Tier::bits ? !generic_ : relaxed_) && (!(r.needs & gpu_plan::kWave64) || dev_->caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_->caps.subgroup_size == 32) &&
                     (!(r.needs & gpu_plan::kQ8PairForms) || pairs) && (!(r.needs & gpu_plan::kStepRoute) || (dev_->workgroup_counter && dev_->profile.prefer_integer_dot)) &&
-                    (!(r.needs & gpu_plan::kMatrixAttention) || (dev_->profile.attention_matrix && dev_->caps.matrix_f16)) && (!(r.needs & gpu_plan::kMatrixTile) || dev_->profile.prefer_matrix))
+                    (!(r.needs & gpu_plan::kMatrixAttention) || (dev_->profile.attention_matrix && dev_->caps.matrix_f16)) && (!(r.needs & gpu_plan::kMatrixTile) || dev_->profile.prefer_matrix) &&
+                    (!(r.needs & gpu_plan::kPackedTile) || packed_tile_staging(dev_->profile)) && (!(r.needs & gpu_plan::kUnpackedTile) || !packed_tile_staging(dev_->profile)))
                     live |= 1ull << i;
             }
             live_[(size_t)op] = live;

@@ -133,6 +133,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--lookup-storage file` reads a draft's first lookup rows while the drafter runs ([weight rows](docs/src/model-weight_rows.md)).
 - Splits read prompts up to 52% faster with `--cpu-moe` and a routing profile ([offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - Two ROCm cards on Windows cross on the cards: short prompts read up to 15% faster, 4k and 16k prompts 2% slower ([ROCm](docs/ROCM.md#windows)).
+- Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
 - ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).

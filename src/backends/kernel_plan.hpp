@@ -155,7 +155,8 @@ enum class Budget : uint8_t { twin, wide_tile, by_hand, mma_q4k, mma_q6k };
 // kQ8PairForms is a Vulkan profile whose Q8_0 decode builds take the reduction tree and the half-block order (q8_decode_forms), and kStepRoute a Vulkan device that routes by its last workgroup under a profile preferring the integer dot.
 enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16, kCoopSelect = 32, kQ8PairForms = 64, kStepRoute = 128 };
 // kMatrixAttention is a Vulkan device with the matrix product whose profile sets attention_matrix, and kMatrixTile a Vulkan profile preferring the cooperative-matrix tile (prefer_matrix).
-enum : uint16_t { kMatrixAttention = 256, kMatrixTile = 512 };
+// kPackedTile is a Vulkan profile staging the paired prompt tile's f16 K and V as packed halves (attention_tile_packed_lds), and kUnpackedTile one that does not.
+enum : uint16_t { kMatrixAttention = 256, kMatrixTile = 512, kPackedTile = 1024, kUnpackedTile = 2048 };
 // What a call says of itself beyond its spans; a decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
 // kFills says the work fills the card by the op's own measure, for select_kv and index_scores its first bound in the device profile, and kLong is past their second (docs/src/backends-gpu.md, Kernel selection).
 enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };

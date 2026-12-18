@@ -88,6 +88,7 @@ namespace {
     X(K_ATTENTION_TILE_V16, "attention_tile_v16", kSpvAttentionTileV16, sizeof(kSpvAttentionTileV16), 7, nullptr) \
     X(K_ATTENTION_TILE_KV16, "attention_tile_kv16", kSpvAttentionTileKv16, sizeof(kSpvAttentionTileKv16), 7, nullptr) \
     X(K_ATTENTION_TILE_MMA, "attention_tile_mma", kSpvAttentionTileMma, sizeof(kSpvAttentionTileMma), 7, nullptr, nullptr, 0, kF16InputControls, 0) \
+    X(K_ATTENTION_TILE_KV16_PACKED, "attention_tile_kv16_packed", kSpvAttentionTileKv16Packed, sizeof(kSpvAttentionTileKv16Packed), 7, nullptr) \
     X(K_NORM_ROPE_KV_K16, "norm_rope_kv_k16", kSpvNormRopeKvK16, sizeof(kSpvNormRopeKvK16), 11, nullptr) \
     X(K_NORM_ROPE_KV_V16, "norm_rope_kv_v16", kSpvNormRopeKvV16, sizeof(kSpvNormRopeKvV16), 11, nullptr) \
     X(K_NORM_ROPE_KV_KV16, "norm_rope_kv_kv16", kSpvNormRopeKvKv16, sizeof(kSpvNormRopeKvKv16), 11, nullptr) \
@@ -677,10 +678,29 @@ inline bool moe_step_q8(KernelId id) {
            id == K_MOE_STEP_DOWN_KQ8 || id == K_MOE_STEP_DOWN_KQ8_I8 || id == K_MOE_STEP_DOWN_K5Q8 || id == K_MOE_STEP_DOWN_K5Q8_I8;
 }
 inline bool moe_step_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_DOWN_K_I8; }
-// The 128-wide prompt attention tile's paired builds, two 32-row tiles a workgroup (specialization constant 18, shaders/attention_tile.comp), the second also writing the 8-bit twin.
+// The 128-wide prompt attention tile's paired builds, two 32-row tiles a workgroup at the profile's rows a lane (specialization constant 9, shaders/attention_tile.comp), the second also writing the 8-bit twin.
 const int kAttentionPaired = 3, kAttentionPairedTwin = 4;
-inline bool attention_tile_128(KernelId id) { return id == K_ATTENTION_TILE || id == K_ATTENTION_TILE_K16 || id == K_ATTENTION_TILE_V16 || id == K_ATTENTION_TILE_KV16; }
+inline bool attention_tile_128(KernelId id) { return id == K_ATTENTION_TILE || id == K_ATTENTION_TILE_K16 || id == K_ATTENTION_TILE_V16 || id == K_ATTENTION_TILE_KV16 || id == K_ATTENTION_TILE_KV16_PACKED; }
 inline bool attention_paired_build(KernelId id, int variant) { return attention_tile_128(id) && (variant == kAttentionPaired || variant == kAttentionPairedTwin); }
+// The prompt tile's modules from shaders/attention_tile_lanes.comp, which a profile setting attention_tile_lanes takes in place of attention_tile.comp's; the packed build has no other.
+struct LanesModule {
+    KernelId id;
+    const uint32_t* words;
+    size_t bytes;
+};
+inline const LanesModule* lanes_module(KernelId id) {
+    static const LanesModule kLanes[] = {
+        {K_ATTENTION_TILE, kSpvAttentionTileLanes, sizeof(kSpvAttentionTileLanes)}, {K_ATTENTION_TILE_K16, kSpvAttentionTileLanesK16, sizeof(kSpvAttentionTileLanesK16)},
+        {K_ATTENTION_TILE_V16, kSpvAttentionTileLanesV16, sizeof(kSpvAttentionTileLanesV16)}, {K_ATTENTION_TILE_KV16, kSpvAttentionTileLanesKv16, sizeof(kSpvAttentionTileLanesKv16)},
+        {K_ATTENTION_TILE_D256, kSpvAttentionTileLanesD256, sizeof(kSpvAttentionTileLanesD256)}, {K_ATTENTION_TILE_D256_K16, kSpvAttentionTileLanesD256K16, sizeof(kSpvAttentionTileLanesD256K16)},
+        {K_ATTENTION_TILE_D256_V16, kSpvAttentionTileLanesD256V16, sizeof(kSpvAttentionTileLanesD256V16)}, {K_ATTENTION_TILE_D256_KV16, kSpvAttentionTileLanesD256Kv16, sizeof(kSpvAttentionTileLanesD256Kv16)},
+    };
+    for (const LanesModule& m : kLanes)
+        if (m.id == id) return &m;
+    return nullptr;
+}
+// Whether a kernel runs the lanes module, whose specialization constants differ from attention_tile.comp's (vulkan_dispatch.hpp).
+inline bool lanes_tile(KernelId id, const DeviceProfile& p) { return id == K_ATTENTION_TILE_KV16_PACKED || (p.attention_tile_lanes && lanes_module(id)); }
 inline bool moe_step_route_kernel(KernelId id) { return id >= K_MOE_STEP_ROUTE_S1 && id <= K_MOE_STEP_ROUTE; }
 
 // The row kernels that read the 8-bit twin.
@@ -1030,13 +1050,14 @@ inline std::vector<uint32_t> exact_integer_results(const uint32_t* words, size_t
 
 // glslc may retain only one width for a repeated execution-mode id; the table declares the full requirement.
 // Complete modules use their embedded words, while missing controls, and with `exact` NoContraction on every float result but the exact integers, are added to a temporary module copy.
-VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage, bool exact = false) {
+VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage, bool exact = false, bool lanes = false) {
     const KernelSource& src = kKernels[id];
     preserve = preserve && src.preserved_words;
     const uint32_t wanted = preserve ? src.preserved_controls : src.controls;
     if (wanted & ~supported) throw std::runtime_error(std::string("vulkan: device lacks float controls for ") + kKernelNames[id]);
-    const uint32_t* words = preserve ? src.preserved_words : src.words;
-    const size_t count = (preserve ? src.preserved_bytes : src.bytes) / sizeof(uint32_t);
+    const LanesModule* alt = lanes && !preserve ? lanes_module(id) : nullptr;
+    const uint32_t* words = alt ? alt->words : preserve ? src.preserved_words : src.words;
+    const size_t count = (alt ? alt->bytes : preserve ? src.preserved_bytes : src.bytes) / sizeof(uint32_t);
     if (count < 5 || words[0] != 0x07230203u) throw std::logic_error("vulkan: a kernel module without a SPIR-V header");
     struct Mode { uint32_t bit, mode, width, capability; };
     const Mode modes[] = {{kDenorm32, 4459, 32, 4464}, {kSpecial32, 4461, 32, 4466}, {kSpecial64, 4461, 64, 4466},

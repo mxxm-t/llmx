@@ -6711,7 +6711,7 @@ size_t check_paired_twin_attention(backend::Backend& vk) {
     const size_t hist = 200, rows = 300, dim = 128;
     const int heads = 32, kv = 8;
     const std::vector<float> q = row_classes::values(rows * heads * dim, 571, 4.0f), k = row_classes::values((hist + rows) * kv * dim, 572), v = row_classes::values((hist + rows) * kv * dim, 573);
-    const bool packed = backend::vulkan_device_profile(vk).attention_tile_packed_lds;
+    const bool packed = backend::packed_tile_staging(backend::vulkan_device_profile(vk));
     const std::string paired_row = packed ? "attention_tile:5" : "attention_tile:4", paired_build = packed ? "attention_tile_kv16_packed_paired" : "attention_tile_kv16_paired";
     std::vector<float> out[2];
     for (int generic = 0; generic < 2; ++generic) {
@@ -6737,7 +6737,7 @@ size_t check_matrix_attention(backend::Backend& vk) {
     const size_t hist = 200, rows = 300, dim = 128;
     const int heads = 32, kv = 8;
     const std::vector<float> q = row_classes::values(rows * heads * dim, 574, 4.0f), k = row_classes::values((hist + rows) * kv * dim, 575), v = row_classes::values((hist + rows) * kv * dim, 576);
-    const bool matrix = backend::vulkan_device_profile(vk).attention_matrix && backend::vulkan_device_caps(vk).matrix_f16, packed = backend::vulkan_device_profile(vk).attention_tile_packed_lds;
+    const bool matrix = backend::vulkan_device_profile(vk).attention_matrix && backend::vulkan_device_caps(vk).matrix_f16, packed = backend::packed_tile_staging(backend::vulkan_device_profile(vk));
     const std::string paired_row = packed ? "attention_tile:5" : "attention_tile:4", paired_build = packed ? "attention_tile_kv16_packed_paired" : "attention_tile_kv16_paired";
     vk.set_run_dtype(backend::Dtype::f16, true);
     std::vector<float> out[3];

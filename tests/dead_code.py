@@ -612,9 +612,11 @@ def shader_findings(texts):
     catalog_start = find(code, "#define LLMX_VULKAN_KERNELS(X)", VK)
     catalog_end = find(code, "#define LLMX_KERNEL_ID", VK, catalog_start)
     catalog = code[catalog_start:catalog_end]
+    # A module a profile takes in place of a kernel's own words is tabled outside kKernels (lanes_module).
+    tables = code[:catalog_start] + code[catalog_end:]
     for inc, arr in sorted(arrays.items()):
-        if not re.search(r"\b%s\b" % re.escape(arr), catalog):
-            add(VK, arr, "embedded from %s.inc but not in kKernels" % inc)
+        if not re.search(r"\b%s\b" % re.escape(arr), catalog) and not re.search(r"\b%s\b" % re.escape(arr), tables):
+            add(VK, arr, "embedded from %s.inc but in neither kKernels nor a module table" % inc)
     ids = re.findall(r"X\((K_[A-Z0-9_]+),", catalog) + ["K_COUNT"]
     raw_catalog = vk[vk.index("#define LLMX_VULKAN_KERNELS(X)"):vk.index("#define LLMX_KERNEL_ID")]
     names = dict(re.findall(r'X\((K_[A-Z0-9_]+), "([^"]*)",', raw_catalog))

@@ -151,6 +151,12 @@ struct DeviceProfile {
     // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
     bool exact_forms = false;
     bool attention_matrix = false;   // under --numerics relaxed the prompt attention of 128-wide heads over f16 K and V takes the cooperative-matrix build (shaders/attention_tile_mma.comp) where the device has the matrix product
+    // Whether the Vulkan prompt attention tile runs shaders/attention_tile_lanes.comp in place of attention_tile.comp, where measured faster (docs/DEVICE-TUNING.md).
+    bool attention_tile_lanes = false;
+    // Query rows a lane of the lanes tile holds in a 64-row workgroup of 128-wide heads (2 at 256 threads a workgroup, or 4 at 128 threads where higher per-lane reuse and 4 workgroups a unit win).
+    uint32_t attention_tile_per_thread = 2;
+    // Whether the 128-wide f16-KV Vulkan attention tile stages K and V as packed uvec2 half pairs in 8 KiB of shared memory, where the driver fuses unpackHalf2x16 into mixed-precision FMA.
+    bool attention_tile_packed_lds = false;
 };
 
 // A device and driver the profile was tuned on, with the numbers measured there: the table to extend when bringing up hardware, with the sweeps in docs/VULKAN.md.
@@ -174,6 +180,10 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.prefer_matrix = true;
              p.attention_matrix = true;
              p.exact_forms = true;
+             p.attention_tile_part = 4096;
+             p.attention_tile_lanes = true;
+             p.attention_tile_per_thread = 4;
+             p.attention_tile_packed_lds = true;
              p.prompt_rows = 2048;
              p.prompt_rows_staged = 1024;
          }},
@@ -263,6 +273,9 @@ inline DeviceProfile profile_for(const DeviceCaps& caps) {
     }
     return defaults;
 }
+
+// Whether the 128-wide f16 prompt tile stages packed: only under exact forms, since without them a driver may contract the packed build's sums apart from the unpacked one's (docs/DEVICE-TUNING.md).
+inline bool packed_tile_staging(const DeviceProfile& profile) { return profile.attention_tile_packed_lds && profile.exact_forms; }
 
 // Batch rows from which a matmul of this shape should take the tile kernel.
 inline size_t tile_from_for(const DeviceProfile& profile, bool every_projection_8bit_or_float, size_t nin, bool every_projection_matrix = false) {

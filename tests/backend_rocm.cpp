@@ -6366,12 +6366,12 @@ void records() {
 void failure() {
     BackendPtr g = rocm_backend(0);
     HipFn& f = hip();
-    const auto synchronize = f.hipEventSynchronize;
+    const auto query = f.hipEventQuery;
     auto buf = g->alloc(4096);
     const Ticket t = g->submit();
-    f.hipEventSynchronize = [](hipEvent_t) { return hipErrorLaunchFailure; };
+    f.hipEventQuery = [](hipEvent_t) { return hipErrorLaunchFailure; };
     g->wait(t);
-    f.hipEventSynchronize = synchronize;
+    f.hipEventQuery = query;
     std::vector<float> got(1024);
     require(throws([&] { g->raise(t); }), "raise throws a failure the device reported at the ticket's event");
     require(throws([&] { g->read(*buf, 0, got.data(), 4096); }), "a read after the failure throws it");
@@ -7482,7 +7482,8 @@ hipError_t add_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, uns
 }
 // The held sums' stream-wait check: a graves thread's wait before its free stays in its hook, bounded, until member 0's part of the sum is on its stream, and then goes on to HIP while member 0 issues what follows the sum.
 decltype(HipFn::hipStreamSynchronize) stream_sync_real = nullptr;
-decltype(HipFn::hipEventSynchronize) event_sync_real = nullptr;
+decltype(HipFn::hipEventQuery) event_query_real = nullptr;
+std::thread::id graves_thread;   // the thread whose wait the hook took
 std::thread::id caller_thread;   // the test's own thread, whose waits the check leaves alone
 hipFunction_t sum_kernel = nullptr;   // member 0's sum kernel, noted from one sum launched alone
 std::set<void*> sum_graphs, sum_execs;   // the graphs being built and the execs that hold it
@@ -7513,8 +7514,13 @@ template <class Wait> hipError_t wait_timed(Wait wait) {
 hipError_t stream_sync_behind_launch(hipStream_t s) {
     return wait_timed([&] { return stream_sync_real(s); });
 }
-hipError_t event_sync_behind_launch(hipEvent_t e) {
-    return wait_timed([&] { return event_sync_real(e); });
+// A wait polls its event, so the taken wait stays in HIP, as a synchronise would, until its event reports the work done.
+hipError_t event_query_behind_launch(hipEvent_t e) {
+    const bool taken = wait_behind_launch();
+    if (taken) graves_thread = std::this_thread::get_id(), wait_at.store(1);
+    const hipError_t r = event_query_real(e);
+    if (r != hipErrorNotReady && std::this_thread::get_id() == graves_thread && wait_at.load() == 1) wait_at.store(2);
+    return r;
 }
 // Member 0's part of the sum is on its stream: the graves thread's wait goes on to HIP, and member 0's next call finds it there.
 void sum_issued() {
@@ -7836,9 +7842,9 @@ void held_sums() {
             }
             caller_thread = std::this_thread::get_id();
             stream_sync_real = f.hipStreamSynchronize;
-            event_sync_real = f.hipEventSynchronize;
+            event_query_real = f.hipEventQuery;
             f.hipStreamSynchronize = stream_sync_behind_launch;
-            f.hipEventSynchronize = event_sync_behind_launch;
+            f.hipEventQuery = event_query_behind_launch;
             f.hipModuleLaunchKernel = launch_behind_sum;
             f.hipGraphLaunch = graph_launch_behind_sum;
             free_real = f.hipFree;
@@ -7889,7 +7895,7 @@ void held_sums() {
             free_target = nullptr;
             f.hipGraphLaunch = graph_launch_real;
             f.hipModuleLaunchKernel = real_launch;
-            f.hipEventSynchronize = event_sync_real;
+            f.hipEventQuery = event_query_real;
             f.hipStreamSynchronize = stream_sync_real;
             const int phase = free_phase.exchange(0), came_back = wait_at.load(), early = gated_frees.load(), late = open_frees.load();
             const int in_run = sum_in_run.exchange(0), kernels = kernels_behind_sum.exchange(0), execs = runs_behind_sum.exchange(0);

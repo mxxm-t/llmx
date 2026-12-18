@@ -2627,16 +2627,17 @@ int main(int argc, char** argv) {
     fake.no_binary = false;
     require(refusal.find("fake: ") == 0 && refusal.find("fake9") != std::string::npos && refusal.find("FAKE_ARCHS") != std::string::npos,
             "a device the modules hold no code object for is refused naming its architecture and the build option");
-    // Wait uses event_sync without an expert ring and polls event_query once an expert ring is active.
+    // Wait polls event_query until the ticket is done and never synchronises, with or without an expert ring.
     {
         auto core_p = make_core();
         Backend& b = *core_p;
         fake.event_syncs = 0;
         fake.event_queries = 0;
-        fake.not_ready_left = 0;
+        fake.not_ready_left = 3;
         b.wait(b.submit());
-        require(fake.event_syncs.load() == 1 && fake.event_queries.load() == 0,
-                "wait without an expert ring calls event_sync directly");
+        require(fake.event_syncs.load() == 0 && fake.event_queries.load() == 4,
+                "wait without an expert ring polls event_query until ready");
+        fake.not_ready_left = 0;
 
         const size_t nin = 32, ff = 32, ne = 2, slots = 2, k = 1, rows = 1;
         const size_t stride = quant::row_bytes(quant::GGML_TYPE_F32, nin, ff);

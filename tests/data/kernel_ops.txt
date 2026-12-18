@@ -1,13 +1,13 @@
 # The GPU backends' kernels in plain words, read by the dead-code component's `kernel` check and by tools/kernel_guide.py, which writes docs/KERNELS.md.
-# kind | name | words | kernels; {a,b} in a kernel's name stands for each alternative, an empty one included, and <t> for a weight type.
+# kind | name | words | kernels, and for a shape line the plan op it serves where only some cards build its kernel; {a,b} in a kernel's name stands for each alternative, an empty one included, and <t> for a weight type.
 #
 # base    an op's own kernel, without which the op has none, with what it does.
-# shape   the only kernel for the calls it takes, picked by what the call is (a head width, a cache type, the --dtype a twin is written in), with when.
+# shape   the only kernel for the calls it takes, picked by what the call is (a head width, a cache type, the --dtype a twin is written in), with when; a kernel only some cards build stands here only beside the plan op it serves, every row of which needs those cards.
 # form    another kernel of the op with the same results, picked in the backend's code by shape or device numbers outside the kernel plan, with when; the `kernel` check fails each line until a row takes its kernels, and tests/data/known_findings.txt lists each with the step of the kernel plan that does.
 # family  a kernel each weight type's table names (kTypes, TwinKernels), with when; <t> is the type.
 # op, pick, rule, flag   the words of the kernel plan's ops (with what a row's spans measure), picks, further rules and call flags.
 #
-# A new kernel that replaces a generic one for speed, or one some cards do not build, is a row of the kernel plan (docs/src/backends-gpu.md, Kernel selection), not a `shape` or `form` line here.
+# A new kernel that replaces a generic one for speed, or one some cards do not build, is a row of the kernel plan (docs/src/backends-gpu.md, Kernel selection), not a `shape` or `form` line here, unless it is the only kernel of an op whose rows all need the cards that build it.
 
 op | rows_place | Matrix product of one decode row | nin=input width, nout=output width, weights=matrix values
 op | rows_staged | Matrix product of exact (unquantized) weights, several rows | rows=input rows, nin=input width, nout=output width, outputs=outputs times rows
@@ -282,7 +282,7 @@ base | Convolutions over past rows | causal convolutions with SiLU, dilated ones
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
-shape | Hyper-connections | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | llmx_hc_entry_row
+shape | Hyper-connections | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | llmx_hc_entry_row | hyper_entry
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
 base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick
 base | Sums across a tensor group's cards | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | llmx_group_sum llmx_group_push llmx_group_take llmx_group_chain llmx_group_shares llmx_group_copies

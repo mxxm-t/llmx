@@ -238,13 +238,16 @@ def source(texts, path):
 
 
 def read_ops(texts):
-    """The lines of tests/data/kernel_ops.txt as {kind: [(name, words, [names or patterns])]}."""
+    """The lines of tests/data/kernel_ops.txt as {kind: [(name, words, [names or patterns])]}, and under "serves" {kernel: plan op} from the shape lines that name one."""
     out = {k: [] for k in OPS_KINDS}
+    out["serves"] = {}
     for line in source(texts, OPS).split("\n"):
         if line.strip() and not line.startswith("#"):
-            kind, name, words, kernels = ([p.strip() for p in line.split("|")] + [""])[:4]
-            assert kind in out, "%s: unknown kind %s" % (OPS, kind)
+            kind, name, words, kernels, op = ([p.strip() for p in line.split("|")] + ["", ""])[:5]
+            assert kind in OPS_KINDS, "%s: unknown kind %s" % (OPS, kind)
+            assert not op or kind == "shape", "%s: only a shape line names a plan op: %s" % (OPS, line)
             out[kind].append((name, words, kernels if kind == "op" else kernels.split()))
+            out["serves"].update((n, op) for p in (kernels.split() if op else []) for n in names_of(p))
     return out
 
 
@@ -282,6 +285,8 @@ CARDS = {
     "GPU_FLOAT_MMA": "NVIDIA from sm_80",
     "defined(__CUDA_ARCH__)": "NVIDIA",
 }
+# The cards a plan row's backend property limits it to, for the properties that name cards as a condition of CARDS does.
+ROW_CARDS = {"kWave64": CARDS["GPU_WAVE == 64"]}
 
 
 class Kernels:
@@ -298,6 +303,12 @@ class Kernels:
     def family_names(self, pattern):
         """The family kernels a pattern names, <t> being any weight type, as [(kernel, type)]."""
         return [(n.replace("<t>", w), w) for n in names_of(pattern) for w in (self.types if "<t>" in n else [""]) if n.replace("<t>", w) in self.family_owned]
+
+    def op_cards(self, op):
+        """The cards every row of a plan op needs, by ROW_CARDS, or None for no op, an op without rows or rows that need other cards or none."""
+        rows = [r for r in self.tables.rows if r["op"] == op]
+        need = [frozenset(ROW_CARDS.get(f, "?" + f) for f in re.findall(r"k\w+", r["properties"])) for r in rows]
+        return set(need[0]) if need and len(set(need)) == 1 and need[0] and not any(c.startswith("?") for c in need[0]) else None
 
     def problems(self):
         """[(file, name, why)]: kernels without an owner, owners without their kernel, and rows or families without their words."""
@@ -321,8 +332,9 @@ class Kernels:
                         out.append((OPS, n, "a %s line names it and kKernelRows does not" % kind))
                     elif n in self.row_owned or n in self.family_owned:
                         out.append((OPS, n, "a %s line names it and a plan row or a type family owns it" % kind))
-                    elif kind != "form" and self.defined.get(n, ("", ()))[1]:
-                        out.append((OPS, n, "a %s line names a kernel only some cards build (%s), which takes a row of the kernel plan" % (kind, "; ".join(CARDS.get(c, c) for c in self.defined[n][1]))))
+                    elif kind != "form" and self.defined.get(n, ("", ()))[1] and self.op_cards(self.ops["serves"].get(n)) != {CARDS.get(c, c) for c in self.defined[n][1]}:
+                        out.append((OPS, n, "a %s line names a kernel only some cards build (%s), which takes a row of the kernel plan, or a shape line naming the op whose rows all need those cards" % (kind, "; ".join(CARDS.get(c, c) for c in self.defined[n][1]))))
+        out += [(OPS, "%s %s" % (n, op), "a shape line names a plan op that has no rows") for n, op in self.ops["serves"].items() if op not in {r["op"] for r in t.rows}]
         for n in t.names:
             if n not in listed and n not in self.row_owned and n not in self.family_owned:
                 out.append((IDS, n, "no plan row, type family or base op owns it: a faster kernel takes a row of the kernel plan, an op's own kernel a line of " + OPS))

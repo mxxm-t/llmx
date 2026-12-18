@@ -170,7 +170,7 @@ inline size_t Model::host_bytes(size_t length, bool blocks, size_t first, bool s
     size_t n = 0;
     for (const auto& d : devices_) {
         size_t bytes = 0;
-        if (const auto* st = blocks ? dynamic_cast<const backend::BlockKVStorage*>(d->storage.get()) : nullptr)
+        if (const auto* st = blocks ? d->storage.get() : nullptr)
             bytes += (backend::blocks_for(length, st->block_tokens()) - first / st->block_tokens()) * st->total_block_bytes();
         if (state && d->states)
             for (size_t l = 0; l < d->states->layers(); ++l) bytes = backend::size_add(bytes, d->states->slot_bytes(l));
@@ -306,7 +306,7 @@ inline std::vector<size_t> Model::host_copy_bytes(size_t length, bool blocks, si
     std::vector<size_t> bytes(devices_.size(), 0);
     for (size_t i = 0; i < devices_.size(); ++i) {
         const Device& d = *devices_[i];
-        if (const auto* st = blocks ? dynamic_cast<const backend::BlockKVStorage*>(d.storage.get()) : nullptr)
+        if (const auto* st = blocks ? d.storage.get() : nullptr)
             bytes[i] = (backend::blocks_for(length, st->block_tokens()) - first / st->block_tokens()) * st->total_block_bytes();
         if (state && d.states)
             for (size_t l = 0; l < d.states->layers(); ++l) bytes[i] = backend::size_add(bytes[i], d.states->slot_bytes(l));
@@ -450,7 +450,7 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
                 // The token tail is a write from host memory, which stays in submit() order outside the beside window (Backend::begin_beside).
                 if (!tail.empty()) span.tokens(tail.data(), tail.size(), tail_at);
                 if (beside) d.b->begin_beside();
-                if (!ids.empty()) span.blocks(*dynamic_cast<backend::BlockKVStorage*>(d.storage.get()), ids.data(), ids.size());
+                if (!ids.empty()) span.blocks(*d.storage, ids.data(), ids.size());
                 if (state && d.states) span.slot(*d.states, slot);
                 if (state && d.carry && state_layers_) span.copy(*d.carry, slot * carry_bytes(plan_), carry_bytes(plan_));
                 if (beside) t = d.b->submit_beside();
@@ -516,7 +516,6 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
         throw std::logic_error("inference: a copy to host memory of a model whose layers keep a recurrent state takes its checkpoint");
     if (!blocks && !state_layers_) throw std::logic_error("inference: a state alone copied to host memory on a model whose layers keep none");
     for (const Device* d : storages_) {
-        if (!dynamic_cast<const backend::BlockKVStorage*>(d->storage.get())) throw std::runtime_error("inference: a KV storage that cannot be copied to host memory");
         if (!state_layers_ && length % d->b->kv_layout().block_tokens) throw std::logic_error("inference: a copy to host memory takes whole blocks of the history");
     }
     HostHistory h;
@@ -532,7 +531,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
                 tail.assign(token_tails_.begin() + (std::ptrdiff_t)(s.kept_.slot() * token_width_), token_tails_.begin() + (std::ptrdiff_t)((s.kept_.slot() + 1) * token_width_));
                 tail_at = h.device_bytes[i] - token_width_ * sizeof(uint32_t);
             }
-            if (const auto* st = blocks ? dynamic_cast<const backend::BlockKVStorage*>(d.storage.get()) : nullptr) {
+            if (const auto* st = blocks ? d.storage.get() : nullptr) {
                 const int32_t* b = s.kv_[(size_t)d.storage_index].view(nullptr).blocks;
                 ids[i].assign(b, b + backend::blocks_for(length, st->block_tokens()));
             }
@@ -550,7 +549,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
             detail::HostSpan span{*d.b, h.slabs[i], kHostSlab, true};
             if (token_width_ && i == stages_[token_stage_].device)
                 span.tokens(token_tails_.data() + s.kept_.slot() * token_width_, token_width_, h.device_bytes[i] - token_width_ * sizeof(uint32_t));
-            auto* st = blocks ? dynamic_cast<backend::BlockKVStorage*>(d.storage.get()) : nullptr;
+            auto* st = blocks ? d.storage.get() : nullptr;
             if (st) span.blocks(*st, s.kv_[(size_t)d.storage_index].view(nullptr).blocks, backend::blocks_for(length, st->block_tokens()));
             if (d.states) span.slot(*d.states, s.kept_.slot());
             // An embedded drafter's carried row goes with the checkpoint it sits beside, so the history promoted back drafts as one never evicted.
@@ -576,7 +575,6 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
     if (s.mark_.held()) throw std::logic_error("inference: a copy to host memory of a marked sequence");
     if (first >= length || length > s.length()) throw std::logic_error("inference: a copy to host memory of blocks outside the history");
     for (const Device* d : storages_) {
-        if (!dynamic_cast<const backend::BlockKVStorage*>(d->storage.get())) throw std::runtime_error("inference: a KV storage that cannot be copied to host memory");
         if (first % d->b->kv_layout().block_tokens || length % d->b->kv_layout().block_tokens) throw std::logic_error("inference: a copy to host memory takes whole blocks of the history");
     }
     HostHistory h;
@@ -586,7 +584,7 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
         std::vector<std::vector<int32_t>> ids(devices_.size());
         for (size_t i = 0; i < devices_.size(); ++i) {
             Device& d = *devices_[i];
-            if (const auto* st = dynamic_cast<const backend::BlockKVStorage*>(d.storage.get())) {
+            if (const auto* st = d.storage.get()) {
                 const int32_t* b = s.kv_[(size_t)d.storage_index].view(nullptr).blocks;
                 ids[i].assign(b + first / st->block_tokens(), b + length / st->block_tokens());
             }
@@ -601,7 +599,7 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
             if (h.slabs[i].empty()) continue;
             Device& d = *devices_[i];
             detail::HostSpan span{*d.b, h.slabs[i], kHostSlab, true};
-            auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
+            auto* st = d.storage.get();
             span.blocks(*st, s.kv_[(size_t)d.storage_index].view(nullptr).blocks + first / st->block_tokens(), (length - first) / st->block_tokens());
             h.tickets[i] = d.b->submit();
         }
@@ -619,7 +617,7 @@ inline std::vector<HostRange> Model::host_ranges(const HostHistory& h, size_t fi
     if (h.owner != this || !h.blocks || first < h.first || first >= length || length > h.length) throw std::logic_error("inference: a range outside the host history");
     std::vector<HostRange> out;
     for (size_t i = 0; i < devices_.size(); ++i) {
-        const auto* st = dynamic_cast<const backend::BlockKVStorage*>(devices_[i]->storage.get());
+        const auto* st = devices_[i]->storage.get();
         if (!st) continue;
         const size_t bt = st->block_tokens(), held = backend::blocks_for(h.length, bt) - h.first / bt, skip = (first - h.first) / bt, n = (length - first) / bt;
         if (first % bt || length % bt) throw std::logic_error("inference: a range of a host history takes whole blocks");
@@ -640,7 +638,7 @@ inline std::vector<HostRange> Model::host_state_ranges(const HostHistory& h) con
     std::vector<HostRange> out;
     for (size_t i = 0; i < devices_.size(); ++i) {
         size_t blocks = 0;
-        if (const auto* st = h.blocks ? dynamic_cast<const backend::BlockKVStorage*>(devices_[i]->storage.get()) : nullptr)
+        if (const auto* st = h.blocks ? devices_[i]->storage.get() : nullptr)
             blocks = (backend::blocks_for(h.length, st->block_tokens()) - h.first / st->block_tokens()) * st->total_block_bytes();
         if (h.device_bytes[i] > blocks) out.push_back(HostRange{i, blocks, h.device_bytes[i] - blocks});
     }
@@ -716,7 +714,7 @@ inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<
             try {
                 d.b->wait_device(copied);
                 detail::HostSpan span{*d.b, slabs, kHostSlab, false};
-                auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
+                auto* st = d.storage.get();
                 // The storage grows to the blocks taken here, on the device's thread, ahead of the copies into them.
                 if (!ids.empty()) st->ensure((size_t)*std::max_element(ids.begin(), ids.end()));
                 if (!ids.empty()) span.blocks(*st, ids.data(), ids.size());
@@ -785,7 +783,7 @@ inline Sequence Model::restore_host(HostHistory& h, const Defer& defer) {
         std::vector<std::vector<int32_t>> ids(devices_.size());
         for (size_t i = 0; i < devices_.size(); ++i) {
             Device& d = *devices_[i];
-            auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
+            auto* st = d.storage.get();
             if (d.storage && !st) throw std::runtime_error("inference: a KV storage that cannot be copied from host memory");
             if ((st || d.states) && h.slabs[i].empty()) throw std::logic_error("inference: a host history of another layout");
             if (!st) continue;
@@ -809,7 +807,7 @@ inline Sequence Model::restore_host(HostHistory& h, const Defer& defer) {
     try {
         for (size_t i = 0; i < devices_.size(); ++i) {
             Device& d = *devices_[i];
-            auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
+            auto* st = d.storage.get();
             if (d.storage && !st) throw std::runtime_error("inference: a KV storage that cannot be copied from host memory");
             if ((st || d.states) && h.slabs[i].empty()) throw std::logic_error("inference: a host history of another layout");
             recorded = i + 1;
@@ -864,7 +862,7 @@ inline RestoreInto Model::restore_into(size_t length, const Defer& defer) {
     }
     for (size_t i = 0; i < devices_.size(); ++i) {
         Device& d = *devices_[i];
-        auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
+        auto* st = d.storage.get();
         if (d.storage && !st) throw std::runtime_error("inference: a KV storage that cannot be copied from host memory");
         std::vector<RestoreInto::Run>& runs = r.runs[i];
         if (st) {
@@ -980,7 +978,7 @@ inline std::string Model::host_identity() const {
         const Device& d = *devices_[i];
         const backend::Dtype dtype = options_.device_dtypes.empty() ? options_.dtype : options_.device_dtypes[i];
         s += "device " + std::to_string(i) + " " + d.b->identity() + "; dtype " + backend::dtype_name(dtype) + "; used " + std::to_string(d.used);
-        if (const auto* st = dynamic_cast<const backend::BlockKVStorage*>(d.storage.get())) {
+        if (const auto* st = d.storage.get()) {
             s += "; kv " + std::to_string(st->layers()) + " layers, " + std::to_string(st->block_tokens()) + " tokens a block, " + std::to_string(st->k_block_bytes(0)) + "+" +
                  std::to_string(st->v_block_bytes(0)) + " bytes";
             // Layers of their own shape name each layer's heads and width; a storage of one shape adds nothing, so its identities are the ones before.

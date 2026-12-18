@@ -3206,7 +3206,7 @@ public:
     bool tile_reads(size_t nin, size_t nbatch, RowRuns runs) const;
     void grow(std::shared_ptr<VulkanBuffer>& buffer, size_t bytes);
     KVLayout kv_layout() const override;
-    std::unique_ptr<KVStorage> kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
+    std::unique_ptr<BlockKVStorage> kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
                                         size_t max_tokens, KVType k_type = KVType::f32,
                                         KVType v_type = KVType::f32,
                                         const std::vector<size_t>& auxiliary_widths = {}, const std::vector<AuxiliaryPool>& auxiliary_pools = {},

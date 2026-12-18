@@ -347,7 +347,7 @@ public:
 
 class RecordingAuxCpu final : public backend::CpuBackend {
 public:
-    std::unique_ptr<backend::KVStorage> kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
+    std::unique_ptr<backend::BlockKVStorage> kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
                                                   size_t max_tokens, backend::KVType k_type,
                                                   backend::KVType v_type,
                                                   const std::vector<size_t>& auxiliary_widths = {},

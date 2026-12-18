@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "backends/backend.hpp"
+#include "backends/kv_storage.hpp"
 #include "image/image.hpp"
 #include "model/architecture.hpp"
 #include "model/layer_split.hpp"

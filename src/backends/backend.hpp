@@ -479,6 +479,9 @@ public:
     virtual void back_all() = 0;
 };
 
+// The one KVStorage, which every backend's cache derives from and kv_alloc hands out (backends/kv_storage.hpp).
+class BlockKVStorage;
+
 // One sequence's history in one storage: logical block i is physical block blocks[i], `length` entries are committed, and `nq` rows of this pass belong to the sequence.
 // Row b is at position length + b and attends through it, so the table must cover length + nq; `extent` is the rows' RowRun extent, 0 when unknown.
 struct KVView {
@@ -1302,7 +1305,7 @@ public:
 
     // Allocates block-backed K/V up to max_tokens, each layer at n_head_kv and head_dim or at its own optional layer shape (BlockKVStorage::shapes).
     // Optional auxiliary widths specify F32 values per token for each layer, and pools the pooled rows each layer's blocks also keep (AuxiliaryPool); a layer of no heads holds those rows alone.
-    virtual std::unique_ptr<KVStorage> kv_alloc(size_t layers, size_t n_head_kv,
+    virtual std::unique_ptr<BlockKVStorage> kv_alloc(size_t layers, size_t n_head_kv,
                                                 size_t head_dim, size_t max_tokens,
                                                 KVType k_type = KVType::f32,
                                                 KVType v_type = KVType::f32,

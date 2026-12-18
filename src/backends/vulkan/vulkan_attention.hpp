@@ -77,7 +77,7 @@ inline void VulkanBackend::norm_rope_kv(Slice q, size_t q_stride, size_t n_head,
 
 inline KVLayout VulkanBackend::kv_layout() const { return KVLayout{kVkBlockTokens}; }
 
-inline std::unique_ptr<KVStorage> VulkanBackend::kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
+inline std::unique_ptr<BlockKVStorage> VulkanBackend::kv_alloc(size_t layers, size_t n_head_kv, size_t head_dim,
                                                           size_t max_tokens, KVType k_type,
                                                           KVType v_type,
                                                           const std::vector<size_t>& auxiliary_widths, const std::vector<AuxiliaryPool>& auxiliary_pools,

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "backends/backend.hpp"
+#include "backends/kv_storage.hpp"
 #include "model/kv_cache.hpp"
 
 namespace row_classes {

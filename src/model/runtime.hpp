@@ -28,6 +28,7 @@
 #include "backends/backend.hpp"
 #include "backends/expert_ring.hpp"
 #include "backends/expert_tier.hpp"
+#include "backends/kv_storage.hpp"
 #include "model/weights.hpp"
 #include "model/architecture.hpp"
 #include "model/kv_cache.hpp"
@@ -2060,7 +2061,7 @@ private:
         int state_layers = 0;                    // and those that keep a state slot
         int storage_index = -1;
         std::vector<int> kv_local, state_local;  // model layer -> layer in the KV storage, and in the state storage, or -1; a reader's is its source's, and a source another device runs has its replica's here
-        std::unique_ptr<backend::KVStorage> storage;
+        std::unique_ptr<backend::BlockKVStorage> storage;
         BlockPool pool;
         std::unique_ptr<backend::StateStorage> states;
         backend::BufferPtr saved;                // every mark's saved recurrent inputs, per mark, state layer, saved item and row

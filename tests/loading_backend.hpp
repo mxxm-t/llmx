@@ -67,7 +67,7 @@ struct LoadingBackend : backend::CpuBackend {
     }
     void sync() noexcept override { ++state->drains; state->pending = false; }
     void wait(backend::Ticket) noexcept override { sync(); }
-    std::unique_ptr<backend::KVStorage> kv_alloc(size_t layers, size_t heads, size_t dim, size_t tokens,
+    std::unique_ptr<backend::BlockKVStorage> kv_alloc(size_t layers, size_t heads, size_t dim, size_t tokens,
                                                backend::KVType k, backend::KVType v,
                                                const std::vector<size_t>& auxiliary_widths = {}, const std::vector<backend::AuxiliaryPool>& auxiliary_pools = {},
                                                const std::vector<backend::KVShape>& layer_shapes = {}) override {

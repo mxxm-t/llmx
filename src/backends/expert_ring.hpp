@@ -32,6 +32,7 @@ public:
     static constexpr size_t kThreads = 4;
     static constexpr uint64_t kSeqLimit = uint64_t(1) << 31;
     static constexpr size_t kAlign = 16;  // words a header or half is rounded up to
+    static constexpr size_t kChunk = 65536;  // bytes of a stack's entry one pull workgroup copies
     static size_t half_words(size_t half) { return (kPairs + 2 * half + kAlign - 1) / kAlign * kAlign; }
     static size_t words(size_t half) { return kAlign + 2 * half_words(half); }
 
@@ -173,7 +174,6 @@ public:
     // The exchange and each stack's entries, which a pull binds, and an entry's bytes.
     const Buffer& exchange_buffer() const { return *xchg_; }
     const Buffer& entries(int i) const { return *mem_[i]; }
-    size_t entry(int i) const { return entry_[i]; }
     // The next wave's seq, from 1, and the word its half starts at.
     uint64_t next() { return ++seq_; }
     size_t half_at(uint64_t seq) const { return kAlign + (seq & 1) * half_words(half_); }
@@ -211,6 +211,45 @@ public:
             if (r + 1 < p.rounds) cur = wave();
             products();
         }
+    }
+
+    // A cached step's own refusals, before its ring: another expert count, over 65535 slots or experts, or scaled stacks.
+    static void check_step(const MoeStep& m, const std::string& prefix) {
+        const ExpertSlots& c = *m.slots;
+        const size_t n_expert = m.router.rows;
+        if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
+            throw std::runtime_error(prefix + "an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
+    }
+    // Each stack of `c` checked against this ring (alignment, allocation, width) and then handed to stack(i, s); the kChunk pieces of the widest stack a pull copies.
+    template <class Stack>
+    size_t stacks(const ExpertSlots& c, const std::string& prefix, Stack&& stack) const {
+        size_t chunks = 0;
+        for (int i = 0; i < 3; ++i) {
+            const ExpertSlots::Stack& s = c.stack[i];
+            if (s.stride % 16 || !s.host || s.dst->size() < c.slots * s.stride || s.stride > entry_[i])
+                throw std::runtime_error(prefix + "an expert cache stack off its alignment, outside its allocation or wider than the ring");
+            stack(i, s);
+            chunks = std::max<size_t>(chunks, (s.stride + kChunk - 1) / kChunk);
+        }
+        return chunks;
+    }
+    // A cached step once routed and marked: run's rounds, each round's products reading the slots `round_ids` holds and keeping the down products as parts, then one combine in j order and the shared expert.
+    // B is the backend, whose routed_parts and combine_parts keep and join the parts.
+    template <class B, class Wave, class Pull, class Round>
+    void finish(B& b, const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype, CSlice round_ids, Wave&& wave, Pull&& pull, Round&& round) const {
+        const ExpertSlots& c = *m.slots;
+        const size_t k = m.k, ff = m.gate.rows, entries = size_mul(rows, k);
+        const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
+        // A round's products: entries outside it read no expert, so their parts keep the rounds before, which nothing else writes until the combine.
+        const auto products = [&] {
+            const Backend::Routing routing{round_ids, m.weights, k, c.slots};
+            b.matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
+            b.silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
+            b.routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
+        };
+        run(plan(entries, c), wave, pull, round, products);
+        b.combine_parts(y, nin, rows, Backend::Routing{m.ids, m.weights, k, m.router.rows});
+        b.moe_shared(m, h, y, nin, rows, runs, dtype);
     }
 
     // After the recording thread has submitted wave `seq` under ticket t: the reader waits for t, then fills the wave's pulls and writes its ticket.

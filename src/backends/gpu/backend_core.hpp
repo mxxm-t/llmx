@@ -5160,23 +5160,16 @@ public:
     // The waves, pulls, rounds and products run in ExpertRing::run's order, the two ring halves alternating.
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
         const ExpertSlots& c = *m.slots;
-        const size_t n_expert = m.router.rows, k = m.k, ff = m.gate.rows, entries = size_mul(rows, k);
-        if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
-            throw std::runtime_error(Api::prefix + "an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
+        const size_t n_expert = m.router.rows, entries = size_mul(rows, m.k);
+        ExpertRing::check_step(m, Api::prefix);
         ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
         has_ring_.store(true, std::memory_order_relaxed);
-        constexpr size_t chunk = 65536;
         ExpertStacks st{};
-        size_t chunks = 0;
-        for (int i = 0; i < 3; ++i) {
-            const ExpertSlots::Stack& s = c.stack[i];
-            if (s.stride % 16 || !s.host || s.dst->size() < c.slots * s.stride || s.stride > ring.entry(i))
-                throw std::runtime_error(Api::prefix + "an expert cache stack off its alignment, outside its allocation or wider than the ring");
+        const size_t chunks = ring.stacks(c, Api::prefix, [&](int i, const ExpertSlots::Stack& s) {
             st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
             st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
             st.stride[i] = s.stride / 16;
-            chunks = std::max<size_t>(chunks, (s.stride + chunk - 1) / chunk);
-        }
+        });
         const ExpertRing::Source src = ExpertRing::source(c, rows);
         if (m.zero) repeat_row(y, *m.zero, rows, nin);
         moe_router(m, h, nin, rows, runs);
@@ -5186,7 +5179,7 @@ public:
         unsigned* round_ids = (unsigned*)as_gpu<Api>(*expert_ids_).data();
         uint32_t* xchg = (uint32_t*)as_gpu<Api>(ring.exchange_buffer()).device_ptr();
         const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.slots), hw = u32(ring.half()), ch = u32(chunks), fl = u32(c.flags_at());
-        const unsigned long long units = chunk / 16;
+        const unsigned long long units = ExpertRing::kChunk / 16;
         launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl));
         const auto wave = [&] {
             const uint64_t seq = ring.next();
@@ -5202,21 +5195,11 @@ public:
         };
         const size_t out_bytes = moe_out_bytes(entries, nin);
         if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
-        const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
         const auto round = [&](size_t, bool last) {
             launch_writing({{round_ids, entries}, {state, c.words()}}, kExpertRound, 1, 1,
                            Args((const unsigned*)ids, round_ids, state, (unsigned*)xchg + ExpertRing::kUnplaced, ne, en, fl, u32(last)));
         };
-        // A round's products: entries outside it read no expert, so their parts in moe_out_ keep the rounds before, which nothing else writes until the combine.
-        const auto products = [&] {
-            const Routing routing{Slice{expert_ids_.get(), 0}, m.weights, k, c.slots};
-            matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-            silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
-            routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
-        };
-        ExpertRing::run(ring.plan(entries, c), wave, pull, round, products);
-        combine_parts(y, nin, rows, Routing{m.ids, m.weights, k, n_expert});
-        moe_shared(m, h, y, nin, rows, runs, dtype);
+        ring.finish(*this, m, h, y, nin, rows, runs, dtype, CSlice{expert_ids_.get(), 0}, wave, pull, round);
     }
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.

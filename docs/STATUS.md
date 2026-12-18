@@ -1,5 +1,17 @@
 # llmx - Development Status
 
+## The cached expert step's frame in ExpertRing (2026-12-18, branch refactor/expert-step-frame on main 93a4a11c5, issue 1355 step 2)
+
+- **Goal:** the cached expert step's glue that the GPU core and Vulkan each wrote (the first refusal, the stack checks, the products, the run, the combine and the shared expert) has one owner, `ExpertRing`, the backends keeping their launches and routing (structure review VULKAN-2).
+- **Done:** `ExpertRing::check_step`, `stacks` and `finish` (backends/expert_ring.hpp) and `kChunk`; `cached_step` of the GPU core and of Vulkan call them in the order each recorded before, so every recorded launch is the same.
+- **Left:** nothing before landing. Step 3 of the issue (one `check_*` an op) rides with the Vulkan and CPU plans' next change of each family.
+- **Gotchas:** the Vulkan stack check used `bytes_from(CSlice(dst, 0))`, which throws on a stack without storage; `stacks` reads `dst->size()` as the core did, and no caller makes a stack without storage.
+- **Gates:** GPU host code, at code head 9bd0941d7 on main 93a4a11c5; main, this branch and a layout control (main with a never-taken branch in both `cached_step`) built alike from exported trees on Linux.
+  ROCm gfx906 build of every target, CTest 116/116 on an MI50 (`backend-rocm` and its modes ran); Vulkan build of every target, CTest 129/129 on an MI50; the suite on `rocm:0` 56 PASS, 1 SKIP (baseline: fixture absent), its `moe` expert cache checks included.
+  Byte identity against main on Qwen3.6-35B-A3B Q4_K_M with `--cpu-moe --expert-cache 4gb`, generate after 602- and 2385-token prompts, `-n 64`: equal on `rocm:0` and `vulkan:0` on an MI50, the cache pulling 10388 to 20456 experts a run.
+  Radeon VII (Windows, Vulkan): builds of main and the branch, the suite's `moe` component passes on both with its expert cache lines, greedy ids equal to main on Qwen3.5-0.8B and Qwen3-0.6B; CTest 129/130 under `-j 4`, `vulkan-lifetime` failing on its hold latency, which passes 3 of 3 alone on the branch and 3 of 3 on main.
+  Timing on one MI50 with a timing lane, the same generate after 2385 tokens with `-n 128`, a warm run and 3 rounds of main, branch, control in mirrored order, medians of 6: ROCm prompt 482.6 / 498.1 / 526.5 tok/s and decode 13.52 / 14.46 / 14.47 (branch +3.2% and +7.0%, control +9.1% and +7.0%); Vulkan prompt 414.8 / 412.0 / 387.3 and decode 13.00 / 13.44 / 12.27 (branch -0.7% and +3.4%, control -6.6% and -5.6%); the step reads its experts from host memory, whose spread puts every arm within the control's band.
+
 ## A fit with the host alone takes its first reading (2026-12-17, branch fix/cpu-settle on main 273be7ac9, issue 1617)
 
 - **Goal:** a placement whose backends are the CPU alone and whose host room falls short of the whole request takes its first reading, where it reread the free memory for at least 5 s and up to 30 s on a busy host.

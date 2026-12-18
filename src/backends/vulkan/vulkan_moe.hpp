@@ -132,22 +132,13 @@ inline void VulkanBackend::moe_route_step(const MoeStep& m, CSlice h, size_t nin
 // Each round's down products stay parts in moe_out_ until one combine in j order, then the shared expert joins y as the base's ops add it.
 inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
     const ExpertSlots& c = *m.slots;
-    const size_t n_expert = m.router.rows, k = m.k, ff = m.gate.rows, entries = size_mul(rows, k);
-    if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
-        throw std::runtime_error("vulkan: an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
+    const size_t n_expert = m.router.rows, entries = size_mul(rows, m.k);
+    ExpertRing::check_step(m, "vulkan: ");
     const OpSteps steps(*this);
     if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
-    constexpr size_t chunk = 65536;
     uint32_t strides[3];
-    size_t chunks = 0;
-    for (int i = 0; i < 3; ++i) {
-        const ExpertSlots::Stack& st = c.stack[i];
-        if (st.stride % 16 || !st.host || bytes_from(CSlice(st.dst, 0)) < c.slots * st.stride || st.stride > ring.entry(i))
-            throw std::runtime_error("vulkan: an expert cache stack off its alignment, outside its allocation or wider than the ring");
-        strides[i] = u32(st.stride / 16);
-        chunks = std::max<size_t>(chunks, groups(st.stride, chunk));
-    }
+    const size_t chunks = ring.stacks(c, "vulkan: ", [&](int i, const ExpertSlots::Stack& st) { strides[i] = u32(st.stride / 16); });
     const ExpertRing::Source src = ExpertRing::source(c, rows);
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;
@@ -182,7 +173,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         const size_t at = ring.half_at(seq);
         const uint32_t hc[3] = {uint32_t(seq), ticks, hold_.load ? 2u : 0u};
         dispatch(K_HOLD, {bind(CSlice(&ring.exchange_buffer(), at))}, hc, sizeof(hc), 1);
-        const uint32_t pc[9] = {u32(chunks), u32(chunk / 16), strides[0], strides[1], strides[2], u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
+        const uint32_t pc[9] = {u32(chunks), u32(ExpertRing::kChunk / 16), strides[0], strides[1], strides[2], u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
         dispatch(K_EXPERT_PULL, {xchg, whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(2)), whole(c.stack[0].dst), whole(c.stack[1].dst),
                                  whole(c.stack[2].dst), state},
                  pc, sizeof(pc), u32(ring.half() * chunks), 3);
@@ -192,17 +183,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         dispatch(K_EXPERT_ROUND, {bind(m.ids), round_ids, state, xchg}, rc, sizeof(rc), 1, 1, 0, {0, entries, c.words(), xwords});
     };
     if (!moe_out_ || moe_out_->size() < entries * nin * sizeof(float)) grow(moe_out_, entries * nin * sizeof(float));
-    const RowRuns entry_runs = scale_runs(runs, k, *m.scratch);
-    // A round's products: entries outside it read no expert, so their parts in moe_out_ keep the rounds before, which nothing else writes until the combine.
-    const auto products = [&] {
-        const Routing routing{CSlice(expert_ids_.get(), 0), m.weights, k, c.slots};
-        matmul_experts({m.gate, m.up}, h, nin, rows, routing, runs, dtype);
-        silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, entry_runs);
-        routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
-    };
-    ExpertRing::run(ring.plan(entries, c), wave, pull, round, products);
-    combine_parts(y, nin, rows, Routing{m.ids, m.weights, k, n_expert});
-    moe_shared(m, h, y, nin, rows, runs, dtype);
+    ring.finish(*this, m, h, y, nin, rows, runs, dtype, CSlice(expert_ids_.get(), 0), wave, pull, round);
 }
 
 inline void VulkanBackend::moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {

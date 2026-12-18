@@ -6395,6 +6395,29 @@ void sums_in_flight(const std::vector<Backend*>& group, Collective& c, size_t wi
     }
 }
 
+// Backend::device_ms, which serve --timing reads stage times from: the first reading starts the count, the next gives one submission's busy time exactly, and one after more submissions than the ticket events hold counts them all.
+// `copy_ms` is one 64 MiB copy's busy time.
+void device_times(Backend& b, double copy_ms) {
+    const size_t big = (size_t)64 << 20;
+    const BufferPtr from = b.alloc(big), to = b.alloc(big);
+    require(b.device_ms() >= 0, "device_ms gave no reading on a ROCm device");
+    for (int i = 0; i < 4; ++i) b.copy(*to, 0, *from, 0, big);
+    const Ticket one = b.submit();
+    b.wait(one);
+    const double held = b.busy_ms(one - 1, one), read = b.device_ms();
+    std::printf("backend-rocm: device_ms %.3f ms for a submission busy %.3f ms\n", read, held);
+    require(held > 0 && read == held, "device_ms did not give the busy time of the one submission since the last reading");
+    const int count = 2048;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < count; ++i) {
+        b.copy(*to, 0, *from, 0, big);
+        b.submit();
+    }
+    const double many = b.device_ms(), wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("backend-rocm: device_ms %.3f ms over %d submissions of one copy (%.3f ms a copy), %.3f ms wall\n", many, count, copy_ms, wall);
+    require(many >= 0.75 * count * copy_ms && many < wall, "device_ms over more submissions than the ticket events hold left some out or exceeded the wall time");
+}
+
 // Backend::busy_ms: a known run of copies holds the device a positive time below the host's wall time around it, and a reader whose take waits behind the sender's 50 ms of copies is held for its copy alone.
 void busy_times() {
     std::vector<BackendPtr> d = rocm_devices(2);
@@ -6410,6 +6433,7 @@ void busy_times() {
     std::printf("backend-rocm: busy %.3f ms of %.3f ms wall for 32 copies\n", held, wall);
     require(held > 0 && held < wall, "a run of copies was not held a positive time below its wall time");
     require(d[0]->busy_ms(ran, before) < 0 && d[0]->busy_ms(ran, ran + 1) < 0, "busy_ms answered for tickets out of order or not yet submitted");
+    device_times(*d[0], held / 32);
     if (d.size() < 2) {
         std::cout << "backend-rocm: one device, so no busy time across a wait on another\n";
         return;

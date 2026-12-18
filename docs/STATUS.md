@@ -140,6 +140,21 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Host waits poll the ticket's event (2026-12-21, branch perf/host-wait-nospin, issue 1732)
+
+- **Goal:** issue 1732: the scheduler's wait for each pass (`Model::retired_pass`, then `GpuBackend::wait`) synchronised on the pass's event, and `hipEventSynchronize` spins its thread for the whole wait, 57 to 98% of a thread the stage recorders and samplers need.
+- **Done:** `GpuBackend::wait` polls `event_query` for every ticket and never synchronises; `has_ring_`, which kept a poll to backends with an active `--expert-cache` ring, goes. It yields for its first 50 us and within a window around the end its last wait predicts, and naps up to 30 us elsewhere (`wait_nap`, docs/src/backends-gpu.md, Host waits). gpu-core's check fails on main, where a wait without an expert ring synchronises, and passes with the change.
+- **Left:** a HIP runtime thread spins 65 to 97% of a thread while a stream holds a graph launch or waits on another stream's event, whatever the waiter does (issue 1777).
+- **Gotchas:** a first form napped up to 100 us through the whole wait and woke late on every pass: 144.09 against 147.34 tok/s on the cell below, which is why the window exists. `hipEventBlockingSync` events and `hipDeviceScheduleBlockingSync` do not stop the spin, or stop it only in part at a larger wake.
+- **Measured** (Qwen4-35B-A3B Q8_0, `--dtype int8`, two MI50s at `--tensor-width 2`, generate 256 after a 519-token prompt, one probe binary with both waits, six runs each in ABBA order, a pass rule of 0.2% frozen before the runs):
+
+  | Wait | Decode, median tok/s | Six runs, tok/s | Waiting thread, CPU s a run | Process, CPU s a run |
+  |---|---|---|---|---|
+  | event_sync (before) | 148.37 | 149.58 149.19 147.41 148.56 148.18 133.70 | 11.8 | 24.9 |
+  | window (this change) | 148.47 | 149.54 148.89 147.26 148.25 148.68 147.13 | 4.1 | 17.8 |
+
+  The CPU seconds are medians of each run's last sample (five runs for the window, one sample was cut off) and include the load.
+
 ### Directory layout check (2026-12-18, branch test/docs-layout-check on refactor/chat-stack)
 
 - **Goal:** a new top-level directory, or one under `docker/` or `tools/`, is described where the layout is, so a reader finds what each holds.

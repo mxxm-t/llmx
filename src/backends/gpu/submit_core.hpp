@@ -126,6 +126,15 @@ inline Backend::KernelTimes GpuBackend<Api>::kernel_times() {
     return out;
 }
 
+// The pause before a wait's next query, zero for a yield: a wait yields for its first kWaitSpin and within a window around the end `expect`, the backend's last wait, predicts, and naps up to kWaitNap elsewhere.
+inline std::chrono::microseconds wait_nap(std::chrono::microseconds waited, std::chrono::microseconds expect) {
+    using us = std::chrono::microseconds;
+    if (waited < us(kWaitSpin)) return us(0);
+    const us margin = std::max(us(kWaitMargin), expect / 16);
+    if (expect.count() > 0 && waited + margin > expect && waited < expect + margin) return us(0);
+    return std::min(us(kWaitNap), waited / 8);
+}
+
 template <class Api>
 inline void GpuBackend<Api>::wait(Ticket t) noexcept {
     const bool side = is_beside(t);
@@ -142,16 +151,18 @@ inline void GpuBackend<Api>::wait(Ticket t) noexcept {
     // A ticket's copies into plain memory end on the host, behind its event (docs/src/backends-gpu.md, Plain host memory).
     const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
     const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
-    typename Api::Error e = Api::kSuccess;
-    if (has_ring_.load(std::memory_order_relaxed)) {
-        const auto start = std::chrono::steady_clock::now();
-        while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
-            if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
-            else std::this_thread::sleep_for(std::chrono::microseconds(50));
-        }
-    } else {
-        e = Api::event_sync(events_[t % kEvents]);
+    // Polls the event and never synchronises on it, which spins a host thread for the whole wait (docs/src/backends-gpu.md, Host waits).
+    typename Api::Error e;
+    const auto start = std::chrono::steady_clock::now();
+    const std::chrono::microseconds expect(wait_us_.load(std::memory_order_relaxed));
+    bool slept = false;
+    while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
+        slept = true;
+        const auto nap = wait_nap(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start), expect);
+        if (nap.count()) core::nap(nap);
+        else std::this_thread::yield();
     }
+    if (slept) wait_us_.store(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
     held.fetch_sub(1, std::memory_order_acq_rel);
     if (e != Api::kSuccess) remember(e, "a submission");
     (side ? beside_ring_ : host_ring_)->wait(seq);

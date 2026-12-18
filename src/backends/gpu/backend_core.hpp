@@ -61,6 +61,7 @@ constexpr size_t kSparseTileHeads32 = 32, kSparseTileWide32 = 256;   // the head
 constexpr size_t kSparseFewWide = 16, kSparseFewMost = 16, kSparseFewLeast = 2;
 constexpr size_t kSparseFewTwoPerUnit = 3;   // one-column blocks a compute unit from which the few-row values kernel takes two columns a lane (sparse_few_two)
 constexpr size_t kEvents = 1024;           // tickets in flight before a submission waits for the oldest
+constexpr int64_t kWaitSpin = 50, kWaitNap = 30, kWaitMargin = 150;   // us: a host wait's first yields, its longest nap, and the least half-width of the window around its predicted end (wait_nap)
 constexpr size_t kRingSlots = 4;           // a host ring's slots, each reused once the submission that last read it retires
 constexpr size_t kArgBytes = size_t(1) << 20, kStageBytes = size_t(16) << 20;
 constexpr size_t kHostSlotBytes = size_t(32) << 20;   // a host ring slot, which moved 20% more than 16 MiB on an MI50 (docs/src/backends-gpu.md, Plain host memory)
@@ -5078,7 +5079,6 @@ public:
         const size_t n_expert = m.router.rows, entries = size_mul(rows, m.k);
         ExpertRing::check_step(m, Api::prefix);
         ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
-        has_ring_.store(true, std::memory_order_relaxed);
         ExpertStacks st{};
         const size_t chunks = ring.stacks(c, Api::prefix, [&](int i, const ExpertSlots::Stack& s) {
             st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
@@ -8553,7 +8553,7 @@ private:
     BufferPtr look_hand_;      // the word a cache step's lookup answers in: the step's number above its count of picks outside a slot
     unsigned look_seq_ = 0;    // the latest such step
     BufferPtr look_y_;         // a one-row-form step's output before its products, which a step that is given back returns to
-    std::atomic<bool> has_ring_{false};
+    std::atomic<int64_t> wait_us_{0};   // the last wait that did not end at its first query, which wait_nap takes as the next one's length
     std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window, made with the backend so no later call pins memory
     HostRing<Api>& ring() { return beside_open_ ? *beside_ring_ : *host_ring_; }
     bool keep_slot_ = false;   // a chunk flush leaves the open host ring slot filling

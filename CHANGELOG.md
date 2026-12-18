@@ -90,7 +90,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Tensor-group kernel-form sums and `sum_norm` stay held in chunks past 8 rows, cutting multi-user `sum_wait_ms` by 87-93% ([ROCm](docs/ROCM.md)).
 - With no `--ubatch`, Qwen4-35B-A3B reads prompts of 2k tokens and more 9 to 11% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Cold first prompts of MoE models with expert slots read about 2.5x faster on one MI50 ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
-- GPU waits with an active `--expert-cache` ring poll `event_query` with backoff instead of spinning, cutting host CPU use ([GPU](docs/src/backends-gpu.md)).
+- ROCm and CUDA waits poll with backoff instead of spinning a host thread, with or without `--expert-cache` ([GPU](docs/src/backends-gpu.md#host-waits)).
 - The new [console layout](docs/CLI.md#interactive-console-output) groups results in tables. Scripts keep the same redirected output.
 - Model loading and `pull` show live progress. Verbose output lists kernel paths ([console](docs/CLI.md#interactive-console-output)).
 - GPU MoE grouping caches `moe_tab_` across routed calls on unchanged ids and uses wave-ballot placement in `llmx_moe_group` ([GPU](docs/src/backends-gpu.md)).

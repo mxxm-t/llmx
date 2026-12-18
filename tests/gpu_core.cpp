@@ -2638,6 +2638,11 @@ int main(int argc, char** argv) {
         require(fake.event_syncs.load() == 0 && fake.event_queries.load() == 4,
                 "wait without an expert ring polls event_query until ready");
         fake.not_ready_left = 0;
+        using us = std::chrono::microseconds;
+        require(wait_nap(us(10), us(0)) == us(0) && wait_nap(us(400), us(0)) == us(kWaitNap) && wait_nap(us(160), us(0)) == us(20),
+                "a wait yields at first and naps up to kWaitNap, an eighth of the time waited, with no wait to predict by");
+        require(wait_nap(us(1000), us(5000)) == us(kWaitNap) && wait_nap(us(4800), us(5000)) == us(0) && wait_nap(us(5200), us(5000)) == us(0) && wait_nap(us(5400), us(5000)) == us(kWaitNap),
+                "a wait yields within 1/16 of the last wait's length around its end and naps outside that window");
 
         const size_t nin = 32, ff = 32, ne = 2, slots = 2, k = 1, rows = 1;
         const size_t stride = quant::row_bytes(quant::GGML_TYPE_F32, nin, ff);

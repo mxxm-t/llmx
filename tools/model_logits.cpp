@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "backends/devices.hpp"
+#include "core/args.hpp"
 #include "core/json.hpp"
 #include "core/list.hpp"
 #include "inference/load.hpp"
@@ -139,14 +140,7 @@ static int capture(int argc, const char* const* argv) {
     }
 }
 
-#if defined(_WIN32)
-int wmain(int argc, wchar_t** argv) {
-    std::vector<std::string> args;
-    for (int i = 0; i < argc; ++i) args.push_back(std::filesystem::path(argv[i]).u8string());
-    std::vector<const char*> values;
-    for (const auto& arg : args) values.push_back(arg.c_str());
-    return capture(argc, values.data());
+int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
+    return capture(argc, argv);
 }
-#else
-int main(int argc, char** argv) { return capture(argc, argv); }
-#endif

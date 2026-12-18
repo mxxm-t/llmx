@@ -1288,6 +1288,11 @@ public:
         for (const Device* d : storages_) largest = std::max(largest, d->b->kv_layout().block_tokens);
         return largest;
     }
+    // `tokens` rounded down to whole blocks of kv_block_tokens, where a kept state or a reusable prefix ends.
+    size_t block_floor(size_t tokens) const {
+        const size_t bt = kv_block_tokens();
+        return tokens / bt * bt;
+    }
     size_t n_vocab() const { return plan_.vocab; }
     size_t prefill_batch() const { return (size_t)ubatch_; }
     // The host's count wherever it sits among the devices; a device backend reports 0.

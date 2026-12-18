@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "core/args.hpp"
 #include "format/gguf.hpp"
 #include "inference/pair.hpp"
 
@@ -53,6 +54,7 @@ void embed(const std::string& model_path, const std::string& drafter_path, const
 } // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     const std::string cmd = argc > 1 ? argv[1] : "";
     if (argc != 5 || (cmd != "split" && cmd != "embed")) {
         std::fprintf(stderr, "usage: llmx-drafter-pack split <model.gguf> <model-out.gguf> <drafter-out.gguf> | embed <model.gguf> <drafter.gguf> <out.gguf>\n");

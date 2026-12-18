@@ -5,10 +5,12 @@
 #include <string_view>
 #include <vector>
 #include "backends/cpu/cpu_backend.hpp"
+#include "core/args.hpp"
 #include "inference/load.hpp"
 
 // A test-only control: packed weights on the CPU with original F32 activations, so independent HF checks can separate weight decoding from activation rounding.
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     try {
         if (argc != 5) {
             std::cerr << "usage: llmx-cpu-f32-check MODEL TEXT THREADS UBATCH\n";

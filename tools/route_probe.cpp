@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "backends/devices.hpp"
+#include "core/args.hpp"
 #include "core/list.hpp"
 #include "inference/load.hpp"
 #include "inference/logprobs.hpp"
@@ -154,14 +155,7 @@ static int probe(int all_argc, const char* const* all_argv) {
     }
 }
 
-#if defined(_WIN32)
-int wmain(int argc, wchar_t** argv) {
-    std::vector<std::string> args;
-    for (int i = 0; i < argc; ++i) args.push_back(std::filesystem::path(argv[i]).u8string());
-    std::vector<const char*> values;
-    for (const auto& arg : args) values.push_back(arg.c_str());
-    return probe(argc, values.data());
+int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
+    return probe(argc, argv);
 }
-#else
-int main(int argc, char** argv) { return probe(argc, argv); }
-#endif

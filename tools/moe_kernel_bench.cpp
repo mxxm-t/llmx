@@ -12,6 +12,7 @@
 #include <vector>
 #include "backends/vulkan/vulkan_backend.hpp"
 #include "bench_weights.hpp"
+#include "core/args.hpp"
 #include "quant/types.hpp"
 
 namespace {
@@ -25,6 +26,7 @@ struct Case {
 } // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     const int device = argc > 1 ? std::atoi(argv[1]) : 0;
     const int iters = argc > 2 ? std::atoi(argv[2]) : 200;
     const uint32_t gt = argc > 3 ? (uint32_t)std::atoi(argv[3]) : quant::GGML_TYPE_Q4_K;

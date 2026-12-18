@@ -4,7 +4,6 @@
 # Every line below is a probe a test needs and cannot take another way, an entry point no check can see called, or an interface a later step of an approved plan calls, which names the plan and the step.
 
 # Windows executable entry point, invoked by the C runtime.
-unused | tools/model_logits.cpp | wmain | 1 | the Windows C runtime calls this Unicode entry point; the name check recognizes main only; remove the entry if that check learns wmain or this tool no longer uses it
 
 # Probes only the tests read, found by name.
 test-only | src/backends/cpu/cpu_backend.hpp | CpuBackend::workers_started | 1 | the pool's start count, which backend-errors and model-validation read to pin when workers start; nothing outside the pool can count its starts, so it goes only if those checks do

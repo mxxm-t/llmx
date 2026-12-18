@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "backends/vulkan/vulkan_backend.hpp"
+#include "core/args.hpp"
 #include "inference/load.hpp"
 
 namespace {
@@ -251,6 +252,7 @@ StagesOptions stages_options(const Args& a) {
 } // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     // Every line reaches a log as it is printed, so a long run shows how far it got.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {

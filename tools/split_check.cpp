@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include "backends/devices.hpp"
+#include "core/args.hpp"
 #include "inference/load.hpp"
 
 // A device given as `cpu`, a Vulkan index or a device as --device names it, such as rocm:0, in the spelling a device list takes.
@@ -250,6 +251,7 @@ static size_t verify(infer::Model& one, infer::Model& two, const std::vector<uin
 }
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     if (argc < 3 || argc > 11) {
         std::fprintf(stderr, "usage: llmx-split-check <model.gguf> <text file> [single] [split, e.g. 0,1,2] [steps] [ubatch] [f16|f32] [auto|f16|bf16|f32|int8] [tensor width] [stage rounds, 0 the rule]\n");
         return 2;

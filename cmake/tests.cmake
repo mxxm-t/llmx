@@ -664,7 +664,7 @@ if(LLMX_HAS_BACKEND_VULKAN)
     add_custom_target(llmx-vk-handoff-shaders DEPENDS ${LLMX_HANDOFF_SPV})
     add_executable(llmx-vk-handoff tools/vulkan_handoff.cpp)
     add_dependencies(llmx-vk-handoff llmx-vk-handoff-shaders)
-    target_include_directories(llmx-vk-handoff PRIVATE ${LLMX_VULKAN_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/generated/handoff)
+    target_include_directories(llmx-vk-handoff PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${LLMX_VULKAN_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/generated/handoff)
     target_link_libraries(llmx-vk-handoff PRIVATE ${CMAKE_DL_LIBS})
     list(APPEND LLMX_TARGETS llmx-vk-handoff)
     # Not a test: a split model's stage times, which the layer split's and the tensor split's models read.

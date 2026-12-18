@@ -24,14 +24,13 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <shellapi.h>
 #include <io.h>
-#pragma comment(lib, "shell32.lib")
 #else
 #include <unistd.h>
 #endif
 
 #include "config.hpp"
+#include "core/args.hpp"
 #include "core/list.hpp"
 #include "cli/console.hpp"
 #include "backends/devices.hpp"
@@ -1351,7 +1350,7 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
         size_t keep_at = 0;
         if (model.keeps_state()) {
             const size_t n = std::min(chat::stable_prefix(format, tok, messages, gen_ids), gen_ids.size() - 1);
-            keep_at = n / model.kv_block_tokens() * model.kv_block_tokens();
+            keep_at = model.block_floor(n);
             if (keep_at <= cached_ids.size()) keep_at = 0;
             else kept_extent = gen_ids.size();
         }
@@ -2567,36 +2566,9 @@ bool print_usage(const std::string& command, std::ostream& out) {
 
 } // namespace
 
-#if defined(_WIN32)
-// On Windows argv arrives in the system ANSI codepage, which mangles non-ASCII text, so the command line is re-read as UTF-16 and converted to UTF-8.
-// Storage is owned by the caller and must outlive argv.
-static bool utf8_argv(int& argc, char**& argv,
-                      std::vector<std::string>& store, std::vector<char*>& ptrs) {
-    int wargc = 0;
-    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    if (!wargv) return false;
-    store.reserve((size_t)wargc);
-    for (int i = 0; i < wargc; i++) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
-        std::string s(n > 0 ? (size_t)(n - 1) : 0, '\0');
-        if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, &s[0], n, nullptr, nullptr);
-        store.push_back(std::move(s));
-    }
-    LocalFree(wargv);
-    ptrs.reserve(store.size() + 1);
-    for (auto& s : store) ptrs.push_back(&s[0]);
-    ptrs.push_back(nullptr);
-    argc = wargc;
-    argv = ptrs.data();
-    return true;
-}
-#endif
-
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
 #if defined(_WIN32)
-    std::vector<std::string> argv_store;
-    std::vector<char*> argv_ptrs;
-    utf8_argv(argc, argv, argv_store, argv_ptrs);
     SetConsoleOutputCP(CP_UTF8);
 #endif
     const std::string cmd = argc > 1 ? argv[1] : "";

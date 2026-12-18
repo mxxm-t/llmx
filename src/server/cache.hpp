@@ -1090,8 +1090,8 @@ public:
             if (x.id != id) continue;
             size_t same = 0;
             while (same < x.tokens.size() && same < ids.size() && x.tokens[same] == ids[same]) ++same;
-            const size_t bt = model_.kv_block_tokens(), keep = same / bt * bt;
-            if (keep >= x.seq.length() / bt * bt) return;
+            const size_t bt = model_.kv_block_tokens(), keep = model_.block_floor(same);
+            if (keep >= model_.block_floor(x.seq.length())) return;
             // A file of this donor in flight past the prefix stops, so none of the rows let go is left under the history's old identity; the prefix is written again (review, 2026-10-22).
             if (disk_ && disk_->writes_past(digests(x), bt, keep)) disk_->cancel_write();
             x.keep = keep;
@@ -1499,11 +1499,11 @@ private:
         r.reached_ = shared;
         r.rng_.seed(r.params_.seed);
         // One checkpoint where a follow-up turn would fork it: whole blocks within the stable prefix, never the last prompt token, past what the request forked.
-        const size_t bt = model_.kv_block_tokens(), at = std::min(r.stable_, p - 1) / bt * bt;
+        const size_t at = model_.block_floor(std::min(r.stable_, p - 1));
         if (model_.checkpoint_slots() && at > shared) r.keep_at_ = at;
         // And a message boundary where its last user message starts, whole blocks, past what it forked, so an edit or a regenerate of that message leaves the boundary the next one forks.
         // Where that start is no further than what it forked, kTailTokens before its end instead, before its checkpoint, so a follow-up that changes only a long message's question forks it.
-        const size_t message = std::min(r.message_, p - 1) / bt * bt, tail = p > kTailTokens ? (p - kTailTokens) / bt * bt : 0;
+        const size_t message = model_.block_floor(std::min(r.message_, p - 1)), tail = p > kTailTokens ? model_.block_floor(p - kTailTokens) : 0;
         const size_t boundary = message > shared ? message : tail > shared && tail < r.keep_at_ ? tail : 0;
         if (model_.checkpoint_slots() && host_cap_ && boundary) {
             r.boundary_at_ = boundary;

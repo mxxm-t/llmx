@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "backends/devices.hpp"
+#include "core/args.hpp"
 #include "core/json.hpp"
 #include "inference/load.hpp"
 #include "inference/logprobs.hpp"
@@ -24,6 +25,7 @@ static uint32_t fixture_id(const jmini::Value& v, const char* name, size_t i, si
 }
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     if (argc < 3) {
         std::fprintf(stderr, "usage: llmx-decode-probe <model.gguf> <fixture.json> [device [tensor width]]\n");
         return 2;

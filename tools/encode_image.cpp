@@ -17,6 +17,7 @@
 #if LLMX_HAS_BACKEND_VULKAN
 #include "backends/vulkan/vulkan_backend.hpp"
 #endif
+#include "core/args.hpp"
 #include "core/json.hpp"
 #include "format/gguf.hpp"
 #include "image/image.hpp"
@@ -48,6 +49,7 @@ uint64_t positive(const std::string& flag, const std::string& v) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     std::vector<std::string> positional;
     std::string device = "cpu", dtype = "auto";
     int threads = 0;

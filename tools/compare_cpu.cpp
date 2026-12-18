@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
+#include "core/args.hpp"
 #ifdef LLMX_COMPARE_REFERENCE
 #include "llama.h"
 #else
@@ -15,6 +16,7 @@
 #endif
 using Clock = std::chrono::steady_clock;
 int main(int argc, char ** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     int threads = 6;
     if (argc == 5 && std::string_view(argv[3]) == "--threads") {
         const std::string_view value(argv[4]);

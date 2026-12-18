@@ -23,6 +23,7 @@ out src/core/utf8.hpp | text
 out src/core/unicode_nfc.hpp | puts text in NFC before the tokenizer gives it ids, as src/tokenizer is out
 out src/core/unicode_nfc_table.inc | the tables unicode_nfc.hpp composes by
 out src/core/list.hpp | parses comma-separated lists
+out src/core/args.hpp | reads the command line
 out src/core/sha.hpp | hashes
 out src/core/crc32c.hpp | checksums
 out src/core/file_sync.hpp | flushes files already written, changing no byte of them

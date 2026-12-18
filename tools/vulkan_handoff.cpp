@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #endif
+#include "core/args.hpp"
 
 namespace {
 
@@ -1048,6 +1049,7 @@ int exchange(const std::vector<int>& ids, int epochs) {
 } // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     try {
         open_loader();
         const std::string mode = argc > 1 ? argv[1] : "";

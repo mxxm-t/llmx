@@ -18,6 +18,7 @@
 #include <vector>
 #include "backends/devices.hpp"
 #include "bench_weights.hpp"
+#include "core/args.hpp"
 #include "format/gguf.hpp"
 #include "format/weight_scales.hpp"
 #include "model/arch/metadata.hpp"
@@ -91,6 +92,7 @@ std::string dims(const Shape& s) { return std::to_string(s.nout) + "x" + std::to
 } // namespace
 
 int main(int argc, char** argv) {
+    const core::Utf8Args utf8_args(argc, argv);
     Options o;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];

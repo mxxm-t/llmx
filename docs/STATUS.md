@@ -1,5 +1,18 @@
 # llmx - Development Status
 
+## Arguments as UTF-8 and the block floor, one owner each (2026-12-18, branch refactor/utf8-args-block-floor on main 93a4a11c5, issue 1360)
+
+- **Goal:** issue 1360's SUPPORT-9 and UPPER-4: the Windows argument conversion and the rounding of a token count to whole cache blocks each have one owner.
+- **Done:** `core::Utf8Args` (`src/core/args.hpp`) replaces the CLI's `utf8_argv` and the `wmain` shims of `tools/model_logits.cpp` and `tools/route_probe.cpp`, and every tool's `main` constructs one, so the tools read non-ASCII arguments on Windows as the CLI does; the `wmain` line leaves `tests/data/known_findings.txt`.
+  `Model::block_floor(tokens)` rounds down to whole blocks of `kv_block_tokens()` for the chat command's kept state, the server's host cache default and turn line, and the cache's donor trim, checkpoint and message boundary, which each wrote the division themselves.
+- **Left:** nothing before landing.
+- **Gotchas:** none.
+- **Gates:** CLI, server and tool host code, Windows-specific in part, at code head 75d3e6e55 on main 93a4a11c5.
+  Windows (MSVC Release, every target): build passes, CTest 101/101, suite 57 PASS.
+  Linux (CPU build of every target): CTest 100/100, suite 56 PASS and 1 SKIP with `--require-tools --no-perf-floor`.
+  Byte identity against main on the CPU: Qwen3-0.6B Q8_0 generate after a 591-token prompt and a short one, its logits, and the two-turn Qwen3.5-0.8B Q4_K_M chat are equal.
+  On an MI50 through Vulkan the suite's `server` component passes; `docs` and `dead-code` pass on a fresh repository at the head.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 - **Goal.** Check every live row in fast_paths(), including qualified operation names.

@@ -55,18 +55,17 @@ inline infer::LoadShape load_shape(size_t max_seqs, size_t passes, size_t device
 // Each copy still leaves the host the pool's fixed reserve (Model::host_admits).
 inline size_t default_host_cache(const infer::Model& model, size_t max_seqs, size_t limit) {
     if (!model.caches_on_devices()) return 0;
-    const size_t bt = model.kv_block_tokens();
     // The donors' share of half the host memory free once the model is loaded: what the lookup tables' hot rows leave of it (infer::host_shares), none where they take it all.
     const std::optional<size_t> free = core::host_memory_available();
     const size_t half = free ? *free / 2 : 0, rows = model.lookup_store_bytes();
     const std::optional<size_t> cap = free ? std::optional<size_t>(half > rows ? half - rows : 0) : std::nullopt;
-    return host_cache_default(model.host_bytes(limit / bt * bt), max_seqs, cap);
+    return host_cache_default(model.host_bytes(model.block_floor(limit)), max_seqs, cap);
 }
 
 // The start line for uncapped requests that fill the pool and will not take turns here, or not all of them, though turns were possible or asked for; empty where they will, and on the CPU with no host memory given.
 // The host memory is asked first: given enough, a server takes turns wherever its caches are (docs/SERVER.md, turns at the pool's edge).
 inline std::string no_turns(const infer::Model& model, size_t host_cap, bool given, size_t limit) {
-    const size_t bt = model.kv_block_tokens(), need = model.host_bytes(limit / bt * bt);
+    const size_t bt = model.kv_block_tokens(), need = model.host_bytes(model.block_floor(limit));
     if (!given && !model.caches_on_devices()) return "";
     const size_t tokens = host_cap ? turn_tokens(host_cap, bt, limit, [&](size_t n) { return model.host_bytes(n); }) : 0;
     return turns_line(host_cap, need, tokens, model.keeps_state(), model.checkpoint_slots());

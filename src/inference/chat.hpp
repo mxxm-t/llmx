@@ -263,6 +263,19 @@ enum class ToolValue { text, json, structured };
 // For each tool by name, how each parameter its schema declares is written; a tool or a parameter the request does not declare is `structured`.
 using ToolTypes = std::map<std::string, std::map<std::string, ToolValue>>;
 
+// The schema a `$ref` names in the parameters' $defs or definitions, or none.
+inline const jmini::Value* schema_ref(const jmini::Value& schema, const jmini::Value& parameters) {
+    const jmini::Value* ref = schema.get("$ref");
+    if (!ref || !ref->isString()) return nullptr;
+    for (const char* at : {"$defs", "definitions"}) {
+        const std::string prefix = std::string("#/") + at + "/";
+        const jmini::Value* defs = parameters.get(at);
+        if (defs && ref->str.compare(0, prefix.size(), prefix) == 0)
+            if (const jmini::Value* target = defs->get(ref->str.substr(prefix.size()))) return target;
+    }
+    return nullptr;
+}
+
 // The JSON types a schema admits, through its type, enum, const, anyOf, oneOf, allOf, a reference into the parameters' $defs or definitions, properties and items; none where it names none.
 inline void schema_types(const jmini::Value& schema, const jmini::Value& parameters, std::set<std::string>& out, int depth = 0) {
     if (!schema.isObject() || depth > 32) return;
@@ -284,21 +297,22 @@ inline void schema_types(const jmini::Value& schema, const jmini::Value& paramet
     for (const char* key : {"anyOf", "oneOf", "allOf"})
         if (const jmini::Value* list = schema.get(key); list && list->isArray())
             for (const jmini::Value& s : list->arr) schema_types(s, parameters, out, depth + 1);
-    if (const jmini::Value* ref = schema.get("$ref"); ref && ref->isString())
-        for (const char* at : {"$defs", "definitions"}) {
-            const std::string prefix = std::string("#/") + at + "/";
-            const jmini::Value* defs = parameters.get(at);
-            if (defs && ref->str.compare(0, prefix.size(), prefix) == 0)
-                if (const jmini::Value* target = defs->get(ref->str.substr(prefix.size()))) schema_types(*target, parameters, out, depth + 1);
-        }
+    if (const jmini::Value* target = schema_ref(schema, parameters)) schema_types(*target, parameters, out, depth + 1);
     if (out.empty() && schema.get("properties")) out.insert("object");
     if (out.empty() && schema.get("items")) out.insert("array");
 }
 
 // How each parameter a tool's `parameters` schema declares is written: text where it admits only strings (and null), JSON where it admits no string, and structured where it admits strings and another type or names no type.
+// Parameters given as a reference into their own $defs are read through it, and every reference resolves against the same root.
 inline std::map<std::string, ToolValue> tool_params(const jmini::Value& parameters) {
     std::map<std::string, ToolValue> out;
-    const jmini::Value* properties = parameters.get("properties");
+    const jmini::Value* object = &parameters;
+    for (int depth = 0; depth < 32 && !object->get("properties"); ++depth) {
+        const jmini::Value* target = schema_ref(*object, parameters);
+        if (!target) break;
+        object = target;
+    }
+    const jmini::Value* properties = object->get("properties");
     if (!properties || !properties->isObject()) return out;
     for (const auto& [key, schema] : properties->obj) {
         std::set<std::string> types;

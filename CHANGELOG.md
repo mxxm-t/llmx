@@ -130,6 +130,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 - ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).
 
+- Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).
 - Vulkan no longer loses the device when a context is dropped before its pass is read ([Vulkan](docs/src/backends-vulkan.md#dropped-buffers)).
 - DeepSeek-V4.1 on the CPU sums its hyper-connection squares as precisely as the reference ([DEEPSEEK4](docs/DEEPSEEK4.md#45-numerics)).

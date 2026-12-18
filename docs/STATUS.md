@@ -158,6 +158,16 @@
 - **Gates:** tests and docs alone, so no build, device or timing gate. On the rig (offload 20261218-043933-STRUCT5I-20074) `dead-code` on the test commit 3d0d52258 fails with the two self-test lines for the planted shape cases, and on the change passes (41 findings against the list, 38 planted faults); a CPU build of the change passes `dead-code` and `docs`, and the all-targets ROCm build of its base c4525827b passes `rocm-isa`, `rocm-isa-loops` and `gpu-core` (offload 20261218-043601-STRUCT5I-12558). The change lands by fast-forward after fix/index-int-targets.
 - **Gotchas:** stacks on fix/index-int-targets, the last of the 1351/1350 chain, and is rebased with it; a new row property that limits cards takes its words in `ROW_CARDS`, or an op with such rows cannot hold a shape kernel.
 
+## Tool parameters given as a reference into their root (2026-12-18, branch fix/qwen4-tool-crlf-ref on main 93a4a11c5, issue 1722)
+
+- **Goal:** under Qwen4's template, and every function-format template, a call's string argument holding CRLF round-trips byte for byte, and a tools schema whose `parameters` is a `$ref` into its own `$defs` renders as the reference renders it and types the call's values as its properties give them (issue 1722).
+- **Done:** CRLF already round-tripped: `ToolCallSplit` takes only the newline after a parameter's tag and the one before its closing tag, and `chat-template` now holds a value with carriage returns around and between newlines, and a turn of calls with one under every pinned template, read back and rendered again to the same bytes.
+  The schema renders through `tojson` as any other, in its own key order, and needs no change; but `chat::tool_params` looked for `properties` only at the root, so every parameter of such a schema was written as structured, a number as a string and a string that reads as a JSON array as an array.
+  It now follows the root's `$ref` chain (`chat::schema_ref`, shared with `schema_types`) to the object that holds the properties, whose own references resolve against the same root.
+- **Left:** nothing; it lands with the next stack.
+- **Gates:** on Linux (a CPU build), CTest `chat-template` fails at the test commit 2a0ab49b3 on exactly the two root-reference cases, the carriage-return cases passing there, and passes at the fix; `docs` and `dead-code` pass.
+  Host code with nothing specific to Windows, run by no model, so no inference gate; transformers 5.4.0 renders such a tool through `tojson` in its own key order and a CRLF argument raw between the parameter's newlines, as the cases read them.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

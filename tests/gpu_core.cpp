@@ -2005,13 +2005,14 @@ int main(int argc, char** argv) {
         takes("32 BF16 decode rows of 2 blocks a compute unit", cols(32, 32 * cu, 1), "bf16_columns:5", "llmx_bf16_cols4", "llmx_bf16_tile_bf16");
     }
     {
-        // A sum in place whose row a ring convolution reads next runs, once a convolution has read such a row, in that convolution's launch under conv_ring:0, alone or with the mix after it.
-        // --kernels generic never asks the collective to hold it, so the sum is llmx_group_sum and the convolution llmx_conv_ring, with no row.
+        // A sum in place whose row a ring convolution reads next runs, on a collective joined for ring convolutions, in that convolution's launch under conv_ring:0 from the first round on, alone or with the mix after it.
+        // --kernels generic, or a collective joined for none, never holds the sum, so llmx_group_sum runs and then llmx_conv_ring with no row, or, joined for none, the mix in its launch under conv_ring:1.
         const size_t C = 1024;
         for (const bool mixed : {false, true})
-            for (const bool generic : {false, true}) {
+            for (const int arm : {0, 1, 2}) {
+                const bool generic = arm == 1, told = arm != 2;
                 FakeGroup g(2);
-                GpuCollective<FakeApi> c(g.members, 1, C, {GroupTransport::peer_writes});
+                GpuCollective<FakeApi> c(g.members, 1, C, {GroupTransport::peer_writes}, false, std::nullopt, false, told);
                 std::vector<std::unique_ptr<StateStorage>> st;
                 std::vector<BufferPtr> taps, out;
                 for (Backend* m : std::vector<Backend*>(g.members.begin(), g.members.end())) {
@@ -2020,7 +2021,10 @@ int main(int argc, char** argv) {
                     taps.push_back(m->alloc(8 * C * sizeof(float), Memory::device));
                     out.push_back(m->alloc(4 * C * sizeof(float), Memory::device));
                 }
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->take_kernel_paths();
                 const auto round = [&] {
+                    fake.watched.clear();
+                    fake.watching = true;
                     c.sum_in_place(1, C);
                     for (size_t m = 0; m < 2; ++m) {
                         DepthwiseConv a;
@@ -2033,23 +2037,22 @@ int main(int argc, char** argv) {
                         else b.depthwise_conv({item}, 0, &view, 1);
                     }
                     for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                    fake.watching = false;
+                    std::string got;
+                    for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+                    for (GpuBackend<FakeApi>* m : g.members)
+                        for (const auto& [p, n] : m->take_kernel_paths().launches) got += "[" + p + " " + std::to_string(n) + "] ";
+                    return got;
                 };
-                round();
-                for (GpuBackend<FakeApi>* m : g.members) (void)m->take_kernel_paths();
-                fake.watched.clear();
-                fake.watching = true;
-                round();
-                fake.watching = false;
-                std::string got;
-                for (const GroupLaunch& l : fake.watched) got += l.name + " ";
-                for (GpuBackend<FakeApi>* m : g.members)
-                    for (const auto& [p, n] : m->take_kernel_paths().launches) got += "[" + p + " " + std::to_string(n) + "] ";
+                const std::string first = round(), got = round();
                 const std::string fast = mixed ? "llmx_conv_ring_mix4" : "llmx_conv_ring_sum", row = mixed ? "conv_ring:1" : "conv_ring:0", what = mixed ? "a whole sum, a ring convolution and its mix" : "a whole sum and a ring convolution";
+                require(first == got, what + " of two members take one path in the first round and the next: " + first + "| " + got);
                 size_t records = 0;
                 for (size_t at = got.find("[" + row + " " + fast + " 1]"); at != std::string::npos; at = got.find("[" + row + " " + fast + " 1]", at + 1)) ++records;
-                if (!generic) require(records == 2 && got.find("llmx_group_sum ") == std::string::npos && got.find("llmx_conv_ring ") == std::string::npos, what + " of two members, taught, take " + fast + " under " + row + " on each: " + got);
+                if (told && !generic) require(records == 2 && got.find("llmx_group_sum ") == std::string::npos && got.find("llmx_conv_ring ") == std::string::npos, what + " of two members, joined for ring convolutions, take " + fast + " under " + row + " on each: " + got);
+                else if (mixed && !generic) require(records == 2 && got.find("llmx_group_sum ") != std::string::npos && got.find("llmx_conv_ring ") == std::string::npos, what + " of two members joined for no ring convolution take llmx_group_sum and then " + fast + " under " + row + " on each: " + got);
                 else require(got.find("llmx_group_sum ") != std::string::npos && got.find("llmx_conv_ring ") != std::string::npos && got.find(fast + " ") == std::string::npos && got.find('[') == std::string::npos,
-                             what + " of two members under --kernels generic take llmx_group_sum and llmx_conv_ring and no row: " + got);
+                             what + " of two members " + (generic ? "under --kernels generic" : "joined for no ring convolution") + " take llmx_group_sum and llmx_conv_ring and no row: " + got);
             }
     }
     {

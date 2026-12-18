@@ -7960,7 +7960,7 @@ void held_push() {
 }
 
 // The collective over 2 up to kMaxTensorWidth devices where they open, fast and conservative, a sum that gives up and the epochs' wrap (docs/TESTS.md, backend-rocm).
-// A sum a ring convolution reads next runs as llmx_group_sum and llmx_conv_ring, once taught as llmx_conv_ring_sum or with a mix llmx_conv_ring_mix4, and under --kernels generic as at first, with the same bits (docs/TESTS.md).
+// A sum a ring convolution reads runs, on a collective joined for them, as llmx_conv_ring_sum or llmx_conv_ring_mix4 from its first call, else as llmx_group_sum and llmx_conv_ring, with the same bits (docs/TESTS.md).
 struct ConvSumCase {
     size_t C, K;
     backend::ConvResidual from;
@@ -7983,10 +7983,10 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
         for (bool acc : {true, false}) {
             if ((acc && k.post != ConvPost::none) || (k.mix && rows > 1)) continue;
             std::vector<std::vector<float>> got;
-            // Round 0 is untaught, round 1 taught and round 2 taught under --kernels generic.
+            // Round 0 joins for no ring convolution, round 1 for ring convolutions and round 2 for them under --kernels generic.
             for (size_t round = 0; round < 3; ++round) {
                 for (size_t m = 0; m < W; ++m) d[m]->generic_kernels(round == 2);
-                std::unique_ptr<Collective> c = d[0]->join(d, 2, C);
+                std::unique_ptr<Collective> c = d[0]->join(d, 2, C, round != 0);
                 require(c != nullptr, "ROCm devices joined no collective");
                 if (!c) return;
                 std::vector<std::unique_ptr<backend::StateStorage>> st;
@@ -8000,23 +8000,6 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
                     tb.push_back(d[m]->adopt(taps.data(), taps.size() * 4));
                     ob.push_back(d[m]->adopt(out0.data(), rows * C * 4));
                 }
-                // Round 1 is taught by a first convolution of summed rows, then starts its states again.
-                if (round) {
-                    for (size_t m = 0; m < W; ++m) d[m]->write(*c->partial(m).buffer, c->partial(m).offset * 4, out0.data(), rows * C * 4);
-                    c->sum_in_place(rows, C);
-                    for (size_t m = 0; m < W; ++m) {
-                        backend::DepthwiseConv a;
-                        a.w = {tb[m].get(), 0}, a.channels = C, a.taps = K, a.residual_from = backend::ConvResidual::input, a.divisor = std::sqrt(5.0f);
-                        a.history = backend::ConvHistory::ring, a.ring_offset = off, a.ring_rows = R;
-                        const backend::StateView v{st[m].get(), 0, 0, 0, rows};
-                        d[m]->depthwise_conv({ob[m].get(), 0}, CSlice(c->partial(m)), a, 0, &v, 1);
-                    }
-                    for (size_t m = 0; m < W; ++m) {
-                        d[m]->sync();
-                        st[m] = d[m]->state_alloc(1, 2, backend::StateShape{}, {off + R * C});
-                        d[m]->write(*ob[m], 0, out0.data(), rows * C * 4);
-                    }
-                }
                 for (size_t len = 0; len < 7; len += rows) {
                     for (size_t m = 0; m < W; ++m) {
                         std::vector<float> p = row_classes::values(rows * C, 90 + 7 * m + len);
@@ -8026,9 +8009,6 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
                         (void)rocm_take_launches(*d[m]), (void)d[m]->take_kernel_paths();
                     }
                     c->sum_in_place(rows, C);
-                    // Round 0 issues each member's sum before its convolution is recorded, which keeps them apart whether or not the member was taught.
-                    if (!round)
-                        for (size_t m = 0; m < W; ++m) (void)d[m]->submit();
                     for (size_t m = 0; m < W; ++m) {
                         backend::DepthwiseConv a;
                         a.w = {tb[m].get(), 0}, a.channels = C, a.taps = K, a.residual_from = backend::ConvResidual::input, a.divisor = std::sqrt(5.0f);
@@ -8048,12 +8028,12 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
                         const std::string fast = k.mix ? "llmx_conv_ring_mix4" : "llmx_conv_ring_sum", row = k.mix ? "conv_ring:1" : "conv_ring:0";
                         const bool apart = l.count("llmx_group_sum") && !l.count("llmx_conv_ring_sum") && (k.mix ? l.count(round == 2 ? "llmx_conv_ring" : "llmx_conv_ring_mix4") : l.count("llmx_conv_ring"));
                         if (round == 1) {
-                            require(l.count(fast) && l.at(fast) == 1 && !l.count("llmx_group_sum") && !l.count("llmx_conv_ring") && (k.mix || !l.count("llmx_conv_ring_mix4")), "a taught sum runs in its convolution" + at);
-                            require(record.took.count(row) && record.took.at(row) == 1 && record.launches.count(row + " " + fast) && record.launches.at(row + " " + fast) == 1, "a taught sum's convolution is " + row + " in the record" + at);
+                            require(l.count(fast) && l.at(fast) == 1 && !l.count("llmx_group_sum") && !l.count("llmx_conv_ring") && (k.mix || !l.count("llmx_conv_ring_mix4")), "a sum joined for ring convolutions runs in its convolution" + at);
+                            require(record.took.count(row) && record.took.at(row) == 1 && record.launches.count(row + " " + fast) && record.launches.at(row + " " + fast) == 1, "a joined sum's convolution is " + row + " in the record" + at);
                         } else if (round == 2) {
                             require(apart && !l.count("llmx_conv_ring_mix4") && record.live.empty() && record.took.empty() && record.launches.empty(), "under --kernels generic a sum is its own launch before llmx_conv_ring, with no row" + at);
                         } else {
-                            require(apart, "a first sum is its own launch before the convolution" + at);
+                            require(apart && !record.took.count("conv_ring:0"), "a sum joined for no ring convolution is its own launch before the convolution, not conv_ring:0" + at);
                         }
                         std::vector<float> all = read(*d[m], *c->partial(m).buffer, rows * C);
                         const std::vector<float> o = read(*d[m], *ob[m], rows * C);
@@ -8079,7 +8059,7 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
             }
         }
     }
-    std::cout << "backend-rocm: a sum in place then a ring convolution at width " << W << " runs as llmx_conv_ring_sum once taught, and the mix after it as llmx_conv_ring_mix4, with the separate launches' bits, which --kernels generic runs\n";
+    std::cout << "backend-rocm: a sum in place then a ring convolution at width " << W << " runs as llmx_conv_ring_sum from the first call on a collective joined for ring convolutions, and the mix after it as llmx_conv_ring_mix4, with the separate launches' bits, which --kernels generic runs\n";
 }
 
 // The wide whole sum's retry check: the first device allocation an armed test makes is refused for want of memory, so the backend settles its graves and takes it again.
@@ -8102,7 +8082,7 @@ void wide_whole_sum_retry() {
     const std::vector<float> taps = row_classes::values(C * K, 181), out0 = row_classes::values(C, 182), table = row_classes::values(C * wide, 183);
     std::vector<uint32_t> ids(wide);
     for (size_t i = 0; i < wide; ++i) ids[i] = (uint32_t)i;
-    std::unique_ptr<Collective> c = d[0]->join(d, 2, C);
+    std::unique_ptr<Collective> c = d[0]->join(d, 2, C, true);
     require(c != nullptr, "wide whole sum: the two devices joined no collective");
     if (!c) return;
     std::vector<BufferPtr> tb, tab, eb, staged;
@@ -8167,7 +8147,7 @@ void wide_whole_sum_retry() {
         return std::make_tuple(got, s, threw);
     };
     HipFn& f = hip();
-    // The first round teaches both members to take the sum in their convolution; the second, with no refusal, gives the bits and must take it whole.
+    // Both members take the sum in their convolution from the first round; the second, with no refusal, gives the bits and must take it whole.
     (void)round(false);
     for (Backend* b : d) (void)rocm_take_launches(*b);
     const std::vector<float> want = std::get<0>(round(false));

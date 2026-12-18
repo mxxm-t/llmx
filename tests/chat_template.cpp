@@ -519,6 +519,13 @@ void check_tool_params(Tally& tally) {
     if (got.size() != expected.size()) tally.fail("tool_params: " + std::to_string(got.size()) + " parameters where the schema declares " + std::to_string(expected.size()));
     ++tally.cases;
     if (!chat::tool_params(jmini::parse(R"({"type": "object"})")).empty()) tally.fail("tool_params: parameters for a schema without properties");
+    // Parameters given as a reference into their own $defs, as a client building them from a model class writes them, are read through it, and the properties' references resolve against the same root.
+    ++tally.cases;
+    const std::map<std::string, V> root = chat::tool_params(jmini::parse(R"({"$ref": "#/$defs/Args", "$defs": {"Args": {"$ref": "#/$defs/Inner"},
+        "Inner": {"type": "object", "properties": {"code": {"type": "string"}, "n": {"type": "integer"}, "tasks": {"$ref": "#/$defs/Tasks"}}, "required": ["code"]},
+        "Tasks": {"type": "array"}}})"));
+    if (root != std::map<std::string, V>{ { "code", V::text }, { "n", V::json }, { "tasks", V::json } })
+        tally.fail("tool_params: " + std::to_string(root.size()) + " parameters, or not as their types give them, for parameters that refer into their root's $defs");
 }
 
 void check_tool_splits(Tally& tally) {
@@ -554,6 +561,16 @@ void check_tool_splits(Tally& tally) {
                      { { "get_weather", "{\"days\": \"three\"}" } }, tally);
     check_tool_split("a number for a tool the request leaves out", ToolFormat::xml, typed, "<tool_call>\n<function=f>\n<parameter=n>\n3\n</parameter>\n</function>\n</tool_call>", "",
                      { { "f", "{\"n\": \"3\"}" } }, tally);
+    // A value's carriage returns are its own: only the newline after the parameter's tag and the one before its closing tag are the format's.
+    check_tool_split("a value with carriage returns", ToolFormat::xml, typed,
+                     "<tool_call>\n<function=get_weather>\n<parameter=city>\n\r\na\r\nb\n\r\n\n</parameter>\n</function>\n</tool_call>", "",
+                     { { "get_weather", "{\"city\": \"\\u000d\\u000aa\\u000d\\u000ab\\u000a\\u000d\\u000a\"}" } }, tally);
+    // Typed through parameters that refer into their root's $defs: a string that reads as a number stays a string, and a number is written as one.
+    const chat::ToolTypes rooted = { { "lookup", chat::tool_params(jmini::parse(
+        R"({"$ref": "#/$defs/Args", "$defs": {"Args": {"type": "object", "properties": {"code": {"type": "string"}, "n": {"type": "integer"}}}}})")) } };
+    check_tool_split("parameters that refer into their root's $defs", ToolFormat::xml, rooted,
+                     "<tool_call>\n<function=lookup>\n<parameter=code>\n[123]\n</parameter>\n<parameter=n>\n42\n</parameter>\n</function>\n</tool_call>", "",
+                     { { "lookup", "{\"code\": \"[123]\", \"n\": 42}" } }, tally);
     // A tool the request leaves out, as a client that gives large tools' schemas on request does: an object or an array is written as JSON, other text as a string.
     check_tool_split("an array for a tool the request leaves out", ToolFormat::xml, typed,
                      "<tool_call>\n<function=create_tasks>\n<parameter=tasks>\n[{\"content\": \"a\"}]\n</parameter>\n<parameter=note>\n[a]\n</parameter>\n</function>\n</tool_call>", "",
@@ -661,7 +678,7 @@ void check_tool_template(const std::string& name, const chat::ChatFormat& format
             ++tally.cases;
             const std::vector<chat::Message> ask = { { "user", "Weather in Paris?", std::nullopt } };
             chat::Message turn{ "assistant", content, std::nullopt };
-            turn.tool_calls = { { "call_1", "get_weather", args("{\"city\": \"Paris\", \"days\": 3}") }, { "call_2", "noop", args("{}") } };
+            turn.tool_calls = { { "call_1", "get_weather", args("{\"city\": \"Paris\", \"days\": 3, \"note\": \"a\\r\\nb\\r\\n\"}") }, { "call_2", "noop", args("{}") } };
             const std::string where = name + " / a turn of calls" + (content.empty() ? "" : " after text");
             try {
                 const std::string prompt = format.render(ask, true), whole = format.render({ ask[0], turn }, false);

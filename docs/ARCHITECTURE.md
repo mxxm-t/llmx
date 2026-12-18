@@ -142,6 +142,25 @@ Inside `model/` the dependencies run one way:
 `tests/arch_boundary.py` holds the runtime, the loader, the passes, the server, the CLI and the headers the modules share to naming no registered architecture and no tensor.
 A new architecture is added as [ADDING-AN-ARCHITECTURE](ADDING-AN-ARCHITECTURE.md) describes.
 
+## The repository
+
+| Directory | Contents |
+|---|---|
+| `src/` | the runtime, one directory per layer (What lives where, below) |
+| `tests/` | the Python suite, the native CTests and their fixtures ([TESTS](TESTS.md)) |
+| `tools/` | scripts and programs beside the runtime: references, benchmarks, checks and release notes |
+| `tools/chat_ui/` | Chat, the browser companion ([Chat](../tools/chat_ui/README.md)) |
+| `tools/health_dashboard/` | the health dashboard that Chat's Monitor embeds ([README](../tools/health_dashboard/README.md)) |
+| `tools/shaders/` | the exchange kernels of the `llmx-vk-handoff` tool, apart from the backend's |
+| `docs/` | the documentation, `docs/src/` a page per source file and `docs/benchmarks/` the recorded evidence |
+| `cmake/` | the CMake modules: configuration, build identity, shader embedding and the tests |
+| `docker/` | the one-command deployment, `compose.yaml` and `up.sh` ([Deploy](../docker/README.md)), the build image and the Docker Hub page |
+| `docker/deploy/` | the files the deployment mounts, its gateway's Caddyfile and the search tools, and their tests |
+| `docker/release/` | the release archives and images ([RELEASE](RELEASE.md)) |
+| `.github/` | the hosted workflows and the push scope they select by ([CI](CI.md)) |
+
+The docs component's `layout` check fails a directory here that has no row ([TESTS](TESTS.md)).
+
 ## What lives where
 
 | Directory       | Contents                                                              |

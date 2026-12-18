@@ -140,6 +140,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Directory layout check (2026-12-18, branch test/docs-layout-check on refactor/chat-stack)
+
+- **Goal:** a new top-level directory, or one under `docker/` or `tools/`, is described where the layout is, so a reader finds what each holds.
+- **Done:** the docs component's `layout` check fails such a directory that no table of AGENTS.md, docs/BUILD.md or docs/ARCHITECTURE.md names as `DIR/`; top-level directories come from the files git tracks, so a checkout's untracked scratch is no finding. docs/ARCHITECTURE.md has The repository, a row for each. Its failing test is the first commit. It stacks on refactor/chat-stack, whose `docker/deploy/` the table names.
+- **Left:** nothing; it lands with the stack.
+
 ### Chat browser test synchronization (2026-12-18, branch test/chat-browser-transitions on main 14b008f5e)
 
 - **Goal.** Exercise summary validation, Retry and model recovery in Chrome once

@@ -7,10 +7,11 @@ Audio remains planned on the same encoder contract.
 
 ## 1. The models and the weights
 
-One vision encoder serves Qwen 3.5, 3.6, 3.8-27B and Qwen3.8-Flash-Next (`qwen4exp`).
+One vision encoder serves Qwen 3.5, 3.6, 3.8-27B, Qwen3.8-Flash-Next and Qwen4-35B-A3B (both `qwen4exp`).
 - At transformers commit `93c8b7b` (v5.16.1, the commit [QWEN38-FLASH](QWEN38-FLASH.md) pins), `Qwen4ExpVisionModel` and `Qwen3_5VisionModel` are the same code but for one decorator, and `get_rope_index` is the same in both.
 - Their configs agree: depth 27, width 1152, MLP 4304, 16 heads of 72, patch 16, spatial merge 2, temporal patch 2, 2304 learned positions (a 48 by 48 grid), `gelu_pytorch_tanh` in the blocks and no deepstack layers.
-  Only the output width differs: 2560 for Flash-Next, 5120 for 3.8-27B and 2048 for 3.6-35B-A3B.
+  Only the output width differs: 2560 for Flash-Next, 5120 for 3.8-27B and 2048 for 3.6-35B-A3B and Qwen4-35B-A3B.
+- Qwen4-35B-A3B's tower (`Qwen4MoeVisionModel` in the Qwen4 reference environment, checkpoint `c93e56b8`) has the same config, and `Qwen4MoeForConditionalGeneration` places its rows and positions as Flash-Next's model does, so its image path is Flash-Next's.
 - Qwen3.5-0.8B has the same structure at depth 12, width 768, 12 heads of 64 and output 1024.
 
 llmx reads the GGUF `mmproj` file that ships beside a text GGUF (`general.architecture` `clip`, `clip.projector_type` `qwen3vl_merger`).
@@ -42,6 +43,7 @@ The files, all from the `unsloth` repositories unless named:
 | Qwen3.5-0.8B `mmproj-BF16.gguf`, revision `6ab46149` | 207,346,528 B | the released-model gate, beside the pinned Q8_0 text file |
 | Qwen3.8-Flash-Next `mmproj-BF16.gguf`, revision `38bb39ee` | 907,542,944 B | the target, beside production's text files |
 | `ggml-org` Qwen3.8-Flash-Next `mmproj-...-Q8_0.gguf` | 616,703,104 B | not used in the first steps |
+| Qwen4-35B-A3B `mmproj-BF16.gguf`, revision `3260a77d` | 902,822,144 B | Qwen4-35B-A3B; every tensor is the checkpoint's `model.visual.*` bit for bit |
 
 ## 2. Preprocessing
 
@@ -113,7 +115,7 @@ A device makes the arena and the K and V at that bound as the encoder opens, so 
 
 - The reference environment gains torchvision and Pillow, pinned (the coordinator's and the reviewer's decision of 2026-10-25): the Pillow wheel by version, Python tag and platform with the libjpeg-turbo and zlib versions it reports, recorded in each fixture's metadata; the generator refuses other versions; decoded bytes and arrays are committed so the suite needs neither package; no text reference is regenerated.
 - The F32 paths are held to 2e-5 a logit and 1e-5 NLL on tiny random-weight fixtures of both families built by HF; device paths below F32 are held to a budget calibrated as [PRECISION](PRECISION.md) sets out.
-- Qwen3.5-0.8B's `mmproj` beside its pinned Q8_0 file is checked against HF on the files' own weights in the hosted HF job; Flash-Next's against HF's vision model and end to end through the layered file reference, by hand.
+- Qwen3.5-0.8B's `mmproj` beside its pinned Q8_0 file is checked against HF on the files' own weights in the hosted HF job; Flash-Next's against HF's vision model and end to end through the layered file reference, by hand; Qwen4-35B-A3B's against HF's vision model when the file is on disk and end to end beside the Q8_0 text file through `tools/qwen4exp_file_reference.py --mmproj`, by hand.
 - Each step that touches the runtime, the renderer or the cache keeps text-only `generate`, `logits`, `perplexity`, `chat`, `tools/server_mix_check.py` and the disk digests byte-identical to main on the CPU and a device.
 - The comparison with the reference runtime's image encoding and first token is the phase's final gate, at image grids both runtimes take unchanged.
 

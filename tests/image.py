@@ -14,7 +14,7 @@ from f32 import build_byte_vocab, write_model
 from server import Server, post_ok
 
 # A prompt with images through `llmx logits` and `generate` with --chat, --mmproj and --image, against HF Qwen3_5ForConditionalGeneration (tools/gen_baseline.py image-tiny, docs/TESTS.md).
-# Every prompt row and the greedy ids after it are held to HF's token-by-token cached forward at the F32 bound, and on a tiny qwen4exp model to HF Qwen4ExpForConditionalGeneration (image-qwen4exp).
+# Every prompt row and the greedy ids after it are held to HF at the F32 bound, and on tiny qwen4exp models to HF's Qwen4Exp and Qwen4-MoE models (image-qwen4exp, image-qwen4moe).
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 # The vision tokens after the byte vocabulary and the end of text, as control tokens.
@@ -29,9 +29,8 @@ TEMPLATE = ("{% for m in messages %}{{ m.role }}: {% if m.content is string %}{{
 CASES = [{"text": "Describe it.", "images": ["photo-300x200.png"], "max_pixels": 32 * 32 * 12},
          {"text": "Compare them.", "images": ["photo-300x200.jpg", "rgb-23x37.png"], "max_pixels": None}]
 MMPROJ = os.path.join(DATA, "vision", "tiny-mmproj-image.gguf")
-# The Flash-Next fixture's text model and tower, which tools/gen_baseline.py image-qwen4exp writes beside its goldens.
-QWEN4EXP_MODEL = os.path.join(DATA, "vision", "tiny-qwen4exp-image.gguf")
-QWEN4EXP_MMPROJ = os.path.join(DATA, "vision", "tiny-mmproj-qwen4exp.gguf")
+# The Qwen4 fixtures, Flash-Next's and Qwen4-MoE's: the text model and tower that tools/gen_baseline.py image-KIND writes beside its goldens.
+QWEN4_KINDS = ("qwen4exp", "qwen4moe")
 GREEDY = 8
 
 
@@ -57,12 +56,17 @@ def write_qwen4exp_fixture(path, config, state):
     return path
 
 
-def qwen4exp_golden():
-    with open(os.path.join(DATA, "baseline_image_qwen4exp.json"), encoding="utf-8") as f:
+def qwen4_files(kind):
+    """A Qwen4 fixture's text model and tower."""
+    return os.path.join(DATA, "vision", "tiny-%s-image.gguf" % kind), os.path.join(DATA, "vision", "tiny-mmproj-%s.gguf" % kind)
+
+
+def qwen4_golden(kind):
+    with open(os.path.join(DATA, "baseline_image_%s.json" % kind), encoding="utf-8") as f:
         doc = json.load(f)
-    assert doc["template"] == TEMPLATE, "the Flash-Next image fixture changed"
-    assert [{k: c[k] for k in ("text", "images", "max_pixels")} for c in doc["cases"]] == CASES, "the Flash-Next image cases changed"
-    for path, key in ((QWEN4EXP_MODEL, "model_sha256"), (QWEN4EXP_MMPROJ, "mmproj_sha256")):
+    assert doc["template"] == TEMPLATE, "the %s image fixture changed" % kind
+    assert [{k: c[k] for k in ("text", "images", "max_pixels")} for c in doc["cases"]] == CASES, "the %s image cases changed" % kind
+    for path, key in zip(qwen4_files(kind), ("model_sha256", "mmproj_sha256")):
         with open(path, "rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == doc[key], "%s is not the one its goldens were made from" % path
     return doc
@@ -308,13 +312,15 @@ def run():
         check_served_refusals(model)
     print("image: %d prompts of 1 and 2 images, every row against HF over threads, passes and decode steps, greedy ids with and without lookup drafts, and served alone,"
           " four at once, reused, cut and refused; max logit error %.8f, NLL error %.8f  [ok]" % (len(doc["cases"]), worst, worst_nll))
-    # Flash-Next's path: the image rows in every residual stream, the pooled groups at the image rows' positions, the same passes cutting inside an image and at a group's edge.
-    doc = qwen4exp_golden()
-    worst = worst_nll = 0.0
-    for case in doc["cases"]:
-        w, n = check_rows(QWEN4EXP_MODEL, case, QWEN4EXP_MMPROJ)
-        worst, worst_nll = max(worst, w), max(worst_nll, n)
-        check_greedy(QWEN4EXP_MODEL, case, QWEN4EXP_MMPROJ)
-    print("image: qwen4exp, %d prompts of 1 and 2 images, every row against HF over threads, passes and decode steps, and greedy ids; max logit error %.8f, NLL error %.8f  [ok]"
-          % (len(doc["cases"]), worst, worst_nll))
+    # The Qwen4 paths, Flash-Next's and Qwen4-MoE's: the image rows in every residual stream, the pooled groups at the image rows' positions, the same passes cutting inside an image and at a group's edge.
+    for kind in QWEN4_KINDS:
+        doc = qwen4_golden(kind)
+        model, mmproj = qwen4_files(kind)
+        worst = worst_nll = 0.0
+        for case in doc["cases"]:
+            w, n = check_rows(model, case, mmproj)
+            worst, worst_nll = max(worst, w), max(worst_nll, n)
+            check_greedy(model, case, mmproj)
+        print("image: %s, %d prompts of 1 and 2 images, every row against HF over threads, passes and decode steps, and greedy ids; max logit error %.8f, NLL error %.8f  [ok]"
+              % (kind, len(doc["cases"]), worst, worst_nll))
     return True

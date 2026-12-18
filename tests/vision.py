@@ -16,7 +16,8 @@ TINY_BOUND = 1e-5
 THREADS = (1, 4, 16)
 # The released mmproj files whose file-exact goldens tests/data/vision holds, by repo and file, since converters name every mmproj alike.
 FILE_EXACT = {("unsloth/Qwen3.5-0.8B-GGUF", "mmproj-BF16.gguf"): "file_exact_d312c4d02fd4.json",
-              ("unsloth/Inkling-2-Mini-GGUF", "mmproj-BF16.gguf"): "inkling2_file_exact_2c165c78790e.json"}
+              ("unsloth/Inkling-2-Mini-GGUF", "mmproj-BF16.gguf"): "inkling2_file_exact_2c165c78790e.json",
+              ("unsloth/Qwen4-35B-A3B-GGUF", "mmproj-BF16.gguf"): "file_exact_db3ccef72749.json"}
 # The deepseek41v tower's golden (tools/deepseek4_reference.py --vision), its mmproj rebuilt from the golden's seed.
 DEEPSEEK = os.path.join(DATA, "deepseek41_vision_reference.json")
 

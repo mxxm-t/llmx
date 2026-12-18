@@ -21,6 +21,15 @@ from gen_layered_reference import loaded_modules, peak_gib
 SDPA_SOURCE_SHA256 = "53c7229daca9ade4c5df874194448938c1edc925abbc71809f9750dd66381e6f"
 
 
+# The families whose released checkpoints carry a vision tower: the composite config and the ForConditionalGeneration class of each.
+IMAGE_MODELS = {"qwen4exp": ("Qwen4ExpConfig", "Qwen4ExpForConditionalGeneration"), "qwen4moe": ("Qwen4MoeConfig", "Qwen4MoeForConditionalGeneration")}
+
+
+def vision_rope(rope):
+    """The tower's rotary table made again off the meta device: Qwen4-MoE's is built from its config, Qwen4Exp's from its width and base."""
+    return type(rope)(rope.config) if hasattr(rope, "config") else type(rope)(rope.dim, rope.theta)
+
+
 def environment(variant="qwen4exp"):
     return reference.pinned_environment(variant)[:2]
 
@@ -323,8 +332,10 @@ class FileReference:
             raise ValueError("indexer tie check must be refuse or record")
         self.indexer_ties = indexer_ties
         self.variant = variant = variant_of(config)
-        if variant != "qwen4exp" and (attention != "eager" or mmproj is not None):
-            raise ValueError("the %s reference runs eager text attention only; SDPA and image pins are qwen4exp's" % variant)
+        if variant != "qwen4exp" and attention != "eager":
+            raise ValueError("the %s reference runs eager text attention only; SDPA is pinned for qwen4exp" % variant)
+        if mmproj is not None and variant not in IMAGE_MODELS:
+            raise ValueError("the %s reference takes no image; %s do" % (variant, " and ".join(sorted(IMAGE_MODELS))))
         self.torch, _ = environment(variant)
         self.attention_source_sha256 = {}
         if attention == "sdpa":
@@ -422,16 +433,15 @@ class FileReference:
             text = self.model.model
         else:
             # The image path: HF's ForConditionalGeneration, whose own forward places the tower's rows and the image positions, its text model the one above.
-            from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpConfig
-            from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForConditionalGeneration
-            full = Qwen4ExpConfig(**config)
+            config_class, model_class = IMAGE_MODELS[variant]
+            full = getattr(configuration, config_class)(**config)
             full.text_config = c
             full._attn_implementation = full.vision_config._attn_implementation = attention
             with self.torch.device("meta"):
-                self.model = Qwen4ExpForConditionalGeneration(full)
+                self.model = getattr(self.modeling, model_class)(full)
             text = self.model.model.language_model
             visual = self.model.model.visual
-            visual.rotary_pos_emb = type(visual.rotary_pos_emb)(visual.rotary_pos_emb.dim, visual.rotary_pos_emb.theta)
+            visual.rotary_pos_emb = vision_rope(visual.rotary_pos_emb)
             self.vision = spec_decode.GGUF(str(mmproj))
             self.image_token_id = full.image_token_id
             self.merge = full.vision_config.spatial_merge_size
@@ -645,7 +655,7 @@ class FileReference:
         if prefix == "visual.":
             state = {name: self.torch.from_numpy(values) for name, values in self.vision_state().items()}
             module.load_state_dict(state, strict=True, assign=True)
-            module.rotary_pos_emb = type(module.rotary_pos_emb)(module.rotary_pos_emb.dim, module.rotary_pos_emb.theta)
+            module.rotary_pos_emb = vision_rope(module.rotary_pos_emb)
             return
         state = {name: self.torch.from_numpy(self._parts(prefix + name, tuple(value.shape)))
                  for name, value in module.state_dict().items()}

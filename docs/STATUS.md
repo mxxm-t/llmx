@@ -176,6 +176,28 @@
   Rebased on main 93a4a11c5 at code head 392416848: roundtrip fails on main's `tests/spec_decode.py` (test commit 01e6d78df) and passes here; `tools/gguf_layers.py` on Qwen3.5-0.8B Q4_K_M gives output identical to main's (same SHA-256); the Linux CPU build of every target and the whole suite pass (56 PASS, 1 SKIP, `--require-tools --no-perf-floor`), and `docs` and `dead-code` pass on a fresh repository at this head.
 - **Left:** nothing.
 
+## Qwen4-35B-A3B image input (2026-12-18, branch feat/qwen4-vision on main 93a4a11c5)
+
+- **Goal:** images for Qwen4-35B-A3B through its released mmproj, held to HF `Qwen4MoeForConditionalGeneration`, on the shared image path (docs/VISION.md), with no second encoder.
+- **Done:** the released checkpoint (Qwen/Qwen4-35B-A3B at c93e56b8) has the Qwen 3.5 tower at output width 2048, and unsloth's `mmproj-BF16.gguf` (revision 3260a77d, sha256 db3ccef7) holds every one of its tensors bit for bit (`vision-file-exact`, Qwen4MoeVisionModel in the Qwen4 environment); the runtime's qwen4exp module already places image rows for this family, so no source changes.
+  `image-qwen4moe` writes a tiny Qwen4-MoE image fixture from HF in the Qwen4 environment (torchvision 0.26.0+cpu, Pillow 13.0.0), which tests/image.py holds llmx to and which the file reference reproduces exactly; the file reference takes `--mmproj` for the qwen4moe family.
+  `image_qwen4exp`, which unpacked five values from a seven-value `pinned_environment`, is `image_qwen4(dir, kind)` for both fixtures.
+  Measured on the CPU build of 5ebb8a876 (llmx 0.3.0+g5ebb8a876e34, Linux, `--only image,vision`): both pass; the qwen4moe image fixture's worst logit error is 4.37e-6 and NLL error 1.2e-7 against the F32 bounds 2e-5 and 1e-5, and the released mmproj's rows are within 1.91e-6, 6.11e-7 and 1.45e-6 of HF float64 on the three images against the frozen bound 2.94e-5 (HF float32 1.47e-5, 1.49e-6, 4.66e-6).
+  On two MI50s (ROCm, renderD128 and 129) the same components pass with `--device rocm:0` and, through RADV, `--device vulkan:0`; the released mmproj's rows are within 1.01e-6, 4.17e-7 and 1.01e-6 on ROCm and 7.21e-6, 5.36e-7 and 2.95e-6 on Vulkan.
+  The released Q8_0 with the mmproj against `tools/qwen4exp_file_reference.py --mmproj` (HF `Qwen4MoeForConditionalGeneration` on the files' own weights, F32, eager, no indexer cut near a tie) on the three images under the HF chat template (98, 36 and 105 tokens), the last 32 rows whole, on two MI50s at tensor width 2:
+
+  | Arm (path witnessed) | first token, llmx and HF | top-1 | top-5 min | max logit error, HF top 64 | max abs NLL error | abs mean NLL error | Q8_0 bound |
+  |---|---|---|---|---|---|---|---|
+  | `--dtype f32`, f32 caches (f32 on both cards) | 760 and 760, all three | 96 of 96 | 5 | 5.58e-4, 3.71e-5, 2.68e-4 | 1.39e-4, 1.09e-5, 2.18e-5 | 1.06e-5, 4.8e-7, 2.4e-6 | top-5 5, window NLL 0.02 |
+  | default, f16 (block-int16 rows and tiles) | 760 and 760, all three | 95 of 96, the miss at an HF gap of 1.20 | 4, 4, 3 | 1.05, 2.79, 2.10 | 0.51, 0.81, 0.77 | 0.0122, 0.0422, 0.0106 | recorded |
+
+  The f32 arm holds the image path to HF; the f16 rows equal HF's within about 1e-3 up to one row where they jump, as an expert choice flipping at a near tie does, with RMS NLL errors 0.094, 0.250 and 0.228 over 31 positions against the frozen 2048-token F16 limits of 0.38 to 0.44 for this file (docs/PRECISION.md), which do not apply to cells this short.
+  Greedy text at the default dtype on two MI50s at tensor width 2 describes the photo's colours and its checkered grid (docs/IMAGES.md); 101 prompt tokens at 1054.9 tok/s and 122 generated at 83.0 tok/s, measured once, untimed lane.
+- **Left:** nothing; it lands with its one commit.
+- **Gotchas:** the image `q4fix1-hf:e5f7ee3` carries `kernels`, which the reference refuses, so the derived image uninstalls it.
+  The Q8_0 cannot run on a CPU container under 26 GB, since the CPU keeps the stacked experts in host memory, so the real-model check runs on the cards.
+  The file reference takes about 30 minutes a 98-token prompt on 8 threads; the HF chat template opens a thinking block by default, so the first token is the thinking text's.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

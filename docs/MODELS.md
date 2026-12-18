@@ -76,6 +76,7 @@ When a model does not fit, use a smaller type, add GPUs to `--device` ([Several 
 - **Qwen3.8-Flash-Next and Qwen4:** Qwen4-35B-A3B files made for llmx are at [mxxm-t/Qwen4-35B-A3B-GGUF](https://huggingface.co/mxxm-t/Qwen4-35B-A3B-GGUF), `llmx pull mxxm-t/Qwen4-35B-A3B-GGUF:Q4_K_M`.
   These models carry a large lookup table, and the load chooses whether it lives on the GPUs, in system memory or in the file, read row by row (`--lookup-storage`, [CLI](CLI.md#bounded-lookup-tables---lookup-storage)).
   Qwen4-35B-A3B drafts with the MTP head Unsloth publishes beside its files, given as `--drafter FILE`.
+  Qwen4-35B-A3B reads images with the `mmproj-BF16.gguf` Unsloth publishes beside its files, given as `--mmproj FILE` ([Images](IMAGES.md)).
 - **DeepSeek-V4.1-Flash-1017:** Unsloth's files store their Engram table as MXFP8, a type llmx does not read, and are refused.
   Its DFly2 drafter is at [mxxm-t/DeepSeek-V4.1-Flash-DFly2-GGUF](https://huggingface.co/mxxm-t/DeepSeek-V4.1-Flash-DFly2-GGUF).
 - **Inkling-2-Mini:** the files in Unsloth's `Mainline_Support` folder and ggml-org's Q8_0 file run; Unsloth's root-folder layout is refused.

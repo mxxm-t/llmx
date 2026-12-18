@@ -158,5 +158,15 @@
     "size": 641805760,
     "gate": false,
     "hosted": false
+  },
+  {
+    "family": "vision",
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "file": "mmproj-BF16.gguf",
+    "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+    "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+    "size": 902822144,
+    "gate": false,
+    "hosted": false
   }
 ]

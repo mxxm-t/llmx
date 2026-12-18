@@ -891,10 +891,11 @@ class ReferenceGenerator(unittest.TestCase):
         self.assertEqual(sorted(spec["file"] for spec in qwen35 if not spec["hosted"]), ["Qwen3.5-4B-Q4_K_M.gguf"])
         self.assertEqual(sorted(spec["file"] for spec in qwen35),
                          sorted(file for model in generator.QWEN35_MODELS.values() for file in model["gguf_files"]))
-        # The vision family: the 0.8B mmproj, hosted and in the gate, whose file-exact goldens tests/vision.py names, and the Inkling-2-Mini mmproj, checked by hand.
+        # The vision family: the 0.8B mmproj, hosted and in the gate, whose file-exact goldens tests/vision.py names, and the Inkling-2-Mini and Qwen4-35B-A3B mmproj files, checked by hand.
         vision = [spec for spec in pinned if spec["family"] == "vision"]
         self.assertEqual([(spec["repo"], spec["file"], spec["gate"], spec["hosted"]) for spec in vision],
-                         [("unsloth/Qwen3.5-0.8B-GGUF", "mmproj-BF16.gguf", True, True), ("unsloth/Inkling-2-Mini-GGUF", "mmproj-BF16.gguf", False, False)])
+                         [("unsloth/Qwen3.5-0.8B-GGUF", "mmproj-BF16.gguf", True, True), ("unsloth/Inkling-2-Mini-GGUF", "mmproj-BF16.gguf", False, False),
+                          ("unsloth/Qwen4-35B-A3B-GGUF", "mmproj-BF16.gguf", False, False)])
 
     def test_qwen35_selection(self):
         args = generator.parse_args(["qwen35", "--model", "Qwen3.5-4B", "--threads", "3"])

@@ -108,6 +108,35 @@ class ShardStorage(unittest.TestCase):
                     self.assertEqual(runner.source.read("t%d" % kind, 256, 256).tolist(), spec_decode.decode(kind, payloads["t%d" % kind], 512)[256:])
 
 
+def check_image_rows(test, kind):
+    """A Qwen4 image fixture through the file reference: HF's full forward of the tiny image model, rows and positions its own, every logit row of each case of tests/data/baseline_image_KIND.json."""
+    import image
+    import vision_reference
+    from transformers.image_utils import load_image
+    torch = test.torch
+    data = Path(__file__).resolve().parent / "data"
+    golden = json.loads((data / ("baseline_image_%s.json" % kind)).read_text(encoding="utf-8"))
+    config = {"text_config": golden["text"], "vision_config": golden["vision"], "image_token_id": image.IMAGE_PAD,
+              "vision_start_token_id": image.VISION_START, "vision_end_token_id": image.VISION_END, "tie_word_embeddings": False}
+    model, mmproj = image.qwen4_files(kind)
+    adapted = file_reference.FileReference([Path(model)], config, max_tokens=256, max_decoded_bytes=1 << 20, mmproj=Path(mmproj))
+    with test.assertRaisesRegex(ValueError, "needs an image"):
+        adapted.forward(torch.tensor([golden["cases"][0]["ids"]], dtype=torch.long))
+    maximum = 0.0
+    for case in golden["cases"]:
+        images = [load_image(str(data / "images" / name)) for name in case["images"]]
+        feat = vision_reference.processor(vision_reference.MIN_PIXELS, case["max_pixels"] or vision_reference.MAX_PIXELS)(images=images, return_tensors="pt")
+        ids = torch.tensor([case["ids"]], dtype=torch.long)
+        with torch.inference_mode():
+            got = adapted.forward(ids, pixel_values=feat["pixel_values"].to(torch.float32), image_grid_thw=feat["image_grid_thw"]).logits[0]
+        maximum = max(maximum, (got - torch.tensor(case["logits"], dtype=torch.float32)).abs().max().item())
+        with test.assertRaisesRegex(ValueError, "image token count"):
+            adapted.forward(ids[:, :-1], pixel_values=feat["pixel_values"].to(torch.float32), image_grid_thw=feat["image_grid_thw"][:1] * 2)
+    test.assertLessEqual(maximum, 2e-5)
+    test.assertTrue(all(parameter.is_meta for parameter in adapted.model.parameters()))
+    print("%s image path: %d cases through HF's tower on the mmproj's weights, max logit error %g against HF's full forward" % (kind, len(golden["cases"]), maximum))
+
+
 class PinnedHFAdapters(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -235,32 +264,7 @@ class PinnedHFAdapters(unittest.TestCase):
               % (max(abs(value - expected) for value in got.tolist()), error))
 
     def test_image_rows_through_hf_tower_on_mmproj_weights(self):
-        # The image path against tests/data/baseline_image_qwen4exp.json: HF's full forward of the tiny image model, rows and positions its own, every logit row of each case.
-        import image
-        import vision_reference
-        from transformers.image_utils import load_image
-        torch = self.torch
-        data = Path(__file__).resolve().parent / "data"
-        golden = json.loads((data / "baseline_image_qwen4exp.json").read_text(encoding="utf-8"))
-        config = {"text_config": golden["text"], "vision_config": golden["vision"], "image_token_id": image.IMAGE_PAD,
-                  "vision_start_token_id": image.VISION_START, "vision_end_token_id": image.VISION_END, "tie_word_embeddings": False}
-        adapted = file_reference.FileReference([data / "vision" / "tiny-qwen4exp-image.gguf"], config, max_tokens=256, max_decoded_bytes=1 << 20,
-                                               mmproj=data / "vision" / "tiny-mmproj-qwen4exp.gguf")
-        with self.assertRaisesRegex(ValueError, "needs an image"):
-            adapted.forward(torch.tensor([golden["cases"][0]["ids"]], dtype=torch.long))
-        maximum = 0.0
-        for case in golden["cases"]:
-            images = [load_image(str(data / "images" / name)) for name in case["images"]]
-            feat = vision_reference.processor(vision_reference.MIN_PIXELS, case["max_pixels"] or vision_reference.MAX_PIXELS)(images=images, return_tensors="pt")
-            ids = torch.tensor([case["ids"]], dtype=torch.long)
-            with torch.inference_mode():
-                got = adapted.forward(ids, pixel_values=feat["pixel_values"].to(torch.float32), image_grid_thw=feat["image_grid_thw"]).logits[0]
-            maximum = max(maximum, (got - torch.tensor(case["logits"], dtype=torch.float32)).abs().max().item())
-            with self.assertRaisesRegex(ValueError, "image token count"):
-                adapted.forward(ids[:, :-1], pixel_values=feat["pixel_values"].to(torch.float32), image_grid_thw=feat["image_grid_thw"][:1] * 2)
-        self.assertLessEqual(maximum, 2e-5)
-        self.assertTrue(all(parameter.is_meta for parameter in adapted.model.parameters()))
-        print("Qwen4Exp image path: %d cases through HF's tower on the mmproj's weights, max logit error %g against HF's full forward" % (len(golden["cases"]), maximum))
+        check_image_rows(self, "qwen4exp")
 
     def test_original_hf_full_cached_and_failure_recovery(self):
         from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
@@ -615,11 +619,16 @@ class PinnedHFQwen4(unittest.TestCase):
                 self.assertEqual([entry[1] for entry in cuts["within_floor"] if entry[0] == layer], cut)
             self.assertEqual(min(entry[2] for entry in cuts["within_floor"]), min(cuts["minimum_cut_margin"], cuts["minimum_distance_from_equal_scores"] or math.inf))
 
+    def test_image_rows_through_hf_tower_on_mmproj_weights(self):
+        self.torch = file_reference.environment("qwen4moe")[0]
+        check_image_rows(self, "qwen4moe")
+
     def test_refusals(self):
         qwen4 = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))
-        for options in ({"attention": "sdpa"}, {"mmproj": "image.gguf"}):
-            with self.assertRaisesRegex(ValueError, "eager text attention only"):
-                file_reference.FileReference([], qwen4["config"], **options)
+        with self.assertRaisesRegex(ValueError, "eager text attention only"):
+            file_reference.FileReference([], qwen4["config"], attention="sdpa")
+        with self.assertRaisesRegex(ValueError, "the qwen4 reference takes no image; qwen4exp and qwen4moe do"):
+            file_reference.FileReference([], qwen4["config"], mmproj="image.gguf")
         with self.assertRaisesRegex(ValueError, "expected a Qwen4Exp, Qwen4 or Qwen4-MoE config"):
             file_reference.FileReference([], dict(qwen4["config"], model_type="qwen3_5_text"))
         _, document, state, _ = self.family("qwen4moe")

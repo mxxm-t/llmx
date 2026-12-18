@@ -1,0 +1,63 @@
+{
+ "generator": "tools/gen_baseline.py vision-file-exact",
+ "transformers": "5.26.0.dev0",
+ "torch": "2.11.0+cpu",
+ "mmproj_sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+ "checkpoint_config": {
+  "deepstack_visual_indexes": [],
+  "depth": 27,
+  "hidden_act": "gelu_pytorch_tanh",
+  "hidden_size": 1152,
+  "in_channels": 3,
+  "initializer_range": 0.02,
+  "intermediate_size": 4304,
+  "model_type": "qwen4_moe_vision",
+  "num_heads": 16,
+  "num_position_embeddings": 2304,
+  "out_hidden_size": 2048,
+  "patch_size": 16,
+  "spatial_merge_size": 2,
+  "temporal_patch_size": 2
+ },
+ "dtype": "float64",
+ "attention": "eager",
+ "bound": 2.9436619955802712e-05,
+ "cases": [
+  {
+   "file": "photo-300x200.jpg",
+   "max_pixels": null,
+   "grid": [
+    14,
+    20
+   ],
+   "tokens": 70,
+   "width": 2048,
+   "rows": "db3ccef72749-photo-300x200.f32",
+   "hf_float32_error": 1.4718309977901356e-05
+  },
+  {
+   "file": "photo-300x200.png",
+   "max_pixels": 12288,
+   "grid": [
+    4,
+    8
+   ],
+   "tokens": 8,
+   "width": 2048,
+   "rows": "db3ccef72749-photo-300x200-12288.f32",
+   "hf_float32_error": 1.4907604116431994e-06
+  },
+  {
+   "file": "rgb-23x37.png",
+   "max_pixels": null,
+   "grid": [
+    22,
+    14
+   ],
+   "tokens": 77,
+   "width": 2048,
+   "rows": "db3ccef72749-rgb-23x37.f32",
+   "hf_float32_error": 4.6561239366860185e-06
+  }
+ ]
+}

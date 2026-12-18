@@ -6,7 +6,7 @@ This page shows how, in the terminal and through the server, and what is refused
 
 ## Which models
 
-Image input works with the Qwen 3.5, 3.6 and 3.8 files and Qwen3.8-Flash-Next (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
+Image input works with the Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen35`, `qwen35moe` and `qwen4exp`) and with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Models](MODELS.md)).
 Download the encoder from the same repository as the text file: it is a GGUF with `mmproj` in its name, such as `mmproj-BF16.gguf`, and it must be the one made for that model.
 Images are PNG or JPEG files.
 
@@ -72,6 +72,21 @@ tg: 13 tok, 198 ms, 65.64 tok/s
 
 Run on 2026-12-16 on Linux with one AMD Instinct MI50, with the 0.3.0 release binary of the 0.3.0 `rocm7` and `vulkan` images, which `--version` prints as `llmx 0.3.0+g38aa58b5c205 numerics c2487a66583726df`.
 The card was held for these runs alone, while the host ran other jobs whose load was not recorded, so the speeds are a rough guide.
+
+Qwen4-35B-A3B takes Unsloth's `mmproj-BF16.gguf` from `unsloth/Qwen4-35B-A3B-GGUF` beside its own text file; here its Q8_0 file over two GPUs, split by tensors:
+
+```sh
+./llmx generate Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf "Describe this image in one sentence." --chat --mmproj mmproj-BF16.gguf --image photo-300x200.jpg -n 384 --temp 0 --device rocm:0,rocm:1 --tensor-width 2
+```
+
+```text
+pp: 101 tok, 96 ms, 1054.88 tok/s
+The user wants a one-sentence description of the image. Let me look carefully: it's a gradient background with a fine checkered/grid pattern overlay, ...</think>A colorful gradient background blending hues of blue, purple, pink, green, and yellow, overlaid with a fine checkered grid pattern that gives it a pixelated texture.
+tg: 122 tok, 1470 ms, 83.01 tok/s
+```
+
+The model thinks first, as its chat template asks; the reply follows `</think>`.
+Run on 2026-12-18 on Linux with two AMD Instinct MI50s, llmx 0.3.0 (`5ebb8a876`), the cards held for this run alone while the host ran other jobs.
 
 ## Fewer tokens for an image
 

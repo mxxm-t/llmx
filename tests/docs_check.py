@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,7 +31,7 @@ import kernel_guide
 import release_notes
 import speed_matrix
 
-CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide", "paragraph", "ascii")
+CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide", "paragraph", "ascii", "layout")
 CHANGELOG = "CHANGELOG.md"
 
 
@@ -1117,9 +1118,36 @@ def ascii_findings(tree):
     return found
 
 
+# The docs whose directory tables name the repository's layout (AGENTS.md, Architecture).
+LAYOUT_DOCS = ("AGENTS.md", "docs/BUILD.md", "docs/ARCHITECTURE.md")
+LAYOUT_PARENTS = ("docker", "tools")
+
+
+def layout_findings(tree):
+    """`layout`: a top-level directory of the files git tracks, or one directly under docker/ or tools/, that no table row of LAYOUT_DOCS names as `DIR/`."""
+    found = Findings()
+    named = "\n".join(line for p in LAYOUT_DOCS for line in tree.texts.get(p, "").splitlines() if line.startswith("|"))
+    dirs = set(tree.tops)
+    for p in tree.paths:
+        parts = p.split("/")
+        if len(parts) > 2 and parts[0] in LAYOUT_PARENTS:
+            dirs.add(parts[0] + "/" + parts[1])
+    for d in sorted(dirs):
+        if "`%s/`" % d not in named:
+            found.add("layout", d, "unnamed", 1, "no directory table names it; add its row to docs/ARCHITECTURE.md, The repository")
+    return found
+
+def tracked_tops():
+    """The top-level directories of the files git tracks, which leaves out a checkout's untracked scratch; a copy without .git has the ones read_tree reads."""
+    if not os.path.exists(os.path.join(common.ROOT, ".git")):
+        return set(common.TREE_DIRS)
+    r = subprocess.run(["git", "-C", common.ROOT, "ls-files", "-z"], capture_output=True, check=True)
+    return {n.split("/")[0] for n in r.stdout.decode("utf-8").split("\0") if "/" in n}
+
+
 def all_findings(tree, digests):
     found = {}
-    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings, ascii_findings):
+    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings, ascii_findings, layout_findings):
         found.update(check(tree))
     found.update(paragraph_findings(tree))
     found.update(comment_findings(tree, digests))
@@ -1280,6 +1308,13 @@ def planted(tree, plants):
     return copy
 
 
+def planted_tops(tree, top):
+    """`tree` with one more top-level directory."""
+    copy = object.__new__(Tree)
+    copy.__dict__.update(tree.__dict__, tops=tree.tops | {top})
+    return copy
+
+
 def planted_text(tree, path, text):
     """`tree` with the text of `path` replaced."""
     copy = object.__new__(Tree)
@@ -1417,6 +1452,9 @@ def self_test(tree, found, listed):
             ("a character beyond ASCII in a doc", ("ascii", "docs/BUILD.md", "U+2581"))]),
         (ascii_findings, planted_records(tree, "tools/planted.js", "// planted caf\u00e9\n"), [
             ("a character beyond ASCII in a text file the other checks do not read", ("ascii", "tools/planted.js", "U+00E9"))]),
+        (layout_findings, planted(tree, [("tools/planted_layout/x.py", None, "")]), [
+            ("a directory under tools/ no table names", ("layout", "tools/planted_layout", "unnamed"))]),
+        (layout_findings, planted_tops(tree, "planted_top"), [("a top-level directory no table names", ("layout", "planted_top", "unnamed"))]),
         (kernel_guide_findings, planted_text(tree, kernel_guide.GUIDE, tree.texts[kernel_guide.GUIDE].replace("`llmx_hc_mix_q8c`", "`llmx_hc_mix_q8`", 1)), [
             ("a kernel guide behind its tables", ("kernel-guide", kernel_guide.GUIDE, "tables"))]),
     ]
@@ -1481,6 +1519,7 @@ def run():
     texts, paths = common.read_tree()
     tree = Tree(texts, paths)
     tree.records = tree_records(texts)
+    tree.tops = tracked_tops()
     listed = common.load_known_findings()
     with open(COMMENT_ALLOWANCE, encoding="utf-8") as f:
         allowance, digests = comment_allowance(f.read())

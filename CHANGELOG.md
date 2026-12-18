@@ -65,6 +65,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The new [console layout](docs/CLI.md#interactive-console-output) groups results in tables. Scripts keep the same redirected output.
 - Model loading and `pull` show live progress. Verbose output lists kernel paths ([console](docs/CLI.md#interactive-console-output)).
 - GPU MoE grouping caches `moe_tab_` across routed calls on unchanged ids and uses wave-ballot placement in `llmx_moe_group` ([GPU](docs/src/backends-gpu.md)).
+- ROCm: Q8_0 prompt tiles use a repacked 128x16 gfx906 fast path, and load-time repacks/copies never shrink pass rows or KV ([ROCm](docs/src/backends-rocm.md)).
 - The `matrix-paths` line names each ROCm, CUDA and Vulkan device's kernel plan rows, their launches and fallbacks ([CLI](docs/CLI.md#precision)).
 - `--kernels generic` also turns off Vulkan's specialized kernels ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - `--kernels generic` also turns off Vulkan's paired Q8_0 decode build ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).

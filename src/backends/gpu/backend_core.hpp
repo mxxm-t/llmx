@@ -283,10 +283,17 @@ struct Allocations {
 // The backend's own thread frees it: hipFree waits for every stream of the device, so a recording or waiting thread that freed would stop feeding its device until all the work queued after the drop had run (docs/src/backends-gpu.md).
 template <class Api>
 struct Graves {
+    struct Drop {
+        Ticket ticket;
+        void* ptr;
+        Grave kind;
+        size_t bytes;
+    };
     std::mutex m;
     std::condition_variable wake;
-    std::vector<std::pair<Ticket, std::pair<void*, Grave>>> held;   // the ticket that covers the drop, and the memory
+    std::vector<Drop> held;                                         // the ticket that covers the drop, the memory and its tracked device bytes
     size_t freeing = 0;                                             // graves the thread has taken and not yet freed
+    size_t live_device = 0, peak_device = 0;                        // live and peak non-side-copy device bytes, so repacks preserve dropped pass-arena headroom
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
     typename Api::Stream beside = nullptr;                                   // its beside stream once made, whose copies a drop also waits for
@@ -311,12 +318,12 @@ struct Graves {
                 watched = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             }
             const Ticket last = tickets ? tickets->last() : ~Ticket(0);
-            std::vector<std::pair<void*, Grave>> ready;
+            std::vector<Drop> ready;
             Ticket upto = 0;
-            const auto kept = std::remove_if(held.begin(), held.end(), [&](const auto& g) {
-                if (g.first > last) return false;
-                ready.push_back(g.second);
-                upto = std::max(upto, g.first);
+            const auto kept = std::remove_if(held.begin(), held.end(), [&](const Drop& g) {
+                if (g.ticket > last) return false;
+                ready.push_back(g);
+                upto = std::max(upto, g.ticket);
                 return true;
             });
             held.erase(kept, held.end());
@@ -335,8 +342,13 @@ struct Graves {
                 w(upto);
             }
             if (b) sync_stream<Api>(b);
-            for (const auto& r : ready) free_memory<Api>(r.first, r.second);
+            size_t freed = 0;
+            for (const Drop& r : ready) {
+                free_memory<Api>(r.ptr, r.kind);
+                freed += r.bytes;
+            }
             lock.lock();
+            live_device = live_device > freed ? live_device - freed : 0;
             freeing = 0;
             wake.notify_all();
         }
@@ -350,7 +362,7 @@ struct Graves {
     bool settle() {
         std::unique_lock<std::mutex> lock(m);
         const Ticket last = tickets ? tickets->last() : ~Ticket(0);
-        auto pending = [&] { return freeing || std::any_of(held.begin(), held.end(), [&](const auto& g) { return g.first <= last; }); };
+        auto pending = [&] { return freeing || std::any_of(held.begin(), held.end(), [&](const Drop& g) { return g.ticket <= last; }); };
         if (!pending()) return false;
         wake.notify_all();
         wake.wait(lock, [&] { return !pending(); });
@@ -360,7 +372,11 @@ struct Graves {
     bool unrecorded() {
         std::lock_guard<std::mutex> lock(m);
         const Ticket last = tickets ? tickets->last() : ~Ticket(0);
-        return std::any_of(held.begin(), held.end(), [&](const auto& g) { return g.first > last; });
+        return std::any_of(held.begin(), held.end(), [&](const Drop& g) { return g.ticket > last; });
+    }
+    size_t peak_drop() {
+        std::lock_guard<std::mutex> lock(m);
+        return peak_device > live_device ? peak_device - live_device : 0;
     }
 };
 
@@ -385,7 +401,8 @@ class GpuBuffer final : public Buffer {
         }
     }
 public:
-    GpuBuffer(size_t bytes, bool host, std::shared_ptr<Graves<Api>> graves, bool coherent = false) : size_(bytes), host_(host), graves_(std::move(graves)) {
+    GpuBuffer(size_t bytes, bool host, std::shared_ptr<Graves<Api>> graves, bool coherent = false, size_t tracked = 0)
+        : size_(bytes), host_(host), graves_(std::move(graves)) {
         if (!bytes) return;
         // Whole words: the prompt tile reads a Q8_0 quarter as aligned words, the last of which may run past a buffer's final block.
         const size_t words = (bytes + 3) & ~size_t(3);
@@ -393,6 +410,12 @@ public:
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
         if constexpr (Api::seen_args) graves_->seen.add(device_, words);
+        if (!host && tracked) {
+            std::lock_guard<std::mutex> lock(graves_->m);
+            tracked_ = tracked;
+            graves_->live_device = size_add(graves_->live_device, tracked_);
+            graves_->peak_device = std::max(graves_->peak_device, graves_->live_device);
+        }
     }
     // A view of memory register_host holds a count of.
     GpuBuffer(void* memory, size_t bytes, void* device, std::shared_ptr<Graves<Api>> graves)
@@ -423,11 +446,15 @@ public:
         {
             std::lock_guard<std::mutex> lock(graves_->m);
             if (graves_->tickets) {
-                graves_->held.push_back({graves_->tickets->last() + 1, {p_, host_ ? Grave::host : Grave::device}});
+                graves_->held.push_back({graves_->tickets->last() + 1, p_, host_ ? Grave::host : Grave::device, tracked_});
                 return;
             }
         }
         free_memory<Api>(p_, host_ ? Grave::host : Grave::device);
+        if (tracked_) {
+            std::lock_guard<std::mutex> lock(graves_->m);
+            graves_->live_device = graves_->live_device > tracked_ ? graves_->live_device - tracked_ : 0;
+        }
     }
     GpuBuffer(const GpuBuffer<Api>&) = delete;
     GpuBuffer<Api>& operator=(const GpuBuffer<Api>&) = delete;
@@ -446,7 +473,7 @@ public:
     size_t layout_rows = 0, layout_nin = 0;
     // The BF16 copy a load keeps beside this F32 matrix's rows (kCopyBF16), the host-coherent flag its pack sets on a value with low bits and the pack's ticket.
     // half_exact is what the flag read once that ticket was done: 0 not read yet, 1 every value exact, 2 not, when the copy is dropped (exact_half).
-    BufferPtr half, half_flag;
+    BufferPtr half, half_flag, q8_tile;
     uint64_t half_ticket = 0;
     uint8_t half_exact = 0;
     // Takes another buffer's memory for this one's, so a repack swaps its records in and the dropped buffer frees the file's rows behind the pack.
@@ -454,10 +481,11 @@ public:
         std::swap(p_, o.p_);
         std::swap(device_, o.device_);
         std::swap(size_, o.size_);
+        std::swap(tracked_, o.tracked_);
     }
     // A write into a repacked matrix would mix the file's rows into its records.
     void check_write() const {
-        if (layout || half) throw std::logic_error(Api::prefix + "a write into a repacked matrix");
+        if (layout || half || q8_tile) throw std::logic_error(Api::prefix + "a write into a repacked matrix");
     }
     // A weight's storage (alloc_weight) counts the byte ranges written into it until its rows are whole, so a repack marked before a streamed upload waits for them.
     // `pending` is the layout such a mark packs and `pending_rule` the rule id of the repack row that chose it.
@@ -479,7 +507,7 @@ public:
 private:
     void* p_ = nullptr;
     void* device_ = nullptr;
-    size_t size_;
+    size_t size_, tracked_ = 0;
     bool host_, registered_ = false;
     std::shared_ptr<Graves<Api>> graves_;
     std::shared_ptr<uint8_t> plain_;
@@ -738,8 +766,8 @@ public:
             if (k == kAttentionTile256Gfx906 && !tile_module_) continue;
             if (k >= kRoutedQ8Short && k <= kRoutedQ8Pair && (!set_module_ || !dot_module_)) continue;
             if (k == kRows16x16r4 && dev_.caps.subgroup_size != 64) continue;
-            if ((k == kQ4KTile8Gfx906 || k == kQ4KTTile8Gfx906) && !set_module_) continue;
-            const typename Api::Error found = Api::module_function(&kernels_[k], k == kAttentionTile256Gfx906 ? tile_module_ : k == kQ4KTile8Gfx906 || k == kQ4KTTile8Gfx906 ? set_module_ : m, kKernelNames[k]);
+            if ((k == kQ4KTile8Gfx906 || k == kQ4KTTile8Gfx906 || k == kQ8Tile8Gfx906) && !set_module_) continue;
+            const typename Api::Error found = Api::module_function(&kernels_[k], k == kAttentionTile256Gfx906 ? tile_module_ : k == kQ4KTile8Gfx906 || k == kQ4KTTile8Gfx906 || k == kQ8Tile8Gfx906 ? set_module_ : m, kKernelNames[k]);
             // BF16's tensor-core tiles and columns are in the modules of targets that have the instructions alone (GPU_FLOAT_MMA in kernels/port.h): CUDA from sm_80, never HIP.
             // The shared gated row, the one-row delta step, the staged rows, the f16 cache's prompt tiles and the Q4_K repacks are in the wave64 code objects alone (kernels/f32.gpu, llmx_attention_tile_h).
             if (found != Api::kSuccess && ((k >= kBF16Tile && k <= kTwinBF16) || k == kColsF8 || k == kColsF8Many || k == kAttentionTileHalves || k == kAttentionTile256Halves || k == kAttentionGatedShared256 || k == kDeltaStepRow || k == kDeltaStepRowOcc2 || k == kRowsStagedF32 || k == kRowsStagedBF16 || k == kMoeStepDown1Q4K || k == kMoeStepDown1Q6K || k == kMoeStepDownQ8P16 || k == kMoeStepUpQ8N || k == kMoeStepRouteG || k == kMoeStepRouteGBF16 || k == kMoeCombine4Shared || k == kMoeStepUpQ8G || k == kMoeStepUpQ8G2 || k == kMoeStepDownQ8G || k == kRoutedQ8Short || k == kRowsQ4KTile8 || k == kPackQ4KTile8 || k == kTileQ4KT8 || k == kTileQ4K16Mat || k == kRoutedTileQ4K16Mat || k == kRowsQ4KT8x2 || k == kRowsQ4KT8x4 || k == kRowsQ4KT8x8 || k == kRowsQ4KT8x16 || k == kRowsQ4KT8x1)) {
@@ -863,11 +891,12 @@ public:
     size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack) const override {
         const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows)) : 0;
         if (id == kCopyBF16) return size_add(alloc_bytes(bytes), alloc_bytes(size_mul(size_mul(nin, rows), 2)));
+        if (id == kCopyQ8T) return size_add(alloc_bytes(bytes), alloc_bytes(bytes));
         return id ? alloc_bytes(layout_bytes(id, nin, rows)) : allocation_bytes(bytes);
     }
     // The record layouts a repack writes, by the id a buffer records: bytes a row's 256-value superblock, the rows its records group and the name errors give; 0 is the file's Q4_K rows.
     // A further layout adds its id here, its row in kRepackRows, its pack kernel in pack_matrix and its builds' check in rows_launch and tile.
-    static constexpr uint8_t kLayoutLt8 = gpu_plan::kLayoutLt8, kCopyBF16 = gpu_plan::kCopyBF16;  // kCopyBF16 is no layout: F32 rows with a BF16 copy beside them (copy_half)
+    static constexpr uint8_t kLayoutLt8 = gpu_plan::kLayoutLt8, kCopyBF16 = gpu_plan::kCopyBF16, kCopyQ8T = gpu_plan::kCopyQ8T;  // kCopyBF16 is no layout: F32 rows with a BF16 copy beside them (copy_half)
     static size_t layout_record(uint8_t id) { return id == kLayoutLt8 ? 148 : 144; }
     static size_t layout_rows_group(uint8_t id) { return id == kLayoutLt8 ? 8 : 1; }
     static const char* layout_name(uint8_t id) { return id == kLayoutLt8 ? "lt8" : "file rows"; }
@@ -882,7 +911,8 @@ public:
     // The repack table's row for a marked matrix of an int8 run that keeps copies, live where a live row of another table reads its layout (plan_rows); no row keeps the file's rows.
     // It counts nothing, as a fit's estimate asks it too: repack_matrix counts the row once it schedules the repack.
     gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows) const {
-        return gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint16_t)(run_dtype_ == Dtype::int8 && copies_ ? gpu_plan::kInt8 : 0)});
+        if (!copies_) return {};
+        return gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint16_t)(run_dtype_ == Dtype::int8 ? gpu_plan::kInt8 : 0)});
     }
     static uint8_t layout_of(const gpu_plan::Choice& c) { return c.rule == 0xff ? 0 : kRepackRows[c.rule].layout; }
     // The row of an op's table that holds a call were every row live, which the tests ask where a rule's edges lie.
@@ -900,17 +930,35 @@ public:
 private:
     Dtype run_dtype_ = Dtype::f16;   // set_run_dtype's, which repack_layout reads
     bool copies_ = true;
+    size_t repack_budget_ = SIZE_MAX, repack_used_ = 0;
 public:
     // A load's repack of a whole product matrix in place, once its rows are whole: at once for a written matrix, or at the write that completes a streamed upload (wrote).
     // A host buffer or a matrix sharing its buffer keeps the file's rows, and so does a device out of memory at the pack.
+    size_t repack_extra_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const {
+        if (id == kCopyBF16) return alloc_bytes(size_mul(size_mul(nin, rows), 2));
+        if (id == kCopyQ8T) return alloc_bytes(file_bytes);
+        const size_t packed = alloc_bytes(layout_bytes(id, nin, rows)), raw = alloc_bytes(file_bytes);
+        return packed > raw ? packed - raw : 0;
+    }
+    size_t repack_peak_bytes(uint8_t id, size_t nin, size_t rows, size_t file_bytes) const {
+        if (id == kCopyBF16) return alloc_bytes(size_mul(size_mul(nin, rows), 2));
+        if (id == kCopyQ8T) return alloc_bytes(file_bytes);
+        return alloc_bytes(layout_bytes(id, nin, rows));
+    }
     bool repack_matrix(WeightView weight, size_t nin, size_t rows) override {
         const gpu_plan::Choice row = weight.data.buffer ? repack_layout(weight.type, nin, rows) : gpu_plan::Choice{};
         const uint8_t id = layout_of(row);
         if (!id) return false;
         GpuBuffer<Api>& b = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*weight.data.buffer));
-        const uint8_t had = b.layout ? b.layout : b.half ? kCopyBF16 : b.pending;
+        const uint8_t had = b.layout ? b.layout : b.half ? kCopyBF16 : b.q8_tile ? kCopyQ8T : b.pending;
         if (had) return had == id && b.layout_rows == rows && b.layout_nin == nin && !weight.data.offset;
         if (b.host_ptr() || weight.data.offset || b.size() != quant::row_bytes(weight.type, nin, rows)) return false;
+        const size_t extra = repack_extra_bytes(id, nin, rows, b.size());
+        if (repack_budget_ != SIZE_MAX && size_add(repack_used_, extra) > repack_budget_) {
+            const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
+            return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: leftover fit budget full"; }), false;
+        }
+        repack_used_ = size_add(repack_used_, extra);
         b.pending = id, b.layout_rows = rows, b.layout_nin = nin, b.pending_rule = took(gpu_plan::Op::repack, row).id;
         return b.tracks || pack_matrix(b);
     }
@@ -920,11 +968,28 @@ public:
         const size_t rows = b.layout_rows, nin = b.layout_nin;
         const Ruled rule{{}, b.pending_rule};
         b.pending = 0;
-        if (id == kCopyBF16) return copy_half(b, rule);
+        const size_t extra = repack_extra_bytes(id, nin, rows, b.size());
+        if (repack_budget_ != SIZE_MAX) {
+            const size_t peak = repack_peak_bytes(id, nin, rows, b.size());
+            const std::optional<size_t> free = memory_available();
+            const size_t keep = size_add(memory_kept(free.value_or(0)), graves_->peak_drop());
+            if (free && *free < size_add(peak, keep)) {
+                repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
+                const Fallback fb = (id == kCopyBF16 || id == kCopyQ8T) ? Fallback::copy_memory : Fallback::repack_memory;
+                return fell_back(fb, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " matrix keeps generic layout: no headroom above reserved pass memory"; }), false;
+            }
+        }
+        auto refund = [&](bool ok) {
+            if (!ok) repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
+            return ok;
+        };
+        if (id == kCopyBF16) return refund(copy_half(b, rule));
+        if (id == kCopyQ8T) return refund(copy_q8_tile(b, rule));
         BufferPtr fresh;
         try {
             fresh = alloc(layout_bytes(id, nin, rows), Memory::device);
         } catch (const DeviceOutOfMemory&) {
+            repack_used_ = repack_used_ > extra ? repack_used_ - extra : 0;
             return fell_back(Fallback::repack_memory, [&] { return std::to_string(rows) + " x " + std::to_string(nin) + " Q4_K matrix keeps the file's rows: no memory for its repack"; }), false;
         }
         GpuBuffer<Api>& f = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*fresh));
@@ -937,10 +1002,29 @@ public:
         return true;
     }
     // The BF16 copy of a marked F32 matrix beside its rows, on the stream after their upload, under a ticket of its own that exact_half reads before the flag; no host wait.
+    bool copy_q8_tile(GpuBuffer<Api>& b, const Ruled& rule) {
+        try {
+            Api::check(Api::set_device(dev_.index), "set_device");
+            b.q8_tile = std::make_shared<GpuBuffer<Api>>(b.size(), false, graves_, false, 0);
+        } catch (const DeviceOutOfMemory&) {
+            b.q8_tile.reset();
+            return fell_back(Fallback::copy_memory, [&] { return std::to_string(b.layout_rows) + " x " + std::to_string(b.layout_nin) + " Q8_0 matrix keeps no tile copy: no memory for it"; }), false;
+        }
+        const unsigned nblk = (unsigned)(b.layout_nin / 32), nout = (unsigned)b.layout_rows;
+        launch(rule, kPackQ8Tile8, nout / 64u, nblk, Args((const unsigned char*)b.data(), (unsigned char*)as_gpu<Api>(*b.q8_tile).data(), nblk, nout), 1, 64);
+        return true;
+    }
+    const uint8_t* q8_tile_of(const WeightView& weight, size_t nin, size_t nout) const {
+        if (weight.type != quant::GGML_TYPE_Q8_0 || !weight.data.buffer || weight.data.offset) return nullptr;
+        const GpuBuffer<Api>& b = as_gpu<Api>(*weight.data.buffer);
+        if (!b.q8_tile || b.layout_nin != nin || b.layout_rows != nout) return nullptr;
+        return (const uint8_t*)as_gpu<Api>(*b.q8_tile).data();
+    }
     bool copy_half(GpuBuffer<Api>& b, const Ruled& rule) {
         const size_t n = size_mul(b.layout_rows, b.layout_nin);
         try {
-            b.half = alloc(size_mul(n, 2), Memory::device);
+            Api::check(Api::set_device(dev_.index), "set_device");
+            b.half = std::make_shared<GpuBuffer<Api>>(size_mul(n, 2), false, graves_, false, 0);
             b.half_flag = alloc(4, Memory::host_coherent);
         } catch (const DeviceOutOfMemory&) {
             b.half.reset(), b.half_flag.reset();
@@ -1039,14 +1123,15 @@ public:
             return b;
         }
         Api::check(Api::set_device(dev_.index), "set_device");
+        const size_t tracked = (where == Memory::device && bytes) ? alloc_bytes(bytes) : 0;
         std::shared_ptr<GpuBuffer<Api>> b;
         try {
-            b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent);
+            b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent, tracked);
         } catch (const std::exception&) {
             // Dropped memory whose covering ticket is recorded goes back first, which waits for the whole stream; a drop since the last ticket waits for the next.
             // Nothing is recorded here, since alloc may run beside the thread that records.
             if (!graves_->settle()) throw;
-            b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent);
+            b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent, tracked);
         }
         forget_twins();
         if (!bytes) return b;
@@ -1113,7 +1198,7 @@ public:
         tickets_.take();
         if (!retired_runs_.empty()) {
             std::lock_guard<std::mutex> lock(graves_->m);
-            for (void* x : retired_runs_) graves_->held.push_back({t, {x, Grave::run}});
+            for (void* x : retired_runs_) graves_->held.push_back({t, x, Grave::run, 0});
             retired_runs_.clear();
         }
         compute_last_ = t;
@@ -1645,6 +1730,7 @@ public:
         return true;
     }
     std::vector<Dtype> native_dtypes() const override { return {Dtype::f16, Dtype::f32, Dtype::int8}; }
+    void set_repack_budget(size_t bytes) override { repack_budget_ = bytes; repack_used_ = 0; }
     bool set_run_dtype(Dtype dtype, bool copies) override {
         run_dtype_ = dtype, copies_ = copies;
         return copies && dtype == Dtype::int8 && kernels_[kRowsQ4KTile8] && kernels_[kPackQ4KTile8];
@@ -5518,7 +5604,7 @@ private:
     // The F32 module's kernels, then from kRows16x1 the int16 module's, which only read twins.
     enum Kernel { kAdd, kCopy, kSiluMul, kSiluMulTwin16, kSiluMulTwin8, kRmsNorm, kRmsNorm16, kRmsNorm16Twin16, kRmsNorm16Twin8, kRmsNorm32, kRmsNorm32Twin16,
                   kRmsNorm32Twin8, kNormRope, kNormRopeKv, kGather, kGatherQ8, kMatmul, kMatmulQ8, kMatmulQ4K, kGatherQ4K, kMatmulQ5K, kGatherQ5K, kMatmulQ6K,
-                  kGatherQ6K, kMatmulQ50, kGatherQ50, kMatmulQ40, kGatherQ40, kMatmulQ41, kGatherQ41, kMatmulQ51, kGatherQ51, kMatmulBF16, kGatherBF16, kMatmulF16, kGatherF16, kMatmulIQ4NL, kGatherIQ4NL, kMatmulMXFP4, kGatherMXFP4, kMatmulNVFP4, kGatherNVFP4, kMatmulQ2K, kGatherQ2K, kMatmulQ3K, kGatherQ3K, kMatmulIQ4XS, kGatherIQ4XS, kMatmulIQ2XXS, kGatherIQ2XXS, kMatmulIQ2XS, kGatherIQ2XS, kMatmulIQ2S, kGatherIQ2S, kMatmulIQ3XXS, kGatherIQ3XXS, kMatmulIQ3S, kGatherIQ3S, kMatmulIQ1S, kGatherIQ1S, kMatmulIQ1M, kGatherIQ1M, kMatmulTQ10, kGatherTQ10, kMatmulTQ20, kGatherTQ20, kMatmulQ10, kGatherQ10, kMatmulQ20, kGatherQ20, kMatmulF8, kGatherF8, kKvWrite, kAttentionChunk, kAttentionTile, kAttentionTile256, kAttentionTileHalves, kAttentionTile256Halves, kAttentionTile256Gfx906, kQ4KTile8Gfx906, kQ4KTTile8Gfx906, kAttentionTile64, kAttentionMerge, kAttentionVec,
+                  kGatherQ6K, kMatmulQ50, kGatherQ50, kMatmulQ40, kGatherQ40, kMatmulQ41, kGatherQ41, kMatmulQ51, kGatherQ51, kMatmulBF16, kGatherBF16, kMatmulF16, kGatherF16, kMatmulIQ4NL, kGatherIQ4NL, kMatmulMXFP4, kGatherMXFP4, kMatmulNVFP4, kGatherNVFP4, kMatmulQ2K, kGatherQ2K, kMatmulQ3K, kGatherQ3K, kMatmulIQ4XS, kGatherIQ4XS, kMatmulIQ2XXS, kGatherIQ2XXS, kMatmulIQ2XS, kGatherIQ2XS, kMatmulIQ2S, kGatherIQ2S, kMatmulIQ3XXS, kGatherIQ3XXS, kMatmulIQ3S, kGatherIQ3S, kMatmulIQ1S, kGatherIQ1S, kMatmulIQ1M, kGatherIQ1M, kMatmulTQ10, kGatherTQ10, kMatmulTQ20, kGatherTQ20, kMatmulQ10, kGatherQ10, kMatmulQ20, kGatherQ20, kMatmulF8, kGatherF8, kKvWrite, kAttentionChunk, kAttentionTile, kAttentionTile256, kAttentionTileHalves, kAttentionTile256Halves, kAttentionTile256Gfx906, kQ4KTile8Gfx906, kQ4KTTile8Gfx906, kQ8Tile8Gfx906, kPackQ8Tile8, kAttentionTile64, kAttentionMerge, kAttentionVec,
                   kAttentionVecMerge, kTwin16, kTwin8, kSiluMulTwin16Major, kSiluMulTwin8Major, kRmsNorm16Twin16Major, kRmsNorm16Twin8Major,
                   kRmsNorm32Twin16Major, kRmsNorm32Twin8Major, kRmsNormRow64Twin16, kRmsNormRow64Twin8, kRmsNormRow64Twin16Major, kRmsNormRow64Twin8Major, kAttentionVecMajor, kAttentionVecMergeMajor, kTwin16Major, kTwin8Major, kGroupSum, kGroupChain, kGroupShares, kGroupCopies, kGroupArm, kGroupAddCheck, kGroupPush, kGroupTake, kGroupSumNorm8, kGroupSumNorm16, kSigmoidMul, kGatedRmsNorm, kNormRopeStreams, kCausalConvSilu, kGatedDeltaRule, kGatedDeltaRuleShort, kGroupRmsNorm, kSiluScaled, kMixStreams, kInjectStreams, kSignedSqrtGate, kDilatedConvSiluAdd, kKvIndexPool, kKvIndexScores, kKvIndexScoresTile, kKvIndexSelect, kKvIndexSelectWide, kKvIndexSelectCoop, kKvIndexAll, kSparseChunk, kSparseMerge, kSparseVec, kSparseVec256, kSparseVecMerge, kSparseVecMerge256,
                   kAttentionVec256, kAttentionVec256Major, kAttentionVecMerge256, kAttentionVecMerge256Major, kAttentionGated256, kAttentionGatedMerge256, kAttentionGatedShared256, kArgmaxSlices, kArgmaxMerge, kArgmaxPart, kArgmaxPick,
@@ -5557,7 +5643,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                                                            "llmx_gather_q4_1", "llmx_matmul_q5_1", "llmx_gather_q5_1", "llmx_matmul_bf16", "llmx_gather_bf16",
                                                            "llmx_matmul_f16", "llmx_gather_f16",
                                                            "llmx_matmul_iq4_nl", "llmx_gather_iq4_nl", "llmx_matmul_mxfp4", "llmx_gather_mxfp4", "llmx_matmul_nvfp4", "llmx_gather_nvfp4", "llmx_matmul_q2_k", "llmx_gather_q2_k", "llmx_matmul_q3_k", "llmx_gather_q3_k", "llmx_matmul_iq4_xs", "llmx_gather_iq4_xs", "llmx_matmul_iq2_xxs", "llmx_gather_iq2_xxs", "llmx_matmul_iq2_xs", "llmx_gather_iq2_xs", "llmx_matmul_iq2_s", "llmx_gather_iq2_s", "llmx_matmul_iq3_xxs", "llmx_gather_iq3_xxs", "llmx_matmul_iq3_s", "llmx_gather_iq3_s", "llmx_matmul_iq1_s", "llmx_gather_iq1_s", "llmx_matmul_iq1_m", "llmx_gather_iq1_m", "llmx_matmul_tq1_0", "llmx_gather_tq1_0", "llmx_matmul_tq2_0", "llmx_gather_tq2_0", "llmx_matmul_q1_0", "llmx_gather_q1_0", "llmx_matmul_q2_0", "llmx_gather_q2_0", "llmx_matmul_f8_e4m3", "llmx_gather_f8_e4m3", "llmx_kv_write",
-                                                           "llmx_attention_chunk", "llmx_attention_tile", "llmx_attention_tile256", "llmx_attention_tile_h", "llmx_attention_tile256_h", "llmx_attention_tile256_gfx906", "llmx_q4_k_tile8_gfx906", "llmx_q4_kt_tile8_gfx906", "llmx_attention_tile64", "llmx_attention_merge", "llmx_attention_vec", "llmx_attention_vec_merge",
+                                                           "llmx_attention_chunk", "llmx_attention_tile", "llmx_attention_tile256", "llmx_attention_tile_h", "llmx_attention_tile256_h", "llmx_attention_tile256_gfx906", "llmx_q4_k_tile8_gfx906", "llmx_q4_kt_tile8_gfx906", "llmx_q8_0_tile8_gfx906", "llmx_pack_q8_0_tile8", "llmx_attention_tile64", "llmx_attention_merge", "llmx_attention_vec", "llmx_attention_vec_merge",
                                                            "llmx_twin16", "llmx_twin8", "llmx_silu_mul_twin16_major", "llmx_silu_mul_twin8_major",
                                                            "llmx_rms_norm_16_twin16_major", "llmx_rms_norm_16_twin8_major", "llmx_rms_norm_32_twin16_major",
                                                            "llmx_rms_norm_32_twin8_major", "llmx_rms_norm_row64_twin16", "llmx_rms_norm_row64_twin8", "llmx_rms_norm_row64_twin16_major", "llmx_rms_norm_row64_twin8_major", "llmx_attention_vec_major", "llmx_attention_vec_merge_major",
@@ -6502,6 +6588,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const float* f = nullptr;   // the weight's F32 factor, NVFP4's
         const uint8_t* tile8 = nullptr;   // the rows' current Q4_K tile copy (tile8_of), null without one
         gpu_plan::RuleId tile8_rule = 0;   // the rule id of the repack row that wrote tile8, which its reads launch under
+        const uint8_t* q8_tile = nullptr; // the rows' Q8_0 packed tile copy (q8_tile_of), null without one
     };
     // A repacked Q4_K matrix's lt8 records, null for the file's rows; a layout no build here reads, or a view other than the whole matrix, throws.
     const uint8_t* tile8_of(const WeightView& weight, size_t nin, size_t nout) {
@@ -6516,7 +6603,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     Proj proj_of(const WeightView& weight, float* y, size_t nin, size_t nout, bool int8) {
         const uint8_t* t = tile8_of(weight, nin, nout);
         if (t && !int8) throw std::logic_error(Api::prefix + "a repacked matrix is read only by the int8 builds");
-        return {t ? t : bytes(weight.data), y, nout, scales(weight), t, t ? as_gpu<Api>(*weight.data.buffer).pending_rule : gpu_plan::RuleId(0)};
+        return {t ? t : bytes(weight.data), y, nout, scales(weight), t, t ? as_gpu<Api>(*weight.data.buffer).pending_rule : gpu_plan::RuleId(0), int8 ? q8_tile_of(weight, nin, nout) : nullptr};
     }
     // A BF16 decode call of `rows` rows over `blocks` 16-output blocks of `cols` projections, as the bf16_columns rows read it: one tile over 3 and up to 6 blocks a compute unit leaves the full build a second wave of a few blocks (kHalfWave).
     // Two or four tiles take the wide build under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (kWideTwin, docs/CUDA.md, BF16 decode columns).
@@ -7538,12 +7625,14 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // The gfx12 matrix tile takes every call of the 16-bit tile, a group and a split call included (docs/DEVICE-TUNING.md, gfx12 matrix tile).
         // CUDA's wave is 32 lanes too; its kernel is built for gfx1200 and gfx1201 alone, so the loader's list of kernels a build may lack keeps the row off there.
         {gpu_plan::Pick::mat_tile, {kQ4KT, kAnyT, kAnyT}, {kTileQ4K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+        {gpu_plan::Pick::set_q8_tile, {kQ8T, kAnyT, kAnyT}, {kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {64, ~0ull}, {256, ~0ull}, {128, ~0ull}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyQ8T},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where the gfx906 set's code objects hold the pack and every lt8 build, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
     static constexpr gpu_plan::Row kRepackRows[] = {
         {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1, kRowsQ4KT8x1 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8, gpu_plan::Budget::twin, 7},
         {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {gpu_plan::kRouteBF16In, gpu_plan::kRouteBF16In}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::route_copy_rows, kCopyBF16},
+        {gpu_plan::Pick::q8_tile_copy, {kQ8T, kAnyT, kAnyT}, {kPackQ8Tile8 + 1, kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {128, ~0ull}, {256, ~0ull}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_tile_whole, kCopyQ8T, gpu_plan::Budget::twin, 1},
     };
     // The step's route by its router's and row gate's types: one row of 256 experts, and in the measured box the same build over BF16 copies a load kept.
     static constexpr gpu_plan::Row kRouteRows[] = {
@@ -7908,6 +7997,28 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         return {{type, kAnyT, kAnyT}, rows, nin, widest, nproj, (uint16_t)(int8 ? gpu_plan::kInt8 : 0), (uint8_t)(lt8 ? kLayoutLt8 : 0)};
     }
     // The gfx906 set's Q4_K tile (rocm/sets/gfx906) in place of the generic 8-bit tile on a call the generic tile runs unsplit, one launch a projection over the whole inner dimension.
+    bool q8_tile8_gfx906(const Proj* proj, size_t nproj, const uint8_t* q, const float* d, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t nblk, int add) {
+        if (!kernels_[kQ8Tile8Gfx906] || rows < 16) return false;
+        size_t widest = 0;
+        bool wide = (uint64_t)xblock * 32ull > 0xffffffffull;
+        for (size_t pi = 0; pi < nproj; ++pi) {
+            if (!proj[pi].q8_tile || proj[pi].nout < 128 || proj[pi].nout % 128 != 0) return false;
+            widest = std::max(widest, proj[pi].nout);
+            if (rows * proj[pi].nout * 4 > 0xffffffffull) wide = true;
+        }
+        const Ruled tile_rule = ask(gpu_plan::Op::prompt_tile, kSetTileRows, {{kQ8T, kAnyT, kAnyT}, rows, nblk * 32, widest, nproj, gpu_plan::kInt8, kCopyQ8T});
+        if (tile_rule.pick != gpu_plan::Pick::set_q8_tile) return false;
+        if (xrow != 1) return fell_back(Fallback::set_row_major, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: the twin is row-major"); }), false;
+        if (wide) return fell_back(Fallback::set_wide, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: a weight or output is too wide for its 32-bit offsets"); }), false;
+        took(tile_rule);
+        const unsigned gy = (unsigned)((rows + 15) / 16);
+        for (size_t pi = 0; pi < nproj; ++pi) {
+            const unsigned gx = (unsigned)(proj[pi].nout / 128);
+            launch(tile_rule, kQ8Tile8Gfx906, gx, gy,
+                   Args(proj[pi].q8_tile, q, d, proj[pi].y + at * proj[pi].nout, u32(nblk), u32(proj[pi].nout), u32(rows), xblock, u32(add), gx, gy), 1, 64);
+        }
+        return true;
+    }
     // False where it cannot run: silently on a device without the set or a shape no row of it holds, which the generic tile takes by choice, and each other kind of reason reported on stderr once.
     bool q4k_tile8_gfx906(const Proj* proj, size_t nproj, const uint8_t* q, const float* d, const void* xs, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t nblk, int add, bool lt8) {
         const size_t nsb = nblk / 8, widest = std::max_element(proj, proj + nproj, [](const Proj& a, const Proj& b) { return a.nout < b.nout; })->nout;
@@ -7975,6 +8086,18 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             }
             return;
         }
+        const size_t q8_held = live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && tk.tile[1] == kTile8 && kernels_[kQ8Tile8Gfx906]
+                               ? size_t(std::count_if(proj, proj + nproj, [](const Proj& p) { return p.q8_tile != nullptr; })) : 0;
+        if (q8_held && q8_held < nproj) {
+            for (const bool kind : {true, false}) {
+                Proj sp[kTileProj];
+                size_t n = 0;
+                for (size_t pi = 0; pi < nproj; ++pi)
+                    if ((proj[pi].q8_tile != nullptr) == kind) sp[n++] = proj[pi];
+                tile(tk, sp, n, q, d, xs, xrow, xblock, at, rows, tiles, nin, add, int8, own, kper);
+            }
+            return;
+        }
         // The tile addresses a workgroup's weights and twin by 32-bit offsets off its first output and row, a Q8_0 block's 34 bytes bounding every twin type's bytes for 32 values.
         if ((nin / 32) * per * 34 + 64 > 0xffffffffull || (trows * xrow + (nin / 32) * xblock) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
             throw std::runtime_error(Api::prefix + "a prompt tile's rows are too wide for its 32-bit offsets");
@@ -8000,6 +8123,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A split call stays on the generic split, which the model timed faster at every split shape (docs/DEVICE-TUNING.md, gfx906 kernel set).
         // A call whose every matrix is repacked takes the set's lt8 tile, with the file-row tile's loop and bits.
         if (live_[(size_t)gpu_plan::Op::prompt_tile] && (!held || held == nproj) && int8 && !square && c.parts == 1 && tk.tile[1] == kTileQ4K8 && q4k_tile8_gfx906(proj, nproj, q, d, xs, xrow, xblock, at, rows, nblk, add, held != 0)) return;
+        if (live_[(size_t)gpu_plan::Op::prompt_tile] && int8 && !square && c.parts == 1 && tk.tile[1] == kTile8 && q8_tile8_gfx906(proj, nproj, q, d, xrow, xblock, at, rows, nblk, add)) return;
         if (c.parts > 1) {
             const size_t need = tile_partials_bytes(c.parts, rows, outputs);
             if (!partials_ || partials_->size() < need) partials_ = alloc(need, Memory::device);
@@ -8247,7 +8371,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     void launch(const Ruled& rule, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         raise_failed();
         // Any kernel but a product may write a kept twin's input; the gfx906 set's tiles are products in the F32 module's range.
-        if (k < kRows16x1 && k != kQ4KTile8Gfx906 && k != kQ4KTTile8Gfx906) forget_twins();
+        if (k < kRows16x1 && k != kQ4KTile8Gfx906 && k != kQ4KTTile8Gfx906 && k != kQ8Tile8Gfx906 && k != kPackQ8Tile8) forget_twins();
         issue(kernels_[k], gx, gy, gz, threads, args, kKernelNames[k], shared, alone || positional(k), rule_of(k, rule));
         ++launched_[k];
         grids_[k] = std::max(grids_[k], gx);

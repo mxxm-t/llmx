@@ -10577,3 +10577,22 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_inject_streams_four(
         *dp = make_float4(fmaf(bv.x, weight, dv.x), fmaf(bv.y, weight, dv.y), fmaf(bv.z, weight, dv.z), fmaf(bv.w, weight, dv.w));
     }
 }
+
+// Packs raw 34-byte Q8_0 rows into 64-output x 1-block 2176-byte coalesced tiles for llmx_q8_0_tile8_gfx906:
+// [0..127] 64 fp16 scales, [128..1151] 64 x 16B low quants, [1152..2175] 64 x 16B high quants.
+extern "C" __global__ void __launch_bounds__(64) llmx_pack_q8_0_tile8(const unsigned char* __restrict__ W, unsigned char* __restrict__ Wp, unsigned nblk, unsigned nout) {
+    const unsigned l = threadIdx.x;
+    const unsigned o = blockIdx.x * 64u + l;
+    const unsigned k = blockIdx.y;
+    if (o >= nout || k >= nblk) return;
+    const unsigned char* src = W + ((unsigned long long)o * nblk + k) * 34ull;
+    unsigned char* dst = Wp + ((unsigned long long)blockIdx.x * nblk + k) * 2176ull;
+    *(unsigned short*)(dst + l * 2u) = *(const unsigned short*)src;
+    const unsigned short* sq = (const unsigned short*)(src + 2u);
+    unsigned short* d0 = (unsigned short*)(dst + 128u + l * 16u);
+    unsigned short* d1 = (unsigned short*)(dst + 1152u + l * 16u);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) d0[i] = sq[i];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) d1[i] = sq[8 + i];
+}

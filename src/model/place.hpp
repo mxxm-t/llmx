@@ -75,7 +75,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
         const std::vector<uint64_t> shape = split ? shard::shape(*role, t, width, member) : t.shape;
         Matrix w{t.type, shape.empty() ? 0 : (size_t)shape[0], 1, split ? shard::held(*role, t, width, member).bytes : t.bytes, product};
         w.bytes = backend::size_add(w.bytes, backend::size_mul(weight_scale_count(weights, i), sizeof(float)));
-        w.repack = product && role && role->repack;
+        w.repack = options.copies && product && role && role->repack;
         for (size_t d = 1; d < shape.size(); ++d) w.rows *= (size_t)shape[d];
         return w;
     };
@@ -1378,23 +1378,48 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     options.dtype = dtype.effective;
     options.device_dtypes.clear();
     for (const auto& d : dtype.devices) options.device_dtypes.push_back(d.effective);
-    // Each device knows its dtype before the fit prices its matrices, and whether it may make the copies that dtype reads (Backend::set_run_dtype).
+    // Each device knows its dtype before the fit prices its matrices, and whether it may make repacks or copies (Backend::set_run_dtype).
     const auto tell = [&](bool copies) {
         bool any = false;
-        for (size_t i = 0; i < all.size(); ++i) any = all[i]->set_run_dtype(dtype.devices[i].effective, copies) || any;
+        for (size_t i = 0; i < all.size(); ++i) {
+            all[i]->set_repack_budget(SIZE_MAX);
+            any = all[i]->set_run_dtype(dtype.devices[i].effective, copies) || any;
+        }
         return any;
     };
-    // A fallback is tried only where the copies price some matrix of the model's.
-    bool copies = options.copies && tell(true);
-    if (copies) {
-        copies = false;
-        for (const TensorView& t : weights.tensors)
-            if (t.shape.size() == 2 && !all.empty() && all.back()->resident_bytes(t.type, t.shape[0], t.shape[1], t.bytes, true) != all.back()->allocation_bytes(t.bytes)) {
-                copies = true;
-                break;
-            }
+    // Collect tensors that at least one role marks for repack, so unmarked loads never probe resident_bytes(..., true).
+    std::vector<size_t> marked_tensors;
+    {
+        std::vector<bool> seen(weights.tensors.size(), false);
+        const auto add_roles = [&](const std::vector<Role>& rs) {
+            for (const Role& r : rs)
+                if (r.kind == RoleKind::matrix && r.repack && r.tensor && *r.tensor < seen.size() && !seen[*r.tensor]) {
+                    seen[*r.tensor] = true;
+                    marked_tensors.push_back(*r.tensor);
+                }
+        };
+        add_roles(plan.pass);
+        for (const LayerPlan& l : plan.layers) add_roles(l.roles);
+        if (plan.drafter) add_roles(plan.drafter->roles);
     }
-    if (!copies) tell(false);
+    // Detect whether any device prices any marked matrix above its file allocation when repacks/copies are enabled.
+    bool has_repack_cost = false;
+    if (options.copies && !marked_tensors.empty()) {
+        tell(true);
+        for (size_t ti : marked_tensors) {
+            const TensorView& t = weights.tensors[ti];
+            if (t.shape.size() < 2) continue;
+            size_t rows = 1;
+            for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
+            for (const backend::BackendPtr& b : all)
+                if (b && b->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true) != b->allocation_bytes(t.bytes)) {
+                    has_repack_cost = true;
+                    break;
+                }
+            if (has_repack_cost) break;
+        }
+    }
+    if (!options.copies) tell(false);
     // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
     std::vector<DeviceBudget> budgets;
     const size_t asked = kv_tokens(plan, options);
@@ -1409,13 +1434,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     };
     // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
     bool tables_first = false;
-    const auto fit = [&] {
+    const auto fit_for = [&](const ModelOptions& base) {
         deferred = defers, preferred = unfitted_chunk;
         tables_first = request.kv_auto && !candidates.empty() && request.lookup_storage != LookupStorage::file;
         if (tables_first) {
             PlacementRequest floor_request = request;
             floor_request.kv_auto = false;
-            ModelOptions at_floor = unfitted;
+            ModelOptions at_floor = base;
             at_floor.kv_tokens = std::max(at_floor.kv_tokens, std::min(plan.context_length, kLookupKvFloor));
             // A floor that refuses, as drafting beside it may where the automatic budget would only take fewer tokens, leaves the tables to the budget's remainder as before.
             try {
@@ -1426,39 +1451,45 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 preferred = unfitted_chunk;
             }
         }
-        return fit_kv(request, unfitted);
+        return fit_kv(request, base);
     };
-    // Copies only speed products up, so they take room the model and its asked KV leave: where they cost either, the fit is taken without them.
+    // Generic rule: size pass rows, activations, KV, checkpoints and marks with the generic layout first so no repack or side copy can ever shrink them.
+    // Whole-model repacks/copies are kept when they preserve every generic fit metric; otherwise the generic fit stands and leftover room per device bounds them per tensor.
+    bool partial_copies = false;
     std::optional<ModelOptions> fitted;
-    try {
-        fitted = fit();
-    } catch (const std::runtime_error&) {
-        if (!copies) throw;
-    }
-    if (copies && (!fitted || kv_tokens(plan, *fitted) < asked)) {
-        // The fit with copies is kept as read, so restoring it reads memory no third time.
-        const size_t first_checkpoint = placed.checkpoint_kv_tokens;
-        const std::vector<DeviceBudget> first_budgets = budgets;
-        const std::string first_context = placed.kv_kept_context;
-        const int first_chunk = preferred;
-        const bool first_deferred = deferred, first_tables = tables_first;
+    if (!has_repack_cost) {
+        fitted = fit_for(unfitted);
+    } else {
         tell(false);
+        ModelOptions bare_opt = unfitted;
+        bare_opt.copies = false;
+        const ModelOptions bare = fit_for(bare_opt);
+        const size_t bare_kv = kv_tokens(plan, bare);
+        const size_t bare_checkpoint = placed.checkpoint_kv_tokens;
+        const std::vector<DeviceBudget> bare_budgets = budgets;
+        const std::string bare_context = placed.kv_kept_context;
+        const int bare_chunk = preferred;
+        const bool bare_deferred = deferred, bare_tables = tables_first;
+        tell(true);
         hold_tables();
-        std::optional<ModelOptions> bare;
+        std::optional<ModelOptions> with;
         try {
-            bare = fit();
+            with = fit_for(unfitted);
         } catch (const std::runtime_error&) {
-            if (!fitted) throw;
         }
-        if (bare && (!fitted || kv_tokens(plan, *bare) > kv_tokens(plan, *fitted))) {
+        const bool intact = with && kv_tokens(plan, *with) >= bare_kv && preferred >= bare_chunk &&
+                            with->checkpoint_slots >= bare.checkpoint_slots && with->mark_slots >= bare.mark_slots;
+        if (intact) {
+            fitted = with;
+            fitted->copies = true;
+        } else {
+            tell(false);
             fitted = bare;
             fitted->copies = false;
-            core::note("placement: the model and its KV fit only without the devices' product copies, so its products read the matrices themselves");
-        } else {
-            tell(true);
-            placed.checkpoint_kv_tokens = first_checkpoint, budgets = first_budgets, placed.kv_kept_context = first_context;
-            preferred = first_chunk, deferred = first_deferred, tables_first = first_tables;
+            placed.checkpoint_kv_tokens = bare_checkpoint, budgets = bare_budgets, placed.kv_kept_context = bare_context;
+            preferred = bare_chunk, deferred = bare_deferred, tables_first = bare_tables;
             hold_tables();
+            partial_copies = true;
         }
     }
     options = *fitted;
@@ -1791,6 +1822,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
         }
         if (!split) std::rethrow_exception(refused);
+        selected = split;
         placed.placement = placement_for(*split, request.width);
         placed.placement.event_crossings = one_sequence(request);
         placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
@@ -1843,6 +1875,70 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     if (experts_host) {
         if (!placed.placement.homes.empty()) placed.placement.homes_file = std::filesystem::u8path(request.expert_profile).filename().u8string();
         placed.plan += host_experts_line(placed.placement);
+    }
+    // When whole-model repacks/copies did not fit beside the generic pass rows and KV, grant each device only its leftover headroom after the final generic split.
+    if (partial_copies) {
+        const size_t width = std::max<size_t>(1, request.width);
+        const size_t dev_off = experts_host ? 1 : 0;
+        std::vector<size_t> spare(all.size(), 0);
+        const auto fill_spare = [&](const LayerSplit& sp, const std::vector<DeviceBudget>& gb) {
+            for (size_t st = 0; st < sp.stages.size() && st < gb.size(); ++st) {
+                if (!gb[st].bytes) continue;
+                const size_t used = backend::size_add(backend::size_add(sp.stages[st].weights, sp.stages[st].cache), sp.stages[st].other);
+                const size_t left = *gb[st].bytes > used ? *gb[st].bytes - used : 0;
+                for (size_t m = 0; m < width && dev_off + st * width + m < spare.size(); ++m) spare[dev_off + st * width + m] = left;
+            }
+        };
+        if (!(experts_host && request.expert_cache)) {
+            const std::vector<DeviceBudget> gb = group_budgets(budgets, width, sum_width(plan));
+            if (selected) {
+                fill_spare(*selected, gb);
+            } else {
+                const ModelPlan held = experts_host ? device_held_plan(plan, request) : plan;
+                Footprint gfp = fit_footprint(weights, held, options, request);
+                if (experts_host) reserve_slot(gfp, weights, plan, request);
+                gfp.host_state = backend::size_add(gfp.host_state, host_experts);
+                try {
+                    const LayerSplit sp = split_layers(gfp, gb, fitted_rows(request), request.shares, split_room(), request.slots,
+                                                       request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
+                                                       reply_rows(request), request.rounds, one_sequence(request));
+                    fill_spare(sp, gb);
+                } catch (const std::runtime_error&) {
+                }
+            }
+        }
+        tell(true);
+        std::vector<size_t> min_extra(all.size(), SIZE_MAX);
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (!all[i] || !spare[i]) continue;
+            for (size_t ti : marked_tensors) {
+                const TensorView& t = weights.tensors[ti];
+                if (t.shape.size() < 2) continue;
+                size_t rows = 1;
+                for (size_t d = 1; d < t.shape.size(); ++d) rows *= size_t(t.shape[d]);
+                const size_t raw = all[i]->allocation_bytes(t.bytes);
+                const size_t res = all[i]->resident_bytes(t.type, size_t(t.shape[0]), rows, t.bytes, true);
+                if (res > raw) min_extra[i] = std::min(min_extra[i], res - raw);
+            }
+        }
+        bool any_fits = false;
+        std::vector<size_t> rbud(all.size(), 0);
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (min_extra[i] != SIZE_MAX && spare[i] >= min_extra[i]) {
+                rbud[i] = spare[i];
+                any_fits = true;
+            }
+        }
+        if (any_fits) {
+            options.copies = true;
+            options.repack_budgets = std::move(rbud);
+            for (size_t i = 0; i < all.size(); ++i) all[i]->set_repack_budget(options.repack_budgets[i]);
+            core::note("placement: repacks and copies take only the leftover memory after the generic fit, keeping its pass rows and KV");
+        } else {
+            options.copies = false;
+            tell(false);
+            core::note("placement: the model, its pass rows and its KV fit only without the devices' product copies, so its products read the matrices themselves");
+        }
     }
     placed.backends = std::move(all);
     placed.options = options;

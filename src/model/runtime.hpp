@@ -582,7 +582,10 @@ public:
             if (!b) throw std::runtime_error("inference: missing backend");
         if (!options_.device_dtypes.empty() && options_.device_dtypes.size() != backends.size())
             throw std::runtime_error("inference: dtype policy does not cover every device");
-        for (size_t i = 0; i < backends.size(); ++i) backends[i]->set_run_dtype(options_.device_dtypes.empty() ? options_.dtype : options_.device_dtypes[i], options_.copies);
+        for (size_t i = 0; i < backends.size(); ++i) {
+            backends[i]->set_run_dtype(options_.device_dtypes.empty() ? options_.dtype : options_.device_dtypes[i], options_.copies);
+            backends[i]->set_repack_budget(i < options_.repack_budgets.size() ? options_.repack_budgets[i] : SIZE_MAX);
+        }
         const size_t n_layer = plan_.layers.size();
         for (const LayerPlan& layer : plan_.layers) {
             if (layer.lookup) {
@@ -2309,6 +2312,11 @@ private:
         std::map<std::pair<size_t, size_t>, std::vector<Kept>> kept;
         // Each device's matrices marked for a repack, and those of them repacked (Role::repack), for the load's repack line.
         std::map<size_t, std::pair<size_t, size_t>> repacked;
+        struct RepackAsk {
+            backend::WeightView op;
+            size_t nin, nout, extra;
+        };
+        std::vector<std::vector<RepackAsk>> repack_asks(n_devices);
         // A failed later adoption must drain while this local cache still owns earlier scale uploads.
         struct Pending {
             Model& model;
@@ -2382,9 +2390,10 @@ private:
             }
             if (role.kind == RoleKind::matrix) b.prepare_matrix(weight.operand(), weight.nin, weight.nout);
             if (role.kind == RoleKind::matrix && role.repack) {
-                std::pair<size_t, size_t>& n = repacked[device + member];
-                ++n.first;
-                n.second += b.repack_matrix(weight.operand(), weight.nin, weight.nout);
+                const backend::WeightView op = weight.operand();
+                const size_t raw = op.data.buffer ? b.allocation_bytes(op.data.buffer->size()) : 0;
+                const size_t res = op.data.buffer ? b.resident_bytes(op.type, weight.nin, weight.nout, op.data.buffer->size(), true) : 0;
+                repack_asks[device + member].push_back({op, weight.nin, weight.nout, res > raw ? res - raw : 0});
             }
             return weight;
         };
@@ -2418,6 +2427,15 @@ private:
                 member_drafter_[m - 1][plan_.drafter->roles[k].id] = resolve(plan_.drafter->roles[k], drafter_device(plan_.drafter->roles[k]), m);
             for (size_t l = 0; l < n_layer; ++l)
                 for (const Role& role : plan_.layers[l].roles) member_home_[m - 1][l][role.id] = resolve(role, device_of(role.part, l), m);
+        }
+        for (size_t d = 0; d < n_devices; ++d) {
+            auto& asks = repack_asks[d];
+            std::stable_sort(asks.begin(), asks.end(), [](const RepackAsk& a, const RepackAsk& b) { return a.extra < b.extra; });
+            for (const RepackAsk& a : asks) {
+                std::pair<size_t, size_t>& n = repacked[d];
+                ++n.first;
+                n.second += devices_[d]->b->repack_matrix(a.op, a.nin, a.nout);
+            }
         }
         // The windows are allocated with the weights, so a pass never fails for want of one.
         std::vector<std::vector<size_t>> sizes(n_devices);

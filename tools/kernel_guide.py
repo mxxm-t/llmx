@@ -64,7 +64,7 @@ class Guide:
         if row["also"]:
             parts.append(self.words("rule", row["also"])[0])
         if row["op"] != "repack" and row["layout"] != "0":
-            parts.append({"kLayoutLt8": "weights in the lt8 layout", "kCopyBF16": "the weights have a BF16 copy"}[row["layout"]])
+            parts.append({"kLayoutLt8": "weights in the lt8 layout", "kCopyBF16": "the weights have a BF16 copy", "kCopyQ8T": "the weights have a Q8_0 tile copy"}[row["layout"]])
         return ", ".join(p for p in parts if p)
 
     def cards(self, names):

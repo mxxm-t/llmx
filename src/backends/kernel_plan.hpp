@@ -14,7 +14,7 @@ constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo &&
 // Numbers that rows of several tables and the tests share: the most weights of a matrix Q4_K's in-place rows take, and the step route's box of one row of 256 experts 2048 wide.
 constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048;
 // What a weight's buffer holds beyond the file's rows, 0: lt8 records, or F32 rows with a BF16 copy beside them, which is no layout of its own.
-constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
+constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
 enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, rel_tile, attention_group, group_norm, stream_mix, stream_inject, kOps };
@@ -35,9 +35,11 @@ enum class Pick : uint8_t {
     staged_f32,
     staged_bf16,
     set_tile,
+    set_q8_tile,
     mat_tile,
     lt8_repack,
     bf16_copy,
+    q8_tile_copy,
     route_bf16,
     moe_route_j4,
     moe_up_q8n,
@@ -245,6 +247,7 @@ constexpr bool q8_half_blocks(const Call& c) { return c.nin % 64 == 0; }
 constexpr bool q8_odd_blocks(const Call& c) { return c.nin % 64 == 32; }
 // A one-column 8-bit MXFP4 row the quad rows hold at a 64-lane wave's 32-lane cluster (gpu_shape::quad_rows).
 constexpr bool mxfp4_quad_width(const Call& c) { return gpu_shape::quad_rows(32, c.nin / 32); }
+constexpr bool q8_tile_whole(const Call& c) { return c.rows >= 128 && c.rows % 128 == 0 && c.nin >= 256 && c.nin % 32 == 0; }
 
 constexpr bool holds(const Row& r, const Call& c) {
     for (int i = 0; i < 3; ++i)

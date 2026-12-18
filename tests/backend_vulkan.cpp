@@ -6600,7 +6600,7 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
     const auto m = [](int type) { return gpu_plan::Call{{type, gpu_plan::kAnyType, gpu_plan::kAnyType}, 256, 2048, 256, 1}; };
     const auto tile = [&](int i) {
         const int k = kSides[i][0], v = kSides[i][1], other = k == F32 ? F16 : F32;
-        return twin_checks::FastPath{Op::attention_tile, uint8_t(i), {a(k, v, 128, FI), a(k, v, 128, FI | I8)}, {a(k, v, 128, 0), a(k, v, 256, FI), a(other, v, 128, FI)}, "", ""};
+        return twin_checks::FastPath{Op::attention_tile, uint8_t(i + 1), {a(k, v, 128, FI), a(k, v, 128, FI | I8)}, {a(k, v, 128, 0), a(k, v, 256, FI), a(other, v, 128, FI)}, "", ""};
     };
     const auto grouped = [&](int i, unsigned long long dim) {
         const int k = kSides[i % 4][0], v = kSides[i % 4][1];
@@ -6624,6 +6624,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         {Op::index_scores, 0, {c(640, 128, FI), c(640, 64, FI)}, {c(640, 128), c(640, 132, FI), c(640, 126, FI)}, "", ""},
         // The fused routed step takes every decode step the backend fuses (moe_build): one of Q8_0 experts at one row, and one of Q4_K experts, Q6_K downs and a Q4_K shared expert at two; 65 rows, 257 picks and widths of 48 and 240 are past its box.
         {Op::moe_step, 0, {s(Q8, 1, 256, 64, 8, Q8, Q8), s(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {s(Q8, 65, 256, 64, 8, Q8, Q8), s(Q8, 1, 256, 64, 257, Q8, Q8), s(Q8, 1, 256, 48, 8, Q8, Q8), s(Q8, 1, 240, 64, 8, Q8, Q8)}, "", ""},
+        // Of another order, live only under --numerics relaxed: 128-wide prompt attention over f16 K and V on the matrix tile at any size, unless an integer-dot tile reads its output.
+        {Op::attention_tile, 0, {a(F16, F16, 128, 0), a(F16, F16, 128, FI)}, {a(F16, F16, 128, I8), a(F16, F16, 128, FI | I8), a(F32, F16, 128, FI), a(F16, F32, 128, FI), a(F16, F16, 256, FI)}, "", ""},
         // The paired prompt tile takes 128-wide heads whose paired workgroups fill the device, a row a cache's sides, each with its build that also writes the int8 twin.
         tile(0), tile(1), tile(2), tile(3),
         // A decode row's query heads share a workgroup, 2, 3 or 4 of a KV head, once its history reaches attention_group_from: rows by head width (128, 256, any other) and cache sides.
@@ -6703,7 +6705,7 @@ void check_wide_q8_row(backend::Backend& vk) {
     std::cout << "backend-vulkan: wide Q8_0 row " << (reached ? "reached" : "not reached here, the integer dot is preferred") << ", matmul_row_q8w launches " << fast << " and " << twin << "\n";
 }
 
-// A 128-wide f16 prompt that fills the device and whose output an integer-dot tile reads takes attention_tile:3's paired build on a backend preferring the integer dot, also where the matrix tile takes such prompts otherwise.
+// A 128-wide f16 prompt that fills the device and whose output an integer-dot tile reads takes attention_tile:4's paired build on a backend preferring the integer dot, under --numerics relaxed too.
 // Under --kernels generic it takes one 32-row tile a workgroup and no row, with the same bits; returns the values compared.
 size_t check_paired_twin_attention(backend::Backend& vk) {
     const size_t hist = 200, rows = 300, dim = 128;
@@ -6720,10 +6722,44 @@ size_t check_paired_twin_attention(backend::Backend& vk) {
         const std::string arm = generic ? " under --kernels generic" : " by default";
         require(builds_of(launched, "attention_tile_mma", {}) == 0, ("a 128-wide f16 prompt an integer-dot tile reads launches no matrix tile" + arm).c_str());
         if (generic) require(record.took.empty() && paired == 0 && plain != 0, "a 128-wide f16 prompt an integer-dot tile reads takes no row and the unpaired tile under --kernels generic");
-        else require(record.took.count("attention_tile:3") != 0 && paired != 0 && plain == 0, "a 128-wide f16 prompt an integer-dot tile reads takes attention_tile:3 and its paired build by default");
+        else require(record.took.count("attention_tile:4") != 0 && paired != 0 && plain == 0, "a 128-wide f16 prompt an integer-dot tile reads takes attention_tile:4 and its paired build by default");
     }
     vk.generic_kernels(false);
     require(out[0].size() == out[1].size() && std::memcmp(out[0].data(), out[1].data(), out[0].size() * 4) == 0, "the paired f16 prompt tile gives the unpaired tile's bits");
+    return out[0].size();
+}
+
+// A 128-wide prompt over f16 K and V at --dtype f16 takes the exact split tile by default, attention_tile:4's paired build where it fills the device, with the unpaired tile's bits under --kernels generic.
+// The matrix tile, whose sums are of another order, takes it only under --numerics relaxed, as attention_tile:0, where the profile sets attention_matrix and the device has the matrix product; returns the values compared.
+size_t check_matrix_attention(backend::Backend& vk) {
+    const size_t hist = 200, rows = 300, dim = 128;
+    const int heads = 32, kv = 8;
+    const std::vector<float> q = row_classes::values(rows * heads * dim, 574, 4.0f), k = row_classes::values((hist + rows) * kv * dim, 575), v = row_classes::values((hist + rows) * kv * dim, 576);
+    const bool matrix = backend::vulkan_device_profile(vk).attention_matrix && backend::vulkan_device_caps(vk).matrix_f16;
+    vk.set_run_dtype(backend::Dtype::f16, true);
+    std::vector<float> out[3];
+    for (int arm = 0; arm < 3; ++arm) {
+        const bool generic = arm == 1, relaxed = arm == 2;
+        vk.generic_kernels(generic);
+        vk.relaxed_numerics(relaxed);
+        (void)vk.take_kernel_paths(), (void)backend::vulkan_take_launches(vk);
+        out[arm] = attention_tiles::run(vk, q, k, v, hist, rows, heads, kv, int(dim), false, backend::KVType::f16, backend::KVType::f16, true);
+        const backend::KernelPaths record = vk.take_kernel_paths();
+        const std::map<std::string, size_t> launched = backend::vulkan_take_launches(vk);
+        const size_t mma = builds_of(launched, "attention_tile_mma", {}), paired = builds_of(launched, "attention_tile_kv16_paired", {}),
+                     plain = builds_of(launched, "attention_tile_kv16", {"attention_tile_kv16_paired"});
+        if (relaxed) {
+            require(record.took.count("attention_tile:0") == size_t(matrix) && (mma != 0) == matrix, "a 128-wide f16 prompt takes attention_tile:0 and the matrix tile under --numerics relaxed exactly where the profile sets attention_matrix");
+            continue;
+        }
+        const std::string arm_name = generic ? " under --kernels generic" : " by default";
+        require(mma == 0 && record.took.count("attention_tile:0") == 0, ("a 128-wide f16 prompt launches no matrix tile without --numerics relaxed" + arm_name).c_str());
+        if (generic) require(record.took.empty() && paired == 0 && plain != 0, "a 128-wide f16 prompt takes no row and the unpaired tile under --kernels generic");
+        else require(record.took.count("attention_tile:4") != 0 && paired != 0 && plain == 0, "a 128-wide f16 prompt that fills the device takes attention_tile:4 and its paired build by default");
+    }
+    vk.generic_kernels(false);
+    vk.relaxed_numerics(false);
+    require(out[0].size() == out[1].size() && std::memcmp(out[0].data(), out[1].data(), out[0].size() * 4) == 0, "the default 128-wide f16 prompt attention gives the generic split tile's bits");
     return out[0].size();
 }
 
@@ -6737,10 +6773,18 @@ void check_plan(backend::Backend& vk) {
         require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
     const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
     const backend::DeviceProfile& prof = backend::vulkan_device_profile(vk);
-    // The matrix prompt tile takes every prompt of 128-wide heads over f16 K and V where the profile sets attention_matrix and no integer-dot tile can read its output, so there the paired row of two f16 sides is dead.
-    const bool matrix = prof.attention_matrix && caps.matrix_f16 && !prof.prefer_integer_dot;
-    for (int i = 0; i < 4; ++i)
-        require(live.count("attention_tile:" + std::to_string(i)) == size_t(i < 3 || !matrix), "the record names each paired prompt tile row live, the one of two f16 sides only where the matrix tile does not take every such prompt");
+    // The paired prompt tile rows are live on every device; the matrix prompt attention, attention_tile:0, is a row of another order measured by hand against HF, live only under --numerics relaxed where the profile sets attention_matrix.
+    const bool matrix = prof.attention_matrix && caps.matrix_f16;
+    for (int i = 1; i < 5; ++i) require(live.count("attention_tile:" + std::to_string(i)) != 0, "the record names each paired prompt tile row live");
+    const gpu_plan::Row* mma_row = backend::vulkan_row_at(gpu_plan::Op::attention_tile, 0);
+    require(mma_row && mma_row->tier == gpu_plan::Tier::order && mma_row->budget == gpu_plan::Budget::by_hand, "attention_tile:0 is of another order, measured by hand against HF");
+    require(live.count("attention_tile:0") == 0, "attention_tile:0 is not live without --numerics relaxed");
+    {
+        const Relaxed relaxed(vk);
+        std::set<std::string> loose;
+        for (const std::string& r : vk.take_kernel_paths().live) loose.insert(r);
+        require(loose.count("attention_tile:0") == size_t(matrix), "attention_tile:0 is live under --numerics relaxed exactly where the profile sets attention_matrix and the device has the matrix product");
+    }
     for (int i = 0; i < 12; ++i) require(live.count("attention_group:" + std::to_string(i)) != 0, "the record names each grouped decode attention row live");
     const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;
     // The fused step routes by its last workgroup, which needs subgroups of 32 or 64 lanes, under a profile preferring the integer dot.
@@ -7076,6 +7120,7 @@ int main(int argc, char** argv) {
         const auto native = b->native_dtypes();
         if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end())
             std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone\n";
+        std::cout << "backend-vulkan: " << check_matrix_attention(*backend::make_vulkan_backend(g_device, true)) << " values of the default f16 prompt attention, equal to the generic split tile's\n";
         // The Q8_0 decode kernel on a backend taking the integer dot, which a device whose profile does not prefer it reaches only here.
         backend::BackendPtr q8b = backend::make_vulkan_backend(g_device, true);
         const bool q8_forced = !backend::vulkan_device_profile(*q8b).prefer_integer_dot;

@@ -158,16 +158,14 @@ The reply is identical; it is faster where text repeats, such as code edits.
 On a model file with an MTP block, use `--drafter lookup,embedded` ([Faster replies](FASTER-REPLIES.md)).
 The server turns drafting off by itself while many requests run, where it would not pay.
 
-**In Docker, with a chat UI.**
-On Linux, `docker/compose.yaml` starts the server and the browser [chat companion](CHAT-UI.md) together:
+**In Docker, with Chat, search and HTTPS.**
+On Linux, one command starts the server, the browser [chat companion](CHAT-UI.md) with a login, web and image search and an HTTPS gateway from the published images, with every key generated on the first start; it needs only the files `docker/compose.yaml` and `docker/up.sh`, downloaded into a directory of their own:
 
 ```sh
-head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > docker/api-key && chmod 600 docker/api-key
-LLMX_MODELS=/path/to/models LLMX_MODEL=model.gguf docker compose -f docker/compose.yaml --profile vulkan up -d
+bash up.sh /path/to/models/model.gguf          # add rocm:0 for ROCm
 ```
 
-Open `http://127.0.0.1:8183`.
-Use the profile `rocm` for ROCm.
+Open `https://localhost:8443` and sign in with the owner password the script names ([Deploy](../docker/README.md)).
 Without compose, see the `docker run` lines in [Install](INSTALL.md#docker).
 
 ## Watch it

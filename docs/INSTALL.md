@@ -103,9 +103,9 @@ The images hold the same Linux binary as the archive, with the GPU libraries ins
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` | Vulkan, on any Linux host that passes `/dev/dri`. |
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` | ROCm 7.2.1, on a host with the amdgpu driver that passes `/dev/kfd` and `/dev/dri`. |
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm10` | The same on ROCm 10.2. |
-| `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` | The chat companion and the health dashboard, beside a server. |
+| `ghcr.io/mxxm-t/llmx:X.Y.Z-chat` | The chat companion and the health dashboard, beside a server. |
 
-The tags `vulkan`, `rocm7`, `rocm10` and `chat` follow the newest release, and `nightly-vulkan` and the like the nightly build.
+The tags `vulkan`, `rocm7`, `rocm10` and `chat` follow the newest release, and `nightly-vulkan` and the like the nightly build; releases up to 0.3.0 tag the chat image `chat-X.Y.Z`.
 The image runs `llmx`, so the arguments after the image name are its command line.
 With the model in `~/models`, through Vulkan:
 
@@ -142,55 +142,31 @@ Run on 2026-12-14 on Linux with one AMD Instinct MI50 and Docker 29.8, with the 
 Inside the container llmx listens on all addresses, and `-p 127.0.0.1:8080:8080` publishes the port on the host's loopback alone.
 To serve other machines, publish the port on all addresses and give a key file in place of `--no-auth` ([Serving](SERVING.md#setups)).
 
-[docker/compose.yaml](../docker/compose.yaml) runs the server and the chat companion together, from a checkout of the repository:
+Two files of the repository, [docker/compose.yaml and docker/up.sh](../docker/README.md), deploy the server with the chat companion, its login, web and image search and an HTTPS gateway from the published images, generating every key on the first start:
 
 ```sh
-head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > docker/api-key && chmod 600 docker/api-key
-LLMX_MODELS=~/models LLMX_MODEL=Qwen3-0.6B-Q8_0.gguf docker compose -f docker/compose.yaml --profile vulkan up -d
+mkdir llmx && cd llmx
+curl -fLO https://raw.githubusercontent.com/mxxm-t/llmx/main/docker/compose.yaml
+curl -fLO https://raw.githubusercontent.com/mxxm-t/llmx/main/docker/up.sh
+bash up.sh ~/models/Qwen3-0.6B-Q8_0.gguf
 ```
 
-```text
- Volume docker_chat-data Creating 
- Volume docker_chat-data Creating 
- Container docker-llmx-vulkan-1 Creating 
- Volume docker_pdf-reader Creating 
- Volume docker_pdf-reader Creating 
- Volume docker_chat-data Created 
- Volume docker_chat-data Created 
- Volume docker_pdf-reader Created 
- Volume docker_pdf-reader Created 
- Container docker-chat-1 Creating 
- Container docker-chat-1 Created 
- Container docker-llmx-vulkan-1 Created 
- Container docker-chat-1 Starting 
- Container docker-llmx-vulkan-1 Starting 
- Container docker-chat-1 Started 
- Container docker-llmx-vulkan-1 Started 
+After Compose's progress lines it prints:
+
+```
+Chat and Monitor: https://localhost:8443
+Read your owner password from /home/me/.local/state/llmx-chat/owner
+For first use, trust the local CA only after checking its origin.
+To export its public certificate run:
+docker cp $(docker ps -q --filter label=com.docker.compose.project=llmx-chat --filter label=com.docker.compose.service=gateway):/data/caddy/pki/authorities/local/root.crt ./llmx-chat.crt
 ```
 
-Run on 2026-12-14 on Linux with one AMD Instinct MI50, Docker Compose 5.5 and the 0.3.0 images already pulled and built; the first `up` also pulls `mxxm/llmx:vulkan` and builds the companion.
-The model loads in the background: the server answers `{"error":"the server is starting"}` until it is ready, then the companion at `http://127.0.0.1:8183` lists the model.
-The profile `rocm` serves through ROCm, and the file's comments list its other settings.
+Run on 2026-12-19 on Linux with one AMD Instinct MI50, Docker 29.8 and Compose 5.5, from a directory holding only these two files, with the nightly `vulkan` image and a local `chat` image: the nightly one with the checkout's Chat and search files copied in.
+The run used a project name, a state directory and an image tag of its own, shown here as the defaults, and the start took 2 s with the images already present.
+Through the gateway, checked against the CA it exported, a wrong password got 403, the owner password signed in and Chat streamed Qwen3-0.6B's reply, `search_web` and `search_images` returned 10 and 5 results and refused a wrong key with 403, Chat could not reach the internet, and a second start kept every key.
 
-To stop both, give the same two variables again, since Compose reads them to parse the file:
-
-```sh
-LLMX_MODELS=~/models LLMX_MODEL=Qwen3-0.6B-Q8_0.gguf docker compose -f docker/compose.yaml --profile vulkan down
-```
-
-```text
- Container docker-llmx-vulkan-1 Stopping 
- Container docker-chat-1 Stopping 
- Container docker-llmx-vulkan-1 Stopped 
- Container docker-llmx-vulkan-1 Removing 
- Container docker-chat-1 Stopped 
- Container docker-chat-1 Removing 
- Container docker-llmx-vulkan-1 Removed 
- Container docker-chat-1 Removed 
-```
-
-The conversations stay in the volume `docker_chat-data`.
-Without the variables, `down` stops nothing and prints `error while interpolating ... required variable LLMX_MODEL is missing a value`.
+Open `https://localhost:8443` and sign in with the owner password from the file the script names; `rocm:0` as a second argument serves through ROCm.
+[Deploy](../docker/README.md) covers what starts, where the keys live, adding users, stopping, upgrading and the security model.
 
 ## Build from source
 

@@ -1,0 +1,8 @@
+# A developer's opt-in (docker/README.md, Building Chat from a checkout): up.sh --build adds this file, which builds the chat image from this checkout as the release image's chat target in place of pulling it.
+x-build: &build
+  image: llmx-chat:local
+  build: {context: .., dockerfile: docker/release/Dockerfile, target: chat}
+
+services:
+  chat: *build
+  search: *build

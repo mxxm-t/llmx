@@ -19,7 +19,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Chat updates context, reply statistics and branch totals during generation ([Chat](tools/chat_ui/README.md#reply-limits-and-context)).
 - Chat conversation settings offer [thinking controls](tools/chat_ui/README.md#thinking) supported by the loaded model's chat template.
 - Chat supports optional [separate user accounts](tools/chat_ui/README.md#multi-user-accounts) with private conversations and saved files.
-- Start a private [Chat stack](docker/owner/README.md) with a model path and separate keys.
+- Deploy llmx with Chat, web and image search and HTTPS in one command from two downloaded files ([Deploy](docker/README.md)).
 - [Compact a chat](tools/chat_ui/README.md) in one click or review the summary first. The original conversation stays available.
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - User pages for running a server and keeping conversations ([SERVING](docs/SERVING.md), [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md)).
@@ -45,6 +45,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B verifies 16 or more drafted rows about 6% faster on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 verifies MTP drafts of 4 to 15 tokens 1.7 to 3.6% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).
+- `docker/up.sh` replaces the plain `docker/compose.yaml` setup and keeps its conversations ([Deploy](docker/README.md#earlier-installations)).
+- A release's chat image is tagged `X.Y.Z-chat` like its other images, in place of `chat-X.Y.Z` ([Release](docs/RELEASE.md#the-images)).
 - A lone request drafts deeper again after a few missed drafts; Qwen3.8-27B with DFlash2 decodes 2.4% faster on two MI50s ([speculative](docs/SPECULATIVE.md)).
 - A Vulkan server builds its long-prompt and wide-decode kernels before serving, so first requests skip those builds ([Warm-up](docs/SERVER.md#warm-up)).
 - A model with streamed experts reads a long prompt's experts a third less, so DeepSeek-V4.1-Flash answers sooner ([slicing](docs/src/model-slicing.md)).

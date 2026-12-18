@@ -34,9 +34,11 @@ gaps and the independently buffered chart timeline. Startup checks distinguish m
 information that is pending, a failed startup and a ready server that omits a field.
 Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views. Expert cache browser fixtures exercise cache and homes modes, counter resets and idle intervals, decode and prompt copy ratios, per-card coverage and low-estimate warnings at desktop and mobile widths.
 
-The Chat workspace workflow runs `python -X utf8 docker/owner/test_search.py`
-on Windows and Linux. Local HTTP fixtures cover the search service, its
-private key, response filtering, failure reports and redirect refusal.
+The Chat workspace workflow runs `python -X utf8 docker/deploy/test_stack.py`
+on Windows and Linux. Local HTTP fixtures cover the search tools, its
+private key, the MCP handshake and refusals, response filtering, the image fields Chat renders, failure reports, a provider's HTTP errors, invalid JSON and timeouts, and redirect refusal.
+Where `docker compose` runs, it reads `docker/compose.yaml` as `docker/up.sh` applies it, for each GPU profile and search mode, and checks the services, that the server, Chat, Valkey and the search tools with the stack's own SearXNG sit on internal networks, the one loopback port, memory caps, Chat's command, that Chat and the search tools run from the published `chat` image, that no service mounts a host file but SearXNG's settings and that the gateway's Caddyfile is inline; that each image's tag under `LLMX_TAG` unset and set is the one `docker/release/images.sh` names; and that `docker/compose.build.yaml` builds Chat and the search tools from the checkout.
+On Linux, `docker/up.sh` runs against a stand-in `docker` that records its calls: a fresh start, which pulls the images and does not build; compose.yaml and up.sh copied alone into an empty directory, which start the same way and refuse `--build`; `--build`, which adds the build file; an external SearXNG under another project name, which removes the other mode's services and touches no earlier installation; a plain `http://` endpoint, which warns unless it is `host.docker.internal`; the removal of the plain `docker` project's containers and the one-time copy of its volumes; and a project `docker` from another directory, whose containers stay.
 
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with
 `python -X utf8 -m unittest discover -s tools/chat_ui -v`. A browser test opens Chat before a model is available, types a draft and checks that Chat recovers without a reload, stops retrying and never submits the draft.

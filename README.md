@@ -88,7 +88,7 @@ Run `llmx bench --model FILE` to measure your own machine.
 ## Install
 
 - **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases); the Windows ROCm zip is there too.
-- **Docker:** `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan`, `X.Y.Z-rocm7` and `X.Y.Z-rocm10` run `llmx`, and `chat-X.Y.Z` the chat companion; [docker/compose.yaml](docker/compose.yaml) runs the server and the companion together.
+- **Docker:** `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan`, `X.Y.Z-rocm7` and `X.Y.Z-rocm10` run `llmx`, and `X.Y.Z-chat` the chat companion; two downloaded files, `docker/compose.yaml` and `docker/up.sh`, and `bash up.sh MODEL.gguf` [deploy](docker/README.md) the server with Chat, its login, web and image search and HTTPS from the published images.
 - **Build** from source with CMake and a C++17 compiler ([BUILD](docs/BUILD.md)).
 
 [Install](docs/INSTALL.md) says which download to take, how to check it, what a GPU needs and what to do when llmx does not start.

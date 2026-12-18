@@ -26,7 +26,7 @@ Conversations are kept in `--data-dir`, by default `~/.llmx-chat` in your home f
 
 Run on 2026-12-14 on Windows with Python 3.12, beside a server of llmx 0.3.0 (`bd8fc268e`) on the CPU.
 For a server that needs a key, add `--api-key-file PATH` with a file that holds one of its keys; the companion sends it to the server and never to the browser.
-In Docker, `docker/compose.yaml` starts the server and the companion together ([Install](INSTALL.md#docker)).
+In Docker, `docker/up.sh` starts the server and the companion together with a login, search and HTTPS ([Deploy](../docker/README.md)).
 
 ## Chat
 

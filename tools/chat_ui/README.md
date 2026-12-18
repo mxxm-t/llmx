@@ -214,16 +214,12 @@ a shared machine to keep browser-local storage private.
 
 ### In containers
 
-To connect Chat to a server you already run, start the published `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` image. [Container commands](../../docs/RELEASE.md#the-images).
+To connect Chat to a server you already run, start the published `ghcr.io/mxxm-t/llmx:X.Y.Z-chat` image. [Container commands](../../docs/RELEASE.md#the-images).
 
-The [private owner stack](../../docker/owner/README.md) starts Chat, Monitor, inference and Search with one Linux command. It generates separate credentials and publishes only a loopback HTTPS gateway. The browser needs to trust the local certificate.
-
-On Linux, [docker/compose.yaml](../../docker/compose.yaml) runs `llmx serve` from the release image beside this companion, built from this directory and the monitor's `tools/health_dashboard` on `python:3.12-slim` ([README](../../README.md#server-and-chat-companion-in-containers) gives the commands).
-Both containers use the host's network and listen on `127.0.0.1` alone, so the companion keeps its loopback rules and needs no password, and the server is reachable from this machine only.
-One file, `docker/api-key`, holds a single key: the server reads it as its key file and the companion sends it upstream.
-The data directory is the volume `chat-data` at `/data`, and the PDF reader that Settings installs goes to the volume `pdf-reader`, so both survive a rebuild.
-Workspace commands need a sandbox image and Docker access, which the file does not give the companion.
-For access from another machine, forward the port over SSH, or use the HTTPS deployment above, which the file does not set up.
+On Linux, `bash up.sh MODEL.gguf [rocm:0]` beside the downloaded `docker/compose.yaml` deploys this companion with `llmx serve`, web, image and video search and an HTTPS gateway on `127.0.0.1:8443`, each with its own generated key ([Deploy](../../docker/README.md)).
+Chat runs from the published `chat` image, which holds this directory, the monitor's `tools/health_dashboard` and the search tools, or with `up.sh --build` from a checkout as the release image's `chat` target; it signs in with the owner password or `--accounts`, and reaches the server and the search tools on internal networks.
+The data directory is the volume `chat-data` at `/data`, and the PDF reader that Settings installs goes to the volume `pdf-reader`, so both survive an upgrade.
+Workspace commands need a sandbox image and Docker access, which the deployment does not give the companion.
 
 ## Optional PDF text reader
 
@@ -647,6 +643,7 @@ server.run(transport="streamable-http")
 
 The tool's search URL must be reachable from that process. The example
 configuration above connects Chat to the adapter on the same host.
+The [deployment](../../docker/README.md) runs a standard-library adapter, [`docker/deploy/search.py`](../../docker/deploy/search.py), with the tools `search_web`, `search_images` and `search_videos` over SearXNG, and connects Chat to it.
 
 Pass the JSON configuration file as `--tools PATH`. Optional `headers` supply server credentials. They
 are never included in the browser's configuration response. Settings groups tools

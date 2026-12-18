@@ -1,3 +1,0 @@
-services:
-  model:
-    devices: [/dev/kfd]

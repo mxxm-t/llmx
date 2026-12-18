@@ -8,20 +8,20 @@ This page says what each artifact holds, how the changelog is kept, how to cut a
 
 | Artifact | Contents | Runs on |
 |---|---|---|
-| `llmx-X.Y.Z-linux-x86_64.tar.gz` | `llmx`, one binary with the CPU, Vulkan and ROCm backends, `README.md` and `tools/` | x86-64 Linux with AVX2, FMA and F16C and glibc 2.35 or later |
-| `llmx-X.Y.Z-windows-x64.zip` | `llmx.exe` with the CPU and Vulkan backends, `README.md` and `tools/` | x86-64 Windows with AVX2, FMA and F16C |
-| `llmx-X.Y.Z-windows-x64-rocm.zip` | `llmx.exe` with the CPU, Vulkan and ROCm backends, `README.md` and `tools/`, and no AMD library | the same, with an AMD driver whose HIP runtime has the card; gfx906 is experimental |
+| `llmx-X.Y.Z-linux-x86_64.tar.gz` | `llmx`, one binary with the CPU, Vulkan and ROCm backends, `README.md`, `tools/` and `docker/deploy/` | x86-64 Linux with AVX2, FMA and F16C and glibc 2.35 or later |
+| `llmx-X.Y.Z-windows-x64.zip` | `llmx.exe` with the CPU and Vulkan backends, `README.md`, `tools/` and `docker/deploy/` | x86-64 Windows with AVX2, FMA and F16C |
+| `llmx-X.Y.Z-windows-x64-rocm.zip` | `llmx.exe` with the CPU, Vulkan and ROCm backends, `README.md`, `tools/` and `docker/deploy/`, and no AMD library | the same, with an AMD driver whose HIP runtime has the card; gfx906 is experimental |
 | `SHA256SUMS` | the SHA-256 of the three archives | |
 | `SHA256SUMS.minisig` | the minisign signature of `SHA256SUMS`, once the owner's key is set | |
 | `llmx.pub`, `cosign.pub` | the public minisign and cosign keys, once the owner has set them (Signing keys, below) | |
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` | the Linux binary over Debian trixie with the Vulkan loader and Mesa's drivers | a Linux host passing `/dev/dri` |
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` | the Linux binary over Ubuntu 24.04 with the ROCm 7.2.1 HIP runtime | a Linux host with the amdgpu driver passing `/dev/kfd` and `/dev/dri` |
 | `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm10` | the Linux binary over Ubuntu 24.04 with the ROCm 10.2.0 HIP runtime, `libamdhip64` and the libraries it loads alone | the same host as `rocm7` |
-| `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` | the archives' `tools/` over Python 3.12: the chat companion, and the health dashboard as another command | any Linux host, beside a server it reaches |
+| `ghcr.io/mxxm-t/llmx:X.Y.Z-chat` | the archives' `tools/` and `docker/deploy/` over Python 3.12: the chat companion, and the health dashboard and the deployment's search tools as other commands | any Linux host, beside a server it reaches |
 
 Every archive holds `LICENSE` and `THIRD_PARTY_NOTICES.md`.
 
-**`tools/` is the chat companion and the health dashboard,** `tools/chat_ui` and `tools/health_dashboard` as the commit holds them without their tests, which `docker/release/companion.sh` copies for every archive, so the image gets the same files from the tarball.
+**`tools/` is the chat companion and the health dashboard,** `tools/chat_ui` and `tools/health_dashboard` as the commit holds them without their tests, which `docker/release/companion.sh` copies for every archive with the deployment's search tools in `docker/deploy/`, so the image gets the same files from the tarball.
 Both need only Python 3's standard library and run from the extracted directory as from a checkout, against a running `llmx serve`:
 
 ```sh
@@ -60,13 +60,14 @@ docker run --rm --device /dev/kfd --device /dev/dri --group-add "$(getent group 
 The `chat` image runs the companion as an unprivileged user with its conversations in the volume `/data`, on port 8183 of 127.0.0.1, so it shares the host's network with the server; its default command reaches a server on `127.0.0.1:8080` without a key, and a command of its own replaces that, the health dashboard's among them:
 
 ```sh
-docker run --rm --network host -v llmx-chat:/data -v /path/to/llmx.key:/run/llmx.key:ro ghcr.io/mxxm-t/llmx:chat-X.Y.Z \
+docker run --rm --network host -v llmx-chat:/data -v /path/to/llmx.key:/run/llmx.key:ro ghcr.io/mxxm-t/llmx:X.Y.Z-chat \
   python /app/chat_ui/server.py --data-dir /data --upstream http://127.0.0.1:8080 --api-key-file /run/llmx.key
-docker run --rm --network host -v /path/to/llmx.key:/run/llmx.key:ro ghcr.io/mxxm-t/llmx:chat-X.Y.Z \
+docker run --rm --network host -v /path/to/llmx.key:/run/llmx.key:ro ghcr.io/mxxm-t/llmx:X.Y.Z-chat \
   python /app/health_dashboard/server.py --upstream http://127.0.0.1:8080/v1/health --api-key-file /run/llmx.key
 ```
 
 `docker/release/images.sh` owns the images: their four targets in `docker/release/Dockerfile`, their tag names, pushing, the Docker Hub copies and the cosign signatures.
+Each tag is the version, or `nightly`, then the target, `X.Y.Z-chat` and `nightly-chat` among them, so the deployment's `LLMX_TAG` picks every image it runs by one name ([Deploy](../docker/README.md#settings)).
 `images.sh build VERSION CONTEXT [push]` builds every target from the extracted tarball and with `push` sends each to GHCR by its digest alone, signs it and prints `TARGET=sha256:DIGEST` lines, so an image gains a tag only when its run publishes.
 `images.sh tag NAME [hub] [floating] TARGET=sha256:DIGEST...` points NAME's tags at those digests, or with `tags` in place of the digests at NAME's existing GHCR tags; it tags Docker Hub too with `hub` and the floating tags too with `floating`, signs the Docker Hub copies, and refuses to run without one source for each target.
 Each cosign signature is retried up to 5 times at 30 s steps, since the public Rekor log fails now and then, and a signature that still fails fails the job.
@@ -118,12 +119,12 @@ Each item runs on the draft's own files, checked against `SHA256SUMS` first.
   The workflow runs the `--version` half of this.
 - **An MI50 on Linux:** the tarball's binary, and each image, run `generate` on Qwen3-0.6B Q8_0 with `--device vulkan:0` (the host's Vulkan loader and RADV for the tarball, the `vulkan` image's for itself) and with `--device rocm:0` (a ROCm 7 runtime on the host for the tarball, the `rocm7` and `rocm10` images' for themselves); each writes the same text as `--device cpu` for the first tokens.
 - **A Radeon VII on Windows:** each zip's `llmx.exe --version`, and `generate` on Qwen3-0.6B Q8_0 with `--device vulkan:0`, and the ROCm zip's with `--device rocm:0` too, each writing the same text as `--device cpu` for the first tokens.
-- **The companion:** on the MI50, against `llmx serve` with a key file, the tarball's `tools/chat_ui/server.py` and the `chat-X.Y.Z` image each stream a reply in the browser, and the tarball's `tools/health_dashboard/server.py` and the image's alternate command each chart the server's health.
-- **Signatures, when the keys are set:** `minisign -Vm SHA256SUMS -p llmx.pub` and `cosign verify --key cosign.pub ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` (and `X.Y.Z-rocm7`, `X.Y.Z-rocm10`, `chat-X.Y.Z`) succeed.
+- **The companion:** on the MI50, against `llmx serve` with a key file, the tarball's `tools/chat_ui/server.py` and the `X.Y.Z-chat` image each stream a reply in the browser, and the tarball's `tools/health_dashboard/server.py` and the image's alternate command each chart the server's health.
+- **Signatures, when the keys are set:** `minisign -Vm SHA256SUMS -p llmx.pub` and `cosign verify --key cosign.pub ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` (and `X.Y.Z-rocm7`, `X.Y.Z-rocm10`, `X.Y.Z-chat`) succeed.
 
 Record the results, with each binary's `--version`, in the release's STATUS entry.
 
-A failed smoke run keeps the draft, the tag and the images while the owner decides; the usual outcome deletes the draft release, the `vX.Y.Z` tag and the four version-tagged images `X.Y.Z-vulkan`, `X.Y.Z-rocm7`, `X.Y.Z-rocm10` and `chat-X.Y.Z` from GHCR, so nothing of that version stays pullable, and the fix lands on `main` and the release is cut again from step 1.
+A failed smoke run keeps the draft, the tag and the images while the owner decides; the usual outcome deletes the draft release, the `vX.Y.Z` tag and the four version-tagged images `X.Y.Z-vulkan`, `X.Y.Z-rocm7`, `X.Y.Z-rocm10` and `X.Y.Z-chat` from GHCR, so nothing of that version stays pullable, and the fix lands on `main` and the release is cut again from step 1.
 
 ## The nightly channel
 

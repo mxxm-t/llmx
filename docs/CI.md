@@ -1,13 +1,13 @@
 # Continuous integration
 
 The dedicated `Chat workspace` workflow runs the standalone companion and
-existing dashboard checks on Windows and Linux, plus the private search adapter
-fixtures (`python -X utf8 docker/owner/test_search.py`), the dead-code analyzer
+existing dashboard checks on Windows and Linux, plus the search tools and
+deployment checks (`python -X utf8 docker/deploy/test_stack.py`), the dead-code analyzer
 and its planted regressions. It requires the real-browser
 check with `LLMX_CHAT_REQUIRE_BROWSER=1`; local runs may explicitly skip it if
 Chrome/Chromium and Node are absent. The tests use local HTTP fixtures and
 temporary storage, not inference or external tools. The workflow runs for the
-companion, `docker/owner/` and dashboard paths and changes to `tests/dead_code.py` on main, pull requests and temporary
+companion, the deployment's `docker/deploy/`, `docker/compose.yaml`, `docker/compose.build.yaml` and `docker/up.sh`, the release tag names in `docker/release/images.sh`, and dashboard paths and changes to `tests/dead_code.py` on main, pull requests and temporary
 `ci/chat-workspace-*` qualification branches. This keeps standalone workspace
 qualification independent of the inference build matrix. See the
 [companion documentation](../tools/chat_ui/README.md) for commands and the manual
@@ -18,7 +18,7 @@ Docker isolation check, which uses an installed image rather than a hosted model
 For documentation-only and static dashboard pushes outside the companion scope below, after their focused checks pass, include `[skip ci]` in the commit message to avoid starting the unrelated inference matrix. Do not use this for runtime, API, test or workflow changes. This uses [GitHub's commit-message skip mechanism](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs); it changes no workflow configuration.
 
 On a push to main, the native workflow compares the trees before and after
-the entire push. When at least one path under `tools/chat_ui/` or `docker/owner/` changes and
+the entire push. When at least one path under `tools/chat_ui/` or `docker/deploy/`, or `docker/compose.yaml`, `docker/compose.build.yaml`, `docker/up.sh` or `docker/README.md`, changes and
 every other changed path is `CHANGELOG.md`, `docs/STATUS.md` or `docs/TESTS.md`, the Chat
 workspace workflow checks the companion on Windows and Linux. The native
 workflow builds only the CLI and runs the docs and dead-code checks.

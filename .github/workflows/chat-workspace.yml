@@ -5,14 +5,22 @@ on:
     branches: [main, 'ci/chat-workspace-*']
     paths:
       - 'tools/chat_ui/**'
-      - 'docker/owner/**'
+      - 'docker/deploy/**'
+      - 'docker/compose.yaml'
+      - 'docker/up.sh'
+      - 'docker/compose.build.yaml'
+      - 'docker/release/images.sh'
       - 'tools/health_dashboard/**'
       - '.github/workflows/chat-workspace.yml'
       - 'tests/dead_code.py'
   pull_request:
     paths:
       - 'tools/chat_ui/**'
-      - 'docker/owner/**'
+      - 'docker/deploy/**'
+      - 'docker/compose.yaml'
+      - 'docker/up.sh'
+      - 'docker/compose.build.yaml'
+      - 'docker/release/images.sh'
       - 'tools/health_dashboard/**'
       - '.github/workflows/chat-workspace.yml'
       - 'tests/dead_code.py'
@@ -44,13 +52,13 @@ jobs:
         with:
           node-version: '22'
       - name: Compile Python
-        run: python -X utf8 -m compileall -q tools/chat_ui tools/health_dashboard docker/owner
+        run: python -X utf8 -m compileall -q tools/chat_ui tools/health_dashboard docker/deploy
       - name: Dead code and analyzer regressions
         run: python -X utf8 tests/dead_code.py
       - name: Workspace and browser tests
         run: python -X utf8 -m unittest discover -s tools/chat_ui -v
-      - name: Private search adapter
-        run: python -X utf8 docker/owner/test_search.py
+      - name: Search tools and the deployment
+        run: python -X utf8 docker/deploy/test_stack.py
       - name: Existing dashboard tests
         run: python -X utf8 -m unittest discover -s tools/health_dashboard -v
       - name: Installed PDF reader in Chrome

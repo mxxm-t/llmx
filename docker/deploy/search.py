@@ -15,6 +15,8 @@ TOOLS = {
     "search_images": ("images", "Find existing pictures. Include sources. Do not claim to have seen them."),
     "search_videos": ("videos", "Find videos. Link the original titles and sources. Do not claim to have watched them."),
 }
+# Under Chat's 30-second tool request timeout, above SearXNG's 20-second engine limit.
+TIMEOUT = 25
 SCHEMA = {"type": "object", "required": ["query"], "additionalProperties": False, "properties": {
     "query": {"type": "string", "minLength": 1, "maxLength": 1000},
     "max_results": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}}}
@@ -82,7 +84,7 @@ def search(endpoint, tool, args):
     query = query.strip()
     params = urlencode(dict(q=query, categories=TOOLS[tool][0], format="json"))
     request = Request(endpoint + "?" + params, headers={"Accept": "application/json"})
-    with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=25) as response:
+    with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=TIMEOUT) as response:
         raw = response.read(4 * 1024 * 1024 + 1)
     if len(raw) > 4 * 1024 * 1024:
         raise ValueError("Search response too large")

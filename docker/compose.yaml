@@ -1,57 +1,133 @@
-# llmx serve and the chat companion on one Linux machine (README, Server and chat companion in containers).
-# Both use the host's network and listen on 127.0.0.1 alone, the only address the companion serves without a password and HTTPS.
-#   head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > docker/api-key && chmod 600 docker/api-key
-#   LLMX_MODELS=~/models LLMX_MODEL=model.gguf docker compose -f docker/compose.yaml --profile vulkan up -d
-# Then open http://127.0.0.1:8183; the profile rocm in place of vulkan serves on an AMD GPU through ROCm.
-# Settings: LLMX_DEVICE (vulkan:0 or rocm:0), LLMX_DRI (/dev/dri, or one render node such as /dev/dri/renderD128), LLMX_PORT (8080), CHAT_PORT (8183).
-# LLMX_VERSION picks the image tag (vulkan, rocm7 or a versioned one), LLMX_API_KEY_FILE the key file (docker/api-key), LLMX_MEMORY and CHAT_MEMORY the memory caps (32g, 1g).
-# The companion's conversations and its optional PDF reader live in the volumes chat-data and pdf-reader, which down keeps unless it is given -v.
+# llmx's deployment on one Linux machine (README.md): llmx serve, Chat with a login, web and image search and an HTTPS gateway on 127.0.0.1:8443, the only published port.
+# Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own.
+# Optional settings: LLMX_TAG (the image channel: nightly, or X.Y.Z of a release after 0.3.0), LLMX_DRI (/dev/dri, or one render node), LLMX_MEMORY (32g) and CHAT_MEMORY (1g).
 
-x-llmx: &llmx
+x-service: &service
+  restart: unless-stopped
   init: true
-  network_mode: host
+  security_opt: [no-new-privileges:true]
+
+# Chat and the search tools run from the published chat image, which holds them; compose.build.yaml builds it from a checkout instead.
+x-chat-image: &chat-image mxxm/llmx:${LLMX_TAG:-nightly}-chat
+
+x-model: &model
+  <<: *service
+  networks:
+    inference: {aliases: [model]}
   volumes:
-    - ${LLMX_MODELS:?set LLMX_MODELS to the directory holding the model}:/models:ro
+    - ${LLMX_MODELS:?use up.sh}:/models:ro
   secrets: [api-key]
   mem_limit: ${LLMX_MEMORY:-32g}
 
 services:
   llmx-vulkan:
-    <<: *llmx
+    <<: *model
     profiles: [vulkan]
-    image: mxxm/llmx:${LLMX_VERSION:-vulkan}
+    image: mxxm/llmx:${LLMX_TAG:-nightly}-vulkan
     devices: ["${LLMX_DRI:-/dev/dri}"]
-    command: serve /models/${LLMX_MODEL:?set LLMX_MODEL to the model file under LLMX_MODELS} --device ${LLMX_DEVICE:-vulkan:0} --host 127.0.0.1 --port ${LLMX_PORT:-8080} --api-key-file /run/secrets/api-key
+    command: [serve, "/models/${LLMX_MODEL:?use up.sh}", --device, "${LLMX_DEVICE:-vulkan:0}",
+              --host, 0.0.0.0, --port, "8080", --api-key-file, /run/secrets/api-key]
 
   llmx-rocm:
-    <<: *llmx
+    <<: *model
     profiles: [rocm]
-    image: mxxm/llmx:${LLMX_VERSION:-rocm7}
+    image: mxxm/llmx:${LLMX_TAG:-nightly}-rocm7
     devices: ["${LLMX_DRI:-/dev/dri}", /dev/kfd]
-    command: serve /models/${LLMX_MODEL:?set LLMX_MODEL to the model file under LLMX_MODELS} --device ${LLMX_DEVICE:-rocm:0} --host 127.0.0.1 --port ${LLMX_PORT:-8080} --api-key-file /run/secrets/api-key
+    command: [serve, "/models/${LLMX_MODEL:?use up.sh}", --device, "${LLMX_DEVICE:-rocm:0}",
+              --host, 0.0.0.0, --port, "8080", --api-key-file, /run/secrets/api-key]
 
-  # The companion is built from this checkout's tools/chat_ui and the monitor it embeds from tools/health_dashboard; it needs only Python's standard library.
+  gateway:
+    <<: *service
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:8443:8443"]
+    networks: [entry, frontend]
+    configs: [{source: caddyfile, target: /etc/caddy/Caddyfile}]
+    volumes: [certificates:/data]
+    depends_on: [chat]
+    mem_limit: 256m
+
+  # Chat and the monitor it embeds.
   chat:
-    build:
-      context: ../tools
-      dockerfile_inline: |
-        FROM python:3.12-slim
-        COPY chat_ui /app/chat_ui
-        COPY health_dashboard /app/health_dashboard
-    init: true
-    network_mode: host
-    stop_signal: SIGINT
-    command: python /app/chat_ui/server.py --upstream http://127.0.0.1:${LLMX_PORT:-8080} --port ${CHAT_PORT:-8183} --data-dir /data --api-key-file /run/secrets/api-key
+    <<: *service
+    image: *chat-image
+    networks: [frontend, inference, tools]
+    cap_drop: [ALL]
+    command: [python, -B, /app/chat_ui/server.py, --host, 0.0.0.0, --port, "8183",
+              --public-origin, "https://localhost:8443", "${CHAT_AUTH_FLAG:---password-file}", /run/secrets/chat-login,
+              --upstream, "http://model:8080", --api-key-file, /run/secrets/api-key,
+              --data-dir, /data, --tools, /run/secrets/connections]
     volumes:
       - chat-data:/data
       - pdf-reader:/app/chat_ui/.pdf-reader
-    secrets: [api-key]
+    secrets: [api-key, chat-login, connections]
     mem_limit: ${CHAT_MEMORY:-1g}
 
-secrets:
-  api-key:
-    file: ${LLMX_API_KEY_FILE:-./api-key}
+  # The search tools Chat calls; SEARCH_NETWORK is queries for the profile searxng and provider for a SearXNG elsewhere.
+  search:
+    <<: *service
+    image: *chat-image
+    user: "10001:10001"
+    networks: [tools, "${SEARCH_NETWORK:-queries}"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    read_only: true
+    cap_drop: [ALL]
+    secrets: [search-key]
+    command: [python, -I, -B, /app/deploy/search.py, "${SEARCH_URL:-http://searxng:8080/search}"]
+    mem_limit: 128m
+
+  searxng:
+    <<: *service
+    profiles: [searxng]
+    image: searxng/searxng:2026.10.27-cb74e7f81
+    networks: [queries, cache, internet]
+    environment:
+      FORCE_OWNERSHIP: "false"
+    depends_on: [valkey]
+    volumes:
+      - ${STATE_DIR:?use up.sh}/settings.yml:/etc/searxng/settings.yml:ro
+    mem_limit: 1g
+
+  valkey:
+    <<: *service
+    profiles: [searxng]
+    image: valkey/valkey:8-alpine
+    networks: [cache]
+    command: [valkey-server, --save, "", --appendonly, "no", --maxmemory, 96mb, --maxmemory-policy, allkeys-lru]
+    mem_limit: 128m
+
+networks:
+  entry: {}
+  frontend: {internal: true}
+  inference: {internal: true}
+  tools: {internal: true}
+  queries: {internal: true}
+  cache: {internal: true}
+  internet: {}
+  provider: {}
 
 volumes:
   chat-data:
   pdf-reader:
+  certificates:
+
+configs:
+  caddyfile:
+    content: |
+      {
+          admin off
+          auto_https disable_redirects
+          skip_install_trust
+      }
+
+      https://localhost:8443 {
+          tls internal
+          reverse_proxy chat:8183 {
+              flush_interval -1
+          }
+      }
+
+secrets:
+  api-key: {file: "${STATE_DIR:?use up.sh}/model-key"}
+  chat-login: {file: "${STATE_DIR:?use up.sh}/${CHAT_AUTH_FILE:-owner}"}
+  search-key: {file: "${STATE_DIR:?use up.sh}/search-key"}
+  connections: {file: "${STATE_DIR:?use up.sh}/connections.json"}

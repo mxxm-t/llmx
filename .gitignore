@@ -35,5 +35,5 @@ hf-8b-review/
 /build-dashboard-review/
 /scratch/chat-ui-browser/
 
-# The key docker/compose.yaml reads; a secret, never committed
+# The key the earlier plain docker/compose.yaml read; a secret, never committed
 /docker/api-key

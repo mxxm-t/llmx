@@ -11,7 +11,7 @@ def companion_only(before, after):
         return False
     paths = diff.stdout[:-1].split(b"\0")
     docs = {b"CHANGELOG.md", b"docs/STATUS.md", b"docs/TESTS.md"}
-    companion = (b"tools/chat_ui/", b"docker/owner/")
+    companion = (b"tools/chat_ui/", b"docker/deploy/", b"docker/compose.yaml", b"docker/compose.build.yaml", b"docker/up.sh", b"docker/README.md")
     return (any(path.startswith(companion) for path in paths)
             and all(path.startswith(companion) or path in docs for path in paths))
 

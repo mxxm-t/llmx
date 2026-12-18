@@ -198,6 +198,14 @@
   The Q8_0 cannot run on a CPU container under 26 GB, since the CPU keeps the stacked experts in host memory, so the real-model check runs on the cards.
   The file reference takes about 30 minutes a 98-token prompt on 8 threads; the HF chat template opens a thinking block by default, so the first token is the thinking text's.
 
+## Stage device time on ROCm and CUDA (2026-12-18, branch fix/timing-stage-rocm on main 93a4a11c5, issue 1742)
+
+- **Goal:** `serve --timing` gives each stage's device time on ROCm, where `stage_idle_share` read [1, 1, 1, 1] and `device_bound_rows_per_s` 0 on a 4-MI50 layer split, so a layer split's stage time per token can be measured (issue 1732).
+- **Done:** the GPU core's `device_ms` gives the busy time (`busy_ms`) of the submissions since its last reading, the first reading starting the count; once read, a ticket's record keeps the busy time of the oldest ticket whose events are still whole (`fold`), so a reading over more than `kEvents` tickets counts them all. The failing test (`backend-rocm` busy times) comes first.
+- **Measured:** `llmx-backend-rocm-test handoffs` on two MI50s fails at the test commit (`device_ms` reads -1.000 ms) and passes with the fix (0.690 ms for a submission busy 0.690 ms; 360.3 ms over 2048 one-copy submissions in 360.7 ms of wall time).
+- **Left:** the `--timing` serve witness on the 4-MI50 split (issue 1732 runs it), and the landing gates.
+- **Gotchas:** a server's `--timing` still opens its backends for diagnostics, which launch ROCm kernels one at a time behind a gate, so its stage times are those of that slower run (docs/src/backends-gpu.md).
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

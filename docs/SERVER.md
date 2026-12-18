@@ -255,6 +255,7 @@ Layer split phase 3's step 4 takes the copy out and shares the rest: each row is
 The host also spends the recording of each pass, 0.7 milliseconds at one sequence and 1.7 at eight on Qwen3-0.6B-Q8_0 and 2.6 to 5.2 at one to 32 on the 8B, which no second pass of the same requests hides; only a recorded pass replayed with new inputs would, and that is a backend change noted in STATUS, not a scheduler one.
 
 `serve --timing` times the rounds for `/v1/health` over devices made to time their work, each dispatch between two timestamps (Protocol below): the round's period and the thread's time in it, recording, relaying (the uploads that carry a residual into its next stage), sampling, forming passes, the drafters' chains as completed work (`drafting_ms`) and the verifies' retracts (`settling_ms`), apart from where it was held, on the source's ticket in `receive`, on staging, on a free command slot and on the logits; each stage's idle share; and the device-bound rate, the rows the passes carried over the busiest stage's device time.
+A stage's device time is its kernels' timestamps on Vulkan and its submissions' busy time (`Backend::device_ms`) on ROCm and CUDA, read every 32 rounds on the stage's thread after its queue drains.
 A stage on a device is timed by its timestamps, read every 32 rounds, which waits for the device's queue, and a stage on the host by the thread's own time in it.
 The timestamps and those readings slow serving, so throughput is read from a server without `--timing`, and the timed figures from one with it on the same load.
 

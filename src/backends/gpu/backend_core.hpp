@@ -1192,6 +1192,7 @@ public:
             while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
         }
         if (!started_) start();
+        fold(t);
         Api::check(Api::event_record(events_[i], stream_), "event_record");
         packets_ += 2;   // with its start
         beside_slot_[i] = false;
@@ -1209,6 +1210,21 @@ public:
         for (Ring* r : {&args_, &stage_}) r->tag(t);
         return t;
     }
+    // Ticket t's busy time added to `sum`, none for a ticket of the beside stream; false where its events give no time.
+    bool add_busy(Ticket t, double& sum) {
+        if (beside_slot_[t % kEvents]) return true;
+        float ms = 0;
+        const typename Api::Event from = chained_[t % kEvents] ? events_[(t - 1) % kEvents] : starts_[t % kEvents];
+        if (Api::event_elapsed(&ms, from, events_[t % kEvents]) != Api::kSuccess) return false;
+        sum += ms;
+        return true;
+    }
+    // Before ticket t takes its event slot, device_ms's count keeps the busy time of the oldest ticket whose events are still whole, t - kEvents + 1, whose start the slot's end event may be.
+    void fold(Ticket t) {
+        if (!reading_ || t < kEvents || t - kEvents + 1 <= read_ || beside_slot_[(t + 1) % kEvents]) return;
+        wait(t - kEvents + 1);
+        add_busy(t - kEvents + 1, folded_ms_);
+    }
     // The open submission's start: with no wait before it and its device still running the previous ticket, it starts as that one ends, so that one's event times it (docs/src/backends-gpu.md).
     void start() {
         const Ticket t = tickets_.last() + 1;
@@ -1219,14 +1235,20 @@ public:
     double busy_ms(Ticket a, Ticket b) override {
         if (a > b || b > tickets_.last() || a + kEvents <= tickets_.last()) return -1.0;
         double sum = 0;
-        for (Ticket t = a + 1; t <= b; ++t) {
-            if (beside_slot_[t % kEvents]) continue;
-            float ms = 0;
-            const typename Api::Event from = chained_[t % kEvents] ? events_[(t - 1) % kEvents] : starts_[t % kEvents];
-            if (Api::event_elapsed(&ms, from, events_[t % kEvents]) != Api::kSuccess) return -1.0;
-            sum += ms;
-        }
+        for (Ticket t = a + 1; t <= b; ++t)
+            if (!add_busy(t, sum)) return -1.0;
         return sum;
+    }
+    // The busy time (busy_ms) of the submissions recorded since the last reading, waiting for them; the first reading starts the count and gives 0.
+    double device_ms() override {
+        sync();
+        const Ticket last = tickets_.last();
+        double ms = 0;
+        if (reading_) ms = folded_ms_ + std::max(0.0, busy_ms(std::max(read_, last >= kEvents ? last - kEvents + 1 : Ticket{0}), last));
+        reading_ = true;
+        read_ = last;
+        folded_ms_ = 0;
+        return ms;
     }
     Ticket last_ticket() const noexcept override { return tickets_.last(); }
     HostTimes host_times() const override {
@@ -1355,6 +1377,7 @@ public:
             slot_ticket_[i].store(0, std::memory_order_seq_cst);
             while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
         }
+        fold(t);
         Api::check(Api::event_record(events_[i], host_stream_), "event_record");
         beside_slot_[i] = true;
         ring_seq_[i].store(beside_ring_->last, std::memory_order_relaxed);
@@ -8997,6 +9020,9 @@ private:
     bool started_ = false;   // the open ticket's start event is recorded
     bool waited_ = false;    // the open ticket waits on another device before its first operation
     std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)
+    bool reading_ = false;   // device_ms has been read, so record keeps the busy time of tickets whose events it reuses (fold)
+    Ticket read_ = 0;   // the last ticket device_ms counted
+    double folded_ms_ = 0;   // the busy time fold kept since that reading
     static constexpr size_t kFirstChunk = 32;
     bool beside_asked_ = false;   // asked_ of the main submission open across a beside window
     bool asked_ = false;   // the open submission asked at kFirstChunk held whether its device had nothing running

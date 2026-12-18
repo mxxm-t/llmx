@@ -13,6 +13,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "core/checked.hpp"
+#include "quant/model_formats.hpp"
 #include "quant/types.hpp"
 
 // Backends own storage and parallelize primitive ops; models use buffer handles and own multi-device placement.
@@ -44,16 +46,8 @@ inline void span(const Buffer& b, size_t off, size_t bytes) {
 }
 
 // Size arithmetic for storage and operands: a product or sum that would wrap throws instead.
-inline size_t size_mul(size_t a, size_t b) {
-    if (a && b > std::numeric_limits<size_t>::max() / a)
-        throw std::runtime_error("backend: size overflows");
-    return a * b;
-}
-inline size_t size_add(size_t a, size_t b) {
-    if (b > std::numeric_limits<size_t>::max() - a)
-        throw std::runtime_error("backend: size overflows");
-    return a + b;
-}
+inline size_t size_mul(size_t a, size_t b) { return size_t(core::checked_mul(a, b, "backend: size overflows")); }
+inline size_t size_add(size_t a, size_t b) { return size_t(core::checked_add(a, b, "backend: size overflows")); }
 
 // device memory may be unreachable from the host; host_visible permits host_ptr() access after retirement, and host_coherent is host memory the device and the host read while the other writes (the expert ring's).
 // host is plain process memory read through host_ptr() after retirement, which a GPU backend moves through a pinned ring of its own and never pins (docs/src/backends-gpu.md, Plain host memory); all use the same storage on a host backend.
@@ -534,8 +528,14 @@ inline size_t attention_terms_rows(const AttentionTerms& terms, const KVView* vi
 // A reader of stored rows takes f32 for rows held as F32 values and a format for rows held as its packed blocks (the cache type native).
 enum class ModelFormat : uint8_t { fp8_power, fp4_power, fp4_e4m3, f32 };
 // Values a block of the format holds and the bytes it packs into, one value of four bytes for f32.
-inline size_t format_block_values(ModelFormat f) { return f == ModelFormat::fp4_e4m3 ? 16 : f == ModelFormat::f32 ? 1 : 32; }
-inline size_t format_block_bytes(ModelFormat f) { return f == ModelFormat::fp8_power ? 33 : f == ModelFormat::fp4_power ? 17 : f == ModelFormat::fp4_e4m3 ? 9 : 4; }
+inline size_t format_block_values(ModelFormat f) {
+    namespace mf = quant::model_formats;
+    return f == ModelFormat::fp8_power ? mf::FP8_POWER_VALUES : f == ModelFormat::fp4_power ? mf::FP4_POWER_VALUES : f == ModelFormat::fp4_e4m3 ? mf::FP4_E4M3_VALUES : 1;
+}
+inline size_t format_block_bytes(ModelFormat f) {
+    namespace mf = quant::model_formats;
+    return f == ModelFormat::fp8_power ? mf::FP8_POWER_BYTES : f == ModelFormat::fp4_power ? mf::FP4_POWER_BYTES : f == ModelFormat::fp4_e4m3 ? mf::FP4_E4M3_BYTES : 4;
+}
 // The 32-bit words a row of `n` values takes in the format: its whole blocks' bytes, then zero bytes to the next word.
 inline size_t format_words(ModelFormat f, size_t n) {
     const size_t blocks = n / format_block_values(f);

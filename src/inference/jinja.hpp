@@ -53,10 +53,7 @@ inline uint32_t decode_at(const std::string& s, size_t i, size_t& len) {
     const auto c = static_cast<unsigned char>(s[i]);
     len = utf8::valid_length(s, i);
     if (len == 0) { len = 1; return 0xDC00u | c; }
-    if (len == 1) return c;
-    uint32_t cp = c & (len == 2 ? 0x1Fu : len == 3 ? 0x0Fu : 0x07u);
-    for (size_t n = 1; n < len; ++n) cp = (cp << 6) | (static_cast<unsigned char>(s[i + n]) & 0x3Fu);
-    return cp;
+    return utf8::decode(s, i, len);
 }
 
 // Where each character of s starts, then s.size(): character k is the bytes from at[k] to at[k + 1].

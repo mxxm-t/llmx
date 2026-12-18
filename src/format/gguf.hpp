@@ -17,6 +17,7 @@
 #include <map>
 #include <unordered_set>
 
+#include "core/checked.hpp"
 #include "format/format.hpp"
 #include "format/mapped_file.hpp"
 #include "format/output_file.hpp"
@@ -39,17 +40,8 @@ constexpr uint32_t VERSION   = 3;
 constexpr size_t   ALIGNMENT = 32;
 constexpr unsigned MAX_ARRAY_DEPTH = 256;
 
-inline uint64_t checked_add(uint64_t a, uint64_t b) {
-    if (b > std::numeric_limits<uint64_t>::max() - a)
-        throw std::runtime_error("GGUF size addition overflow");
-    return a + b;
-}
-
-inline uint64_t checked_multiply(uint64_t a, uint64_t b) {
-    if (a && b > std::numeric_limits<uint64_t>::max() / a)
-        throw std::runtime_error("GGUF size multiplication overflow");
-    return a * b;
-}
+inline uint64_t checked_add(uint64_t a, uint64_t b) { return core::checked_add(a, b, "GGUF size addition overflow"); }
+inline uint64_t checked_multiply(uint64_t a, uint64_t b) { return core::checked_mul(a, b, "GGUF size multiplication overflow"); }
 
 inline uint64_t aligned_size(uint64_t value, uint64_t alignment) {
     return checked_add(value, (alignment - value % alignment) % alignment);

@@ -385,11 +385,7 @@ public:
         std::vector<CodePoint> t;
         for (size_t i = 0; i < text.size();) {
             size_t len = utf8::valid_length(text, i);
-            uint32_t cp = (unsigned char)text[i];
-            if (len > 1) {
-                cp &= 0x7F >> len;
-                for (size_t k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)text[i + k] & 0x3F);
-            }
+            const uint32_t cp = len ? utf8::decode(text, i, len) : (unsigned char)text[i];
             t.push_back({ cp, (uint32_t)i, len ? unicode_class::of(cp) : (uint8_t)0 });
             i += len ? len : 1;
         }

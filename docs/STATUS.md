@@ -147,6 +147,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward; Flash 9-card ROCm gate (issue 1837), gfx906 speed optimization (issue 1838), replicated-KV tensor split and parallel serve (issue 1836), and Vulkan (issue 1839) follow on separate branches.
 - **Gotchas:** the delta product's decay floor uses a `<` select matching the CPU's `std::max` so a NaN exponent stays NaN; `llmx_clamped_relu_sq` uses device `tanhf` and is checked to a bound against the CPU rather than bit identity; `llmx_gated_delta_product` and `llmx_gated_delta_product_short` park the write-back pointer in VGPR lanes on wave64 targets (`sgpr_spill` 2-3, zero scratch and zero vector spill); enabling `LLMX_DEVICE` in `tests/nemochonk.py` caught GPU `indexer_scores` and `sparse_attention` ignoring `KVView::first` (1.18 error on Flash MTP, fixed to 1.71e-6).
 
+### Load-time helpers from one owner: block sizes, UTF-8 decode, checked sizes (2026-12-19, branch refactor/model-format-sizes on main 522782ac2, issue 1353)
+- **Goal:** the last load-time helpers of structure review issue 1353 written once: DeepSeek-V4.1's storage block sizes, the UTF-8 code point decode and the checked size sum and product.
+- **Done:** `backends/backend.hpp` includes `quant/model_formats.hpp`, and `format_block_values` and `format_block_bytes` return its constants; the CPU's `model_format_qdq` takes its block from `format_block_values`.
+  `utf8::decode` in `core/utf8.hpp` is the one code point decode, which the tokenizer's pretokenizer, the NFC normalizer and the chat template renderer call in place of their own loops.
+  `core::checked_add` and `core::checked_mul` in the new `core/checked.hpp` are the one overflow check of a size sum and product, which the GGUF reader's pair and the backends' `size_add` and `size_mul` call with their own messages.
+  No output byte changes.
+- **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, a tokenizer timing against main, the hosted run. The DFly2 sidecar join of issue 1353 is its own branch.
+- **Gotchas:** none.
+
 ### Jinja renderer in its own header (2026-12-19, branch refactor/jinja-header on main 4d5477dac, issue 1359 split 1)
 - **Goal:** `chat::jj`, 2,800 of `inference/chat.hpp`'s 3,890 lines, in a header of its own, as issue 1359 asks for the template language.
 - **Done:** `src/inference/jinja.hpp` holds `chat::jj` and the template's two errors, `chat::Refused` and `chat::TemplateError`, byte for byte as they were; `chat.hpp` includes it and keeps the chat formats, the reply splits and the conversation renders.

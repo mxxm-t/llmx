@@ -87,14 +87,6 @@ inline void normalize_run(const std::vector<uint32_t>& in, std::string& out) {
     for (uint32_t cp : o) out += utf8::encode(cp);
 }
 
-// The code point of the valid sequence of `n` bytes at s[i].
-inline uint32_t decode(const std::string& s, size_t i, size_t n) {
-    static constexpr unsigned char kLeadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
-    uint32_t cp = static_cast<unsigned char>(s[i]) & kLeadMask[n];
-    for (size_t k = 1; k < n; ++k) cp = cp << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3F);
-    return cp;
-}
-
 // `text` in NFC: each run of valid UTF-8 is normalized and an invalid byte is kept as it is, ending the run before it.
 // Text the quick check passes (every code point quick-check Yes, combining classes in order) is returned unchanged after one scan.
 inline std::string normalize(std::string text) {
@@ -106,7 +98,7 @@ inline std::string normalize(std::string text) {
     for (size_t k = i; k < text.size() && clean;) {
         const size_t n = utf8::valid_length(text, k);
         if (!n) { last = 0; ++k; continue; }
-        const uint32_t cp = decode(text, k, n);
+        const uint32_t cp = utf8::decode(text, k, n);
         const uint8_t c = ccc(cp);
         if ((c && last > c) || (cp >= 0x300 && in_runs(kNotQuick, cp))) clean = false;
         last = c;
@@ -119,7 +111,7 @@ inline std::string normalize(std::string text) {
     for (size_t k = 0; k < text.size();) {
         const size_t n = utf8::valid_length(text, k);
         if (n) {
-            run.push_back(decode(text, k, n));
+            run.push_back(utf8::decode(text, k, n));
             k += n;
             continue;
         }

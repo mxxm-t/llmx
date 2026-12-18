@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 
-// UTF-8 encoding, and the two ways its readers measure a character: from the lead byte alone, or as a validated sequence.
+// UTF-8 encoding and decoding, and the two ways its readers measure a character: from the lead byte alone, or as a validated sequence.
 
 namespace utf8 {
 
@@ -44,6 +44,14 @@ inline size_t valid_length(const std::string& s, size_t i) {
     }
     if (code < minimum || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return 0;
     return count + 1;
+}
+
+// The code point of the valid sequence of `n` bytes, 1 to 4, at s[i], as valid_length measures it.
+inline uint32_t decode(const std::string& s, size_t i, size_t n) {
+    static constexpr unsigned char kLeadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
+    uint32_t cp = static_cast<unsigned char>(s[i]) & kLeadMask[n];
+    for (size_t k = 1; k < n; ++k) cp = cp << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    return cp;
 }
 
 } // namespace utf8

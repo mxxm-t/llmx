@@ -2162,7 +2162,7 @@ public:
 
     void model_format_qdq(Slice x_s, size_t count, ModelFormat format) override {
         if (format == ModelFormat::f32) throw std::runtime_error("backend: f32 is no model format to round to");
-        const size_t block = format == ModelFormat::fp4_e4m3 ? 16 : 32;
+        const size_t block = format_block_values(format);
         if (count % block) throw std::runtime_error("backend: a model format's values are not whole blocks");
         if (!count) return;
         validate_float_slice(x_s, count);

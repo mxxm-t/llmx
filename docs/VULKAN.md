@@ -935,7 +935,7 @@ A routed layer (`qwen3moe`) applies the router matmul, routing, gate and up proj
 `llmx info` gains nothing, and no command lists the devices.
 `--threads` keeps its CPU meaning and does nothing for a Vulkan device unless experts run on the CPU beside it, which the usage text says.
 A Vulkan device chooses its specialized kernels by rows of the kernel plan (`docs/src/backends-vulkan.md`, Kernel plan), so `--kernels generic` runs the generic kernel where a row would have chosen one.
-`--numerics relaxed` takes the matrix unit's routed Q4_K and Q6_K prompt tiles (`docs/PRECISION.md`, section 9b) on a device that has them, such as an R9700, and on any other Vulkan device changes nothing and says so once.
+`--numerics relaxed` takes the matrix unit's routed Q4_K and Q6_K prompt tiles and its 128-wide prompt attention over f16 K and V (`docs/PRECISION.md`, section 9b) on a device that has them, such as an R9700, and on any other Vulkan device changes nothing and says so once.
 
 ## Gates
 

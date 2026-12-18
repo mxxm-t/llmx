@@ -1,5 +1,5 @@
 #version 450
-// Causal GQA for a wide pass on the cooperative-matrix product, the attention_tile build a profile with attention_matrix takes for f16 K and V of 128-wide heads (DeviceProfile::attention_matrix).
+// Causal GQA for a wide pass on the cooperative-matrix product, the attention_tile build a profile with attention_matrix takes for f16 K and V of 128-wide heads under --numerics relaxed (DeviceProfile::attention_matrix).
 // Q and the probabilities enter the products as two f16 parts each against the cache's exact halves, summed in f32; the layout and numerics are in docs/src/backends-vulkan.md.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require

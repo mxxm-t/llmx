@@ -155,6 +155,7 @@ pick | tile_paired | two 32-row tiles a workgroup, each key and value read servi
 pick | heads_grouped | 2, 3 or 4 query heads of one KV head a workgroup, sharing each key and value read
 pick | coop_tile | the Q6_K prompt tile on Vulkan's cooperative-matrix product, inputs rounded to binary16
 pick | routed_coop_tile | the routed Q4_K and Q6_K prompt tiles on Vulkan's cooperative-matrix product, inputs rounded to binary16
+pick | coop_attention | 128-wide prompt attention over f16 K and V on Vulkan's cooperative-matrix product, Q and the probabilities in two binary16 parts
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave

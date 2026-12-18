@@ -1938,6 +1938,16 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   Greedy ids by default at b1fb26398 and kplan/vulkan-attn 9ad9050b2 give identical text on both models there.
   Lands by fast-forward after kplan/vulkan-attn.
 
+## The R9700's default prompt attention takes the exact split tile (2026-12-18, branch fix/r9700-exact-attention on kplan/vulkan-prec, issues 1421 and 1631)
+
+- **Goal:** by default and under `--kernels generic` an R9700 under Vulkan gives the split tile's bits for 128-wide prompt attention over f16 K and V, and the matrix tile `attention_tile_mma`, whose sums are of another order, runs under `--numerics relaxed` alone (issue 1421); the paired tile it then runs by default stops spilling on the R9700 (issue 1631).
+- **Done:** layer backends, owner the Vulkan plan table `kAttentionRows` in `vulkan_backend.cpp` and `wide_attention` in `vulkan_attention.hpp`.
+  `attention_tile:0` is the matrix build, a `Tier::order` row with the pick `coop_attention`, the need `kMatrixAttention` (a device with the matrix product whose profile sets `attention_matrix`) and `Budget::by_hand` (the R9700 measurement in `docs/PRECISION.md`), taking a 128-wide f16/f16 call without `kInt8` at any size; the paired rows move to `attention_tile:1` to `:4`, and `kNoMatrixAttention` goes, so `:4` pairs f16/f16 prompts on the R9700 too.
+  `wide_attention` asks the table once with the call's sides, `kFills` and `kInt8`, so no default or generic path on any device takes the matrix tile (read); `backend-vulkan`'s `check_matrix_attention` holds it.
+- **Measured on the R9700 (2026-12-18):** `backend-vulkan --device 1` fails at the test commit on the plan's paired rows and passes with PR 1551 on top, whose block holds the timing and the compiled-code reading.
+- **Left:** the R9700 HF and long-context checks of the exact default; the branch lands with PR 1551 after PR 1481.
+- **Gotchas:** a matrix tile with the split tile's bits is not possible on gfx1201 (no F32 matrix input, the hardware's own sum order; issue 1421), so the exact default is the split tile.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

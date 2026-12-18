@@ -553,7 +553,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | held_push_members | 0 (3 / -) | sums: push pays only when the hop overlaps enough product | push lost at two members; agrees |
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
 | prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
-| attention_matrix | false (R9700 AMD true) | the matrix unit: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
+| attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
 
 ### Numbers DeviceCaps lacks
 

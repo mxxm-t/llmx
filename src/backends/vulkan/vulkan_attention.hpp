@@ -312,20 +312,21 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
     size_t longest = 0;
     for (const Placed& pv : views) longest = std::max(longest, size_add(pv.view->length, pv.view->nq));
     const VulkanKVStorage& s = storage_of(views.front().view->storage);
-    // The matrix build serves 128-wide heads over f16 K and V whose output no integer-dot tile reads next (DeviceProfile::attention_matrix).
-    const bool matrix = dev_->profile.attention_matrix && dev_->caps.matrix_f16 && head_dim == 128 && !quant && s.k_type() == KVType::f16 && s.v_type() == KVType::f16;
-    const KernelId kernel = matrix ? K_ATTENTION_TILE_MMA : head_dim == 256 ? kv_variant(K_ATTENTION_TILE_D256, K_ATTENTION_TILE_D256_K16, s)
-                                            : kv_variant(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, s);
-    // The matrix build never splits a history, so no row's sums depend on the other rows of its call, and it always takes 64 rows a workgroup.
-    const size_t nsplit = matrix ? 1 : (longest + part - 1) / part;
+    const size_t split = (longest + part - 1) / part;
     size_t pairs = 0;
     for (const Placed& pv : views) pairs += (pv.view->nq + kAttentionTileRows - 1) / kAttentionTileRows;
     // Two rows a lane, a workgroup of two 32-row tiles, once the paired workgroups of every part still give every compute unit one (kFills); below that the call is too small to fill the device and halving its workgroups slows it.
     // The paired build is the plan's attention_tile row, so --kernels generic never pairs; a row's bits are the same either way (shaders/attention_tile.comp).
-    const bool fills = size_mul(pairs * (size_t)n_head, nsplit) >= dev_->caps.compute_units;
-    const gpu_plan::RuleId paired = matrix ? 0 : took(gpu_plan::Op::attention_tile, kAttentionRows, {{side_type(s.k_type()), side_type(s.v_type()), kAnyT}, 1, (unsigned long long)head_dim, 1, 1, fills ? gpu_plan::kFills : 0u});
-    const bool pair = matrix || paired;
-    const Ruled ruled(*this, paired ? paired : rule_);
+    const bool fills = size_mul(pairs * (size_t)n_head, split) >= dev_->caps.compute_units;
+    // attention_tile:0, the matrix build of another order, is live under --numerics relaxed alone and takes 128-wide heads over f16 K and V whose output no integer-dot tile reads next (kInt8).
+    const gpu_plan::RuleId rule = took(gpu_plan::Op::attention_tile, kAttentionRows, {{side_type(s.k_type()), side_type(s.v_type()), kAnyT}, 1, (unsigned long long)head_dim, 1, 1, (fills ? gpu_plan::kFills : 0u) | (quant ? gpu_plan::kInt8 : 0u)});
+    const bool matrix = rule == gpu_plan::RuleId((size_t)gpu_plan::Op::attention_tile * gpu_plan::kRuleRows + 1);
+    const KernelId kernel = matrix ? K_ATTENTION_TILE_MMA : head_dim == 256 ? kv_variant(K_ATTENTION_TILE_D256, K_ATTENTION_TILE_D256_K16, s)
+                                            : kv_variant(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, s);
+    // The matrix build never splits a history, so no row's sums depend on the other rows of its call, and it always takes 64 rows a workgroup.
+    const size_t nsplit = matrix ? 1 : split;
+    const bool paired = rule && !matrix, pair = rule != 0;
+    const Ruled ruled(*this, rule ? rule : rule_);
     const size_t wg_rows = pair ? kAttentionTileRows : kAttentionTileRowsOne;
     struct { uint32_t n_head, n_head_kv, bt; float scale; uint32_t quant, rows, major, chunk, nsplit, wg0; }
         tc{(uint32_t)n_head, (uint32_t)n_head_kv, u32(kVkBlockTokens), scale, quant ? 1u : 0u, u32(rows), major, u32(part), 1u, 0u};

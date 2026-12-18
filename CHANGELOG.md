@@ -82,6 +82,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `matrix-paths` counts the Vulkan routed steps that could not take the fused step under `fallbacks`, by reason ([matrix-paths](docs/CLI.md)).
 - `--kernels generic` also turns off Vulkan's paired prompt attention tile and grouped decode heads ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
 - `matrix-paths` names the R9700's `--numerics relaxed` matrix tiles as kernel plan rows ([kernel plan](docs/src/backends-vulkan.md#kernel-plan)).
+- R9700 Vulkan prompt attention is exact by default; `--numerics relaxed` keeps the matrix unit ([precision](docs/PRECISION.md)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).

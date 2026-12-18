@@ -150,7 +150,7 @@ struct DeviceProfile {
     bool prefer_matrix = false;
     // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
     bool exact_forms = false;
-    bool attention_matrix = false;   // the prompt attention of 128-wide heads over f16 K and V takes the cooperative-matrix build (shaders/attention_tile_mma.comp) where the device has the matrix product
+    bool attention_matrix = false;   // under --numerics relaxed the prompt attention of 128-wide heads over f16 K and V takes the cooperative-matrix build (shaders/attention_tile_mma.comp) where the device has the matrix product
 };
 
 // A device and driver the profile was tuned on, with the numbers measured there: the table to extend when bringing up hardware, with the sweeps in docs/VULKAN.md.

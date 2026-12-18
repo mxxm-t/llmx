@@ -2559,6 +2559,96 @@ void set_tile(Backend& g) {
         if (gfx906) require(lt8_took > 0 && mixed_took > 0, "the gfx906 lt8 tile ran in no cell, or no mixed group took a set tile");
     }
     if (gfx906) require(took > 0 && routed > 0 && ruled > 0, "the gfx906 tile ran " + std::to_string(took) + " cells, " + std::to_string(routed) + " split cells and " + std::to_string(ruled) + " ruled cells ran generic");
+    // Repacked Q8_0 tile copies (kCopyQ8T): bit-exact against file rows on generic and default paths, running llmx_q8_0_tile8_gfx906 at 64+ rows on gfx906 and splitting mixed groups.
+    size_t q8_took = 0, q8_mixed = 0;
+    {
+        const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+        const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
+        const size_t nins[2] = {2048, 288}, nouts[2] = {2048, 512};
+        g.set_run_dtype(Dtype::int8, true);
+        std::shared_ptr<Buffer> raw[2], rep[2];
+        for (int i = 0; i < 2; ++i) {
+            const std::vector<uint8_t> w = typed_matrix(q8, nins[i], nouts[i], uint32_t(31 + i));
+            raw[i] = g.adopt(w.data(), w.size());
+            rep[i] = g.alloc(w.size());
+            g.write(*rep[i], 0, w.data(), w.size());
+            require(g.repack_matrix({q8, {rep[i].get(), 0}}, nins[i], nouts[i]) == gfx906, "Q8_0 matrix repacks on gfx906 alone");
+        }
+        for (size_t rows : {size_t(16), size_t(64), size_t(512), size_t(751), size_t(1024)}) {
+            const RowRun rr{rows, rows};
+            for (int i = 0; i < 2; ++i) {
+                const std::vector<float> x = row_classes::values(nins[i] * rows, uint32_t(rows * 7 + i));
+                auto xb = g.adopt(x.data(), x.size() * 4);
+                const std::vector<float> y0 = row_classes::values(nouts[i] * rows, uint32_t(rows * 11 + i));
+                auto yb = g.alloc(nouts[i] * rows * 4);
+                for (int add : {0, 1}) {
+                    const std::string cell = "q8 repacked " + std::to_string(nouts[i]) + "x" + std::to_string(nins[i]) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
+                    const auto run = [&](const std::shared_ptr<Buffer>& wb, bool set) {
+                        g.write(*yb, 0, y0.data(), y0.size() * 4);
+                        g.generic_kernels(!set);
+                        rocm_take_launches(g);
+                        if (add) g.matmul_add({q8, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nins[i], nouts[i], rows, {&rr, 1}, Dtype::int8);
+                        else g.matmul({q8, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nins[i], nouts[i], rows, {&rr, 1}, Dtype::int8);
+                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        g.generic_kernels(false);
+                        return std::make_pair(read(g, *yb, nouts[i] * rows), l);
+                    };
+                    const auto [base, bl] = run(raw[i], false);
+                    const auto [gen, gl] = run(rep[i], false);
+                    const auto [got, tl] = run(rep[i], true);
+                    require(std::memcmp(base.data(), gen.data(), base.size() * 4) == 0, cell + ": generic path over repacked Q8_0 gives file rows' bits");
+                    require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": default path over repacked Q8_0 gives file rows' bits");
+                    require(!count(gl, "llmx_q8_0_tile8_gfx906"), cell + ": generic set never runs llmx_q8_0_tile8_gfx906");
+                    const bool ran = count(tl, "llmx_q8_0_tile8_gfx906") > 0;
+                    const bool split = count(gl, "llmx_tile_reduce") > 0;
+                    if (rows < 64 || split || !gfx906) require(!ran, cell + ": runs generic Q8_0 tile");
+                    else {
+                        require(ran && !count(tl, "llmx_q8_0_tile8") && !count(tl, "llmx_q8_0_tile8_tall"), cell + ": default takes llmx_q8_0_tile8_gfx906");
+                        ++q8_took;
+                    }
+                }
+            }
+            if (rows < 64) continue;
+            // Mixed group of one repacked and one un-repacked Q8_0 matrix on the same input (2048 wide).
+            const std::vector<uint8_t> w1 = typed_matrix(q8, nins[0], nouts[0], 41);
+            auto raw1 = g.adopt(w1.data(), w1.size());
+            const std::vector<float> x = row_classes::values(nins[0] * rows, uint32_t(rows * 13 + 3));
+            auto xb = g.adopt(x.data(), x.size() * 4);
+            std::shared_ptr<Buffer> y[2] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[0] * rows * 4)};
+            const std::string cell = "q8 mixed group rows " + std::to_string(rows);
+            const auto run = [&](const std::shared_ptr<Buffer>& w0, bool set) {
+                g.generic_kernels(!set);
+                rocm_take_launches(g);
+                g.matmul_group({{{q8, {w0.get(), 0}}, {y[0].get(), 0}, nouts[0]}, {{q8, {raw1.get(), 0}}, {y[1].get(), 0}, nouts[0]}}, {xb.get(), 0}, nins[0], rows, {&rr, 1}, Dtype::int8);
+                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                g.generic_kernels(false);
+                return std::make_tuple(read(g, *y[0], nouts[0] * rows), read(g, *y[1], nouts[0] * rows), l);
+            };
+            const auto [b0, b1, bl] = run(raw[0], false);
+            const auto [g0, g1, gl] = run(rep[0], false);
+            const auto [t0, t1, tl] = run(rep[0], true);
+            require(std::memcmp(b0.data(), g0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), g1.data(), b1.size() * 4) == 0, cell + ": generic group gives file rows' bits");
+            require(std::memcmp(b0.data(), t0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), t1.data(), b1.size() * 4) == 0, cell + ": default mixed group gives file rows' bits");
+            if (gfx906 && !count(gl, "llmx_tile_reduce")) {
+                require(count(tl, "llmx_q8_0_tile8_gfx906") == 1 && count(tl, "llmx_q8_0_tile8") + count(tl, "llmx_q8_0_tile8_tall") >= 1, cell + ": mixed group splits repacked onto llmx_q8_0_tile8_gfx906 and raw onto generic");
+                ++q8_mixed;
+            }
+        }
+        // Per-tensor repack budget (Backend::set_repack_budget): fits one matrix and skips the next cleanly with generic bits.
+        if (gfx906) {
+            const std::vector<uint8_t> wa = typed_matrix(q8, nins[1], nouts[1], 71), wb = typed_matrix(q8, nins[1], nouts[1], 72);
+            auto ba = g.alloc(wa.size()), bb = g.alloc(wb.size());
+            g.write(*ba, 0, wa.data(), wa.size());
+            g.write(*bb, 0, wb.data(), wb.size());
+            g.set_repack_budget(g.allocation_bytes(wa.size()));
+            require(g.repack_matrix({q8, {ba.get(), 0}}, nins[1], nouts[1]), "first Q8_0 matrix fits inside per-tensor repack budget");
+            require(!g.repack_matrix({q8, {bb.get(), 0}}, nins[1], nouts[1]), "second Q8_0 matrix exceeds per-tensor repack budget and keeps generic layout");
+            g.set_repack_budget(SIZE_MAX);
+        }
+        g.set_run_dtype(Dtype::f16, true);
+        if (gfx906) require(q8_took > 0 && q8_mixed > 0, "llmx_q8_0_tile8_gfx906 ran " + std::to_string(q8_took) + " cells and " + std::to_string(q8_mixed) + " mixed splits");
+        std::cout << "gfx906 set Q8_0 tile: " << q8_took << " repacked cells, " << q8_mixed << " mixed-group splits" << (gfx906 ? "\n" : " (not gfx906: generic only)\n");
+    }
     std::cout << "gfx906 set Q4_K tile: " << took << " cells on the gfx906 set, " << routed << " split cells generic, " << ruled << " cells generic by hand_tile, " << lt8_took << " repacked cells on the lt8 tile, " << mixed_took << " mixed-group calls on the set's tiles" << (gfx906 ? "\n" : " (not gfx906: generic only)\n");
 }
 

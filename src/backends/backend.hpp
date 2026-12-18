@@ -1071,6 +1071,8 @@ public:
     // The dtype a run's products take on this backend, given before its fit and its build, so a copy only that dtype reads is counted and made for that run alone, and not at all without `copies`.
     // Returns whether the backend counts and makes such copies under these settings, none by default.
     virtual bool set_run_dtype(Dtype dtype, bool copies) { (void)dtype; (void)copies; return false; }
+    // Maximum extra device bytes repacks and side copies may take beyond file rows, from leftover memory after the generic fit (SIZE_MAX for unbounded).
+    virtual void set_repack_budget(size_t bytes) { (void)bytes; }
 
     // Host memory the backend holds for its own use, such as staging for uploads, which counts against the host rather than against memory_available().
     virtual size_t host_resident() const { return 0; }

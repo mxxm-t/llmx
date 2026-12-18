@@ -822,6 +822,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         }
         case Op::repack: {
             if (t == quant::GGML_TYPE_F32) return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true);
+            if (t == quant::GGML_TYPE_Q8_0) return product(g, t, nin, rows, 64, 64, Dtype::int8, true);
             // Each reader of the records: one to sixteen columns and a prompt, each on a matrix of its own marked as a load marks it.
             Floats all;
             for (const size_t cols : {1, 2, 4, 8, 16, 64}) append(all, product(g, t, nin, rows, cols, cols == 64 ? cols : 1, Dtype::int8, true));

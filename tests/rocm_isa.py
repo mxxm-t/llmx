@@ -125,7 +125,10 @@ SET_LT8 = "llmx_q4_kt_tile8_gfx906"
 SET_LT8_META = dict(SET_META, **{".vgpr_count": "75"})
 SET_LT8_CODE = dict(SET_CODE, **{"global_load_dword": 30, "v_cvt_f32_ubyte": 16})
 # The fast paths' assembled kernels, each read from its bundle and held to its metadata and instructions; a row naming one without them fails here.
-HELD_AS = {TILE: ("tile256.hipfb", TILE_META, TILE_CODE), SET_TILE: ("gfx906set.hipfb", SET_META, SET_CODE), SET_LT8: ("gfx906set.hipfb", SET_LT8_META, SET_LT8_CODE)}
+SET_Q8 = "llmx_q8_0_tile8_gfx906"
+SET_Q8_META = {".vgpr_count": "82", ".sgpr_count": "100", ".group_segment_fixed_size": "0", ".kernarg_segment_size": "60", ".max_flat_workgroup_size": "1024"}
+SET_Q8_CODE = {"v_dot4_i32_i8": 512, "v_fmac_f32": 64, "v_add_f32": 32, "global_load_dword": 44, "global_load_ushort": 6, "global_store_dword": 64, "s_waitcnt": 27, "ds_": 0, "scratch_": 0, "buffer_": 0, "s_endpgm": 2}
+HELD_AS = {TILE: ("tile256.hipfb", TILE_META, TILE_CODE), SET_TILE: ("gfx906set.hipfb", SET_META, SET_CODE), SET_LT8: ("gfx906set.hipfb", SET_LT8_META, SET_LT8_CODE), SET_Q8: ("gfx906set.hipfb", SET_Q8_META, SET_Q8_CODE)}
 ASSEMBLED = [(HELD_AS[k][0], k, HELD_AS[k][1], HELD_AS[k][2]) for k in fast_path_kernels("assembled")]
 REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
 WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")

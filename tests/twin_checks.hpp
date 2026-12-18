@@ -73,7 +73,7 @@ inline const std::vector<FastPath>& fast_paths() {
     constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
     constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
     constexpr uint32_t WS = gpu_plan::kWholeSum;
-    constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
+    constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16, CQ8 = gpu_plan::kCopyQ8T;
     const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint32_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
     };
@@ -98,8 +98,10 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 15, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 15, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2049, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 64, 1, I8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, I8, LT8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 6, {c(Q4K, A, A, 2048, 2048, 8192), c(Q4K, A, A, 16, 256, 64), c(Q4K, A, A, 1, 256, 64, 3)}, {c(Q4K, A, A, 2048, 2048, 8192, 1, I8), c(Q8, A, A, 2048, 2048, 8192)}, "llmx_q4_k_tile16_mat", ""},
+        {Op::prompt_tile, 7, {c(Q8, A, A, 64, 256, 128, 1, I8, CQ8), c(Q8, A, A, 512, 2048, 2048, 2, I8, CQ8)}, {c(Q8, A, A, 63, 256, 128, 1, I8, CQ8), c(Q8, A, A, 64, 224, 128, 1, I8, CQ8), c(Q8, A, A, 64, 256, 127, 1, I8, CQ8), c(Q8, A, A, 64, 256, 128, 1, I8)}, "llmx_q8_0_tile8_gfx906", "assembled"},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 4096, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
         {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
+        {Op::repack, 2, {c(Q8, A, A, 128, 256, 1, 1, I8, CQ8), c(Q8, A, A, 2048, 2048, 1, 1, I8, CQ8)}, {c(Q8, A, A, 64, 256, 1, 1, I8, CQ8), c(Q8, A, A, 192, 256, 1, 1, I8, CQ8), c(Q8, A, A, 128, 224, 1, 1, I8, CQ8), c(Q8, A, A, 128, 256, 1, 1, 0, CQ8)}, "", ""},
         {Op::moe_route, 0, {c(F32, F32, A, 1, 2048, 256, 1, 0, CB)}, {c(F32, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_route, 1, {c(F32, F32, A, 1, 2048, 256)}, {c(F32, F32, A, 2, 2048, 256), c(F32, F32, A, 1, 2048, 255), c(BF16, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_up, 0, {c(Q8, Q8, Q8, 1, 2048, 512, 1, I8)}, {c(Q8, Q8, Q8, 1, 2048, 512), c(Q8, Q8, Q8, 1, 4096, 512, 1, I8), c(Q8, Q8, Q4K, 1, 2048, 512, 1, I8)}, "", ""},

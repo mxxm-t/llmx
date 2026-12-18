@@ -115,6 +115,7 @@ struct ModelOptions {
     backend::Dtype dtype = backend::Dtype::f16;
     std::vector<backend::Dtype> device_dtypes; // empty applies dtype to every device
     bool copies = true;   // whether backends make the product copies their dtype reads (Backend::set_run_dtype); placement clears it where they do not fit
+    std::vector<size_t> repack_budgets;   // per-device cap on extra repack/copy bytes beyond file rows (empty = unbounded)
     // The whole KV budget backed as the model is made rather than as passes write it, so no pass grows the cache (the budget every placement fits, fitted_kv in model/place.hpp).
     bool kv_backed = false;
     // A chat template that replaces the one the model file carries, which infer::load_model alone reads (chat::replace_template); empty keeps the file's.

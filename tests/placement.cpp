@@ -2161,6 +2161,93 @@ void product_copies_fitted() {
     checked += 5;
 }
 
+// No load-time repack or side copy may shrink pass rows or auto KV relative to the generic layout; when whole-model repacks do not fit beside it, only the leftover room per device is granted.
+void repack_never_shrinks_pass_or_cache() {
+    struct RepackChunkDevice : SizedDevice {
+        size_t copy_bytes = 0, budget = SIZE_MAX, used = 0, packed = 0;
+        bool may_copy = false;
+        size_t prompt_rows(size_t, size_t) const override { return 2048; }
+        size_t prompt_rows_most(size_t, size_t) const override { return 8192; }
+        bool set_run_dtype(backend::Dtype, bool copies) override {
+            may_copy = copies;
+            return copies && copy_bytes;
+        }
+        void set_repack_budget(size_t bytes) override { budget = bytes, used = 0; }
+        size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
+        bool repack_matrix(backend::WeightView, size_t, size_t) override {
+            if (!may_copy || !copy_bytes) return false;
+            if (budget != SIZE_MAX && used + copy_bytes > budget) return false;
+            used += copy_bytes;
+            ++packed;
+            return true;
+        }
+    };
+    const gguf::GGUFModel file = infer::synthetic_model({2, 64, 128, 4, 2, 16, 64, 11u});
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    struct MarkedArch final : infer::Architecture {
+        std::shared_ptr<const infer::Architecture> base;
+        explicit MarkedArch(std::shared_ptr<const infer::Architecture> b) : base(std::move(b)) {}
+        infer::ModelPlan plan(const infer::TensorIndex& w) const override {
+            infer::ModelPlan p = base->plan(w);
+            for (infer::LayerPlan& l : p.layers)
+                for (infer::Role& r : l.roles)
+                    if (r.kind == infer::RoleKind::matrix) r.repack = true;
+            return p;
+        }
+        void fill_tables(std::vector<std::vector<float>>& t, const std::vector<infer::TensorView>& s) const override { base->fill_tables(t, s); }
+        const infer::rope::Policy& rope_policy() const override { return base->rope_policy(); }
+        void embed(const infer::Step& s, const uint32_t* ids) const override { base->embed(s, ids); }
+        void pass_values(const infer::Step& s) const override { base->pass_values(s); }
+        void mixer(const infer::Step& s) const override { base->mixer(s); }
+        void ffn(const infer::Step& s) const override { base->ffn(s); }
+        void head(const infer::HeadStep& s) const override { base->head(s); }
+    };
+    weights.arch = std::make_shared<MarkedArch>(weights.arch);
+    const auto place_at = [&](size_t room, size_t copy_bytes, bool copies, bool kv_auto) {
+        auto dev = std::make_shared<RepackChunkDevice>();
+        dev->room = room;
+        dev->copying = true;
+        dev->copy_bytes = copy_bytes;
+        dev->set_threads(1);
+        infer::PlacementRequest req;
+        req.names = {"device"};
+        req.shares = {1};
+        req.kv_auto = kv_auto;
+        infer::ModelOptions opt;
+        opt.copies = copies;
+        opt.kv_tokens = kv_auto ? 0 : 64;
+        return std::make_pair(infer::plan_placement(weights, {dev}, req, opt), dev);
+    };
+    // Bisect the exact room where bare fits at 8192 pass rows, then add 2 MiB of leftover headroom.
+    auto fits_8192 = [&](size_t r) {
+        try {
+            return place_at(r, 0, false, false).first.ubatch == 8192;
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    };
+    size_t lo = 1 << 20, hi = size_t(1) << 30;
+    require(fits_8192(hi), "roomy device did not take 8192-row generic fit");
+    while (hi - lo > (64 << 10)) {
+        const size_t mid = lo + (hi - lo) / 2;
+        (fits_8192(mid) ? hi : lo) = mid;
+    }
+    const size_t tight_room = hi + (2 << 20);   // ~2 MiB leftover headroom above bare 8192 fit
+    const auto [bare, bare_dev] = place_at(tight_room, 0, false, false);
+    const size_t per_tensor = size_t(1) << 20;   // 1 MiB/matrix: all matrices together exceed ~2 MiB spare, while individual matrices fit
+    const auto [kept, kept_dev] = place_at(tight_room, per_tensor, true, false);
+    require(kept.ubatch == bare.ubatch && kept.ubatch == 8192, "repack/copy reduced pass rows below generic fit");
+    require(kept.options.kv_tokens == bare.options.kv_tokens, "repack/copy reduced KV below generic fit");
+    require(kept.options.copies && !kept.options.repack_budgets.empty() && kept.options.repack_budgets[0] >= per_tensor,
+            "leftover fit headroom did not grant per-tensor repack budget");
+    // Auto-KV fit must also keep identical KV tokens and pass rows when repacks exceed spare headroom.
+    const auto [bare_auto, da0] = place_at(tight_room, 0, false, true);
+    const auto [kept_auto, da1] = place_at(tight_room, size_t(16) << 20, true, true);
+    require(kept_auto.options.kv_tokens == bare_auto.options.kv_tokens && kept_auto.ubatch == bare_auto.ubatch,
+            "repack/copy reduced automatic KV or pass rows below generic fit");
+    checked += 5;
+}
+
 void two_tables_share() {
     const auto file = fixture();
     infer::ModelWeights weights = infer::gguf_weights(file);
@@ -5196,7 +5283,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_schedule();

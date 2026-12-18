@@ -493,13 +493,14 @@ std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W) {
     return r;
 }
 
-// A fast sum is one launch a member and no copy, a conservative one a launch a member and a copy a peer.
+// A fast sum is one launch a member and no copy, a conservative one a launch a member and a copy a peer; counted through the wait, whose flush issues a sum held under graph runs.
 void sum_calls(Collective& c, size_t W, bool fast, const std::string& what) {
     CuFn& f = cu();
     sum_calls_seen = {};
     f.cuLaunchKernel = counted_launch;
     f.cuMemcpyAsync = counted_copy;
     c.sum_in_place(1, 97);
+    c.wait(0);
     f.cuLaunchKernel = real_launch;
     f.cuMemcpyAsync = real_copy;
     require(sum_calls_seen.launches == (int)W && sum_calls_seen.copies == (fast ? 0 : (int)(W * (W - 1))),

@@ -110,6 +110,8 @@ struct HipApi {
     }
     // A run of held kernels as a graph exec, a chain in issue order, whose arguments HIP keeps in device memory where an eager launch keeps them in host memory (docs/src/backends-gpu.md, runs).
     static constexpr bool kRunGraphs = true;
+    // A tensor group's flush issues each member's held work in turn, finding or building its runs between its launches: building every member's runs first decoded 2 to 4% slower on two MI50s (docs/src/backends-gpu.md, Held sums).
+    static constexpr bool build_runs_first = false;
     // A stream's ring at HIP's default, of which the core lets half be in flight: on a shared card a full ring can stop the stream for good (docs/src/backends-gpu.md, Packets in flight).
     static constexpr size_t kStreamPackets = 16384;
     struct RunNode {

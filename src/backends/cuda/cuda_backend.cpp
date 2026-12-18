@@ -73,8 +73,6 @@ struct CudaApi {
 #else
     static constexpr bool crossing_words = true;   // a stream word wait holds another device's stream (GpuHandoff)
 #endif
-    // A launch passes its parameters through the command stream, which the device loads before the kernel starts, so held kernels launch one at a time (docs/src/backends-gpu.md, runs).
-    static constexpr bool kRunGraphs = false;
     static constexpr size_t kStreamPackets = 0;   // the driver's command stream takes any number of launches, so the core bounds none (docs/src/backends-gpu.md, Packets in flight)
     static inline const std::string prefix = "cuda: ";
     static constexpr const char* arch_option = "LLMX_CUDA_ARCHS";
@@ -147,6 +145,45 @@ struct CudaApi {
         void* extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, args, CU_LAUNCH_PARAM_BUFFER_SIZE, &size, CU_LAUNCH_PARAM_END};
         return cu().cuLaunchKernel(f, gx, gy, gz, threads, 1, 1, shared, s, nullptr, extra);
     }
+    // A run of held kernels as a graph exec, a chain in issue order, so a decode step pays one host launch a run where it paid one a kernel (docs/src/backends-gpu.md, runs).
+    static constexpr bool kRunGraphs = true;
+    // A build uploads its exec, which waits for the device's stream, so a tensor group's flush builds every member's runs before any member launches its part of a held sum (docs/src/backends-gpu.md, Held sums).
+    static constexpr bool build_runs_first = true;
+    struct RunNode {
+        Function f;
+        unsigned gx, gy, gz, threads, shared;
+        const void* args;
+        size_t size;
+    };
+    // The driver copies a node's arguments when it adds the node, and the exec is uploaded at its build, so its first launch uploads nothing.
+    static Error run_build(void** exec, const RunNode* nodes, size_t n) {
+        CUgraph g = nullptr;
+        Error e = cu().cuGraphCreate(&g, 0);
+        if (e != CUDA_SUCCESS) return e;
+        CUgraphNode last = nullptr;
+        for (size_t i = 0; i < n && e == CUDA_SUCCESS; ++i) {
+            const RunNode& r = nodes[i];
+            size_t size = r.size;
+            void* extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, const_cast<void*>(r.args), CU_LAUNCH_PARAM_BUFFER_SIZE, &size, CU_LAUNCH_PARAM_END};
+            CUDA_KERNEL_NODE_PARAMS p{};
+            p.func = r.f;
+            p.gridDimX = r.gx, p.gridDimY = r.gy, p.gridDimZ = r.gz;
+            p.blockDimX = r.threads, p.blockDimY = 1, p.blockDimZ = 1;
+            p.sharedMemBytes = r.shared;
+            p.extra = extra;
+            const CUgraphNode after = last;
+            e = cu().cuGraphAddKernelNode(&last, g, i ? &after : nullptr, i ? 1 : 0, &p);
+        }
+        CUgraphExec x = nullptr;
+        if (e == CUDA_SUCCESS) e = cu().cuGraphInstantiate(&x, g, 0);
+        if (e == CUDA_SUCCESS) e = cu().cuGraphUpload(x, nullptr);
+        if (e != CUDA_SUCCESS && x) (void)cu().cuGraphExecDestroy(x), x = nullptr;
+        (void)cu().cuGraphDestroy(g);
+        *exec = x;
+        return e;
+    }
+    static Error run_launch(void* exec, Stream s) { return cu().cuGraphLaunch((CUgraphExec)exec, s); }
+    static Error run_destroy(void* exec) { return cu().cuGraphExecDestroy((CUgraphExec)exec); }
     static Error can_access_peer(int* can, int device, int peer) {
         CUdevice a = 0, b = 0;
         if (Error e = cu().cuDeviceGet(&a, device)) return e;

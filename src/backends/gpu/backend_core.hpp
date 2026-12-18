@@ -8627,10 +8627,33 @@ private:
         // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
         const bool group_asked = asked_;
         std::exception_ptr failed;
-        for (GpuBackend<Api>* b : *group_) {
+        if (!Api::build_runs_first) {
+            for (GpuBackend<Api>* b : *group_) {
+                if (group_asked && !b->ops_.empty()) b->asked_ = true;
+                try {
+                    b->flush_own(b == this);
+                } catch (...) {
+                    if (!failed) failed = std::current_exception();
+                }
+            }
+            if (failed) std::rethrow_exception(failed);
+            return;
+        }
+        // Every member builds its runs before any member launches: such a build waits for its device's stream, which a launched part of the sum holds until its peers' parts launch.
+        std::vector<char> ready(group_->size(), 0);
+        for (size_t m = 0; m < group_->size(); ++m) {
+            GpuBackend<Api>* b = (*group_)[m];
             if (group_asked && !b->ops_.empty()) b->asked_ = true;
             try {
-                b->flush_own(b == this);
+                b->ready_own(b == this);
+                ready[m] = 1;
+            } catch (...) {
+                if (!failed) failed = std::current_exception();
+            }
+        }
+        for (size_t m = 0; m < group_->size(); ++m) {
+            try {
+                if (ready[m]) (*group_)[m]->launch_own();
             } catch (...) {
                 if (!failed) failed = std::current_exception();
             }
@@ -8673,26 +8696,48 @@ private:
     // An embedding's ids are several a row where a model keeps streams or hashed heads, so more of them than kRunRows make the submission a prompt's only until a product or step names its rows.
     void gathered(size_t ids) { ids_ |= ids > kRunRows; }
     bool wide() const { return wide_ || (ids_ && !rows_); }
-    // A peer in the group's flush keeps its pending take for its own next launch, which may fold it (llmx_hc_entry), unless the take is a whole sum, which goes with its peers'.
     void flush_own(bool own = true) {
+        ready_own(own);
+        launch_own();
+    }
+    // A peer in the group's flush keeps its pending take for its own next launch, which may fold it (llmx_hc_entry), unless the take is a whole sum, which goes with its peers'.
+    // Puts the held operations in launch order, and where runs build first (Api::build_runs_first) finds or builds every run's exec, so no build comes after a launch of the same flush; a build that throws is thrown by launch_own.
+    void ready_own(bool own) {
         if (own || (pending_ && pending_->take && pending_->take->whole)) materialize();
         push_.reset();
         pass_.copy = SIZE_MAX;
+        if (Api::build_runs_first) {
+            ready_runs_.clear();
+            ready_failed_ = nullptr;
+        }
+        if (!runs_on() || ops_.empty()) return;
+        // Pass copies go first, so they do not cut the runs of the kernels around them; those after the sum move it later.
+        if (sum_held_) sum_end_ += (size_t)std::count_if(ops_.begin() + (std::ptrdiff_t)std::min(sum_end_, ops_.size()), ops_.end(), [](const Held& o) { return o.pass; });
+        std::stable_partition(ops_.begin(), ops_.end(), [](const Held& o) { return o.pass; });
+        if constexpr (Api::kRunGraphs) {
+            if (!Api::build_runs_first) return;
+            try {
+                for (size_t i = 0; i < ops_.size(); ++i) {
+                    const size_t end = run_end(ops_, i);
+                    if (end - i >= kMinRun) ready_runs_.push_back({i, end, find_run(ops_, i, end, op_bytes_)});
+                    if (end > i) i = end - 1;
+                }
+            } catch (...) {
+                ready_failed_ = std::current_exception();
+            }
+        }
+    }
+    void launch_own() {
         lost_ = false;
         unsigned* const sum = sum_held_ ? sum_status_ : nullptr;
         unsigned* const cancel = sum_held_ ? sum_cancel_ : nullptr;
-        size_t sum_end = sum_held_ ? sum_end_ : 0;
+        const size_t sum_end = sum_held_ ? sum_end_ : 0;
         sum_held_ = false;
         if (ops_.empty()) return;
         std::vector<Held> ops;
         std::vector<uint8_t> bytes;
         ops.swap(ops_);
         bytes.swap(op_bytes_);
-        // Pass copies go first, so they do not cut the runs of the kernels around them; those after the sum move it later.
-        if (runs_on()) {
-            sum_end += (size_t)std::count_if(ops.begin() + (std::ptrdiff_t)std::min(sum_end, ops.size()), ops.end(), [](const Held& o) { return o.pass; });
-            std::stable_partition(ops.begin(), ops.end(), [](const Held& o) { return o.pass; });
-        }
         unsigned* const take = take_status_;
         take_status_ = nullptr;
         // The host's time in the launches, also where one throws.
@@ -8707,8 +8752,9 @@ private:
         // Where an event recorded behind running work may carry an early time, the flush before this one ends first, so this one's starts are its own; the time the host takes to issue it then shows as idle.
         if (gate && Api::early_stamps && !timed_.empty()) Api::check(Api::event_sync(timed_event(2 * timed_.size() - 1)), "event_sync");
         if (gate) gate_fence().gate_enter();
-        size_t i = 0;
+        size_t i = 0, next_run = 0;
         try {
+            if (Api::build_runs_first && ready_failed_) std::rethrow_exception(std::exchange(ready_failed_, nullptr));
             // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
             Api::check(Api::set_device(dev_.index), "set_device");
             follow_share();
@@ -8730,15 +8776,17 @@ private:
                 }
                 // A timing backend times each kernel, so its kernels launch one at a time.
                 if constexpr (Api::kRunGraphs) {
-                    if (op.kind == Held::kernel && !op.alone && !timing_ && !wide()) {
-                        size_t end = i + 1;
-                        while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
-                        if (end - i >= kMinRun) {
-                            packets_ += end - i;
-                            run(ops, i, end, bytes);
-                            i = end - 1;
-                            continue;
+                    ReadyRun r{};
+                    if (run_at(ops, bytes, i, next_run, r)) {
+                        packets_ += r.to - r.from;
+                        if (r.exec) {
+                            launch_check(Api::run_launch(r.exec, stream_), op.name);
+                            ++run_launches_;
+                        } else {
+                            for (size_t k = r.from; k < r.to; ++k) launch_one(ops[k], bytes);
                         }
+                        i = r.to - 1;
+                        continue;
                     }
                 }
                 const bool timed = timing_ && !beside_open_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
@@ -8844,10 +8892,38 @@ private:
     size_t run_calls_ = 0;   // every run issued, as an exec or one kernel at a time
     std::vector<void*> retired_runs_;   // execs evicted since the last ticket
     size_t run_launches_ = 0, run_builds_ = 0;   // since take_runs last read them
+    // A run's held operations and exec, null where its kernels launch one at a time; ready_runs_ holds those ready_own readied for the flush, in order.
+    struct ReadyRun {
+        size_t from, to;
+        void* exec;
+    };
+    std::vector<ReadyRun> ready_runs_;
+    std::exception_ptr ready_failed_;
+    // The end of the run of kernels that may start at ops[i], or i where none does.
+    static size_t run_end(const std::vector<Held>& ops, size_t i) {
+        if (ops[i].kind != Held::kernel || ops[i].alone) return i;
+        size_t end = i + 1;
+        while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
+        return end;
+    }
+    // The run that starts at ops[i], if one does: readied by ready_own where runs build first, else found or built here, between the launches before it and its own.
+    bool run_at(const std::vector<Held>& ops, const std::vector<uint8_t>& bytes, size_t i, size_t& next, ReadyRun& r) {
+        if (Api::build_runs_first) {
+            if (next >= ready_runs_.size() || ready_runs_[next].from != i) return false;
+            r = ready_runs_[next++];
+            return true;
+        }
+        if (!runs_on()) return false;
+        const size_t end = run_end(ops, i);
+        if (end - i < kMinRun) return false;
+        r = {i, end, find_run(ops, i, end, bytes)};
+        return true;
+    }
     void launch_one(const Held& op, std::vector<uint8_t>& bytes) {
         launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
     }
-    void run(const std::vector<Held>& ops, size_t from, size_t to, std::vector<uint8_t>& bytes) {
+    // The exec of the run of ops from `from` to `to`, found or built, or null where its kernels launch one at a time.
+    void* find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes) {
         ++run_calls_;
         run_key_.clear();
         auto put = [&](const void* p, size_t n) { run_key_.insert(run_key_.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
@@ -8891,10 +8967,7 @@ private:
                 }
                 run_seen_.emplace(h, run_calls_);
             }
-            if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) {
-                for (size_t i = from; i < to; ++i) launch_one(ops[i], bytes);
-                return;
-            }
+            if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) return nullptr;
         }
         if (it == runs_.end()) {
             std::vector<typename Api::RunNode> nodes;
@@ -8903,6 +8976,8 @@ private:
                 nodes.push_back({op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, bytes.data() + op.at, op.size});
             }
             void* exec = nullptr;
+            // A node's function is found through the calling thread's device, which in a group's flush that readies every member first is another member's until this one launches.
+            if (Api::build_runs_first) Api::check(Api::set_device(dev_.index), "set_device");
             launch_check(Api::run_build(&exec, nodes.data(), nodes.size()), ops[from].name);
             runs_.push_front({run_key_, h, exec});
             run_index_.emplace(h, runs_.begin());
@@ -8923,9 +8998,8 @@ private:
         } else if (it != runs_.begin()) {
             runs_.splice(runs_.begin(), runs_, it);
         }
-        launch_check(Api::run_launch(it->exec, stream_), ops[from].name);
         it->launched = run_calls_;
-        ++run_launches_;
+        return it->exec;
     }
     template <class> friend class GpuCollective;
     template <class> friend class GpuHandoff;

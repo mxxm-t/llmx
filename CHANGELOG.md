@@ -91,6 +91,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - DeepSeek-V4.1-Flash decodes 5.0% faster on ten MI50s, 4.1% over a layout control, after a 1793-token prompt ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 decodes 3.6% faster on two MI50s after a 1k prompt, with the same output ([device tuning](docs/DEVICE-TUNING.md)).
 - Inkling-2-Mini sums long prompts more precisely on ROCm and CUDA, at 4.1% slower 16k prompts ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B decodes about 25% faster at int8 on two RTX 3090s, with CUDA graph runs ([GPU backends](docs/src/backends-gpu.md)).
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).
 - Multi-device `--n-cpu-moe` splits balance on-card expert layers, freeing room on binding devices ([split](docs/src/model-layer_split.md)).
 - A routing profile makes `--n-cpu-moe` give the tokens of no CPU layer, as its experts run on the cards ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).

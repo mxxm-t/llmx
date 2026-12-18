@@ -109,7 +109,7 @@ Layer-split handoffs use the shared counters in coherent host memory with the dr
 NCCL is an optional byte transport behind its own off-by-default build option, valid only with the CUDA backend, and opened at run time like the driver.
 It would be a fourth `GroupTransport` and carries bytes only, send and receive or gather inside the shares and chain forms, followed by the ordered local sums; its all-reduce is never used, since its sum order follows size and topology and would break member-order identity and batch invariance.
 This is the rule ROCM.md gives RCCL (ROCM.md, Collective design and proof), and it is adopted only if timing at join shows it beating transports 1 and 2 at some size.
-Graph capture is not part of the first delivery; it is added later only with a measured launch-gap cost.
+A flush issues each run of at least 8 held kernels of a decode step as one graph exec through the GPU core's runs ([backends-gpu](src/backends-gpu.md), Runs), since a Qwen4-35B-A3B int8 decode step launched 1322 kernels one at a time and its device sat idle 1.03 of 9.38 ms.
 
 ## Order of work
 

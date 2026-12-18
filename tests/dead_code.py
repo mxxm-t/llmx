@@ -1574,6 +1574,10 @@ def self_test(texts, found, listed):
     guard_ops = kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | wave 64 | llmx_planted\nshape | Planted gfx12 | gfx12 | llmx_planted_gfx12\n"
     guard_kernels = ('\n#if GPU_WAVE == 64\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'
                      '#if defined(__gfx1200__) || defined(__gfx1201__)\nextern "C" __global__ void llmx_planted_gfx12(float* x) { x[0] = 0; }\n#endif\n')
+    # A shape line naming the plan op its kernel serves: hyper_entry's rows all need a wave of 64, and planted_op has no rows.
+    serve_ops = kernel_tables.source(texts, kernel_tables.OPS) + "shape | Planted | wave 64 | llmx_planted | hyper_entry\nshape | Planted gfx12 | gfx12 | llmx_planted_gfx12 | planted_op\n"
+    serves = plant(dict(texts, **{kernel_tables.IDS: guards, kernel_tables.OPS: serve_ops}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels)
+    serve_other = kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | wave 64 | llmx_planted\nshape | Planted gfx12 | gfx12 | llmx_planted_gfx12 | hyper_entry\n"
     cases = [
         (name_findings, names, [
             ("a dead function", ("unused", "src/core/utf8.hpp", "planted_dead_function")),
@@ -1620,6 +1624,11 @@ def self_test(texts, found, listed):
         (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: guards, kernel_tables.OPS: guard_ops}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels), [
             ("a kernel only a wave of 64 builds in a base line", ("kernel", kernel_tables.OPS, "llmx_planted")),
             ("a kernel only the gfx12 cards build in a shape line", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
+        (kernel_findings, serves, [
+            ("a shape line naming a plan op without rows", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12 planted_op")),
+            ("a kernel only the gfx12 cards build in a shape line naming an op without rows", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
+        (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: guards, kernel_tables.OPS: serve_other}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels), [
+            ("a kernel only the gfx12 cards build in a shape line naming an op whose rows need a wave of 64", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
         (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | every card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'), [
             ("a form line, a kernel picked outside the kernel plan", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
@@ -1654,6 +1663,11 @@ def self_test(texts, found, listed):
                  'extern "C" __global__ void llmx_planted(float* x) { x[0] = 1; }\n#endif\n')
     if ("kernel", kernel_tables.OPS, "llmx_planted") in kernel_findings(both):
         print("  self-test: a kernel every arm of a condition defines was taken for one some cards lack")
+        ok = False
+    # A kernel only a wave of 64 builds may stand in a shape line naming an op whose rows all need a wave of 64.
+    count += 1
+    if ("kernel", kernel_tables.OPS, "llmx_planted") in kernel_findings(serves):
+        print("  self-test: a wave-64 kernel in a shape line naming hyper_entry, whose rows all need a wave of 64, was taken for one that needs a row")
         ok = False
     # The linked check's objects are those built from src/, wherever the tree is checked out: a tree under a path holding src/ must not make a test's objects count.
     with tempfile.TemporaryDirectory() as tmp:

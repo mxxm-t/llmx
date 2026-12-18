@@ -1782,11 +1782,11 @@ inline bool Model::feeds() const {
     return std::none_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.lookup || l.token_history; });
 }
 
-// Whether every device of the output group takes an argmax on the device: not the CPU, which keeps its rows in host memory already.
+// Whether every device of the output group takes an argmax on the device (backend::argmax_on_device).
 inline bool Model::argmax_devices() const {
     for (size_t m = 0; m < width_; ++m) {
         const backend::Backend& b = *devices_[(size_t)place_.output_device + m]->b;
-        if (b.is_cpu() || !b.implements(backend::Op::argmax_rows)) return false;
+        if (!backend::argmax_on_device(b)) return false;
     }
     return true;
 }

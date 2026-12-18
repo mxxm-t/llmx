@@ -2105,4 +2105,7 @@ private:
 
 using BackendPtr = std::shared_ptr<Backend>;
 
+// Whether a pass's argmax rows are drawn on the device: not on the CPU, which keeps its rows in host memory already, and only where the backend implements the op.
+inline bool argmax_on_device(const Backend& b) { return !b.is_cpu() && b.implements(Op::argmax_rows); }
+
 } // namespace backend

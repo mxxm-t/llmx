@@ -154,7 +154,7 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
                                        [b](const Matrix& w) { return b->resident_bytes(w.type, w.nin, w.rows, w.bytes, w.repack); },
                                        b->host_resident(), b->memory_kept(free.value_or(0)),
                                        [b](size_t members, size_t width) { return b->collective_bytes_per_row(members, width); }});
-        budgets.back().argmax = !b->is_cpu() && b->implements(backend::Op::argmax_rows);
+        budgets.back().argmax = backend::argmax_on_device(*b);
         budgets.back().priced = [b](const backend::PassWidths& w) { return b->scratch_bytes(w); };
         budgets.back().allocated = [b](size_t bytes) { return b->allocation_bytes(bytes); };
         budgets.back().allocation_limit = b->allocation_limit();

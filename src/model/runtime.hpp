@@ -34,7 +34,7 @@
 #include "model/layer_split.hpp"
 #include "model/slicing.hpp"
 #include "model/shard.hpp"
-#include "backends/cpu/cpu_backend.hpp"
+#include "backends/devices.hpp"
 
 // The model runtime: sequences, passes over batches of them, stages over devices, the activation arena and the crossings between devices, running an architecture's plan and parts (model/architecture.hpp).
 // The compute primitives are delegated to a backend::Backend, so the same code runs on every backend, and the math of each part to the architecture, so the runtime names none.
@@ -582,7 +582,7 @@ public:
         if (backends.empty()) throw std::runtime_error("inference: missing backend");
         settle_cache(plan_, options_);
         // The reserve the host pool leaves the host is fixed here, from what the host has before this model takes its buffers, as the fit's is, and does not shrink as memory falls.
-        host_reserve_ = backend::CpuBackend::host_reserve(host_available().value_or(0));
+        host_reserve_ = core::host_reserve(host_available().value_or(0));
         for (const auto& b : backends)
             if (!b) throw std::runtime_error("inference: missing backend");
         if (!options_.device_dtypes.empty() && options_.device_dtypes.size() != backends.size())

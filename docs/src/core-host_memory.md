@@ -3,6 +3,8 @@
 `core::host_memory_available()` returns the bytes of memory this process can still take without swapping or passing a memory limit, read now: the fewer of the host's available memory and the room the process's memory limits leave, each only when it could be read, and nothing (`std::nullopt`) when neither could (`host_memory_available(host, room)` combines the two).
 A container run with `--memory 8g` on a host with 26 GiB available is given what is left of its 8 GiB; outside a limit it is the host's figure.
 
+`core::host_reserve(free)` is the host memory a fit leaves free of the `free` bytes it read, a twentieth, for page tables, allocator overhead, kernel workspaces and host memory taken after the fit: the CPU backend's `memory_kept`, the host share an automatic lookup table leaves (`host_kept`, twice it) and the reserve a model's host pool keeps (`Model::host_admits`).
+
 - The host's available memory, `system_memory_available()`: `GlobalMemoryStatusEx`'s available physical memory on Windows, `MemAvailable` from `/proc/meminfo` on Linux (free memory plus page cache the kernel can reclaim), falling back to available pages from `sysconf`; macOS has neither, so there the host's figure is unknown.
 - The room the memory limits leave, `memory_limit_room()`: the cgroup memory limits on Linux (`cgroup_memory_room`) and the job object's memory limits on Windows (`job_memory_room`), below; nothing without a limit or when it cannot be read.
 

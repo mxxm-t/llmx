@@ -394,10 +394,10 @@ placement contracts in `docs/EXECUTION.md`.
   `model_format_qdq` quantizes and dequantizes a run of whole blocks in place in one of DeepSeek-V4.1's storage formats (`ModelFormat`: the window's FP8 under a power-of-two scale per 32, the index keys' FP4 under one per 32, the entries' FP4 under an E4M3 scale per 16), each block on its own as `quant/model_formats.hpp` gives it; `format_block_values` and `format_block_bytes` return that file's block sizes, which `backend.hpp` includes.
   `model_format_pack` writes the same blocks' bytes instead, each row of dim values into `format_words` words from word r times a stride, its blocks then zero bytes to the row's last word, the words past it to the stride untouched; the values read back from those bytes are model_format_qdq's.
   The readers take each source's format: `sparse_attention_sink` the kv rows' and the entries', `indexer_scores` the keys', `ModelFormat::f32` for rows held as F32 values and a packed format for rows of its blocks, decoded value by value as code times scale, the one multiply qdq gives, so a packed row reads as the bits its F32 form holds (the cache type `native`, docs/DEEPSEEK4.md, section 4.3).
-- `BackendPtr`: the shared handle a backend is held by. The factories live
-  with their backends, `make_cpu_backend` in `cpu/cpu_backend.hpp` and
-  `make_vulkan_backend` in `vulkan/vulkan_backend.hpp`, and `devices.hpp`
-  picks one by device spec.
+- `BackendPtr`: the shared handle a backend is held by. The device factories live
+  with their backends, `make_vulkan_backend` in `vulkan/vulkan_backend.hpp`;
+  `devices.hpp` holds `make_cpu_backend` and picks one by device spec.
+- `argmax_on_device(b)`: whether a pass's argmax rows are drawn on the device, not on the CPU and only where the backend implements `argmax_rows`; the fit (`split_layers`) and `Model::argmax_devices` both ask it.
 
 The batched forms exist so the model layer holds no elementwise loops and needs
 no host parallelism of its own: one call per layer rather than one per row, or

@@ -9,6 +9,7 @@
 #include <vector>
 #include "config.hpp"
 #include "backends/cpu/cpu_backend.hpp"
+#include "backends/devices.hpp"
 #if LLMX_HAS_BACKEND_VULKAN
 #include "backends/vulkan/vulkan_backend.hpp"
 #endif

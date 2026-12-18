@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 #include "backends/cpu/cpu_backend.hpp"
+#include "backends/devices.hpp"
 #include "group_sums.hpp"
 #include "core/host_memory.hpp"
 #include "backends/vulkan/vulkan_backend.hpp"

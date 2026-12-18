@@ -51,6 +51,9 @@ inline std::vector<std::string> device_specs(const std::string& value) {
     return specs;
 }
 
+// The CPU backend, every command's host and the default of a model made without one.
+inline BackendPtr make_cpu_backend() { return std::make_shared<CpuBackend>(); }
+
 // The backend a spec names; `diagnostics` asks a device backend to time its kernels (bench --profile).
 inline BackendPtr make_backend(const std::string& spec, bool diagnostics = false) {
     const std::string device = canonical_device(spec);

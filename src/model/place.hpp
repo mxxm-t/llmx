@@ -18,7 +18,7 @@
 
 #include "backends/backend.hpp"
 #include "backends/expert_ring.hpp"
-#include "backends/cpu/cpu_backend.hpp"
+#include "backends/devices.hpp"
 #include "core/host_memory.hpp"
 #include "core/notes.hpp"
 #include "model/weights.hpp"
@@ -409,7 +409,7 @@ inline HostShares host_shares(std::optional<size_t> given, std::optional<size_t>
 }
 
 // The host memory an automatic lookup table leaves free of the `free` bytes the fit read, for the process and the system: twice the host's share, as for other memory a run can do without (Model::kHostOptional).
-inline size_t host_kept(size_t free) { return 2 * backend::CpuBackend::host_reserve(free); }
+inline size_t host_kept(size_t free) { return 2 * core::host_reserve(free); }
 
 // How a caller wants a model placed over the backends it made (docs/MULTI-DEVICE.md).
 struct PlacementRequest {

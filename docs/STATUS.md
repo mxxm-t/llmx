@@ -147,6 +147,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward; Flash 9-card ROCm gate (issue 1837), gfx906 speed optimization (issue 1838), replicated-KV tensor split and parallel serve (issue 1836), and Vulkan (issue 1839) follow on separate branches.
 - **Gotchas:** the delta product's decay floor uses a `<` select matching the CPU's `std::max` so a NaN exponent stays NaN; `llmx_clamped_relu_sq` uses device `tanhf` and is checked to a bound against the CPU rather than bit identity; `llmx_gated_delta_product` and `llmx_gated_delta_product_short` park the write-back pointer in VGPR lanes on wave64 targets (`sgpr_spill` 2-3, zero scratch and zero vector spill); enabling `LLMX_DEVICE` in `tests/nemochonk.py` caught GPU `indexer_scores` and `sparse_attention` ignoring `KVView::first` (1.18 error on Flash MTP, fixed to 1.71e-6).
 
+### The model reaches the backends through backend.hpp and devices.hpp (2026-12-19, branch refactor/model-backend-seams on main 522782ac2, issue 1354)
+- **Goal:** the model layer names no concrete backend, and the argmax-on-device rule is written once (structure review issue 1354, LOWER-5 and UPPER-9).
+- **Done:** `core::host_reserve` in `core/host_memory.hpp` is the host share the CPU backend keeps, the lookup tables leave and the host pool holds back; `make_cpu_backend` lives in `backends/devices.hpp`, which `model/place.hpp` and `model/runtime.hpp` include in place of `cpu/cpu_backend.hpp`; `backend::argmax_on_device` is the fit's and `Model::argmax_devices`' one predicate. No output byte changes.
+- **Left:** gates: CTest with the host-fit tests, the CPU suite, byte identity on the CPU and a device against main, the suite on a device, one timing round, the hosted run. The KV storage half of issue 1354 is its own branch.
+- **Gotchas:** none.
+
 ### Load-time helpers from one owner: block sizes, UTF-8 decode, checked sizes (2026-12-19, branch refactor/model-format-sizes on main 522782ac2, issue 1353)
 - **Goal:** the last load-time helpers of structure review issue 1353 written once: DeepSeek-V4.1's storage block sizes, the UTF-8 code point decode and the checked size sum and product.
 - **Done:** `backends/backend.hpp` includes `quant/model_formats.hpp`, and `format_block_values` and `format_block_bytes` return its constants; the CPU's `model_format_qdq` takes its block from `format_block_values`.

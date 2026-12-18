@@ -202,6 +202,9 @@ inline std::optional<size_t> host_memory_available(std::optional<size_t> host, s
 // Bytes of memory this process can still take without swapping or passing a memory limit, read now (docs/src/core-host_memory.md).
 inline std::optional<size_t> host_memory_available() { return host_memory_available(system_memory_available(), memory_limit_room()); }
 
+// The host memory a fit leaves free of the `free` bytes it read, for page tables, allocator overhead and kernel workspaces, and for host memory taken after the fit: a twentieth.
+inline size_t host_reserve(size_t free) { return free / 20; }
+
 // Bytes the system can still commit, the commit limit less the commit charge, on Windows, where a GPU driver charges device memory to it as well (docs/src/core-host_memory.md); nothing elsewhere.
 inline std::optional<size_t> commit_room() {
 #if defined(_WIN32)

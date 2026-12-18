@@ -5,79 +5,55 @@ IN.npz holds taps [N, T, E] f32 (the residual entering each of the sidecar's tar
 OUT.npz gets ctx_k and ctx_v [L, N, KV, D] (each layer's context K after its norm and rope, and V), cand [B-1, K] (ascending ids), score [B-1, K, K] (none for DFlash, whose K is 1), drafts [B-1], logits_top [B-1, K] and final [B, E].
 The norms are read as the GGUF stores them, so a converter that adds one to a norm is checked separately against the original weights (docs/TESTS.md).
 """
-import struct
+import importlib.util
+import os
 import sys
 
 np = None
+_sd = None
 
 
 def load_numpy():
-    global np
+    global np, _sd
     if np is None:
         import numpy
         np = numpy
+    if _sd is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "spec_decode.py")
+        spec = importlib.util.spec_from_file_location("spec_decode", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _sd = mod
 
 
-def bf16(raw):
-    return (np.frombuffer(raw, dtype=np.uint16).astype(np.uint32) << 16).view(np.float32)
+class _LazyKV:
+    def __init__(self, gguf):
+        self._g = gguf
+
+    def __contains__(self, key):
+        return key in self._g.metadata
+
+    def __getitem__(self, key):
+        vtype = self._g.metadata[key][0]
+        val = self._g.value(key)
+        return val[1] if vtype == _sd.ARRAY else val
+
+    def get(self, key, default=None):
+        return self[key] if key in self._g.metadata else default
 
 
 class Gguf:
     def __init__(self, path):
         load_numpy()
-        self.f = f = open(path, "rb")
-        rd = lambda fmt: struct.unpack("<" + fmt, f.read(struct.calcsize("<" + fmt)))[0]
-        rs = lambda: f.read(rd("Q")).decode()
-        T = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
-
-        def rv(t):
-            if t == 8:
-                return rs()
-            if t == 9:
-                et, n = rd("I"), rd("Q")
-                return [rv(et) for _ in range(n)]
-            return rd(T[t])
-
-        assert f.read(4) == b"GGUF"
-        rd("I")
-        nt, nk = rd("Q"), rd("Q")
-        self.kv = {}
-        for _ in range(nk):
-            k = rs()
-            self.kv[k] = rv(rd("I"))
-        self.t = {}
-        for _ in range(nt):
-            n = rs()
-            ne = [rd("Q") for _ in range(rd("I"))]
-            self.t[n] = (ne, rd("I"), rd("Q"))
-        al = self.kv.get("general.alignment", 32)
-        self.base = (f.tell() + al - 1) // al * al
+        self._g = _sd.GGUF(path, lazy=True)
+        self.kv = _LazyKV(self._g)
+        self.t = {t.name: (t.shape, t.type, t.offset - self._g.data_offset) for t in self._g.tensors}
 
     def rows(self, name, lo=None, hi=None):
-        ne, ty, off = self.t[name]
-        n0 = ne[0]
-        nrows = int(np.prod(ne[1:])) if len(ne) > 1 else 1
-        lo, hi = lo or 0, nrows if hi is None else hi
-        if not 0 <= lo <= hi <= nrows:
-            raise SystemExit("%s: rows %d to %d of %d" % (name, lo, hi, nrows))
-        bs, es = {0: (4, 1), 1: (2, 1), 30: (2, 1), 8: (34, 32)}.get(ty, (0, 0))
-        if not bs:
-            raise SystemExit("%s: tensor type %d" % (name, ty))
-        rb = n0 // es * bs
-        self.f.seek(self.base + off + lo * rb)
-        raw = self.f.read((hi - lo) * rb)
-        if len(raw) != (hi - lo) * rb:
-            raise SystemExit("%s: the file ends inside the tensor" % name)
-        if ty == 0:
-            return np.frombuffer(raw, np.float32).reshape(hi - lo, n0).copy()
-        if ty == 1:
-            return np.frombuffer(raw, np.float16).astype(np.float32).reshape(hi - lo, n0)
-        if ty == 30:
-            return bf16(raw).reshape(hi - lo, n0).copy()
-        b = np.frombuffer(raw, np.uint8).reshape(-1, 34)
-        d = b[:, :2].copy().view(np.float16).astype(np.float32)
-        q = b[:, 2:].view(np.int8).astype(np.float32)
-        return (d * q).reshape(hi - lo, n0)
+        try:
+            return self._g.rows(name, lo, hi, numpy=True)
+        except ValueError as e:
+            raise SystemExit(str(e))
 
     def vector(self, name):
         return self.rows(name).reshape(-1)

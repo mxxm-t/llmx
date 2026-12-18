@@ -1,98 +1,31 @@
 #!/usr/bin/env python3
 # tools/qwen4exp_dfly2_reference.py: float64 numpy forward of the Qwen4 DFly2 first draft block (docs/SPECULATIVE.md, section 12), against the target's cache rows, picks and head inputs dumped by a scratch build (docs/TESTS.md).
 # usage: ref.py --dump DIR --drafter DFLY2.gguf --target SHARD1 [SHARD2 ...] [--points 0,1,2] [--save OUT.npz]
-import argparse, os, struct, sys
+import argparse, importlib.util, os, struct, sys
 
 np = None  # numpy is imported in main, so --help runs without it
-
-# ---- GGUF v3 reader (mmap, vectorized Q8_0) ----
-SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+_sd = None
 
 
-class GGUF:
-    def __init__(self, path):
-        self.path = path
-        self.mm = np.memmap(path, dtype=np.uint8, mode="r")
-        b = self.mm
-        self.at = 0
-        assert bytes(b[:4]) == b"GGUF", path
-        self.at = 4
-        ver = self._u32(); assert ver == 3, ver
-        nt, nk = self._u64(), self._u64()
-        self.kv = {}
-        for _ in range(nk):
-            k = self._str(); t = self._u32()
-            self.kv[k] = self._val(t)
-        self.t = {}
-        for _ in range(nt):
-            name = self._str(); nd = self._u32()
-            ne = [self._u64() for _ in range(nd)]
-            ty = self._u32(); off = self._u64()
-            self.t[name] = (ne, ty, off)
-        al = int(self.kv.get("general.alignment", 32))
-        self.data = (self.at + al - 1) // al * al
-
-    def _u32(self):
-        v = int(np.frombuffer(self.mm[self.at:self.at + 4].tobytes(), "<u4")[0]); self.at += 4; return v
-
-    def _u64(self):
-        v = int(np.frombuffer(self.mm[self.at:self.at + 8].tobytes(), "<u8")[0]); self.at += 8; return v
-
-    def _str(self):
-        n = self._u64(); s = self.mm[self.at:self.at + n].tobytes(); self.at += n
-        return s.decode("utf-8", "replace")
-
-    def _val(self, t):
-        if t == 8: return self._str()
-        if t == 9:
-            it = self._u32(); n = self._u64()
-            if it == 8: return [self._str() for _ in range(n)]
-            f = SCALAR[it]; sz = struct.calcsize(f)
-            a = np.frombuffer(self.mm[self.at:self.at + n * sz].tobytes(), f[0] + f[1:]); self.at += n * sz
-            return a.tolist()
-        f = SCALAR[t]; sz = struct.calcsize(f)
-        v = struct.unpack(f, self.mm[self.at:self.at + sz].tobytes())[0]; self.at += sz; return v
-
-    def rows(self, name, r0=0, r1=None):
-        """Rows r0..r1 of a 2-D tensor (ne [n0, n1]) as float32 [r1-r0, n0]; a 1-D tensor as [n0]."""
-        ne, ty, off = self.t[name]
-        n0 = ne[0]; n1 = int(np.prod(ne[1:])) if len(ne) > 1 else 1
-        if r1 is None: r1 = n1
-        base = self.data + off
-        if ty == 0:
-            rb = n0 * 4; a = np.frombuffer(self.mm[base + r0 * rb: base + r1 * rb], "<f4")
-        elif ty == 1:
-            rb = n0 * 2; a = np.frombuffer(self.mm[base + r0 * rb: base + r1 * rb], "<f2").astype(np.float32)
-        elif ty == 30:
-            rb = n0 * 2; u = np.frombuffer(self.mm[base + r0 * rb: base + r1 * rb], "<u2").astype(np.uint32)
-            a = (u << 16).view(np.float32)
-        elif ty == 8:
-            rb = n0 // 32 * 34
-            blk = np.asarray(self.mm[base + r0 * rb: base + r1 * rb]).reshape(-1, 34)
-            d = blk[:, :2].copy().view("<f2").astype(np.float32)
-            q = blk[:, 2:].view(np.int8).astype(np.float32)
-            a = (q * d).reshape(-1)
-        else:
-            raise SystemExit(f"{name}: type {ty} not handled")
-        a = a.reshape(r1 - r0, n0)
-        return a[0] if len(ne) == 1 else a
+def _load_spec_decode():
+    global _sd
+    if _sd is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "spec_decode.py")
+        spec = importlib.util.spec_from_file_location("spec_decode", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _sd = mod
+    return _sd
 
 
-class Shards:
-    def __init__(self, paths):
-        self.g = [GGUF(p) for p in paths]
+def _unwrap_kv(gguf):
+    sd = _load_spec_decode()
+    return {k: (v[1] if t == sd.ARRAY else v) for k, t, v in gguf.meta_items()}
 
-    def has(self, n): return any(n in g.t for g in self.g)
 
-    def rows(self, n, *a):
-        for g in self.g:
-            if n in g.t: return g.rows(n, *a)
-        raise KeyError(n)
-
-    def ne(self, n):
-        for g in self.g:
-            if n in g.t: return g.t[n][0]
-        raise KeyError(n)
+def _rows_1d_or_2d(reader, name, r0=0, r1=None):
+    a = reader.rows(name, r0, r1, numpy=True)
+    return a[0] if len(reader.shape(name)) == 1 else a
 
 
 class Weights(dict):
@@ -171,14 +104,16 @@ def main():
     a = ap.parse_args()
     global np
     import numpy as np
-    dr = GGUF(a.drafter)
+    sd = _load_spec_decode()
+    dr = sd.GGUF(a.drafter, lazy=True)
     if a.list:
-        for k, v in dr.kv.items():
-            if not k.startswith("tokenizer.ggml.") or k.endswith("_id"): print(k, v)
-        for n, (ne, ty, _) in dr.t.items(): print(n, ne, ty)
+        for k, t, v in dr.meta_items():
+            if not k.startswith("tokenizer.ggml.") or k.endswith("_id"):
+                print(k, v[1] if t == sd.ARRAY else v)
+        for t in dr.tensors: print(t.name, t.shape, t.type)
         return
-    tg = Shards(a.target)
-    kv = dr.kv
+    tg = sd.ShardedGGUF(a.target, lazy=True)
+    kv = _unwrap_kv(dr)
     key = lambda suf, d=None: next((v for k, v in sorted(kv.items(), key=lambda i: not i[0].startswith("dflash.")) if k.endswith(suf)), d)
     eps = float(key("layer_norm_rms_epsilon", 1e-6)); theta = float(key("rope.freq_base", 1e7))
     rdim = int(key("rope.dimension_count", 64)); H = int(key("attention.head_count", 16)); HK = int(key("attention.head_count_kv", 2))
@@ -188,12 +123,12 @@ def main():
     toks = kv.get("tokenizer.ggml.tokens")
     rope = Rope(rdim, theta); G = H // HK; sc = 1.0 / np.sqrt(D)
     print(f"cfg eps {eps} theta {theta} rope {rdim} H {H} HK {HK} D {D} stages {nst} block {B} layers {layers} mask {mask_id}", flush=True)
-    f64 = lambda n: dr.rows(n).astype(np.float64)
-    W = Weights({n: f64(n) for n in dr.t})
+    f64 = lambda n: _rows_1d_or_2d(dr, n).astype(np.float64)
+    W = Weights({t.name: f64(t.name) for t in dr.tensors})
 
     emb = "token_embd.weight"; outn = "output.weight" if tg.has("output.weight") else emb
     E = lambda i: tg.rows(emb, int(i), int(i) + 1)[0].astype(np.float64)
-    vocab = tg.ne(outn)[1]
+    vocab = tg.shape(outn)[1]
     print(f"target head {outn} vocab {vocab}", flush=True)
     Wout = tg.rows(outn)  # float32 [vocab, 2048]
 
@@ -203,7 +138,7 @@ def main():
             out[c:c + 32768] = Wout[c:c + 32768].astype(np.float64) @ h
         return out
 
-    heads = read_head(os.path.join(a.dump, "head.bin"), tg.ne(emb)[0]); text = []
+    heads = read_head(os.path.join(a.dump, "head.bin"), tg.shape(emb)[0]); text = []
     cache = {L: read_layer(os.path.join(a.dump, f"L{L}.bin")) for L in layers}
     N = max(cache[layers[0]][0]) + 1; nh = len(heads)
     greedy = [int(am[-1]) for _, am in heads]

@@ -168,6 +168,14 @@
 - **Gates:** on Linux (a CPU build), CTest `chat-template` fails at the test commit 2a0ab49b3 on exactly the two root-reference cases, the carriage-return cases passing there, and passes at the fix; `docs` and `dead-code` pass.
   Host code with nothing specific to Windows, run by no model, so no inference gate; transformers 5.4.0 renders such a tool through `tojson` in its own key order and a CRLF argument raw between the parameter's newlines, as the cases read them.
 
+## Consolidate remaining GGUF readers onto spec_decode.GGUF (2026-12-16, branch refactor/support6-gguf-readers on main 93a4a11c5)
+
+- **Goal:** close issue 1408 (SUPPORT-6 rest) by giving `tests/spec_decode.py` a lazy metadata mode, a `stop` early-exit predicate, row/vector slicing, and a sharded reader (`ShardedGGUF`), and moving `tests/common.py` (`gguf_context`) and `tools/gguf_layers.py`, `tools/dspine_reference.py`, and `tools/qwen4exp_dfly2_reference.py` onto it.
+- **Done:** added `_Reader.skip`, `GGUF(..., lazy=False, stop=None)`, `GGUF.meta_items/tensor/shape/rows/vector`, `gguf_shards`, `ShardedGGUF`, and public `pack_string`/`pack_value` to `tests/spec_decode.py`; rewrote `common.gguf_context` onto `GGUF(..., lazy=True, stop=...)`; moved all three tools onto `spec_decode` imported by path, deleting their duplicate GGUF readers; added `check_lazy_and_sharded_reader` in `tests/roundtrip.py`.
+- **Checked:** `common.gguf_context` on real `Qwen3-8B-Q8_0.gguf` takes 0.142 ms median (vs 0.123 ms before, value 40960); `tools/gguf_layers.py` (`--layers 2` on `Qwen3-0.6B-Q8_0.gguf`), `tools/dspine_reference.py`, and `tools/qwen4exp_dfly2_reference.py` all match their pre-change outputs byte for byte (identical SHA-256); `roundtrip`, `raw-blocks`, `drafters`, `dead-code`, and `docs` pass.
+  Rebased on main 93a4a11c5 at code head 392416848: roundtrip fails on main's `tests/spec_decode.py` (test commit 01e6d78df) and passes here; `tools/gguf_layers.py` on Qwen3.5-0.8B Q4_K_M gives output identical to main's (same SHA-256); the Linux CPU build of every target and the whole suite pass (56 PASS, 1 SKIP, `--require-tools --no-perf-floor`), and `docs` and `dead-code` pass on a fresh repository at this head.
+- **Left:** nothing.
+
 ## CPU decode copies (2026-12-16, branch refactor/cpu-decode-copies on main 2c66173e1; landed with land-20261217 by fast-forward)
 
 - **Goal:** structure review LOWER-3, LOWER-10 and LOWER-11, which still held after F12: each CPU block unpack and horizontal sum has one owner.

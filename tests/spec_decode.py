@@ -9,6 +9,8 @@ The pure form needs only the standard library; numpy is imported when present an
 """
 
 import math
+import os
+import re
 import struct
 from functools import lru_cache
 from pathlib import Path
@@ -1399,7 +1401,9 @@ def fp8_dequantize(codes, scales):
 GGUF_MAGIC = 0x46554747
 # Metadata value types: struct formats of the scalars, then 8 (string) and 9 (array: element type, u64 count, elements).
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+_SCALAR_SIZES = {k: struct.calcsize(v) for k, v in SCALARS.items()}
 STRING, ARRAY = 8, 9
+_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
 
 
 class Tensor:
@@ -1443,12 +1447,33 @@ class _Reader:
             return element, [self.value(element) for _ in range(count)]
         raise ValueError("unknown GGUF metadata type %d" % vtype)
 
+    def skip(self, vtype):
+        if vtype in _SCALAR_SIZES:
+            self.f.seek(_SCALAR_SIZES[vtype], 1)
+        elif vtype == STRING:
+            size = self.take("<Q")
+            if size <= 4096:
+                if len(self.f.read(size)) != size:
+                    raise ValueError("GGUF file ends inside a string")
+            else:
+                self.f.seek(size, 1)
+        elif vtype == ARRAY:
+            element, count = self.take("<I"), self.take("<Q")
+            if element in _SCALAR_SIZES:
+                self.f.seek(_SCALAR_SIZES[element] * count, 1)
+            else:
+                for _ in range(count):
+                    self.skip(element)
+        else:
+            raise ValueError("unknown GGUF metadata type %d" % vtype)
+
 
 class GGUF:
     """A GGUF file's metadata, as {key: (value type, value)} in file order with an array's value being (element type, list), and its tensors, whose `offset` is from the start of the file."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, lazy=False, stop=None):
         self.path = path
+        self._lazy = {}
         with open(path, "rb") as f:
             r = _Reader(f)
             if r.take("<I") != GGUF_MAGIC:
@@ -1461,7 +1486,19 @@ class GGUF:
             for _ in range(n_metadata):
                 key = r.string()
                 vtype = r.take("<I")
-                self.metadata[key] = (vtype, r.value(vtype))
+                if stop is not None and stop(key, vtype):
+                    self.metadata[key] = (vtype, r.value(vtype))
+                    break
+                if lazy and vtype == ARRAY:
+                    self._lazy[key] = f.tell()
+                    r.skip(vtype)
+                    self.metadata[key] = (vtype, None)
+                else:
+                    self.metadata[key] = (vtype, r.value(vtype))
+            if stop is not None:
+                # A stopped read holds metadata only, up to the key that stopped it or all of it.
+                self.alignment, self.data_offset, self.tensors, self._sources = 32, 0, [], {}
+                return
             infos = []
             for _ in range(n_tensors):
                 name = r.string()
@@ -1469,11 +1506,53 @@ class GGUF:
                 infos.append((name, shape, r.take("<I"), r.take("<Q")))
             self.alignment = self.metadata.get("general.alignment", (4, 32))[1]
             start = f.tell() + -f.tell() % self.alignment
+        self.data_offset = start
         self.tensors = [Tensor(name, shape, type_id, start + offset) for name, shape, type_id, offset in infos]
         self._sources = {tensor.name: (self, tensor) for tensor in self.tensors}
 
+    def _load_meta(self, key):
+        offset = self._lazy.pop(key, None)
+        if offset is not None:
+            with open(self.path, "rb") as f:
+                f.seek(offset)
+                self.metadata[key] = (ARRAY, _Reader(f).value(ARRAY))
+        return self.metadata[key]
+
     def value(self, key, default=None):
-        return self.metadata[key][1] if key in self.metadata else default
+        if key not in self.metadata:
+            return default
+        return self._load_meta(key)[1]
+
+    def meta_items(self):
+        for key in list(self.metadata):
+            vtype, val = self._load_meta(key)
+            yield key, vtype, val
+
+    def __contains__(self, name):
+        return name in self._sources
+
+    def tensor(self, name):
+        return self._sources[name][1]
+
+    def shape(self, name):
+        return self._sources[name][1].shape
+
+    def rows(self, name, first=0, end=None, numpy=True, tensor_sources=None):
+        tensor = self.tensor(name)
+        n0 = tensor.shape[0]
+        nrows = math.prod(tensor.shape[1:]) if len(tensor.shape) > 1 else 1
+        first = 0 if first is None else first
+        end = nrows if end is None else end
+        if not 0 <= first <= end <= nrows:
+            raise ValueError("%s: rows %d to %d of %d" % (name, first, end, nrows))
+        values = self.decode_span(tensor, first * n0, (end - first) * n0, numpy=numpy, tensor_sources=tensor_sources)
+        if numpy:
+            return values.reshape(end - first, n0)
+        return [values[i * n0:(i + 1) * n0] for i in range(end - first)]
+
+    def vector(self, name, numpy=True, tensor_sources=None):
+        values = self.decode(self.tensor(name), numpy=numpy, tensor_sources=tensor_sources)
+        return values.reshape(-1) if numpy else values
 
     def raw(self, tensor, first=0, count=None):
         count = tensor.count - first if count is None else count
@@ -1544,19 +1623,75 @@ class GGUF:
         return values
 
 
-def _pack_string(text):
+def gguf_shards(paths):
+    """Expand a sharded GGUF path `*-00001-of-NNNNN.gguf` into all shard paths, or return an explicit sequence of paths."""
+    if isinstance(paths, (str, os.PathLike)):
+        text = os.fspath(paths)
+        m = _SHARD_RE.match(text)
+        if not m:
+            return [text]
+        return ["%s-%05d-of-%s.gguf" % (m.group(1), i, m.group(3)) for i in range(1, int(m.group(3)) + 1)]
+    return [os.fspath(p) for p in paths]
+
+
+class ShardedGGUF:
+    """One GGUF model across one or more shard files, sharing a cross-shard tensor index for row slicing and NVFP4 companions."""
+
+    def __init__(self, paths, *, lazy=False):
+        self.paths = gguf_shards(paths)
+        if not self.paths:
+            raise ValueError("ShardedGGUF requires at least one path")
+        self.shards = [GGUF(p, lazy=lazy) for p in self.paths]
+        self.alignment = self.shards[0].alignment
+        self.metadata = self.shards[0].metadata
+        self.tensors = [t for s in self.shards for t in s.tensors]
+        self._sources = {t.name: (s, t) for s in self.shards for t in s.tensors}
+
+    def value(self, key, default=None):
+        return self.shards[0].value(key, default)
+
+    def meta_items(self):
+        return self.shards[0].meta_items()
+
+    def __contains__(self, name):
+        return name in self._sources
+
+    def tensor(self, name):
+        return self._sources[name][1]
+
+    def shape(self, name):
+        return self._sources[name][1].shape
+
+    def raw(self, name, first=0, count=None):
+        shard, tensor = self._sources[name]
+        return shard.raw(tensor, first, count)
+
+    def rows(self, name, first=0, end=None, numpy=True):
+        shard, _ = self._sources[name]
+        return shard.rows(name, first, end, numpy=numpy, tensor_sources=self._sources)
+
+    def vector(self, name, numpy=True):
+        shard, _ = self._sources[name]
+        return shard.vector(name, numpy=numpy, tensor_sources=self._sources)
+
+    def decode(self, name, numpy=True):
+        shard, tensor = self._sources[name]
+        return shard.decode(tensor, numpy=numpy, tensor_sources=self._sources)
+
+
+def pack_string(text):
     data = text.encode("utf-8")
     return struct.pack("<Q", len(data)) + data
 
 
-def _pack_value(vtype, value):
+def pack_value(vtype, value):
     if vtype in SCALARS:
         return struct.pack(SCALARS[vtype], value)
     if vtype == STRING:
-        return _pack_string(value)
+        return pack_string(value)
     if vtype == ARRAY:
         element, items = value
-        return struct.pack("<IQ", element, len(items)) + b"".join(_pack_value(element, item) for item in items)
+        return struct.pack("<IQ", element, len(items)) + b"".join(pack_value(element, item) for item in items)
     raise ValueError("unknown GGUF metadata type %d" % vtype)
 
 
@@ -1566,12 +1701,12 @@ def write_gguf(path, metadata, tensors):
     alignment = metadata.get("general.alignment", (4, 32))[1]
     header = [struct.pack("<IIQQ", GGUF_MAGIC, 3, len(tensors), len(metadata))]
     for key, (vtype, value) in metadata.items():
-        header.append(_pack_string(key) + struct.pack("<I", vtype) + _pack_value(vtype, value))
+        header.append(pack_string(key) + struct.pack("<I", vtype) + pack_value(vtype, value))
     offset = 0
     for name, shape, type_id, data in tensors:
         if type_id in TYPES and len(data) != payload_bytes(type_id, math.prod(shape)):
             raise ValueError("tensor %s: %d bytes for %s %s" % (name, len(data), type_name(type_id), shape))
-        header.append(_pack_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape)
+        header.append(pack_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape)
                       + struct.pack("<IQ", type_id, offset))
         offset += len(data) + -len(data) % alignment
     with open(path, "wb") as f:

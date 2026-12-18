@@ -1,5 +1,16 @@
 # llmx - Development Status
 
+## The wide hyper-connection mix in three launches (2026-12-18, branch perf/hc-wide-three on main 93a4a11c5, issue 1250)
+- **Goal:** cut the cost of Qwen4's hyper-connection mix at the verify passes of MTP drafting (issue 1250), with the chain's bits.
+- **Done:** `llmx_hc_wide_injg` goes and the first blocks of `llmx_hc_wide_down` compute the inject gates, so the wide build (`hyper_mix:0`, 16 to 128 columns) is three launches; `llmx_hc_wide_down` has a build for a width of 2048 and `llmx_hc_wide_up_mix` one for a low rank of 256 beside the generic ones, with the same order of sums.
+  The ROCm row table, the kernel list, the twin check's launch count and the docs follow; measured results are in docs/DEVICE-TUNING.md (The wide hyper-connection mix in three launches).
+- **Gates:** compiled code on 13 targets (ROCm 7.2.1) against main: every f32, set and tile256 kernel byte-identical, in int16 and int16dot only the three wide kernels change; on gfx906 `llmx_hc_wide_down` 85 -> 99 VGPRs and `llmx_hc_wide_up_mix` 59 -> 61, both at 2 waves a SIMD as before, no scratch or spill on any target; rocm-isa, rocm-isa-loops, docs and dead-code pass.
+  Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 on two MI50s, bench P512 G32 with the MTP drafter at draft-max 23, three rotated rounds against main and a layout control, greedy ids equal in all 9 runs: verify of 16, 20 and 24 rows 25.14, 30.75 and 34.83 ms against main's 26.92, 32.86 and 36.93 (-6.6, -6.4 and -5.7%) and the control's -5.5, -4.6 and -4.4%; 2 to 15 rows, pp512 and tg32 inside the control's own move.
+  On two MI50s the all-target build's backend-rocm and gpu-core pass, the plan twin `hyper_mix:0` launching `llmx_hc_wide_prep`, `llmx_hc_wide_down` and `llmx_hc_wide_up_mix` with the chain's bits at 16 to 129 rows; the profile of the timing runs shows the three launches at 16 or more verify rows and no `llmx_hc_wide_injg`.
+  Left for the landing: the suite on a device, timing against main at the stacked head and the hosted run.
+- **Left:** the mix's growth of about 0.34 ms a row from 4 to 12 rows, in `llmx_hc_mix_q8c`, which this does not touch (issue 1250 stays open for it).
+- **Gotchas:** at serving with 8 requests verify passes rarely reach 16 rows, and starting the wide build at 8 rows lost 1.9 to 2.4% there (measured on b3c314c04), so its start stays at 16.
+
 ## Two steps of down loads in `llmx_hc_mix_q8c` (2026-12-18, branch perf/hc-q8c-down-batch on main 93a4a11c5, issue 1250 part 2)
 
 - **Goal:** cut the per-column cost of `llmx_hc_mix_q8c`, about 4.4 us a column on an MI50, which MTP verify and parallel requests pay in every layer, with the same bits.

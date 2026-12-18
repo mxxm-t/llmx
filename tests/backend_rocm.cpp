@@ -4446,7 +4446,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
     // The fused mix runs on a 64-lane wave at int8 alone (hyper_mix's fit); other waves and the f16 class run the chain, which those calls must then launch.
     const bool wave64 = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
     for (const Shape& sh : shapes)
-        for (size_t rows : {1, 2, 3, 4, 5, 7, 8, 9, 13, 14, 15, 16, 64, 128, 129}) {
+        for (size_t rows : {1, 2, 3, 4, 5, 7, 8, 9, 13, 14, 15, 16, 17, 24, 31, 32, 33, 64, 128, 129}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
             const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8 && (!q8 || (width / 32 % 2 == 0 && sh.low / 32 % 2 == 0));
             const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
@@ -4503,7 +4503,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             for (size_t left = rows; left;) {
                 const size_t n = std::min<size_t>(left, per);
                 left -= n;
-                if (q8_one && n >= 16) wanted += 4, ++wide_chunks;
+                if (q8_one && n >= 16) wanted += 3, ++wide_chunks;
                 else {
                     ++wanted;
                     if (n > 1) ++mid_chunks;
@@ -4519,18 +4519,17 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             if (fuses && q8_one && rows > 1) require((fused.count(one) != 0) == (rows % per == 1), "a lone last column is llmx_hc_mix_q8 where its shape fits, " + at);
             const size_t mid = fused.count(eight) ? fused.at(eight) : 0;
             const size_t wp = fused.count("llmx_hc_wide_prep") ? fused.at("llmx_hc_wide_prep") : 0,
-                         wi = fused.count("llmx_hc_wide_injg") ? fused.at("llmx_hc_wide_injg") : 0,
                          wd = fused.count("llmx_hc_wide_down") ? fused.at("llmx_hc_wide_down") : 0,
                          wu = fused.count("llmx_hc_wide_up_mix") ? fused.at("llmx_hc_wide_up_mix") : 0;
             if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave, at f16 or on Q8_0 rows of an odd block count launches no llmx_hc_mix, " + at);
-            if (fuses) require(launches == wanted && mid == mid_chunks && wp == wide_chunks && wi == wide_chunks && wd == wide_chunks && wu == wide_chunks && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " / llmx_hc_wide_* and " + one + " for one, " + at);
+            if (fuses) require(launches == wanted && mid == mid_chunks && wp == wide_chunks && wd == wide_chunks && wu == wide_chunks && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " / llmx_hc_wide_* and " + one + " for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
             // The record names every launch of a hyper-connection row's kernel under the row that took the call (Backend::take_kernel_paths): hyper_mix:0 to 6 and hyper_join:0 and 1.
             // A mix the family takes records none, though it may launch a row's kernel, and a chain's products record their own rows, which other checks hold.
             const auto recorded = [&](const std::map<std::string, size_t>& ran, const std::map<std::string, size_t>& rules) {
                 std::map<std::string, size_t> want;
-                for (const auto& [id, k] : {std::pair<const char*, const char*>{"hyper_mix:0", "llmx_hc_wide_prep"}, {"hyper_mix:0", "llmx_hc_wide_injg"}, {"hyper_mix:0", "llmx_hc_wide_down"},
+                for (const auto& [id, k] : {std::pair<const char*, const char*>{"hyper_mix:0", "llmx_hc_wide_prep"}, {"hyper_mix:0", "llmx_hc_wide_down"},
                                             {"hyper_mix:0", "llmx_hc_wide_up_mix"}, {"hyper_mix:1", "llmx_hc_mix_q8c"}, {"hyper_mix:2", "llmx_hc_mix_q8"}, {"hyper_mix:3", "llmx_hc_mix"},
                                             {"hyper_mix:4", "llmx_hc_mix8"}, {"hyper_mix:5", "llmx_hc_mix_q4_k"}, {"hyper_mix:6", "llmx_hc_mix8_q4_k"}, {"hyper_join:0", "llmx_hc_join_q8"},
                                             {"hyper_join:1", "llmx_hc_join_q4_k"}})

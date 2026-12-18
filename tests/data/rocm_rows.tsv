@@ -171,10 +171,9 @@ size	llmx_hc_mix8_q4_k	gfx906=5648 gfx908=7723 gfx90a=7809 gfx942=7527 gfx950=75
 size	llmx_hc_mix_q4_k	gfx906=5456 gfx908=7535 gfx90a=7642 gfx942=7338 gfx950=7341
 size	llmx_hc_mix_q8	gfx906=2410 gfx908=3024 gfx90a=2997 gfx942=2990 gfx950=2990
 size	llmx_hc_mix_q8c	gfx906=5490 gfx908=5534 gfx90a=5475 gfx942=5450 gfx950=5448
-size	llmx_hc_wide_down	gfx906=1024 gfx908=1048 gfx90a=1135 gfx942=1128 gfx950=1128
-size	llmx_hc_wide_injg	gfx906=728 gfx908=728 gfx90a=698 gfx942=589 gfx950=589
+size	llmx_hc_wide_down	gfx906=2543 gfx908=2588 gfx90a=2638 gfx942=2491 gfx950=2491
 size	llmx_hc_wide_prep	gfx906=1148 gfx908=1148 gfx90a=1140 gfx942=1089 gfx950=1089
-size	llmx_hc_wide_up_mix	gfx906=764 gfx908=768 gfx90a=767 gfx942=742 gfx950=740
+size	llmx_hc_wide_up_mix	gfx906=1457 gfx908=1466 gfx90a=1445 gfx942=1386 gfx950=1384
 size	llmx_indexer_scores_int	gfx906=1924
 size	llmx_indexer_scores_tile	gfx906=750 gfx908=750 gfx90a=791 gfx942=764 gfx950=764 gfx1030=747 gfx1100=812 gfx1151=816 gfx1201=916
 size	llmx_inject_streams_four	gfx906=202 gfx908=202 gfx90a=197 gfx942=182 gfx950=182 gfx1030=187 gfx1100=232 gfx1151=245 gfx1201=266
@@ -373,7 +372,6 @@ dot	llmx_hc_mix_q4_k	gfx906
 dot	llmx_hc_mix_q8	gfx906
 dot	llmx_hc_mix_q8c	gfx906
 dot	llmx_hc_wide_down	gfx906
-dot	llmx_hc_wide_injg	gfx906
 dot	llmx_hc_wide_prep	gfx906
 dot	llmx_hc_wide_up_mix	gfx906
 dot	llmx_iq1_m_routed16	gfx906

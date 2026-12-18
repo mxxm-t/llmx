@@ -86,7 +86,7 @@ pick | moe_grouped_q8 | reads each expert's weights once for all rows that picke
 pick | attention_tile256_gfx906 | handwritten gfx906 assembly for 256-wide heads
 pick | hc_mix_q8 | one launch for the whole mix of one row
 pick | hc_mix_q8c | one launch for the mix of 2 to 8 rows
-pick | hc_wide_q8 | four launches, each over every row
+pick | hc_wide_q8 | three launches, each over every row
 pick | hc_join_q8 | the mix with the pending add in its first blocks
 pick | hc_mix | one launch for the whole mix of one row, Q8_0 matrices
 pick | hc_mix8 | one launch for the mix of 2 to 8 rows, Q8_0 matrices

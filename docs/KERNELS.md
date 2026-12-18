@@ -142,7 +142,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_hc_wide_prep`<br>`llmx_hc_wide_injg`<br>`llmx_hc_wide_down`<br>`llmx_hc_wide_up_mix` | four launches, each over every row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 16 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
+| `llmx_hc_wide_prep`<br>`llmx_hc_wide_down`<br>`llmx_hc_wide_up_mix` | three launches, each over every row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 16 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 | `llmx_hc_mix_q8c` | one launch for the mix of 2 to 8 rows | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 2 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 | `llmx_hc_mix_q8` | one launch for the whole mix of one row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 | `llmx_hc_mix` | one launch for the whole mix of one row, Q8_0 matrices | Q8_0 weights, at --dtype int8, input rows in one launch 1 | exact | AMD gfx9 |

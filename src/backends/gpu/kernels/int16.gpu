@@ -6131,10 +6131,10 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_prep(HcRows 
         }
     }
 }
-// Wide multi-row inject gates: one block per column, four waves computing the four stream dot products with hc_mix_q8's bits.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_injg(HcMix a LLMX_SEEN) {
+// Each column has one block whose four waves compute its inject gates.
+__device__ __forceinline__ void hc_wide_inject(const HcMix& a, unsigned c) {
     constexpr unsigned H = 4;
-    const unsigned c = blockIdx.x, t = threadIdx.x, lane = t & 63u, wv = t >> 6, R = H * a.dim;
+    const unsigned t = threadIdx.x, lane = t & 63u, wv = t >> 6, R = H * a.dim;
     const float* nv = a.normed + (unsigned long long)c * R;
     if ((R % 256u == 0u) && (((unsigned long long)a.inj | (unsigned long long)nv) & 15ull) == 0ull) {
         const float val = hc_chain_f4(a.inj + (unsigned long long)wv * R, nv, R, lane);
@@ -6147,14 +6147,14 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_injg(HcMix a
         }
     }
 }
-// Wide multi-row Q8_0 down projection: four rows per block with weights unpacked once and two columns staged in LDS.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a LLMX_SEEN) {
+// Wide Q8_0 down stages two columns for four rows. Both shapes use the caller's shared arrays.
+template <unsigned Dim>
+__device__ __forceinline__ void hc_wide_down(const HcMix& a, unsigned bx, int4 (&l_nq)[2][512],
+                                              float (&l_nd)[2][256]) {
     constexpr unsigned H = 4;
-    __shared__ int4 l_nq[2][512];
-    __shared__ float l_nd[2][256];
-    const unsigned bx = blockIdx.x, by = blockIdx.y, ny = gridDim.y;
+    const unsigned by = blockIdx.y, ny = gridDim.y;
     const unsigned t = threadIdx.x, lane = t & 63u, wv = t >> 6;
-    const unsigned E = a.dim, L = a.lowr, R = H * E, N = a.cols, blocks = R / 32u, r16 = R / 16u;
+    const unsigned E = Dim ? Dim : a.dim, L = a.lowr, R = H * E, N = a.cols, blocks = R / 32u, r16 = R / 16u;
     const unsigned c_per = (N + ny - 1u) / ny, c_beg = by * c_per, c_end = c_beg + c_per < N ? c_beg + c_per : N;
     if (c_beg >= c_end) return;
     const unsigned wave = bx * 4u + wv;
@@ -6212,15 +6212,28 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a
         __syncthreads();
     }
 }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_down(HcMix a LLMX_SEEN) {
+    // Both products read the prepared columns. Fill the first blocks with inject work.
+    const unsigned inject = gridDim.x - (a.lowr + 3u) / 4u;
+    if (blockIdx.x < inject) {
+        const unsigned c = blockIdx.x * gridDim.y + blockIdx.y;
+        if (c < a.cols) hc_wide_inject(a, c);
+        return;
+    }
+    const unsigned bx = blockIdx.x - inject;
+    __shared__ int4 l_nq[2][512];
+    __shared__ float l_nd[2][256];
+    if (a.dim == 2048) hc_wide_down<2048>(a, bx, l_nq, l_nd);
+    else hc_wide_down<0>(a, bx, l_nq, l_nd);
+}
 // Wide multi-row Q8_0 up projection and stream mix: 512 threads (8 waves, 4 rows/sub-wave), 16 low-rank twins staged in LDS, 8 columns mixed in parallel.
-extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LLMX_SEEN) {
-    constexpr unsigned H = 4, C = 16, LQ = gpu_shape::kHcQ8Low;
-    __shared__ __attribute__((aligned(16))) signed char lq[C][LQ];
-    __shared__ float ld[C][LQ / 32u];
-    __shared__ float gl[8][H][32];
+template <unsigned Rank>
+__device__ __forceinline__ void hc_wide_up_mix(const HcMix& a, signed char (&lq)[16][gpu_shape::kHcQ8Low],
+                                                 float (&ld)[16][gpu_shape::kHcQ8Low / 32u], float (&gl)[8][4][32]) {
+    constexpr unsigned H = 4, C = 16;
     const unsigned bx = blockIdx.x, by = blockIdx.y, ny = gridDim.y;
     const unsigned t = threadIdx.x, lane = t & 63u, wv = t >> 6, p = lane & 15u, tm = lane >> 4;
-    const unsigned E = a.dim, L = a.lowr, R = H * E, N = a.cols, ublocks = L / 32u, urow = ublocks * kQ8;
+    const unsigned E = a.dim, L = Rank ? Rank : a.lowr, R = H * E, N = a.cols, ublocks = L / 32u, urow = ublocks * kQ8;
     const unsigned c_per = (N + ny - 1u) / ny, c_beg = by * c_per, c_end = c_beg + c_per < N ? c_beg + c_per : N;
     if (c_beg >= c_end) return;
     const unsigned ob = tm * E + bx * 32u + wv * 4u, d = bx * 32u + (lane & 31u);
@@ -6271,6 +6284,13 @@ extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LL
             __syncthreads();
         }
     }
+}
+extern "C" __global__ void __launch_bounds__(512) llmx_hc_wide_up_mix(HcMix a LLMX_SEEN) {
+    __shared__ __attribute__((aligned(16))) signed char lq[16][gpu_shape::kHcQ8Low];
+    __shared__ float ld[16][gpu_shape::kHcQ8Low / 32u];
+    __shared__ float gl[8][4][32];
+    if (a.lowr == gpu_shape::kHcQ8Low) hc_wide_up_mix<gpu_shape::kHcQ8Low>(a, lq, ld, gl);
+    else hc_wide_up_mix<0>(a, lq, ld, gl);
 }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a LLMX_SEEN) { hc_mix<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a LLMX_SEEN) { hc_mix<8>(a); }

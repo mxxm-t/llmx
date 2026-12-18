@@ -3265,3 +3265,28 @@ One MI50, Qwen4-35B-A3B's shape (4 streams of 2048, low rank 256), the kernel lo
 
 In the model, Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2, `bench` in 3 rounds rotated over main, a layout control and this change verifies 4, 8, 12 and 15 MTP rows after 512 tokens in 10.58, 15.18, 20.25 and 23.86 ms against main's 10.76, 15.62, 20.84 and 24.76 (-1.7 to -3.6%; the control -0.6 to +2.1%), and 8 rows after 16384 tokens in 16.85 against 17.51 (-3.8%).
 A one-row step, which runs the unchanged `llmx_hc_mix_q8`, and plain decode stay level (154.1 against 153.6 tok/s), and 4 more rounds after 16384 tokens give 2, 3 and 4 rows -0.3, -1.0 and -2.6%.
+
+## The wide hyper-connection mix in three launches (2026-12-18, perf/hc-wide-three on 93a4a11c5, issue 1250)
+
+Qwen4-35B-A3B Q8_0 at int8 and tensor width 2 on two MI50s mixes 16 to 128 generated rows (verify passes of MTP drafting at 16 or more rows) with the wide build.
+Two changes, both with the base's order of sums:
+
+- `llmx_hc_wide_injg` goes: the first blocks of `llmx_hc_wide_down` compute the columns' inject gates, so the build is three launches in place of four. Its grid height is 3 below 32 columns, 8 from 32.
+- `llmx_hc_wide_down` has a build for a width of 2048 and `llmx_hc_wide_up_mix` one for a low rank of 256, beside the builds that read the shape from their arguments, so the loops over the model's shape have constant trip counts.
+
+Measured (bench P512 G32 with the MTP drafter, draft-max 23, three rotated rounds of main, a layout control that adds an unused copy of `llmx_hc_wide_injg` and this change, medians; greedy ids equal in all 9 runs):
+
+| verify rows | main ms | control ms | change ms | vs main | vs control |
+|---|---|---|---|---|---|
+| 2 | 8.720 | 8.749 | 8.824 | +1.19% | +0.86% |
+| 4 | 10.384 | 10.574 | 10.425 | +0.39% | -1.41% |
+| 12 | 20.835 | 20.643 | 20.756 | -0.38% | +0.55% |
+| 15 | 24.372 | 24.306 | 24.236 | -0.56% | -0.29% |
+| 16 | 26.918 | 26.590 | 25.138 | -6.61% | -5.46% |
+| 20 | 32.857 | 32.240 | 30.750 | -6.41% | -4.62% |
+| 24 | 36.928 | 36.430 | 34.829 | -5.68% | -4.39% |
+
+pp512 2621.4 against main's 2622.3 and tg32 262.7 against 262.5; below 16 rows the changed kernels do not run and every cell is inside the control's own move.
+Rejected on the way, measured on b3c314c04: moving the wide build's start from 16 rows to 8 lost 1.9 to 2.4% at eight chat requests served with MTP, and holding the shape constant inside the resident `llmx_hc_mix_q8c` lost 12 to 23% despite fewer SGPR spills.
+Open: the mix still grows about 0.34 ms a row from 4 to 12 rows in `llmx_hc_mix_q8c`, the larger share of issue 1250.
+

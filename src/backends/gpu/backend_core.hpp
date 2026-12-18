@@ -2932,10 +2932,10 @@ public:
             // A row counts where the mix launches under it; a join launches under its own.
             if (mixed.pick == gpu_plan::Pick::hc_wide_q8 || build(n) == kHcMixQ8C || !jp) took(mixed);
             if (mixed.pick == gpu_plan::Pick::hc_wide_q8) {
-                const unsigned ys = n >= 32 ? 8u : 4u;
+                const unsigned ys = n >= 32 ? 8u : 3u;
                 launch(mixed, kHcWidePrep, (unsigned)(streams * n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
-                launch(mixed, kHcWideInjg, (unsigned)n, 1, Args(a));
-                launch(mixed, kHcWideDown, (unsigned)((low_rank + 3) / 4), ys, Args(a));
+                const unsigned inject = (unsigned)((n + ys - 1) / ys);
+                launch(mixed, kHcWideDown, inject + (unsigned)((low_rank + 3) / 4), ys, Args(a));
                 launch(mixed, kHcWideUpMix, (unsigned)(dim / 32), ys, Args(a), 1, 512);
             } else if (build(n) == kHcMixQ8C) {
                 launch(mixed, kHcMixQ8C, bgrid(n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
@@ -7612,7 +7612,7 @@ private:
     // A hyper-connection mix of generated rows at int8 on a 64-lane wave by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three Q8_0 builds come and go together.
     // The generic builds take any other mix the fit allows, one column or up to kHcColumns a launch by the down type, so --kernels generic runs the chain of ops in their place.
     static constexpr gpu_plan::Row kHcMixRows[] = {
-        {gpu_plan::Pick::hc_wide_q8, {kQ8T, kAnyT, kAnyT}, {kHcWidePrep + 1, kHcWideInjg + 1, kHcWideDown + 1, kHcWideUpMix + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {gpu_shape::kHcQ8WideFrom, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 4},
+        {gpu_plan::Pick::hc_wide_q8, {kQ8T, kAnyT, kAnyT}, {kHcWidePrep + 1, kHcWideDown + 1, kHcWideUpMix + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {gpu_shape::kHcQ8WideFrom, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 3},
         {gpu_plan::Pick::hc_mix_q8c, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8C + 1, kHcMixQ8 + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {2, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 1},
         {gpu_plan::Pick::hc_mix_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 1},
         {gpu_plan::Pick::hc_mix, {kQ8T, kAnyT, kAnyT}, {kHcMix + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},

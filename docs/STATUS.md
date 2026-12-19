@@ -27,6 +27,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
+| CPU busy-time ring read from another thread (issue 1834) | In progress (CPU busy-time ring, below) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
 | [Find and reuse a sent attachment](../tools/chat_ui/README.md#conversations) | Done on `fa8197474`. Files are listed by turn on the selected branch. Chrome checked text and image reuse, both versions of a filename, conflict handling, focus and zero server writes. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
@@ -218,6 +219,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The Docker host's connections to the reader and the proxy closed without an answer, Chat could not reach the reader's DevTools, the reader had no direct way out, and no page was left open.
 - **Gotchas:** the published `chat` image holds `proxy.py` only from the first nightly after this lands, so `up.sh` without `--build` needs that image.
   The reader adds the Playwright image and a browser of up to 1 GiB to every start of the stack, since the search service always starts.
+
+### CPU busy-time ring read from another thread (issue 1834, 2026-12-19, branch fix/cpu-busy-ring on main 40879be86)
+
+- **Goal:** `CpuBackend::busy_ms`, which the server's service record and the prefill's completion lane call from their own threads, reads the ring of busy times without a data race and never answers from a slot a submit is rewriting ([backends-cpu](src/backends-cpu.md)).
+- **Done:** ThreadSanitizer reported the race in `llmx-server-passes-cpu-test`: `submit` wrote a plain `double` slot that `busy_ms` had read on the service record's thread.
+  Beside the formal race, `busy_ms` read ticket `a`'s own slot and kept pairs up to 255 tickets back, so at 255 it read the slot the next submit writes before its ticket shows, and both of its ticket checks passed on a rewritten total.
+  The slots are now `std::atomic<double>`, released by `submit` and read with acquire, and a pair is kept only up to 254 tickets back; on x86 both orders are plain loads and stores, and `submit` runs once a submission, outside the kernels.
+  `backend-group`'s `check_busy_ring` fails on main: it expects no answer 255 tickets back, and under ThreadSanitizer its reader thread's read of a slot the test's thread then rewrites is reported as a race.
+- **Left:** the merge gates (AGENTS.md, Merge gates) on the head that lands.
+- **Gotchas:** the GPU backends read slots `a + 1` to `b` only, so their bound of `kEvents` or `kBusy` tickets back is exact and unchanged.
 
 ### Mistral 5 Flash (Preview) on the CPU (2026-12-18, branch feat/mistral5-flash on main 17a123622)
 

@@ -478,17 +478,18 @@ public:
     Ticket submit() override {
         const Ticket t = ticket_.load(std::memory_order_relaxed) + 1;
         const double ms = held_ ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - first_).count() : 0.0;
-        busy_[t % kBusy] = busy_[(t - 1) % kBusy] + ms;
+        busy_[t % kBusy].store(busy_[(t - 1) % kBusy].load(std::memory_order_relaxed) + ms, std::memory_order_release);
         held_ = false;
         ticket_.store(t, std::memory_order_release);
         return t;
     }
     void wait(Ticket) noexcept override {}
     // A submission's ops run at issue, so it holds the CPU from its first dispatch, write or copy (held) until submit; the host's waits on other devices come before that and stay outside it.
+    // Ticket a's own slot is read, so a is kept only within kBusy - 2 of the last, short of the slot the next submit writes before its ticket shows (docs/src/backends-cpu.md).
     double busy_ms(Ticket a, Ticket b) override {
-        const auto kept = [&] { const Ticket last = ticket_.load(std::memory_order_acquire); return a <= b && b <= last && last - a < kBusy; };
+        const auto kept = [&] { const Ticket last = ticket_.load(std::memory_order_acquire); return a <= b && b <= last && last - a < kBusy - 1; };
         if (!kept()) return -1.0;
-        const double ms = busy_[b % kBusy] - busy_[a % kBusy];
+        const double ms = busy_[b % kBusy].load(std::memory_order_acquire) - busy_[a % kBusy].load(std::memory_order_acquire);
         return kept() ? ms : -1.0;
     }
     Ticket last_ticket() const noexcept override { return ticket_.load(std::memory_order_acquire); }
@@ -4351,7 +4352,7 @@ private:
     std::atomic<Ticket> ticket_{0};   // read by busy_ms on another thread
     // The CPU's held time summed through each of the latest kBusy tickets, and whether the open submission has dispatched since first_.
     static constexpr size_t kBusy = 256;
-    std::array<double, kBusy> busy_{};
+    std::array<std::atomic<double>, kBusy> busy_{};   // written by submit, read by busy_ms on another thread
     bool held_ = false;
     std::chrono::steady_clock::time_point first_;
     void held() {

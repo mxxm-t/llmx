@@ -50,6 +50,26 @@ class ShardStorage(unittest.TestCase):
                 self.assertEqual(output.read_text(encoding="utf-8"), "preserve")
                 constructor.assert_not_called()
 
+    def test_softmax_follower_takes_ties_and_weighs_picks_by_their_sum(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch required by the route follower")
+        from array import array
+        # Three experts, k 1, as a Qwen4-MoE router scores them; row 0 ties experts 0 and 1 exactly, row 1 orders them far beyond the margin.
+        logits = torch.tensor([[0.5, 0.5, -3.0], [2.0, 0.0, -3.0]])
+        routes = {3: (array("I", [1, 1]), array("f", logits.flatten().tolist()), 1, 3)}
+        follower = file_reference.RouteFollower(torch, routes, 4, activation="softmax")
+        for r in range(2):
+            out = follower.follow(3, 1, 0.0, (logits[r:r + 1], torch.ones(1, 1), torch.tensor([[0]])))
+            self.assertEqual(out[2].tolist(), [[1]] if r == 0 else [[0]])
+            self.assertEqual(out[1].tolist(), [[1.0]])
+        summary = follower.summary()
+        self.assertEqual((summary["followed"], summary["exact_ties"], summary["beyond"], summary["first_differing_position"]), (1, 1, 1, 0))
+        self.assertEqual((summary["weights_deviation"], summary["max_score_deviation"]), (0.0, 0.0))
+        with self.assertRaisesRegex(ValueError, "sigmoid or softmax"):
+            file_reference.RouteFollower(torch, routes, 4, activation="relu")
+
     def test_shard_headers_bounds_and_contradictions(self):
         with tempfile.TemporaryDirectory(prefix="qwen4exp_file_shards_") as directory:
             root = Path(directory)
@@ -587,6 +607,78 @@ class PinnedHFQwen4(unittest.TestCase):
                 adapted.forward(ids)
             self.assertIsNone(adapted.indexer_cuts)
             self.check_case(torch, full, adapted, ids)
+
+    def test_routes_are_followed_only_where_hf_cannot_order_the_experts(self):
+        # Layer 1's router is zero, so its four experts tie at every position and HF's top 2 is any pair; layer 0's scores order its experts.
+        from array import array
+        torch, document, state, _ = self.family("qwen4moe")
+        gate = "model.layers.1.mlp.gate.weight"
+        state = dict(state)
+        state[gate] = (state[gate][0], [0.0] * len(state[gate][1]))
+        ids = torch.tensor([document["cases"][0]["input_ids"]], dtype=torch.long)
+        n = ids.shape[1]
+        with tempfile.TemporaryDirectory(prefix="qwen4moe_routes_") as directory:
+            root = Path(directory)
+
+            def reference_on(values, name):
+                path = root / (name + ".gguf")
+                qwen4exp.write_qwen4exp(path, document["config"], values)
+                return file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20)
+            adapted = reference_on(state, "tied")
+            # HF's own picks and router logits, which llmx-route-probe writes as llmx's, in records of 5 rows, then read back.
+            seen = {}
+
+            def keep(i):
+                def hook(module, args, out):
+                    seen[i] = (out[0].clone(), out[2].clone())
+                return hook
+            hooks = [adapted.model.model.layers[i].mlp.gate.register_forward_hook(keep(i)) for i in range(2)]
+            own = adapted.forward(ids).logits
+            for hook in hooks:
+                hook.remove()
+            self.assertIsNone(adapted.routes_followed)
+            pair = sorted(seen[1][1][0].tolist())
+            self.assertTrue(all(sorted(row) == pair for row in seen[1][1].tolist()))
+            other = sorted(set(range(4)) - set(pair))
+
+            def routes(picks):
+                file = root / "routes"
+                with open(file, "wb") as f:
+                    for i, (logits, hf) in sorted(seen.items()):
+                        chosen = picks(i, hf)
+                        for begin in range(0, n, 5):
+                            rows = min(5, n - begin)
+                            f.write(struct.pack("<iiii", i, rows, 2, 4))
+                            f.write(array("I", chosen[begin:begin + rows].flatten().tolist()).tobytes())
+                            f.write(array("f", logits[begin:begin + rows].flatten().tolist()).tobytes())
+                return file_reference.read_routes(file)
+            # llmx's pair at the tie is HF's model with those two experts moved into the slots of HF's own pair.
+            order = list(range(4))
+            for a, b in zip(pair, other):
+                order[a], order[b] = b, a
+            swapped = dict(state)
+            for name in ("model.layers.1.mlp.experts.gate_up_proj", "model.layers.1.mlp.experts.down_proj"):
+                shape, values = state[name]
+                swapped[name] = (shape, torch.tensor(values).reshape(shape)[order].flatten().tolist())
+            expected = reference_on(swapped, "swapped").forward(ids).logits
+            got = adapted.forward(ids, routes=routes(lambda i, hf: torch.tensor([other] * n) if i == 1 else hf)).logits
+            self.assertLessEqual(float((got - expected).abs().max()), 1e-6)
+            self.assertGreater(float((got - own).abs().max()), 1e-3)
+            summary = adapted.routes_followed
+            self.assertEqual((summary["followed"], summary["exact_ties"], summary["beyond"], summary["first_differing_position"]), (n, n, 0, 0))
+            self.assertTrue(all(p["layer"] == 1 and p["llmx_only"] == other for p in summary["picks"]))
+
+            # A second pick that layer 0's scores order is not HF's to give up: it stays HF's own and is counted beyond the margin.
+            def beyond(i, hf):
+                if i == 1:
+                    return hf
+                return torch.tensor([[row[0], min(set(range(4)) - set(row))] for row in hf.tolist()])
+            got = adapted.forward(ids, routes=routes(beyond)).logits
+            self.assertTrue(torch.equal(got, own))
+            self.assertEqual((adapted.routes_followed["beyond"], adapted.routes_followed["followed"]), (n, 0))
+            with self.assertRaisesRegex(ValueError, "name layers"):
+                adapted.forward(ids, routes={0: routes(beyond)[0]})
+        print("qwen4moe router tie: llmx's pair taken at %d positions, %d picks beyond the margin kept HF's" % (summary["followed"], n))
 
     def test_record_mode_keeps_hf_selections_and_lists_every_cut_within_the_floor(self):
         torch, document, state, full = self.family("qwen4")

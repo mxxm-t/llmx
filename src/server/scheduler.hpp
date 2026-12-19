@@ -34,6 +34,7 @@
 #include "model/runtime.hpp"
 #include "model/stage_lanes.hpp"
 #include "server/disk_tier.hpp"
+#include "server/image_encoder.hpp"
 #include "server/policy.hpp"
 #include "server/service_record.hpp"
 #include "tokenizer/tokenizer.hpp"
@@ -48,14 +49,6 @@ struct SampleParams : infer::Sampling {
     // They come from the logits row the sampler reads, before the penalty, the temperature, top-k and top-p: the model's own distribution.
     bool logprobs = false;
     size_t top_logprobs = 0;
-};
-
-// An image's encode as the scheduler runs it (docs/VISION.md, section 10): `piece` records the next of its `pieces` on the first stage's thread, never under a hold.
-// `rows` never waits: null until the last piece's work has retired, then the image's rows.
-struct ImageSteps {
-    std::function<void()> piece;
-    std::function<std::shared_ptr<const std::vector<float>>()> rows;
-    size_t pieces = 0;
 };
 
 // An image's rows from the last whole block it reaches into, which a history forked at that block reads, so a fork inside the image encodes nothing (docs/VISION.md, section 5).
@@ -725,11 +718,11 @@ public:
                 // A pass being recorded gives the round nothing to do until its recorder is done, which wakes it.
                 const auto due = [&] {
                     return stopping_ || ended() || acting() || (warm_ended_ && active.empty() && !flying()) || Cache::ready(queue_) || Cache::ready(paused_) || cache_.due(active.size() < max_seqs_) ||
-                           std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) { return working(*r) && !cache_.waits_encode(*r) && !(r->job_ && replying(active)) && (!r->seq_.in_flight() || continues(*r)); });
+                           std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) { return working(*r) && !cache_.encoder().waits(r.get()) && !(r->job_ && replying(active)) && (!r->seq_.in_flight() || continues(*r)); });
                 };
                 // Under --disk-cache-keep a server with nothing to do for kDiskIdle writes ahead (disk_round), and the loop wakes for it.
                 cache_.idle_moment(!active.empty() || flying() || !queue_.empty() || !paused_.empty());
-                const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encode_bound());
+                const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encoder().bound());
                 // With nothing to do the host tier's slabs are taken ahead, a step at a time, so a copy made later allocates none (grow_host).
                 const bool ahead = !stopping_ && active.empty() && !flying() && queue_.empty() && paused_.empty() && cache_.grow_ahead();
                 // A pass after an idle server's wait took its own time, not the wait.
@@ -853,7 +846,7 @@ public:
             if (!acted_ && recording()) {
                 std::unique_lock<std::mutex> lk(m_);
                 const auto woken = [&] { return ended() || stopping_ || cache_.woken() || arrivals_ != seen_; };
-                const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encode_bound());
+                const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encoder().bound());
                 if (bound) cv_.wait_until(lk, *bound, woken);
                 else cv_.wait(lk, woken);
             }
@@ -3239,7 +3232,7 @@ private:
         r->slice_plan_.clear();
         r->slice_finish_.clear();
         r->slice_plan_idx_ = 0;
-        cache_.drop_encode(*r);
+        cache_.encoder().drop(r.get());
         if (r->job_ || r->warm_) {
             // A failed job leaves the donor it forked and frees what it held; a warm-up frees its rows too, and ends for the start that waits on it.
             active.erase(active.begin() + (std::ptrdiff_t)i);
@@ -3335,7 +3328,7 @@ private:
             v.image_index = r->media_next_ + 1;
             v.image_count = r->media_.size();
             v.image_rows = r->media_[r->media_next_].rows;
-            const Cache::EncodeProgress e = cache_.encode_progress(*r);
+            const ImageEncoder::Progress e = cache_.encoder().progress(r.get());
             v.pieces_done = e.done;
             v.pieces_total = e.total;
             if (e.total) v.image_elapsed_ms = (uint64_t)std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(now - e.began).count());

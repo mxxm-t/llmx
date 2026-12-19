@@ -754,7 +754,7 @@ public:
     uint64_t park(std::vector<std::shared_ptr<Request>>& active, const Lines& lines, size_t i, const std::vector<uint32_t>& h, size_t least = 0, const char** why = nullptr) {
         auto r = active[i];
         active.erase(active.begin() + (std::ptrdiff_t)i);
-        drop_encode(*r);
+        encoder_.drop(r.get());
         boundary_out(*r, !r->cancel_.load());
         if (r->proof_) unprove(lines, *r);
         size_t held = r->seq_.length();
@@ -1198,69 +1198,25 @@ public:
     // r's waiting image's encode, one at a time: its next piece queued on the first stage's thread (more while `more` says so), and its rows given once landed (docs/src/server.md).
     // False while it waits on a queued piece, its rows or another request's encode, a job's giving way to a request's.
     bool encode_piece(Request& r, const std::function<bool()>& more) {
-        if (encoding_for_ && encoding_for_ != &r) {
-            if (r.job_ || !encoding_for_->job_) return false;
-            drop_encode(*encoding_for_);
+        const Request* o = encoder_.owner();
+        if (o && o != &r) {
+            if (r.job_ || !o->job_) return false;
+            encoder_.drop(o);
         }
-        if (!encoding_for_) {
-            encoding_ = std::make_shared<Encoding>();
-            encoding_->steps = r.encode_(r.media_next_);
-            encoding_for_ = &r;
-            encode_began_ = std::chrono::steady_clock::now();
+        if (!encoder_.owner()) encoder_.begin(&r, r.encode_(r.media_next_));
+        ImageEncoder::Step s = encoder_.step(more, defer_);
+        if (s.kind == ImageEncoder::Step::waits) return false;
+        if (s.kind == ImageEncoder::Step::failed) {
+            r.finish_pending_ = "error";
+            r.error_pending_ = "an image's encode failed: " + s.error;
+        } else if (s.kind == ImageEncoder::Step::landed) {
+            r.media_[r.media_next_].encoded = std::move(s.rows);
+            give_ready_media(r);
         }
-        Encoding& e = *encoding_;
-        {
-            std::lock_guard<std::mutex> lk(e.m);
-            if (!e.error.empty()) {
-                r.finish_pending_ = "error";
-                r.error_pending_ = "an image's encode failed: " + e.error;
-                drop_encode(r);
-                return true;
-            }
-        }
-        if (e.queued < e.steps.pieces) {
-            if (e.queued > e.ran.load()) return false;
-            do queue_piece(e);
-            while (e.queued < e.steps.pieces && more());
-            return true;
-        }
-        if (!landed(e)) return false;
-        auto rows = std::move(e.rows);
-        drop_encode(r);
-        r.media_[r.media_next_].encoded = std::move(rows);
-        give_ready_media(r);
         return true;
     }
-    // Whether r's encode has nothing to do until a piece it queued has run or its rows have landed, so the round need not wake for r.
-    bool waits_encode(const Request& r) {
-        if (encoding_for_ != &r) return false;
-        Encoding& e = *encoding_;
-        {
-            std::lock_guard<std::mutex> lk(e.m);
-            if (!e.error.empty()) return false;
-        }
-        return e.queued > e.ran.load() || (e.queued == e.steps.pieces && !landed(e));
-    }
-    // While an encode's last piece has run and its rows are still on the device, when the round looks again: nothing reports their landing, and a millisecond is a small part of any image's encode.
-    std::optional<std::chrono::steady_clock::time_point> encode_bound() {
-        if (!encoding_ || encoding_->queued < encoding_->steps.pieces || encoding_->ran.load() < encoding_->steps.pieces || landed(*encoding_)) return std::nullopt;
-        return std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
-    }
-    // Ends r's encode at a piece boundary, as r ends or its sequence is replaced: its pieces still queued run nothing, and the encoder is free for the next image.
-    void drop_encode(const Request& r) {
-        if (encoding_for_ != &r) return;
-        encoding_->dropped.store(true);
-        encoding_.reset();
-        encoding_for_ = nullptr;
-    }
-    // The pieces of r's encode run and in all and when it began, 0 of 0 where the encoder is not r's.
-    struct EncodeProgress {
-        size_t done = 0, total = 0;
-        std::chrono::steady_clock::time_point began{};
-    };
-    EncodeProgress encode_progress(const Request& r) const {
-        return encoding_for_ == &r ? EncodeProgress{encoding_->ran.load(), encoding_->steps.pieces, encode_began_} : EncodeProgress{};
-    }
+    // The one image encode, which the round asks whether a request waits on it and when to look again, and a request's progress (ImageEncoder).
+    ImageEncoder& encoder() { return encoder_; }
 private:
     // Defined below, out of the class.
     void drop_donor(size_t i = 0, bool evicted = false, bool hold = false);
@@ -1520,7 +1476,7 @@ private:
     // The request's images given to a new sequence of it, a fork's or a restore's included, as far as they can be: those below its length without rows, and those with rows.
     // The first whose rows it lacks waits for its encode, which the request's slice turns run (encode_piece).
     void give_media(Request& r) {
-        drop_encode(r);
+        encoder_.drop(&r);
         r.media_next_ = 0;
         give_ready_media(r);
     }
@@ -1572,49 +1528,7 @@ private:
         for (const ImageTail& t : tails) n += t.bytes();
         return n;
     }
-    // The one image encode, shared with its pieces queued on the first stage's thread: its steps, the pieces queued (the scheduler's) and run, its rows once landed, and a piece's failure.
-    struct Encoding {
-        ImageSteps steps;
-        size_t queued = 0;
-        std::atomic<size_t> ran{0};
-        std::atomic<bool> dropped{false};
-        std::shared_ptr<const std::vector<float>> rows;
-        std::mutex m;
-        std::string error;   // under m
-    };
-    std::shared_ptr<Encoding> encoding_;
-    const Request* encoding_for_ = nullptr;
-    std::chrono::steady_clock::time_point encode_began_{};
-    // The first stage records the embedding, so its thread runs the encoder's pieces, behind the passes formed before and ahead of those formed after; with no thread for it the piece runs here.
-    // A piece of an encode dropped or failed runs nothing, and every piece counts as run, so nothing waits on it.
-    void queue_piece(Encoding& e) {
-        ++e.queued;
-        std::shared_ptr<Encoding> held = encoding_;
-        auto run = [held] {
-            Encoding& x = *held;
-            bool skip = x.dropped.load();
-            if (!skip) {
-                std::lock_guard<std::mutex> lk(x.m);
-                skip = !x.error.empty();
-            }
-            if (!skip) {
-                try {
-                    x.steps.piece();
-                } catch (const std::exception& err) {
-                    std::lock_guard<std::mutex> lk(x.m);
-                    x.error = err.what();
-                }
-            }
-            ++x.ran;
-        };
-        if (defer_) defer_(infer::Model::StageItem{0, std::move(run)});
-        else run();
-    }
-    // Whether the encode's rows have landed in host memory, taken once its last piece's work has retired.
-    static bool landed(Encoding& e) {
-        if (!e.rows && e.ran.load() == e.steps.pieces) e.rows = e.steps.rows();
-        return e.rows != nullptr;
-    }
+    ImageEncoder encoder_;
     // The ids a conversation's next turn begins with, given for request `of` (follow).
     struct Follow {
         std::shared_ptr<Request> of;

@@ -24,6 +24,12 @@ The records, each change's block as it landed or was measured and each landing s
 - **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
 - **Gotchas:** none.
 
+## The image encode's own owner (2026-12-19, branch refactor/cache-encode-queue on main 4d5477dac, issue 1359 split 2b)
+- **Goal:** the one image encode at a time out of `Cache` into an owner of its own in `server/`.
+- **Done:** `server/image_encoder.hpp` holds `ImageEncoder` and `ImageSteps`: the encode, its pieces queued on the first stage's thread, the wait, the look a millisecond on, the drop and the progress; it knows its owner as a key only. `Cache::encode_piece` keeps who begins, who gives way and who takes the rows, and the round reaches the rest through `Cache::encoder`.
+- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
+- **Gotchas:** none.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table

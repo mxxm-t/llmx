@@ -14,7 +14,6 @@ add_executable(llmx
     src/cli/main.cpp
 )
 
-target_include_directories(llmx PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(llmx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # Generate config.hpp into the build tree from cmake/llmx-config.hpp.in, with the release version and the Vulkan backend flag as 0/1; the committed src/config.hpp is the fallback for plain build.bat.
@@ -91,7 +90,6 @@ if(LLMX_HAS_BACKEND_VULKAN)
         PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src
         PRIVATE ${LLMX_VULKAN_INCLUDE_DIR})
     target_link_libraries(llmx-vulkan PUBLIC ${CMAKE_DL_LIBS})
-    target_link_libraries(llmx PRIVATE llmx-vulkan)
 endif()
 
 # The shared GPU kernels (docs/src/backends-gpu.md), compiled by each GPU backend's own compiler.
@@ -262,7 +260,6 @@ if(LLMX_HAS_BACKEND_ROCM)
         PRIVATE ${LLMX_HIP_INCLUDE_DIR})
     target_compile_definitions(llmx-rocm PRIVATE __HIP_PLATFORM_AMD__)
     target_link_libraries(llmx-rocm PUBLIC ${CMAKE_DL_LIBS})
-    target_link_libraries(llmx PRIVATE llmx-rocm)
 endif()
 
 # The CUDA backend (docs/CUDA.md): the toolkit supplies cuda.h and nvcc at build time and the driver is opened at run time, so nothing links against libcuda or the CUDA runtime.
@@ -332,8 +329,20 @@ if(LLMX_HAS_BACKEND_CUDA)
         PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src
         PRIVATE ${LLMX_CUDA_INCLUDE_DIR})
     target_link_libraries(llmx-cuda PUBLIC ${CMAKE_DL_LIBS})
-    target_link_libraries(llmx PRIVATE llmx-cuda)
 endif()
+
+# llmx-backends links every backend library the build has; llmx and each test or tool that reaches backends/devices.hpp link it.
+add_library(llmx-backends INTERFACE)
+if(LLMX_HAS_BACKEND_VULKAN)
+    target_link_libraries(llmx-backends INTERFACE llmx-vulkan)
+endif()
+if(LLMX_HAS_BACKEND_ROCM)
+    target_link_libraries(llmx-backends INTERFACE llmx-rocm)
+endif()
+if(LLMX_HAS_BACKEND_CUDA)
+    target_link_libraries(llmx-backends INTERFACE llmx-cuda)
+endif()
+target_link_libraries(llmx PRIVATE llmx-backends)
 
 include(CTest)
 set(LLMX_TARGETS llmx)
@@ -378,5 +387,7 @@ foreach(target IN LISTS LLMX_TARGETS)
         endif()
     endif()
 
+    # The generated directory comes before every other, so each target reads the build's config.hpp and not the checked-in fallback in src/.
+    target_include_directories(${target} BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_link_libraries(${target} PRIVATE Threads::Threads)
 endforeach()

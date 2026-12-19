@@ -351,6 +351,7 @@ Other generators that hold several configurations, such as Ninja Multi-Config or
 
 With `BUILD_TESTING` on, every build has `llmx`, the `llmx-*-test` programs behind the CTests and the tools `llmx-split-check`, `llmx-decode-probe` and `llmx-model-logits`, which are not tests and take Vulkan, ROCm and CUDA devices when the build has them; `llmx-prefill-placement-test` is built on Windows only.
 The split tool accepts an optional dtype (`auto`, `f16`, `bf16`, `f32` or `int8`) after its cache type and an optional tensor width after the dtype, applying the dtype to both placements and reporting their completed matrix paths.
+`llmx-backends` links every backend library the build has; `llmx` and each test or tool that reaches `backends/devices.hpp` link it, so a device build's tests and tools take the same backends as the binary.
 These targets exist only with `LLMX_HAS_BACKEND_VULKAN=ON`:
 
 - `llmx-vulkan`, the backend library the binary, tests and tools link, and `llmx-vulkan-shaders`, the step that compiles the shaders.

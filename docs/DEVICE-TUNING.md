@@ -3291,3 +3291,11 @@ pp512 2621.4 against main's 2622.3 and tg32 262.7 against 262.5; below 16 rows t
 Rejected on the way, measured on b3c314c04: moving the wide build's start from 16 rows to 8 lost 1.9 to 2.4% at eight chat requests served with MTP, and holding the shape constant inside the resident `llmx_hc_mix_q8c` lost 12 to 23% despite fewer SGPR spills.
 Open: the mix still grows about 0.34 ms a row from 4 to 12 rows in `llmx_hc_mix_q8c`, the larger share of issue 1250.
 
+
+## The activation twin's rounding in the int16 module's selects (2026-12-19, refactor/twin-code on main f2a961323, issue 1356 step 2, null result at one site)
+
+`twin_code` in `kernels/quant.h` is the one rounding of the twin's rule, and `twin_value` and every other producer round through it.
+`twin_code8` in `int16.gpu`, which gives the code and scale by select, keeps main's text: written through `twin_code` it changes the code of `llmx_hc_mix_q8c` and `llmx_hc_wide_prep` on gfx90a, gfx942 and gfx950 (the fcmp comes first in the IR and main's ldexp arguments carry range attributes the call loses), a different schedule on targets we cannot time.
+Variants of it, compiled for the int16 module of those three targets and compared per kernel against main: V1 and V2 (job 20261219-054409-STRUCT13-7222) without the zero initialisers and with main's local constants, V3 to V6 (20261219-060053-STRUCT14-20230) sign first, a float return with the caller casting, a struct return and the first two together, and V8 (20261219-062521-STRUCT15-16646) `twin_code8` through `twin_code` alone: each left a changed kernel on at least one of the three targets (V8 changes `llmx_hc_mix_q8c` on gfx90a, gfx942 and gfx950 and `llmx_hc_wide_prep` on gfx942 and gfx950).
+V7, `twin_code8` with main's text and the other sites through `twin_code`, leaves all 27 bundles (f32 and int16 on 13 ROCm targets, int16dot on gfx906) unchanged against main, with no compile failure (same job as V8).
+So that one site stays written out, and the twin's rounding is written once for every other site.

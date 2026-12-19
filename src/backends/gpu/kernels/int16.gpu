@@ -4840,7 +4840,7 @@ __device__ __forceinline__ void twin_amax_n(const float (&v)[N], float (&am)[N])
 #pragma unroll
         for (int k = 0; k < N; ++k) am[k] = fmaxf(am[k], lane_xor(am[k], o));
 }
-// twin_value<signed char, 127>'s code and scale without its stores or branch: the same operations in the same order, amax == 0 taken by select, so the bits are the same.
+// twin_value<signed char, 127>'s code and scale by select: twin_code's operations in its order, written out since the call reschedules llmx_hc_mix_q8c and llmx_hc_wide_prep (docs/DEVICE-TUNING.md).
 __device__ __forceinline__ int twin_code8(float v, float amax, float& d) {
     int e = 0;
     (void)frexpf(amax, &e);

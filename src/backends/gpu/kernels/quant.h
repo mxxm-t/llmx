@@ -360,7 +360,22 @@ __device__ inline float block_amax(float v) {
     return a;
 }
 
-// Value v of a twin block whose 32 lanes give amax, at L levels: d the block's scale and q the value scaled to L (docs/STATUS.md, the twin's rule), L 32767 for block-int16 and 127 for block-int8; lane 0 writes d, and the code is returned.
+// The twin's rule for value v of a block whose 32 lanes give a nonzero amax, at L levels (docs/STATUS.md, the twin's rule): the code, with `an` the shifted amax and `s` the shift the scale ldexpf(an / L, -s) takes.
+// Every twin producer rounds through it but the int16 module's twin_code8, which writes the same operations out (docs/DEVICE-TUNING.md).
+template <typename QT, int L>
+__device__ __forceinline__ QT twin_code(float v, float amax, float& an, int& s) {
+    int e = 0;
+    (void)frexpf(amax, &e);   // amax = m 2^e, m in [0.5, 1)
+    s = (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
+    an = ldexpf(amax, s);
+    const float xn = ldexpf(v, s);
+    const float r = xn * ((float)L / an);
+    float t = floorf(fabsf(r) + 0.5f);
+    t = fminf(t, (float)L);
+    return (QT)(r < 0.0f ? -t : t);
+}
+
+// Value v of a twin block whose 32 lanes give amax, at L levels: d the block's scale and q the value scaled to L, L 32767 for block-int16 and 127 for block-int8; lane 0 writes d, and the code is returned.
 template <typename QT, int L>
 __device__ inline int twin_value(float v, float amax, QT* q, float* d, int lane) {
     if (amax == 0.0f) {
@@ -368,14 +383,9 @@ __device__ inline int twin_value(float v, float amax, QT* q, float* d, int lane)
         if (lane == 0) *d = 0.0f;
         return 0;
     }
-    int e = 0;
-    (void)frexpf(amax, &e);   // amax = m 2^e, m in [0.5, 1)
-    const int s = (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
-    const float an = ldexpf(amax, s), xn = ldexpf(v, s);
-    const float r = xn * ((float)L / an);
-    float t = floorf(fabsf(r) + 0.5f);
-    t = fminf(t, (float)L);
-    const QT c = (QT)(r < 0.0f ? -t : t);
+    float an = 0.0f;
+    int s = 0;
+    const QT c = twin_code<QT, L>(v, amax, an, s);
     *q = c;
     if (lane == 0) *d = ldexpf(an / (float)L, -s);
     return (int)c;

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+import kernel_tables
 import rocm_isa
 import skips
 
@@ -444,8 +445,7 @@ def main():
     table_compiler, table, faults = read_table(text)
     notes = {}
     for kernel, obj in HOT.items():
-        with open(os.path.join(src_dir, SOURCE[obj]), encoding="utf-8") as f:
-            notes[kernel] = annotation(f.read(), kernel)
+        notes[kernel] = annotation(kernel_tables.with_fragments(os.path.join(src_dir, SOURCE[obj]), rocm_isa.read_text), kernel)
         if isinstance(notes[kernel], str):
             faults.append("%s: %s" % (kernel, notes[kernel]))
     if not table:

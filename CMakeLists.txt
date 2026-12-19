@@ -94,6 +94,9 @@ endif()
 
 # The shared GPU kernels (docs/src/backends-gpu.md), compiled by each GPU backend's own compiler.
 set(LLMX_GPU_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/gpu/kernels)
+# The headers every kernel source includes, int16.gpu's fragments among them, on which each module's build depends.
+set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+    ${LLMX_GPU_KERNEL_DIR}/int16_hc.h ${LLMX_GPU_KERNEL_DIR}/int16_moe_step.h ${LLMX_GPU_KERNEL_DIR}/int16_q4k_tiles.h)
 include(cmake/embed_modules.cmake)
 # The memory the build may take, in GiB: the machine's, or a container's lower limit, which sets how many GPU targets compile at once (docs/BUILD.md, GPU architectures).
 cmake_host_system_information(RESULT LLMX_BUILD_MEMORY_MIB QUERY TOTAL_PHYSICAL_MEMORY)
@@ -201,7 +204,7 @@ if(LLMX_HAS_BACKEND_ROCM)
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
             COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} ${LLMX_ROCM_ARCH_FLAGS}
                     -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu -o ${bundle}
-            DEPENDS ${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+            DEPENDS ${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu ${LLMX_GPU_KERNEL_HEADERS}
             COMMENT "hip ${kernel}"
             VERBATIM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
@@ -214,7 +217,7 @@ if(LLMX_HAS_BACKEND_ROCM)
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
             COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} --offload-arch=gfx906 -DLLMX_DOT16
                     -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/int16.gpu -o ${bundle}
-            DEPENDS ${LLMX_GPU_KERNEL_DIR}/int16.gpu ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+            DEPENDS ${LLMX_GPU_KERNEL_DIR}/int16.gpu ${LLMX_GPU_KERNEL_HEADERS}
             COMMENT "hip int16dot"
             VERBATIM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
@@ -315,7 +318,7 @@ if(LLMX_HAS_BACKEND_CUDA)
             COMMAND ${CMAKE_COMMAND} -DNVCC=${LLMX_NVCC} -DSRC=${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu -DOUT=${fatbin}
                     -DREPORT=${CMAKE_CURRENT_BINARY_DIR}/generated/cuda/${kernel}.ptxas -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/src
                     "-DARCHS=${LLMX_CUDA_ARCHS}" -DPTX=${LLMX_CUDA_PTX} -DJOBS=${LLMX_CUDA_JOBS} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/nvcc.cmake
-            DEPENDS ${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+            DEPENDS ${LLMX_GPU_KERNEL_DIR}/${kernel}.gpu ${LLMX_GPU_KERNEL_HEADERS}
                     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/nvcc.cmake
             COMMENT "nvcc ${kernel}"
             VERBATIM)

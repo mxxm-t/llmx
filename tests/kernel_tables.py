@@ -251,6 +251,14 @@ def read_ops(texts):
     return out
 
 
+def with_fragments(path, read):
+    """Kernel source `path` as the compiler reads it, the fragments of its own name it includes (int16.gpu's int16_*.h) in place; read(path) gives a file's text."""
+    name = os.path.basename(path)
+    where = path[: len(path) - len(name)]
+    pattern = r'^#include "backends/gpu/kernels/(%s_\w+\.h)"$' % re.escape(name.split(".")[0])
+    return re.sub(pattern, lambda m: read(where + m.group(1)), read(path), flags=re.M)
+
+
 def built_sources(texts):
     """The device sources CMake compiles: the portable kernels by their stems and the assembled ones by name."""
     cmake = texts["CMakeLists.txt"]
@@ -267,7 +275,7 @@ def all_defined(texts):
         if p.endswith(".s"):
             out.update((k, (p, ("assembled",))) for k in ASSEMBLED.findall(source(texts, p)))
         else:
-            out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(texts[p])).items())
+            out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(with_fragments(p, texts.__getitem__))).items())
     return out
 
 

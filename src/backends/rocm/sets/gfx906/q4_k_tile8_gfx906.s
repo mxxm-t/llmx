@@ -2773,7 +2773,7 @@ llmx_q4_k_tile8_gfx906:                                   ; @llmx_q4_k_tile8_gfx
 	.set llmx_q4_k_tile8_gfx906.has_recursion, 0
 	.set llmx_q4_k_tile8_gfx906.has_indirect_call, 0
 // llmx_q4_kt_tile8_gfx906: llmx_q4_k_tile8_gfx906 over a repacked matrix's lt8 records (docs/src/backends-gpu.md, Q4_K repack), written from its text with its loop, dot order, folds and stores.
-// Its generic twin llmx_q4_kt_tile8 (gpu/kernels/int16.gpu) gives the same bits, and the fourth 32-bit argument is the tile stride, superblocks * 1184.
+// Its generic twin llmx_q4_kt_tile8 (gpu/kernels/int16_q4k_tiles.h) gives the same bits, and the fourth 32-bit argument is the tile stride, superblocks * 1184.
 	.protected	llmx_q4_kt_tile8_gfx906                    ; -- Begin function llmx_q4_kt_tile8_gfx906
 	.globl	llmx_q4_kt_tile8_gfx906
 	.p2align	8

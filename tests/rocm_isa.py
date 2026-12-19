@@ -24,6 +24,13 @@ WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 F32_SRC = os.path.join(os.path.dirname(INT16_SRC), "f32.gpu")
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The plan's fast paths (twin_checks.hpp, fast_paths) name the kernels whose code is read here and what each is held to.
@@ -1045,7 +1052,7 @@ def wave64_only(text, name):
 
 def wave_findings():
     """A kernel read on a wave32 target must be one the source builds there."""
-    text = open(INT16_SRC, encoding="utf-8").read()
+    text = kernel_tables.with_fragments(INT16_SRC, read_text)
     found = []
     for t in WAVE32:
         for k in tile_kernels(t):
@@ -1370,7 +1377,7 @@ def main():
     if not MIXES or not LANE_SPILLS or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
-    wave = wave_findings() + seen_findings(open(F32_SRC, encoding="utf-8").read() + open(INT16_SRC, encoding="utf-8").read())
+    wave = wave_findings() + seen_findings(read_text(F32_SRC) + kernel_tables.with_fragments(INT16_SRC, read_text))
     for why in wave:
         print("FAIL " + why)
     if wave:

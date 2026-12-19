@@ -412,7 +412,7 @@ def name_findings(texts):
         raise Layout("the name check found only %d declarations" % len(ds.decls))
     # The ROCm kernels compile apart and declare only kernels the backend names by string, so what they name counts as a use.
     for f in rocm_kernels(texts):
-        for t in lex(code_of(texts[f])):
+        for t in lex(code_of(kernel_tables.with_fragments(f, texts.__getitem__))):
             if t.kind == "id":
                 ds.uses[t.text]["src"] += 1
     code = {f: code_of(texts[f]) for f in files}

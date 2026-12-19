@@ -2628,7 +2628,7 @@ public:
         }
         keep(t.t, d, out_n);
     }
-    // The hyper-connection mix as persistent launches (kernels/int16.gpu, llmx_hc_mix) for generated rows over 8-bit activations on a 64-lane wave, up to 8 columns a launch; the chain of ops otherwise.
+    // The hyper-connection mix as persistent launches (kernels/int16_hc.h, llmx_hc_mix) for generated rows over 8-bit activations on a 64-lane wave, up to 8 columns a launch; the chain of ops otherwise.
     // A column gives the one-column launch's bits in any build, so verify rows mix as the decode row would; on a shape the entry fits, every generated row follows the entry rule (entry, entry_rows).
     void hyper_mix(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low_rank, float eps, RowRuns runs, Dtype dtype) override {
         const bool inj = m.inject.data.buffer != nullptr;
@@ -2645,7 +2645,7 @@ public:
                 if (!v.buffer || as_gpu<Api>(*v.buffer).host_ptr()) fits = false;
         // A launch of n columns is ceil(low rank / 4) down blocks and a block an inject output of a column.
         const auto grid = [&](size_t n) { return (unsigned)((low_rank + 3) / 4 + (inj ? streams * n : 0)); };
-        // One Q8_0 column of four streams of at most 2048 with an inject and a low rank of at most 256 takes llmx_hc_mix_q8, with llmx_hc_mix's bits, and 2 to 128 such columns one llmx_hc_mix_q8c (kernels/int16.gpu, hc_mix_q8 and hc_mix_q8c).
+        // One Q8_0 column of four streams of at most 2048 with an inject and a low rank of at most 256 takes llmx_hc_mix_q8, with llmx_hc_mix's bits, and 2 to 128 such columns one llmx_hc_mix_q8c (kernels/int16_hc.h, hc_mix_q8 and hc_mix_q8c).
         const uint16_t hc_flags = (uint16_t)((inj ? gpu_plan::kInject : 0) | (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0));
         const auto hc_pick = [&](size_t n) { return ask(gpu_plan::Op::hyper_mix, kHcMixRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, n, hc_flags}); };
         const bool hc_q8_fits = hc_pick(1).pick == gpu_plan::Pick::hc_mix_q8;
@@ -2662,7 +2662,7 @@ public:
                 default: return kKernels;
             }
         };
-        // llmx_hc_mix_q8c splits an inject output's values over 4 blocks while the grid stays within two blocks a compute unit, else over 2 while it is resident (kernels/int16.gpu, hc_q8c_part).
+        // llmx_hc_mix_q8c splits an inject output's values over 4 blocks while the grid stays within two blocks a compute unit, else over 2 while it is resident (kernels/int16_hc.h, hc_q8c_part).
         // Otherwise its stream blocks loop over the column roles, so its grid stops at the resident blocks, which hold at least its two-column grid.
         const auto bgrid = [&](size_t n) {
             if (!hc_q8_fits || n == 1) return grid(n) + (hc_q8_fits ? gpu_shape::kHcQ8NormBlocks : 0u);
@@ -2714,7 +2714,7 @@ public:
         const size_t rr_at = hl.rr_at, nd_at = hl.nd_at, nq_at = hl.nq_at, need = hl.need;
         // A K-quant row's cluster, the generic rows' (row_cluster), so a fused row keeps their bits; Q8_0's half-block rows take none.
         const unsigned dcl = q8 ? 0 : row_cluster(*type_kernels(m.down.type)->twin, width), ucl = q8 ? 0 : row_cluster(*type_kernels(m.up.type)->twin, low_rank);
-        // The shape llmx_hc_join takes (kernels/int16.gpu, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
+        // The shape llmx_hc_join takes (kernels/int16_hc.h, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
         // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
         const Kernel jk = q8 ? kHcJoinQ8 : kHcJoinQ4K;
         const Ruled join_rule = ask(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags});
@@ -2778,7 +2778,7 @@ public:
         }
         keep(t.t, f32(out), rows * dim);
     }
-    // The kernel's argument, laid out as kernels/int16.gpu's HcMix.
+    // The kernel's argument, laid out as kernels/int16_hc.h's HcMix.
     struct HcMix {
         const float* x;
         const float* norm_w;
@@ -2801,7 +2801,7 @@ public:
         unsigned dcl, ucl;
     };
     static_assert(offsetof(HcMix, streams) == 16 * sizeof(void*) && sizeof(HcMix) == 16 * sizeof(void*) + 8 * 4, "HcMix mirrors the kernel's argument");
-    // The joining mix's argument, laid out as kernels/int16.gpu's HcJoin.
+    // The joining mix's argument, laid out as kernels/int16_hc.h's HcJoin.
     struct HcJoin {
         HcMix m;
         const float* blk;
@@ -2812,7 +2812,7 @@ public:
         unsigned members, rank;
     };
     static_assert(offsetof(HcJoin, blk) == sizeof(HcMix) && offsetof(HcJoin, half_at) == sizeof(HcMix) + 4 * sizeof(void*) && sizeof(HcJoin) == sizeof(HcMix) + 4 * sizeof(void*) + 40, "HcJoin mirrors the kernel's argument");
-    // The multi-column mix's argument, laid out as kernels/int16.gpu's HcRows: the pending inject's block and gates and the streams it writes, null for none.
+    // The multi-column mix's argument, laid out as kernels/int16_hc.h's HcRows: the pending inject's block and gates and the streams it writes, null for none.
     struct HcRows {
         HcMix m;
         const float* blk;
@@ -2820,7 +2820,7 @@ public:
         float* xw;
     };
     static_assert(offsetof(HcRows, blk) == sizeof(HcMix) && sizeof(HcRows) == sizeof(HcMix) + 3 * sizeof(void*), "HcRows mirrors the kernel's argument");
-    // Whether the fused mix takes down and up rows of these types: both Q8_0, or both Q4_K in whole blocks with the up row's cluster on 16 lanes (kernels/int16.gpu, hc_mix's lane_row).
+    // Whether the fused mix takes down and up rows of these types: both Q8_0, or both Q4_K in whole blocks with the up row's cluster on 16 lanes (kernels/int16_hc.h, hc_mix's lane_row).
     bool hc_rows(uint32_t down, uint32_t up, size_t width, size_t low) const {
         if (down != up) return false;
         // The chain's int8 rows take the half-block order, the fused mix's, only at an even block count (matmul's form), so an odd count in either product runs the chain.
@@ -2849,9 +2849,9 @@ public:
             });
         return ok;
     }
-    // The pending inject and the mix after it as one launch (kernels/int16.gpu, llmx_hc_entry), on a shape whose grid of streams * dim / 1280 * low / 32 blocks is resident.
+    // The pending inject and the mix after it as one launch (kernels/int16_hc.h, llmx_hc_entry), on a shape whose grid of streams * dim / 1280 * low / 32 blocks is resident.
     // The scratch holds the two barrier counters first, zero between launches, then the down, square and inject partials.
-    static constexpr size_t kEntryGroup = 1280;   // kernels/int16.gpu, kEntGroup
+    static constexpr size_t kEntryGroup = 1280;   // kernels/int16_hc.h, kEntGroup
     bool entry_fits(size_t streams, size_t dim, size_t low, bool inj) {
         if (streams > 8 || dim % kEntryGroup || low % 64 || low > 512 || (inj && streams > low / 32 - 1)) return false;
         const size_t nb = streams * (dim / 1280) * (low / 32);
@@ -2877,8 +2877,8 @@ public:
             r = e;
         }
     }
-    static constexpr size_t kEntryColumns = 8;   // llmx_hc_entry_rows' rows, kEntCols in kernels/int16.gpu
-    static constexpr size_t kEntryArena = 7168;   // the floats of its LDS arena, kEntArena in kernels/int16.gpu
+    static constexpr size_t kEntryColumns = 8;   // llmx_hc_entry_rows' rows, kEntCols in kernels/int16_hc.h
+    static constexpr size_t kEntryArena = 7168;   // the floats of its LDS arena, kEntArena in kernels/int16_hc.h
     // The scratch of a launch of n rows: the two barrier counters, then each row's down, square and inject partials; both builds take kEntryColumns' size, so the buffer is made once.
     static size_t entry_need(size_t n, size_t streams, size_t dim, size_t low) {
         const size_t ng = streams * (dim / kEntryGroup);
@@ -2939,7 +2939,7 @@ public:
         if (k) take_status_ = k->status;
         keep(t.t, f32(out), dim);
     }
-    // The kernel's argument, laid out as kernels/int16.gpu's HcEntry.
+    // The kernel's argument, laid out as kernels/int16_hc.h's HcEntry.
     struct HcEntry {
         float* x;
         const float* blk;
@@ -4995,7 +4995,7 @@ public:
     }
 
     // The gate+up build for a grid: the wide shared build, two rows a wave and four steps a load, where the grid is resident at that build's occupancy, else the lean one.
-    // A type's lean build is step_build of its twin's step_up and the wide build the next kernel (kernels/int16.gpu, LLMX_STEP_UP_CN).
+    // A type's lean build is step_build of its twin's step_up and the wide build the next kernel (kernels/int16_moe_step.h, LLMX_STEP_UP_CN).
     auto step_up_kernel(int lean, unsigned c, size_t grid) {
         const auto l = step_build(static_cast<Kernel>(lean), c), wide = static_cast<Kernel>(l + 1);
         const int slot = lean >= kMoeStepUpQ4K16 ? (kMoeStepDownQ8 - kMoeStepUpQ4K) / 2 + (lean - kMoeStepUpQ4K16) / 2 : (lean - kMoeStepUpQ4K) / 2;
@@ -5232,13 +5232,13 @@ public:
         const RowCall dsc = row_call(&sdn, 1, 0, typed ? *dk.twin : row_form(kQ8Twins, ff, true), ff);
         const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : f32(y);
         const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, typed ? 1u : 0u, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
-        // Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row, k + 1 waves a block of 64 output rows (kernels/int16.gpu, down_rows1): a thread holds the block's 8 or 16 lanes, so the cluster is at least those.
+        // Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row, k + 1 waves a block of 64 output rows (kernels/int16_moe_step.h, down_rows1): a thread holds the block's 8 or 16 lanes, so the cluster is at least those.
         const bool q6 = m.down.type == quant::GGML_TYPE_Q6_K;
         const Kernel down1 = q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
         const Ruled down = ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, kAnyT, kAnyT}, rows, ff, nin, (unsigned long long)k, step_flags});
         // The row holds whole blocks of 64 outputs (down_blocks); where the type's cluster at the row's width is another, the family runs and the row is not counted.
         const bool rows1 = down.pick == gpu_plan::Pick::moe_down_rows1 && step_chains(*dk.twin, ff) == 0 && row_cluster(*dk.twin, ff) >= (q6 ? 16u : 8u);
-        // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16.gpu, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
+        // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16_moe_step.h, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
         const bool q8p16 = down.pick == gpu_plan::Pick::moe_down_q8p16;
         if (rows1 || q8p16) took(down);
         if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
@@ -5255,7 +5255,7 @@ public:
         copy(*y.buffer, y.offset * sizeof(float), *look_y_, 0, rows * nin * sizeof(float));
         cached_step(m, h, y, nin, rows, runs, dtype);
     }
-    // The fused step kernels' own limits (kernels/f32.gpu mf_route, kernels/int16.gpu gate_up and down): experts, picks, the width of h and the routed width ff.
+    // The fused step kernels' own limits (kernels/f32.gpu mf_route, kernels/int16_moe_step.h gate_up and down): experts, picks, the width of h and the routed width ff.
     static constexpr size_t kStepExperts = 512, kStepPicks = 10, kStepIn = 2560, kStepFf = 640;
     static constexpr size_t kRouteStepExperts = 512;   // kernels/f32.gpu, route_step's keys of eight a lane of 64 or sixteen a lane of 32
     static constexpr size_t kRouteNormIn = 16 * kThreads;   // kernels/f32.gpu, the row route_step's input norm holds in shared memory
@@ -5321,7 +5321,7 @@ public:
         if (m.rule.score != RouteRule::Score::softmax || m.rule.bias.buffer || m.rule.scale != 1.0f || m.glu.limit != 0.0f || m.glu.form != GluForm::silu || s.glu.form != GluForm::silu) return false;
         const size_t ne = m.router.rows;
         if (!ne || ne % 64 || ne > kStepExperts || !m.k || m.k > kStepPicks || !nin || nin % 256 || nin > kStepIn) return false;
-        // Whole blocks; a routed Q8_0 down of an odd block count takes the base's quarter layout, which the step's half-block rows do not give, while the shared one takes it in the step (kernels/int16.gpu, q8_quarter_lane).
+        // Whole blocks; a routed Q8_0 down of an odd block count takes the base's quarter layout, which the step's half-block rows do not give, while the shared one takes it in the step (kernels/int16_moe_step.h, q8_quarter_lane).
         if (!ff || ff % 32 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return false;
         if (dt == quant::GGML_TYPE_Q8_0 && ff / 32 % 2) return false;
         // The router and the row gate in a type with a route decoder (TypeKernels::step_route), each row as the one-row product gives it.
@@ -5335,13 +5335,13 @@ public:
         const TypeKernels* gk = type_kernels(gt);
         const TypeKernels* dk = type_kernels(dt);
         if (!gk || !gk->twin || !dk || !dk->twin || &row_form(*gk->twin, nin, int8) != gk->twin || &row_form(*dk->twin, ff, int8) != dk->twin) return false;
-        // The shared expert in Q8_0, or of the routed lane_row types, whose down stages its act after the k entries' (kernels/int16.gpu, down).
+        // The shared expert in Q8_0, or of the routed lane_row types, whose down stages its act after the k entries' (kernels/int16_moe_step.h, down).
         const bool q8_shared = s.gate.weight.type == quant::GGML_TYPE_Q8_0 && s.up.weight.type == quant::GGML_TYPE_Q8_0 && s.down.type == quant::GGML_TYPE_Q8_0;
         const bool typed = s.gate.weight.type == gt && s.up.weight.type == gt && s.down.type == dt && gk->twin->row_lanes && dk->twin->row_lanes && (m.k + 1) * ff <= kStepPicks * kStepFf;
         // A Q8_0 shared expert's half-block rows have no int16 form, so the f16 class takes the typed one alone.
         if (int8 ? !q8_shared && !typed : !typed) return false;
         const Kernel up = int8 ? gk->twin->step_up : gk->twin->step_up16, down = int8 ? dk->twin->step_down : dk->twin->step_down16;
-        // The type's fused builds (TwinKernels step_up, step_down), whose rows take whole blocks on the routed product's cluster, at most the chains a lane of 16 holds (kernels/int16.gpu, lane_row).
+        // The type's fused builds (TwinKernels step_up, step_down), whose rows take whole blocks on the routed product's cluster, at most the chains a lane of 16 holds (kernels/int16_hc.h, lane_row).
         if (up == kKernels || !kernels_[step_build(up, step_chains(*gk->twin, nin))] || (gk->twin->row_lanes && !step_lanes(*gk->twin, nin, kStepIn))) return false;
         if (down == kKernels || !kernels_[step_build(down, step_chains(*dk->twin, ff))] || (dk->twin->row_lanes && !step_lanes(*dk->twin, ff, kStepFf))) return false;
         // Multi-row Q8_0 steps at width 2048 with a Q8_0 shared expert and F32 router and row gate run expert-grouped fused kernels for any row count >= 2.
@@ -5463,7 +5463,7 @@ public:
     }
 
 private:
-    static constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16.gpu: a mix of more columns launches it once per 8
+    static constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16_hc.h: a mix of more columns launches it once per 8
     // A type's twin kernels by form and columns, with its routed builds' break-evens and tile extents (docs/src/backends-gpu.md, weight types).
     // kKernels marks a build the type lacks.
     struct TwinKernels {
@@ -5488,8 +5488,8 @@ private:
         enum class Ranges : uint8_t { tiles, narrow, both } ranges = Ranges::tiles;
         bool stream_narrow = false;   // whether the 8-bit stream also takes the groups of routed_narrow[1], one launch for both (kernels/int16.gpu, LLMX_STREAM)
         Kernel square = kKernels;   // the 8-bit tall build at 128 rows a block, which a call of more than kTileRows rows takes (kernels/int16.gpu, LLMX_KSQUARE8)
-        Kernel step_up = kKernels, step_down = kKernels;   // the fused moe_step's gate+up, its wide build the next kernel, and its down (kernels/int16.gpu, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN, and step_build)
-        Kernel step_up16 = kKernels, step_down16 = kKernels;   // the same at the f16 class, on the int16 twin (kernels/int16.gpu, the q4_k16 builds)
+        Kernel step_up = kKernels, step_down = kKernels;   // the fused moe_step's gate+up, its wide build the next kernel, and its down (kernels/int16_moe_step.h, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN, and step_build)
+        Kernel step_up16 = kKernels, step_down16 = kKernels;   // the same at the f16 class, on the int16 twin (kernels/int16_moe_step.h, the q4_k16 builds)
         // Whether routed products of entries over n_expert take the grouped builds, whose break-even is group_from.
         constexpr bool groups(size_t entries, size_t n_expert, bool int8) const { return entries && double(entries) >= double(group_from[int8]) * double(n_expert); }
     };
@@ -5498,7 +5498,7 @@ private:
         const size_t units = max / tk.block_values * tk.row_lanes, chains = units > 32 ? 4 : units > 16 ? 2 : 1;
         return tk.row_lanes && tk.row_chains == 1 && n % tk.block_values == 0 && row_cluster(tk, n) <= 16 * chains;
     }
-    // The chain count's build a lane_row row of n values takes, 0, 1 or 2 for one, two or four chains a lane: its routed cluster over 16 lanes (kernels/int16.gpu, LLMX_STEP).
+    // The chain count's build a lane_row row of n values takes, 0, 1 or 2 for one, two or four chains a lane: its routed cluster over 16 lanes (kernels/int16_hc.h, LLMX_STEP).
     unsigned step_chains(const TwinKernels& tk, size_t n) const {
         const unsigned cl = tk.row_lanes ? row_cluster(tk, n) : 0;
         return cl > 32 ? 2 : cl > 16 ? 1 : 0;
@@ -6663,7 +6663,7 @@ private:
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
     static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3,
                   "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");
-    // The host's copies of the fused moe_step's calls (kernels/f32.gpu, MfRoute, and kernels/int16.gpu, MfGateUpS and MfDown), field for field.
+    // The host's copies of the fused moe_step's calls (kernels/f32.gpu, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
     // The host's copy of llmx_delta_step's argument (kernels/f32.gpu, DeltaStepArgs), field for field.
     struct DeltaStepArgs {
         float* o;

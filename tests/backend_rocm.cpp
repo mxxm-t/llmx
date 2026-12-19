@@ -3098,7 +3098,7 @@ void attention(Backend& g, Backend& c) {
 // moe_step of one generated row in the int8 and f16 classes: on a 64-lane device with the dot module, three launches (llmx_moe_step_*) whose every output is the bits of the base's ops (Backend::moe_step).
 // Flash-Next's shape and narrower ones, other expert and pick counts, Q8_0 shared experts and K-quant shared experts of the routed types; the router sends every pick to the first `few` experts, so only theirs are filled.
 
-// The fused gate+up ("up") or down ("down") a routed type takes (kernels/int16.gpu, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN).
+// The fused gate+up ("up") or down ("down") a routed type takes (kernels/int16_moe_step.h, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN).
 std::string step_name(const char* part, uint32_t type) {
     std::string n = std::string("llmx_moe_step_") + part + "_" + quant::storage_type(type)->name;
     for (char& ch : n) ch = char(std::tolower(ch));

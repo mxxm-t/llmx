@@ -1,6 +1,7 @@
 #include <string>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -990,6 +991,31 @@ static size_t check_busy(backend::CpuBackend& cpu) {
     return 3;
 }
 
+// The CPU's ring of 256 busy times (cpu_backend.hpp, kBusy) read by another thread: no answer from the slot the next submit writes, and a reader's slot rewritten after its read, with no synchronization between them, is no data race.
+static size_t check_busy_ring(backend::CpuBackend& cpu) {
+    const backend::BufferPtr from = cpu.alloc(4096, backend::Memory::device), to = cpu.alloc(4096, backend::Memory::device);
+    for (int i = 0; i < 300; ++i) {
+        cpu.copy(*to, 0, *from, 0, 4096);
+        cpu.submit();
+    }
+    const backend::Ticket last = cpu.last_ticket();
+    std::atomic<bool> read{false};
+    double ms = -1.0;
+    std::thread reader([&] {
+        ms = cpu.busy_ms(last - 254, last);
+        read.store(true, std::memory_order_relaxed);
+    });
+    while (!read.load(std::memory_order_relaxed)) std::this_thread::yield();
+    cpu.submit();
+    cpu.submit();
+    reader.join();
+    require(ms >= 0, "CPU busy_ms refused the oldest kept ticket on a reading thread");
+    require(cpu.busy_ms(last - 253, last + 2) < 0, "CPU busy_ms answered from the ring slot the next submit writes");
+    require(cpu.busy_ms(last - 252, last + 2) >= 0, "CPU busy_ms refused the oldest ticket its ring keeps");
+    require(cpu.busy_ms(last - 254, last + 2) < 0, "CPU busy_ms answered from a ring slot rewritten since");
+    return 4;
+}
+
 int main() {
     try {
         backend::CpuBackend cpu;
@@ -1006,7 +1032,7 @@ int main() {
         const size_t routed = check_route_edges(cpu);
         const size_t float_routed = check_float_routed_prompts(cpu);
         const size_t widened_routed = check_widened_routed_decode(cpu);
-        const size_t busy = check_busy(cpu);
+        const size_t busy = check_busy(cpu) + check_busy_ring(cpu);
         const size_t plan_edges = check_kernel_plan();
         const moe::Matrix matrix = [](uint32_t type, size_t nin, size_t rows, uint32_t seed) {
             (void)seed;

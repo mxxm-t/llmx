@@ -351,6 +351,9 @@ class BrowserTests(unittest.TestCase):
                          for method, recipients in (("lens", ["Google Lens", "Yandex Images"]), ("yandex", ["Yandex Images"]))]
                 tools.append(dict(name="web__search_web", approval=False, server="web",
                                   description="Search the web", inputSchema={"type": "object"}))
+                # The page reader comes with web search and has no setting of its own.
+                tools.append(dict(name="web__read_page", approval=False, server="web", enabled_with="web__search_web",
+                                  description="Read a page", inputSchema={"type": "object"}))
                 return tools
 
             def call_tool(self, name, arguments, cancel_event=None):
@@ -360,6 +363,8 @@ class BrowserTests(unittest.TestCase):
                 if name == "web__search_web":
                     result = {"query": arguments["query"], "count": 2, "results": [
                         {"title": "Chair maker", "url": "https://maker.test/chair"}, {"title": "Shop", "url": "https://shop.test/chair"}]}
+                elif name == "web__read_page":
+                    result = {"url": arguments["url"], "title": "Chair maker", "text": "Oak chair, 120 EUR.", "truncated": False}
                 elif name.endswith("_lens"):
                     result = {"provider": "Google Lens",
                               "results": [{"title": "Visual candidate", "url": "https://candidate.test/sign"}]}
@@ -375,13 +380,14 @@ class BrowserTests(unittest.TestCase):
             self.run_focused_browser(node, chrome, Path(directory), "photo-search", ("--photo-search-only",),
                                      [[tool_event(name="search_image", arguments="{}")],
                                       [tool_event(name="web__search_web", arguments='{"query":"chair source"}')],
+                                      [tool_event(name="web__read_page", arguments='{"url":"https://maker.test/chair"}')],
                                       [text_event("Photo and web lookup finished.")],
                                       [tool_event(name="search_image", arguments="{}")], [text_event("Yandex attempted.")],
                                       [text_event("No photo search requested.")],
                                       [text_event("Retry finished.")], [text_event("Edit kept the photo local.")],
                                       [text_event("Restored file stayed local.")]], tools=provider)
         self.assertEqual([name for name, _ in provider.calls],
-                         ["photos__search_image_lens", "web__search_web", "photos__search_image_yandex"])
+                         ["photos__search_image_lens", "web__search_web", "web__read_page", "photos__search_image_yandex"])
         self.assertTrue(all(call["image"].startswith("data:image/png;base64,")
                             for name, call in provider.calls if name.startswith("photos__")))
         self.assertNotIn("base64", str(BrowserUpstream.requests))

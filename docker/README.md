@@ -51,13 +51,42 @@ The stack is [compose.yaml](compose.yaml), run as the Compose project `llmx-chat
 | `gateway` | Caddy, the HTTPS endpoint on `127.0.0.1:8443` with a certificate from its own local CA, its configuration inline in compose.yaml | the host's loopback, Chat |
 | `chat` | Chat and its Monitor ([Chat](../tools/chat_ui/README.md)) from the `chat` image | the model server, the search tools |
 | `llmx-vulkan` or `llmx-rocm` | `llmx serve` on the GPU from the `vulkan` or `rocm7` image | nothing |
-| `search` | the search tools `search_web`, `search_images` and `search_videos` that Chat offers the model ([deploy/search.py](deploy/search.py)), from the `chat` image, which holds it | SearXNG |
+| `search` | the search tools `search_web`, `search_images` and `search_videos` that Chat offers the model, and the page reader `read_page` ([deploy/search.py](deploy/search.py)), from the `chat` image, which holds it | SearXNG, the reader's browser |
+| `reader` | a headless Chromium with a fresh profile in memory, in which `read_page` opens pages | `reader-proxy` |
+| `reader-proxy` | the reader's only way out, which connects to public internet addresses alone ([deploy/proxy.py](deploy/proxy.py)), from the `chat` image | the internet |
 | `searxng`, `valkey` | SearXNG and its cache, left out with a third argument | the internet |
 
 A tool is used only after it is turned on in the conversation's settings.
 The stack's keyword searches and photo searches then run without a prompt (Optional photo search, below).
-Search receives the query the model writes, not the conversation, and returns links and snippets; it does not fetch pages.
+Search receives the query the model writes, not the whole conversation, and returns links and snippets; the query, and the addresses `read_page` opens, can still carry details the model takes from the chat (Reading pages, below).
+Turning on web search also turns on `read_page`, which the settings name under it: the model can open one page, such as a search result, to check its details, and Chat's status line names the site while it reads (Reading pages, below).
 [deploy/search.py](deploy/search.py), at `/app/deploy/search.py` in the `chat` image, runs only inside this stack: it reads its key from the Docker secret `/run/secrets/search-key` and listens on port 9100 inside the stack, where Chat reaches it over the internal `tools` network, so it does not start as a bare script on the host.
+
+## Reading pages
+
+`read_page` takes one `http` or `https` address and returns the page's title and main text, up to 16000 characters, marked as untrusted page content the model should treat as data.
+The search service opens the address in the `reader` service's browser, in a fresh browser context that it removes after the read, so no cookie or storage outlives one page, and downloads are refused.
+It waits until the page has loaded and its text stops growing, so pages that render with scripts are read too, and the whole read ends within 20 seconds, inside Chat's 30-second tool timeout; three pages are read at a time at most.
+
+The reader refuses what is not on the public internet:
+
+- Before the browser opens it, the search service refuses an address with credentials, a port other than 80 and 443, a private, loopback, link-local, site-local or reserved IP address, and a name without a dot or a local one such as `localhost`, `.local`, `.lan` or `.internal`.
+  It reads an IPv4 address in the short, octal, hex and decimal forms a browser takes, such as `127.1` and `0x7f.1`, and an IPv6 one must be global unicast outside the special-purpose blocks; a name is judged by `reader-proxy` at the addresses it resolves to.
+- Every connection of the browser, for the page, each redirect and every resource the page loads, goes through `reader-proxy`, which resolves the name once, refuses it when any of its addresses is not public, and connects to the address it checked, so a name that later resolves elsewhere cannot lead inside.
+  It accepts ports 80 and 443 alone and serves only the reader's address, not the Docker host's.
+- A page that ends at an address the first rule refuses, the browser's own error page included, is not read.
+
+The reader and the proxy run as unprivileged users with no capabilities and read-only file systems, have no published port and share no network with Chat or the model server.
+The reader's DevTools port is forwarded on an internal network to the search service's address alone, as the photo browser's is.
+The browser runs without Chromium's own sandbox (`--no-sandbox`), so a page that broke out of its renderer would reach the browser's DevTools port and the other pages read at that time; the container's limits hold the rest.
+The search service reads each answer of the browser up to 1 MiB and runs its scripts in a world of their own, which cut every string they return, so a page can neither replace what the scripts call nor make the search service run out of memory.
+
+What the model writes can leave the machine:
+
+- `read_page` opens addresses the model writes, on sites the model picks.
+  A page it reads can tell it to open another address with details of the conversation in it, such as `https://example.net/?q=...`, and that site then receives them; the untrusted-content note makes this less likely but does not prevent it.
+- Turning web search on in a conversation is the consent to that, for SearXNG and its engines and for every site the model opens.
+  Web search, and `read_page` with it, is off in a conversation until it is turned on in **Chat settings**, and turning it off there turns both off; with an accounts file, a member account without the `search` tool group has neither (Adding users, below).
 
 ## Keys
 
@@ -122,8 +151,9 @@ The adapter strips JPEG application segments and comments and removes PNG metada
 This removes EXIF location and orientation tags, so the copy may appear rotated.
 Visible details remain in the image.
 Yandex Images is read from its response without signing in or running JavaScript, and Google Lens from the page the browser shows, also without signing in.
+Yandex Images is asked on its international site, yandex.com, in English: `lang=en` on every address, a redirect's included, and an English `Accept-Language` header; the result titles are the pages' own, so a page in another language keeps its title.
 Chat shows candidate source links and their provider or explains why the search returned no candidates.
-The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
+The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, or 26 when a stuck attempt has to be ended 1 second after its tab grace, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
 It pauses a provider for two hours if it refuses the request or requests a CAPTCHA, and a search of a paused provider reports that without sending the photo.
 
 The operator diagnostic, run in the stack's photo service, sends a generated no-entry sign to Yandex Images and reports HTTP status, paths and the number of candidates:
@@ -160,6 +190,7 @@ To remove everything, data included, run `docker compose -p llmx-chat down -v` a
 - Chat needs a sign-in, and the model server and the search tools each need their own generated key, so no service trusts another for being on its network.
 - Chat, the model server and Valkey have no route to the internet. The gateway and SearXNG have network access. The search service can reach an external SearXNG if you configure one.
 - The optional photo service uses a separate network for outbound requests, and its browser another. Neither has a published port.
+- The page reader's browser reaches the internet only through its proxy, which connects to public addresses alone (Reading pages, above).
 - No key appears in a command line, in Compose's output or in a log; Compose mounts each as a file.
 - Every container runs with `no-new-privileges`; Chat and the search tools drop all capabilities, and the search tools run as an unprivileged user on a read-only file system.
 - The gateway's certificate comes from a CA it creates, which the script does not add to any trust store.
@@ -209,4 +240,4 @@ The old volumes stay; remove them with `docker volume rm` once Chat shows your c
 - [Dockerfile](Dockerfile) is the build image for llmx itself ([Build](../docs/BUILD.md#docker)).
 - [release/](release/Dockerfile) builds the release images and archives ([Release](../docs/RELEASE.md)).
 - [hub-overview.md](hub-overview.md) is the Docker Hub page, which [hub-overview.sh](hub-overview.sh) publishes.
-- `python -B docker/deploy/test_stack.py` checks the search tools against a local stand-in for SearXNG, the Compose file for each device and search mode, and the script against a stand-in `docker`, making no outside queries ([Tests](../docs/TESTS.md)).
+- `python -B docker/deploy/test_stack.py` checks the search tools against a local stand-in for SearXNG, the page reader against a stand-in browser and a real one when found, its proxy against a local site, the Compose file for each device and search mode, and the script against a stand-in `docker`, making no outside queries ([Tests](../docs/TESTS.md)).

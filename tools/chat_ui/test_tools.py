@@ -59,6 +59,16 @@ class FakeMCP(BaseHTTPRequestHandler):
                     {"name": "search_image_empty", "_meta": {"llmx.chat/photoRecipients": [" "]}},
                     {"name": "search_image_bad", "_meta": {"llmx.chat/photoRecipients": "unsupported"}},
                 ]}
+            elif type(self).mode == "companions":
+                result = {"tools": [
+                    {"name": "search_web"},
+                    {"name": "read_page", "_meta": {"llmx.chat/enabledWith": "search_web"}},
+                    {"name": "orphan", "_meta": {"llmx.chat/enabledWith": "missing"}},
+                    {"name": "itself", "_meta": {"llmx.chat/enabledWith": "itself"}},
+                    {"name": "malformed", "_meta": {"llmx.chat/enabledWith": ["search_web"]}},
+                    {"name": "search_image_one", "_meta": {"llmx.chat/photoRecipients": ["First"]}},
+                    {"name": "search_image_two", "_meta": {"llmx.chat/photoRecipients": ["First"], "llmx.chat/enabledWith": "search_image_one"}},
+                ]}
             elif type(self).mode == "invalid_metadata":
                 result = {"tools": [
                     {"name": "bad_schema", "description": "bad schema", "inputSchema": []},
@@ -150,6 +160,16 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertEqual((one["name"], one["photo_provider"], one["photo_recipients"]), ("local__search_image_one", "First", ["First"]))
         self.assertEqual((pair["name"], pair["photo_provider"], pair["photo_recipients"]),
                          ("local__search_image_pair", "First", ["First", "Second"]))
+
+    def test_companion_tool_names_its_sibling_by_alias(self):
+        # A tool offered with a sibling names the sibling's Chat name; one whose sibling is missing, itself or malformed is left out.
+        FakeMCP.mode = "companions"
+        tools = {tool["name"]: tool for tool in self.registry().list_tools()}
+        self.assertEqual(set(tools), {"local__search_web", "local__read_page"})
+        self.assertEqual(tools["local__read_page"]["enabled_with"], "local__search_web")
+        self.assertNotIn("enabled_with", tools["local__search_web"])
+        # A photo search choice is a setting of its own, so a photo service offers no companions.
+        self.assertEqual([tool["name"] for tool in self.registry(photo_search=True).list_tools()], ["local__search_image_one"])
 
     def test_connection_label_preserves_tool_identity(self):
         self.assertEqual(self.registry().connections()[0]["name"], "local")

@@ -7,3 +7,4 @@ services:
   chat: *build
   search: *build
   photos: *build
+  reader-proxy: *build

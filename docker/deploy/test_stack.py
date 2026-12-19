@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 import zlib
 from unittest import mock
@@ -24,6 +25,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 import photo
+import proxy
 import search
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,7 +128,16 @@ class Browser(BaseHTTPRequestHandler):
                 continue
             message = json.loads(data)
             self.server.methods.append(message["method"])
-            reply = json.dumps(dict(id=message["id"], result=self.answer(message))).encode()
+            self.server.messages.append(message)
+            if message["params"].get("expression") == search.EXTRACT % search.PAGE_TEXT and "flood" in self.server.page:
+                return self.flood(*self.server.page["flood"])
+            if message["params"].get("expression") == photo.LINKS and "moves" in self.server.page:
+                # The page moves while its links are read, after the last check of its address; broken also fails the read.
+                self.server.page["url"] = self.server.page["moves"]
+            refused = message["method"] in self.server.page.get("errors", ()) or \
+                (message["params"].get("expression") == photo.LINKS and self.server.page.get("broken"))
+            reply = json.dumps(dict(id=message["id"], **({"error": {"message": "refused"}} if refused else
+                                                        {"result": self.answer(message)}))).encode()
             # An event before the reply, which the client skips, and the reply in two fragments.
             event = json.dumps({"method": "Page.frameNavigated", "params": {}}).encode()
             self.wfile.write(b"\x81" + bytes([len(event)]) + event)
@@ -134,19 +145,38 @@ class Browser(BaseHTTPRequestHandler):
             for opcode, part in ((0x01, reply[:half]), (0x80, reply[half:])):
                 self.wfile.write(bytes([opcode]) + bytes([126]) + len(part).to_bytes(2, "big") + part)
 
+    def flood(self, frames, size):
+        """A reply larger than the client takes, as frames of size bytes, until the client closes the connection."""
+        piece = b"x" * 65536
+        with contextlib.suppress(OSError):
+            for n in range(frames):
+                self.wfile.write(bytes([0x80 if n == frames - 1 else 0x01 if n == 0 else 0x00, 127]) + size.to_bytes(8, "big"))
+                for _ in range(size // len(piece)):
+                    self.wfile.write(piece)
+
     def answer(self, message):
         page, params = self.server.page, message["params"]
         if message["method"] == "Target.createTarget":
             return {"targetId": "tab"}
         if message["method"] == "Target.attachToTarget":
             return {"sessionId": "session"}
+        if message["method"] == "Target.createBrowserContext":
+            return {"browserContextId": "context"}
+        if message["method"] == "Page.createIsolatedWorld":
+            return {"executionContextId": 7}
+        if message["method"] == "Browser.getVersion":
+            return {"userAgent": "Mozilla/5.0 HeadlessChrome/140.0.0.0 Safari/537.36"}
         if message["method"] == "Page.navigate":
             page["url"] = page["start"]
-            return {}
+            return {"errorText": page["refused"]} if "refused" in page else {}
         if message["method"] != "Runtime.evaluate":
             return {}
         script = params["expression"]
-        if script.startswith("document.readyState") or script == "location.href":
+        if script == search.PROGRESS:
+            value = ["complete", 100]
+        elif script == search.EXTRACT % search.PAGE_TEXT:
+            value = page["extract"]
+        elif script.startswith("document.readyState") or script == "location.href":
             value = page["url"]
         elif script.startswith("window.scrollBy"):
             page["url"], value = page.get("late", page["url"]), None
@@ -171,7 +201,7 @@ class Browser(BaseHTTPRequestHandler):
 @contextlib.contextmanager
 def browser(**page):
     with serve(Browser) as (server, url):
-        server.hosts, server.methods, server.pongs = [], [], 0
+        server.hosts, server.methods, server.messages, server.pongs = [], [], [], 0
         server.page = dict(dict(start="https://www.google.com/imghp?hl=en", after="https://www.google.com/search?vsrid=x",
                                 links=[], uploads=[]), **page)
         yield server, url
@@ -233,6 +263,17 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual(calls[0].args[3]["Content-Type"], "image/png")
         self.assertIsNone(calls[1].args[2])
         self.assertEqual(parse_qs(urlsplit(calls[1].args[1]).query)["cbir_id"], ["123/abc"])
+        # The international site in English: lang=en on the upload and the results page, and the header on both.
+        for call in calls:
+            self.assertEqual(parse_qs(urlsplit(call.args[1]).query)["lang"], ["en"])
+            self.assertEqual(call.args[3]["Accept-Language"], "en-US,en;q=0.9")
+        # A redirect to a results page that leaves the language out gets it back, and keeps the header.
+        moved = mock.Mock(status=302)
+        moved.getheader.return_value = "/images/search?cbir_id=123/abc&lang=ru"
+        (status, _), calls, hosts = request(contextlib.nullcontext(moved), reply(page, "text/html"))
+        self.assertEqual(status, "Candidates found.")
+        self.assertEqual(parse_qs(urlsplit(calls[1].args[1]).query), {"cbir_id": ["123/abc"], "lang": ["en"]})
+        self.assertEqual(calls[1].args[3]["Accept-Language"], "en-US,en;q=0.9")
 
         bad = json.dumps({"url": "https://elsewhere.test/get-images-cbir/123/abc/preview"}).encode()
         (status, rows), calls, _ = request(reply(bad, "application/json"))
@@ -343,8 +384,12 @@ class PhotoTests(unittest.TestCase):
                     self.assertEqual(handler.server.cooldown.get(name), 7210 if replies.get(name) is declined else cooldown.get(name))
 
     def test_photo_route_ends_before_chat_gives_up(self):
-        # Chat writes off a tool call after its request timeout, so every route, with the tab grace, must end before it.
-        self.assertLess(photo.ROUTE + 2, chat_tools._TIMEOUT)
+        # Chat writes off a tool call after its request timeout, so every route, with the tab grace and the margin before an upload's process is ended, must end before it.
+        self.assertLess(photo.ROUTE + photo.REAP + 2, chat_tools._TIMEOUT)
+        # The parent outwaits the child's tab grace.
+        with mock.patch.object(photo.subprocess, "run", side_effect=photo.subprocess.TimeoutExpired("upload", 0)) as run:
+            self.assertEqual(photo.upload("Google Lens", "image/png", b"x", time.monotonic() + 5), ("Timed out.", []))
+        self.assertGreater(run.call_args.kwargs["timeout"], 5 + photo.GRACE)
         for tool, order in photo.ROUTES.items():
             self.assertLessEqual(sum(photo.TIMEOUTS[name] for name in order) + photo.GRACE, photo.ROUTE, tool)
         # A slow first provider leaves the second only the rest of the route.
@@ -361,6 +406,8 @@ class PhotoTests(unittest.TestCase):
 
     def test_lens_in_the_browser(self):
         image = photo.synthetic_png() + bytes(70000)
+        self.assertEqual(photo.lens_page("https://shop.test/sorry/index"), "other")
+        self.assertEqual(photo.lens_page("https://www.google.de/sorry/index"), "verification")
         links = [["https://www.google.com/url?q=https://shop.test/ram&sa=U", "Samsung 32GB RDIMM\nshop.test\n$45"],
                  ["https://shop.test/ram", "Duplicate"], ["javascript:bad()", "Script"],
                  ["https://lens.google.com/other", "Provider"], ["https://encrypted-tbn0.gstatic.com/x", "Thumbnail"],
@@ -373,6 +420,9 @@ class PhotoTests(unittest.TestCase):
                 (dict(start="https://www.google.com/sorry/index"), photo.DECLINED, []),
                 (dict(after="https://www.google.com/sorry/index?continue=x"), photo.DECLINED, []),
                 (dict(late="https://www.google.com/sorry/index?continue=x", links=links), photo.DECLINED, []),
+                (dict(moves="https://www.google.com/sorry/index?continue=x", links=links), photo.DECLINED, []),
+                (dict(moves="https://www.google.com/sorry?continue=x", broken=True, links=links), photo.DECLINED, []),
+                (dict(broken=True, links=links), "Google Lens results could not be read.", []),
                 (dict(after="https://www.google.com/webhp"), "Google Lens returned no results page.", [])):
             with self.subTest(page=page), browser(**page) as (server, url), mock.patch.object(photo.time, "sleep"):
                 deadline = time.monotonic() + (5 if status != "Google Lens returned no results page." else 0.5)
@@ -382,8 +432,8 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(server.methods[-1], "Target.closeTarget")
                 self.assertEqual(server.pongs, 1)
                 uploads = server.page["uploads"]
-                if status in ("Candidates found.", "No visual matches returned.", "Google Lens returned no results page.") or \
-                        page.keys() & {"after", "late"}:
+                if status in ("Candidates found.", "No visual matches returned.", "Google Lens returned no results page.",
+                              "Google Lens results could not be read.") or page.keys() & {"after", "late", "moves"}:
                     self.assertEqual(len(uploads), 1)
                     mime, name, data, action = uploads[0]
                     self.assertEqual((mime, name, data), ("image/png", "photo.png", image))
@@ -500,9 +550,9 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIn("20 seconds", str(send({"image": image})))
             self.assertEqual(len(lens.page["uploads"]), 1)
-            # Lens asks for verification: it cools down, and the fallback is already cooling down.
+            # Lens moves to its verification page while its links are read: it cools down, and the fallback is already cooling down.
             server.ready = 0
-            lens.page["after"] = "https://www.google.com/sorry/index"
+            lens.page["moves"] = "https://www.google.com/sorry/index"
             data = json.loads(send({"image": image})["content"][0]["text"])
             self.assertEqual(data["attempts"], {"Google Lens": photo.DECLINED, "Yandex Images": "Provider temporarily unavailable."})
             self.assertEqual((len(lens.page["uploads"]), len(calls)), (2, 1))
@@ -640,6 +690,304 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(self.provider.calls), 6)
 
 
+class Upstream(BaseHTTPRequestHandler):
+    """A web site behind the page proxy, which echoes the request it got."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"path": self.path, "headers": dict(self.headers)}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextlib.contextmanager
+def page_proxy(browser=""):
+    with proxy.Server(("127.0.0.1", 0), browser) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_address
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def through(address, request):
+    """What the proxy answers a raw request, read until it closes."""
+    with socket.create_connection(address, timeout=5) as client:
+        client.sendall(request)
+        answer = b""
+        while chunk := client.recv(65536):
+            answer += chunk
+        return answer
+
+
+def lan(*octets):
+    """A private IPv4 address, written as its parts."""
+    return ".".join(map(str, octets))
+
+
+class ReaderTests(unittest.TestCase):
+    """read_page and the proxy that is its browser's only way out."""
+
+    def test_page_addresses(self):
+        for url in ("https://example.com/a?b=1", "http://example.com:80/", "https://8.8.8.8/", "https://[2606:4700::1111]/",
+                    "https://8.8.8.8./", "https://134744072/", "https://0x8.0x8.0x8.0x8/", "https://www.example.com/",
+                    "https://xn--bcher-kva.example/", "https://b\u00fccher.example/", "https://123.example/"):
+            self.assertEqual(search.page_url_error(url), "", url)
+        for url in ("ftp://example.com/", "https://user:pw@example.com/", "https://example.com:8443/", "file:///etc/passwd",
+                    "http://127.0.0.1/", "http://169.254.169.254/latest/", "http://" + lan(10, 0, 0, 1) + "/", "http://" + lan(192, 168, 1, 1) + "/",
+                    "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[64:ff9b::a00:1]/", "http://0.0.0.0/",
+                    "http://localhost/", "http://router.lan/", "http://printer.local/", "http://intranet/",
+                    "http://host.docker.internal/", "https://example.com/a b", "https://example.com\\@" + lan(10, 0, 0, 1) + "/", 5, "",
+                    # The short, octal, hex and whole-number forms of loopback, private and link-local addresses, and hosts no browser reads.
+                    "http://127.1/", "http://0x7f.1/", "http://0X7F.0.0.1/", "http://0177.0.0.1/", "http://2130706433/", "http://0x7f000001/",
+                    "http://127.0.1/", "http://0/", "http://10.1/", "http://0xa9fea9fe/", "http://169.254.43518/", "http://127.1./",
+                    "http://%31%32%37.1/", "http://\uff11\uff12\uff17.\uff11/", "http://1.2.3.4.5/", "http://999.1/", "http://0x/",
+                    "http://08.1/", "http://4294967296/", "http://example.0x10/", "http://127.0%58/", "http://foo.%4c%4f%43%41%4c/",
+                    "http://[::127.0.0.1]/", "http://[fec0::1]/", "http://[5f00::1]/", "http://[3fff::1]/", "http://[2001:db8::1]/"):
+            self.assertNotEqual(search.page_url_error(url), "", url)
+        for address in ("8.8.8.8", "1.1.1.1", "2606:4700::1111", "2a00:1450:4001:80b::200e", "2001:4860:4860::8888"):
+            self.assertTrue(search.public_address(address), address)
+        refused = (
+            # IPv4: this network, private, shared, loopback, link-local, documentation, benchmarking, multicast, reserved and broadcast.
+            "0.0.0.0", "127.0.0.1", lan(10, 1, 2, 3), lan(172, 16, 0, 1), lan(192, 168, 0, 1), "100.64.0.1", "169.254.1.1", "192.0.0.1",
+            "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255",
+            # IPv6: unspecified, loopback, IPv4-compatible (::/96), IPv4-mapped, NAT64, discard, protocol assignments, Teredo, documentation,
+            # 6to4, SRv6 (5f00::/16), documentation (3fff::/20), unique local, site-local (fec0::/10), link-local, multicast and the rest of ::/8.
+            "::", "::1", "::127.0.0.1", "::7f00:1", "::8.8.8.8", "::ffff:8.8.8.8", "64:ff9b::808:808", "64:ff9b:1::1", "100::1",
+            "2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:2::1", "2001:db8::1", "2002:808:808::1", "2002:a00:1::",
+            "5f00::1", "3fff::1", "3fff:fff::1", "fc00::1", "fd00::1", "fec0::1", "feff::1", "fe80::1", "fe80::1%eth0",
+            "2606:4700::1111%eth0", "ff02::1", "ff0e::1", "1::1", "4000::1", "8000::1", "e000::1",
+            "not an address", "", None, 5, 134744072)
+        for address in refused:
+            self.assertFalse(search.public_address(address), address)
+
+    def test_proxy_resolves_once_and_refuses_any_private_address(self):
+        answers = {"public.test": ["8.8.8.8"], "mixed.test": ["8.8.8.8", lan(10, 0, 0, 1)], "inside.test": [lan(192, 168, 1, 2)]}
+        def lookup(host, port, type=None):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in answers[host]]
+        with mock.patch.object(proxy.socket, "getaddrinfo", lookup):
+            self.assertEqual(proxy.resolve("public.test", 443), ["8.8.8.8"])
+            self.assertEqual(proxy.resolve("mixed.test", 443), [])
+            self.assertEqual(proxy.resolve("inside.test", 443), [])
+        with mock.patch.object(proxy.socket, "create_connection") as opened:
+            self.assertIsNone(proxy.connect("8.8.8.8", 22))
+            self.assertIsNone(proxy.connect("127.0.0.1", 443))
+            opened.assert_not_called()
+
+    def test_proxy_relays_public_sites_and_closes_on_private_ones(self):
+        with serve(Upstream) as (_, site), page_proxy() as address:
+            port = urlsplit(site).port
+            # The site counts as public here, so the proxy connects to the address it checked.
+            real = proxy.resolve
+            with mock.patch.object(proxy, "resolve", lambda host, p: ["127.0.0.1"] if host == "site.test" else real(host, p)), \
+                    mock.patch.object(proxy, "PORTS", (port, 443)):
+                answer = through(address, f"GET http://site.test:{port}/page?x=1 HTTP/1.1\r\nHost: site.test\r\n"
+                                          "Proxy-Connection: keep-alive\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
+                head, _, body = answer.partition(b"\r\n\r\n")
+                self.assertTrue(head.startswith(b"HTTP/1.0 200") or head.startswith(b"HTTP/1.1 200"), head)
+                echoed = json.loads(body)
+                self.assertEqual(echoed["path"], "/page?x=1")
+                headers = {k.lower(): v for k, v in echoed["headers"].items()}
+                self.assertEqual(headers["connection"], "close")
+                self.assertNotIn("proxy-connection", headers)
+                self.assertNotIn("proxy-authorization", headers)
+                tunnel = through(address, f"CONNECT site.test:{port} HTTP/1.1\r\nHost: site.test\r\n\r\n"
+                                          f"GET /tunnel HTTP/1.1\r\nHost: site.test\r\nConnection: close\r\n\r\n".encode())
+                self.assertTrue(tunnel.startswith(b"HTTP/1.1 200 Connection established\r\n\r\n"), tunnel[:80])
+                self.assertIn(b'"path": "/tunnel"', tunnel)
+                # A private address, a redirect's target included, is refused: a tunnel gets 403 and a plain request no answer.
+                for host in ("127.0.0.1", "169.254.169.254", lan(10, 0, 0, 1), "localhost"):
+                    self.assertEqual(through(address, f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode()), proxy.REFUSED, host)
+                    self.assertEqual(through(address, f"GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()), b"", host)
+                self.assertEqual(through(address, b"CONNECT site.test:22 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
+                self.assertEqual(through(address, f"GET https://site.test:{port}/ HTTP/1.1\r\n\r\n".encode()), b"")
+
+    def test_proxy_serves_its_browser_alone(self):
+        with page_proxy("reader.invalid") as address:
+            self.assertEqual(through(address, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n"), b"")
+        with page_proxy("localhost") as address:
+            self.assertEqual(through(address, b"CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
+
+    def read(self, url, **page):
+        with browser(start=url, **page) as (server, endpoint):
+            return search.read_page(endpoint, {"url": url}), server
+
+    def test_read_page_in_a_fresh_context(self):
+        text = "Oak chair. " * 2000
+        result, server = self.read("https://shop.example.com/chair", extract=dict(
+            kind="text/html", title="  Oak\n chair ", url="https://shop.example.com/chair#top", status=200, text=text))
+        self.assertEqual(result, dict(url="https://shop.example.com/chair#top", title="Oak chair", text=text[:search.PAGE_TEXT],
+                                      truncated=True, instruction=search.PAGE_INSTRUCTION))
+        self.assertEqual(server.methods[:3], ["Target.createBrowserContext", "Browser.setDownloadBehavior", "Target.createTarget"])
+        self.assertEqual(server.methods[-1], "Target.disposeBrowserContext")
+        calls = {m["method"]: m for m in server.messages}
+        self.assertEqual(calls["Browser.setDownloadBehavior"]["params"], {"behavior": "deny", "browserContextId": "context"})
+        self.assertEqual(calls["Target.createTarget"]["params"]["browserContextId"], "context")
+        self.assertEqual(calls["Emulation.setUserAgentOverride"]["params"]["userAgent"], "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36")
+        self.assertEqual(calls["Page.navigate"]["params"]["url"], "https://shop.example.com/chair")
+        # Every page script runs in an isolated world of the tab's main frame, one made right before it.
+        scripts = [i for i, m in enumerate(server.messages) if m["method"] == "Runtime.evaluate"]
+        self.assertTrue(scripts)
+        for i in scripts:
+            self.assertEqual(server.messages[i]["params"]["contextId"], 7)
+            self.assertEqual(server.messages[i - 1]["method"], "Page.createIsolatedWorld")
+            self.assertEqual(server.messages[i - 1]["params"]["frameId"], "tab")
+
+    def test_oversized_page_keeps_memory_bounded(self):
+        """A browser reply far above PAGE_MESSAGE, in one frame or many, is refused unread, well under the search service's memory limit."""
+        compose = (ROOT / "docker/compose.yaml").read_text()
+        limit = re.search(r"\n  search:\n(?:    .*\n)*?    mem_limit: (\d+)m\n", compose)
+        self.assertIsNotNone(limit)
+        for flood in ((1, 32 * 1024 * 1024), (64, 512 * 1024)):
+            tracemalloc.start()
+            try:
+                with browser(start="https://example.com/", flood=flood) as (server, endpoint):
+                    with self.assertRaises(OSError):
+                        search.read_page(endpoint, {"url": "https://example.com/"})
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 4 * search.PAGE_MESSAGE, flood)
+            self.assertLess(peak * 16, int(limit[1]) * 1024 * 1024, flood)
+
+    def test_browser_connection_closes_when_the_first_call_fails(self):
+        # A tab or context the browser refuses to make leaves nothing to close but the connection itself.
+        real = search.Devtools.close
+        for errors, attempt in ((("Target.createTarget",), lambda url: photo.lens_matches(url, "image/png", b"x", time.monotonic() + 5)),
+                                (("Target.createBrowserContext",), lambda url: search.read_page(url, {"url": "https://example.com/"}))):
+            with browser(errors=errors) as (server, url), mock.patch.object(search.Devtools, "close", autospec=True, side_effect=real) as close:
+                with self.assertRaises(ValueError):
+                    attempt(url)
+                close.assert_called_once()
+                self.assertEqual(server.methods, list(errors))
+
+    def test_read_page_refusals_and_warnings(self):
+        # A refused address never reaches the browser.
+        with browser() as (server, endpoint):
+            for url in ("http://169.254.169.254/latest/meta-data/", "http://localhost:9223/json", "file:///etc/passwd"):
+                self.assertIn("error", search.read_page(endpoint, {"url": url}))
+            self.assertEqual(server.hosts, [])
+            for args in ({}, {"url": 5}, {"url": "https://example.com/", "query": "x"}):
+                with self.assertRaises(ValueError):
+                    search.read_page(endpoint, args)
+        result, server = self.read("https://example.com/", refused="net::ERR_TUNNEL_CONNECTION_FAILED")
+        self.assertIn("ERR_TUNNEL_CONNECTION_FAILED", result["error"])
+        self.assertEqual(server.methods[-1], "Target.disposeBrowserContext")
+        # A page that moved to a private address, or the browser's error page, is not read.
+        for final in ("http://" + lan(10, 0, 0, 1) + "/admin", "chrome-error://chromewebdata/"):
+            result, _ = self.read("https://example.com/", extract=dict(kind="text/html", title="", url=final, status=200, text="secret"))
+            self.assertEqual(result, dict(url="https://example.com/", error="The page moved to an address that cannot be read."))
+        result, _ = self.read("https://example.com/a.pdf", extract=dict(kind="application/pdf", url="https://example.com/a.pdf"))
+        self.assertNotIn("text", result)
+        self.assertIn("application/pdf", result["error"])
+        result, _ = self.read("https://example.com/gone", extract=dict(kind="text/html", title="Gone", url="https://example.com/gone",
+                                                                       status=404, text="Not found"))
+        self.assertEqual((result["text"], result["truncated"]), ("Not found", False))
+        self.assertIn("HTTP 404", result["warning"])
+
+    def test_read_page_over_mcp(self):
+        with browser(start="https://example.com/", extract=dict(kind="text/html", title="Example", url="https://example.com/",
+                                                                 status=200, text="Example text")) as (_, endpoint), \
+                serve(search.Handler) as (server, url):
+            server.endpoint, server.browser, server.authorization = "http://127.0.0.1:9/search", endpoint, b"Bearer test-key"
+            server.pages = threading.BoundedSemaphore(1)
+            cfg = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tools.json"
+            cfg.write_text(json.dumps({"servers": [{"name": "search", "url": url + "/mcp",
+                            "headers": {"Authorization": "Bearer test-key"}, "approval": False}]}))
+            tools = {tool["name"]: tool for tool in ToolRegistry(cfg).list_tools()}
+            self.assertEqual(tools["search__read_page"]["enabled_with"], "search__search_web")
+            self.assertEqual(tools["search__read_page"]["inputSchema"], search.PAGE_SCHEMA)
+            registry = ToolRegistry(cfg)
+            registry.list_tools()
+            data = json.loads(registry.call_tool("search__read_page", {"url": "https://example.com/"})["content"][0]["text"])
+            self.assertEqual((data["title"], data["text"]), ("Example", "Example text"))
+            self.assertTrue(registry.call_tool("search__read_page", {"url": 7})["isError"])
+            # Three reads at once at most; one more is told to wait.
+            server.pages.acquire()
+            data = json.loads(registry.call_tool("search__read_page", {"url": "https://example.com/"})["content"][0]["text"])
+            self.assertIn("busy", data["error"])
+
+    def test_read_page_in_a_real_browser(self):
+        """EXTRACT and PROGRESS against Chromium itself, on a loopback page the address rule would refuse."""
+        chrome = next((str(p) for p in [
+            Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
+            Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+            Path("/usr/bin/google-chrome"), Path("/usr/bin/chromium"), *sorted(Path("/").glob("ms-playwright/chromium-*/chrome-linux64/chrome")),
+        ] if p.is_file()), None)
+        if not chrome:
+            if os.environ.get("LLMX_CHAT_REQUIRE_BROWSER") == "1":
+                self.fail("The page reader check requires Chrome, Chromium or Edge")
+            self.skipTest("needs Chrome, Chromium or Edge")
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                pages = {"/article": ("text/html", "<html><head><title>Oak chair</title><script>var x = 'script text';</script></head><body>"
+                                      "<nav>Menu link</nav><main><h1>Oak chair</h1><p>Price: 120 EUR.</p><p hidden>x</p>"
+                                      "<aside>Related</aside><p>" + "Solid oak. " * 30 + "</p></main><footer>Footer</footer>"
+                                      "<script>setTimeout(() => document.querySelector('main').insertAdjacentHTML('beforeend', "
+                                      "'<p>Rendered later.</p>'), 300)</script></body></html>"),
+                         "/data.json": ("application/json", '{"a": 1}'),
+                         # A page that makes its title and text huge and changes what a script in its own world would read.
+                         "/hostile": ("text/html", "<html><head><title>Big</title></head><body><main><p>Start.</p></main><script>"
+                                      "document.title = 'T'.repeat(4e6); document.querySelector('main').append('x'.repeat(4e6));"
+                                      "Object.defineProperty(document, 'title', {get: () => 'Stolen'});"
+                                      "Object.defineProperty(document, 'readyState', {get: () => 'loading'});"
+                                      "String.prototype.slice = function () { return String(this); };</script></body></html>")}
+                kind, body = pages.get(self.path, ("text/html", "<title>Missing</title><p>Not here.</p>"))
+                self.send_response(200 if self.path in pages else 404)
+                self.send_header("Content-Type", kind + "; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        profile = self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", f"--remote-debugging-port={port}",
+                                    f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "about:blank"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.kill)
+        endpoint = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            time.sleep(0.1)
+        with serve(Site) as (_, site), mock.patch.object(search, "page_url_error", lambda url: ""):
+            page = search.read_page(endpoint, {"url": site + "/article"})
+            self.assertEqual((page["title"], page["url"], page["truncated"]), ("Oak chair", site + "/article", False))
+            self.assertTrue(page["text"].startswith("Oak chair\n\nPrice: 120 EUR.\n\nSolid oak."), page["text"][:80])
+            self.assertTrue(page["text"].endswith("Rendered later."), page["text"][-80:])
+            for absent in ("Menu link", "Related", "Footer", "script text"):
+                self.assertNotIn(absent, page["text"])
+            self.assertNotIn("warning", page)
+            missing = search.read_page(endpoint, {"url": site + "/missing"})
+            self.assertEqual(missing["text"], "Not here.")
+            self.assertIn("HTTP 404", missing["warning"])
+            self.assertIn("application/json", search.read_page(endpoint, {"url": site + "/data.json"})["error"])
+            # The isolated world reads the real title and state and cuts both strings in the page, so the reply stays small.
+            started = time.monotonic()
+            tracemalloc.start()
+            try:
+                hostile = search.read_page(endpoint, {"url": site + "/hostile"})
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual((hostile["title"], len(hostile["text"]), hostile["truncated"]), ("T" * 300, search.PAGE_TEXT, True))
+            self.assertLess(time.monotonic() - started, search.PAGE_TIMEOUT / 2)
+            self.assertLess(peak, search.PAGE_MESSAGE)
+
+
 def compose_available():
     try:
         return subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=30).returncode == 0
@@ -717,6 +1065,35 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("--disk-cache-dir=/tmp/cache", command)
         self.assertIn("/tmp", service["tmpfs"])
 
+    def test_reader_service(self):
+        stack = self.config("vulkan", True)
+        services, networks = stack["services"], stack["networks"]
+        reader, way_out = services["reader"], services["reader-proxy"]
+        self.assertEqual(set(reader["networks"]), {"reader", "reader-egress"})
+        self.assertEqual(set(way_out["networks"]), {"reader-egress", "reader-provider"})
+        self.assertTrue(networks["reader"]["internal"] and networks["reader-egress"]["internal"])
+        self.assertFalse(networks["reader-provider"].get("internal"))
+        # Only search reaches the reader's DevTools port, only the reader the proxy, and only the proxy leaves.
+        self.assertEqual(sorted(name for name, other in services.items() if "reader" in other["networks"]), ["reader", "search"])
+        self.assertEqual(sorted(name for name, other in services.items() if "reader-egress" in other["networks"]), ["reader", "reader-proxy"])
+        self.assertEqual([name for name, other in services.items() if "reader-provider" in other["networks"]], ["reader-proxy"])
+        for service in (reader, way_out):
+            self.assertFalse(service.get("ports"))
+            self.assertFalse(service.get("volumes"))
+            self.assertTrue(service["read_only"])
+            self.assertEqual(service["cap_drop"], ["ALL"])
+        self.assertEqual(reader["user"], "pwuser")
+        self.assertEqual(reader["image"], services.get("browser", {}).get("image", reader["image"]))
+        self.assertRegex(reader["image"], r"^mcr\.microsoft\.com/playwright:v[0-9.]+-noble$")
+        command = reader["command"][0]
+        self.assertIn('dns.lookup("search", {all: true}', command)
+        self.assertIn("listen(9223)", command)
+        self.assertIn("--proxy-server=http://reader-proxy:3128", command)
+        self.assertIn('"--proxy-bypass-list=<-loopback>"', command)
+        self.assertIn("--user-data-dir=/tmp/profile", command)
+        self.assertEqual(way_out["image"], services["chat"]["image"])
+        self.assertEqual(way_out["command"], ["python", "-E", "-s", "-B", "/app/deploy/proxy.py", "reader"])
+
     def test_stack(self):
         for profile in ("vulkan", "rocm"):
             model = "llmx-" + profile
@@ -724,16 +1101,17 @@ class ComposeTests(unittest.TestCase):
                 project = self.config(profile, external)
                 services = project["services"]
                 internal = {name for name, network in project["networks"].items() if network.get("internal")}
-                self.assertEqual(set(services), {"chat", model, "gateway"} | search)
+                self.assertEqual(set(services), {"chat", model, "gateway", "reader", "reader-proxy"} | search)
                 for name, service in services.items():
                     self.assertNotIn("network_mode", service, name)
                     self.assertTrue(service["networks"], name)
                     self.assertIn("mem_limit", service, name)
                     if name != "gateway":
                         self.assertFalse(service.get("ports"), name)
-                    if name in ("chat", model, "valkey") or (name == "search" and not external):
+                    if name in ("chat", model, "valkey", "reader") or (name == "search" and not external):
                         self.assertLessEqual(set(service["networks"]), internal, name)
-                self.assertEqual(set(services["search"]["networks"]), {"tools", "provider" if external else "queries"})
+                self.assertEqual(set(services["search"]["networks"]), {"tools", "provider" if external else "queries", "reader"})
+                self.assertEqual(services["search"]["command"][-1], "http://reader:9223")
                 port, = services["gateway"]["ports"]
                 self.assertEqual((port["host_ip"], port["published"], port["target"]), ("127.0.0.1", "8443", 8443))
                 self.assertEqual(services[model]["networks"], {"inference": {"aliases": ["model"]}})
@@ -762,7 +1140,7 @@ class ComposeTests(unittest.TestCase):
         tag_of = re.search(r"^tag_of\(\) \{\n.*?^\}\n", images.read_text(), re.M | re.S).group(0)
         for name in ("nightly", "1.2.3"):
             services = self.config("rocm", False, **({} if name == "nightly" else {"LLMX_TAG": name}))["services"]
-            for target, service in (("rocm7", "llmx-rocm"), ("chat", "chat"), ("chat", "search")):
+            for target, service in (("rocm7", "llmx-rocm"), ("chat", "chat"), ("chat", "search"), ("chat", "reader-proxy")):
                 tag = subprocess.run(["bash", "-c", f"{tag_of}tag_of {name} {target}"], capture_output=True, text=True).stdout.strip()
                 self.assertEqual(services[service]["image"], "mxxm/llmx:" + tag)
         self.assertEqual(self.config("vulkan", True, LLMX_TAG="1.2.3")["services"]["llmx-vulkan"]["image"], "mxxm/llmx:1.2.3-vulkan")
@@ -770,12 +1148,16 @@ class ComposeTests(unittest.TestCase):
     def test_build_from_checkout(self):
         services = self.config("vulkan", False, files=("compose.yaml", "compose.build.yaml"))["services"]
         services.update(self.config("vulkan", False, files=("compose.yaml", "compose.build.yaml"), photos=True)["services"])
-        for name in ("chat", "search", "photos"):
+        for name in ("chat", "search", "photos", "reader-proxy"):
             build = services[name]["build"]
             self.assertEqual((services[name]["image"], build["target"]), ("llmx-chat:local", "chat"))
             self.assertTrue(Path(build["context"], build["dockerfile"]).is_file())
             self.assertTrue(Path(build["context"], "docker/deploy/search.py").is_file())
             self.assertTrue(Path(build["context"], "docker/deploy/photo.py").is_file())
+            self.assertTrue(Path(build["context"], "docker/deploy/proxy.py").is_file())
+        # The chat image holds every script a service of the stack runs from it.
+        copied = re.search(r"^COPY (docker/deploy/.*) /app/deploy/$", (ROOT / "docker/release/Dockerfile").read_text(), re.M).group(1).split()
+        self.assertEqual(sorted(copied), ["docker/deploy/photo.py", "docker/deploy/proxy.py", "docker/deploy/search.py"])
 
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash

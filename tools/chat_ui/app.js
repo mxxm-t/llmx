@@ -401,7 +401,8 @@
   function renderToolSelections(selected = []) {
     const out = $('tool-settings'); out.replaceChildren();
     if (S.chat?.temporary) { out.append(node('p', 'muted fine-print', 'Tools are disabled in temporary chats.')); return; }
-    const tools = [...(S.chat?.chat_tools || []), ...(S.config.tools || [])].filter(t => !t.photo_search), groups = new Map();
+    const all = [...(S.chat?.chat_tools || []), ...(S.config.tools || [])];
+    const tools = all.filter(t => !t.photo_search && !t.enabled_with), groups = new Map();
     const providers = photoProviders();
     if (providers.length) {
       const section = node('section', 'tool-selection-group');
@@ -446,6 +447,9 @@
         const detail = node('span', '', tool.name);
         detail.append(node('small', '', tool.approval === true ? 'Approval required' : tool.approval === false ? 'Approval not required' : tool.connection === 'builtin:workspace' ? 'Approval varies by tool' : 'Approval policy is managed by the operator'));
         if (tool.description) detail.append(node('small', '', tool.description));
+        // A tool offered with this one, such as the page reader with web search, has no setting of its own.
+        const companions = all.filter(other => other.enabled_with === tool.name).map(other => other.name);
+        if (companions.length) detail.append(node('small', 'tool-companions', 'Also turns on ' + companions.join(', ')));
         label.append(input, detail); section.append(label);
       });
       out.append(section);
@@ -1723,6 +1727,10 @@
     }
     return {payload, field, video};
   }
+  function pageHost(call) {
+    const url = toolJson(call.arguments)?.url;
+    try { return typeof url === 'string' ? new URL(url).host.slice(0, 120) : ''; } catch { return ''; }
+  }
   function searchQuery(call) {
     const args = toolJson(call.arguments);
     return typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ').slice(0, 120) : '';
@@ -1732,16 +1740,23 @@
     const method = typeof call.name === 'string' ? call.name.split('__').at(-1) : '';
     const query = searchQuery(call), kinds = {search_web: 'the web', search_images: 'images', search_videos: 'videos'};
     if (call.status === 'running') {
-      if (call.photo_search) return 'Searching the photo with ' + (call.photo_provider || 'photo search') + '\u2026';
+      // A route falls back to its next provider inside one call, so the line names every provider it may use.
+      if (call.photo_search) return 'Searching the photo with ' + ((call.photo_recipients || []).join(' or ') || call.photo_provider || 'photo search') + '\u2026';
       if (kinds[method]) return 'Searching ' + kinds[method] + (query ? ': ' + query : '') + '\u2026';
+      if (method === 'read_page') return 'Reading ' + (pageHost(call) || 'a page') + '\u2026';
       return 'Running ' + (call.name || 'a tool') + '\u2026';
     }
-    if (call.status !== 'completed' || (!call.photo_search && !kinds[method])) return '';
+    if (call.status !== 'completed' || (!call.photo_search && !kinds[method] && method !== 'read_page')) return '';
     const result = toolJson(call.result), parts = Array.isArray(result?.content) ? result.content : [];
+    const seconds = Number.isFinite(call.duration_ms) ? ' in ' + (call.duration_ms / 1000).toFixed(1) + ' s' : '';
+    if (method === 'read_page') {
+      const page = parts.length === 1 && parts[0]?.type === 'text' && typeof parts[0].text === 'string' ? toolJson(parts[0].text) : null;
+      if (result?.isError || typeof page?.text !== 'string') return 'page not read' + seconds;
+      return 'page read' + seconds;
+    }
     const {payload, field} = searchPayload(call.name, result, parts, call.photo_search);
     const items = payload?.[field];
     if (!Array.isArray(items)) return '';
-    const seconds = Number.isFinite(call.duration_ms) ? ' in ' + (call.duration_ms / 1000).toFixed(1) + ' s' : '';
     const noun = call.photo_search ? (items.length === 1 ? ' match' : ' matches') : (items.length === 1 ? ' result' : ' results');
     const source = call.photo_search && typeof payload.provider === 'string' ? ' from ' + payload.provider : '';
     return items.length + noun + source + seconds;
@@ -1758,7 +1773,7 @@
     if (latest && !latest.content && !latest.reasoning && !latest.tool_calls?.length && previous?.tool_calls?.length) {
       const found = previous.tool_calls.map(call => {
         const done = toolActivity(call);
-        return done && (call.photo_search ? call.photo_provider || 'Photo search' : searchQuery(call) || call.name) + ': ' + done;
+        return done && (call.photo_search ? 'Photo search' : searchQuery(call) || pageHost(call) || call.name) + ': ' + done;
       }).filter(Boolean);
       if (found.length) return {text: found.join(' / ') + '. Reading the results\u2026'};
     }

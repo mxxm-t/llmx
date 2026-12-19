@@ -360,7 +360,8 @@ class EngineTests(unittest.TestCase):
         # Turning photo search on for the chat is the consent, even where the connection asks for approval.
         image = {"name": "local.png", "type": "image/png", "data": "data:image/png;base64,synthetic-image"}
         name = "photos__search_image_lens"
-        self.tools.list_tools = lambda: [dict(name=name, approval=True, photo_search=True, photo_provider="Google Lens")]
+        self.tools.list_tools = lambda: [dict(name=name, approval=True, photo_search=True, photo_provider="Google Lens",
+                                              photo_recipients=["Google Lens", "Yandex Images"])]
         published, before = [], time.time()
         publish = self.store.publish
         self.store.publish = lambda rid, kind, data: published.append((kind, json.loads(json.dumps(data)))) or publish(rid, kind, data)
@@ -376,6 +377,7 @@ class EngineTests(unittest.TestCase):
         running = [call for call in calls if call["status"] == "running"]
         self.assertEqual(len(running), 2)
         self.assertTrue(all(call["photo_provider"] == "Google Lens" and before <= call["started_at"] <= time.time() for call in running))
+        self.assertTrue(all(call["photo_recipients"] == ["Google Lens", "Yandex Images"] for call in running))
         done = self.store.message(run["message_id"])["tool_calls"][0]
         self.assertEqual((done["status"], done["started_at"]), ("completed", running[-1]["started_at"]))
 
@@ -520,6 +522,18 @@ class EngineTests(unittest.TestCase):
 
     def settings(self, tools=None):
         return {"model": "fake-model", "max_tokens": 32, "tools": tools or []}
+
+    def test_companion_tool_follows_its_sibling(self):
+        web = dict(name="web__search_web", description="Search", inputSchema={"type": "object"})
+        page = dict(name="web__read_page", description="Read", inputSchema={"type": "object"}, enabled_with="web__search_web")
+        other = dict(name="web__search_videos", description="Videos", inputSchema={"type": "object"})
+        messages = [{"role": "user", "content": "hello"}]
+        chosen, photo = Engine._selection([web, page, other], {"tools": ["web__search_web"]})
+        self.assertEqual((set(chosen), photo), ({"web__search_web", "web__read_page"}, None))
+        offered = Engine._payload(messages, self.settings(["web__search_web"]), [web, page, other])["tools"]
+        self.assertEqual([tool["function"]["name"] for tool in offered], ["web__search_web", "web__read_page"])
+        self.assertEqual(Engine._selection([web, page, other], {"tools": ["web__search_videos"]})[0], {"web__search_videos": other})
+        self.assertNotIn("tools", Engine._payload(messages, self.settings(), [web, page, other]))
 
     def test_payload_omits_server_default_reply_limit_and_preserves_explicit_cap(self):
         messages = [{"role": "user", "content": "hello"}]

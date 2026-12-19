@@ -284,8 +284,14 @@ class ToolRegistry:
                         photo_scope = {"photo_search": True, "photo_provider": recipients[0], "photo_recipients": recipients}
                     elif recipients is not None:
                         continue
+                    # A tool offered with another of its server's tools has no setting of its own.
+                    companion = meta.get("llmx.chat/enabledWith") if isinstance(meta, dict) else None
+                    if companion is not None and (server["photo_search"] or not isinstance(companion, str) or
+                                                  companion == item["name"]):
+                        continue
                     result_tools.append({
                         **photo_scope,
+                        **({"_enabled_with": companion} if companion else {}),
                         "description": self._redact(server, item.get("description", "")),
                         "inputSchema": self._redact(server, item.get("inputSchema", {"type": "object"})),
                         "server": server["name"], "connection": "mcp:" + server["name"],
@@ -318,6 +324,11 @@ class ToolRegistry:
                             suffix += 1
                         self._aliases[key] = name
                     tool["name"] = self._aliases[key]
+                aliases = {tool["_remote_name"]: tool["name"] for tool in result_tools}
+                for tool in result_tools:
+                    if "_enabled_with" in tool:
+                        tool["enabled_with"] = aliases.get(tool.pop("_enabled_with"))
+                result_tools = [tool for tool in result_tools if tool.get("enabled_with", "") is not None]
             error = None
         except RuntimeError as exc:
             result_tools, error = [], str(exc)

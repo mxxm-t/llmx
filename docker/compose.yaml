@@ -1,4 +1,4 @@
-# llmx's deployment on one Linux machine (README.md): llmx serve, Chat with a login, web and image search and an HTTPS gateway on 127.0.0.1:8443, the only published port.
+# llmx's deployment on one Linux machine (README.md): llmx serve, Chat with a login, web and image search with a page reader and an HTTPS gateway on 127.0.0.1:8443, the only published port.
 # Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own, photos for reverse image search and browser for its Google Lens.
 # Optional settings: LLMX_TAG (the image channel: nightly, or X.Y.Z of a release after 0.3.0), LLMX_DRI (/dev/dri, or one render node), LLMX_MEMORY (32g) and CHAT_MEMORY (1g).
 
@@ -63,17 +63,55 @@ services:
     mem_limit: ${CHAT_MEMORY:-1g}
 
   # The search tools Chat calls; SEARCH_NETWORK is queries for the profile searxng and provider for a SearXNG elsewhere.
+  # read_page opens a result in the reader service's browser.
   search:
     <<: *service
     image: *chat-image
     user: "10001:10001"
-    networks: [tools, "${SEARCH_NETWORK:-queries}"]
+    networks: [tools, "${SEARCH_NETWORK:-queries}", reader]
     extra_hosts: ["host.docker.internal:host-gateway"]
     read_only: true
     cap_drop: [ALL]
     secrets: [search-key]
-    command: [python, -I, -B, /app/deploy/search.py, "${SEARCH_URL:-http://searxng:8080/search}"]
+    command: [python, -I, -B, /app/deploy/search.py, "${SEARCH_URL:-http://searxng:8080/search}", "http://reader:9223"]
     mem_limit: 128m
+
+  # The browser read_page loads pages in: a headless Chromium with a fresh profile in memory, apart from Google Lens's browser.
+  # Its DevTools port is offered to the search service's address alone, and its only way out is reader-proxy.
+  reader:
+    <<: *service
+    image: mcr.microsoft.com/playwright:v1.60.0-noble
+    user: pwuser
+    networks: [reader, reader-egress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    environment: {HOME: /tmp}
+    entrypoint: [sh, -c]
+    command:
+      - >-
+        node -e 'const net = require("net"), dns = require("dns"); net.createServer(c => { c.on("error", () => c.destroy());
+        dns.lookup("search", {all: true}, (e, all) => { if (e || !all.some(a => a.address === c.remoteAddress?.replace(/^::ffff:/, "")))
+        return c.destroy(); const u = net.connect(9222, "127.0.0.1"); u.on("error", () => c.destroy()); c.pipe(u).pipe(c); }); }).listen(9223)' &
+        set -- /ms-playwright/chromium-*/chrome-linux64/chrome;
+        exec "$$1" --headless=new --no-sandbox --disable-dev-shm-usage --remote-debugging-port=9222 --user-data-dir=/tmp/profile
+        --proxy-server=http://reader-proxy:3128 "--proxy-bypass-list=<-loopback>" --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+        --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-component-update
+        --lang=en-US --accept-lang=en-US,en --window-size=1280,900 about:blank
+    mem_limit: 1g
+    pids_limit: 512
+
+  # The reader's way out: it connects to public internet addresses alone, also for redirects and the resources a page loads.
+  reader-proxy:
+    <<: *service
+    image: *chat-image
+    user: "10001:10001"
+    networks: [reader-egress, reader-provider]
+    read_only: true
+    cap_drop: [ALL]
+    command: [python, -E, -s, -B, /app/deploy/proxy.py, reader]
+    mem_limit: 128m
+    pids_limit: 128
 
   photos:
     <<: *service
@@ -148,6 +186,9 @@ networks:
   photo-provider: {}
   browser: {internal: true}
   browser-provider: {}
+  reader: {internal: true}
+  reader-egress: {internal: true}
+  reader-provider: {}
 
 volumes:
   chat-data:

@@ -620,7 +620,7 @@ The settings and the attachment show who can receive the photo.
 The bundled service offers **Google Lens, or Yandex Images if Google Lens fails**, selected initially, and **Yandex Images** alone.
 Turning photo search on is the consent to send each new photo of the chat to the providers its choice names, so a photo search asks nothing more.
 A model that cannot read images is told to call `search_image` for each new photo, so it may upload each one.
-While a search runs, the reply's status line and the tool call say what runs, such as "Searching the photo with Google Lens", and count its seconds; a finished search shows how many matches or results it found and how long it took.
+While a search runs, the reply's status line and the tool call say what runs, such as "Searching the photo with Google Lens or Yandex Images", naming every provider of the route since it may fall back inside the call, and count its seconds; a finished search shows how many matches or results it found and how long it took.
 Retrying, editing or restoring a draft cannot send an old attachment again.
 Attach a fresh file to search again.
 
@@ -674,6 +674,8 @@ server.run(transport="streamable-http")
 The tool's search URL must be reachable from that process. The example
 configuration above connects Chat to the adapter on the same host.
 The [deployment](../../docker/README.md) runs a standard-library adapter, [`docker/deploy/search.py`](../../docker/deploy/search.py), with the tools `search_web`, `search_images` and `search_videos` over SearXNG, and connects Chat to it.
+It also offers `read_page`, which reads one page in a browser of the deployment, and marks it in `_meta["llmx.chat/enabledWith"]` as offered with `search_web`.
+Settings then shows no checkbox for it and names it under web search, and a conversation with web search on offers both; the status line names the site while a page is read.
 
 Pass the JSON configuration file as `--tools PATH`. Optional `headers` supply server credentials. They
 are never included in the browser's configuration response. Settings groups tools

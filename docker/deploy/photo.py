@@ -2,33 +2,35 @@
 
 import base64
 from html.parser import HTMLParser
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-import secrets
-import socket
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlsplit
 import zlib
 
-from search import Handler, link
+from search import Devtools, Handler, link
 
 
 PROVIDERS = ("Yandex Images", "Google Lens")
 # Each tool names the providers its photo may reach, in the order they are tried.
 ROUTES = {"search_image_lens": ("Google Lens", "Yandex Images"), "search_image_yandex": ("Yandex Images",)}
 YANDEX = "https://yandex.com/images-apphost/image-download"
+# The international site in English: lang on every address and the header on every request, a redirect's included.
+YANDEX_LANGUAGE = {"Accept-Language": "en-US,en;q=0.9"}
 LENS_START = "https://www.google.com/imghp?hl=en"
 LENS_UPLOAD = "https://lens.google.com/v3/upload?ep=cntpubb&hl=en"
 # A page load in the browser takes seconds where a direct request takes one, so Google Lens gets the longer deadline.
 TIMEOUTS = {"Yandex Images": 9, "Google Lens": 14}
 # A browser attempt that runs out of time still closes its tab within this grace.
 GRACE = 2
+# The parent ends an upload's process this long after its grace, so a tab that closes at the end of the grace is not cut off.
+REAP = 1
 # The whole route ends inside Chat's 30-second tool request timeout, so a photo never reaches a provider after Chat gave up.
 ROUTE = sum(TIMEOUTS.values()) + GRACE
 DECLINED = "Provider declined the request."
@@ -115,7 +117,7 @@ def yandex_results_url(page):
         if path:
             identity = path[1]
             original = "https://avatars.mds.yandex.net/get-images-cbir/" + identity + "/orig"
-            return "https://yandex.com/images/search?" + urlencode(dict(rpt="imageview", cbir_id=identity, url=original))
+            return "https://yandex.com/images/search?" + urlencode(dict(rpt="imageview", cbir_id=identity, url=original, lang="en"))
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
     return ""
@@ -197,7 +199,7 @@ def upload(provider, mime, data, deadline, browser=""):
     command = [sys.executable, "-E", "-s", "-B", __file__, "--upload", str(PROVIDERS.index(provider)), mime, str(deadline), browser]
     try:
         result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=remaining + GRACE, check=True)
+                                timeout=remaining + GRACE + REAP, check=True)
     except subprocess.TimeoutExpired:
         return "Timed out.", []
     except subprocess.CalledProcessError:
@@ -208,10 +210,17 @@ def upload(provider, mime, data, deadline, browser=""):
     return status, rows
 
 
+def english(url):
+    """A Yandex address with lang=en, which a redirect may leave out."""
+    target = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(target.query, keep_blank_values=True) if k != "lang"] + [("lang", "en")]
+    return target._replace(query=urlencode(query)).geturl()
+
+
 def yandex_matches(mime, data, deadline, hops=None):
-    url = YANDEX + "?" + urlencode(dict(cbird=1, images_avatars_size="preview", images_avatars_namespace="images-cbir"))
+    url = YANDEX + "?" + urlencode(dict(cbird=1, images_avatars_size="preview", images_avatars_namespace="images-cbir", lang="en"))
     content = data
-    headers = {"Content-Type": mime, "Accept": "application/json"}
+    headers = {"Content-Type": mime, "Accept": "application/json", **YANDEX_LANGUAGE}
     for _ in range(5):
         if len(url) > 4096:
             return "Invalid redirect.", []
@@ -230,8 +239,8 @@ def yandex_matches(mime, data, deadline, hops=None):
                     hops.append(f"{response.status} {target.hostname}{target.path}")
                 if response.status in (301, 302, 303) and response.getheader("Location"):
                     # Follow only a results page. Never repost the photo on a redirect.
-                    url = urljoin(url, response.getheader("Location"))
-                    content, headers = None, {"Accept": "text/html"}
+                    url = english(urljoin(url, response.getheader("Location")))
+                    content, headers = None, {"Accept": "text/html", **YANDEX_LANGUAGE}
                     continue
                 if response.status in (403, 429):
                     return DECLINED, []
@@ -248,7 +257,7 @@ def yandex_matches(mime, data, deadline, hops=None):
             url = yandex_results_url(page)
             if not url:
                 return "Yandex Images did not accept the upload.", []
-            content, headers = None, {"Accept": "text/html"}
+            content, headers = None, {"Accept": "text/html", **YANDEX_LANGUAGE}
             continue
         parser = YandexPage()
         parser.feed(page.decode("utf-8", "replace"))
@@ -263,108 +272,6 @@ def yandex_matches(mime, data, deadline, hops=None):
             return "No visual matches returned.", []
         return "Yandex Images did not return results for this upload.", []
     return "Too many redirects.", []
-
-
-class Devtools:
-    """One DevTools protocol connection to the browser service, a WebSocket client of the standard library."""
-
-    def __init__(self, endpoint, deadline):
-        target = urlsplit(endpoint)
-        if target.scheme != "http" or not target.hostname:
-            raise ValueError("Invalid browser address")
-        self.deadline, self.serial, self.buffer = deadline, 0, bytearray()
-        address = (target.hostname, target.port or 80)
-        # The browser answers only a Host of localhost; its service forwards the port it opens on loopback.
-        version = HTTPConnection(*address, timeout=self.left())
-        try:
-            version.request("GET", "/json/version", headers={"Host": "localhost"})
-            with version.getresponse() as response:
-                path = urlsplit(json.loads(response.read(65536))["webSocketDebuggerUrl"]).path
-        finally:
-            version.close()
-        self.socket = socket.create_connection(address, timeout=self.left())
-        key = base64.b64encode(secrets.token_bytes(16)).decode()
-        self.socket.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                             f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        while b"\r\n\r\n" not in self.buffer:
-            self.fill()
-            if len(self.buffer) > 65536:
-                raise OSError("Invalid browser handshake")
-        head, _, rest = bytes(self.buffer).partition(b"\r\n\r\n")
-        if not head.startswith(b"HTTP/1.1 101"):
-            raise OSError("The browser refused the connection")
-        self.buffer = bytearray(rest)
-
-    def left(self):
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError()
-        return remaining
-
-    def fill(self):
-        self.socket.settimeout(self.left())
-        chunk = self.socket.recv(1 << 16)
-        if not chunk:
-            raise OSError("The browser closed the connection")
-        self.buffer += chunk
-
-    def take(self, size):
-        while len(self.buffer) < size:
-            self.fill()
-        out = bytes(self.buffer[:size])
-        del self.buffer[:size]
-        return out
-
-    def send(self, opcode, data):
-        size = len(data)
-        head = bytes([0x80 | opcode]) + (bytes([0x80 | size]) if size < 126 else
-                                         bytes([0xfe]) + size.to_bytes(2, "big") if size < 65536 else
-                                         bytes([0xff]) + size.to_bytes(8, "big"))
-        # A client masks every frame. One integer XOR masks megabytes at once.
-        mask = secrets.token_bytes(4)
-        pad = (mask * (size // 4 + 1))[:size]
-        body = (int.from_bytes(data, "big") ^ int.from_bytes(pad, "big")).to_bytes(size, "big") if size else b""
-        self.socket.settimeout(self.left())
-        self.socket.sendall(head + mask + body)
-
-    def receive(self):
-        parts = []
-        while True:
-            first, second = self.take(2)
-            size = second & 127
-            if size >= 126:
-                size = int.from_bytes(self.take(2 if size == 126 else 8), "big")
-            if second & 0x80 or size > 64 * 1024 * 1024:
-                raise OSError("Invalid browser frame")
-            data, opcode = self.take(size), first & 15
-            if opcode == 8:
-                raise OSError("The browser closed the connection")
-            if opcode == 9:
-                self.send(10, data)
-            elif opcode in (0, 1, 2):
-                parts.append(data)
-                if first & 0x80:
-                    return json.loads(b"".join(parts))
-
-    def call(self, method, session=None, **params):
-        self.serial += 1
-        message = dict(id=self.serial, method=method, params=params, **({"sessionId": session} if session else {}))
-        self.send(1, json.dumps(message).encode())
-        while True:
-            reply = self.receive()
-            if reply.get("id") == self.serial:
-                if "error" in reply:
-                    raise ValueError(str(reply["error"].get("message", "Browser error"))[:200])
-                return reply.get("result", {})
-
-    def evaluate(self, session, script):
-        result = self.call("Runtime.evaluate", session, expression=script, returnByValue=True, awaitPromise=True)
-        if "exceptionDetails" in result:
-            raise ValueError("The page script failed")
-        return result.get("result", {}).get("value")
-
-    def close(self):
-        self.socket.close()
 
 
 # Clicks a cookie banner's decline button, the choice that shares the least.
@@ -401,7 +308,8 @@ def lens_page(url):
     host, query = target.hostname or "", parse_qs(target.query)
     if host.startswith("consent.google."):
         return "consent"
-    if target.path.startswith("/sorry/") or "enablejs" in query:
+    google = re.fullmatch(r"(?:[a-z0-9-]+\.)*google(?:\.[a-z]{2,3}){1,2}", host) is not None
+    if google and (target.path == "/sorry" or target.path.startswith("/sorry/") or "enablejs" in query):
         return "verification"
     if host in ("www.google.com", "google.com"):
         if target.path == "/imghp":
@@ -414,9 +322,9 @@ def lens_page(url):
 
 
 def lens_matches(browser, mime, data, deadline):
-    tab = Devtools(browser, deadline)
-    target = tab.call("Target.createTarget", url="about:blank")["targetId"]
+    tab, target = Devtools(browser, deadline), None
     try:
+        target = tab.call("Target.createTarget", url="about:blank")["targetId"]
         session = tab.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
 
         def wait(kinds):
@@ -430,6 +338,18 @@ def lens_matches(browser, mime, data, deadline):
                 if time.monotonic() + 0.5 >= deadline:
                     return "other"
                 time.sleep(0.5)
+
+        def settled():
+            # Where the tab is now; a navigation in progress fails a script, so an unknown page is read again for up to 2 s.
+            for _ in range(5):
+                try:
+                    kind = lens_page(tab.evaluate(session, "location.href") or "")
+                except ValueError:
+                    kind = "other"
+                if kind != "other" or time.monotonic() + 0.5 >= deadline:
+                    break
+                time.sleep(0.5)
+            return kind
 
         tab.call("Page.navigate", session, url=LENS_START)
         kind = wait(("start", "consent", "verification"))
@@ -448,16 +368,23 @@ def lens_matches(browser, mime, data, deadline):
         if kind != "results":
             return "Google Lens returned no results page.", []
         # Results arrive after the page loads and more appear as it scrolls.
-        for _ in range(4):
-            if time.monotonic() + 0.8 >= deadline:
-                break
-            time.sleep(0.8)
-            tab.evaluate(session, "window.scrollBy(0, 2200)")
-        # Google can move a loaded results page to its verification page.
-        if lens_page(tab.evaluate(session, "location.href") or "") == "verification":
+        rows = None
+        try:
+            for _ in range(4):
+                if time.monotonic() + 0.8 >= deadline:
+                    break
+                time.sleep(0.8)
+                tab.evaluate(session, "window.scrollBy(0, 2200)")
+            rows = tab.evaluate(session, LINKS) or []
+        except ValueError:
+            pass
+        # Google can move a results page to its verification page at any time, also while its links are read, so the tab is checked after them.
+        if settled() == "verification":
             return DECLINED, []
+        if rows is None:
+            return "Google Lens results could not be read.", []
         found = Matches()
-        for row in tab.evaluate(session, LINKS) or []:
+        for row in rows:
             if not (isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)):
                 continue
             url, text = row
@@ -472,7 +399,8 @@ def lens_matches(browser, mime, data, deadline):
     finally:
         tab.deadline = time.monotonic() + GRACE
         try:
-            tab.call("Target.closeTarget", targetId=target)
+            if target:
+                tab.call("Target.closeTarget", targetId=target)
         except (OSError, ValueError):
             pass
         tab.close()

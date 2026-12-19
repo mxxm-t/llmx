@@ -81,6 +81,10 @@ Each tool has a `connection` string. A server record has `id`, `name`, `kind`
 seconds and milliseconds. Unmeasured values are null. Workspace has mixed approval
 policy (`approval: null`), with the effective policy on each tool. Counts refer to
 tools exposed by this companion, not an unlimited remote inventory.
+A remote tool whose `_meta["llmx.chat/enabledWith"]` names another tool of the same
+non-photo server has `enabled_with`, that tool's Chat name. It has no selection of
+its own: a conversation that selects the named tool offers it too. A tool that
+names itself, a missing tool or a non-string is left out of the catalogue.
 
 `POST /api/tools/test` accepts only `{server: configured_id}` and returns the same
 snapshot after discovery. Unknown IDs return 404, malformed bodies 400, and a

@@ -91,6 +91,7 @@ class Engine:
         chosen = {tool["name"]: tool for tool in available if tool["name"] in names}
         if names - chosen.keys():
             raise ValueError("Some selected tools are unavailable. Update the enabled tools and retry.")
+        chosen.update({tool["name"]: tool for tool in available if tool.get("enabled_with") in names})
         photo = [tool for tool in chosen.values() if tool.get("photo_search")]
         if len(photo) > 1:
             raise ValueError("Choose one photo search option in Tools for this conversation.")
@@ -283,8 +284,9 @@ class Engine:
         payload.update(THINKING_FIELDS.get(settings.get("thinking"), {}))
         payload.update(messages=messages,
                        stream=True, stream_options={"include_usage": True})
+        names = settings.get("tools", [])
         selected = [t for t in available if t.get("connection") == "builtin:photo" or
-                    (not t.get("photo_search") and t["name"] in settings.get("tools", []))]
+                    (not t.get("photo_search") and (t["name"] in names or t.get("enabled_with") in names))]
         if selected:
             payload["tools"] = [{"type": "function", "function": {"name": t["name"],
                                 "description": t["description"], "parameters": t["inputSchema"]}} for t in selected]
@@ -426,6 +428,8 @@ class Engine:
                 if not photo_binding:
                     raise ValueError("Photo search is unavailable or has already been used for this turn.")
                 call["photo_provider"] = photo_binding[0].get("photo_provider")
+                # The route in order, since a running call cannot tell which provider has the photo now.
+                call["photo_recipients"] = photo_binding[0].get("photo_recipients") or [call["photo_provider"]]
             if call["name"] not in allowed:
                 raise ValueError("The model requested a tool that is not enabled")
             args = json.loads(call["arguments"])

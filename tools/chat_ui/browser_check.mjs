@@ -1974,6 +1974,10 @@ try {
       ['photos__search_image_lens', 'photos__search_image_yandex'], 'Google Lens first, Yandex Images on its own');
     assert.equal(await evaluate("document.querySelector('.photo-recipients').textContent"),
       'Photos you ask about go to Google Lens, or to Yandex Images if Google Lens fails.');
+    // The page reader has no setting of its own: web search turns it on and says so.
+    assert.equal(await evaluate("document.querySelector('#tool-settings input[value=web__read_page]')"), null, 'page reader has its own setting');
+    assert.equal(await evaluate("document.querySelector('#tool-settings input[value=web__search_web]').closest('label').querySelector('.tool-companions')?.textContent"),
+      'Also turns on web__read_page');
     await click('#tool-settings input[value=web__search_web]');
     await click('#chat-settings-toggle');
     await attachPhoto();
@@ -1992,14 +1996,16 @@ try {
     }).observe(document.body, {childList:true, subtree:true})`);
     await pointerClick('#send');
     // The status line names the running search and counts its seconds, so a slow provider never looks stuck.
-    await wait("/^Searching the photo with Google Lens\u2026 [0-9]+ s$/.test(document.querySelector('.live-phase')?.textContent)", 'photo search status line');
-    await wait("/^Searching the photo with Google Lens\u2026 [1-9][0-9]* s$/.test(document.querySelector('[data-tool-call] .tool-activity')?.textContent)", 'photo search seconds');
+    // The route may fall back to Yandex Images inside the call, so the line names both providers.
+    await wait("/^Searching the photo with Google Lens or Yandex Images\u2026 [0-9]+ s$/.test(document.querySelector('.live-phase')?.textContent)", 'photo search status line');
+    await wait("/^Searching the photo with Google Lens or Yandex Images\u2026 [1-9][0-9]* s$/.test(document.querySelector('[data-tool-call] .tool-activity')?.textContent)", 'photo search seconds');
     await wait("/^Searching the web: chair source\u2026 [0-9]+ s$/.test(document.querySelector('.live-phase')?.textContent)", 'web search status line');
     assert.equal(await evaluate("[...document.querySelectorAll('.tool-activity')].map(e => e.textContent).find(t => t.startsWith('1 match'))?.replace(/[0-9.]+ s$/, 'N s')"),
       '1 match from Google Lens in N s');
+    await wait("/^Reading maker\.test\u2026 [0-9]+ s$/.test(document.querySelector('.live-phase')?.textContent)", 'page reader status line');
     await wait("document.body.innerText.includes('Photo and web lookup finished.') && " + sendIdle, 'photo and web searches complete');
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.tool-activity')].map(e => e.textContent.replace(/[0-9.]+ s$/, 'N s'))"),
-      ['1 match from Google Lens in N s', '2 results in N s']);
+      ['1 match from Google Lens in N s', '2 results in N s', 'page read in N s']);
     assert.equal(await evaluate('window.photoApprovals'), 0, 'no approval prompt');
     assert(await evaluate("!!document.querySelector('details[open] [aria-label=\"Photo search results\"] a[href=\"https://candidate.test/sign\"]')"));
     assert(await evaluate("document.querySelector('.tool-body').textContent.includes('Possible visual matches from Google Lens')"));
@@ -2011,7 +2017,7 @@ try {
     await attachPhoto();
     await wait("document.querySelector('.photo-destination')?.textContent === 'Photos you ask about go to Yandex Images.'", 'scoped recipient disclosure');
     await pointerClick('#send');
-    await wait("document.querySelector('.live-phase')?.textContent.startsWith('Searching the photo with Yandex Images')", 'other provider status line');
+    await wait("document.querySelector('.live-phase')?.textContent.startsWith('Searching the photo with Yandex Images\u2026')", 'other provider status line');
     await wait("document.body.innerText.includes('Yandex attempted.') && " + sendIdle, 'Yandex response');
     assert(await evaluate("!![...document.querySelectorAll('details[open] .tool-search-empty')].find(e=>e.textContent.includes('No visual matches returned.'))"));
     assert.equal(await evaluate('window.photoApprovals'), 0, 'no approval prompt after a provider change');

@@ -475,7 +475,7 @@ llmx chat <in.gguf> [--system "<text>"] [flags...]
 `--yarn` and `--yarn-original-ctx` scale the rope (Rope scaling, below).
 
 Interactive chat loop reading lines from stdin.
-Uses the model's `tokenizer.chat_template` to format the conversation, rendered byte for byte as the Jinja template language defines it (`docs/src/inference-chat.md` lists what the renderer takes).
+Uses the model's `tokenizer.chat_template` to format the conversation, rendered byte for byte as the Jinja template language defines it (`docs/src/inference-jinja.md` lists what the renderer takes).
 Supports the same sampling and drafting flags as `generate`, plus `--system` to set the system message (default: `You are a helpful assistant.`), and `--chat-template-file` to replace the model's template (Chat template file, below).
 Messages come only from stdin, so a positional argument after the model is refused.
 A template that uses a part of the template language the renderer does not take is refused, with the reason, before the first turn; `generate` without `--chat` still runs on that file.

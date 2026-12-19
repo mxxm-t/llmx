@@ -3,6 +3,7 @@
 // A row counts only where the record (take_kernel_paths) names it and every kernel it launches and the generic arm launches none of them, so a call that missed its kernel and a kernel picked beside the plan both fail here.
 #include "attention_tiles.hpp"
 #include "backends/backend.hpp"
+#include "backends/gpu/gpu_backend.hpp"
 #include "backends/kernel_plan.hpp"
 #include "backends/kv_storage.hpp"
 #include "core/bf16.hpp"

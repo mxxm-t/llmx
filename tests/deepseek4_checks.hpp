@@ -2,6 +2,7 @@
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) on a device against the CPU backend, shared by the device backends' tests.
 // Exact where the arithmetic is the CPU's without a multiply-add (the format codes and the selections); within a stated bound where an exponential, a root, a reduction order or a multiply-add differs, since a device need not fuse one.
 #include "backends/device_profile.hpp"
+#include "backends/gpu/gpu_backend.hpp"
 #include "qwen35_checks.hpp"
 #include "twin_checks.hpp"
 #include "quant/model_formats.hpp"

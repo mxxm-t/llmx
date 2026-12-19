@@ -73,6 +73,8 @@ PRE_SM80_SPILLS = ("llmx_q4_k_tile8", "llmx_q5_k_tile8", "llmx_q8_0_tile8")
 INT8_TILE_TYPES = ("q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "mxfp4", "q4_k", "q5_k", "q6_k")
 # A type's 8-bit routed groups of up to 16 entries, and MXFP4's of up to 32, run in the stream (routed_stream), which is no tile and sums an entry's terms in block order on four-way dots.
 IMMA_KERNELS = ("llmx_q8_0_tile8", "llmx_q8_0_tile8_tall") + tuple(f"llmx_{t}_{b}8" for t in INT8_TILE_TYPES for b in ("tile", "routed_tile", "routed_mid") if (t, b) != ("mxfp4", "routed_mid")) + tuple(f"llmx_{t}_tile8_{b}" for t in ("q4_k", "q5_k", "q6_k") for b in ("tall", "square"))
+# The F16 class's Q8_0 tiles as byte planes from sm_80 (docs/CUDA.md): the high plane on signed by signed IMMA, the low on signed by unsigned, and each sum to a float by its bias, with no I2F.
+PLANE_KERNELS = ("llmx_q8_0_tile16_mma", "llmx_q8_0_tile16_mma_tall")
 DP4A_KERNELS = ("llmx_q8_0_half8_1", "llmx_q4_k_rows8_1", "llmx_q4_k_place8_1")
 # The F32 matmul kernels that take an RMS norm's 1 / sqrt of a row before their sums (kernels/f32.gpu).
 IEEE_SCALE = ("llmx_matmul_normed_f32",)
@@ -251,6 +253,16 @@ def main():
         # Before sm_80 the tiles' products are four-way dots (kernels/port.h, mma_s8), so the tensor-core witness holds from sm_80.
         no_imma = [fn for fn in IMMA_KERNELS if int(arch[3:]) >= 80 and not any("IMMA" in l for l in funcs.get(fn, []))]
         require(not no_imma, f"{arch}: the int8 prompt tiles sum with IMMA" + (" (not " + ", ".join(no_imma) + ")" if no_imma else ""))
+        bad = []
+        for fn in PLANE_KERNELS if int(arch[3:]) >= 80 else ():
+            body = funcs.get(fn, [])
+            imma = [l for l in body if re.search(r"\bIMMA\.", l)]
+            bad += [f"{fn} has no SASS"] if not body else []
+            bad += [f"{fn} lacks a signed by unsigned IMMA"] if body and not any("U8" in l for l in imma) else []
+            bad += [f"{fn} lacks a signed by signed IMMA"] if body and not any("U8" not in l for l in imma) else []
+            bad += [f"{fn} converts with I2F"] if any(re.search(r"\bI2F", l) for l in body) else []
+            bad += [f"{fn} uses local memory"] if arch not in spilled.get(fn, ()) and any(re.search(r"\b(LDL|STL)\b", l) for l in body) else []
+        require(not bad, f"{arch}: the byte-plane tiles sum both planes on IMMA and convert by bias in registers" + (" (" + ", ".join(bad) + ")" if bad else ""))
         # The tall tiles' loop is found by the IMMA it holds, so its ceiling holds from sm_80.
         for fn, most in TALL_LOOP.items() if int(arch[3:]) >= 80 else ():
             loop = imma_loop(funcs.get(fn, []))

@@ -100,6 +100,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_tile, 6, {c(Q4K, A, A, 2048, 2048, 8192), c(Q4K, A, A, 16, 256, 64), c(Q4K, A, A, 1, 256, 64, 3)}, {c(Q4K, A, A, 2048, 2048, 8192, 1, I8), c(Q8, A, A, 2048, 2048, 8192)}, "llmx_q4_k_tile16_mat", ""},
         {Op::prompt_tile, 7, {c(Q8, A, A, 64, 256, 128, 1, I8, CQ8), c(Q8, A, A, 512, 2048, 2048, 2, I8, CQ8)}, {c(Q8, A, A, 63, 256, 128, 1, I8, CQ8), c(Q8, A, A, 64, 224, 128, 1, I8, CQ8), c(Q8, A, A, 64, 256, 127, 1, I8, CQ8), c(Q8, A, A, 64, 256, 128, 1, I8)}, "llmx_q8_0_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 8, {c(Q8, A, A, 2048, 2048, 8192), c(Q8, A, A, 16, 32, 64), c(Q8, A, A, 1, 32, 64, 3)}, {c(Q8, A, A, 2048, 2048, 8192, 1, I8), c(Q4K, A, A, 2048, 2048, 8192, 1, I8)}, "llmx_q8_0_tile16_mat", ""},
+        {Op::prompt_tile, 9, {c(Q8, A, A, 2048, 4096, 12288), c(Q8, A, A, 16, 256, 64), c(Q8, A, A, 520, 4096, 1024)}, {c(Q8, A, A, 2048, 4096, 12288, 1, I8), c(Q4K, A, A, 2048, 4096, 12288)}, "llmx_q8_0_tile16_mma llmx_q8_0_tile16_mma_tall", ""},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 4096, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
         {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
         {Op::repack, 2, {c(Q8, A, A, 128, 256, 1, 1, I8, CQ8), c(Q8, A, A, 2048, 2048, 1, 1, I8, CQ8)}, {c(Q8, A, A, 64, 256, 1, 1, I8, CQ8), c(Q8, A, A, 192, 256, 1, 1, I8, CQ8), c(Q8, A, A, 128, 224, 1, 1, I8, CQ8), c(Q8, A, A, 128, 256, 1, 1, 0, CQ8)}, "", ""},
@@ -1038,8 +1039,11 @@ inline void twin_products(Backend& g, const DeviceCaps& caps, Dtype dt, const La
         launches(g);
         g.matmul({quant::GGML_TYPE_Q8_0, {mtb.get(), 0}}, {xtb.get(), 0}, {yt.get(), 0}, tw, tn, tr, {run, 1}, dt);
         // The profile's rule, not the kernel table, says which build runs, so a class that should take the tall build fails here without it.
-        const std::string tall_build = dt == Dtype::int8 ? "llmx_q8_0_tile8_tall" : "llmx_q8_0_tile16_tall";
-        require((launches(g).count(tall_build) > 0) == tall_of(tn, tw, tr), form + ": a " + std::to_string(tn) + "-output matrix " + std::to_string(tw) + " wide takes " + tall_build + " exactly where the profile's rule sets it");
+        // A CUDA device from sm_80 runs the 16-bit tile of either height as byte planes on its tensor cores, the same grid and bits.
+        const std::map<std::string, size_t> ran = launches(g);
+        const bool planes = dt != Dtype::int8 && (ran.count("llmx_q8_0_tile16_mma") || ran.count("llmx_q8_0_tile16_mma_tall"));
+        const std::string tall_build = dt == Dtype::int8 ? "llmx_q8_0_tile8_tall" : planes ? "llmx_q8_0_tile16_mma_tall" : "llmx_q8_0_tile16_tall";
+        require((ran.count(tall_build) > 0) == tall_of(tn, tw, tr), form + ": a " + std::to_string(tn) + "-output matrix " + std::to_string(tw) + " wide takes " + tall_build + " exactly where the profile's rule sets it");
         const std::vector<float> whole = read(g, *yt, tn * tr);
         bool same = true;
         for (size_t first : {size_t(0), tn - slice}) {

@@ -514,12 +514,14 @@ inline Floats norms(Backend& g, size_t rows, size_t n) {
     const WeightView weight{q8, {m.get(), 0}};
     g.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n + 32, 1e-6f);
     Floats all = read(g, *y, rows * (n + 32));
-    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
-        g.matmul(weight, {x.get(), 0}, {p.get(), 0}, n, nout, rows, {}, dt);
-        g.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n, 1e-6f);
-        g.matmul(weight, {y.get(), 0}, {p.get(), 0}, n, nout, rows, {}, dt);
-        append(all, read(g, *y, rows * n)), append(all, read(g, *p, rows * nout));
-    }
+    const RowRun prompt[1] = {{rows, rows}};
+    for (const Dtype dt : {Dtype::f16, Dtype::int8})
+        for (const backend::RowRuns runs : {backend::RowRuns{}, backend::RowRuns{prompt, 1}}) {
+            g.matmul(weight, {x.get(), 0}, {p.get(), 0}, n, nout, rows, runs, dt);
+            g.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n, 1e-6f, runs);
+            g.matmul(weight, {y.get(), 0}, {p.get(), 0}, n, nout, rows, runs, dt);
+            append(all, read(g, *y, rows * n)), append(all, read(g, *p, rows * nout));
+        }
     return all;
 }
 // A clip of `rows` rows of `heads` heads of dim values at half the first head's length.

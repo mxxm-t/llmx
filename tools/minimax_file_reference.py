@@ -26,7 +26,7 @@ import spec_decode  # noqa: E402
 import fixture_minimax as names  # noqa: E402
 import minimax_reference as pins  # noqa: E402
 from gen_layered_reference import loaded_modules, peak_gib  # noqa: E402
-from qwen4exp_file_reference import Shards, score_nll  # noqa: E402
+from qwen4exp_file_reference import RouteFollower, Shards, read_routes, score_nll  # noqa: E402
 
 ARCH = "minimax-m3"
 TEXT = TOOLS.parent / "tests" / "data" / "wiki.test.raw"
@@ -38,109 +38,6 @@ CHAT_OFFSET = 200000
 AHEAD = 4
 # A pick is llmx's where every expert the two picks differ in scores within this many ulps of HF's k-th score: twice the largest score deviation measured before the rerun, 49 ulps (docs/MINIMAX.md, Classes and checks).
 MARGIN_ULPS = 98
-
-
-def read_routes(path):
-    """An llmx-route-probe routes file as {layer: (ids, scores, k, n_expert)}, ids and scores flat arrays of the layer's rows in position order."""
-    from array import array
-    import struct
-    data = Path(path).read_bytes()
-    layers, at = {}, 0
-    while at < len(data):
-        if at + 16 > len(data):
-            raise ValueError("a routes record cut short")
-        layer, rows, k, n = struct.unpack_from("<iiii", data, at)
-        at += 16
-        ids, scores = array("I"), array("f")
-        ids.frombytes(data[at:at + 4 * rows * k])
-        at += 4 * rows * k
-        scores.frombytes(data[at:at + 4 * rows * n])
-        at += 4 * rows * n
-        if len(ids) != rows * k or len(scores) != rows * n or sys.byteorder != "little":
-            raise ValueError("a routes record cut short")
-        if not 0 < k <= n:
-            raise ValueError("layer %d has an invalid expert count" % layer)
-        for start in range(0, len(ids), k):
-            picked = ids[start:start + k]
-            if max(picked) >= n or len(set(picked)) != k:
-                raise ValueError("layer %d has out-of-range or repeated expert ids" % layer)
-        have = layers.setdefault(layer, (array("I"), array("f"), k, n))
-        if have[2:] != (k, n):
-            raise ValueError("layer %d's records disagree on k or the expert count" % layer)
-        have[0].extend(ids)
-        have[1].extend(scores)
-    return layers
-
-
-class RouteFollower:
-    """llmx's picks taken in a sigmoid router where HF cannot order the experts the two picks differ in, each within `margin_ulps` of HF's k-th score; any other differing pick stays HF's and is counted (docs/MINIMAX.md, Classes and checks).
-    `routes` is read_routes' {key: ...}; each router call names its key and takes the key's next rows, so chunked and looped forwards follow too. A followed row's weights are its sigmoid scores over their sum plus `eps`, times `scale`, the gate's own rule, held to HF's weights on the rows it keeps.
-    `space` says what the bias is added to before the top-k: `score`, the sigmoid scores, or `logit`, the router logits; the margin and the deviations are measured on those keys."""
-
-    def __init__(self, torch, routes, margin_ulps, eps=0.0, scale=1.0, space="score"):
-        if space not in ("score", "logit"):
-            raise ValueError("a router adds its bias to a score or a logit, not to a %s" % space)
-        self.torch, self.routes, self.margin_ulps, self.eps, self.scale, self.space = torch, routes, margin_ulps, eps, scale, space
-        self.records, self.picks, self.at, self.weights_deviation = {}, [], {}, 0.0
-
-    def weigh(self, routing, ids):
-        taken = routing.gather(1, ids)
-        return taken / (taken.sum(dim=-1, keepdim=True) + self.eps) * self.scale
-
-    def follow(self, key, top_k, bias, output):
-        """HF's router `output` (logits, weights, picks) for call `key`, with llmx's picks taken where they are ties."""
-        import numpy as np
-        torch = self.torch
-        logits, weights, picks = output
-        if key not in self.routes:
-            raise ValueError("llmx wrote no routes for router call %s" % (key,))
-        ids, theirs, k, n = self.routes[key]
-        rows, start = logits.shape[0], self.at.get(key, 0)
-        if k != top_k or n != logits.shape[1] or len(ids) < (start + rows) * k:
-            raise ValueError("llmx's routes of router call %s are not these rows" % (key,))
-        self.at[key] = start + rows
-        llmx_ids = torch.from_numpy(np.frombuffer(ids, dtype=np.uint32)[start * k:(start + rows) * k].astype(np.int64).reshape(rows, k))
-        llmx_logits = torch.from_numpy(np.frombuffer(theirs, dtype=np.float32)[start * n:(start + rows) * n].reshape(rows, n).copy())
-        routing = torch.sigmoid(logits.float())
-        keyed = (lambda x: torch.sigmoid(x)) if self.space == "score" else (lambda x: x)
-        scores = keyed(logits.float()) + bias
-        deviation = (keyed(llmx_logits) + bias - scores).abs()
-        kth = scores.topk(k, dim=-1).values[:, -1]
-        ulp = torch.nextafter(kth, torch.full_like(kth, math.inf)) - kth
-        mine, other = picks.sort(dim=-1).values, llmx_ids.sort(dim=-1).values
-        self.weights_deviation = max(self.weights_deviation, float((self.weigh(routing, picks) - weights.float()).abs().max()))
-        record = self.records.setdefault(key, {"layer": key, "followed": 0, "exact_ties": 0, "beyond": 0,
-                                               "max_score_deviation": 0.0, "max_score_deviation_ulps": 0.0,
-                                               "max_score_deviation_position": None, "max_logit_deviation": 0.0})
-        record["max_score_deviation"] = max(record["max_score_deviation"], float(deviation.max()))
-        in_ulps = (deviation / ulp[:, None]).amax(dim=-1)
-        worst = int(in_ulps.argmax())
-        if record["max_score_deviation_position"] is None or float(in_ulps[worst]) > record["max_score_deviation_ulps"]:
-            record["max_score_deviation_ulps"], record["max_score_deviation_position"] = float(in_ulps[worst]), start + worst
-        record["max_logit_deviation"] = max(record["max_logit_deviation"], float((llmx_logits - logits.float()).abs().max()))
-        out_weights, out_picks = weights.clone(), picks.clone()
-        for r in (mine != other).any(dim=-1).nonzero().flatten().tolist():
-            hf_only = sorted(set(mine[r].tolist()) - set(other[r].tolist()))
-            llmx_only = sorted(set(other[r].tolist()) - set(mine[r].tolist()))
-            distance = max(abs(float(scores[r, e] - kth[r])) for e in hf_only + llmx_only) / float(ulp[r])
-            near = distance <= self.margin_ulps
-            record["followed" if near else "beyond"] += 1
-            record["exact_ties"] += int(near and distance == 0)
-            self.picks.append({"layer": key, "position": start + r, "hf_only": hf_only, "llmx_only": llmx_only, "distance_ulps": distance, "followed": near})
-            if near:
-                out_weights[r], out_picks[r] = self.weigh(routing[r:r + 1], llmx_ids[r:r + 1])[0].to(weights.dtype), llmx_ids[r]
-        return logits, out_weights, out_picks
-
-    def summary(self):
-        """The per-call records, every differing pick and their totals, as the compare reports them; every key's rows must have been read whole."""
-        for key, (ids, _, k, _) in self.routes.items():
-            if self.at.get(key, 0) * k != len(ids):
-                raise ValueError("router call %s took %d of llmx's %d rows" % (key, self.at.get(key, 0), len(ids) // k))
-        records = [self.records[key] for key in sorted(self.records)]
-        return {"margin_ulps": self.margin_ulps, "layers": records, "picks": self.picks, "weights_deviation": self.weights_deviation,
-                "first_differing_position": min((p["position"] for p in self.picks), default=None),
-                **{key: sum(r[key] for r in records) for key in ("followed", "exact_ties", "beyond")},
-                **{key: max(r[key] for r in records) for key in ("max_score_deviation", "max_score_deviation_ulps", "max_logit_deviation")}}
 
 
 def rows(hf, output_dir):

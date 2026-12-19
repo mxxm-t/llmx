@@ -30,7 +30,8 @@ sys.path.insert(0, str(TOOLS))
 import spec_decode  # noqa: E402
 import fixture_nemochonk as fixture  # noqa: E402
 import nemochonk_reference as reference  # noqa: E402
-from minimax_file_reference import RouteFollower, read_routes, compare as compare_rows  # noqa: E402
+from minimax_file_reference import compare as compare_rows  # noqa: E402
+from qwen4exp_file_reference import RouteFollower, read_routes  # noqa: E402
 
 TOP = 20
 # The positions whose whole logit rows run keeps for compare, as llmx-route-probe prints them with LAST at this.

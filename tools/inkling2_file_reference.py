@@ -29,8 +29,8 @@ import spec_decode  # noqa: E402
 import fixture_inkling2 as names  # noqa: E402
 import inkling2_reference as pins  # noqa: E402
 from gen_layered_reference import peak_gib  # noqa: E402
-from minimax_file_reference import Experts, ExpertView, RouteFollower, llmx_rows, read_routes, compare as compare_rows  # noqa: E402
-from qwen4exp_file_reference import Shards  # noqa: E402
+from minimax_file_reference import Experts, ExpertView, llmx_rows, compare as compare_rows  # noqa: E402
+from qwen4exp_file_reference import RouteFollower, Shards, read_routes  # noqa: E402
 
 ARCH = "inkling2_loop"
 TEXT = TOOLS.parent / "tests" / "data" / "wiki.test.raw"

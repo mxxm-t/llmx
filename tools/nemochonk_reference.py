@@ -76,7 +76,7 @@ class Model:
         self.kinds = config.get("kinds") or fixture.blocks(config)
         self.mtp_block = len(self.kinds) - 1
         self.scale = float(struct.unpack("<f", struct.pack("<f", config["routed_scale"]))[0])
-        # A RouteFollower of tools/minimax_file_reference.py, set by the file reference to take llmx's picks where this model cannot order the experts.
+        # A RouteFollower of tools/qwen4exp_file_reference.py, set by the file reference to take llmx's picks where this model cannot order the experts.
         self.follow = None
 
     def p(self, block, name):

@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 import importlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,9 @@ from gen_layered_reference import loaded_modules, peak_gib
 
 
 SDPA_SOURCE_SHA256 = "53c7229daca9ade4c5df874194448938c1edc925abbc71809f9750dd66381e6f"
+# A Qwen4-MoE pick is llmx's where every expert the two picks differ in scores within this many ulps of HF's k-th softmax score.
+# It is twice the largest deviation of llmx's CPU F32 router scores over two image prompts, 13120 ulps, measured before any followed run (docs/ASSETS.md).
+ROUTE_MARGIN_ULPS = 26240
 
 
 # The families whose released checkpoints carry a vision tower: the composite config and the ForConditionalGeneration class of each.
@@ -322,6 +326,115 @@ class ExpertWeight:
         return owner.torch.from_numpy(values)
 
 
+def read_routes(path):
+    """An llmx-route-probe routes file as {layer: (ids, scores, k, n_expert)}, ids and scores flat arrays of the layer's rows in position order."""
+    from array import array
+    import struct
+    data = Path(path).read_bytes()
+    layers, at = {}, 0
+    while at < len(data):
+        if at + 16 > len(data):
+            raise ValueError("a routes record cut short")
+        layer, rows, k, n = struct.unpack_from("<iiii", data, at)
+        at += 16
+        ids, scores = array("I"), array("f")
+        ids.frombytes(data[at:at + 4 * rows * k])
+        at += 4 * rows * k
+        scores.frombytes(data[at:at + 4 * rows * n])
+        at += 4 * rows * n
+        if len(ids) != rows * k or len(scores) != rows * n or sys.byteorder != "little":
+            raise ValueError("a routes record cut short")
+        if not 0 < k <= n:
+            raise ValueError("layer %d has an invalid expert count" % layer)
+        for start in range(0, len(ids), k):
+            picked = ids[start:start + k]
+            if max(picked) >= n or len(set(picked)) != k:
+                raise ValueError("layer %d has out-of-range or repeated expert ids" % layer)
+        have = layers.setdefault(layer, (array("I"), array("f"), k, n))
+        if have[2:] != (k, n):
+            raise ValueError("layer %d's records disagree on k or the expert count" % layer)
+        have[0].extend(ids)
+        have[1].extend(scores)
+    return layers
+
+
+class RouteFollower:
+    """llmx's picks taken in a sigmoid or softmax router where HF cannot order the experts the two picks differ in, each within `margin_ulps` of HF's k-th score; any other differing pick stays HF's and is counted (docs/MINIMAX.md, Classes and checks).
+    `routes` is read_routes' {key: ...}; each router call names its key and takes the key's next rows, so chunked and looped forwards follow too. A followed row's weights are its scores over their sum plus `eps`, times `scale`, the gate's own rule, held to HF's weights on the rows it keeps.
+    `space` says what the bias is added to before the top-k: `score`, the router's scores, or `logit`, the router logits; the margin and the deviations are measured on those keys."""
+
+    def __init__(self, torch, routes, margin_ulps, eps=0.0, scale=1.0, space="score", activation="sigmoid"):
+        if space not in ("score", "logit"):
+            raise ValueError("a router adds its bias to a score or a logit, not to a %s" % space)
+        if activation not in ("sigmoid", "softmax"):
+            raise ValueError("a router's scores are its logits' sigmoid or softmax")
+        self.torch, self.routes, self.margin_ulps, self.eps, self.scale, self.space, self.activation = torch, routes, margin_ulps, eps, scale, space, activation
+        self.records, self.picks, self.at, self.weights_deviation = {}, [], {}, 0.0
+
+    def route(self, logits):
+        """A router call's scores from its F32 logits, a row's top k of which are its picks."""
+        return self.torch.sigmoid(logits) if self.activation == "sigmoid" else self.torch.softmax(logits, dim=-1)
+
+    def weigh(self, routing, ids):
+        taken = routing.gather(1, ids)
+        return taken / (taken.sum(dim=-1, keepdim=True) + self.eps) * self.scale
+
+    def follow(self, key, top_k, bias, output):
+        """HF's router `output` (logits, weights, picks) for call `key`, with llmx's picks taken where they are ties."""
+        import numpy as np
+        torch = self.torch
+        logits, weights, picks = output
+        if key not in self.routes:
+            raise ValueError("llmx wrote no routes for router call %s" % (key,))
+        ids, theirs, k, n = self.routes[key]
+        rows, start = logits.shape[0], self.at.get(key, 0)
+        if k != top_k or n != logits.shape[1] or len(ids) < (start + rows) * k:
+            raise ValueError("llmx's routes of router call %s are not these rows" % (key,))
+        self.at[key] = start + rows
+        llmx_ids = torch.from_numpy(np.frombuffer(ids, dtype=np.uint32)[start * k:(start + rows) * k].astype(np.int64).reshape(rows, k))
+        llmx_logits = torch.from_numpy(np.frombuffer(theirs, dtype=np.float32)[start * n:(start + rows) * n].reshape(rows, n).copy())
+        routing = self.route(logits.float())
+        keyed = self.route if self.space == "score" else (lambda x: x)
+        scores = keyed(logits.float()) + bias
+        deviation = (keyed(llmx_logits) + bias - scores).abs()
+        kth = scores.topk(k, dim=-1).values[:, -1]
+        ulp = torch.nextafter(kth, torch.full_like(kth, math.inf)) - kth
+        mine, other = picks.sort(dim=-1).values, llmx_ids.sort(dim=-1).values
+        self.weights_deviation = max(self.weights_deviation, float((self.weigh(routing, picks) - weights.float()).abs().max()))
+        record = self.records.setdefault(key, {"layer": key, "followed": 0, "exact_ties": 0, "beyond": 0,
+                                               "max_score_deviation": 0.0, "max_score_deviation_ulps": 0.0,
+                                               "max_score_deviation_position": None, "max_logit_deviation": 0.0})
+        record["max_score_deviation"] = max(record["max_score_deviation"], float(deviation.max()))
+        in_ulps = (deviation / ulp[:, None]).amax(dim=-1)
+        worst = int(in_ulps.argmax())
+        if record["max_score_deviation_position"] is None or float(in_ulps[worst]) > record["max_score_deviation_ulps"]:
+            record["max_score_deviation_ulps"], record["max_score_deviation_position"] = float(in_ulps[worst]), start + worst
+        record["max_logit_deviation"] = max(record["max_logit_deviation"], float((llmx_logits - logits.float()).abs().max()))
+        out_weights, out_picks = weights.clone(), picks.clone()
+        for r in (mine != other).any(dim=-1).nonzero().flatten().tolist():
+            hf_only = sorted(set(mine[r].tolist()) - set(other[r].tolist()))
+            llmx_only = sorted(set(other[r].tolist()) - set(mine[r].tolist()))
+            distance = max(abs(float(scores[r, e] - kth[r])) for e in hf_only + llmx_only) / float(ulp[r])
+            near = distance <= self.margin_ulps
+            record["followed" if near else "beyond"] += 1
+            record["exact_ties"] += int(near and distance == 0)
+            self.picks.append({"layer": key, "position": start + r, "hf_only": hf_only, "llmx_only": llmx_only, "distance_ulps": distance, "followed": near})
+            if near:
+                out_weights[r], out_picks[r] = self.weigh(routing[r:r + 1], llmx_ids[r:r + 1])[0].to(weights.dtype), llmx_ids[r]
+        return logits, out_weights, out_picks
+
+    def summary(self):
+        """The per-call records, every differing pick and their totals, as the compare reports them; every key's rows must have been read whole."""
+        for key, (ids, _, k, _) in self.routes.items():
+            if self.at.get(key, 0) * k != len(ids):
+                raise ValueError("router call %s took %d of llmx's %d rows" % (key, self.at.get(key, 0), len(ids) // k))
+        records = [self.records[key] for key in sorted(self.records)]
+        return {"margin_ulps": self.margin_ulps, "layers": records, "picks": self.picks, "weights_deviation": self.weights_deviation,
+                "first_differing_position": min((p["position"] for p in self.picks), default=None),
+                **{key: sum(r[key] for r in records) for key in ("followed", "exact_ties", "beyond")},
+                **{key: max(r[key] for r in records) for key in ("max_score_deviation", "max_score_deviation_ulps", "max_logit_deviation")}}
+
+
 class FileReference:
     """Original HF forward with module-resident ordinary weights, row-selected PLE and one expert per indexing operation."""
 
@@ -476,6 +589,12 @@ class FileReference:
                 delattr(embedding, "weight")
                 embedding.weight = self.torch.empty(0, c.ple_embed_dim // ((c.ngram_size - 1) * c.heads_per_ngram))
                 self.ple_embeddings.append(embedding)
+        # A forward given llmx's routes follows them at the ties its own scores cannot order (RouteFollower).
+        self.follow = self.routes_followed = None
+        if variant == "qwen4moe":
+            for i, layer in enumerate(text.layers):
+                layer.mlp.gate.register_forward_hook(
+                    lambda module, args, output, i=i: None if self.follow is None else self.follow.follow(i, module.top_k, 0.0, output))
         self.expected = {}
         for prefix, module in self.modules:
             for name, tensor in module.state_dict().items():
@@ -705,7 +824,12 @@ class FileReference:
             for embedding in self.ple_embeddings:
                 embedding.weight = torch.empty(0, embedding.embedding_dim)
 
-    def forward(self, input_ids, past_key_values=None, use_cache=False, on_load=None, logits_to_keep=0, pixel_values=None, image_grid_thw=None):
+    def forward(self, input_ids, past_key_values=None, use_cache=False, on_load=None, logits_to_keep=0, pixel_values=None, image_grid_thw=None, routes=None):
+        """HF's forward; given llmx's `routes` (read_routes), its picks are taken where HF cannot order them and `routes_followed` lists every pick that differs."""
+        if routes is not None and self.variant != "qwen4moe":
+            raise ValueError("llmx's routes are followed by the qwen4moe reference only")
+        if routes is not None and sorted(routes) != list(range(self.config.num_hidden_layers)):
+            raise ValueError("llmx's routes name layers %s, the model routes %d" % (sorted(routes), self.config.num_hidden_layers))
         previous = past_key_values.get_seq_length() if past_key_values is not None else 0
         self._validate_input_ids(input_ids, previous)
         if (pixel_values is None) != (self.vision is None) or (pixel_values is None) != (image_grid_thw is None):
@@ -717,9 +841,17 @@ class FileReference:
                 raise ValueError("the image token count is not the image's merged rows")
             image = {"pixel_values": pixel_values, "image_grid_thw": image_grid_thw,
                      "mm_token_type_ids": (input_ids == self.image_token_id).to(self.torch.long)}
-        with self._forward_scope(on_load):
-            return self.model(input_ids=input_ids, past_key_values=past_key_values, use_cache=use_cache,
-                              logits_to_keep=logits_to_keep, return_dict=True, **image)
+        self.routes_followed = None
+        follower = self.follow = RouteFollower(self.torch, routes, ROUTE_MARGIN_ULPS, activation="softmax") if routes is not None else None
+        try:
+            with self._forward_scope(on_load):
+                output = self.model(input_ids=input_ids, past_key_values=past_key_values, use_cache=use_cache,
+                                    logits_to_keep=logits_to_keep, return_dict=True, **image)
+        finally:
+            self.follow = None
+        if follower is not None:
+            self.routes_followed = follower.summary()
+        return output
 
     def sequence_nll(self, input_ids, rows=256, on_load=None):
         """Score every next-token target with bounded rows from the original HF head."""
@@ -812,6 +944,7 @@ def main(argv=None):
     parser.add_argument("--image-max-pixels", type=int, default=vision_reference.MAX_PIXELS, help="the processor's pixel bound")
     parser.add_argument("--indexer-ties", choices=("refuse", "record"), default="refuse",
                         help="refuse an indexer cut within the margin floor, or record every such cut and label the output not tie-clear")
+    parser.add_argument("--routes", type=Path, help="llmx-route-probe's routes file of these ids, whose picks a Qwen4-MoE reference takes where it cannot order the experts")
     args = parser.parse_args(argv)
     if (args.mmproj is None) != (args.image is None):
         parser.error("--mmproj and --image go together")
@@ -839,6 +972,12 @@ def main(argv=None):
         parser.error("--top exceeds configured vocabulary")
     if args.hf_dir is not None and args.mmproj is not None:
         parser.error("--hf-dir reads the text model only")
+    if args.routes is not None and variant_of(config) != "qwen4moe":
+        parser.error("--routes is followed by the qwen4moe reference only")
+    try:
+        routes = read_routes(args.routes) if args.routes is not None else None
+    except (OSError, ValueError) as error:
+        parser.error("cannot read --routes: " + str(error))
     source = HFDirectory(args.hf_dir, args.max_decoded_mib << 20) if args.hf_dir is not None else args.gguf
     runner = FileReference(source, config, args.max_tokens, args.max_decoded_mib << 20, attention=args.attention, mmproj=args.mmproj,
                            indexer_ties=args.indexer_ties)
@@ -852,7 +991,7 @@ def main(argv=None):
         image = {"pixel_values": feat["pixel_values"].to(torch.float32), "image_grid_thw": feat["image_grid_thw"]}
     def progress(name, module):
         print("HF loaded " + name, file=sys.stderr, flush=True)
-    result = runner.forward(ids, on_load=progress, logits_to_keep=args.last, **image).logits[0]
+    result = runner.forward(ids, on_load=progress, logits_to_keep=args.last, routes=routes, **image).logits[0]
     values = output_values(torch, result, ids[0], args.top)
     cuts = runner.indexer_cuts
     if cuts and "cuts_within_floor" in cuts:
@@ -866,7 +1005,7 @@ def main(argv=None):
                 "transformers_source_sha256": family["sources"], "torch_version": torch.__version__,
                 "attention_source_sha256": runner.attention_source_sha256,
                 "indexer_tie_rule": None if pinned else reference.INDEXER_TIE_RULE, "indexer_cuts": runner.indexer_cuts,
-                "indexer_tie_check": None if pinned else args.indexer_ties,
+                "indexer_tie_check": None if pinned else args.indexer_ties, "routes": runner.routes_followed,
                 "label": "not tie-clear" if runner.indexer_cuts and runner.indexer_cuts.get("tie_clear") is False else None,
                 "transformers_version": family["transformers_version"], "dtype": "float32", "device": "cpu", "attention": args.attention,
                 "experts_implementation": "eager",

@@ -1,6 +1,6 @@
 # GPUs
 
-llmx runs a model on a GPU through one of two backends: Vulkan, for AMD and NVIDIA cards on Windows and Linux, and ROCm, for AMD cards on Linux.
+llmx runs a model on a GPU through one of two backends: Vulkan, for AMD and NVIDIA cards on Windows and Linux, and ROCm, for AMD cards on Linux and, as an experimental build, on Windows.
 You choose the GPU with `--device`, and llmx never moves to the CPU by itself: a GPU it cannot use is an error with the reason.
 This page says which backend to take, how to run on it, how to see what ran and how fast, and what to do when it fails.
 To install the driver a GPU needs, see [Install](INSTALL.md#what-a-gpu-needs); for one model on several GPUs, see [Several GPUs](SEVERAL-GPUS.md).
@@ -50,7 +50,7 @@ tg: 64 tok, 1500 ms, 42.68 tok/s
 ```
 
 Run on 2026-12-14 on Linux with one AMD Instinct MI50 (32 GB), llmx `0.3.0+g042e6c4a1824`, in the 0.3.0 `vulkan` and `rocm7` images.
-The first line names the device and what its matrix products compute in for each weight type: here `block-int16` for the Q8_0 weights ([PRECISION](PRECISION.md)).
+The first line names the device and what its matrix products compute in for each weight type: here `block-int16` for the Q8_0 weights ([Precision](DTYPES.md)).
 The same text comes out of both, and out of the CPU.
 The first prompt of a process also prepares the GPU's kernels, so a five-token prompt's `pp:` figure is no measure of speed, most of all on Vulkan; `llmx bench` warms up first (How fast, below).
 
@@ -157,7 +157,7 @@ In Docker, `--device /dev/dri` passes every card; to give a container one card, 
 | Flag | Default | Use it when |
 |---|---|---|
 | `--device D` | `cpu` | Run on a GPU: `vulkan:0`, `rocm:0`, `cuda:0`; a comma-separated list splits the model over several ([Several GPUs](SEVERAL-GPUS.md)). |
-| `--dtype T` | `auto` | Trade exactness for speed, such as `int8` on an MI50 ([PRECISION](PRECISION.md)). |
+| `--dtype T` | `auto` | Trade exactness for speed, such as `int8` on an MI50 ([Precision](DTYPES.md)). |
 | `--kv-tokens N` | the model's context | Leave GPU memory free: the conversation memory is backed at load. |
 | `--kernels generic` | `default` | Check a result against the generic kernels, which every card runs; `default` takes the faster kernels a card has for many shapes, with the same bits ([KERNELS](KERNELS.md)). |
 | `--verbose` | off | See the load, the passes and the kernel paths. |

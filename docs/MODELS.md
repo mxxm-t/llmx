@@ -47,9 +47,9 @@ Each type must be one the device runs (Weight types, below).
 | `inkling2_loop` | Inkling-2-Mini | Supported | Supported | Supported | Supported |
 | `minimax-m3` | MiniMax-M3.1-Flash | Supported | In development | In development | Supported |
 | `sensenova_loop` | SenseNova-Loop-9B | Supported | In development | In development | Untested |
-| `nemochonk` | Mistral 5 Nano (Preview), Mistral 5 Flash (Preview) | In development | Planned | Planned | Untested |
+| `nemochonk` | Mistral 5 Nano (Preview), Mistral 5 Flash (Preview) | Supported | Planned | Supported (Nano) | Untested |
 
-CUDA is in development for the first four families and `deepseek41` ([CUDA](CUDA.md)).
+CUDA is in development for the first four families, `deepseek41` and Mistral 5 Nano ([CUDA](CUDA.md)).
 Every family serves follow-up turns from the [conversation cache](CONVERSATION-CACHE.md).
 Image input (`--mmproj`) works with `qwen35`, `qwen35moe`, `qwen4exp` and Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([Images](IMAGES.md)).
 
@@ -68,7 +68,7 @@ A model's GGUF repository on Hugging Face holds the same model at several weight
 
 The weights take at least the file's size in device memory, and the conversation memory (KV) comes on top; `llmx serve` gives it what is left by default.
 When a model does not fit, use a smaller type, add GPUs to `--device` ([Several GPUs](SEVERAL-GPUS.md)), or for a mixture-of-experts model keep its experts in system memory with `--cpu-moe` ([MoE offload](EXPERT-OFFLOAD.md)).
-`--dtype` picks the precision llmx computes in, apart from the file's type ([PRECISION](PRECISION.md)).
+`--dtype` picks the precision llmx computes in, apart from the file's type ([Precision](DTYPES.md)).
 
 ## Notes by family
 
@@ -83,6 +83,9 @@ When a model does not fit, use a smaller type, add GPUs to `--device` ([Several 
 - **Inkling-2-Mini:** the files in Unsloth's `Mainline_Support` folder and ggml-org's Q8_0 file run; Unsloth's root-folder layout is refused.
 - **MiniMax-M3.1-Flash:** Unsloth's files run as published; it has no tensor split (`--tensor-width` above 1 is refused) and no image input.
 - **SenseNova-Loop-9B:** the GGUF files of `sensenova/SenseNova-Loop-9B-GGUF` run on the CPU; its safetensors directory does not load.
+- **Mistral 5 Nano and Flash (Preview):** ggml-org's MXFP4 files run: Nano's one file (`ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF`) on the CPU and ROCm, and Flash's three shards (`ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF`) on the CPU.
+  Nano's file carries an MTP block, which drafts under `--drafter embedded` ([Faster replies](FASTER-REPLIES.md)).
+  A Vulkan device refuses the model at load: its layers need `delta_product`, which the Vulkan backend does not implement.
 
 ## Weight types
 
@@ -121,4 +124,4 @@ ROCm runs the `TQ` types at exact F32 for every `--dtype`.
 
 The `error:` lines are from a CPU build of `bd8fc268e` on Windows; the others are quoted from the code, with the names it fills in shown in capitals.
 
-Next: [Serving](SERVING.md), to run the model as an API for apps and users.
+Next: [GPUs](GPUS.md), to run the model on a graphics card.

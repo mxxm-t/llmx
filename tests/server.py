@@ -905,6 +905,8 @@ TOOL_REPLIES = {
                                  "ty\" string=\"true\">Par", "is</" + DSML + " parameter>\n<" + DSML + " parameter name=\"days\" string=\"fal", "se\">3</" + DSML + " param",
                                  "eter>\n</" + DSML + " invoke>\n</" + DSML, " calls>"],
 }
+# The pinned templates that write no tool-call format the server reads, whose requests with tools are refused (docs/SERVER.md, Tool calls).
+NO_TOOL_FORMAT = {"Mistral 5 Nano (ggml-org GGUF)"}
 # The last byte of the prompt each reply follows: the line feed ending the generation prompt, or the user message's own end under Inkling-2-Mini, which has none.
 PROMPT_ENDS = {"Inkling-2-Mini (unsloth GGUF)": ">", "DeepSeek-V4.1-Flash-1214": ">"}
 WEATHER_ARGUMENTS = "{\"city\": \"Paris\", \"days\": 3}"
@@ -945,7 +947,7 @@ def check_tool_calls(directory):
     """Tool calls on the chat routes (docs/SERVER.md, Tool calls), on a model whose reply under a pinned template is a call to a weather tool in that template's format, cut into tokens that split its tags.
     /v1/chat/completions gives the call in the compatible shape, whole and streamed, with finish_reason tool_calls and a null content; /v1/chat gives the text whole; tool_choice "none" is the request without tools.
     The loop's second request, the call sent back as the reply gave it with the tool's result, reuses the first request's history past its reply, which the server read again as the client sends it back.
-    The tools of the chat fixture render through /v1/tokenize as the reference renders them under every pinned template, and what the server cannot honour is refused with its reason.
+    The tools of the chat fixture render through /v1/tokenize as the reference renders them under every pinned template that writes a tool-call format the server reads, are refused under the others, and what the server cannot honour is refused with its reason.
     parallel_tool_calls false ends a reply of two calls at the first call's close, the compatible reply holding one call and /v1/chat's text ending with the token that closes it.
     Under DeepSeek-V4.1-Flash-1214's template, two DSML calls in one block are two calls whole and streamed, their results render alike in either order, and parallel_tool_calls false keeps the first.
     A function call's list of objects is that list, whole and streamed, under a schema declaring it an array, through anyOf, through $ref, by its items, with no type and for a tool the request leaves out, and a string under one declaring a string."""
@@ -1029,8 +1031,9 @@ def check_tool_calls(directory):
             # The fixture's conversations with tools, through /v1/tokenize, as the reference renders them under every pinned template.
         finally:
             srv.close()
+    refused = set()
     for t in fixture["templates"]:
-        f32.write_model(model, reasoning_tensors(), t["template"], f32.VOCAB - 1, config=config)
+        f32.write_model(model, reasoning_tensors(), t["template"], f32.VOCAB - 1, config=config, tokens=byte + [fixture["eos_token"]])
         srv = Server(model)
         try:
             for case in t["cases"]:
@@ -1040,6 +1043,10 @@ def check_tool_calls(directory):
                 if "vars" in case:
                     body["chat_template_kwargs"] = case["vars"]
                 status, got = srv.post("/v1/tokenize", body)
+                if t["name"] in NO_TOOL_FORMAT:
+                    assert status == 400 and got["error"].startswith("tools are not supported by this model's chat template"), (t["name"], case["name"], status, got)
+                    refused.add(t["name"])
+                    continue
                 if "expected" not in case:
                     assert status == 400, (t["name"], case["name"], got)
                     continue
@@ -1048,6 +1055,7 @@ def check_tool_calls(directory):
                 rendered += 1
         finally:
             srv.close()
+    assert refused == NO_TOOL_FORMAT, (refused, NO_TOOL_FORMAT)
     # parallel_tool_calls false ends a reply of two calls at the first call's close: one call whole and streamed, the text on /v1/chat ending with the token that closes it.
     vocab = byte + ["".join(byte[b] for b in p.encode()) for p in TWO_CALLS] + ["<|endoftext|>"]
     eos = len(vocab) - 1
@@ -1392,9 +1400,11 @@ def check_tool_messages(model):
     reply = REASONING_REPLY.decode()
     # A context the longest conversation of the fixture fits in, one byte a token.
     config = dict(REASONING_CONFIG, context_length=2048)
+    # The model's end of text is the fixture's eos_token, which a template that writes eos_token renders.
+    vocab = f32.build_byte_vocab() + [fixture["eos_token"]]
     checked = 0
     for t in fixture["templates"]:
-        f32.write_model(model, reasoning_tensors(), t["template"], f32.VOCAB - 1, config=config)
+        f32.write_model(model, reasoning_tensors(), t["template"], f32.VOCAB - 1, config=config, tokens=vocab)
         srv = Server(model)
         try:
             for case in t["server_cases"]:

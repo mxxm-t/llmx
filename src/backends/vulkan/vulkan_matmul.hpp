@@ -592,6 +592,7 @@ inline void VulkanBackend::row_dispatch(const RowPlan& plan, const std::vector<c
 // route_experts' biased rules, sqrt_softplus and sigmoid, a workgroup of 64 lanes a row in the CPU's order (shaders/route_biased.comp).
 inline void VulkanBackend::route_biased(CSlice scores, size_t rows, size_t n_expert, size_t k, const RouteRule& rule, Slice ids, Slice weights) {
     if (!std::isfinite(rule.scale)) throw std::runtime_error("vulkan: a routing scale that is not finite");
+    if (rule.logit_bias) throw std::runtime_error("vulkan: no selection bias on the logits (Op::logit_bias_routing)");
     const bool sigmoid = rule.score == RouteRule::Score::sigmoid;
     if (!sigmoid) rule.factory_eps("vulkan");
     else if (!(rule.eps >= 0.0f) || !std::isfinite(rule.eps)) throw std::runtime_error("vulkan: a routing eps that is negative or not finite");

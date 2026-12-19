@@ -716,8 +716,10 @@ void check_tool_template(const std::string& name, const chat::ChatFormat& format
             bytes.push_back(at += tok.decode({ ids[i] }).size());
         }
         const size_t own = chat::own_end_tokens(format, tok, c, {});
-        // A prompt with no end token, as under Inkling-2-Mini's template, which ends only a reply with its own, leaves the ends to the renders (the server's MessageEnds), which must end on a token.
-        const bool renders = points.empty();
+        // End tokens that do not number the messages, none as under Inkling-2-Mini's template or one per reply as under Mistral 5's, leave the ends to the renders (the server's MessageEnds), which must end on a token.
+        // A template that writes an end token after every message must number them all.
+        const size_t replies = (size_t)std::count_if(c.begin(), c.end(), [](const chat::Message& m) { return m.role == "assistant"; });
+        const bool renders = points.empty() || points.size() == replies + own;
         if (!renders && points.size() != c.size() + own) {
             tally.fail(where + ": " + std::to_string(points.size()) + " end tokens for " + std::to_string(c.size()) + " messages and " + std::to_string(own) + " of the template's own");
             continue;

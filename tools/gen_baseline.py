@@ -3,7 +3,7 @@
 Run this ONCE on a machine with the HF tooling, then commit the output.
 tests/baseline.py only reads the committed JSON, so running the test suite never needs torch, transformers, or network access -- llmx stays dependency-free at runtime and the suite stays self-contained.
 
-    python tools/gen_baseline.py [all|tokenizer|logits|perplexity|f32|moe|moe-q8|int8|mxfp4|nvfp4|q1-0|q2-0|q2-k|q3-k|q4-k|q6-k|q5-0|q5-1|iq4-nl|iq4-xs|iq3-s|iq2-s|iq2-xxs|iq2-xs|iq3-xxs|tokenizer-qwen35|tokenizer-deepseek41|tokenizer-minimax|tokenizer-inkling2|control-text-deepseek41|qwen35-tiny|qwen35-mtp|qwen4exp-tiny|minimax-tiny|deepseek41-tiny|deepseek41-vision|tensor-split|tensor-split-moe|image-decode|vision-tiny|image-tiny|image-qwen4exp|image-qwen4moe]
+    python tools/gen_baseline.py [all|tokenizer|logits|perplexity|f32|moe|moe-q8|int8|mxfp4|nvfp4|q1-0|q2-0|q2-k|q3-k|q4-k|q6-k|q5-0|q5-1|iq4-nl|iq4-xs|iq3-s|iq2-s|iq2-xxs|iq2-xs|iq3-xxs|tokenizer-qwen35|tokenizer-deepseek41|tokenizer-minimax|tokenizer-inkling2|tokenizer-nemochonk|control-text-deepseek41|qwen35-tiny|qwen35-mtp|qwen4exp-tiny|minimax-tiny|nemochonk-tiny|deepseek41-tiny|deepseek41-vision|tensor-split|tensor-split-moe|image-decode|vision-tiny|image-tiny|image-qwen4exp|image-qwen4moe]
     python tools/gen_baseline.py qwen35 --model Qwen3.5-0.8B|Qwen3.5-4B [--output-dir DIR]
     python tools/gen_baseline.py file-exact --weights-gguf FILE.gguf --output-dir DIR [--round int8]
     python tools/gen_baseline.py vision-file-exact --weights-gguf MMPROJ.gguf --checkpoint DIR [--output-dir DIR]
@@ -29,6 +29,7 @@ qwen35-tiny writes the goldens of the tiny qwen35 fixtures of tests/qwen35.py fr
 qwen35-mtp writes the draft goldens of the tiny fixture with an MTP block from an assembled HF reference, HF's own full-attention Qwen3_5DecoderLayer with the block's input norms, fc, final norm and the target's head around it, since HF drops mtp.*; it takes only --output-dir and is not part of all.
 qwen4exp-tiny prepares a small independent Flash-Next reference with HF's own model, takes only --output-dir and is not part of all.
 minimax-tiny writes the goldens of the tiny minimax-m3 fixtures of tests/minimax.py from HF's MiniMaxM3VLForCausalLM (tools/minimax_reference.py), takes only --output-dir and is not part of all.
+nemochonk-tiny writes the goldens of the tiny nemochonk fixtures of tests/fixture_nemochonk.py from llmx's own torch reference (tools/nemochonk_reference.py), takes only --output-dir and is not part of all.
 deepseek41-tiny writes the tiny deepseek41 reference with DeepSeek's own inference code on the F32 kernel port (tools/deepseek4_reference.py); it takes --checkpoint, the directory of DeepSeek's pinned files, and --output-dir, and is not part of all.
 deepseek41-vision writes the deepseek41 vision references (tools/deepseek4_reference.py --vision) on the trunk of the deepseek41 golden in --output-dir; it takes the same flags and is not part of all.
 vision-tiny writes the tiny vision encoder's mmproj and rows (tools/vision_reference.py); vision-file-exact holds a released mmproj's every tensor to the checkpoint directory's model.visual.* and writes HF's rows with its weights; neither is part of all.
@@ -340,7 +341,15 @@ def file_tokenizer_cases(fixed, added):
     return cases + [excerpt + "".join(fixed[9:19])]
 
 
-# The tokenizers a GGUF file names that a golden holds, each from its tokenizer.json pinned by digest, with the token types of the file's first shard.
+# The nemochonk tokenizer golden reads Mistral 5 Nano's tekken.json, which its GGUF files name tekken-num3, and takes its ids from mistral_common's Tekkenizer, the publisher's tokenizer.
+NEMOCHONK_REPO = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+NEMOCHONK_TEKKEN_SHA256 = "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+# Digit runs of every length to 10, in each script's digits and beside letters and punctuation, which only grouping from the right splits as tekken does, and the contractions tekken leaves out.
+TEKKEN_PROBES = ["1", "12", "123", "1234", "12345", "123456", "1234567", "12345678", "123456789", "1234567890", "x1234y", "a12345b678",
+                 "1,234,567.8901", "\u0661\u0662\u0663\u0664", "\uff11\uff12\uff13\uff14\uff15", "12\u00b2\u00b3\u00b9\u2167", " 2026-12-18", "v1.2.3456",
+                 "don't DON'T it's we'll", "x'S y'll"]
+
+# The tokenizers a GGUF file names that a golden holds, each from its tokenizer.json, or nemochonk's tekken.json, pinned by digest, with the token types of the file's first shard.
 FILE_TOKENIZERS = {
     "deepseek41": {"repo": DEEPSEEK41_REPO, "revision": DEEPSEEK41_REVISION, "sha256": DEEPSEEK41_TOKENIZER_SHA256,
                    "pre": "joyai-llm", "cases": DEEPSEEK41_CASES},
@@ -348,17 +357,18 @@ FILE_TOKENIZERS = {
                 "pre": "minimax-m2", "cases": MINIMAX_CASES},
     "inkling2": {"repo": INKLING2_REPO, "revision": None, "sha256": INKLING2_TOKENIZER_SHA256,
                  "pre": "inkling2", "cases": DEEPSEEK41_CASES + O200K_PROBES},
+    "nemochonk": {"repo": NEMOCHONK_REPO, "revision": None, "sha256": NEMOCHONK_TEKKEN_SHA256,
+                  "pre": "tekken-num3", "cases": DEEPSEEK41_CASES + O200K_PROBES + TEKKEN_PROBES},
 }
 
 
-def vocabulary_part(tok, vocab, spec_merges, texts):
+def vocabulary_part(norm, vocab, spec_merges, texts):
     """As for qwen35: the merges that form a substring of a text, in rank order, and the byte alphabet with the tokens they form, which give the texts the ids the whole vocabulary gives.
     No merge forms a token longer than the longest, so substrings are taken up to that length, of each text and of its normalized form."""
     from tokenizers.pre_tokenizers import ByteLevel
     byte_level = ByteLevel(add_prefix_space=False, use_regex=False)
     assert all(isinstance(m, str) and m.count(" ") == 1 for m in spec_merges)
     longest = max(len(m) - 1 for m in spec_merges)
-    norm = tok.normalizer.normalize_str if tok.normalizer else (lambda t: t)
     reach = set()
     for text in texts:
         for form in {text, norm(text)}:
@@ -425,8 +435,8 @@ def gen_tokenizer_file(family, output_dir, checkpoint, header_gguf):
         assert len(witnesses) == WHOLE_PIECE_WITNESSES, "%s: only %d vocabulary entries need the whole-piece lookup" % (family, len(witnesses))
         fixed += witnesses
     cases = file_tokenizer_cases(fixed, [a["content"] for a in added])
-    merges, tokens = vocabulary_part(tok, vocab, spec_merges, cases)
     norm = tok.normalizer.normalize_str if tok.normalizer else (lambda t: t)
+    merges, tokens = vocabulary_part(norm, vocab, spec_merges, cases)
     pre = tok.pre_tokenizer
     if whole:
         # A whole-piece lookup reads every piece the texts give that the vocabulary holds, and none it does not.
@@ -461,6 +471,91 @@ def gen_tokenizer_file(family, output_dir, checkpoint, header_gguf):
     out = os.path.join(output_dir, "baseline_tokenizer_%s.json" % family)
     _write(out, doc)
     print("wrote %s (%d cases, %d tokens, %d merges, %d typed tokens)" % (out, len(golden), len(tokens), len(merges), len(types)))
+
+
+def gen_tokenizer_tekken(output_dir, checkpoint, header_gguf):
+    """mistral_common's ids for texts from the pinned tekken.json, with the part of the GGUF file's vocabulary and merges those texts reach, as gen_tokenizer_file writes for a tokenizer.json.
+    The file's tokens must be tekken.json's specials and then its byte-mapped vocabulary, the specials control tokens and the rest normal.
+    Tekkenizer never reads a special token's text, so the ids of a text holding one are its special ids and the Tekkenizer's ids of the text between them, the longest special first at each place, as the GGUF's chat template is tokenized."""
+    import base64
+    import mistral_common
+    import tokenizers
+    from tokenizers.models import BPE
+    from mistral_common.tokens.tokenizers.tekken import Tekkenizer
+    import spec_decode
+
+    path = os.path.join(checkpoint, "tekken.json")
+    with open(path, "rb") as f:
+        raw = f.read()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != NEMOCHONK_TEKKEN_SHA256:
+        raise SystemExit("nemochonk: %s has SHA-256 %s, not the pinned %s" % (path, digest, NEMOCHONK_TEKKEN_SHA256))
+    spec = json.loads(raw)
+    header = spec_decode.GGUF(header_gguf)
+    if header.value("tokenizer.ggml.pre") != "tekken-num3":
+        raise SystemExit("nemochonk: %s names pretokenizer %r, not tekken-num3" % (header_gguf, header.value("tokenizer.ggml.pre")))
+    gguf_tokens = header.value("tokenizer.ggml.tokens")[1]
+    gguf_types = header.value("tokenizer.ggml.token_type")[1]
+    gguf_merges = header.value("tokenizer.ggml.merges")[1]
+    n_special = spec["config"]["default_num_special_tokens"]
+    specials = [sp["token_str"] for sp in sorted(spec["special_tokens"], key=lambda sp: sp["rank"])]
+    to_char = {b: c for c, b in byte_level_alphabet().items()}
+    inner = spec["config"]["default_vocab_size"] - n_special
+    mapped = ["".join(to_char[b] for b in base64.b64decode(v["token_bytes"])) for v in sorted(spec["vocab"], key=lambda v: v["rank"])[:inner]]
+    if len(specials) != n_special or gguf_tokens != specials + mapped:
+        raise SystemExit("nemochonk: %s's tokens are not tekken.json's" % header_gguf)
+    if [int(t) for t in gguf_types] != [3] * n_special + [1] * inner:
+        raise SystemExit("nemochonk: %s's token types are not 1000 control tokens and then normal ones" % header_gguf)
+    vocab = {t: n_special + i for i, t in enumerate(mapped)}
+    tek = Tekkenizer.from_file(path)
+    by_length = sorted(range(n_special), key=lambda i: -len(specials[i]))
+
+    def reference_ids(text):
+        ids, at, start = [], 0, 0
+        while at < len(text):
+            hit = next((i for i in by_length if text.startswith(specials[i], at)), None)
+            if hit is None:
+                at += 1
+                continue
+            if start < at:
+                ids += tek.encode(text[start:at], bos=False, eos=False)
+            ids.append(hit)
+            at += len(specials[hit])
+            start = at
+        return ids + (tek.encode(text[start:], bos=False, eos=False) if start < len(text) else [])
+
+    pre = tokenizers.pre_tokenizers.Split(tokenizers.Regex(spec["config"]["pattern"]), "isolated")
+    # The merges alone form every vocabulary entry whole, so the whole-piece lookup tiktoken runs first gives no other ids and the golden has no witness of it.
+    merges_only = BPE(vocab, [tuple(m.split(" ")) for m in gguf_merges], ignore_merges=False)
+    assert all(len(merges_only.tokenize(token)) == 1 for token in vocab), "nemochonk: the merges alone split a vocabulary entry"
+    fixed = FILE_TOKENIZERS["nemochonk"]["cases"]
+    cases = file_tokenizer_cases(fixed, specials)
+    merges, tokens = vocabulary_part(lambda t: t, vocab, gguf_merges, cases)
+    byte_level = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    for text in cases:
+        for piece, _ in pre.pre_tokenize_str(text):
+            whole = byte_level.pre_tokenize_str(piece)[0][0]
+            if whole in vocab:
+                tokens[vocab[whole]] = whole
+    tokens.update(enumerate(specials))
+    golden = [dict({"text": t, "ids": reference_ids(t)}, **({"pieces": [p for p, _ in pre.pre_tokenize_str(t)]} if n < len(fixed) else {}))
+              for n, t in enumerate(cases)]
+    assert all(i in tokens for case in golden for i in case["ids"])
+    doc = {
+        "_comment": "Generated by tools/gen_baseline.py tokenizer-nemochonk. Do not hand-edit.",
+        "tokenizer_repo": NEMOCHONK_REPO,
+        "tokenizer_revision": None,
+        "tokenizer_json_sha256": NEMOCHONK_TEKKEN_SHA256,
+        "gguf_header": os.path.basename(header_gguf),
+        "mistral_common_version": mistral_common.__version__,
+        "tokens": {str(i): tokens[i] for i in sorted(tokens)},
+        "token_types": {str(i): 3 for i in range(n_special)},
+        "merges": merges,
+        "cases": golden,
+    }
+    out = os.path.join(output_dir, "baseline_tokenizer_nemochonk.json")
+    _write(out, doc)
+    print("wrote %s (%d cases, %d tokens, %d merges, %d typed tokens)" % (out, len(golden), len(tokens), len(merges), n_special))
 
 
 # DeepSeek-V4.1-Flash-1214's encoding/encoding.py, which tokenizes a prompt with control ids only for its template's markers and eight grounding markers in the assistant's own text (tokenize_prompt).
@@ -2147,6 +2242,7 @@ FIXED_KINDS = {
     "qwen4exp-tiny": "uses fixed synthetic weights and one thread",
     "bf16-tile": "uses fixed synthetic weights and one thread",
     "minimax-tiny": "uses fixed synthetic weights and one thread",
+    "nemochonk-tiny": "uses fixed synthetic weights and one thread",
     "image-decode": "makes its own images",
     "vision-tiny": "uses fixed synthetic weights and one thread",
     "image-tiny": "uses fixed synthetic weights and one thread",
@@ -2157,17 +2253,17 @@ FIXED_KINDS = {
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Generate independent pinned HF reference fixtures on CPU.")
-    parser.add_argument("kind", nargs="?", default="all", choices=("all", "tokenizer", "logits", "perplexity", "f32", "yarn", "moe", "moe-q8", "int8", "mxfp4", "nvfp4", "q1-0", "q2-0", "q4-k", "q6-k", "q2-k", "q3-k", "q5-0", "q5-1", "iq4-nl", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1", "tq", "tokenizer-qwen35", "tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2", "control-text-deepseek41", "qwen35-tiny", "qwen35-mtp", "qwen4exp-tiny", "bf16-tile", "minimax-tiny", "deepseek41-tiny", "deepseek41-vision", "tensor-split", "tensor-split-moe", "qwen35", "file-exact", "image-decode", "vision-tiny", "vision-file-exact", "image-tiny", "image-qwen4exp", "image-qwen4moe"))
+    parser.add_argument("kind", nargs="?", default="all", choices=("all", "tokenizer", "logits", "perplexity", "f32", "yarn", "moe", "moe-q8", "int8", "mxfp4", "nvfp4", "q1-0", "q2-0", "q4-k", "q6-k", "q2-k", "q3-k", "q5-0", "q5-1", "iq4-nl", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1", "tq", "tokenizer-qwen35", "tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2", "tokenizer-nemochonk", "control-text-deepseek41", "qwen35-tiny", "qwen35-mtp", "qwen4exp-tiny", "bf16-tile", "minimax-tiny", "nemochonk-tiny", "deepseek41-tiny", "deepseek41-vision", "tensor-split", "tensor-split-moe", "qwen35", "file-exact", "image-decode", "vision-tiny", "vision-file-exact", "image-tiny", "image-qwen4exp", "image-qwen4moe"))
     parser.add_argument("--repo", default=TOKENIZER_REPO, help="HF model/tokenizer repository")
     parser.add_argument("--revision", help="full 40-character HF commit SHA (required for another repository)")
     parser.add_argument("--output-dir", help="fixture directory (required for another model/revision)")
     parser.add_argument("--gguf-repo", help="associated GGUF repository label; required with --gguf-file")
     parser.add_argument("--gguf-file", help="associated GGUF filename label; required for another model")
     parser.add_argument("--threads", type=int, help="HF CPU threads for real-model logits/PPL (default: 6)")
-    parser.add_argument("--weights-gguf", help="file-exact: the qwen3, qwen3moe or pinned qwen35 GGUF whose weights the reference model takes, which labels the goldens; tokenizer-deepseek41 and tokenizer-inkling2: the GGUF file or shard whose header gives the token types")
+    parser.add_argument("--weights-gguf", help="file-exact: the qwen3, qwen3moe or pinned qwen35 GGUF whose weights the reference model takes, which labels the goldens; tokenizer-deepseek41, tokenizer-inkling2 and tokenizer-nemochonk: the GGUF file or shard whose header gives the token types")
     parser.add_argument("--round", choices=("int8",), help="file-exact: round every matrix product's input but the routers to this dtype, the HF-int8 control")
     parser.add_argument("--model", choices=sorted(QWEN35_MODELS), help="qwen35: the pinned checkpoint whose goldens to write")
-    parser.add_argument("--checkpoint", help="vision-file-exact: the HF checkpoint directory whose model.visual.* the mmproj must equal; deepseek41-tiny and deepseek41-vision: the directory of DeepSeek's files at the pinned revision; tokenizer-deepseek41 and tokenizer-inkling2: the directory holding the pinned tokenizer.json; control-text-deepseek41: that directory with encoding/encoding.py beside it")
+    parser.add_argument("--checkpoint", help="vision-file-exact: the HF checkpoint directory whose model.visual.* the mmproj must equal; deepseek41-tiny and deepseek41-vision: the directory of DeepSeek's files at the pinned revision; tokenizer-deepseek41 and tokenizer-inkling2: the directory holding the pinned tokenizer.json; tokenizer-nemochonk: the one holding the pinned tekken.json; control-text-deepseek41: that directory with encoding/encoding.py beside it")
     args = parser.parse_args(argv)
     if args.round and args.kind != "file-exact":
         parser.error("--round applies to file-exact only")
@@ -2180,7 +2276,7 @@ def parse_args(argv=None):
         args.family = "deepseek41"
         args.chunked_calls = True
         return args
-    if args.kind in ("tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2"):
+    if args.kind in ("tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2", "tokenizer-nemochonk"):
         if not args.weights_gguf or not args.checkpoint or not os.path.isfile(args.weights_gguf) or not os.path.isdir(args.checkpoint):
             parser.error(args.kind + " needs --checkpoint, the directory of the pinned tokenizer.json, and --weights-gguf, the GGUF shard whose header gives the token types")
         if args.repo != TOKENIZER_REPO or args.revision or args.gguf_repo or args.gguf_file or args.threads is not None or args.model:
@@ -2348,6 +2444,8 @@ def main(argv=None):
         gen_control_text_deepseek41(args.output_dir, args.checkpoint)
     if args.kind in ("tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2"):
         gen_tokenizer_file(args.family, args.output_dir, args.checkpoint, args.weights_gguf)
+    if args.kind == "tokenizer-nemochonk":
+        gen_tokenizer_tekken(args.output_dir, args.checkpoint, args.weights_gguf)
     if args.kind == "qwen35-tiny":
         gen_qwen35_tiny(args.output_dir)
     if args.kind == "qwen35-mtp":
@@ -2360,6 +2458,9 @@ def main(argv=None):
     if args.kind == "minimax-tiny":
         import minimax_reference
         minimax_reference.generate(args.output_dir)
+    if args.kind == "nemochonk-tiny":
+        import nemochonk_reference
+        nemochonk_reference.generate(args.output_dir)
     if args.kind == "deepseek41-tiny":
         import deepseek4_reference
         deepseek4_reference.generate(args.output_dir, args.checkpoint)

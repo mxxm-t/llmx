@@ -15,6 +15,7 @@
 #include "model/arch/inkling2/model.hpp"
 #include "model/arch/sensenova_loop.hpp"
 #include "model/arch/minimax_m3.hpp"
+#include "model/arch/nemochonk/model.hpp"
 #include "model/arch/deepseek41_vision.hpp"
 #include "model/arch/inkling2_vision.hpp"
 #include "model/arch/qwen3vl_vision.hpp"
@@ -48,6 +49,7 @@ inline const ArchEntry kArchitectures[] = {
     {"minimax-m3", minimax_m3::open, backend::Dtype::bf16},
     {"inkling2_loop", inkling2::open, backend::Dtype::bf16, inkling2::normalize_drafter, nullptr, true},
     {"sensenova_loop", sensenova_loop::open, backend::Dtype::bf16},
+    {"nemochonk", nemochonk::open, backend::Dtype::bf16},
 };
 
 // The entry a file's general.architecture names; a file without the key is read as qwen3, since the tests' fixtures write none.

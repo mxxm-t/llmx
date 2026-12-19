@@ -139,8 +139,8 @@ struct FailAfterDelta final : backend::CpuBackend {
 
     void gated_delta_rule(backend::Slice out, backend::CSlice qkv, backend::CSlice alpha, backend::CSlice b,
                           backend::CSlice a, backend::CSlice dt_bias, size_t layer,
-                          const backend::StateView* views, size_t n_views) override {
-        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views);
+                          const backend::StateView* views, size_t n_views, float decay_floor) override {
+        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views, decay_floor);
         ++delta_writes;
         if (fail_after_delta) {
             fail_after_delta = false;

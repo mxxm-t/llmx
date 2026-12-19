@@ -183,9 +183,12 @@ struct RouteRule {
     size_t bias_stride = 0;
     // eps joins the sum of the picks' weights before a normalizing rule divides by it; every factory sets it.
     float eps = 0.0f;
+    // Whether a sigmoid rule's bias joins the logit rather than the score in the pick, nemochonk Flash's router (Op::logit_bias_routing); the weights are the scores either way.
+    bool logit_bias = false;
     static RouteRule softmax(bool normalize) { return {Score::softmax, normalize, {}, 1.0f, 0, 0.0f}; }
     static RouteRule sqrt_softplus(CSlice bias, float scale, bool normalize) { return {Score::sqrt_softplus, normalize, bias, scale, 0, 1e-20f}; }
     static RouteRule sigmoid(CSlice bias, float scale, bool normalize, float eps = 0.0f) { return {Score::sigmoid, normalize, bias, scale, 0, eps}; }
+    static RouteRule sigmoid_logit_bias(CSlice bias, float scale, bool normalize) { return {Score::sigmoid, normalize, bias, scale, 0, 0.0f, true}; }
     // A device kernel builds in its score factory's eps, 0 for softmax and 1e-20 for sqrt_softplus, and refuses another.
     void factory_eps(const std::string& backend) const {
         if (eps != (score == Score::sqrt_softplus ? 1e-20f : 0.0f)) throw std::runtime_error(backend + ": route_experts has no routing eps but its rule's default");
@@ -374,7 +377,8 @@ struct MoeStep {
     const ExpertSlots* slots = nullptr;  // the layer's device expert cache, or none
 };
 
-enum class NormGate : uint8_t { silu, sigmoid };
+// The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
+enum class NormGate : uint8_t { silu, sigmoid, silu_first };
 // What unit_rows divides a row by: its root mean square, its length, or nothing.
 enum class RowScale : uint8_t { rms, l2, none };
 
@@ -385,6 +389,7 @@ struct DeltaStep {
     Slice conv, out;
     float eps;
     NormGate norm_gate;
+    float decay_floor = -std::numeric_limits<float>::infinity();
 };
 
 // Calls `each(first, count, key)` over the stretches of adjacent runs whose `key(run)` is equal, once the runs are known to be in row order and to end at row `n`.
@@ -572,8 +577,10 @@ inline constexpr float kL2NormEps = 1e-6f;
 // One linear-attention layer's recurrent state for one sequence (docs/QWEN35.md, The recurrent state): K heads of k_dim and V heads of v_dim, V head j reading K head j mod k_heads.
 struct StateShape {
     size_t k_heads = 0, v_heads = 0, k_dim = 0, v_dim = 0;
-    // The conv's channels, those of a raw projection row [q: k_heads k_dim | k: k_heads k_dim | v: v_heads v_dim].
-    size_t channels() const { return size_add(size_mul(2 * k_heads, k_dim), size_mul(v_heads, v_dim)); }
+    // The delta rule's steps a token, each with its own key, value and beta: 1 in qwen35, 3 in nemochonk's DeltaProduct.
+    size_t steps = 1;
+    // The conv's channels, those of a raw projection row [q: k_heads k_dim | k: steps x k_heads k_dim | v: steps x v_heads v_dim], step-major.
+    size_t channels() const { return size_add(size_mul(size_mul(1 + steps, k_heads), k_dim), size_mul(size_mul(steps, v_heads), v_dim)); }
     // Floats of each V head's matrix, laid out [K row][V column].
     size_t matrix_floats() const { return size_mul(k_dim, v_dim); }
     // Floats of a slot: every V head's matrix, V head by V head, then the conv's kConvTaps - 1 carried rows of channels(), oldest first.
@@ -667,7 +674,8 @@ enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, no
                           sparse_attention_sink, topk_rows, candidate_blocks, compress_pool, indexer_scores, model_format_qdq, model_format_pack, pool_write,
                           sqrt_softplus_routing, silu_mul_clamp, rope_forms, sigmoid_routing, glu_quick_gelu, raw_index_scores, sparse_attention_blocks, attention_window,
                           unit_rows, sigmoid_gate_rows, matmul_at_ids, chain_pick, tap_weighted_rows,
-                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add, gate_mix_sigmoid_lerp };
+                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add, gate_mix_sigmoid_lerp,
+                          delta_product, norm_gate_first, clamped_relu_sq, logit_bias_routing };
 inline const char* op_name(Op op) {
     switch (op) {
         case Op::causal_conv_silu: return "causal_conv_silu";
@@ -729,6 +737,10 @@ inline const char* op_name(Op op) {
         case Op::tap_weighted_rows: return "tap_weighted_rows";
         case Op::tanh_gate_add: return "tanh_gate_add";
         case Op::gate_mix_sigmoid_lerp: return "gate_mix_sigmoid_lerp";
+        case Op::delta_product: return "delta_product";
+        case Op::norm_gate_first: return "norm_gate_first";
+        case Op::clamped_relu_sq: return "clamped_relu_sq";
+        case Op::logit_bias_routing: return "logit_bias_routing";
     }
     return "an unknown op";
 }
@@ -1475,6 +1487,12 @@ public:
         lacks(Op::softcap);
     }
 
+    // dst = relu(cap tanh(src / cap))^2 over n floats, nemochonk's clamped squared ReLU; dst may equal src.
+    virtual void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) {
+        (void)dst; (void)src; (void)n; (void)cap;
+        lacks(Op::clamped_relu_sq);
+    }
+
     // dst[i] += src[i], the residual add.
     virtual void add(Slice dst, CSlice src, size_t n) = 0;
 
@@ -1572,9 +1590,10 @@ public:
     }
 
     // Copy the first `width` floats of `row` into each of `rows` rows of dst, then double the copied rows, so clearing needs no host buffer or per-token upload.
-    void repeat_row(Slice dst, const Buffer& row, size_t rows, size_t width) {
+    void repeat_row(Slice dst, const Buffer& row, size_t rows, size_t width) { repeat_row(dst, CSlice{&row, 0}, rows, width); }
+    void repeat_row(Slice dst, CSlice row, size_t rows, size_t width) {
         if (!rows) return;
-        copy(*dst.buffer, dst.offset * sizeof(float), row, 0, width * sizeof(float));
+        copy(*dst.buffer, dst.offset * sizeof(float), *row.buffer, row.offset * sizeof(float), width * sizeof(float));
         for (size_t done = 1; done < rows;) {
             const size_t count = std::min(done, rows - done);
             copy(*dst.buffer, (dst.offset + done * width) * sizeof(float), *dst.buffer, dst.offset * sizeof(float), count * width * sizeof(float));
@@ -1612,13 +1631,14 @@ public:
     }
 
     // The gated delta rule of the linear-attention layers (docs/QWEN35.md, Linear attention, steps 3 to 5), token by token for every (view, V head) from slot src's matrices into slot dst's.
-    // qkv holds the conv's output rows [q | k | v] of channels(); q and k are L2-normed with kL2NormEps, q scaled by 1 / sqrt(k_dim), beta is sigmoid(b), and the decay exp(a * softplus(alpha + dt_bias)) is 0 below 2^-126.
+    // qkv holds the conv's output rows [q | k | v] of channels(); q and k are L2-normed with kL2NormEps, q scaled by 1 / sqrt(k_dim), beta is sigmoid(b), and the decay exp(max(a * softplus(alpha + dt_bias), decay_floor)) is 0 below 2^-126.
     virtual void gated_delta_rule(Slice /*out*/, CSlice /*qkv*/, CSlice /*alpha*/, CSlice /*b*/, CSlice /*a*/, CSlice /*dt_bias*/,
-                                  size_t /*layer*/, const StateView* /*views*/, size_t /*n_views*/) {
+                                  size_t /*layer*/, const StateView* /*views*/, size_t /*n_views*/,
+                                  float /*decay_floor*/ = -std::numeric_limits<float>::infinity()) {
         lacks(Op::gated_delta_rule);
     }
 
-    // dst = RMSNorm(x; w) times the selected gate of z over each head; w is one dim-wide weight shared by every head.
+    // dst = RMSNorm(x; w) times the selected gate of z over each head; w is one dim-wide weight shared by every head, or under silu_first heads x dim, a dim each.
     // dst may alias x only if identical, and never z; `runs` as for rms_norm_rows.
     virtual void gated_rms_norm(Slice /*dst*/, CSlice /*x*/, CSlice /*z*/, CSlice /*w*/, size_t /*rows*/, size_t /*heads*/, size_t /*dim*/, float /*eps*/,
                                 RowRuns /*runs*/ = {}, NormGate /*gate*/ = NormGate::silu) {
@@ -1631,7 +1651,7 @@ public:
                             Dtype dtype = Dtype::f16) {
         delta_products(d, mixed, nin, rows, runs, dtype);
         causal_conv_silu(d.conv, d.qkv.out, d.conv_w, layer, views, n_views);
-        gated_delta_rule(d.out, d.conv, d.alpha.out, d.beta.out, d.a, d.dt_bias, layer, views, n_views);
+        gated_delta_rule(d.out, d.conv, d.alpha.out, d.beta.out, d.a, d.dt_bias, layer, views, n_views, d.decay_floor);
         const size_t heads = d.alpha.rows;
         gated_rms_norm(d.out, d.out, d.gate.out, d.norm, rows, heads, heads ? d.gate.rows / heads : 0, d.eps, runs, d.norm_gate);
     }

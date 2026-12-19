@@ -2441,6 +2441,7 @@ public:
     }
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps, RowRuns runs, NormGate gate) override {
         if (!heads || !dim) throw std::runtime_error(Api::prefix + "invalid gated norm dimensions");
+        if (gate == NormGate::silu_first) throw std::runtime_error(Api::prefix + "no gate before the norm (Op::norm_gate_first)");
         const size_t n = size_mul(size_mul(rows, heads), dim);
         for (const CSlice& v : {CSlice(dst), x, z}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
         span(*w.buffer, w.offset * sizeof(float), size_mul(dim, sizeof(float)));
@@ -2469,8 +2470,11 @@ public:
         return tab;
     }
     // A block a (view, V head, 32 V columns), in the Vulkan shader's order (kernels/f32.gpu, llmx_gated_delta_rule).
-    void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias, size_t layer, const StateView* views, size_t n_views) override {
+    void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias, size_t layer, const StateView* views, size_t n_views,
+                          float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
+        if (views[0].storage->shape().steps != 1 || decay_floor != -std::numeric_limits<float>::infinity())
+            throw std::runtime_error(Api::prefix + "no delta product or decay floor (Op::delta_product)");
         if (!rows) return;
         const std::vector<unsigned> tab = state_table(views, n_views);
         const StateStorage& ss = *views[0].storage;
@@ -2530,7 +2534,9 @@ public:
     // Where delta_holds, the products and then one launch of llmx_delta_step (docs/src/backends-gpu.md, delta_step), every slot but conv the base's bits.
     void delta_step(const DeltaStep& d, CSlice mixed, size_t nin, size_t rows, size_t layer, const StateView* views, size_t n_views, RowRuns runs = {},
                     Dtype dtype = Dtype::f16) override {
-        if (!delta_holds(d, nin, rows, layer, views, n_views, runs, dtype)) return Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
+        if (!delta_holds(d, nin, rows, layer, views, n_views, runs, dtype) || d.norm_gate == NormGate::silu_first || n_views == 0 ||
+            views[0].storage->shape().steps != 1 || d.decay_floor != -std::numeric_limits<float>::infinity())
+            return Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
         check_runs(rows, runs);
         widen(rows);
         const StateStorage& ss = *views[0].storage;
@@ -4172,6 +4178,7 @@ public:
         // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order (kernels/f32.gpu, llmx_route_biased).
         if (rule.score != RouteRule::Score::softmax) {
             const int sig = rule.score == RouteRule::Score::sigmoid;
+            if (rule.logit_bias) throw std::runtime_error(Api::prefix + "no selection bias on the logits (Op::logit_bias_routing)");
             if (!sig) rule.factory_eps(Api::prefix);
             if (!(rule.eps >= 0.0f) || !std::isfinite(rule.eps)) throw std::runtime_error(Api::prefix + "a routing eps that is negative or not finite");
             float eps = rule.eps;
@@ -5428,7 +5435,7 @@ public:
         const size_t ne = m.router.rows, k = m.k;
         const uint32_t t = m.router.weight.type;
         const bool sig = m.rule.score == RouteRule::Score::sigmoid;
-        if (m.rule.bias_stride || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
+        if (m.rule.bias_stride || m.rule.logit_bias || (!sig && m.rule.score != RouteRule::Score::sqrt_softplus) || (sig && !(m.rule.eps >= 0.0f && std::isfinite(m.rule.eps))) || (dev_.caps.subgroup_size != 64 && dev_.caps.subgroup_size != 32) || k > ne ||
             !std::isfinite(m.rule.scale))
             return Backend::moe_router(m, h, nin, rows, runs);
         const Ruled step = ask(gpu_plan::Op::route_step, kRouteStepRows, {{(int)t, kAnyT, kAnyT}, rows, nin, ne, k});

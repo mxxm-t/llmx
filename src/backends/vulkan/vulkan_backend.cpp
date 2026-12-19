@@ -2283,6 +2283,7 @@ public:
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps,
                         RowRuns runs = {}, NormGate gate = NormGate::silu) override {
         if (!heads || !dim) throw std::runtime_error("vulkan: invalid gated norm dimensions");
+        if (gate == NormGate::silu_first) throw std::runtime_error("vulkan: no gate before the norm (Op::norm_gate_first)");
         const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
         if (floats_from(dst) < n || floats_from(x) < n || floats_from(z) < n || floats_from(w) < dim)
             throw std::runtime_error("vulkan: gated norm operand outside its allocation");
@@ -2891,8 +2892,11 @@ public:
 
     // One dispatch, a workgroup per (view, V head, 32 V columns), which norms q and k and makes the gates for each block of its view's tokens before running them (shaders/delta_rule.comp).
     void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias,
-                          size_t layer, const StateView* views, size_t n_views) override {
+                          size_t layer, const StateView* views, size_t n_views,
+                          float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
+        if (views[0].storage->shape().steps != 1 || decay_floor != -std::numeric_limits<float>::infinity())
+            throw std::runtime_error("vulkan: no delta product or decay floor (Op::delta_product)");
         if (!rows) return;
         const StateTable t = state_table(views, n_views, layer);
         const StateShape& sh = t.storage->shape();

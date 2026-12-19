@@ -122,6 +122,7 @@ TEMPLATE_CASES = legacy_cases() + [
      True, None, {"reasoning_effort": "low"}),
     ("vars-effort-xhigh-tools", [m("system", SYSTEM), m("user", "Weather?")], True, TOOLS, {"reasoning_effort": "xhigh"}),
     ("vars-effort-off", [m("user", "Hi.")], True, None, {"reasoning_effort": "off"}),
+    ("vars-effort-max", [m("user", "Hi.")], True, None, {"reasoning_effort": "max"}),
     ("vars-thinking-on-effort-off", [m("user", "Hi.")], True, None, {"enable_thinking": True, "reasoning_effort": "off"}),
     ("vars-preserve-off", [m("user", "Remember violet."), m("assistant", *split_turn(REPLY)), m("user", "What color?"),
                            m("assistant", *split_turn(REPLY)), m("user", "Again?")], True, None, {"preserve_thinking": False}),

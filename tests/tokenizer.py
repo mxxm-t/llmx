@@ -9,12 +9,12 @@ from common import run as cli, tokenize_failures
 from spec_decode import ARRAY, STRING, write_gguf
 
 # Tokenizer round-trip gate: builds a minimal GGUF with a tiny GPT-2-style BPE vocab and merges, written by spec_decode.write_gguf rather than through the CLI, then exercises encode/decode incl. unicode and specials.
-# It also refuses a file naming another tokenizer or pretokenizer, and holds the qwen35, joyai-llm, minimax-m2 and inkling2 pretokenizers to HF's ids and the Unicode class table and NFC to unicodedata (docs/TESTS.md, Suite components).
+# It also refuses a file naming another tokenizer or pretokenizer, holds the file pretokenizers to their publishers' ids and the Unicode class table and NFC to unicodedata (docs/TESTS.md, Suite components).
 
 QWEN35_GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "baseline_tokenizer_qwen35.json")
 # The goldens of tokenizers GGUF files name, each with the pretokenizer its files name (tools/gen_baseline.py, FILE_TOKENIZERS).
 FILE_GOLDENS = {family: (os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "baseline_tokenizer_%s.json" % family), pre)
-                for family, pre in (("deepseek41", "joyai-llm"), ("minimax", "minimax-m2"), ("inkling2", "inkling2"))}
+                for family, pre in (("deepseek41", "joyai-llm"), ("minimax", "minimax-m2"), ("inkling2", "inkling2"), ("nemochonk", "tekken-num3"))}
 UNICODE_CLASS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "core", "unicode_class.hpp")
 # The code points the White_Space property holds, which has not changed since Unicode 6.3.
 WHITE_SPACE = set(range(0x9, 0xE)) | {0x20, 0x85, 0xA0, 0x1680} | set(range(0x2000, 0x200B)) | {0x2028, 0x2029, 0x202F, 0x205F, 0x3000}
@@ -171,7 +171,7 @@ def check_file_tokenizer(d, family):
                                 [("tokenizer.ggml.model", "gpt2"), ("tokenizer.ggml.pre", pre)])
     failures = tokenize_failures(path, doc["cases"], ids)
     pieces = {case["text"].encode("unicode_escape").decode("ascii"): case.get("pieces") for case in doc["cases"]}
-    assert not failures, "%s: %d/%d texts differ from HF:" % (family, len(failures), len(doc["cases"])) + \
+    assert not failures, "%s: %d/%d texts differ from the reference:" % (family, len(failures), len(doc["cases"])) + \
         "".join("\n  %s: want %s, got %s, HF pieces %s" % (f + (pieces[f[0]],)) for f in failures)
     witnesses = [case for case in doc["cases"] if "merges_only_ids" in case]
     assert all(case["merges_only_ids"] != case["ids"] for case in witnesses), "%s: a whole-piece witness's merges give HF's ids" % family
@@ -226,7 +226,7 @@ def run():
         rc, out7 = cli(["tokenize", named, "hello"])
         assert rc == 0 and out7 == out, "named gpt2/qwen2 tokenizer: %r, unnamed %r" % (out7, out)
         # The refusal names the key and every implemented value.
-        pres = ("qwen2", "qwen35", "qwen4", "joyai-llm", "minimax-m2", "inkling2")
+        pres = ("qwen2", "qwen35", "qwen4", "joyai-llm", "minimax-m2", "inkling2", "tekken-num3")
         for key, value, implemented in [("tokenizer.ggml.pre", "gpt-2", pres), ("tokenizer.ggml.pre", "qwen3", pres), ("tokenizer.ggml.pre", "gpt-4o", pres),
                                         ("tokenizer.ggml.model", "llama", ("gpt2",))]:
             other = os.path.join(d, "other.gguf")
@@ -252,11 +252,12 @@ def run():
         nmm, _ = check_file_tokenizer(d, "minimax")
         n_ink, whole = check_file_tokenizer(d, "inkling2")
         assert whole, "inkling2: the golden has no whole-piece witness"
+        n_tek, _ = check_file_tokenizer(d, "nemochonk")
         print("tokenizer: encode->decode round-trip 'hello' -> %s, unicode and special token, other tokenizers refused, "
               "qwen35 %d/%d texts match HF and its %d file-only control tokens are one id each, "
               "the Unicode class table's %d runs match Unicode %s, NFC of %d texts matches it, deepseek41 %d/%d and minimax %d/%d texts match HF, "
-              "inkling2 (o200k) %d/%d texts match HF, %d of them whole pieces the merges alone split  [ok]" % (
-                  out2.strip(), n, n, controls, runs, version, nfc, n41, n41, nmm, nmm, n_ink, n_ink, whole))
+              "inkling2 (o200k) %d/%d texts match HF, %d of them whole pieces the merges alone split, nemochonk (tekken-num3) %d/%d texts match mistral_common  [ok]" % (
+                  out2.strip(), n, n, controls, runs, version, nfc, n41, n41, nmm, nmm, n_ink, n_ink, whole, n_tek, n_tek))
         return True
     finally:
         import shutil

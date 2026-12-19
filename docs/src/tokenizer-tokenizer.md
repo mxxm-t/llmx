@@ -1,4 +1,4 @@
-# `src/tokenizer/tokenizer.hpp` - byte-level BPE with Qwen2, Qwen3, Qwen3.5, joyai-llm, minimax-m2 and inkling2 pretokenization
+# `src/tokenizer/tokenizer.hpp` - byte-level BPE with Qwen2, Qwen3, Qwen3.5, joyai-llm, minimax-m2, inkling2 and tekken-num3 pretokenization
 
 From-scratch byte-level BPE tokenizer in namespace `bpe`.
 The byte encoding and merge algorithm are GPT-2's; the pretokenizer is not.
@@ -7,8 +7,8 @@ The byte encoding and merge algorithm are GPT-2's; the pretokenizer is not.
   The lead byte's length is lenient, so `pretokenize`, `bpe` and `decode` move on over invalid input rather than refusing it.
 - `build_byte_encoder`: GPT-2 `bytes_to_unicode()` byte <-> printable char map.
 - `SpecialToken`: named control/user-defined token.
-- `Split`, `Pre`, `kPres`: the pretokenizer each `tokenizer.ggml.pre` name selects, a row per name: its split (`qwen2`, `joyai` or `o200k`, named by the pattern), whether HF's NFC normalizer runs first, and whether a whole piece the vocabulary holds is that token before BPE (`whole_pieces`, HF's `ignore_merges`).
-  The rows are `qwen2` and `qwen35` (split `qwen2`, NFC), `qwen4` (split `qwen2`, whole pieces, the Qwen4 release tokenizer), `joyai-llm` (split `joyai`), `minimax-m2` (split `o200k`, NFC) and `inkling2` (split `o200k`, whole pieces); a file naming no pretokenizer is read as `qwen2`.
+- `Split`, `Pre`, `kPres`: the pretokenizer each `tokenizer.ggml.pre` name selects, a row per name: its split (`qwen2`, `joyai`, `o200k` or `tekken`, named by the pattern), whether HF's NFC normalizer runs first, and whether a whole piece the vocabulary holds is that token before BPE (`whole_pieces`, HF's `ignore_merges`).
+  The rows are `qwen2` and `qwen35` (split `qwen2`, NFC), `qwen4` (split `qwen2`, whole pieces, the Qwen4 release tokenizer), `joyai-llm` (split `joyai`), `minimax-m2` (split `o200k`, NFC), `inkling2` (split `o200k`, whole pieces) and `tekken-num3` (split `tekken`, whole pieces, Mistral 5's `tekken.json` as tiktoken reads it); a file naming no pretokenizer is read as `qwen2`.
   GGUF files carry no `ignore_merges` key, so the name decides it.
 - `pretokenize(text)`: splits text before BPE, implementing the Qwen2/Qwen3 `Split` regex from `tokenizer.json` rather than GPT-2's.
   Alternatives are ordered and the first match wins.
@@ -33,8 +33,12 @@ The byte encoding and merge algorithm are GPT-2's; the pretokenizer is not.
   MiniMax-M3.1's `tokenizer.json` writes the same regex as one `Split` with `Removed` behaviour and `invert`, whose matches are the pieces; every character matches an alternative, so it splits as the `Isolated` form does.
   Upper and lower are read from the case bits `LU` and `LL` of `core/unicode_class.hpp`.
   It shares `split`, the code-point reading and the `Isolated` loop, with `pretokenize_joyai`, and `numbers` and `spaces`, the number and whitespace rules both patterns have.
+- `pretokenize_tekken(text)`: the pattern of Mistral 5's `tekken.json`, which its files name `tekken-num3`: o200k_base's without the contractions, and with `\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}` in place of `\p{N}{1,3}`.
+  A digit run is cut so every group after the first holds three digits, the first holding the run's length modulo 3, or 3 (`numbers_from_right`); the lookahead always succeeds at one of the three lengths, so `\p{N}{1,2}` is never reached.
+  `o200k_words` is one template for both patterns, its parameter dropping the contractions and choosing the number rule.
+  tiktoken takes a piece its vocabulary holds whole, so the row reads whole pieces; the GGUF file's merges form every vocabulary entry on their own, so the lookup gives the same ids as BPE alone.
 - `Tokenizer`: reads tokenizer metadata from a GGUF model (`tokenizer.ggml.tokens/token_type/merges/bos/eos_token_id`).
-  - Refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than `qwen2`, `qwen35`, `joyai-llm`, `minimax-m2` or `inkling2`, and the error names the key and the implemented values.
+  - Refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than one of the `kPres` names, and the error names the key and the implemented values.
     Without the check, such a file would encode to valid-looking but wrong ids.
     A key the file omits is not checked, so the synthetic test models, which name neither, are read as this tokenizer.
   - Refuses a `tokenizer.ggml.tokens` array whose elements are not strings, and a `tokenizer.ggml.token_type` array with fewer entries than tokens; a file without `token_type` gives every token the normal type.
@@ -78,4 +82,5 @@ It also requires one id for each of the 7 control tokens above, which the golden
 It holds the joyai-llm pretokenizer to HF's ids from `tests/data/baseline_tokenizer_deepseek41.json` the same way: 103 texts (scripts, digits of several kinds, punctuation and symbols, emoji, Unicode-version and whitespace probes, every added token in groups and a 6000-character excerpt with a multilingual tail), with the token types of DeepSeek-V4.1's GGUF file.
 It holds the o200k pretokenizer to HF's ids from `tests/data/baseline_tokenizer_inkling2.json` the same way: 138 texts, deepseek41's fixed ones, o200k probes of the case classes, contractions, numbers, slashes and whitespace, and 8 vocabulary entries the merges alone split, whose HF ids only the whole-piece lookup gives, with the token types of Inkling-2-Mini's GGUF file.
 It holds the minimax-m2 pretokenizer to HF's ids from `tests/data/baseline_tokenizer_minimax.json` the same way: the 87 fixed texts of the deepseek41 golden and of its own (letters cut by case, contractions in either case and with U+017F, titlecase and modifier letters, marks after punctuation and spaces, slashes and newlines after punctuation, composed and decomposed text NFC changes, spaces and marks around added tokens and Unicode 16.0 probes), every added token in groups and the long excerpt, with the token types of MiniMax-M3.1-Flash's GGUF file.
+It holds the tekken-num3 pretokenizer to mistral_common's ids from `tests/data/baseline_tokenizer_nemochonk.json` the same way: 168 texts, the inkling2 golden's fixed ones and probes, digit runs of every length to 10 in several scripts, contractions and the 1000 control tokens in groups, with the token types of Mistral 5 Nano's GGUF file.
 These are the external gates for this file.

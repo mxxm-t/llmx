@@ -1335,7 +1335,7 @@ public:
                     for (size_t e = 0, j = 0; e < id_stride; ++e)
                     for (size_t o = 0, first = id_at(e) == UINT32_MAX ? causal_end : (size_t)id_at(e) * block_size; o < block_size; ++o, ++j) {
                         const size_t token = first + o;
-                        if (token >= causal_end) {
+                        if (token >= causal_end || token < view.first) {
                             scores[j] = -std::numeric_limits<float>::infinity();
                             continue;
                         }
@@ -1362,7 +1362,7 @@ public:
                     for (size_t e = 0, j = 0; e < id_stride; ++e)
                     for (size_t o = 0, first = id_at(e) == UINT32_MAX ? causal_end : (size_t)id_at(e) * block_size; o < block_size; ++o, ++j) {
                         const size_t token = first + o;
-                        if (token >= causal_end) continue;
+                        if (token >= causal_end || token < view.first) continue;
                         const float weight = std::exp(scores[j] - maximum);
                         denominator += weight;
                         const int32_t block = view.blocks[token / bt];
@@ -1854,6 +1854,20 @@ public:
         float* x = at(x_s);
         chunk(n, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; i++) x[i] = std::tanh(x[i] / cap) * cap;
+        });
+    }
+
+    void clamped_relu_sq(Slice dst_s, CSlice src_s, size_t n, float cap) override {
+        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error("backend: a clamp that is not positive and finite");
+        span(*dst_s.buffer, dst_s.offset * sizeof(float), size_mul(n, sizeof(float)));
+        span(*src_s.buffer, src_s.offset * sizeof(float), size_mul(n, sizeof(float)));
+        float* dst = at(dst_s);
+        const float* src = at(src_s);
+        chunk(n, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; i++) {
+                const float c = std::max(cap * std::tanh(src[i] / cap), 0.0f);
+                dst[i] = c * c;
+            }
         });
     }
 
@@ -2587,14 +2601,15 @@ public:
         const float* blocks = bn ? at(blocks_s) : nullptr;
         spread(rows, [&](size_t r) {
             const CpuKVStorage& storage = *static_cast<const CpuKVStorage*>(pooled.view[r]->storage);
-            const size_t len = (pooled.position[r] + 1) / storage.auxiliary_pool(layer), key_at = storage.auxiliary_pool_width(layer) - key_words;
+            const size_t pool = storage.auxiliary_pool(layer), len = (pooled.position[r] + 1) / pool, key_at = storage.auxiliary_pool_width(layer) - key_words;
+            const size_t first = pooled.view[r]->first;
             float* o = out + r * n;
             thread_local std::vector<float> scaled, decoded;
             scaled.resize(heads);
             decoded.resize(dim);
             for (size_t h = 0; h < heads; ++h) scaled[h] = w[r * heads + h] * w_scale;
             for (size_t t = 0; t < n; ++t) {
-                bool reached = t < len;
+                bool reached = t < len && t * pool >= first;
                 if (reached && blocks) {
                     reached = false;
                     for (size_t b = 0; b < block_k && !reached; ++b) reached = u32_at(blocks, r * block_k + b) == t / block_size;
@@ -2727,7 +2742,7 @@ public:
         span(*dst_s.buffer, dst_s.offset * sizeof(float), bytes);
         span(*x_s.buffer, x_s.offset * sizeof(float), bytes);
         span(*z_s.buffer, z_s.offset * sizeof(float), bytes);
-        span(*w_s.buffer, w_s.offset * sizeof(float), dim * sizeof(float));
+        span(*w_s.buffer, w_s.offset * sizeof(float), size_mul(gate == NormGate::silu_first ? heads : 1, dim) * sizeof(float));
         if (!rows) return;
         float* dst = at(dst_s);
         const float* x = at(x_s);
@@ -2736,6 +2751,11 @@ public:
         spread(rows, [&](size_t r) {
             for (size_t h = 0; h < heads; ++h) {
                 const size_t o = (r * heads + h) * dim;
+                if (gate == NormGate::silu_first) {
+                    for (size_t i = 0; i < dim; ++i) dst[o + i] = x[o + i] * silu_of(z[o + i]);
+                    rms_norm_raw(dst + o, dst + o, w + h * dim, dim, eps);
+                    continue;
+                }
                 rms_norm_raw(dst + o, x + o, w, dim, eps);
                 if (gate == NormGate::silu) {
                     for (size_t i = 0; i < dim; ++i) dst[o + i] = dst[o + i] * silu_of(z[o + i]);
@@ -3191,18 +3211,32 @@ public:
         });
     }
 
-    // A prologue over the rows (the normed q and k of every K head, each V head's beta and decay), then one task per (view, V head), each on one thread, so no thread count or grouping of rows changes a bit.
+    // One step and no floor run delta_rows<false>, compiled as the plain rule of qwen35 with no steps loop or clamp; the rest run delta_rows<true>.
     void gated_delta_rule(Slice out_s, CSlice qkv_s, CSlice alpha_s, CSlice b_s, CSlice a_s, CSlice dt_bias_s,
-                          size_t layer, const StateView* views, size_t n_views) override {
+                          size_t layer, const StateView* views, size_t n_views,
+                          float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
         if (!rows) return;
+        const size_t steps = views[0].storage->shape().steps;
+        if (!steps) throw std::runtime_error("backend: a delta rule of no steps");
+        if (steps == 1 && decay_floor == -std::numeric_limits<float>::infinity())
+            delta_rows<false>(out_s, qkv_s, alpha_s, b_s, a_s, dt_bias_s, layer, views, n_views, rows, decay_floor);
+        else
+            delta_rows<true>(out_s, qkv_s, alpha_s, b_s, a_s, dt_bias_s, layer, views, n_views, rows, decay_floor);
+    }
+
+    // A prologue over the rows (the normed q and k of every K head, each V head's betas and decay), then one task per (view, V head), each on one thread, so no thread count or grouping of rows changes a bit.
+    template <bool kProduct>
+    void delta_rows(Slice out_s, CSlice qkv_s, CSlice alpha_s, CSlice b_s, CSlice a_s, CSlice dt_bias_s,
+                    size_t layer, const StateView* views, size_t n_views, size_t rows, float decay_floor) {
         const StateShape& shape = views[0].storage->shape();
-        const size_t Hk = shape.k_heads, Hv = shape.v_heads, Dk = shape.k_dim, Dv = shape.v_dim, C = shape.channels();
-        const size_t qk = size_mul(Hk, Dk), matrix = shape.matrix_floats();
+        const size_t Hk = shape.k_heads, Hv = shape.v_heads, Dk = shape.k_dim, Dv = shape.v_dim, C = shape.channels(), R = kProduct ? shape.steps : 1;
+        // A row's normed q and its R keys, then its R x Hv betas and Hv decays.
+        const size_t qk = size_mul(Hk, Dk), matrix = shape.matrix_floats(), nstride = size_mul(1 + R, qk), gstride = size_mul(1 + R, Hv);
         span(*out_s.buffer, out_s.offset * sizeof(float), size_mul(size_mul(rows, Hv * Dv), sizeof(float)));
         span(*qkv_s.buffer, qkv_s.offset * sizeof(float), size_mul(size_mul(rows, C), sizeof(float)));
-        for (const CSlice* g : {&alpha_s, &b_s})
-            span(*g->buffer, g->offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
+        span(*alpha_s.buffer, alpha_s.offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
+        span(*b_s.buffer, b_s.offset * sizeof(float), size_mul(size_mul(rows, size_mul(R, Hv)), sizeof(float)));
         for (const CSlice* g : {&a_s, &dt_bias_s}) span(*g->buffer, g->offset * sizeof(float), Hv * sizeof(float));
         float* out = at(out_s);
         const float* qkv = at(qkv_s);
@@ -3210,21 +3244,22 @@ public:
         const float* b = at(b_s);
         const float* a = at(a_s);
         const float* dt_bias = at(dt_bias_s);
-        normed_.resize(size_mul(rows, 2 * qk));
-        gates_.resize(size_mul(rows, 2 * Hv));
+        normed_.resize(size_mul(rows, nstride));
+        gates_.resize(size_mul(rows, gstride));
         const float scale = (float)(1.0 / std::sqrt((double)Dk));
         spread(rows, [&](size_t r) {
-            for (size_t h = 0; h < 2 * Hk; ++h) {
+            for (size_t h = 0; h < (1 + R) * Hk; ++h) {
                 const float* in = qkv + r * C + h * Dk;
-                float* n = normed_.data() + r * 2 * qk + h * Dk;
+                float* n = normed_.data() + r * nstride + h * Dk;
                 float s = 0.0f;
                 for (size_t i = 0; i < Dk; ++i) s = std::fma(in[i], in[i], s);
                 const float inv = 1.0f / std::sqrt(s + kL2NormEps);
                 for (size_t i = 0; i < Dk; ++i) n[i] = h < Hk ? in[i] * inv * scale : in[i] * inv;
             }
             for (size_t j = 0; j < Hv; ++j) {
-                gates_[r * 2 * Hv + j] = sigmoid_of(b[r * Hv + j]);
-                gates_[r * 2 * Hv + Hv + j] = decay_of(a[j] * softplus_of(alpha[r * Hv + j] + dt_bias[j]));
+                for (size_t st = 0; st < R; ++st) gates_[r * gstride + st * Hv + j] = sigmoid_of(b[r * R * Hv + st * Hv + j]);
+                const float g = a[j] * softplus_of(alpha[r * Hv + j] + dt_bias[j]);
+                gates_[r * gstride + R * Hv + j] = decay_of(kProduct ? std::max(g, decay_floor) : g);
             }
         });
         std::vector<size_t> first(n_views);
@@ -3241,24 +3276,27 @@ public:
             float* S = dsts[vi] + j * matrix;
             if (!v.length) std::fill(S, S + matrix, 0.0f);
             else if (v.src != v.dst) std::memcpy(S, srcs[vi] + j * matrix, matrix * sizeof(float));
-            const float* normed = normed_.data() + r0 * 2 * qk;
-            const float* beta = gates_.data() + r0 * 2 * Hv + j;
-            delta_rule_head(S, Dk, Dv, v.nq, normed + kh * Dk, normed + qk + kh * Dk, 2 * qk,
-                            qkv + r0 * C + 2 * qk + j * Dv, C, beta, beta + Hv, 2 * Hv, out + r0 * Hv * Dv + j * Dv, Hv * Dv);
+            const float* normed = normed_.data() + r0 * nstride;
+            const float* beta = gates_.data() + r0 * gstride + j;
+            delta_rule_head<kProduct>(S, Dk, Dv, v.nq, normed + kh * Dk, normed + qk + kh * Dk, nstride, qkv + r0 * C + (1 + R) * qk + j * Dv, C, beta, beta + R * Hv,
+                            gstride, out + r0 * Hv * Dv + j * Dv, Hv * Dv, R, qk, Hv * Dv, Hv);
         });
     }
 
     // The per-token recurrence of one (sequence, V head) over n rows, on the state S laid out [K row][V column] and updated in place: decay first, m from the decayed state, the rank-1 write, then the read.
     // Each V column's arithmetic is its own and every multiply-add an explicit FMA, so columns run 32, 8 or 1 at a time with the same bits, and the sums over K run in row order.
+    template <bool kProduct>
     static void delta_rule_head(float* S, size_t Dk, size_t Dv, size_t n, const float* qn, const float* kn, size_t normed_stride,
                                 const float* v, size_t v_stride, const float* betas, const float* decays, size_t gate_stride,
-                                float* out, size_t out_stride) {
+                                float* out, size_t out_stride, size_t product_steps, size_t k_step, size_t v_step, size_t beta_step) {
+        const size_t steps = kProduct ? product_steps : 1;
         size_t c = 0;
         for (; c + 32 <= Dv; c += 32) {
-            for (size_t t = 0; t < n; ++t) {
+            for (size_t st = 0; st < n * steps; ++st) {
+                const size_t t = st / steps, j = st % steps;
                 const float* q = qn + t * normed_stride;
-                const float* k = kn + t * normed_stride;
-                const __m256 decay = _mm256_set1_ps(decays[t * gate_stride]), beta = _mm256_set1_ps(betas[t * gate_stride]);
+                const float* k = kn + t * normed_stride + j * k_step;
+                const __m256 decay = _mm256_set1_ps(j ? 1.0f : decays[t * gate_stride]), beta = _mm256_set1_ps(betas[t * gate_stride + j * beta_step]);
                 __m256 m[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()};
                 for (size_t i = 0; i < Dk; ++i) {
                     float* row = S + i * Dv + c;
@@ -3271,7 +3309,7 @@ public:
                 }
                 __m256 d[4], o[4];
                 for (int u = 0; u < 4; ++u) {
-                    d[u] = _mm256_mul_ps(beta, _mm256_sub_ps(_mm256_loadu_ps(v + t * v_stride + c + 8 * u), m[u]));
+                    d[u] = _mm256_mul_ps(beta, _mm256_sub_ps(_mm256_loadu_ps(v + t * v_stride + j * v_step + c + 8 * u), m[u]));
                     o[u] = _mm256_setzero_ps();
                 }
                 for (size_t i = 0; i < Dk; ++i) {
@@ -3283,49 +3321,52 @@ public:
                         o[u] = _mm256_fmadd_ps(s, qi, o[u]);
                     }
                 }
-                for (int u = 0; u < 4; ++u) _mm256_storeu_ps(out + t * out_stride + c + 8 * u, o[u]);
+                if (j + 1 == steps)
+                    for (int u = 0; u < 4; ++u) _mm256_storeu_ps(out + t * out_stride + c + 8 * u, o[u]);
             }
         }
         for (; c + 8 <= Dv; c += 8) {
-            for (size_t t = 0; t < n; ++t) {
+            for (size_t st = 0; st < n * steps; ++st) {
+                const size_t t = st / steps, j = st % steps;
                 const float* q = qn + t * normed_stride;
-                const float* k = kn + t * normed_stride;
-                const __m256 decay = _mm256_set1_ps(decays[t * gate_stride]), beta = _mm256_set1_ps(betas[t * gate_stride]);
+                const float* k = kn + t * normed_stride + j * k_step;
+                const __m256 decay = _mm256_set1_ps(j ? 1.0f : decays[t * gate_stride]), beta = _mm256_set1_ps(betas[t * gate_stride + j * beta_step]);
                 __m256 m = _mm256_setzero_ps();
                 for (size_t i = 0; i < Dk; ++i) {
                     const __m256 s = _mm256_mul_ps(_mm256_loadu_ps(S + i * Dv + c), decay);
                     _mm256_storeu_ps(S + i * Dv + c, s);
                     m = _mm256_fmadd_ps(s, _mm256_set1_ps(k[i]), m);
                 }
-                const __m256 d = _mm256_mul_ps(beta, _mm256_sub_ps(_mm256_loadu_ps(v + t * v_stride + c), m));
+                const __m256 d = _mm256_mul_ps(beta, _mm256_sub_ps(_mm256_loadu_ps(v + t * v_stride + j * v_step + c), m));
                 __m256 o = _mm256_setzero_ps();
                 for (size_t i = 0; i < Dk; ++i) {
                     const __m256 s = _mm256_fmadd_ps(_mm256_set1_ps(k[i]), d, _mm256_loadu_ps(S + i * Dv + c));
                     _mm256_storeu_ps(S + i * Dv + c, s);
                     o = _mm256_fmadd_ps(s, _mm256_set1_ps(q[i]), o);
                 }
-                _mm256_storeu_ps(out + t * out_stride + c, o);
+                if (j + 1 == steps) _mm256_storeu_ps(out + t * out_stride + c, o);
             }
         }
         for (; c < Dv; ++c) {
-            for (size_t t = 0; t < n; ++t) {
+            for (size_t st = 0; st < n * steps; ++st) {
+                const size_t t = st / steps, j = st % steps;
                 const float* q = qn + t * normed_stride;
-                const float* k = kn + t * normed_stride;
-                const float decay = decays[t * gate_stride], beta = betas[t * gate_stride];
+                const float* k = kn + t * normed_stride + j * k_step;
+                const float decay = j ? 1.0f : decays[t * gate_stride], beta = betas[t * gate_stride + j * beta_step];
                 float m = 0.0f;
                 for (size_t i = 0; i < Dk; ++i) {
                     const float s = S[i * Dv + c] * decay;
                     S[i * Dv + c] = s;
                     m = std::fma(s, k[i], m);
                 }
-                const float d = beta * (v[t * v_stride + c] - m);
+                const float d = beta * (v[t * v_stride + j * v_step + c] - m);
                 float o = 0.0f;
                 for (size_t i = 0; i < Dk; ++i) {
                     const float s = std::fma(k[i], d, S[i * Dv + c]);
                     S[i * Dv + c] = s;
                     o = std::fma(s, q[i], o);
                 }
-                out[t * out_stride + c] = o;
+                if (j + 1 == steps) out[t * out_stride + c] = o;
             }
         }
     }
@@ -3412,7 +3453,7 @@ public:
             bool finite = true;
             for (size_t e = 0; e < n_expert; ++e) {
                 s[e] = sigmoid ? 1.0f / (1.0f + std::exp(-x[e])) : std::sqrt(x[e] > 20.0f ? x[e] : std::log1p(std::exp(x[e])));
-                b[e] = bias ? s[e] + bias[e] : s[e];
+                b[e] = bias ? (rule.logit_bias ? x[e] : s[e]) + bias[e] : s[e];
                 finite = finite && std::isfinite(b[e]);
             }
             if (!finite) {

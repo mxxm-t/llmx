@@ -54,6 +54,7 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Supported |
 | `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Supported |
 | `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | Supported | In development | In development | Untested |
+| `nemochonk` ([details](docs/NEMOCHONK.md)) | Mistral 5 Nano (Preview) | In development | Planned | Planned | Untested |
 | Hy4, GLM-5.3 | | Planned | Planned | Planned | Planned |
 
 Which file of a model to download, the weight types each device runs, image input and notes on each family are in [Models](docs/MODELS.md).

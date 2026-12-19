@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- Mistral 5 Nano (Preview) runs on the CPU, with its MTP drafter; GPUs refuse it for now ([NEMOCHONK](docs/NEMOCHONK.md)).
 - Qwen4-35B-A3B reads images with Unsloth's `mmproj-BF16.gguf` ([Images](docs/IMAGES.md#which-models)).
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) shows summary progress and can find the first or last matching exchange in the original chat.
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) compares prompt tokens and shows the percentage saved before and after compaction.

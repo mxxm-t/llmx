@@ -1118,7 +1118,7 @@ struct TailProbe : backend::CpuBackend {
 
     void gated_delta_rule(backend::Slice out, backend::CSlice qkv, backend::CSlice alpha, backend::CSlice b,
                           backend::CSlice a, backend::CSlice dt_bias, size_t layer,
-                          const backend::StateView* views, size_t n_views) override {
+                          const backend::StateView* views, size_t n_views, float decay_floor) override {
         for (size_t i = 0; i < n_views; ++i) {
             const backend::StateView& view = views[i];
             backend::StateStorage& storage = *view.storage;
@@ -1138,7 +1138,7 @@ struct TailProbe : backend::CpuBackend {
                 ++observed;
             }
         }
-        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views);
+        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views, decay_floor);
         for (size_t i = 0; i < n_views; ++i) {
             const backend::StateView& view = views[i];
             backend::StateStorage& storage = *view.storage;

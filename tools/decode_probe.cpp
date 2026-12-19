@@ -1,5 +1,5 @@
 // A reply's decode path on a real model: the prompt read as one prefill, then each forced id of a fixture fed as a decode step, as a request alone runs through the server.
-// Each step prints its greedy token and the forced one with their logits, the last also the five best and the two tokens' logits; it exits 1 where a forced id is off the greedy path and 2 on a bad fixture entry (docs/TESTS.md).
+// Each step prints its greedy token and the forced one with their logits, and with `draft_from` forced first the drafts from that id; it exits 1 where a forced id is off the greedy path and 2 on a bad fixture entry (docs/TESTS.md).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -32,9 +32,10 @@ int main(int argc, char** argv) {
         std::ifstream in(argv[2], std::ios::binary);
         if (!in) throw std::runtime_error(std::string("cannot read ") + argv[2]);
         const jmini::Value fixture = jmini::parse(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
-        const jmini::Value *prompt = fixture.get("prompt"), *ids = fixture.get("ids"), *tokens = fixture.get("tokens");
-        if (!prompt || !prompt->isString() || !ids || !ids->isArray() || !tokens || !tokens->isArray() || tokens->asArray().size() != 2)
-            throw std::runtime_error("the fixture needs a prompt, its forced ids and the two tokens where the replies part");
+        const jmini::Value *prompt = fixture.get("prompt"), *prompt_ids = fixture.get("prompt_ids"), *ids = fixture.get("ids"), *tokens = fixture.get("tokens");
+        const bool text = prompt && prompt->isString() && !prompt_ids, given = !prompt && prompt_ids && prompt_ids->isArray() && !prompt_ids->asArray().empty();
+        if (!(text || given) || !ids || !ids->isArray() || !tokens || !tokens->isArray() || tokens->asArray().size() != 2)
+            throw std::runtime_error("the fixture needs a prompt or its ids, its forced ids and the two tokens where the replies part");
         const std::string device = argc > 3 ? argv[3] : "0";
         const jmini::Value* draft = fixture.get("draft");
         if (draft && (!draft->isNumber() || draft->asNumber() != std::floor(draft->asNumber()) || draft->asNumber() < 1 || draft->asNumber() > 63))
@@ -47,6 +48,13 @@ int main(int argc, char** argv) {
         const jmini::Value* drafter_file = fixture.get("drafter_file");
         if (drafter_file && (!drafter_file->isString() || !draft)) throw std::runtime_error("drafter_file is not a path beside a draft count");
         request.drafter = draft != nullptr && !drafter_file;
+        const jmini::Value* draft_from = fixture.get("draft_from");
+        if (draft_from && (!draft_from->isString() || draft_from->asString() != "forced" || !draft)) throw std::runtime_error("draft_from is not forced beside a draft count");
+        const bool forced_drafts = draft_from != nullptr;
+        if (const jmini::Value* dtype = fixture.get("dtype")) {
+            if (!dtype->isString() || dtype->asString() != "f32") throw std::runtime_error("dtype is not f32");
+            request.dtype = backend::Dtype::f32;
+        }
         infer::ModelOptions options;
         options.kv_tokens = 4096;
         // A verify retracted inside a mark needs a mark slot saving the rows of a verify pass of at most 64.
@@ -63,9 +71,24 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < ids->asArray().size(); ++i) forced.push_back(fixture_id(ids->asArray()[i], "ids", i, vocab));
         const uint32_t a = fixture_id(tokens->asArray()[0], "tokens", 0, vocab), b = fixture_id(tokens->asArray()[1], "tokens", 1, vocab);
 
-        const std::vector<uint32_t> prompt_ids = loaded->tok->encode(prompt->asString());
-        std::printf("%s on %s: %zu prompt tokens, %zu forced ids\n", argv[1], request.names[0].c_str(), prompt_ids.size(), forced.size());
-        std::vector<float> logits = model.prefill(prompt_ids);
+        std::vector<uint32_t> prompt_tokens;
+        if (text) prompt_tokens = loaded->tok->encode(prompt->asString());
+        else
+            for (size_t i = 0; i < prompt_ids->asArray().size(); ++i) prompt_tokens.push_back(fixture_id(prompt_ids->asArray()[i], "prompt_ids", i, vocab));
+        std::printf("%s on %s: %zu prompt tokens, %zu forced ids\n", argv[1], request.names[0].c_str(), prompt_tokens.size(), forced.size());
+        std::vector<float> logits = model.prefill(prompt_tokens);
+        // Draft row m of a draft from `id`, its logits printed after `label`.
+        const auto print_drafts = [&](const char* label, uint32_t id) {
+            std::vector<uint32_t> drafts;
+            model.draft(id, (size_t)draft->asNumber(), drafts);
+            std::printf("%s pick %u, %zu drafts\n", label, id, drafts.size());
+            for (size_t m = 0; m < drafts.size(); ++m) {
+                const float* row = model.draft_logits(m);
+                std::printf("%s %zu %u:", label, m, drafts[m]);
+                for (size_t i = 0; i < vocab; ++i) std::printf(" %.9g", row[i]);
+                std::printf("\n");
+            }
+        };
         // The n best ids, or every id of a smaller vocabulary, best first and a tie to the lower id, as greedy sampling takes the first.
         auto best = [&](size_t n) { return infer::top_logprobs(logits.data(), vocab, 0.0, n); };
         size_t off = 0;
@@ -75,6 +98,7 @@ int main(int argc, char** argv) {
             std::printf("step %zu greedy %u %.6f", s, top[0].id, logits[top[0].id]);
             if (top.size() > 1) std::printf(" second %u %.6f", top[1].id, logits[top[1].id]);
             std::printf(" forced %u %.6f\n", forced[s], logits[forced[s]]);
+            if (forced_drafts) print_drafts(("forced draft " + std::to_string(s)).c_str(), forced[s]);
             const float* p = model.step((int)forced[s]);
             logits.assign(p, p + model.n_vocab());
         }
@@ -86,7 +110,7 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("verify is not a list of ids beside a keep from 1 to its length");
             std::vector<uint32_t> chain;
             for (size_t i = 0; i < verify->asArray().size(); ++i) chain.push_back(fixture_id(verify->asArray()[i], "verify", i, vocab));
-            const size_t kept = (size_t)keep->asNumber(), length = prompt_ids.size() + forced.size() + kept;
+            const size_t kept = (size_t)keep->asNumber(), length = prompt_tokens.size() + forced.size() + kept;
             // As generate does, a draft runs before the mark, so the verify's rows fall over rows a block already wrote.
             if (draft) {
                 std::vector<uint32_t> before;
@@ -101,18 +125,7 @@ int main(int argc, char** argv) {
         std::printf("step %zu best", forced.size());
         for (const auto& t : best(5)) std::printf(" %u %.6f", t.id, logits[t.id]);
         std::printf("\nstep %zu tokens %u %.6f %u %.6f, the first ahead by %.6f\n", forced.size(), a, logits[a], b, logits[b], logits[a] - logits[b]);
-        if (draft) {
-            const uint32_t pick = best(1)[0].id;
-            std::vector<uint32_t> drafts;
-            model.draft(pick, (size_t)draft->asNumber(), drafts);
-            std::printf("draft pick %u, %zu drafts\n", pick, drafts.size());
-            for (size_t m = 0; m < drafts.size(); ++m) {
-                const float* row = model.draft_logits(m);
-                std::printf("draft %zu %u:", m, drafts[m]);
-                for (size_t i = 0; i < vocab; ++i) std::printf(" %.9g", row[i]);
-                std::printf("\n");
-            }
-        }
+        if (draft) print_drafts("draft", best(1)[0].id);
         std::printf("%s\n", off ? "the forced ids left the greedy path" : "every forced id is its step's greedy token");
         return off ? 1 : 0;
     } catch (const std::exception& e) {

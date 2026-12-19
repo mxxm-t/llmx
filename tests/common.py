@@ -882,6 +882,7 @@ def arch_fixtures(directory):
     import fixture_deepseek4
     import fixture_inkling2
     import fixture_minimax
+    import fixture_nemochonk
     import fixture_sensenova_loop
     import moe
     import qwen35
@@ -916,6 +917,11 @@ def arch_fixtures(directory):
     with open(os.path.join(data, "sensenova_loop_reference.json"), encoding="utf-8") as f:
         seed = json.load(f)["fixture"]["seed"]
     out["sensenova_loop"] = (fixture_sensenova_loop.write_sensenova_loop(os.path.join(directory, "sensenova_loop.gguf"), fixture_sensenova_loop.make_state(seed)), "sensenova_loop", {"recurrent"})
+    with open(os.path.join(data, "nemochonk_reference.json"), encoding="utf-8") as f:
+        seed = json.load(f)["fixtures"]["nano"]["seed"]
+    nano = dict(fixture_nemochonk.config_of("nano"), context_length=128)
+    out["nemochonk"] = (os.path.join(directory, "nemochonk.gguf"), "nemochonk", {"routed", "recurrent", "mtp", "norope"})
+    fixture_nemochonk.write_nemochonk(out["nemochonk"][0], nano, fixture_nemochonk.make_state(nano, seed), seed)
     # The Flash-Next fixture is the checked-in text model of the image component, which tools/vision_reference.py writes with tests/image.py's write_qwen4exp_fixture.
     out["qwen4exp"] = (os.path.join(data, "vision", "tiny-qwen4exp-image.gguf"), "qwen4exp", {"routed", "recurrent", "lookup"})
     return out

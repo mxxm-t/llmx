@@ -65,13 +65,13 @@ struct Specials {
 };
 
 // The split regex a pretokenizer runs, named by the pattern rather than by a model.
-enum class Split : uint8_t { qwen2, joyai, o200k };
+enum class Split : uint8_t { qwen2, joyai, o200k, tekken };
 
 // What a tokenizer.ggml.pre name selects: its split, whether HF's NFC normalizer runs first, and whether a piece the vocabulary holds whole is that token before BPE (HF's ignore_merges).
 struct Pre { const char* name; Split split; bool nfc; bool whole_pieces; };
 
 // qwen35 differs from qwen2 only in combining marks (see pretokenize), and qwen4, the Qwen4 release tokenizer, from qwen35 in ignore_merges and no NFC.
-// minimax-m2 and inkling2 files carry the o200k_base pattern, inkling2 with ignore_merges and without NFC.
+// minimax-m2 and inkling2 files carry the o200k_base pattern, inkling2 with ignore_merges and without NFC, and tekken-num3 files Mistral 5's tekken pattern (docs/src/tokenizer-tokenizer.md).
 inline constexpr Pre kPres[] = {
     {"qwen2", Split::qwen2, true, false},
     {"qwen35", Split::qwen2, true, false},
@@ -79,6 +79,7 @@ inline constexpr Pre kPres[] = {
     {"joyai-llm", Split::joyai, false, false},
     {"minimax-m2", Split::o200k, true, false},
     {"inkling2", Split::o200k, false, true},
+    {"tekken-num3", Split::tekken, false, true},
 };
 
 class Tokenizer {
@@ -332,8 +333,16 @@ public:
         return 0;
     }
 
-    // tiktoken's o200k_base split as one Isolated split, its pattern given in docs/src/tokenizer-tokenizer.md.
+    // \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})): a digit run is cut so every group after the first holds 3.
+    static size_t numbers_from_right(const std::vector<CodePoint>& t, size_t i, size_t end) {
+        size_t k = i;
+        while (k < end && (t[k].bits & unicode_class::N)) k++;
+        return k == i ? 0 : (k - i) % 3 ? (k - i) % 3 : 3;
+    }
+
+    // tiktoken's o200k_base split as one Isolated split, its pattern given in docs/src/tokenizer-tokenizer.md; tekken's drops the contractions and groups digits from the right.
     // The two letter classes overlap in Lm, Lo and M, so the first alternative backtracks its upper run to the last place a lower run can start.
+    template <bool tekken>
     static size_t o200k_words(const std::vector<CodePoint>& t, size_t i, size_t end) {
         using namespace unicode_class;
         const auto upper = [](uint8_t b) { return (b & M) || ((b & L) && !(b & LL)); };
@@ -346,18 +355,18 @@ public:
             for (size_t k = a + 1; k-- > j;)
                 if (k < end && lower(t[k].bits)) {
                     const size_t b = run(k, lower);
-                    return b + contraction(t, b, end) - i;
+                    return b + (tekken ? 0 : contraction(t, b, end)) - i;
                 }
             if (j == i) break;
         }
         for (size_t j = i + lead;; j = i) {
             if (const size_t a = run(j, upper); a > j) {
                 const size_t b = run(a, lower);
-                return b + contraction(t, b, end) - i;
+                return b + (tekken ? 0 : contraction(t, b, end)) - i;
             }
             if (j == i) break;
         }
-        if (size_t k = numbers(t, i, end)) return k;
+        if (size_t k = tekken ? numbers_from_right(t, i, end) : numbers(t, i, end)) return k;
         {
             const size_t j = i + (t[i].cp == ' ' ? 1 : 0);
             size_t k = run(j, [](uint8_t b) { return !(b & (W | L | N)); });
@@ -413,7 +422,9 @@ public:
     // joyai-llm: the file's three Isolated splits.
     static std::vector<std::string> pretokenize_joyai(const std::string& text) { return split(text, { numbers, joyai_kana_han, joyai_words }); }
 
-    static std::vector<std::string> pretokenize_o200k(const std::string& text) { return split(text, { o200k_words }); }
+    static std::vector<std::string> pretokenize_o200k(const std::string& text) { return split(text, { o200k_words<false> }); }
+
+    static std::vector<std::string> pretokenize_tekken(const std::string& text) { return split(text, { o200k_words<true> }); }
 
     std::string byte_encode(const std::string& raw) const {
         std::string s;
@@ -478,7 +489,8 @@ public:
             if (from == to) return;
             // HF's NFC normalizer, where the file names it, runs on the text between special tokens before the split.
             const std::string piece = pre.nfc ? unicode_nfc::normalize(text.substr(from, to - from)) : text.substr(from, to - from);
-            const auto pretokenized = pre.split == Split::joyai ? pretokenize_joyai(piece) : pre.split == Split::o200k ? pretokenize_o200k(piece) : pretokenize(piece);
+            const auto pretokenized = pre.split == Split::joyai ? pretokenize_joyai(piece) : pre.split == Split::o200k ? pretokenize_o200k(piece)
+                                    : pre.split == Split::tekken ? pretokenize_tekken(piece) : pretokenize(piece);
             for (const auto& tok : pretokenized) {
                 auto known = merged.find(tok);
                 if (known == merged.end()) {

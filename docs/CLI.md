@@ -28,7 +28,7 @@ The former sampler spellings `--topk` and `--topp` also remain accepted as alias
   `generate`, `chat`, `logits`, `perplexity`, `bench --model`, `serve`, `info`, `tokenize` and `detokenize` also take a Hugging Face model directory (`config.json`, `*.safetensors` with or without `model.safetensors.index.json`, `tokenizer.json`, `tokenizer_config.json`), read as the GGUF file the converter writes from it would be.
   Today that is dense Qwen3 and dense Qwen 3.5 and 3.6 (`Qwen3_5ForConditionalGeneration`, its text model only, the vision tower left unread) in F32, F16 or BF16 (`docs/src/inference-directory.md`).
   `quantize` and `dequantize`, a `--drafter` file and an `--mmproj` file stay GGUF only.
-- Every command that reads a model's tokenizer refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than `qwen2`, `qwen35`, `joyai-llm`, `minimax-m2` or `inkling2`, the byte-level BPE with Qwen2, Qwen3.5, DeepSeek-V4.1, MiniMax-M3.1 and o200k (Inkling-2) pretokenization that llmx implements.
+- Every command that reads a model's tokenizer refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than `qwen2`, `qwen35`, `qwen4`, `joyai-llm`, `minimax-m2`, `inkling2` or `tekken-num3`, the byte-level BPE with Qwen2, Qwen3.5, Qwen4, DeepSeek-V4.1, MiniMax-M3.1, o200k (Inkling-2) and tekken (Mistral 5) pretokenization that llmx implements.
   A key the file omits is not checked.
 - Text arguments containing spaces must be quoted so they arrive as one argv element (`"The capital of France is"`).
 - Token ids in `detokenize` and in a `logits --then-ids` file are separated by commas or any whitespace.

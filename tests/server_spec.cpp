@@ -46,13 +46,13 @@ struct FlashRerunFailingWide : Wide {
     }
     void gated_delta_rule(backend::Slice out, backend::CSlice qkv, backend::CSlice alpha, backend::CSlice b,
                           backend::CSlice a, backend::CSlice dt_bias, size_t layer,
-                          const backend::StateView* views, size_t n_views) override {
+                          const backend::StateView* views, size_t n_views, float decay_floor) override {
         if (fault->armed.load() && fail_member && ple_after_mark) {
             fault->armed.store(false);
             fault->threw.store(true);
             throw std::runtime_error("injected Flash GDN rerun failure");
         }
-        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views);
+        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views, decay_floor);
         if (fault->armed.load()) ++fault->marked_gdn_completions;
     }
 };
@@ -942,14 +942,14 @@ struct RerunThrows : Wide {
     RerunThrows(std::shared_ptr<std::atomic<long>> a, std::shared_ptr<std::atomic<bool>> t) : armed(std::move(a)), threw(std::move(t)) {}
     void unordered(bool on) override { unordered_on = on; }
     void gated_delta_rule(backend::Slice out, backend::CSlice qkv, backend::CSlice alpha, backend::CSlice b, backend::CSlice a, backend::CSlice dt_bias, size_t layer,
-                          const backend::StateView* views, size_t n_views) override {
+                          const backend::StateView* views, size_t n_views, float decay_floor) override {
         if (unordered_on && armed->fetch_sub(1) == 0) {
             // The scheduler forms passes holding the request while its item waits, so the failure finds it in flight beside others.
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             threw->store(true);
             throw std::runtime_error("injected rerun failure");
         }
-        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views);
+        backend::CpuBackend::gated_delta_rule(out, qkv, alpha, b, a, dt_bias, layer, views, n_views, decay_floor);
     }
 };
 

@@ -45,6 +45,7 @@ cpu qwen35 631
 cpu deepseek4 1488
 cpu minimax 13
 cpu sensenova-loop 2
+cpu nemochonk 2
 cpu inkling2 29
 cpu vision 3
 cpu image 23
@@ -100,6 +101,7 @@ rocm qwen35 213
 rocm deepseek4 215
 rocm minimax 28
 rocm sensenova-loop 5
+rocm nemochonk 1
 rocm inkling2 17
 rocm vision 29
 rocm image 20
@@ -155,6 +157,7 @@ rocm-width2 qwen35 0
 rocm-width2 deepseek4 754
 rocm-width2 minimax 0
 rocm-width2 sensenova-loop 0
+rocm-width2 nemochonk 1
 rocm-width2 inkling2 0
 rocm-width2 vision 17
 rocm-width2 image 0

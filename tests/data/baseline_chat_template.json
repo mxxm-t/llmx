@@ -1228,6 +1228,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -2853,6 +2867,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -4473,6 +4501,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
@@ -6102,6 +6144,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -7721,6 +7777,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
@@ -9348,6 +9418,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -10968,6 +11052,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
@@ -12597,6 +12695,20 @@
           "expected": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -14222,6 +14334,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
         },
@@ -15860,6 +15986,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -17490,6 +17630,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -19112,6 +19266,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
         },
@@ -20744,6 +20912,20 @@
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -22364,6 +22546,20 @@
           "generate": true,
           "vars": {
             "reasoning_effort": "off"
+          },
+          "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
           },
           "expected": "<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>\n"
         },
@@ -23997,6 +24193,21 @@
           "error": "Unexpected reasoning effort off. Supported types are xhigh (default), medium, and low."
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "error_type": "TemplateError",
+          "error": "Unexpected reasoning effort max. Supported types are xhigh (default), medium, and low."
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -25623,6 +25834,21 @@
           },
           "error_type": "TemplateError",
           "error": "Unexpected reasoning effort off. Supported types are xhigh (default), medium, and low."
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "error_type": "TemplateError",
+          "error": "Unexpected reasoning effort max. Supported types are xhigh (default), medium, and low."
         },
         {
           "name": "vars-thinking-on-effort-off",
@@ -27252,6 +27478,20 @@
           },
           "error_type": "TemplateError",
           "error": "Unknown reasoning_effort: off"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<|message_system|><|content_text|>Thinking effort level: 0.99<|end_message|><|message_user|><|content_text|>Hi.<|end_message|>"
         },
         {
           "name": "vars-thinking-on-effort-off",
@@ -28972,6 +29212,21 @@
           "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think></think>"
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "error_type": "TemplateError",
+          "error": "Unexpected reasoning effort max. Supported efforts are xhigh, high, low and off."
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -30600,6 +30855,20 @@
           "error": "Invalid reasoning effort: off, should be int within [1,100] or one of \"low\", \"high\", \"max\""
         },
         {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 100 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>Hi.<\uff5cAssistant\uff5c><think>"
+        },
+        {
           "name": "vars-thinking-on-effort-off",
           "messages": [
             {
@@ -31029,6 +31298,1647 @@
         },
         {
           "expected": "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cSystem\uff5c>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<\uff5cUser\uff5c>a<\uff5cAssistant\uff5c></think>o<\uff5cend\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>b<\uff5cAssistant\uff5c><think>"
+        }
+      ]
+    },
+    {
+      "name": "Mistral 5 Nano (ggml-org GGUF)",
+      "origin": [
+        "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF 5b23cecc099385045e5a93341377e3996b42a536 NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"
+      ],
+      "template": "{%- macro content(message, state) -%}\n    {%- set state.sep = '\\n\\n' if state.text else '' -%}\n    {%- if message.content is string and message.content -%}\n        {{- state.sep + message.content -}}\n        {%- set state.text = true -%}\n    {%- elif message.content -%}\n        {%- for part in message.content -%}\n            {%- if part.type == 'text' -%}\n                {%- if part.text -%}\n                    {{- state.sep + part.text -}}\n                    {%- set state.sep = '' -%}\n                    {%- set state.text = true -%}\n                {%- endif -%}\n            {%- elif part.type in ['image', 'image_url'] and message.role in ['user', 'tool'] -%}\n                {{- '[IMG]' -}}\n                {%- set state.sep = '' -%}\n                {%- set state.text = false -%}\n            {%- elif part.type == 'thinking' and message.role == 'assistant' -%}\n                {{- '[THINK]' + part.thinking -}}\n                {%- set state.sep = '' -%}\n                {%- set state.text = false -%}\n                {%- if part.closed is not defined or part.closed -%}\n                    {{- '[/THINK]' -}}\n                {%- endif -%}\n            {%- else -%}\n                {{- raise_exception('Unsupported content for ' + message.role) -}}\n            {%- endif -%}\n        {%- endfor -%}\n    {%- endif -%}\n{%- endmacro -%}\n\n{{- bos_token -}}\n{%- set ns = namespace(first_user=true, calls=[], results=[], text=false) -%}\n{%- for message in messages -%}\n    {%- set first = loop.first or messages[loop.index0 - 1].role != message.role -%}\n    {%- set last = loop.last or messages[loop.index].role != message.role -%}\n    {%- if first or message.role == 'system' -%}\n        {%- set ns.text = false -%}\n    {%- endif -%}\n    {%- if message.role == 'system' -%}\n        {{- '[SYSTEM_PROMPT]' + content(message, ns) + '[/SYSTEM_PROMPT]' -}}\n    {%- elif message.role == 'user' -%}\n        {%- if ns.first_user -%}\n            {%- set ns.first_user = false -%}\n            {%- if tools -%}\n                {{- '[AVAILABLE_TOOLS][' -}}\n                {%- for tool in tools -%}\n                    {%- set fn = tool.function -%}\n                    {%- set spec = {'name': fn.name, 'description': fn.description or '', 'parameters': fn.parameters or {}} -%}\n                    {{- {'type': 'function', 'function': spec} | tojson -}}\n                    {%- if not loop.last %}{{ ', ' }}{% endif -%}\n                {%- endfor -%}\n                {{- '][/AVAILABLE_TOOLS]' -}}\n            {%- endif -%}\n            {%- set effort = reasoning_effort | default('high', true) -%}\n            {%- if effort not in ['low', 'high', 'max'] -%}\n                {{- raise_exception('reasoning_effort must be low, high or max') -}}\n            {%- endif -%}\n            {%- set settings = {'reasoning_effort': effort} -%}\n            {%- if json_schema is defined and json_schema is not none -%}\n                {%- set settings = {'json_schema': json_schema, 'reasoning_effort': effort} -%}\n            {%- endif -%}\n            {{- '[MODEL_SETTINGS]' + (settings | tojson) + '[/MODEL_SETTINGS]' -}}\n        {%- endif -%}\n        {%- if first %}{{ '[INST]' }}{% endif -%}\n        {{- content(message, ns) -}}\n        {%- if last %}{{ '[/INST]' }}{% endif -%}\n    {%- elif message.role == 'assistant' -%}\n        {%- if message.reasoning_content -%}\n            {{- '[THINK]' + message.reasoning_content + '[/THINK]' -}}\n            {%- set ns.text = false -%}\n        {%- endif -%}\n        {{- content(message, ns) -}}\n        {%- if first %}{% set ns.calls = [] %}{% endif -%}\n        {%- set ns.calls = ns.calls + (message.tool_calls or []) -%}\n        {%- if last -%}\n            {%- for call in ns.calls -%}\n                {%- set args = call.function.arguments or {} -%}\n                {{- '[TOOL_CALLS]' + call.function.name + '[ARGS]' -}}\n                {{- args if args is string else args | tojson -}}\n            {%- endfor -%}\n            {%- if not message.prefix %}{{ eos_token }}{% endif -%}\n        {%- endif -%}\n    {%- elif message.role == 'tool' -%}\n        {%- set ns.results = ns.results + [message] -%}\n        {%- if last -%}\n            {%- set ids = ns.calls | map(attribute='id') | list -%}\n            {%- for id in ids if id -%}\n                {%- for result in ns.results if result.tool_call_id == id -%}\n                    {{- '[TOOL_RESULTS]' + content(result, namespace(text=false)) + '[/TOOL_RESULTS]' -}}\n                {%- endfor -%}\n            {%- endfor -%}\n            {%- for result in ns.results if not result.tool_call_id or result.tool_call_id not in ids -%}\n                {{- '[TOOL_RESULTS]' + content(result, namespace(text=false)) + '[/TOOL_RESULTS]' -}}\n            {%- endfor -%}\n            {%- set ns.results = [] -%}\n            {%- set ns.calls = [] -%}\n        {%- endif -%}\n    {%- else -%}\n        {{- raise_exception('Unsupported role: ' + message.role) -}}\n    {%- endif -%}\n{%- endfor -%}\n",
+      "sha256": "4cd6d842cba2a13e460a2049cc8ced4a0dfcae4daf37648e20240170dc368986",
+      "cases": [
+        {
+          "name": "legacy-0-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]"
+        },
+        {
+          "name": "legacy-0-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]"
+        },
+        {
+          "name": "legacy-0-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "legacy-0-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "legacy-1-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "legacy-1-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "legacy-1-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "legacy-1-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "legacy-2-open-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]Violet again.<|im_end|>[INST]Say it again.[/INST]"
+        },
+        {
+          "name": "legacy-2-open-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]Violet again.<|im_end|>[INST]Say it again.[/INST]"
+        },
+        {
+          "name": "legacy-2-complete-nogen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]Violet again.<|im_end|>[INST]Say it again.[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "legacy-2-complete-gen",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are helpful."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Private reasoning.</think>\n\nViolet."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet again."
+            },
+            {
+              "role": "user",
+              "content": "Say it again."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>Reason.</think>\n\nAnswer."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are helpful.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>Private reasoning.</think>\n\nViolet.<|im_end|>[INST]What color?[/INST]Violet again.<|im_end|>[INST]Say it again.[/INST]<think>Reason.</think>\n\nAnswer.<|im_end|>"
+        },
+        {
+          "name": "user-only",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello there."
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello there.[/INST]"
+        },
+        {
+          "name": "reply-raw",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "<think>\nThe user wants a color kept.\n</think>\n\nViolet it is."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST]<think>\nThe user wants a color kept.\n</think>\n\nViolet it is.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "reply-split",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "reply-split-last",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            }
+          ],
+          "generate": false,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>"
+        },
+        {
+          "name": "empty-reasoning",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            },
+            {
+              "role": "assistant",
+              "content": "Hello.",
+              "reasoning_content": ""
+            },
+            {
+              "role": "user",
+              "content": "Again."
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi.[/INST]Hello.<|im_end|>[INST]Again.[/INST]"
+        },
+        {
+          "name": "tool-turns",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Checking."
+            },
+            {
+              "role": "tool",
+              "content": "{\"t\": 21}"
+            },
+            {
+              "role": "tool",
+              "content": "clear"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]Checking.<|im_end|>[TOOL_RESULTS]{\"t\": 21}[/TOOL_RESULTS][TOOL_RESULTS]clear[/TOOL_RESULTS][INST]Thanks.[/INST]"
+        },
+        {
+          "name": "tool-last",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Run it."
+            },
+            {
+              "role": "assistant",
+              "content": "Running."
+            },
+            {
+              "role": "tool",
+              "content": "done"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Run it.[/INST]Running.<|im_end|>[TOOL_RESULTS]done[/TOOL_RESULTS]"
+        },
+        {
+          "name": "tool-response-user",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Start."
+            },
+            {
+              "role": "assistant",
+              "content": "Started."
+            },
+            {
+              "role": "user",
+              "content": "<tool_response>\nok\n</tool_response>"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Start.[/INST]Started.<|im_end|>[INST]<tool_response>\nok\n</tool_response>[/INST]"
+        },
+        {
+          "name": "tools-system",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather in Z\u00fcrich?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Z\u00fcrich?[/INST]"
+        },
+        {
+          "name": "tools-no-system",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]"
+        },
+        {
+          "name": "tool-call-dict",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Z\u00fcrich",
+                      "days": 3,
+                      "unit": {
+                        "b": 1,
+                        "a": [
+                          "x",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "{\"t\": 21}"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Z\u00fcrich\", \"days\": 3, \"unit\": {\"b\": 1, \"a\": [\"x\", null]}}<|im_end|>[TOOL_RESULTS]{\"t\": 21}[/TOOL_RESULTS][INST]Thanks.[/INST]"
+        },
+        {
+          "name": "tool-call-string",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Let me check.",
+              "tool_calls": [
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "sunny"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "expected": "[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city's name \u2013 in any script.\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"], \"x-note\": {\"z\": 1, \"a\": [true, null, 0.5, \"\u00e9\"]}}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"noop\", \"description\": \"  Does nothing.  \", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]Let me check.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}<|im_end|>[TOOL_RESULTS]sunny[/TOOL_RESULTS]"
+        },
+        {
+          "name": "tool-calls-two",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Both."
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "name": "noop",
+                  "arguments": {}
+                },
+                {
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Z\u00fcrich",
+                      "days": 3,
+                      "unit": {
+                        "b": 1,
+                        "a": [
+                          "x",
+                          null
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok"
+            },
+            {
+              "role": "tool",
+              "content": "done"
+            },
+            {
+              "role": "user",
+              "content": "Next."
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "error_type": "UndefinedError",
+          "error": "'dict object' has no attribute 'function'"
+        },
+        {
+          "name": "content-parts",
+          "messages": [
+            {
+              "role": "system",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Be brief."
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hello "
+                },
+                {
+                  "type": "text",
+                  "text": "world"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": "Hi."
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "image"
+                },
+                {
+                  "type": "text",
+                  "text": "What is this?"
+                }
+              ]
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello world[/INST]Hi.<|im_end|>[INST][IMG]What is this?[/INST]"
+        },
+        {
+          "name": "no-user",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT]"
+        },
+        {
+          "name": "empty",
+          "messages": [],
+          "generate": true,
+          "expected": ""
+        },
+        {
+          "name": "late-system",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            },
+            {
+              "role": "system",
+              "content": "Late."
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi.[/INST][SYSTEM_PROMPT]Late.[/SYSTEM_PROMPT]"
+        },
+        {
+          "name": "developer",
+          "messages": [
+            {
+              "role": "developer",
+              "content": "Be terse."
+            },
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "error_type": "TemplateError",
+          "error": "Unsupported role: developer"
+        },
+        {
+          "name": "unknown-role",
+          "messages": [
+            {
+              "role": "narrator",
+              "content": "Once."
+            },
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "error_type": "TemplateError",
+          "error": "Unsupported role: narrator"
+        },
+        {
+          "name": "unicode",
+          "messages": [
+            {
+              "role": "system",
+              "content": ""
+            },
+            {
+              "role": "user",
+              "content": "Gr\u00fc\u00dfe \u2013 \u4f60\u597d \ud83d\ude42 \"q\" \\ <t> & 'a'\ttab"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Gr\u00fc\u00dfe \u2013 \u4f60\u597d \ud83d\ude42 \"q\" \\ <t> & 'a'\ttab[/INST]"
+        },
+        {
+          "name": "whitespace",
+          "messages": [
+            {
+              "role": "user",
+              "content": "  padded  \n\n"
+            },
+            {
+              "role": "assistant",
+              "content": "\n\n<think>\n  spaced  \n</think>\n\n  reply  \n"
+            },
+            {
+              "role": "user",
+              "content": "next"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]  padded  \n\n[/INST]\n\n<think>\n  spaced  \n</think>\n\n  reply  \n<|im_end|>[INST]next[/INST]"
+        },
+        {
+          "name": "two-thinks",
+          "messages": [
+            {
+              "role": "user",
+              "content": "q"
+            },
+            {
+              "role": "assistant",
+              "content": "<think>a</think>b</think>c"
+            },
+            {
+              "role": "user",
+              "content": "r"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]<think>a</think>b</think>c<|im_end|>[INST]r[/INST]"
+        },
+        {
+          "name": "vars-thinking-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": false
+          },
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi.[/INST]"
+        },
+        {
+          "name": "vars-thinking-on",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": true
+          },
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi.[/INST]"
+        },
+        {
+          "name": "vars-effort-low",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "low"
+          },
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>[INST]What color?[/INST]"
+        },
+        {
+          "name": "vars-effort-xhigh-tools",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather?"
+            }
+          ],
+          "generate": true,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Temperature in \u00b0C for a city, such as Z\u00fcrich or \u6771\u4eac.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city's name \u2013 in any script."
+                    },
+                    "days": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 7
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "celsius",
+                        "fahrenheit"
+                      ],
+                      "x-note": {
+                        "z": 1,
+                        "a": [
+                          true,
+                          null,
+                          0.5,
+                          "\u00e9"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "noop",
+                "description": "  Does nothing.  ",
+                "parameters": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          ],
+          "vars": {
+            "reasoning_effort": "xhigh"
+          },
+          "error_type": "TemplateError",
+          "error": "reasoning_effort must be low, high or max"
+        },
+        {
+          "name": "vars-effort-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "off"
+          },
+          "error_type": "TemplateError",
+          "error": "reasoning_effort must be low, high or max"
+        },
+        {
+          "name": "vars-effort-max",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "reasoning_effort": "max"
+          },
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]Hi.[/INST]"
+        },
+        {
+          "name": "vars-thinking-on-effort-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hi."
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "enable_thinking": true,
+            "reasoning_effort": "off"
+          },
+          "error_type": "TemplateError",
+          "error": "reasoning_effort must be low, high or max"
+        },
+        {
+          "name": "vars-preserve-off",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Remember violet."
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "What color?"
+            },
+            {
+              "role": "assistant",
+              "content": "Violet it is.",
+              "reasoning_content": "The user wants a color kept."
+            },
+            {
+              "role": "user",
+              "content": "Again?"
+            }
+          ],
+          "generate": true,
+          "vars": {
+            "preserve_thinking": false
+          },
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Remember violet.[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>[INST]What color?[/INST][THINK]The user wants a color kept.[/THINK]Violet it is.<|im_end|>[INST]Again?[/INST]"
+        }
+      ],
+      "server_cases": [
+        {
+          "name": "client-calls",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Weather in Paris and Tokyo?",
+              "name": "alice"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"T\u014dky\u014d\", \"days\": 3}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "21",
+              "tool_call_id": "call_1",
+              "name": "get_weather"
+            },
+            {
+              "role": "tool",
+              "content": "18",
+              "tool_call_id": "call_2"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Paris and Tokyo?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]get_weather[ARGS]{\"city\": \"T\u014dky\u014d\", \"days\": 3}<|im_end|>[TOOL_RESULTS]21[/TOOL_RESULTS][TOOL_RESULTS]18[/TOOL_RESULTS]"
+        },
+        {
+          "name": "client-call-content",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": "Let me check.",
+              "tool_calls": [
+                {
+                  "id": "call_a",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Z\u00fcrich\", \"unit\": {\"b\": 1.0, \"a\": [1e5, -0, 2.50, -0.0, 12, null, true]}}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "sunny",
+              "tool_call_id": "call_a"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST]Let me check.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Z\u00fcrich\", \"unit\": {\"b\": 1.0, \"a\": [100000.0, 0, 2.5, -0.0, 12, null, true]}}<|im_end|>[TOOL_RESULTS]sunny[/TOOL_RESULTS][INST]Thanks.[/INST]"
+        },
+        {
+          "name": "client-loop",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a helpful assistant."
+            },
+            {
+              "role": "user",
+              "content": "Plan a trip."
+            },
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Oslo\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "cold",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "done",
+              "tool_call_id": "call_3"
+            }
+          ],
+          "generate": true,
+          "expected": "[SYSTEM_PROMPT]You are a helpful assistant.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Plan a trip.[/INST][TOOL_CALLS]noop[ARGS]{}<|im_end|>[TOOL_RESULTS]ok[/TOOL_RESULTS][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Oslo\"}[TOOL_CALLS]noop[ARGS]{}<|im_end|>[TOOL_RESULTS]cold[/TOOL_RESULTS][TOOL_RESULTS]done[/TOOL_RESULTS]"
+        },
+        {
+          "name": "client-call-object",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": {
+                      "city": "Rome",
+                      "days": 2.0
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "warm",
+              "tool_call_id": "call_1"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Rome\", \"days\": 2.0}<|im_end|>[TOOL_RESULTS]warm[/TOOL_RESULTS]"
+        },
+        {
+          "name": "client-call-not-object",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "not json"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "[1, 2]"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": ""
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_3"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]not json[TOOL_CALLS]get_weather[ARGS][1, 2][TOOL_CALLS]noop[ARGS]{}<|im_end|>[TOOL_RESULTS]?[/TOOL_RESULTS][TOOL_RESULTS]?[/TOOL_RESULTS][TOOL_RESULTS]?[/TOOL_RESULTS]"
+        },
+        {
+          "name": "client-results-reordered",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather in three cities?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Oslo\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Rome\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "warm",
+              "tool_call_id": "call_3"
+            },
+            {
+              "role": "tool",
+              "content": "mild",
+              "tool_call_id": "call_1"
+            },
+            {
+              "role": "tool",
+              "content": "hot",
+              "tool_call_id": "call_3"
+            },
+            {
+              "role": "tool",
+              "content": "cold",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "user",
+              "content": "Thanks."
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in three cities?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Oslo\"}[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Rome\"}<|im_end|>[TOOL_RESULTS]mild[/TOOL_RESULTS][TOOL_RESULTS]cold[/TOOL_RESULTS][TOOL_RESULTS]warm[/TOOL_RESULTS][TOOL_RESULTS]hot[/TOOL_RESULTS][INST]Thanks.[/INST]"
+        },
+        {
+          "name": "client-results-unknown",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Weather?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Paris\"}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "noop",
+                    "arguments": "{}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "ok",
+              "tool_call_id": "call_2"
+            },
+            {
+              "role": "tool",
+              "content": "?",
+              "tool_call_id": "call_9"
+            },
+            {
+              "role": "tool",
+              "content": "mild",
+              "tool_call_id": "call_1"
+            }
+          ],
+          "generate": true,
+          "expected": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\"}[TOOL_CALLS]noop[ARGS]{}<|im_end|>[TOOL_RESULTS]mild[/TOOL_RESULTS][TOOL_RESULTS]ok[/TOOL_RESULTS][TOOL_RESULTS]?[/TOOL_RESULTS]"
+        }
+      ],
+      "split_turns": true,
+      "tool_format": "none",
+      "reference_keeps": "split",
+      "first": {
+        "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST]"
+      },
+      "turns": [
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST]Plain reply.<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]plan[/THINK]reply<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]plan[/THINK]reply<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]a[/THINK]c<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]r[/THINK]  reply<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]r[/THINK]\treply<|im_end|>[INST]b[/INST]"
+        },
+        {
+          "expected": "[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a[/INST][THINK]qr[/THINK]o<|im_end|>[INST]b[/INST]"
         }
       ]
     }

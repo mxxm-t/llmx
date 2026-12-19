@@ -203,7 +203,7 @@ With `--disk-cache-keep`, it first saves the conversations for the next start ([
 | `--ctx-size N` | the model's context | Cap what one request may hold. |
 | `--context-overflow shift` | `refuse` | Chat front ends that do not trim old turns. |
 | `--tensor-width N` | 1 | Split each layer over N cards for speed. |
-| `--dtype int8` | `auto` (f16) | Faster on cards such as the MI50, slightly less exact ([PRECISION](PRECISION.md)). |
+| `--dtype int8` | `auto` (f16) | Faster on cards such as the MI50, slightly less exact ([Precision](DTYPES.md)). |
 | `--drafter lookup` | none | Faster replies on repetitive text. |
 | `--host-cache-bytes`, `--disk-cache-*` | RAM on, disk off | See [conversation cache](CONVERSATION-CACHE.md). |
 
@@ -215,7 +215,7 @@ With `--disk-cache-keep`, it first saves the conversations for the next start ([
 |---|---|---|
 | `error: serve needs --api-key-file PATH, or --no-auth to serve every client` | No key setting was given. | Add `--api-key-file keys.txt`, or `--no-auth` for a local test. |
 | `http: bind to 127.0.0.1:8080 failed` | The port is in use. | `--port 8081`. |
-| `placement: the model does not fit the devices' free memory even without its KV, ...` or `placement: the devices hold N KV tokens beside the model, fewer than the M the request needs` | The model and its memory do not fit. | Add cards to `--device`, lower `--kv-tokens` or `--ctx-size`, or use `--cpu-moe` on a mixture-of-experts model ([MOE-OFFLOAD](MOE-OFFLOAD.md)). |
+| `placement: the model does not fit the devices' free memory even without its KV, ...` or `placement: the devices hold N KV tokens beside the model, fewer than the M the request needs` | The model and its memory do not fit. | Add cards to `--device`, lower `--kv-tokens` or `--ctx-size`, or use `--cpu-moe` on a mixture-of-experts model ([MoE offload](EXPERT-OFFLOAD.md)). |
 | `401` `{"error":"a key is needed: send it as Authorization: Bearer KEY"}` | The request sent no key, or a wrong one. | Send `Authorization: Bearer KEY` with a line of the key file. |
 | `413` | Prompt plus `max_tokens` is more than one request may hold; the message gives both numbers. | Shorten the prompt, lower `max_tokens`, raise `--ctx-size`, or use `--context-overflow shift`. |
 | `503` | The queue is full; the body says so. | Raise `--max-queue`, raise `--max-seqs` if memory allows, or send fewer requests. |
@@ -225,3 +225,5 @@ With `--disk-cache-keep`, it first saves the conversations for the next start ([
 | Replies pause while another user sends a long prompt | Prompts are read in slices between reply steps. | A smaller `--ubatch` shortens the pauses and reads prompts slower ([CLI](CLI.md#physical-batch---ubatch)). |
 | `cached_tokens` stays 0 for chat clients | The client changes the start of the prompt each turn (a timestamp, a request id). | Keep the system message fixed ([conversation cache](CONVERSATION-CACHE.md#common-problems)). |
 | No answer at all | | Try `GET /v1/live`. No answer: the process is down. An answer, but `/v1/health` hangs: the server is stuck; report it with its output. |
+
+Next: [Conversation cache](CONVERSATION-CACHE.md), to keep conversations so follow-ups start fast, also across restarts.

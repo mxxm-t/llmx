@@ -188,3 +188,5 @@ curl -s http://127.0.0.1:18732/v1/health | jq -c '.reuse | {since_start, disk: {
 
 Every field is in [API](API.md).
 How the cache decides what to keep is described for contributors in the [design record](design/DISK-TIER.md).
+
+Next: [Faster replies](FASTER-REPLIES.md), drafters that make replies faster.

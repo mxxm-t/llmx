@@ -17,14 +17,14 @@ python tools/chat_ui/server.py --upstream http://127.0.0.1:8080 --data-dir chat-
 
 ```text
 llmx chat: http://127.0.0.1:8183
-Owner workspace. Conversation data stays in the configured data directory.
+Owner workspace.
 ```
 
 Open `http://127.0.0.1:8183` and send a message.
 `--upstream` is the server's address; give it always, since the companion's own default is port 8090, not the server's 8080.
 Conversations are kept in `--data-dir`, by default `~/.llmx-chat` in your home folder.
 
-Run on 2026-12-14 on Windows with Python 3.12, beside a server of llmx 0.3.0 (`bd8fc268e`) on the CPU.
+Run on 2026-12-19 on Linux (Ubuntu under WSL 2) with Python 3.12.3, from llmx 0.3.0+g020d2ccf2e1b.
 For a server that needs a key, add `--api-key-file PATH` with a file that holds one of its keys; the companion sends it to the server and never to the browser.
 In Docker, `docker/up.sh` starts the server and the companion together with a login, search and HTTPS ([Deploy](../docker/README.md)).
 
@@ -87,10 +87,10 @@ python tools/chat_ui/server.py --upstream http://127.0.0.1:8080 --host 0.0.0.0 -
 
 ```text
 llmx chat: http://0.0.0.0:8183
-Owner workspace. Conversation data stays in the configured data directory.
+Owner workspace.
 ```
 
-Run on 2026-12-14 on Linux in the `python:3.12-slim` image.
+Run on 2026-12-19 on Linux (Ubuntu under WSL 2) with Python 3.12.3, from llmx 0.3.0+g020d2ccf2e1b.
 The companion has no HTTPS of its own: put a reverse proxy in front of it that serves `https://chat.example.com`, passes the browser's `Host` header and does not buffer `/api/runs/*/events` and `/api/monitor/stream`.
 Everyone with the password shares one workspace, its conversations and its tools; for separate logins, give `--accounts-file` in place of `--password-file` ([README](../tools/chat_ui/README.md#multi-user-accounts)).
 Ten failed logins in a minute from one address block it until they expire.
@@ -121,5 +121,6 @@ Two companions must not share one `--data-dir`.
 | A saved conversation's model is marked unavailable | The server now runs another model. | Choose the model the server runs, or start a server with the old one. |
 | No live rates while a reply is written | The server does not report its requests in `/v1/health`. | Nothing to fix: the final statistics still come with the reply. |
 
-Next: [Tuning](TUNING.md), to measure a setup and make it faster.
 How the live rates are joined to a request is in the design record [CHAT-LIVE-METRICS](CHAT-LIVE-METRICS.md).
+
+Next: [Tuning](TUNING.md), to measure a setup and make it faster.

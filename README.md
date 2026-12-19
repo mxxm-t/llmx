@@ -171,14 +171,14 @@ For users:
 - [Several GPUs](docs/SEVERAL-GPUS.md): one model over several cards, as a layer split or tensor groups.
 - [MoE offload](docs/EXPERT-OFFLOAD.md): a mixture-of-experts model larger than your GPUs, its experts in system memory.
 - [Precision](docs/DTYPES.md): which `--dtype` to use, what each value runs on each device, and what `int8` gives up.
+- [Serving](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
+- [Conversation cache](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.
 - [Faster replies](docs/FASTER-REPLIES.md): drafters, which one fits your model, and how to turn it on.
 - [Images](docs/IMAGES.md): sending images to a model that reads them.
 - [Chat UI](docs/CHAT-UI.md): a browser chat for your server, with reply statistics and a live monitor.
 - [Tuning](docs/TUNING.md): measuring one user and many, and the settings that change speed.
 - [Troubleshooting](docs/TROUBLESHOOTING.md): what a message means and what to do.
 - [CLI](docs/CLI.md): every command and flag.
-- [SERVING](docs/SERVING.md): running a server for one or many users, watching it and fixing problems.
-- [CONVERSATION-CACHE](docs/CONVERSATION-CACHE.md): keeping conversations in RAM and on disk, also across restarts.
 - [API](docs/API.md): the server's HTTP routes, fields, replies and errors.
 - [BUILD](docs/BUILD.md): building on each platform; [RELEASE](docs/RELEASE.md): what the downloads and images hold.
 

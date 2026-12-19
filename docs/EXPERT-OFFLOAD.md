@@ -269,5 +269,6 @@ Every flag is in [CLI](CLI.md) (Expert offload).
 
 The messages are from the runs above: the first from `--n-cpu-moe 2` on one MI50, the second from `--cpu-moe` on four MI50s (A larger model over four GPUs, above), the third from two MI50s ([Several GPUs](SEVERAL-GPUS.md)).
 
-Next: Precision, which `--dtype` to use ([PRECISION](PRECISION.md)).
 How expert homes, slots and the host tier are built is in the design record [MOE-OFFLOAD](MOE-OFFLOAD.md).
+
+Next: [Precision](DTYPES.md), which `--dtype` to use.

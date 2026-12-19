@@ -22,9 +22,9 @@ This page lists what each platform needs, the commands, where the binary lands a
   `ctest --test-dir`, used under [Tests](#after-building-the-tests), needs CTest 3.20 or later.
 - **git**, for the build identifier that `llmx --version` prints, and for the tests' `dead-code` and `docs` components, which in a git checkout read the files git tracks and the new ones it does not ignore.
   Without git, or in a tree that is not a git checkout, the build still works and reports `0.3.0+unknown`, and in a tree that is not a git checkout those two components read the files at the root and under `src`, `tests`, `tools`, `docs`, `cmake`, `docker` and `.github`.
-- **Python 3**, only to run the tests. The suite runs with its standard library,
-  but full raw-block decoder coverage also needs NumPy; without it those checks
-  skip, or fail with `--require-tools`. CI runs Python 3.12 and installs NumPy.
+- **Python 3**, only to run the tests.
+  The suite runs with its standard library, but full raw-block decoder coverage also needs NumPy; without it those checks skip, or fail with `--require-tools`.
+  CI runs Python 3.12 and installs NumPy.
   CTest's compiled-code checks `cuda-sass`, `rocm-isa` and `rocm-isa-loops` run Python scripts too; a build host without Python 3 still configures, builds the tests and lists those three as disabled.
 - **curl 8.4 or later** at run time, only for `llmx pull`, which runs curl as a child process to download models.
   On Windows that is the `curl.exe` in the Windows system directory, and elsewhere the first `curl` on the `PATH`.
@@ -35,7 +35,10 @@ This page lists what each platform needs, the commands, where the binary lands a
 Install Visual Studio 2022 or later, or the Build Tools for Visual Studio, with the **Desktop development with C++** workload.
 Install git, and Python 3 to run the tests.
 
-Both MSVC build routes pass `/bigobj`, since the runtime's one translation unit can hold more sections than the default object format allows; it changes the object file's format, not the code. Both also embed `cmake/windows.manifest` in their executables to opt into Windows long paths. Paths beyond 260 characters also require the Windows `LongPathsEnabled` policy; llmx does not change that system setting. The round-trip test exercises long model/output paths when the policy is enabled and reports that case as skipped otherwise.
+Both MSVC build routes pass `/bigobj`, since the runtime's one translation unit can hold more sections than the default object format allows; it changes the object file's format, not the code.
+Both also embed `cmake/windows.manifest` in their executables to opt into Windows long paths.
+Paths beyond 260 characters also require the Windows `LongPathsEnabled` policy; llmx does not change that system setting.
+The round-trip test exercises long model and output paths when the policy is enabled and reports that case as skipped otherwise.
 
 ### `build.bat`: the CPU backend without CMake
 
@@ -64,7 +67,7 @@ build\Release\llmx.exe --version
 
 CMake picks the newest Visual Studio it knows as the generator.
 That generator holds several configurations in one build directory, so `--config Release` selects the optimized build and the binary lands in `build\Release\`.
-The cross-platform lines in the README also pass `-DCMAKE_BUILD_TYPE=Release`, which this generator ignores with a warning.
+The lines in [Install](INSTALL.md#build-from-source) pass `-DCMAKE_BUILD_TYPE=Release` on every platform, which this generator ignores with a warning.
 A standalone CMake works, and so does the one the workload's **C++ CMake tools for Windows** component installs, which a Developer Command Prompt puts on the `PATH`.
 
 ### The Vulkan backend on Windows
@@ -80,7 +83,7 @@ cmake --build build --config Release --parallel
 build\Release\llmx.exe bench --device vulkan:0
 ```
 
-Without `vulkan/vulkan.h` or `glslc`, configuring stops with `LLMX_HAS_BACKEND_VULKAN needs vulkan/vulkan.h and glslc`.
+Without `vulkan/vulkan.h` or `glslc`, configuring stops with `LLMX_HAS_BACKEND_VULKAN needs vulkan/vulkan.h and glslc: install the Vulkan headers and shaderc, or set VULKAN_SDK`.
 The SDK is needed only to build.
 At run time llmx loads `vulkan-1.dll`, which the GPU driver installs; on a machine without it, `--device vulkan:N` fails with a message and the CPU backend still runs.
 The Windows results in [VULKAN](VULKAN.md) were built with SDK 1.4.357.
@@ -186,10 +189,10 @@ cmake --build build --config Release --parallel
 ./build/llmx bench --device rocm:0
 ```
 
-Without the headers or the compiler, configuring stops with `LLMX_HAS_BACKEND_ROCM needs hip/hip_runtime_api.h and the ROCm clang++: install the ROCm SDK, or set ROCM_PATH`, and on another system with `LLMX_HAS_BACKEND_ROCM is Linux and Windows only`.
-The HIP kernels are compiled at build time to a code object for each architecture in `LLMX_ROCM_ARCHS` and embedded in the binary, with a second build of the 16-bit integer products for gfx906 when the list has it; by default the list holds every AMD architecture from gfx906 (MI50) on, and only gfx906 (AMD MI50) has run them (GPU architectures, below).
+Without the headers or the compiler, configuring stops with `LLMX_HAS_BACKEND_ROCM needs hip/hip_runtime_api.h and the ROCm clang++: install the ROCm SDK, or set ROCM_PATH (HIP_PATH on Windows)`, and on another system with `LLMX_HAS_BACKEND_ROCM is Linux and Windows only`.
+The HIP kernels are compiled at build time to a code object for each architecture in `LLMX_ROCM_ARCHS` and embedded in the binary, with a second build of the 16-bit integer products for gfx906 when the list has it; by default the list holds every AMD architecture from gfx906 (MI50) on, and on Linux only gfx906 (AMD MI50) has run them (GPU architectures, below).
 gfx942 (AMD MI300X) is in the default list so a ROCm build and the release's binaries load on it, but no llmx run on an MI300X is recorded and it is not checked against Hugging Face there ([ROCM](ROCM.md)).
-The ROCm 10 SDK seen in the cloud image keeps its clang++ under `lib/llvm/bin`, and the configure finds it there too.
+The ROCm 10 SDK keeps its clang++ under `lib/llvm/bin`, and the configure finds it there too.
 Nothing links against the HIP runtime: llmx opens `libamdhip64.so` when a ROCm device is first asked for, so a ROCm build still runs on the CPU or a Vulkan device on a machine without ROCm, and `--device rocm:N` there fails with a message.
 The device checks recorded in [STATUS](STATUS.md) ran under ROCm 7.2.1.
 gfx906 is deprecated in ROCm, in maintenance mode since 5.7, and ROCm 10 ships no gfx906 library kernels, but llmx needs none: AMD's own ROCm 7.2.1 and 10.2.0 runtimes run its gfx906 code objects on an MI50 ([ROCM](ROCM.md), ROCm 10).
@@ -223,7 +226,7 @@ The release's `windows-x64-rocm` zip is this build with the Vulkan backend too, 
 
 ### The CUDA backend on Linux
 
-The CUDA backend ([CUDA](CUDA.md)) is in development: it builds and its device-free checks pass, the suite's synthetic dense qwen3 models ran on an RTX 3060 at `--dtype f32` within the HF bounds, and no released model, other dtype or qwen35 model has run on CUDA yet ([STATUS](STATUS.md)).
+The CUDA backend ([CUDA](CUDA.md)) is in development and has no download: dense qwen3 and qwen35 models have run on an RTX 3060 and an RTX 3090 at `--dtype f32`, `f16` and `int8`, and the MoE models and DeepSeek-V4.1's operations on an RTX 3090.
 Install the CUDA toolkit 12.8 or newer, the first with sm_120, under `/usr/local/cuda`, or set `CUDA_PATH` to its root.
 Then:
 
@@ -232,7 +235,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLMX_HAS_BACKEND_CUDA=ON
 cmake --build build --config Release --parallel
 ```
 
-Without `nvcc` or `cuda.h`, configuring stops with `LLMX_HAS_BACKEND_CUDA needs nvcc and cuda.h`, and on another system with `LLMX_HAS_BACKEND_CUDA is Linux only`.
+Without `nvcc` or `cuda.h`, configuring stops with `LLMX_HAS_BACKEND_CUDA needs nvcc and cuda.h: install the CUDA toolkit 12.8 or newer, or set CUDA_PATH`, with an older toolkit with `LLMX_HAS_BACKEND_CUDA needs the CUDA toolkit 12.8 or newer`, and on another system with `LLMX_HAS_BACKEND_CUDA is Linux only`.
 The kernels are compiled at build time to a fatbin with SASS for each compute capability in `LLMX_CUDA_ARCHS` and PTX for later GPUs, and embedded in the binary; by default the list holds every NVIDIA architecture from sm_70 (V100) on, or from sm_75 with CUDA 13, which no longer compiles for sm_70 (GPU architectures, below).
 Nothing links against the driver, the CUDA runtime or a vendor library: llmx opens `libcuda.so.1` when a CUDA device is first asked for, so a CUDA build still runs on the CPU on a machine without the driver, and `--device cuda:N` there says the device is missing.
 
@@ -243,10 +246,10 @@ The defaults cover every architecture from AMD MI50 and NVIDIA V100 on:
 
 | Option | Default | GPUs |
 |---|---|---|
-| `LLMX_ROCM_ARCHS` | `gfx906;gfx908;gfx90a;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201` | MI50 and Radeon VII, MI100, MI210 and MI250, MI300, MI350, RX 6800 to 6950, RX 7900, RX 7700 and 7800, RX 7600, Ryzen AI 300, Ryzen AI Max (Strix Halo), RX 9060, RX 9070 |
+| `LLMX_ROCM_ARCHS` | on Linux `gfx906;gfx908;gfx90a;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201` | MI50 and Radeon VII, MI100, MI210 and MI250, MI300, MI350, RX 6800 to 6950, RX 7900, RX 7700 and 7800, RX 7600, Ryzen AI 300, Ryzen AI Max (Strix Halo), RX 9060, RX 9070 and Radeon AI Pro R9700; on Windows the list of The ROCm backend on Windows, above |
 | `LLMX_CUDA_ARCHS` | `70;75;80;86;89;90;100;120`, without `70` from CUDA 13 | V100, T4 and RTX 20, A100, RTX 30 and A10, RTX 40 and L40, H100 and H200, B200, RTX 50 |
 
-Only gfx906 and sm_86 (RTX 3060 and 3090) have run the kernels; every other architecture is compiled and not yet run.
+Of the ROCm targets, gfx906 has run the kernels on Linux and Windows and gfx1201 (R9700) on Windows; of the CUDA targets, sm_86 (RTX 3060 and 3090) has run them; every other architecture is compiled and not yet run.
 A CUDA build adds PTX for the lowest listed architecture from sm_80 on (the lowest listed when none is), which the driver compiles at load for a later GPU the list does not name, such as sm_103 or sm_121.
 Before sm_80 the int8 tensor-core tiles run as four-way integer dots over the same fragments, with the same sums and more time.
 The 16-bit integer dot build of the ROCm int16 kernels is compiled for gfx906 alone, so it exists only when the list has gfx906.
@@ -328,8 +331,6 @@ cmake --build build --config Release --parallel
 This builds the CPU backend, the configuration CI builds and tests on its `macos-15-intel` runner.
 The Vulkan backend is not supported on macOS: it opens the Vulkan loader only as `vulkan-1.dll` or `libvulkan.so.1`.
 
-The test runner also accepts `--dtype auto|f32|f16|bf16|int8` to send that request to every model command that does not explicitly select its own dtype. Tiny-HF consumers read completed matrix-path witnesses and use the frozen bound of the arithmetic that ran. This is test configuration; the runtime itself receives only CLI flags.
-
 ## Outputs and options
 
 | Route | Binary |
@@ -349,22 +350,30 @@ Other generators that hold several configurations, such as Ninja Multi-Config or
 | `LLMX_CUDA_ARCHS` | every NVIDIA architecture from sm_70 on (sm_75 from CUDA 13) | The NVIDIA compute capabilities the CUDA kernels are compiled for (GPU architectures, above) |
 | `BUILD_TESTING` | `ON` | Builds the native tests and tools and registers the tests with CTest; `OFF` builds only `llmx` and, in a Vulkan, ROCm or CUDA build, the backend libraries it links |
 
-With `BUILD_TESTING` on, every build has `llmx`, the `llmx-*-test` programs behind the CTests and the tools `llmx-split-check`, `llmx-decode-probe` and `llmx-model-logits`, which are not tests and take Vulkan, ROCm and CUDA devices when the build has them; `llmx-prefill-placement-test` is built on Windows only.
+With `BUILD_TESTING` on, every build has `llmx`, the `llmx-*-test` programs behind the CTests and the tools `llmx-cpu-f32-check`, `llmx-split-check`, `llmx-encode-image`, `llmx-decode-probe`, `llmx-shape-bench`, `llmx-route-probe`, `llmx-drafter-pack` and `llmx-model-logits`, which are not tests; those that run a model take Vulkan, ROCm and CUDA devices when the build has them, and `llmx-prefill-placement-test` is built on Windows only.
 The split tool accepts an optional dtype (`auto`, `f16`, `bf16`, `f32` or `int8`) after its cache type and an optional tensor width after the dtype, applying the dtype to both placements and reporting their completed matrix paths.
 `llmx-backends` links every backend library the build has; `llmx` and each test or tool that reaches `backends/devices.hpp` link it, so a device build's tests and tools take the same backends as the binary.
 These targets exist only with `LLMX_HAS_BACKEND_VULKAN=ON`:
 
 - `llmx-vulkan`, the backend library the binary, tests and tools link, and `llmx-vulkan-shaders`, the step that compiles the shaders.
-- `llmx-backend-vulkan-test`, the CTest `backend-vulkan`, and `llmx-vulkan-lifetime-test`, the CTests `vulkan-buffer`, `vulkan-float-controls`, `vulkan-float-controls-device` and `vulkan-lifetime`.
+- `llmx-backend-vulkan-test`, the CTest `backend-vulkan`, and `llmx-vulkan-lifetime-test`, the CTests `vulkan-buffer`, `vulkan-float-controls`, `vulkan-float-controls-device`, `vulkan-lifetime` and `vulkan-scratch`.
 - `llmx-vulkan-quantization-test`, the CTest `vulkan-quantization`, which checks packed activations and Q8 reconstruction at floating-point range boundaries.
+- `llmx-vulkan-index-test`, `llmx-vulkan-sum-test`, `llmx-mxfp4-vulkan-test` and `llmx-iq4-nl-vulkan-test`, the CTests `vulkan-index`, `vulkan-sum`, `mxfp4-vulkan` and `iq4-nl-vulkan`, and a `-vulkan` CTest beside several CPU tests, which runs that test on the first Vulkan device ([TESTS](TESTS.md)).
 - The tools `llmx-multi-device-bench`, `llmx-moe-kernel-bench` and `llmx-vk-handoff`, which are not tests.
 
 These exist only with `LLMX_HAS_BACKEND_ROCM=ON`:
 
 - `llmx-rocm`, the backend library, and `llmx-rocm-kernels`, the step that compiles the HIP kernels.
-- `llmx-rocm-runtime-test`, the CTest `rocm-runtime`, and `llmx-backend-rocm-test`, the CTests `backend-rocm` and `backend-rocm-sixteen`, each reported as skipped without a HIP runtime or a device.
+- `llmx-rocm-runtime-test`, the CTest `rocm-runtime`, and `llmx-backend-rocm-test`, the CTests `backend-rocm`, `backend-rocm-sixteen`, `backend-rocm-queues`, `backend-rocm-ring`, `backend-rocm-scratch` and `backend-rocm-order`, each reported as skipped without a HIP runtime or a device.
+- A `-rocm` CTest beside several CPU tests, which runs that test on the first ROCm device.
+- The CTests `rocm-isa` and, when the list has gfx906, `rocm-isa-loops`, which read the built code objects without a device.
 
-CTest runs the native tests in every configuration, and the Vulkan and ROCm builds add the device tests above.
+These exist only with `LLMX_HAS_BACKEND_CUDA=ON`:
+
+- `llmx-cuda`, the backend library, and `llmx-cuda-kernels`, the step that compiles the kernels.
+- `llmx-cuda-driver-test`, the CTest `cuda-driver`, which needs no device, the CTest `cuda-sass`, which reads the built fatbins, and `llmx-backend-cuda-test`, the CTest `backend-cuda`, reported as skipped without a driver or a device.
+
+CTest runs the native tests in every configuration, and the Vulkan, ROCm and CUDA builds add the device tests above.
 
 ### The build identifier
 
@@ -408,9 +417,15 @@ python3 tests/run_tests.py --exe build/llmx --no-perf-floor
 
 - `--no-perf-floor` reports the `perf` component's timings without enforcing its floors, which were set on the development workstation; CI passes it too.
 - `--device vulkan:0` or `--device rocm:0` selects that device for model commands; the `threads` component explicitly checks CPU workers and `split` explicitly names its CPU backends (AGENTS.md, Configuration).
+- `--dtype auto|f32|f16|bf16|int8` sends that dtype to every model command that does not select its own; the HF checks read which matrix paths ran and hold them to the bound of the arithmetic that ran.
 - `--only baseline` runs just the named components, comma separated for several.
 - Real-model checks skip when their models are absent; `tools/fetch_test_models.py` downloads the pinned models they use, and `--require-baseline` makes a missing one fail the suite.
 - `raw-blocks` checks the spec decoders' numpy form only where numpy is installed and otherwise skips those checks; `--require-tools`, which CI passes, makes that a failure.
-- In a Vulkan build without a usable device, CTest reports `backend-vulkan`, `vulkan-lifetime`, `vulkan-float-controls-device` and `vulkan-quantization` as skipped. `vulkan-float-controls` runs without a device. With a usable device, `vulkan-float-controls-device` submits the intercepted shader words to real `vkCreateShaderModule` and destroys each module; it does not create pipelines or execute shaders.
+- In a Vulkan build without a usable device, CTest reports `backend-vulkan`, `vulkan-lifetime`, `vulkan-float-controls-device` and `vulkan-quantization` as skipped.
+  `vulkan-float-controls` runs without a device.
+  With a usable device, `vulkan-float-controls-device` submits the intercepted shader words to real `vkCreateShaderModule` and destroys each module; it does not create pipelines or execute shaders.
 
-The `mxfp4` CTest covers CPU MXFP4; the Python component checks the selected device. A Vulkan build also provides `mxfp4-vulkan`, a focused native test of its F32/BF16 and F16 row/tile paths; it reports a skip when no compatible device is available. CMake also builds `llmx-cpu-f32-check`, the independent HF test control; the suite requires it with `--require-tools`. A selected device without MXFP4 kernels is an explicit skip unless `--require-device-types MXFP4` makes support mandatory.
+The `mxfp4` CTest covers CPU MXFP4; the Python component checks the selected device.
+A Vulkan build also provides `mxfp4-vulkan`, a focused native test of its F32/BF16 and F16 row/tile paths; it reports a skip when no compatible device is available.
+CMake also builds `llmx-cpu-f32-check`, the independent HF test control; the suite requires it with `--require-tools`.
+A selected device without MXFP4 kernels is an explicit skip unless `--require-device-types MXFP4` makes support mandatory.

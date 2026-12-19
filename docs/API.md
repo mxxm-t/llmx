@@ -1,7 +1,6 @@
 # The HTTP API of `llmx serve`
 
-This page is the reference for the routes `llmx serve` answers: the fields each takes, its replies and its errors.
-Every fact here is read from `src/server/api.hpp` (routes, fields, replies), `src/server/http.hpp` (limits), `src/server/auth.hpp` (keys) and `src/server/scheduler.hpp` (the size of a request).
+This page is the reference for the routes `llmx serve` answers: the fields each takes, its replies, its errors and its limits.
 Starting the server and its flags are in [CLI](CLI.md) (`llmx serve`); why it behaves as it does, how it schedules and what it caches, is in [SERVER](SERVER.md).
 
 ## Routes
@@ -19,6 +18,9 @@ Starting the server and its flags are in [CLI](CLI.md) (`llmx serve`); why it be
 | `POST /v1/completions` | a prompt text | the OpenAI text completion |
 
 The last two are the compatible routes, the first two the native ones.
+The compatible routes speak the shape the OpenAI clients speak, so a UI, an SDK or a script written for any such server connects unchanged: it lists `/v1/models`, sends the `id` it finds there as the model and streams `/v1/chat/completions`.
+The native routes carry what that shape cannot: token ids and the `eos` finish.
+
 Every connection carries one request and is closed after its reply (`Connection: close`).
 A request body is one JSON object; `Content-Type: application/json` is required under `--no-auth` (Authentication, below).
 Any other path is answered 404 `no such route`, and a path asked with a method it does not take is answered 405 with an `Allow` header naming the one it takes.
@@ -53,9 +55,13 @@ A value outside its range is refused with 400, naming the field and the range; t
 | `n` | integer | 1 | only 1 | compatible |
 
 The compatible routes take the standard names beside llmx's own (`top_k`, `min_p`, `penalty`, `seed`, `ignore_eos`).
-A request that sends no sampling field samples with llmx's defaults, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95.
+A request that sends no sampling field samples with llmx's defaults, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95 where the API's `top_p` is 1 and it has no `top_k`, so such a request samples more conservatively than the API would.
 Send `temperature`, `top_p` and `"top_k": 0` to sample the full distribution.
-`max_tokens` rules: a native request with a value below 1 is refused with 400 (`server: max_tokens must be positive`); a compatible request that leaves it out, or sends -1, is uncapped and runs to the end of text or to what the request may hold (Limits, below).
+`max_tokens` rules: a native request with a value below 1 is refused with 400 (`server: max_tokens must be positive`); a compatible request that leaves it out, or sends -1, is uncapped and runs to the end of text or to what the request may hold (Uncapped replies, below).
+
+`presence_penalty` and `frequency_penalty` are the compatible APIs' additive penalties and `penalty` is llmx's multiplicative one, and they combine in the order `--presence-penalty` gives.
+`ignore_eos` makes a reply end only at its limit: the end-of-text token is taken out of every draw, greedy included, so the reply runs to `max_tokens`, or uncapped to what the request may hold, unless a stop text ends it first.
+The token does not exist for the draw: the penalty cannot bring it back, and `top_k` and `top_p` count only the other tokens; a request gives the ids `generate --ignore-eos` gives with the same settings.
 Each setting's meaning is in [CLI](CLI.md) (`llmx serve`, and `generate`'s flags of the same names).
 
 ## Messages and templates
@@ -66,15 +72,21 @@ Each setting's meaning is in [CLI](CLI.md) (`llmx serve`, and `generate`'s flags
 |---|---|---|
 | `messages` | non-empty array | each `{"role": string, "content", ...}` |
 | `messages[].role` | string | `developer` is rendered as `system` |
-| `messages[].content` | string, or array of parts | a part is `{"type": "text", "text": string}` or `{"type": "image_url", "image_url": {"url": string, "detail": "auto"}}`; null or absent only in an assistant message that carries `tool_calls` |
-| `messages[].reasoning_content` | string or null | an assistant message's reasoning, taken as sent; where absent or null it is split from the content as `chat` splits its own replies |
-| `messages[].tool_calls` | array | assistant messages only: `[{"id", "type": "function", "function": {"name", "arguments"}}]`; `arguments` is JSON text, an object in it reaching the template as an object |
-| `messages[].tool_call_id`, `messages[].name` | string | a tool result's call id and name |
-| `chat_template_kwargs` | object | booleans, numbers, strings or null, set as template variables; a whole number is an int and another a float, and a whole number of 2^53 or more is refused; `messages`, `tools`, `documents`, `add_generation_prompt`, `bos_token` and `eos_token` are refused |
+| `messages[].content` | string, or array of parts | a part is `{"type": "text", "text": string}` or `{"type": "image_url", "image_url": {"url": string, "detail": "auto"}}`; null or absent only in an assistant message that carries `tool_calls`, which renders as an empty content beside its calls |
+| `messages[].reasoning_content` | string or null | an assistant message's reasoning, taken as sent; where absent or null, as the text below the table says |
+| `messages[].tool_calls` | array | assistant messages only: `[{"id", "type": "function", "function": {"name", "arguments"}}]`; `arguments` is JSON text, an object in it reaching the template as an object, as the newer Qwen templates need, and any other text as itself |
+| `messages[].tool_call_id`, `messages[].name` | string | the call id a tool result answers, and any message's name |
+| `chat_template_kwargs` | object | booleans, numbers, strings or null, set as template variables as transformers passes them; a whole number is an int and another a float, and a whole number of 2^53 or more is refused; `messages`, `tools`, `documents`, `add_generation_prompt`, `bos_token` and `eos_token`, which the render sets itself, are refused |
 | `reasoning_effort` | string | sets the template variable of that name; refused where the template reads none, and where `chat_template_kwargs` gives another value; the template refuses a value it does not take |
 | `tools`, `tool_choice`, `parallel_tool_calls` | | Tool calls, below |
 
-A conversation the template raises on is refused with 400 and the template's message.
+An assistant message without `reasoning_content`, or with null, is kept as `chat` keeps its own replies: under a template that reads `reasoning_content` and does not split a reply at `</think>` itself, such as the Qwen 3.8 ones, the text after its last `</think>` becomes the content and the reasoning before it `reasoning_content`, and under every other template it is rendered whole, as sent.
+So a conversation renders as it does in `chat`, and a model sees earlier reasoning as its template expects it whether a client sends it inline or in `reasoning_content`.
+A conversation after tool calls is answered rather than refused; a call in another form, `tool_calls` on another role, and a `tool_call_id` or `name` that is not a string are refused with 400.
+`{"enable_thinking": false}` in `chat_template_kwargs` makes the Qwen templates close the `<think>` in the prompt, so the model answers without reasoning.
+For `reasoning_effort` the Qwen 3.8 templates take `xhigh` (their default), `medium` and `low`; the Qwen4 template takes `xhigh`, `high` (its default), `low` and `off` and refuses any other value, `medium` among them, as it does in HF.
+
+A conversation the template raises on, such as one without a user message for the Qwen 3.5 templates, is refused with 400 and the template's message.
 A model whose template the renderer refuses stops `serve` before it serves.
 `/v1/generate` and `/v1/completions` take `prompt` instead: a non-empty string, which `/v1/completions` also takes as an array of exactly one string; several prompts are refused.
 On a model that reads images, a text that holds the template's image placeholder is refused, since only an image part gives one.
@@ -116,14 +128,15 @@ Both run on the connection's thread without the scheduler, so they answer while 
 | `/v1/tokenize` | `{"text": string}`, or `{"messages": [...]}` with the template fields and, where the server has `--mmproj`, images | `{"tokens": [ids], "count": n}` |
 | `/v1/detokenize` | `{"tokens": [ids]}`, each a whole number from 0 to the vocabulary size less one | `{"text": string}` |
 
-`text` is tokenized as it is, with no template, and the text of a special token reads as that token.
-`messages` are rendered as `/v1/chat` renders them, so the ids are what a chat request reads.
+`text` gives the ids `llmx tokenize` prints, the ids a prompt of that text reads: no chat template is applied, and the text of a special token such as `<|im_start|>` reads as that token.
+`messages` are rendered as `/v1/chat` renders them, the assistant's header included and an assistant message's `reasoning_content` read as the chat routes read it, so the ids are what a chat request with those messages reads, and a conversation the template raises on is refused with 400 as there.
 Each image is counted by the rows its size gives and is not encoded.
 
-`add_special` is not read.
+No start or end token is added, since no route adds one to a prompt, so `add_special`, which clients of other servers send true to count one, is not read.
 A text past what a request may hold is counted, not refused.
-400 for: a body that is not a JSON object; `text` that is not a string; `text` with `messages`, or neither; a text the tokenizer cannot encode; a token id that is not in the vocabulary.
-Each byte of a detokenized text that starts no UTF-8 character is replaced by U+FFFD, as in a reply.
+`/v1/detokenize` gives the text `llmx detokenize` prints, each byte that starts no UTF-8 character replaced by U+FFFD as in a reply, so the `ids` of a whole reply give back its `text`.
+400 for: a body that is not a JSON object; `text` that is not a string; `text` with `messages`, or neither; a text the tokenizer cannot encode, as the generating routes refuse it; a token id that is not a whole number within the vocabulary.
+413 for a body past 64 MiB; both routes answer errors in the native shape.
 
 ```sh
 curl -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{"text":"The capital of France is"}' http://127.0.0.1:8080/v1/tokenize
@@ -131,20 +144,14 @@ curl -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{"t
 
 ## `GET /v1/health` and `GET /v1/live`
 
-`/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start too.
+`/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start too, for a liveness probe that must not wait.
 `/v1/health` needs a key and reads the scheduler's counters under its lock, so a reply may wait up to the time of one stage; poll it with a longer timeout.
-Its groups (`server`, `startup`, `topology`, `experts`, `precision`, `rope`, `requests`, `work`, `reuse`, `pressure`, `reread`, `drafting`, `passes`, `service`, and `timing` under `--timing`) give what is true now (`now`) beside what has counted since the start (`since_start`).
-Every field is described in (The health reply in full, below) and [SERVER](SERVER.md) (The grouped `/v1/health`).
-`server.request_tokens` is what one request may hold and `server.context_tokens` the model file's context.
-While the server loads its model, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object, and every route but `/v1/live` answers 503 `the server is starting`.
+The server listens before it loads its model: while it starts, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object of the phases it has reached, their seconds and the weights' bytes read, `/v1/live` answers 200 and every other route 503 `the server is starting`; once it serves, `startup` stays with every phase done.
+Its groups (`server`, `startup`, `topology`, `experts`, `precision`, `rope`, `requests`, `work`, `reuse`, `pressure`, `reread`, `drafting`, `passes`, `service`, and `timing` under `--timing`) put what is true now under `now` and counters that rise from zero at start under `since_start`, which leave out the start's own warm-up, with the unit in the name (`_bytes`, `_tokens`, `_ms`, `_s`).
+A server without a disk tier or a drafter still prints the fields, as zeros, `false` and an empty list.
+Every field is described with the reply in full (The health reply in full, below).
 
 ### The health reply in full
-
-`GET /v1/live` answers `{"status": "ok"}` from the HTTP layer without asking the scheduler, for a liveness probe that must not wait.
-`GET /v1/health` reads the scheduler's counters, which takes its lock, so a reply can wait up to the time of a stage; poll it with a timeout longer than that.
-The server listens before it loads its model: while it starts, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object of the phases it has reached, their seconds and the weights' bytes read, `/v1/live` answers 200 and every other route 503; once it serves, `startup` stays with every phase done.
-Its groups put what is true now under `now` and counters that rise from zero at start under `since_start`, which leave out the start's own warm-up ([SERVER](SERVER.md#warm-up)), with the unit in the name (`_bytes`, `_tokens`, `_ms`, `_s`).
-A server without a disk tier or a drafter still prints the fields, as zeros, `false` and an empty list.
 
 A real reply, from `llmx serve Qwen3-0.6B-Q8_0.gguf --no-auth --threads 4 --host-cache-bytes 1g --disk-cache-bytes 4g --disk-cache-dir C:\llmx-kv --disk-cache-floor 1g --drafter lookup` after two chat turns, the second starting from the first's 384 cached tokens (AMD Ryzen 7 5800X, llmx 0.3.0, 2026-12-14).
 Only the `topology.layers` and `service.stages[].recent` lists are cut, to their first entries, where `...` stands.
@@ -186,9 +193,9 @@ Only the `topology.layers` and `service.stages[].recent` lists are cut, to their
 | `server.load_mode` | name | fixed | The load mode asked for (`--load-mode`): `auto`, `mapped` or `direct` | |
 | `server.request_tokens` | tokens | fixed | What one request may hold, also `/v1/models`' `context_length`: the smallest of `--ctx-size`, the model's context and the pool | |
 | `precision` | | fixed | The activation precision requested and the one each device runs, with `how` it runs (`native`, `emulated` or `fallback`) | a device shows `fallback` |
-| `rope` | factor, tokens | fixed | The rope the model runs (CLI.md, Rope scaling): `type` `none` or `yarn`, under YaRN its `factor`, `original` length, `attention_factor`, `beta_fast` and `beta_slow`; the model `context`, whether `--yarn` `forced` it away from what the file `declared`, and the `requested` factor and original length, null without `--yarn` | `forced` is true and you did not mean to force it |
+| `rope` | factor, tokens | fixed | The rope the model runs ([CLI](CLI.md), Rope scaling): `type` `none` or `yarn`, under YaRN its `factor`, `original` length, `attention_factor`, `beta_fast` and `beta_slow`; the model `context`, whether `--yarn` `forced` it away from what the file `declared`, and the `requested` factor and original length, null without `--yarn` | `forced` is true and you did not mean to force it |
 | `topology` | indices, layer ranges, bytes | fixed | The realized `mode` (`single`, `layer`, `tensor`, `staged_tensor`), `tensor_width`, `mixed_roles`, backend `devices`, mixer `stages`, `embedding_members`, `head_members` and per-layer mixer, feed-forward and eligible expert-stream groups. `lookups` lists each lookup table's `layer`, `rows`, `row_bytes`, logical `bytes`, weight `type`, `storage` (`device`, `host` or `file`) and backend `members`. Layer ranges are half-open and device indices refer to this model's backend list. File storage does not report resident host memory. | the actual placement differs from the intended layout |
-| `experts` | counts, bytes, ms | placement fixed, `since_start` counters | Where a mixture-of-experts model's experts are (`mode` `device`, `host`, `cache` or `homes`), each device's slots against its experts, and the picks, copies and bytes of prompt and decode rows; null for other models ([SERVER](SERVER.md), Protocol) |
+| `experts` | counts, bytes, ms | placement fixed, `since_start` counters | Where a mixture-of-experts model's experts are (`mode` `device`, `host`, `cache` or `homes`), each device's slots against its experts, and the picks, copies and bytes of prompt and decode rows; null for other models |
 | `requests.now.active` | requests | now | Requests running in passes | it sits at `requests.limits.active` |
 | `requests.now.queued` | requests | now | Requests waiting for a place | it stays above 0, or reaches `requests.limits.queued`, where new requests get a 503 |
 | `requests.now.paused` | requests | now | Requests paused for want of KV room, waiting to resume; not counted in `queued` | above 0 for long |
@@ -234,7 +241,9 @@ Only the `topology.layers` and `service.stages[].recent` lists are cut, to their
 | `reuse.disk.since_start.room_waits`, `.room_wait_timeouts` | admissions | since start | Requests that waited before admission for a history the host tier cannot hold to be whole on disk before taking its room, or for room to restore a copy from host memory, and those whose wait reached its bound (15 s, or for a write the time waited and its remaining time at its measured rate, 1.5 times and 2 s more, never past recomputing) and went on | `room_wait_timeouts` above 0: rows were lost or computed again, said in the log |
 | `reuse.disk.since_start.room_wait_ms`, `.room_wait_longest_ms` | milliseconds | since start | The time those requests waited, in all and the longest | |
 | `reuse.boundaries.now.entries`, `.since_start.hits` | states, requests | now, since start | Message boundaries' states held in host memory, and requests that forked one | |
-| `reuse.restore.since_start.reads`, `.promotions`, `.copies` | reads, promotions | since start | Each read from disk done and each promotion from host memory once, and the promotions whose copies were seen retired (docs/SERVER.md, What a restore cost) | |
+| `reuse.misses.since_start`, `.last` | turns | since start | First admissions of a prompt of 4096 tokens or more that reused under half of it, each also said once in the log; `last` gives the latest one's `prompt` and `reused` tokens, the tokens the closest history held in memory `agreed` with it (files on disk are not compared), what held the reuse below that as `limit` (`tokens`: the history differs there; `classes`: its rows were computed in other row classes; `state`: on a model that keeps a recurrent state, the furthest state kept within the agreement; `room`: rows the turn could have forked were given up for room or out of reach) and the token it is `at`, and on the chat routes the `message` the difference falls in (counted from 1), of `messages`, with its `role`, null where the end tokens do not number the messages; `last` is null before the first | |
+| `reuse.scans.since_start` | histories | since start | Kept histories the cache compared with a request token by token to find what it can reuse; the others it compares by their blocks' hashes or by a length already found, so it grows by about two a round while a request waits for room | |
+| `reuse.restore.since_start.reads`, `.promotions`, `.copies` | reads, promotions | since start | Each read from disk done and each promotion from host memory once, and the promotions whose copies were seen retired | |
 | `reuse.restore.since_start.from_host`, `.from_disk`, `.timeouts` | requests | since start | Restores requests completed from a host copy and from one read back from disk, and waits for a read that reached their bound | rising timeouts: reads slower than recomputing |
 | `reuse.restore.since_start.read_ms`, `.slabs_ms`, `.hold_ms`, `.enqueue_ms`, `.copies_ms` and each `_largest_ms` | milliseconds | since start | A read's latency from the store's call until the scheduler took it, its slabs taken, a promotion's wait for the recorders, its copies' enqueue, and its copies until seen retired, in all and the largest; overlapping parts, not a sum | |
 | `pressure.since_start.pauses` | pauses | since start | Times a request was paused to give blocks to another | rising: the pool is small for the load (`--kv-tokens`, `--max-seqs`) |
@@ -247,7 +256,7 @@ Only the `topology.layers` and `service.stages[].recent` lists are cut, to their
 | `reread.now.jobs`, `.rows_left` | jobs, rows | now | Read-again jobs running or waiting to start, and the ids they have yet to read | |
 | `reread.since_start.jobs`, `.rows`, `.cancelled` | jobs, rows, jobs | since start | Background jobs that read a reply again so the next turn finds it kept, the rows they read, and the jobs that gave way to a request at a pass boundary | |
 | `reread.since_start.rows_released` | rows | since start | Rows jobs had read and released as they gave way to a request, where no donor could be kept of them (a job giving way keeps its rows as a donor) | rising with `reuse.moves.since_start.job_lost`: conversations are losing what was read ahead for them |
-| `reuse.moves.since_start.<kind>` | moves | since start | The cache's moves between the device, host memory and disk, one field a kind ([SERVER](SERVER.md), The cache's moves) | `job_lost`, `consumed_lost`, `host_lost`, `boundary_lost`, `not_to_host`, `read_refused` or `read_failed` rising: histories are being computed again |
+| `reuse.moves.since_start.<kind>` | moves | since start | The cache's moves between the device, host memory and disk, one field a kind | `job_lost`, `consumed_lost`, `host_lost`, `boundary_lost`, `not_to_host`, `read_refused` or `read_failed` rising: histories are being computed again |
 | `reread.since_start.handed` | jobs | since start | Jobs whose rows a request of the same conversation took over when it arrived while the job was reading | |
 | `drafting.sources` | list | - | The `--drafter` sources in the order tried, as the flag spells them; empty without a drafter | - |
 | `drafting.since_start.drafted`, `.kept` | tokens | since start | Drafted tokens that verifies fed, and the ones they kept; `by_position` has the same by draft position, from 1 | `kept` far below `drafted` |
@@ -258,22 +267,22 @@ Only the `topology.layers` and `service.stages[].recent` lists are cut, to their
 | `passes.sampling_threads` | threads | fixed | Threads that sample beside the scheduler's | |
 | `passes.since_start.prompt` | passes | since start | The passes that carried a request's prompt rows | |
 | `passes.since_start.continued` | passes | since start | On a pipelined split, the prompt passes formed while the same prompt's pass before them was still in flight, past the first stage, so the prompt's slices run on several stages at once | 0 on a split while prompts are read: each slice waits for the one before it to leave every stage |
-| `passes.since_start.rule_replies`, `.rule_chunks`, `.rule_mixed` | passes | since start | Formed while replies and a client's prompt both waited ([SERVER](SERVER.md), The service rule): of replies alone, of one prompt's chunk alone, and of both or two prompts, which on a split the rule never forms | `rule_chunks` 0 while a prompt waits beside replies: the prompt is not being read |
+| `passes.since_start.rule_replies`, `.rule_chunks`, `.rule_mixed` | passes | since start | Formed while replies and a client's prompt both waited: of replies alone, of one prompt's chunk alone, and of both or two prompts, which on a split the rule never forms | `rule_chunks` 0 while a prompt waits beside replies: the prompt is not being read |
 | `passes.since_start.rule_jobs` | passes | since start | Passes of a job's rows alone (a reply or a turn read again), which form only while no reply decodes and no client prompt is read | rising while a reply streams slowly would mean a job is taking its passes |
 | `passes.since_start.holds` | count | since start | Times the scheduler's thread stopped every stage's recorder to work on their devices itself: abandoning passes, a stop, and the work outside a pass that has not yet moved to the stages' threads | rising while replies draft steadily: the reply path still stops the recorders |
 | `passes.since_start.stage_waits` | count | since start | Times the scheduler's thread waited for work it had queued on a stage's thread or for a device's work to retire: a history's rerun or restore settling before another call on it, a copy to host memory read or released before it has retired, and the disk tier's reads, writes and proofs waiting for their copies | rising while replies draft steadily |
 | `passes.since_start.lookups_kept`, `.lookups_restarted`, `.lookups_late` | count | since start | Lookup layers' row reads (an Engram table, a per-layer embedding) read from the file, one a layer a pass, as the layer's stage began: the read begun as the pass was formed `kept`, begun again because the stage's ids differed, or begun only at the stage where none was begun early | `lookups_restarted` or `lookups_late` above zero means a stage waited for rows it could have had read ahead |
-| `passes.since_start.paces`, `.idle_paces` | count | since start | Times a stage recording a prompt's chunk in layer groups beside replies paced its next group ([SERVER](SERVER.md), The service rule), and those that found every group it had queued already retired, its devices idle while the host recorded | `idle_paces` a large part of `paces` means the stage's devices run dry between groups |
-| `passes.since_start.queued_groups.mean`, `.max` | groups | since start | The layer groups those paces kept queued on the stage's devices, on average and at most: enough device time to cover the host's recording of a replies' stage and one group more, at least two and never past the reply's wait at the stage that the service rule priced ([SERVER](SERVER.md), The service rule) | A mean near `max` with replies stepping slowly means the wait caps the queue; a mean of two means the recording fits within two groups |
+| `passes.since_start.paces`, `.idle_paces` | count | since start | Times a stage recording a prompt's chunk in layer groups beside replies paced its next group, and those that found every group it had queued already retired, its devices idle while the host recorded | `idle_paces` a large part of `paces` means the stage's devices run dry between groups |
+| `passes.since_start.queued_groups.mean`, `.max` | groups | since start | The layer groups those paces kept queued on the stage's devices, on average and at most: enough device time to cover the host's recording of a replies' stage and one group more, at least two and never past the reply's wait at the stage that the service rule priced | A mean near `max` with replies stepping slowly means the wait caps the queue; a mean of two means the recording fits within two groups |
 | `passes.since_start.urgent_taken`, `.urgent_refused` | count | since start | Replies' passes recorded between two groups of a paced chunk's stage, and the times a replies' pass found a stage recording a chunk and could not go between its groups (its pass not in the replies' scratch, the chunk not paced, or another replies' pass already posted), so it waited for a later round | `urgent_refused` rising with `urgent_taken` near zero means replies wait whole chunk stages |
-| `passes.since_start.argmax_rows`, `.argmax_ids`, `.argmax_reads` | rows | since start | Rows drawn as their argmax alone (greedy, no penalty, no log-probabilities, `ignore_eos` allowed), those of them drawn from the id the output device found, and those read back whole because that id was the end token `ignore_eos` masks or the row's largest logit was not finite ([SERVER](SERVER.md), Device argmax) | `argmax_ids` below `argmax_rows` on a GPU: passes that kept their rows on the host |
-| `passes.since_start.fed` | passes | since start | Decode passes whose ids the pass before gave on the device ([SERVER](SERVER.md), Fed decode) | 0 on a layer split, with drafts or with `--passes` given |
-| `service.stages[].since_start` | passes, milliseconds | since start | Per stage, every pass's stage time as its devices ran it ([SERVER](SERVER.md), The price table): `passes`, those the price table `predicted` and those of them `over_prediction`, `measured_ms`, `predicted_ms` and `error_ms` (the predicted passes' absolute error) in all, and `longest_ms`, the longest stage time, the longest a pass behind it waited; the time split as `recording_ms` (the host recording the stage, a stage's thread or the scheduler's), of it `lookup_wait_ms` (waits for a lookup table's rows) and `sum_wait_ms` (the host in tensor-group sums), and `after_recording_ms` (the devices' time once recording ended), so the rest of `recording_ms` is the host's own work and its waits for a stage's input | `error_ms` far above a few percent of `predicted_ms`: the prices do not hold for the load |
+| `passes.since_start.argmax_rows`, `.argmax_ids`, `.argmax_reads` | rows | since start | Rows drawn as their argmax alone (greedy, no penalty, no log-probabilities, `ignore_eos` allowed), those of them drawn from the id the output device found, and those read back whole because that id was the end token `ignore_eos` masks or the row's largest logit was not finite | `argmax_ids` below `argmax_rows` on a GPU: passes that kept their rows on the host |
+| `passes.since_start.fed` | passes | since start | Decode passes whose ids the pass before gave on the device | 0 on a layer split, with drafts or with `--passes` given |
+| `service.stages[].since_start` | passes, milliseconds | since start | Per stage, every pass's stage time as its devices ran it: `passes`, those the price table `predicted` and those of them `over_prediction`, `measured_ms`, `predicted_ms` and `error_ms` (the predicted passes' absolute error) in all, and `longest_ms`, the longest stage time, the longest a pass behind it waited; the time split as `recording_ms` (the host recording the stage, a stage's thread or the scheduler's), of it `lookup_wait_ms` (waits for a lookup table's rows) and `sum_wait_ms` (the host in tensor-group sums), and `after_recording_ms` (the devices' time once recording ended), so the rest of `recording_ms` is the host's own work and its waits for a stage's input | `error_ms` far above a few percent of `predicted_ms`: the prices do not hold for the load |
 | `service.stages[].recent[]` | | the last 8 | Each of the stage's last passes: `pass` (its formation order), `measured_ms`, `predicted_ms` (0 where not priced), `decode_rows` and `decode_band`, `verify` where the pass verified drafts, and `chunks` (each prompt slice's row `class`, depth `band` and `rows`) | |
 | `service.stages[].prices.decode[]`, `.chunks[]` | rows, milliseconds | since start | The stage's price table: per depth `band` (and for slices per row `class`, named by the least `extent` seen of it), `verify` on the bands of passes that verified drafts, the `rows` measured with each one's forgetting mean `ms` (a decode cell's 0 until its second measure), `last_ms` and `samples` | |
 | `service.rows.since_start` | rows | since start | Rows the passes formed carried: `decode` tokens, the `drafts` verifies fed, `recomputed` generated tokens of resumes, `prompt` rows, `reread` rows of jobs, and `prompt_by_band`, the prompt and job rows by depth band (band 0 below 4096 tokens of history, then one band a doubling) | |
 | `service.requests.queue_wait_ms`, `.first_token_ms`, `.inter_token_ms` | milliseconds | since start, the last 1024 | Requests' waits for admission and times from receipt to their first token, and the gaps between their tokens (a step's gap spread over the tokens it published): `count` since start and `p50`, `p95`, `p99` and `max` over the last 1024 | `first_token_ms.p99` or `inter_token_ms.p99` rising |
-| `service.objective` | tokens a second, milliseconds, passes | the last, since start | The reply objective while prompt work waits ([SERVER](SERVER.md), The service rule): `reply_tokens_per_s`, `max_step_gap_ms`, the `gap_ms` last chosen, and `since_start.met` and `.unmet`, the passes formed while replies and prompt work both waited, by whether the replies' pass left a chunk room, and `.capped`, those whose gap the step gap's maximum bound | `unmet` rising: the replies alone cannot reach the objective, and prompts read only a chunk each wait bound |
+| `service.objective` | tokens a second, milliseconds, passes | the last, since start | The reply objective while prompt work waits: `reply_tokens_per_s`, `max_step_gap_ms`, the `gap_ms` last chosen, and `since_start.met` and `.unmet`, the passes formed while replies and prompt work both waited, by whether the replies' pass left a chunk room, and `.capped`, those whose gap the step gap's maximum bound | `unmet` rising: the replies alone cannot reach the objective, and prompts read only a chunk each wait bound |
 | `timing` | milliseconds | since start | With `--timing` only: the means of the rounds' parts, `stage_idle_share` (a fraction of the span for each stage) and `device_bound_rows_per_s` | |
 
 The aggregate `work.since_start` counters are available without `--timing` and advance while requests are still running.
@@ -332,10 +341,25 @@ Whole reply, status 200 (chat completions; completions has `"object": "text_comp
 | `choices[0].logprobs` | only when asked: Log-probabilities, below |
 | `usage` | `{"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details": {"cached_tokens"}}`; a stop text's tokens count |
 | `context` | Context object, below |
-| `timings` | `cache_n`, `prompt_n`, `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_second`, `queued_ms`, `prepared_ms`, `steps`, `verifies`, `drafted`, `kept`, `pass_ms` |
+| `timings` | the speed fields clients display: `prompt_n` and `cache_n`, the prompt tokens prefilled and reused (`cache_n` is also `usage.prompt_tokens_details.cached_tokens`), `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_second`, `queued_ms`, and `prepared_ms`, the time from reading the request to its submission (the chat template's render, the tokenizer and a cut under `--context-overflow shift`); then the request's passes: `steps` without drafts, `verifies` with the drafts they fed and kept (`drafted`, `kept`), and `pass_ms`, the mean time between its passes after the first token |
 
-A stop text is left out of the reply's text and of a stream; the tokens that wrote it stay in `usage`, the log-probabilities and `text_offset`.
-`reasoning_content` is the text up to the first `</think>` where the template left the reply inside an open `<think>` or the reply opened one, and a reply cut off while it reasons is all `reasoning_content`.
+Each finished request also logs one line on stderr, whose time to first token counts from the request's reading, with its parts preparing and queued given before it, and which gives the same passes after its rate.
+A stop text ends the reply and is left out of the reply's text and of a stream; the tokens that wrote it stay in `usage`, the log-probabilities and `text_offset`.
+
+`/v1/chat/completions` gives a reply's reasoning apart from its answer: where the template leaves the reply inside an open `<think>`, as the Qwen 3.5 templates do, or the reply opens one itself, as Qwen3's do, the text up to the first `</think>` is `reasoning_content` and the rest `content`, whole and in each streamed delta.
+A reply cut off while it reasons is all `reasoning_content`, and one that opens no `<think>` is all `content`, as written.
+While idle the server reads such a reply again for the next turn as its client sends it back: with its `reasoning_content` unless the conversation's assistant turns all came back without one, so under a template that renders earlier reasoning, as the Qwen 3.8 one does, a client that leaves the reasoning out reads its first reply's content again once.
+
+### Uncapped replies
+
+An uncapped request (Sampling fields, above) reserves its prompt and grows its reservation as it generates, so uncapped requests run side by side.
+When the KV pool runs out, cached prefixes are dropped first, then uncapped requests admitted after the one that must grow are paused, the latest first.
+Each resumes from its history once there is room, taking its cache back whole if nothing needed it meanwhile and otherwise recomputing what it lost the way it was first computed, so its reply is the one it gives never paused.
+
+Room goes by first admission: a request that still cannot grow waits a pass with its cache as it is rather than pausing itself.
+Paused requests resume oldest first and do not count against `--max-queue`, and new requests are admitted once none paused for another's growth is left.
+Uncapped requests that share the last room in turns stand in one line with the queue, so a new request is admitted at the next change of turn if it fits.
+A capped request reserves its whole reach up front and is never paused.
 
 ## Streaming
 
@@ -349,6 +373,8 @@ On the compatible routes the events are:
 | last chunk | `delta` `{}`, `finish_reason`, and `timings` |
 | usage chunk | with `stream_options.include_usage`: `choices: []`, `usage` and `context` |
 | `data: [DONE]` | the end |
+
+A stop text is held back: the end of the text so far that could still become a stop text waits until the next token shows whether it does, so a stream lags by at most the stop text's length and the text sent is never taken back.
 
 A stream whose pass fails ends with one `data:` event of the error in the route's shape, without `[DONE]`.
 The native stream is described with `/v1/generate`.
@@ -369,6 +395,8 @@ Each value is the log-softmax of the model's logits at that position, before the
 On the compatible routes a value below -9999, and minus infinity, is written -9999.
 A token that splits a character is written `bytes:\xe2\x80`.
 A streamed chunk carries its own token's.
+Every value is written as the shortest decimal that reads back as the same 32-bit float.
+The values cost a pass over the vocabulary per token, so they are computed only for a request that asks, and a reply that does not ask is unchanged.
 
 ## Tool calls
 
@@ -378,22 +406,26 @@ A streamed chunk carries its own token's.
 
 On chat completions the calls come as `message.tool_calls` (`[{"id": "call_...", "type": "function", "function": {"name", "arguments"}}]`, `arguments` JSON text) with `finish_reason` `tool_calls`; a stream gives `delta.tool_calls` pieces, a call's first with `index`, `id`, `type` and name, the later with `index` and more of `arguments`.
 The calls are read in the format the template writes; a block that does not open as a call stays in the content.
-Refused with 400: `tool_choice` `"required"`, one naming a function, or any value but `"auto"` and `"none"`; `parallel_tool_calls` that is not a boolean; tools not in the form above; `function.strict` true; tools for a template that writes no tool calls.
-See [SERVER](SERVER.md) (Tool calls) for the formats.
+Refused with 400: `tool_choice` `"required"` or one naming a function (they need constrained decoding), or any value but `"auto"` and `"none"`; `parallel_tool_calls` that is not a boolean; tools not in the form above; `function.strict` true; tools for a template that writes no tool calls.
+The formats read are a JSON object or a function with its parameters in `<tool_call>` (the Qwen2.5 and Qwen3 templates, and the Qwen3-Coder and Qwen 3.5 to 3.8 ones), Inkling-2-Mini's JSON object in a call segment after `<|content_invoke_tool_json|>`, whose reasoning segments are the reasoning, and DeepSeek-V4.1-Flash-1214's DSML calls block, one block of invokes with a parameter per argument.
 
 ## Images
 
-A server started with `--mmproj` reads images in the content parts of messages on `/v1/chat` and `/v1/chat/completions`, and counts them in `/v1/tokenize` (see [VISION](VISION.md), section 6).
+A server started with `--mmproj` reads images in the content parts of messages on `/v1/chat` and `/v1/chat/completions`, and counts them in `/v1/tokenize` (the design is in [VISION](VISION.md)).
 An image's `url` must be a `data:` URL of `image/png` or `image/jpeg` in strict base64, at most 20 MiB decoded, the format taken from its first bytes.
-`http`, `https` and `file` URLs are not fetched, and `detail` other than absent, null or `auto` is refused.
+`http`, `https` and `file` URLs are not fetched, and `detail` other than absent, null or `auto` is refused, since `--image-max-tokens` bounds the tokens of each resized image.
 Refused with 400: a server without `--mmproj`, images on a route that reads none, a part that is not a text or image part, a bad URL or an image the decoder refuses.
-Refused with 413: images that cannot fit what one request may hold, by their fewest tokens or as they are decoded.
+Refused with 413, with the numbers and before the rest are decoded: images that cannot fit what one request may hold, by the fewest tokens each takes or as they are decoded.
+
+Each image is decoded, resized and hashed on the request's connection and encoded by the scheduler where a pass reads it, the times logged.
+Its rows take the place of its pad token as the CLI's `--image` places them, so a request gives the ids and log-probabilities the same prompt gives alone.
+A follow-up turn of the same image reuses the history past it, and another image, even of the same size, reuses nothing from its first row on.
+A cut under `--context-overflow shift` drops a message with its images.
 
 ## Context object
 
 Every generating reply, and a usage chunk or the final event of a stream, carries `context`: `{"tokens", "limit"}`, the rows the request holds and what it may hold.
 Under `--context-overflow shift`, where a prompt or reply was cut, it adds `dropped_messages` (chat routes), `dropped_tokens`, `at_marker` and `reply_shifts`.
-See [SERVER](SERVER.md) (A prompt larger than the context).
 
 ## Authentication
 
@@ -403,114 +435,6 @@ A request without a key the server holds is answered 401 as soon as its head is 
 Under `--no-auth` a request with a body must send `Content-Type: application/json`, or it is answered 415.
 The server has no TLS; put a reverse proxy in front of one that faces a network.
 
-## What the routes do
-
-On the last two an absent `max_tokens`, or `-1`, means no cap, as the standard has it: the reply runs to the model's end of text or to what the request may hold.
-Such a request reserves its prompt and grows its reservation as it generates, so uncapped requests run side by side.
-When the KV pool runs out, cached prefixes are dropped first, then uncapped requests admitted after the one that must grow are paused, the latest first.
-Each resumes from its history once there is room, taking its cache back whole if nothing needed it meanwhile and otherwise recomputing what it lost the way it was first computed, so its reply is the one it gives never paused.
-
-Room goes by first admission: a request that still cannot grow waits a pass with its cache as it is rather than pausing itself.
-Paused requests resume oldest first and do not count against `--max-queue`, and new requests are admitted once none paused for another's growth is left.
-Uncapped requests that share the last room in turns stand in one line with the queue, so a new request is admitted at the next change of turn if it fits.
-A capped request reserves its whole reach up front and is never paused.
-
-The compatible routes also return a `timings` object beside `usage`, in the fields clients that display speed read: `prompt_n` and `cache_n` (prompt tokens prefilled and reused), `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_second`, `queued_ms` and `prepared_ms`.
-`prepared_ms` is the time from reading the request to its submission (the chat template's render, the tokenizer and a cut under `--context-overflow shift`).
-The object also gives the request's passes: `steps` without drafts, `verifies` with the drafts they fed and kept (`drafted`, `kept`) and `pass_ms`, the mean time between its passes after the first token.
-Each finished request logs one line on stderr, whose time to first token counts from the request's reading, its parts preparing and queued given before it, and which gives the same passes after its rate (docs/SERVER.md, The request line).
-The native routes keep a default of 64.
-A `seed` of `-1`, which clients send for a random one, is taken on these two routes as no seed and sampled as a request without one is; the native routes refuse it as any other seed below 0.
-
-The last two are the shape the OpenAI clients speak, so a UI, an SDK or a script written for any such server connects to `llmx serve` unchanged: it lists `/v1/models`, sends the `id` it finds there as the model and streams `/v1/chat/completions`.
-Streamed, each `data:` line is a chunk whose first delta carries the role, the last carries `finish_reason` (`stop` for the end of text or a stop string, `length` for the token limit), a usage chunk follows when asked for, then `data: [DONE]`.
-A message's content is a string or an array of `{"type": "text", "text"}` and `{"type": "image_url", "image_url": {"url"}}` parts, or null or left out in an assistant message that carries `tool_calls`, which renders as an empty content beside its calls (docs/SERVER.md, Tool calls); other parts are refused with 400 in the clients' error shape, `{"error": {"message", "type"}}`.
-
-An image is read on `/v1/chat` and `/v1/chat/completions`, and counted by `/v1/tokenize`, by a server started with `--mmproj` (docs/VISION.md, section 6).
-Its URL must be a `data:` URL of `image/png` or `image/jpeg` in strict base64, at most 20 MiB decoded, the format taken from the first bytes.
-`http`, `https` and `file` URLs are not fetched, and `image_url.detail` other than absent or `auto` is refused, since `--image-max-tokens` bounds the tokens of each resized image.
-A request's images must fit what a request may hold in tokens: when their count at the fewest tokens an image takes passes it, or their tokens pass it as they are decoded, the request is refused with 413 and the numbers before the rest are decoded.
-
-Each image is decoded, resized and hashed on the request's connection and encoded by the scheduler where a pass reads it, the times logged.
-Its rows take the place of its pad token as the CLI's `--image` places them, so a request gives the ids and log-probabilities the same prompt gives alone.
-A follow-up turn of the same image reuses the history past it, and another image, even of the same size, reuses nothing from its first row on.
-A cut under `--context-overflow shift` drops a message with its images.
-
-The role `developer` is rendered as `system`.
-Both chat routes take `tools`, function tools as the compatible API declares them (`{"type": "function", "function": {"name", "description", "parameters"}}`), and `tool_choice`, `"auto"` by default, which gives the tools to the model's chat template, or `"none"`, which is the request without them.
-On `/v1/chat/completions` a reply's tool calls come as `tool_calls`, `[{"id", "type": "function", "function": {"name", "arguments"}}]`, the arguments a JSON text, with a null `content` where the reply has no text and `finish_reason` `tool_calls`.
-A stream gives them as `delta.tool_calls` pieces, a call's first with its `index`, `id` and name, the later ones with its `index` and more of its arguments.
-`/v1/chat` keeps the reply's text whole, the calls in it as the model wrote them.
-
-The calls are read in the format the template writes: a JSON object or a function with its parameters in `<tool_call>` (the Qwen2.5 and Qwen3 templates, and the Qwen3-Coder and Qwen 3.5 to 3.8 ones).
-Inkling-2-Mini's template writes a JSON object in a call segment after `<|content_invoke_tool_json|>`, and its reasoning segments are the reasoning.
-DeepSeek-V4.1-Flash-1214's writes DeepSeek's DSML calls block, one block of invokes with a parameter per argument.
-A block that does not open as a call stays in the content as written.
-`parallel_tool_calls` false ends a reply at its first call's close, on both chat routes: one call on `/v1/chat/completions`, and on `/v1/chat` the text up to the token that closes it, with `finish` `stop`.
-Refused with 400: `tool_choice` `"required"` or naming a function (they need constrained decoding), `function.strict` true, tools in another form, and tools for a model whose template writes no tool calls.
-
-On both chat routes an assistant message may carry its reasoning in `reasoning_content`, a string or null.
-An assistant message may carry the calls it made as the compatible chat API writes them, `tool_calls`: `[{"id", "type": "function", "function": {"name", "arguments"}}]`, its content then null or absent if it has none, and any message a `name` and a tool result the `tool_call_id` it answers, so a client's conversation after tool calls is answered rather than refused.
-Arguments given as JSON text that holds an object reach the template as that object, as the newer Qwen templates need them, and any other text as itself; a call in another form, `tool_calls` on another role, and a `tool_call_id` or `name` that is not a string are refused with 400.
-
-A message with a `reasoning_content` string is taken as sent.
-An assistant message without one, or with null, is kept as `chat` keeps its own replies: under a template that reads `reasoning_content` and does not split a reply at `</think>` itself, such as the Qwen 3.8 ones, the text after its last `</think>` becomes the content and the reasoning before it `reasoning_content`, and under every other template it is rendered whole, as sent.
-So a conversation renders as it does in `chat`, and a model sees earlier reasoning as its template expects it whether a client sends it inline or in `reasoning_content`.
-A conversation the model's template raises on, such as one without a user message for the Qwen 3.5 templates, is refused with 400 and the template's message.
-
-`/v1/chat/completions` gives a reply's reasoning apart from its answer, as reasoning models' replies are shown.
-When the template leaves the reply inside an open `<think>`, as the Qwen 3.5 templates do, or the reply opens one itself, as Qwen3's do, the text up to the first `</think>` is `reasoning_content` and the rest `content`, whole and in each streamed delta.
-A reply cut off while it reasons is all `reasoning_content`, and one that opens no `<think>` is all `content`, as written.
-`/v1/chat` keeps the text whole.
-While idle the server reads such a reply again for the next turn as its client sends it back: with its `reasoning_content` unless the conversation's assistant turns all came back without one, so under a template that renders earlier reasoning, as the Qwen 3.8 one does, a client that leaves the reasoning out reads its first reply's content again once.
-
-`chat_template_kwargs`, an object of booleans, numbers, strings or null, sets template variables on the chat routes and `/v1/tokenize`, a number written whole as an int and any other as a float, as transformers passes them.
-A whole number of 2^53 or more is refused with 400.
-`{"enable_thinking": false}` makes the Qwen templates close the `<think>` in the prompt, so the model answers without reasoning.
-A name the render sets itself (`messages`, `tools`, `documents`, `add_generation_prompt`, `bos_token`, `eos_token`) is refused with 400.
-
-`reasoning_effort`, a string, on the chat routes and `/v1/tokenize` sets the template variable of that name as `chat_template_kwargs` would: the Qwen 3.8 templates take `xhigh` (their default), `medium` and `low` and refuse any other value with their own message.
-The Qwen4 template takes `xhigh`, `high` (its default), `low` and `off` and refuses any other value, `medium` among them, with its own message, as it does in HF.
-It is refused with 400 where the model's chat template reads no reasoning effort, and where `chat_template_kwargs` gives `reasoning_effort` another value.
-A model whose template the renderer refuses is refused as `serve` starts, before it serves.
-
-A stream whose pass fails ends with one `data:` event holding the error in that shape, without `data: [DONE]`, since its 200 head has gone out.
-The native routes carry what the shape cannot: token ids and the `eos` finish.
-
-A sampling field takes the range the CLI's flag for it takes, and a value outside is refused with 400 (API, Sampling fields).
-`presence_penalty` and `frequency_penalty` are the compatible APIs' additive penalties and `penalty` is llmx's multiplicative one, and they combine (`--presence-penalty` above gives the order).
-A request that leaves a sampling field out gets llmx's default, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95 where the API's `top_p` is 1 and it has no `top_k`, so a request that sends none of them samples more conservatively than the API would; send `temperature`, `top_p` and `top_k: 0` to sample the full distribution.
-The compatible routes also take a `top_k` of -1, which clients send for no top-k, as 0, which keeps every token.
-
-`ignore_eos`, on every route, makes a reply end only at its limit: the model's end-of-text token is taken out of every draw, greedy included, so the reply runs to `max_tokens`, or uncapped on the compatible routes to what the request may hold, unless a stop text ends it first.
-The token does not exist for the draw: the penalty cannot bring it back, and `top_k` and `top_p` count only the other tokens.
-It is `false` by default, a value other than `true` or `false` is refused with 400, and a request gives the ids `generate --ignore-eos` gives with the same settings.
-
-The compatible replies carry the reused-prefix count as `timings.cache_n` and as `usage.prompt_tokens_details.cached_tokens`.
-A stop text ends the reply and, on the compatible routes, is left out of it, whole and streamed: the end of the text so far that could still become a stop text is held back until the next token shows whether it does, so a stream lags by at most the stop text's length and the text sent is never taken back.
-A token's logprobs and a completions `text_offset` still describe the tokens sampled, the stop text's included.
-`/v1/generate` and `/v1/chat` keep the stop text in the reply, as `generate` prints it.
-
-The compatible routes refuse with 400, in the clients' error shape and naming the field, a request whose field llmx cannot honour, rather than ignoring it.
-These are, on `/v1/completions`, `tools` other than an empty list and `tool_choice` other than `"none"`, and on the chat routes what tool calling cannot honour (below).
-Also refused are `response_format` other than `{"type": "text"}`, `logit_bias` other than an empty object, `best_of` other than 1, `echo` true, `suffix`, `reasoning_effort` on `/v1/completions`, `n` other than 1, and a `prompt` array of more than one entry on `/v1/completions`.
-A field with a harmless default is accepted and ignored: `user`, `metadata`, `store`, `service_tier`, `parallel_tool_calls` on `/v1/completions`, `model` and `stream_options` other than `include_usage`.
-
-Every generating route gives log-probabilities when asked, at most 20 of the most likely tokens a position: `"logprobs": true` with `"top_logprobs": k` on `/v1/generate`, `/v1/chat` and `/v1/chat/completions`, and `"logprobs": k` on `/v1/completions`, as the compatible APIs take them.
-Each value is the log-softmax of the model's logits for that position, before the penalty, the temperature, top-k and top-p, written as the shortest decimal that reads back as the same 32-bit float.
-Each route's shape for them is in [API](API.md) (Log-probabilities).
-The values cost a pass over the vocabulary per token, so they are computed only for a request that asks, and a reply that does not ask is unchanged.
-
-With `"stream": true` the reply is `text/event-stream`: one `data:` line per token holding its id and text (a character split across tokens is held until complete), then `data: {"done": true, "finish": ..., "tokens": N}` and `data: [DONE]`.
-A stream whose pass fails ends with one `data:` event holding the error in the native shape, `{"error": "..."}`, in place of the `done` event and without `data: [DONE]`.
-
-`/v1/tokenize` gives the ids `llmx tokenize` prints for `text`, the ids a prompt of that text reads: no chat template is applied, and the text of a special token such as `<|im_start|>` reads as that token.
-With `messages` in place of `text`, as `/v1/chat` takes them, the model's chat template renders them first, the assistant's header included and an assistant message's `reasoning_content` read as the chat routes read it, so the ids are the ones a chat request with those messages reads, and a conversation the template raises on is refused with 400 as there.
-No start or end token is added, since no route adds one to a prompt, so `add_special`, which clients of other servers send true to count one, is not read.
-Neither route waits in the queue, and a text past the context is counted rather than refused.
-`/v1/detokenize` gives the text `llmx detokenize` prints for the ids, with each byte that starts no UTF-8 character replaced by U+FFFD as in a reply, so the `ids` of a whole reply give back its `text`.
-A body that is not a JSON object, a `text` that is not a string, both `text` and `messages` or neither, a text the tokenizer cannot encode, as the generating routes refuse it, and a token id that is not a whole number within the vocabulary are refused with 400, and a body past 64 MiB with 413, in the native error shape.
-
 ## Errors
 
 The native routes (and `/v1/tokenize`, `/v1/detokenize`, `/v1/health`, `/v1/models`, whatever the path's family) answer `{"error": "message"}`.
@@ -518,7 +442,7 @@ The compatible routes answer `{"error": {"message": "...", "type": "invalid_requ
 
 | Status | Raised by |
 |---|---|
-| 400 | a body that is not one JSON object; a field of the wrong type or outside its range; a refused field (Routes above); an unreadable message, tool, image or template variable; a conversation the template raises on; a prompt the tokenizer cannot encode; `max_tokens` below 1 on a native route; a malformed request head, or a client that leaves before the body is whole |
+| 400 | a body that is not one JSON object; a field of the wrong type or outside its range; a refused field (`POST /v1/chat/completions` and `POST /v1/completions`, above); an unreadable message, tool, image or template variable; a conversation the template raises on; a prompt the tokenizer cannot encode; `max_tokens` below 1 on a native route; a malformed request head, or a client that leaves before the body is whole |
 | 401 | no key, or a key the server does not hold |
 | 404 | a path the server has no route for |
 | 405 | a path the server has, asked with a method it does not take; `Allow` names the one it takes |

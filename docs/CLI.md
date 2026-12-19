@@ -24,9 +24,9 @@ Spelling pairs are interchangeable.
 The older `--p`, `--n` and `--r` spellings remain accepted by `bench` for prompt tokens, decode tokens and repeats; the preferred spellings are `-p`/`--prompt-tokens`, `-n`/`--decode-tokens` and `-r`/`--repeats`.
 The former sampler spellings `--topk` and `--topp` also remain accepted as aliases for `--top-k` and `--top-p`.
 
-- A model file is a GGUF v3 container (see `docs/src/format-gguf.md`).
+- A model file is a GGUF v3 container.
   `generate`, `chat`, `logits`, `perplexity`, `bench --model`, `serve`, `info`, `tokenize` and `detokenize` also take a Hugging Face model directory (`config.json`, `*.safetensors` with or without `model.safetensors.index.json`, `tokenizer.json`, `tokenizer_config.json`), read as the GGUF file the converter writes from it would be.
-  Today that is dense Qwen3 and dense Qwen 3.5 and 3.6 (`Qwen3_5ForConditionalGeneration`, its text model only, the vision tower left unread) in F32, F16 or BF16 (`docs/src/inference-directory.md`).
+  Today that is dense Qwen3 and dense Qwen 3.5 and 3.6 (`Qwen3_5ForConditionalGeneration`, its text model only, the vision tower left unread) in F32, F16 or BF16.
   `quantize` and `dequantize`, a `--drafter` file and an `--mmproj` file stay GGUF only.
 - Every command that reads a model's tokenizer refuses a file that names a `tokenizer.ggml.model` other than `gpt2` or a `tokenizer.ggml.pre` other than `qwen2`, `qwen35`, `qwen4`, `joyai-llm`, `minimax-m2`, `inkling2` or `tekken-num3`, the byte-level BPE with Qwen2, Qwen3.5, Qwen4, DeepSeek-V4.1, MiniMax-M3.1, o200k (Inkling-2) and tekken (Mistral 5) pretokenization that llmx implements.
   A key the file omits is not checked.
@@ -314,7 +314,6 @@ Convert a raw float32 model into a quantized GGUF file.
 
 - `model.json` is UTF-8 JSON; escaped Unicode tensor names are decoded to UTF-8.
   Invalid JSON syntax/Unicode is rejected.
-  See `docs/src/core-json.md` for parser limits.
   The conversion command validates tensor dimensions separately.
 - `model.json` describes the tensor names and shapes; `model.bin` holds each tensor's float32 data concatenated in the same order (row-major, with the fastest-varying dimension first).
 - The optional last argument selects the output quant type: `q8_0` (default) or `q4_0`.
@@ -361,23 +360,7 @@ Reusing this output with `quantize` requires the shape rules above: GGUF can als
 The registry decoder types, in family order, are F32, F16, BF16; Q1_0, Q2_0, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0; Q2_K, Q3_K, Q4_K, Q5_K, Q6_K; IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ3_XXS, IQ2_S, IQ3_S, IQ4_NL, IQ4_XS; TQ1_0, TQ2_0; MXFP4; and NVFP4.
 `quantize` writes only Q4_0 and Q8_0; the other formats have no quantize writer.
 The weight types each device runs are in [Models](MODELS.md#weight-types).
-Q1_0 read support is implemented; its qualification is recorded in [Q1](Q1.md) and [STATUS](STATUS.md).
-Q2_0 read support is qualified on CPU and Vulkan; STATUS records its checks and performance tradeoffs.
-F16 and BF16 are widened exactly; `quantize` does not write either format.
-
-IQ3_XXS has a read-only decoder and CPU/Vulkan inference support.
-Model and performance qualification are recorded in [STATUS](STATUS.md).
-IQ2_S has read-only CPU/Vulkan inference support.
-Its released-model qualification and measured prefill/decode tradeoff are recorded in [STATUS](STATUS.md); there is no IQ2_S quantize writer.
-
-IQ3_S has read-only CPU/Vulkan inference support; the recorded scope and evidence are in [STATUS](STATUS.md).
-IQ4_XS has read-only CPU and Vulkan support through the shared IQ4 decoder and product families.
-Local format, operator, tiny/released-file HF, selected split and 16K checks are complete; the narrowly approved split-MoE F32 fixture exception and evidence are recorded in STATUS and PRECISION.
-
-IQ4_NL is read-only on the CPU and supported Vulkan profiles.
-The published implementation uses block-int16 signed-lookup rows on lookup-dot profiles and tiles where the device prefers integer tiles, with wider F32 otherwise and the existing rounded-input tile under BF16; Radeon VII keeps F32 prompt tiles after its measured integer-tile regression.
-The 0.6B file-exact checks include CPU, MI50 and Radeon coverage.
-Remaining speed work, original-weight quality approval and exclusion of IQ4_NL real files from the hosted HF download gate are recorded in STATUS.
+F16 and BF16 are widened exactly.
 A known storage layout without a decoder is refused by tensor name before mapping the payload or allocating decoded buffers; existing output files remain unchanged.
 
 Both raw outputs are prepared and closed successfully before either is published.
@@ -475,7 +458,7 @@ llmx chat <in.gguf> [--system "<text>"] [flags...]
 `--yarn` and `--yarn-original-ctx` scale the rope (Rope scaling, below).
 
 Interactive chat loop reading lines from stdin.
-Uses the model's `tokenizer.chat_template` to format the conversation, rendered byte for byte as the Jinja template language defines it (`docs/src/inference-jinja.md` lists what the renderer takes).
+Uses the model's `tokenizer.chat_template` to format the conversation, rendered byte for byte as the Jinja template language defines it.
 Supports the same sampling and drafting flags as `generate`, plus `--system` to set the system message (default: `You are a helpful assistant.`), and `--chat-template-file` to replace the model's template (Chat template file, below).
 Messages come only from stdin, so a positional argument after the model is refused.
 A template that uses a part of the template language the renderer does not take is refused, with the reason, before the first turn; `generate` without `--chat` still runs on that file.
@@ -708,7 +691,7 @@ Each stage then gets a line of its recordings in the run (`profile pp, stage 1`)
 It also gives the host's time in each, apart its wait for the residual's sending stage, its write of the residual into its device and the rest, recording and submitting, with when the residual reached it after the pass's first stage began.
 
 After the `pp` line, `bench: ppN slices` gives the slices each timed prompt was read in, each with that prompt's rate; a pipelined layer split chooses them by the period it measured on its earlier prompts, so the first prompts may take other slices than later ones.
-With `--verbose`, `bench: ppN runs launched/built` and `bench: tgN runs launched/built` give each timed repetition's graph runs launched and built over all devices (docs/src/backends-gpu.md, Runs), 0/0 where a backend launches none; a prompt launches none, and a decode builds its runs in the untimed warm-up.
+With `--verbose`, `bench: ppN runs launched/built` and `bench: tgN runs launched/built` give each timed repetition's graph runs launched and built over all devices, 0/0 where a backend launches none; a prompt launches none, and a decode builds its runs in the untimed warm-up.
 
 `--size` and `--iters` belong to the synthetic bench and are refused with `--model`, as the flags only a model run reads are refused without it.
 
@@ -716,15 +699,6 @@ With `--verbose`, `bench: ppN runs launched/built` and `bench: tgN runs launched
 llmx bench --model Qwen3-0.6B-Q8_0.gguf --device vulkan:0 --prompt-tokens 247 --decode-tokens 32 --repeats 3
 ```
 
-For matched CPU measurements against the reference runtime, use `tools/compare_cpu.py --llmx PATH --reference PATH --reference-revision SHA --model MODEL.gguf --output NEW_DIRECTORY [--threads N] [--rounds N]`.
-The driver sets the same thread count for prefill and decode in both arms, records it, and rejects mismatched results.
-The default is six threads; the accepted range is 1-64.
-See [ASSETS.md](ASSETS.md#matched-external-cpu-benchmark) for wrapper builds, pinned inputs and measurement scope.
-
-For request consistency checks, `python tools/server_mix_check.py --model MODEL.gguf --text corpus.txt --device cpu --requests 4 --max-seqs 4 --fresh-phases --kv-tokens 8192 --logprobs --cache-type f32` compares requests alone, concurrent and staggered, then against the CLI.
-The tool's `--cache-type f16|f32` selects both cache sides for every server and CLI call; omit it to test the runtime default.
-`--fresh-phases` starts each capped phase on a fresh server and refuses prefix reuse or pauses, so the pool must hold the requests at once; it cannot be combined with `--uncapped`.
-These are validation-tool options; the runtime itself selects sides with `--cache-type-k` and `--cache-type-v`.
 
 ## `llmx serve`
 
@@ -849,7 +823,6 @@ Dtype is independent of the KV cache storage flags and weight storage.
 
 F16/BF16 weight matrices widen exactly into the CPU and Vulkan float product paths.
 Weights keep their compact storage through loading.
-Qualification and landing status are recorded in STATUS.
 
 Explicit `int8` rounds the inputs of every quantized matrix product, the output head included, to 8-bit integers per block of 32, prompts and generated tokens alike, for speed below the default precision; `auto` never chooses it.
 Products without an 8-bit build, F32 weights and MXFP4, take their F16 form.
@@ -869,17 +842,9 @@ This record contains the effective `dtype`, a `devices` list of the matrix paths
 The correctness tools use the first two to select their precision bound; the startup capability description is not execution evidence.
 Numerical stdout is unchanged.
 
-A device's kernel plan record (`docs/src/backends-gpu.md`, Kernel selection) holds `live`, the plan's rows live on the device as `op:rule` (`prompt_tile:4`), `took`, the calls each row took, `launches`, each row's launches as `op:rule kernel` (`hyper_mix:1 llmx_hc_mix_q8c`), and `fallbacks`, the calls a set or fused op would have taken and could not, by kind.
-
-The kinds are `set_row_major`, `set_wide`, `hc_resident`, `repack_memory`, `copy_memory`, `conv_resident`, a ring convolution whose grid could not take its pending whole sum, `look_miss`, an expert lookup that gave its step back to the cache's step, `pair_group` and `row_offset`.
-If grouping is off or the group exceeds two entries, `pair_group` counts the ordinary product.
-When a Q8_0 column group exceeds the four-row kernel's offset range, `row_offset` counts the two-row product.
-The counts cover the work since the model loaded, a draft model's on the same device included.
-
-On Vulkan, for a routed step the row `moe_step:0` holds and the fused step refuses, they are `step_glu`, `step_unordered`, `step_dtype`, `step_runs`, `step_experts`, `step_types`, `step_windows`, `step_shared`, `step_down`, `step_layout` and `step_route` (`docs/src/backends-vulkan.md`).
-The fused step takes decode rows alone, so on a device that fuses `step_runs` counts every prompt step of 1 to 64 rows, once a layer for a short prompt chunk of a routed model: work the fast path is not for, not a lost fast path.
-
-Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths (`docs/src/backends-cpu.md`, Kernel plan).
+A device's kernel plan record holds `live`, the faster kernels the device has for the model, each as `op:rule` (`prompt_tile:4`); `took`, the calls each of them took; `launches`, each one's launches with its kernel's name; and `fallbacks`, the calls one of them would have taken and could not, counted by reason.
+A fallback runs the generic kernel with the same bits, so it costs speed and never changes the output; the counts cover the work since the model loaded, a draft model's on the same device included.
+Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths.
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:
 ```
 matrix-paths: {"dtype":"int8","devices":[["block-int8"]],"kernels":[{"live":["rows_place:0","rows_place:1",...],"took":{"rows_place:0":2728},"launches":{"rows_place:0 llmx_q4_k_place8_1":2728},"fallbacks":{}}]}
@@ -929,7 +894,6 @@ Changing counts recreates the CPU pool.
 
 On supported Windows topology, prefill with two or more workers and at least as many physical cores automatically keeps the workers on one logical processor per core, so no two share a core, and checks restoration of their original affinity before decode.
 Other configurations use the normal scheduler.
-See the [placement policy and limits](src/backends-cpu-placement.md).
 
 On a GPU backend these flags retain their CPU-worker meaning; they do not select GPU workgroup sizes or launch dimensions.
 `--ubatch` controls prompt tokens per forward pass across backends.
@@ -1100,9 +1064,9 @@ A draft model beside the model (`--drafter`) keeps its own.
 
 ## Kernels and numerics (`--kernels`, `--numerics`)
 
-`--kernels default|generic`: by default each device runs the faster kernels of the kernel plan's rows that give the generic kernels' bits (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels for every call no row holds ([KERNELS](KERNELS.md)).
+`--kernels default|generic`: by default each device runs the faster kernels of the kernel plan's rows that give the generic kernels' bits (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels for every call no row holds.
 `generic` runs the generic kernels and the file's weight layouts on every device, the reference.
-Both give the same bits; a fallback, a call a row would take and cannot, is counted in the `matrix-paths` record and reported once a kind on stderr, save `look_miss` and `pair_group`, which are counted silently (`docs/src/backends-gpu.md`, Kernel selection).
+Both give the same bits; a fallback, a call a row would take and cannot, is counted in the `matrix-paths` record and, for most reasons, reported once on stderr.
 
 `--numerics exact|relaxed` (default `exact`): `exact` keeps the reference sum order bit for bit on every model.
 `relaxed` enables reordered prompt tiles, each with its own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80).
@@ -1119,7 +1083,7 @@ Other products use the documented wider F32 path; explicit F32 uses F32 inputs, 
 
 Existing range repair remains.
 A device missing the required properties refuses the type before loading; format support does not silently select another device.
-[PRECISION](PRECISION.md) describes the arithmetic contract, and [STATUS](STATUS.md) records the measured performance and any open reference-speed cells.
+[PRECISION](PRECISION.md) describes the arithmetic contract.
 
 ## Serving load (`tools/server_load.py`)
 

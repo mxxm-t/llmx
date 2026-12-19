@@ -75,7 +75,7 @@ static size_t replay(infer::Model& m, const std::vector<uint32_t>& ids, size_t p
     };
     infer::Sequence whole = m.make_sequence();
     size_t differ = rest(whole);
-    const size_t fork = (ids.size() - 1) / m.kv_block_tokens() * m.kv_block_tokens();
+    const size_t fork = m.block_floor(ids.size() - 1);
     if (fork && !m.keeps_state()) {
         infer::Sequence from = m.fork(whole, fork);
         m.reset(whole);

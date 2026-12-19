@@ -232,7 +232,7 @@ delegated to a `backend::Backend`.
     cache pools a scheduler admits against, one per device whose mixer
     layers keep KV, each in its own blocks; `kv_tokens_total()` is the tokens
     every pool can hold, and `kv_block_tokens()` the largest block, which a
-    reusable prefix ends on; `block_floor(tokens)` rounds down to whole such blocks for the chat command's kept state and the server cache's prefixes and checkpoints.
+    reusable prefix ends on; `block_floor(tokens)` rounds down to whole such blocks for the chat command's kept state, the server cache's prefixes and checkpoints and the fork `llmx-split-check` takes.
   - `row_class(extent)` is the one owner of which rows compute the same bits: each used device's `Backend::row_class` and whether the rows take a streamed layer on the device.
   - `set_threads(n)` applies to every backend and `threads_available()` reports the largest count among them, the host's wherever it sits in a placement.
     The thread getter reports the resolved backend count, allowing the CLI to restore automatic decode settings after prefill.

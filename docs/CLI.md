@@ -528,7 +528,7 @@ That tool takes `--dtype auto|f16|bf16|f32` to select the same request for promp
 `--top` and `--last` are at least 1.
 
 This exists for the correctness gate.
-Comparing llmx against a reference through sampled text hides everything except argmax flips, so `tests/baseline.py` uses this to compare the ranking directly against a full-precision reference (`docs/ROADMAP.md` #8).
+Comparing llmx against a reference through sampled text hides everything except argmax flips, so `tests/baseline.py` uses this to compare the ranking directly against a full-precision reference.
 
 F32 models support direct numerical comparison under the HF fixture bounds.
 Quantized models add weight error, so comparisons need quantization-specific bounds on values and NLL as well as rankings.
@@ -619,11 +619,11 @@ Micro-benchmark of the backend hot paths, plus end-to-end TPS:
   Reports ms and GFLOPS.
 - `rms_norm`: RMSNorm on `N` elements.
 - `norm_rope`: per-head RMS norm followed by rotary position embedding on one row of `N` floats, the op the model runs.
-- End-to-end: prompt-process `--p` tokens (default 64) into a reset KV cache by repeated single-token `step()` calls and report pp tok/s, then decode `--n` tokens (default 64) over the warm cache and report tg tok/s.
+- End-to-end: prompt-process `--p` tokens (default 64) into a reset KV cache one token at a time and report pp tok/s, then decode `--n` tokens (default 64) over the warm cache and report tg tok/s.
   The whole run goes once untimed first, so neither figure counts the model's one-time setup on its backend (its cache's first growth, kernels made on first use, a device leaving its idle clocks), which the first repetition of `bench --model` still shows.
 
 This is the command `tests/perf.py` uses as the perf-regression gate.
-Its pp metric does not measure batched `Model::prefill`; use the matched real-model comparison below for that path.
+Its pp metric does not measure a real model's batched prompt pass; use the matched real-model comparison below for that path.
 
 Flags ([Option reference](#option-reference)): `--verbose`, `--drafter`, `--draft-max`.
 Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-host`, `--expert-profile`, `--lookup-storage`, `--load-mode`, `--kernels`, `--numerics`.
@@ -641,7 +641,7 @@ llmx bench --model <in.gguf> [flags...]
 | Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-host`, `--expert-profile`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--numerics`, `--dtype` | Shared execution options described above |
 | Measurement and drafts | `--file`, `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
 
-`bench --model` times the path `generate` runs: a warm-up, then `-r` repeats (default 3) of the prompt of `-p` tokens through generate's prefill (`pp N`, honouring `--threads-batch`) and of a greedy reply of `-n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
+`bench --model` times the path `generate` runs: a warm-up, then `-r` repeats (default 3) of the prompt of `-p` tokens through generate's prefill (`pp N`) and of a greedy reply of `-n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
 The report is the mean and standard deviation of tokens per second, the protocol reference runtimes' bench tools use for the same `-p N -n N -r R`.
 `--file PATH` reads the prompt from a text file, tokenized as `generate --file` tokenizes it: its first `--depth` tokens are the history, then the next `--prompt-tokens` tokens, or the rest without `--prompt-tokens`, are the prompt; a file too short for them is refused.
 Without `--file` the prompt is fixed ids drawn from a fixed seed over the whole vocabulary, reported as `pp-synthetic N`, so a model that reads a table by token reads as many distinct rows as a prompt makes it read.

@@ -29,7 +29,7 @@ Errors take the shape of the route's family (Errors, below).
 The generating routes (`/v1/generate`, `/v1/chat`, `/v1/chat/completions`, `/v1/completions`) share these fields.
 A field that is absent takes its default.
 A numeric, integer or boolean field sent as `null` is refused with 400, as `temperature must be a number of at least 0`; `stop`, `stream`, `stream_options`, `logprobs` and `top_logprobs` read `null` as absent.
-A value outside its range is refused with 400, naming the field and the range; the CLI's flags take the same ranges and defaults (`infer::Sampling`).
+A value outside its range is refused with 400, naming the field and the range; the CLI's flags take the same ranges and defaults.
 
 | Field | Type | Default | Range | Routes |
 |---|---|---|---|---|
@@ -133,7 +133,7 @@ curl -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{"t
 
 `/v1/live` answers `{"status": "ok"}` from the HTTP layer without a key and without asking the scheduler, during the start too.
 `/v1/health` needs a key and reads the scheduler's counters under its lock, so a reply may wait up to the time of one stage; poll it with a longer timeout.
-Its groups (`server`, `topology`, `experts`, `precision`, `rope`, `requests`, `work`, `reuse`, `pressure`, `reread`, `drafting`, `passes`, `service`, and `timing` under `--timing`) give what is true now (`now`) beside what has counted since the start (`since_start`).
+Its groups (`server`, `startup`, `topology`, `experts`, `precision`, `rope`, `requests`, `work`, `reuse`, `pressure`, `reread`, `drafting`, `passes`, `service`, and `timing` under `--timing`) give what is true now (`now`) beside what has counted since the start (`since_start`).
 Every field is described in (The health reply in full, below) and [SERVER](SERVER.md) (The grouped `/v1/health`).
 `server.request_tokens` is what one request may hold and `server.context_tokens` the model file's context.
 While the server loads its model, `/v1/health` answers 503 with `"status": "starting"` and a `startup` object, and every route but `/v1/live` answers 503 `the server is starting`.
@@ -286,8 +286,6 @@ For aggregate and per-request rates over one interval, use `requests.live.work` 
 Top-level `work.since_start` is read at health-request time and may describe a different interval.
 Polling does not wake the scheduler: without a later natural round boundary, an older cached snapshot can persist even after work finishes.
 A repeated timestamp supplies no new rate observation.
-
-The flat field names this reply had before (`prefix_hits`, `host_donors`, `disk_ready`, `drafted` and the rest) are gone, and `docs/SERVER.md` (The grouped `/v1/health`) maps each to its place.
 
 ## `GET /v1/models`
 

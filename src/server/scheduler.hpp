@@ -233,7 +233,6 @@ private:
     std::atomic<bool> cancel_{false};
     std::atomic<size_t> reused_{0};
     std::atomic<size_t> restore_late_{0};
-    size_t disk_rows_ = 0;         // the rows of its history the read or proof it waits for covers
     Clock::time_point received_, submitted_, admitted_, first_, ended_;   // admitted_ is set once, under m_
     Restore restore_;   // under m_, written by the scheduler's thread at each part (Scheduler::promote, finish_read, end_wait)
 
@@ -250,7 +249,6 @@ private:
     std::vector<infer::MediaRun> media_;
     std::function<ImageSteps(size_t)> encode_;
     size_t media_next_ = 0;
-    std::vector<ImageTail> tails_;   // its images' last rows, its own encodes' and those of the history it forked
     uint32_t last_id_ = 0;
     bool fed_void_ = false;        // its row in the fed pass in flight is void: the pass before gave it no usable id there, or it ended (docs/SERVER.md, Fed decode)
     // Drafting (docs/SPECULATIVE.md, section 3): its record, the draft its own history gave ahead of the proposer, and the verify its pass in flight carries, its last pick then the drafts, empty for a decode entry.
@@ -287,8 +285,29 @@ private:
     Clock::time_point first_before_{};   // first_ as that promotion found it: unset where the pass gives the first token, so the pass is in prompt_ms
     size_t boundary_at_ = 0;       // on a model that keeps a state, where the slice that reaches it keeps the state as a message boundary; 0 once kept or skipped
     size_t boundary_kept_ = 0;     // where its pass in flight keeps that state, the end of that pass's slice, which goes to host memory once that pass retires; 0 for none
-    bool boundary_tail_ = false;   // that boundary is kTailTokens before its prompt's end rather than at its last user message's start, so it takes only room that loses nothing
-    infer::Sequence boundary_seq_; // a fork holding that boundary's checkpoint slot until its first token, when it goes to host memory (Cache::boundary_out)
+    // What of the request only the cache reads and writes (Cache), kept apart from the scheduler's fields.
+    struct CacheState {
+        std::vector<ImageTail> tails;   // its images' last rows, its own encodes' and those of the history it forked
+        bool boundary_tail = false;     // its boundary (boundary_kept_) is kTailTokens before its prompt's end rather than at its last user message's start, so it takes only room that loses nothing
+        infer::Sequence boundary_seq;   // a fork holding that boundary's checkpoint slot until its first token, when it goes to host memory (Cache::boundary_out)
+        // The disk entry whose read it waits for before admission, which requests behind it that fit may pass (docs/design/DISK-TIER.md, Restore).
+        // Also when the wait began, the most it lasts (the shared tokens recomputed at the measured prompt rate), and whether its match on disk was looked for.
+        uint64_t disk_wait = 0;
+        std::chrono::steady_clock::time_point disk_since, disk_until;
+        bool disk_checked = false;
+        size_t disk_rows = 0;   // the rows of its history the read or proof it waits for covers
+        bool looked = false;    // a job prefetch has looked at since it joined the line, which reading waits for
+        bool whole = false;     // a job's ids follow the whole reply rather than the part written so far
+        bool no_room = false;   // a job that has said it waits for spare room (enter), said once
+        // A job's: each turn of a kept conversation it gave way to, the blocks per pool that turn took beyond its fork, the tokens of that fork and the turn, which the job leaves free while the conversation stays (Cache::job_spare).
+        struct Room {
+            std::vector<size_t> blocks;
+            std::vector<uint32_t> tokens;
+            std::weak_ptr<const Request> by;
+        };
+        std::vector<Room> rooms;
+    };
+    CacheState cache_state_;
     std::vector<std::pair<size_t, size_t>> slice_plan_;   // a lone uncapped prompt's planned SlicePeriods::cut slices on a split
     std::vector<double> slice_finish_;                    // that cut's predicted stage finish for SlicePeriods wall-time calibration
     size_t slice_plan_at_ = 0, slice_plan_idx_ = 0;
@@ -297,29 +316,14 @@ private:
     Clock::time_point rows_at_{};  // when a pass last took or gave back its prompt rows, from which the share rule counts its wait for rows
     bool finished_ = false;        // it has left the active set for good
     uint64_t parked_ = 0;          // the donor it left as it finished
-    // The disk entry whose read it waits for before admission, which requests behind it that fit may pass (docs/design/DISK-TIER.md, Restore).
-    // Also when the wait began, the most it lasts (the shared tokens recomputed at the measured prompt rate), and whether its match on disk was looked for.
-    uint64_t disk_wait_ = 0;
-    std::chrono::steady_clock::time_point disk_since_, disk_until_;
-    bool disk_checked_ = false;
-    bool looked_ = false;   // a job prefetch has looked at since it joined the line, which reading waits for
     // The proof of another build's files on its history's path (Scheduler::prove): its id, where the slice that reaches it ends for the next comparison and whether that one takes the state there.
     // `unproved_` says its cache holds rows restored from those files, which leave with a proof that does not end equal.
     uint64_t proof_ = 0;
     size_t prove_at_ = 0;
     bool prove_state_ = false, unproved_ = false;
     // A job (docs/SPECULATIVE.md, section 2, Idle re-prefill): an internal request whose prompt is what the conversation's next turn begins with after request `of_`'s reply, read as prompt rows of one class and kept as a donor.
-    // `whole_` is set once those ids follow the whole reply rather than the part written so far.
-    bool job_ = false, whole_ = false;
+    bool job_ = false;
     bool warm_ = false;            // a start's warm-up request (Scheduler::warm), which takes no id and leaves no request line or donor
-    bool no_room_ = false;         // a job that has said it waits for spare room (enter), said once
-    // A job's: each turn of a kept conversation it gave way to, the blocks per pool that turn took beyond its fork, the tokens of that fork and the turn, which the job leaves free while the conversation stays (Cache::job_spare).
-    struct Room {
-        std::vector<size_t> blocks;
-        std::vector<uint32_t> tokens;
-        std::weak_ptr<const Request> by;
-    };
-    std::vector<Room> rooms_;
     bool room_wait_ = false;       // waiting for a donor's write, or for room for a restore, before its admission (waits_for_room), since room_since_
     bool room_timed_out_ = false;  // that wait reached its bound, counted once
     std::chrono::steady_clock::time_point room_until_{};   // the wait's bound: the scheduler's constant, or a write's remaining time at its measured rate (write_wait_ms), never lowered

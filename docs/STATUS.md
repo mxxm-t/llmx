@@ -30,6 +30,12 @@ The records, each change's block as it landed or was measured and each landing s
 - **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
 - **Gotchas:** none.
 
+## A request's cache state apart (2026-12-19, branch refactor/cache-request-state on main 4d5477dac, issue 1359 split 2a)
+- **Goal:** the fields of `Request` that only `Cache` reads and writes in one sub-struct, apart from the scheduler's.
+- **Done:** `Request::CacheState` (`cache_state_`) holds the image tails, the boundary's fork and tail flag, the disk wait, its bound, its look and its rows, a job's `whole`, `no_room` and rooms; no scheduler code names it, and it sits where `boundary_seq_` was, so the fork is destroyed in the same order. `Request` still names `Cache` a friend for the fields both read.
+- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
+- **Gotchas:** none.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table

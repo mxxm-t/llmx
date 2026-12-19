@@ -664,8 +664,8 @@ public:
         }
         // A job takes only spare room: no donor but the one it forks gives blocks up for it (docs/CACHE-PLAN.md, question 2), and what it would have read is the next turn's new work.
         if (r->job_ && (std::any_of(t.donors.begin(), t.donors.end(), [&](size_t g) { return !keep || g != d; }) || !job_spare(*r, fresh, active))) {
-            if (!r->no_room_) std::fprintf(stderr, "server: cache: a job of %zu ids waits for spare room\n", r->prompt_.size());
-            r->no_room_ = true;
+            if (!r->cache_state_.no_room) std::fprintf(stderr, "server: cache: a job of %zu ids waits for spare room\n", r->prompt_.size());
+            r->cache_state_.no_room = true;
             return false;
         }
         // A long prompt's first admission that forks under half of it says why, before admission moves anything it compares with.
@@ -779,7 +779,7 @@ public:
             d.own = least != 0;
             d.tokens.assign(h.begin(), h.begin() + (std::ptrdiff_t)std::min(h.size(), held));
             d.classes = clip(r->classes_, held);
-            d.tails = tails_below(r->tails_, r->media_, held);
+            d.tails = tails_below(r->cache_state_.tails, r->media_, held);
             d.seq = std::move(r->seq_);
             r->need_.clear();
             // The copy its last pause left in host memory (paused_as_) is superseded, the first to go, and so is a donor promoted from it and left on the devices, which would stand for it again when evicted.
@@ -831,13 +831,13 @@ public:
         return false;
     }
     // Where r forks every whole block of a donor's or host copy's history, the blocks it takes beyond that fork and the fork's tokens; nothing otherwise.
-    Request::Room fresh_of(const Request& r, const std::vector<std::shared_ptr<Request>>& active) const {
+    Request::CacheState::Room fresh_of(const Request& r, const std::vector<std::shared_ptr<Request>>& active) const {
         const auto ask = asked(r);
         const Served held = served(ask.first, ask.second, &r, &active);
         const size_t bt = model_.kv_block_tokens();
         const std::vector<uint32_t>* of = held.kind == Served::Kind::donor ? &donors_[held.index].tokens.ids() : held.kind == Served::Kind::host ? &host_[held.index].tokens.ids() : nullptr;
         if (!of || !held.tokens || held.tokens / bt < of->size() / bt) return {};
-        Request::Room to;
+        Request::CacheState::Room to;
         to.blocks = pools_.blocks_for(kGrowth.entry(history_tokens(r), r.params_.until_limit, (size_t)r.params_.max_tokens, r.gen_.size()));
         const std::vector<size_t> shares = pools_.blocks_for(held.tokens);
         for (size_t p = 0; p < to.blocks.size(); ++p) to.blocks[p] -= std::min(to.blocks[p], shares[p]);
@@ -845,7 +845,7 @@ public:
         return to;
     }
     // Whether the conversation a job gave way to is still kept: its turn did not leave before admission, and a donor, a host copy or a running request still holds its fork; under the lock.
-    bool kept(const Request::Room& to, const std::vector<std::shared_ptr<Request>>& active) const {
+    bool kept(const Request::CacheState::Room& to, const std::vector<std::shared_ptr<Request>>& active) const {
         if (const auto by = to.by.lock(); by && by->cancel_.load() && !by->admission_) return false;
         const auto holds = [&](const std::vector<uint32_t>& t) { return t.size() >= to.tokens.size() && std::equal(to.tokens.begin(), to.tokens.end(), t.begin()); };
         return std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(d.tokens); }) ||
@@ -854,40 +854,40 @@ public:
     }
     // Whether job j may take `fresh` blocks and still leave free the room of each kept conversation it gave way to (docs/SERVER.md, Protocol); under the lock.
     bool job_spare(Request& j, const std::vector<size_t>& fresh, const std::vector<std::shared_ptr<Request>>& active) {
-        j.rooms_.erase(std::remove_if(j.rooms_.begin(), j.rooms_.end(), [&](const Request::Room& to) { return !kept(to, active); }), j.rooms_.end());
-        if (j.rooms_.empty()) return true;
+        j.cache_state_.rooms.erase(std::remove_if(j.cache_state_.rooms.begin(), j.cache_state_.rooms.end(), [&](const Request::CacheState::Room& to) { return !kept(to, active); }), j.cache_state_.rooms.end());
+        if (j.cache_state_.rooms.empty()) return true;
         const std::vector<size_t> free = room(active);
         for (size_t p = 0; p < free.size(); ++p) {
             size_t want = p < fresh.size() ? fresh[p] : 0;
-            for (const Request::Room& to : j.rooms_) want += p < to.blocks.size() ? to.blocks[p] : 0;
+            for (const Request::CacheState::Room& to : j.cache_state_.rooms) want += p < to.blocks.size() ? to.blocks[p] : 0;
             if (std::min(want, pools_.blocks[p]) > free[p]) return false;
         }
         return true;
     }
     // Job j gave way to a request: it looks at the disk again, and `to` replaces any earlier record of the same conversation; under the lock.
-    void gave_way(Request& j, const Request::Room& to) {
-        j.disk_checked_ = j.looked_ = false;
+    void gave_way(Request& j, const Request::CacheState::Room& to) {
+        j.cache_state_.disk_checked = j.cache_state_.looked = false;
         if (to.blocks.empty()) return;
-        const auto same = [&](const Request::Room& o) {
+        const auto same = [&](const Request::CacheState::Room& o) {
             const size_t n = std::min(o.tokens.size(), to.tokens.size());
             return std::equal(o.tokens.begin(), o.tokens.begin() + (std::ptrdiff_t)n, to.tokens.begin());
         };
-        j.rooms_.erase(std::remove_if(j.rooms_.begin(), j.rooms_.end(), same), j.rooms_.end());
-        j.rooms_.push_back(to);
+        j.cache_state_.rooms.erase(std::remove_if(j.cache_state_.rooms.begin(), j.cache_state_.rooms.end(), same), j.cache_state_.rooms.end());
+        j.cache_state_.rooms.push_back(to);
     }
     // Request r waits for read or proof `id` of `rows` rows, at most as long as computing them would take (read_until); under the lock.
     void wait_for(Request& r, uint64_t id, size_t rows) {
         const auto now = std::chrono::steady_clock::now();
-        r.disk_wait_ = id;
-        r.disk_rows_ = rows;
-        r.disk_since_ = now;
+        r.cache_state_.disk_wait = id;
+        r.cache_state_.disk_rows = rows;
+        r.cache_state_.disk_since = now;
         count_wait(r);
-        r.disk_until_ = read_until(rows, now);
+        r.cache_state_.disk_until = read_until(rows, now);
         ++disk_waits_;
     }
     // Each read into the devices that no queued or paused request waits for, a job's, stops where `waiter` lacks room, or where a request could not grow (no waiter), its jobs giving way with the room `to` records; whether any stopped.
     // A read of rows the waiter's own history begins with goes on, its donor serving the waiter; a waiter short of a seat alone takes nothing from a read.
-    bool yield_reads(const Lines& lines, const std::vector<std::shared_ptr<Request>>& active, const std::shared_ptr<Request>& waiter, const Request::Room& to) {
+    bool yield_reads(const Lines& lines, const std::vector<std::shared_ptr<Request>>& active, const std::shared_ptr<Request>& waiter, const Request::CacheState::Room& to) {
         std::lock_guard<std::mutex> lk(m_);
         if (waiter && fits(*waiter, active)) return false;
         std::pair<std::vector<uint32_t>, std::vector<RowClass>> ask;
@@ -895,7 +895,7 @@ public:
         bool any = false;
         for (Streaming& s : streams_) {
             if (s.ended || s.read->stopped()) continue;
-            const auto waits = [&](const std::shared_ptr<Request>& r) { return r->disk_wait_ == s.id; };
+            const auto waits = [&](const std::shared_ptr<Request>& r) { return r->cache_state_.disk_wait == s.id; };
             if (std::any_of(lines.queue.begin(), lines.queue.end(), waits) || std::any_of(lines.paused.begin(), lines.paused.end(), waits)) continue;
             const size_t n = s.tokens.size();
             if (ask.first.size() >= n && std::equal(s.tokens.begin(), s.tokens.end(), ask.first.begin()) && alike(s.classes, ask.second, n) == n) continue;
@@ -948,7 +948,7 @@ public:
         const bool spare = waiter && waits_for_write(*waiter, active);
         const size_t bt = model_.kv_block_tokens();
         // The room recorded is a waiter's that lacks room; one short of a seat alone records none.
-        Request::Room to;
+        Request::CacheState::Room to;
         if (waiter) {
             std::lock_guard<std::mutex> lk(m_);
             if (!fits(*waiter, active)) to = fresh_of(*waiter, active);
@@ -957,7 +957,7 @@ public:
         bool any = yield_reads(lines, active, waiter, to);
         for (size_t i = 0; i < active.size();) {
             auto j = active[i];
-            if (!j->job_ || j->seq_.in_flight() || (spare && j->whole_ && j->prompt_.size() <= j->seq_.length() + bt)) {
+            if (!j->job_ || j->seq_.in_flight() || (spare && j->cache_state_.whole && j->prompt_.size() <= j->seq_.length() + bt)) {
                 ++i;
                 continue;
             }
@@ -1003,7 +1003,7 @@ public:
                 continue;
             }
             // Ids given once the reply ended stay; any given before them is older.
-            if (j && j->whole_ && !f.whole) continue;
+            if (j && j->cache_state_.whole && !f.whole) continue;
             // What the job's cache holds must still begin the ids; otherwise it starts again.
             const size_t read = j ? j->seq_.length() : 0;
             const bool holds = j && !f.ids.empty() && f.ids.size() >= read && std::equal(j->prompt_.begin(), j->prompt_.begin() + (std::ptrdiff_t)read, f.ids.begin());
@@ -1032,15 +1032,15 @@ public:
             if (keeps) {
                 add(j->need_, more);
                 j->prompt_ = std::move(f.ids);
-                j->whole_ = f.whole;
-                j->disk_checked_ = j->looked_ = false;
+                j->cache_state_.whole = f.whole;
+                j->cache_state_.disk_checked = j->cache_state_.looked = false;
                 continue;
             }
             server::SampleParams params;
             params.max_tokens = 0;
             auto n = std::make_shared<Request>(std::move(f.ids), params);
             n->job_ = true;
-            n->whole_ = f.whole;
+            n->cache_state_.whole = f.whole;
             n->of_ = f.of;
             // The conversation's images, which its ids hold, without their rows: the request's encoder gives them again where the job reads one.
             for (infer::MediaRun m : f.of->media_) {
@@ -1050,8 +1050,8 @@ public:
             n->encode_ = f.of->encode_;
             // A newer read of the same conversation keeps what the one it replaces gave way to, and a waiting one's having said it waits for spare room.
             if (j) {
-                n->rooms_ = j->rooms_;
-                n->no_room_ = at.second != npos && j->no_room_;
+                n->cache_state_.rooms = j->cache_state_.rooms;
+                n->cache_state_.no_room = at.second != npos && j->cache_state_.no_room;
             }
             // A job per conversation: one waiting that the new one's ids extend, or that reads for the same request, is that conversation's older read, and goes; at most max_seqs wait, the oldest dropped.
             stale(n->prompt_, n->of_.get(), "a newer job of the same conversation replaces it");
@@ -1124,7 +1124,7 @@ public:
             if (j->job_ && model_.keeps_state() && !j->seq_.in_flight() && len && len % model_.kv_block_tokens() == 0 &&
                 model_.checkpoint(j->seq_) != std::optional<size_t>(len) && !model_.keep(j->seq_) && checkpoint_room(0, j->source_))
                 model_.keep(j->seq_);
-            if (!j->job_ || !j->whole_ || j->seq_.in_flight() || len < j->prompt_.size()) {
+            if (!j->job_ || !j->cache_state_.whole || j->seq_.in_flight() || len < j->prompt_.size()) {
                 ++i;
                 continue;
             }
@@ -1253,7 +1253,7 @@ private:
         const Request* promoted_for = nullptr;   // the request its promotion was for, the one that may take or fork it while its copies land
         bool own = false;             // a paused request's own (Cache::park with `least`), or promoted from its own copy inside a block (HostDonor::own)
         size_t keep = std::numeric_limits<size_t>::max();   // what its next turn's ids share with it, past which nothing is copied or written (trim)
-        std::vector<ImageTail> tails;               // its images' last rows (Request::tails_)
+        std::vector<ImageTail> tails;               // its images' last rows (Request::CacheState::tails)
     };
     // Defined below, out of the class.
     size_t own_donor(const Request& r) const;
@@ -1280,7 +1280,7 @@ private:
     struct Boundary : Kept {
         infer::HostHistory state;
         uint64_t disk = 0;         // as HostDonor::disk
-        bool tail = false;         // a prompt's tail rather than a message's start (Request::boundary_tail_): it loses nothing by going until a request forks it
+        bool tail = false;         // a prompt's tail rather than a message's start (Request::CacheState::boundary_tail): it loses nothing by going until a request forks it
     };
     // Defined below, out of the class.
     void keep_boundary(Donor& d);
@@ -1411,10 +1411,10 @@ private:
             if (shared && !from) donors_[d].used = std::filesystem::file_time_type::clock::now();
             // A fork takes the rows its source keeps of the images it holds.
             if (shared)
-                for (const ImageTail& t : tails_below(from ? from->tails_ : donors_[d].tails, r.media_, shared)) {
+                for (const ImageTail& t : tails_below(from ? from->cache_state_.tails : donors_[d].tails, r.media_, shared)) {
                     bool have = false;
-                    for (const ImageTail& o : r.tails_) have = have || (o.digest == t.digest && o.rows == t.rows);
-                    if (!have) r.tails_.push_back(t);
+                    for (const ImageTail& o : r.cache_state_.tails) have = have || (o.digest == t.digest && o.rows == t.rows);
+                    if (!have) r.cache_state_.tails.push_back(t);
                 }
         }
         give_media(r);
@@ -1452,7 +1452,7 @@ private:
         const size_t boundary = message > shared ? message : tail > shared && tail < r.keep_at_ ? tail : 0;
         if (model_.checkpoint_slots() && host_cap_ && boundary) {
             r.boundary_at_ = boundary;
-            r.boundary_tail_ = boundary != message;
+            r.cache_state_.boundary_tail = boundary != message;
         }
     }
     // The stretches of a prompt read at its extent from `from` on, cut at each of its images' first and end rows, the image's rows carrying its digest, appended to `out`.
@@ -1484,7 +1484,7 @@ private:
     void give_ready_media(Request& r) {
         for (; r.media_next_ < r.media_.size(); ++r.media_next_) {
             infer::MediaRun run = r.media_[r.media_next_];
-            if (run.encoded && !run.from) keep_tail(r.tails_, run);
+            if (run.encoded && !run.from) keep_tail(r.cache_state_.tails, run);
             else if (run.first + run.rows > r.seq_.length() && !run.encoded && !kept_tail(r, run, r.seq_.length())) return;
             model_.add_media(r.seq_, std::move(run));
             r.media_[r.media_next_].encoded.reset();
@@ -1504,7 +1504,7 @@ private:
     // Gives `run` the rows r keeps of its image from at or below `read`, the history's length, if it keeps them.
     static bool kept_tail(const Request& r, infer::MediaRun& run, size_t read) {
         if (read <= run.first || run.digest == std::array<uint8_t, 32>{}) return false;
-        for (const ImageTail& t : r.tails_)
+        for (const ImageTail& t : r.cache_state_.tails)
             if (t.digest == run.digest && t.rows == run.rows && run.first + t.from <= read) {
                 run.encoded = t.encoded;
                 run.from = t.from;
@@ -1944,9 +1944,9 @@ inline void Cache::asked_boundary(Request& r) {
     const std::optional<size_t> kept = model_.keeps_state() ? model_.checkpoint(r.seq_) : std::nullopt;
     const size_t bt = model_.kv_block_tokens();
     if (host_cap_ && kept && *kept && *kept % bt == 0 && *kept <= r.prompt_.size() && !r.job_ && r.first_at_ == Clock::time_point{} && !r.seq_.in_flight() &&
-        model_.checkpoints_free() > 0 && !model_.checkpoint(r.boundary_seq_)) {
+        model_.checkpoints_free() > 0 && !model_.checkpoint(r.cache_state_.boundary_seq)) {
         try {
-            r.boundary_seq_ = model_.fork(r.seq_, *kept);
+            r.cache_state_.boundary_seq = model_.fork(r.seq_, *kept);
             return;
         } catch (const std::exception&) {}
     }
@@ -1955,21 +1955,21 @@ inline void Cache::asked_boundary(Request& r) {
 
 // r's boundary held in its checkpoint slot (asked_boundary) kept in host memory where `keep`, else dropped, and the slot given back; takes the lock.
 inline void Cache::boundary_out(Request& r, bool keep) {
-    const std::optional<size_t> kept = model_.checkpoint(r.boundary_seq_);
+    const std::optional<size_t> kept = model_.checkpoint(r.cache_state_.boundary_seq);
     if (!kept) return;
     if (keep) {
         std::lock_guard<std::mutex> lk(m_);
-        keep_boundary_of(r, r.boundary_seq_, kept);
+        keep_boundary_of(r, r.cache_state_.boundary_seq, kept);
     }
-    try { model_.reset(r.boundary_seq_); } catch (const std::exception&) {}
-    r.boundary_seq_ = infer::Sequence{};
+    try { model_.reset(r.cache_state_.boundary_seq); } catch (const std::exception&) {}
+    r.cache_state_.boundary_seq = infer::Sequence{};
 }
 
 // The boundary of r held by `seq`, its checkpoint at `kept`, kept in host memory, or said not kept with why; under the lock.
 inline void Cache::keep_boundary_of(Request& r, infer::Sequence& seq, std::optional<size_t> kept) {
     const size_t before = bounds_.size(), bt = model_.kv_block_tokens();
     const uint64_t was = moves_[(size_t)Move::boundary_kept].load() + moves_[(size_t)Move::boundary_not_kept].load();
-    keep_boundary(seq, r.prompt_, r.classes_, r.reused() > 0, r.boundary_tail_);
+    keep_boundary(seq, r.prompt_, r.classes_, r.reused() > 0, r.cache_state_.boundary_tail);
     if (!host_cap_ || !model_.keeps_state() || bounds_.size() > before || moves_[(size_t)Move::boundary_kept].load() + moves_[(size_t)Move::boundary_not_kept].load() != was) return;
     const char* why = !kept ? "its history has no state kept once its pass retired" : !*kept || *kept % bt ? "the state kept is not at a whole block" : *kept > r.prompt_.size() ? "the state kept is past its prompt" : nullptr;
     if (why) moved(Move::boundary_not_kept, "server: cache: the message boundary a request asked for was not kept (%s, at %zu)\n", why, kept.value_or(0));
@@ -2398,7 +2398,7 @@ inline void Cache::restore_later(const std::vector<uint32_t>& tokens, size_t n) 
     if (restoring_) return;
     auto j = std::make_shared<Request>(std::vector<uint32_t>(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n), SampleParams{});
     j->job_ = true;
-    j->whole_ = true;
+    j->cache_state_.whole = true;
     restores_.push_back(std::move(j));
 }
 
@@ -2753,7 +2753,7 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
 inline bool Cache::ready(const std::deque<std::shared_ptr<Request>>& q) {
     const auto now = std::chrono::steady_clock::now();
     return std::any_of(q.begin(), q.end(), [&](const std::shared_ptr<Request>& r) {
-        return ((!r->disk_wait_ || now >= r->disk_until_) && (!r->room_wait_ || now >= r->room_until_)) || r->cancel_.load();
+        return ((!r->cache_state_.disk_wait || now >= r->cache_state_.disk_until) && (!r->room_wait_ || now >= r->room_until_)) || r->cancel_.load();
     });
 }
 
@@ -2766,7 +2766,7 @@ inline std::optional<std::chrono::steady_clock::time_point> Cache::next_disk_bou
     if (disk_ && disk_->max_age() && disk_now_.files && (!t || next_expiry_ < *t)) t = next_expiry_;
     for (const auto* q : {&lines.queue, &lines.paused, &jobs_})
         for (const auto& r : *q)
-            if (r->disk_wait_ && r->disk_until_ != std::chrono::steady_clock::time_point::max() && (!t || r->disk_until_ < *t)) t = r->disk_until_;
+            if (r->cache_state_.disk_wait && r->cache_state_.disk_until != std::chrono::steady_clock::time_point::max() && (!t || r->cache_state_.disk_until < *t)) t = r->cache_state_.disk_until;
     // Under keep, requests wait for the disk tier's start at most the wait's bound from the server's (reading).
     if (disk_ && disk_->keeps() && !disk_->settled()) {
         const auto bound = epoch_ + wait_bound_;
@@ -2789,22 +2789,22 @@ inline bool Cache::reading(const Lines& lines, Request& r) {
     // Under keep a request's first admission waits for the disk tier's start, at most the wait's bound from the server's, so a turn sent as a restarted server listens reads what the server before kept (P4 in docs/CACHE-PLAN.md).
     if (disk_ && disk_->keeps() && r.classes_.empty() && !disk_->settled() && Clock::now() - epoch_ < wait_bound_) return true;
     // A job starts once prefetch has looked at it, so where the disk holds more than memory and its room is there it reads those rows rather than computing them (gap 5).
-    if (r.job_ && !r.looked_ && !r.disk_wait_ && disk_ && disk_now_.files && disk_->readable()) return true;
-    if (!r.disk_wait_) return false;
-    if (std::chrono::steady_clock::now() < r.disk_until_) return true;
+    if (r.job_ && !r.cache_state_.looked && !r.cache_state_.disk_wait && disk_ && disk_now_.files && disk_->readable()) return true;
+    if (!r.cache_state_.disk_wait) return false;
+    if (std::chrono::steady_clock::now() < r.cache_state_.disk_until) return true;
     ++disk_wait_timeouts_;
-    r.restore_late_.store(std::max(r.restore_late_.load(), r.disk_rows_));
+    r.restore_late_.store(std::max(r.restore_late_.load(), r.cache_state_.disk_rows));
     {
         std::lock_guard<std::mutex> lk(r.m_);
         ++r.restore_.timeouts;
     }
-    const uint64_t id = r.disk_wait_;
+    const uint64_t id = r.cache_state_.disk_wait;
     end_wait(r);
     // A streamed read past the bound of every request waiting for it is cancelled: its blocks come back once its copies have retired and its slot once its readers have ended too (stream_round).
     const auto waits = [&] {
         for (auto* q : {&lines.queue, &lines.paused, &jobs_})
             for (const auto& o : *q)
-                if (o->disk_wait_ == id) return true;
+                if (o->cache_state_.disk_wait == id) return true;
         return false;
     };
     for (Streaming& s : streams_)
@@ -2814,9 +2814,9 @@ inline bool Cache::reading(const Lines& lines, Request& r) {
 
 // A request's wait for a read ends: its time summed for the server and on the request (Request::Restore::wait_ms).
 inline void Cache::end_wait(Request& r) {
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r.disk_since_).count();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r.cache_state_.disk_since).count();
     disk_wait_ms_ += ms;
-    r.disk_wait_ = 0;
+    r.cache_state_.disk_wait = 0;
     std::lock_guard<std::mutex> lk(r.m_);
     r.restore_.part(r.restore_.wait_ms, ms, r.first_);
 }
@@ -2844,7 +2844,7 @@ inline void Cache::finish_read(const Lines& lines, uint64_t id, bool ok) {
     }
     for (auto* q : {&lines.queue, &lines.paused, &jobs_})
         for (auto& r : *q)
-            if (r->disk_wait_ == id) {
+            if (r->cache_state_.disk_wait == id) {
                 std::lock_guard<std::mutex> lk(r->m_);
                 r->restore_.read_ms += read_ms;
                 r->restore_.slabs_ms += rd.slabs_ms;
@@ -2896,7 +2896,7 @@ inline void Cache::finish_read(const Lines& lines, uint64_t id, bool ok) {
 inline void Cache::wake_readers(const Lines& lines, uint64_t id) {
     for (auto* q : {&lines.queue, &lines.paused, &jobs_})
         for (auto& r : *q)
-            if (r->disk_wait_ == id) end_wait(*r);
+            if (r->cache_state_.disk_wait == id) end_wait(*r);
 }
 
 // Proof `id` given up at the tier, and those waiting for it look again.
@@ -3006,11 +3006,11 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
     const size_t bt = model_.kv_block_tokens();
     size_t waiting = 0;
     for (const auto* q : {&lines.queue, &lines.paused, &jobs_})
-        for (const auto& r : *q) waiting += r->disk_wait_ != 0;
+        for (const auto& r : *q) waiting += r->cache_state_.disk_wait != 0;
     // Jobs waiting to start ask the same question as requests, after them, so a job starting again reads its history from disk rather than from row 0 (docs/CACHE-PLAN.md, gap 5).
     for (auto* q : {&lines.paused, &lines.queue, &jobs_})
         for (auto& r : *q) {
-            if (r->disk_checked_ || r->disk_wait_ || r->cancel_.load() || waiting >= max_seqs_) continue;
+            if (r->cache_state_.disk_checked || r->cache_state_.disk_wait || r->cancel_.load() || waiting >= max_seqs_) continue;
             // What memory serves the request, the running requests and jobs among it (N3).
             const auto ask = asked(*r);
             const std::vector<uint32_t>& mine = ask.first;
@@ -3029,7 +3029,7 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
                 if (!t.enough || std::any_of(t.donors.begin(), t.donors.end(), [&](size_t g) { return g != keep; }) || !job_spare(*r, fresh, active)) continue;
             }
             // A job is looked at only once it could start, so one that gave way and finds its room again reads from disk rather than starting from what memory holds (reading).
-            r->looked_ = true;
+            r->cache_state_.looked = true;
             // The request's history as it would compute it: its tokens but the last, a job's all of them, which it reads and keeps whole.
             const std::vector<uint32_t>& tokens = mine;
             const size_t limit = tokens.size();
@@ -3051,7 +3051,7 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
             const std::optional<DiskTier::Plan> plan = proves ? disk_->plan(d, bt, limit, model_.keeps_state(), shared) : std::nullopt;
             if (plan && plan->end > path.length) {
                 const uint64_t id = plan->busy ? plan->busy : disk_->prove(model_, *plan, defer_);
-                r->disk_checked_ = !plan->busy;
+                r->cache_state_.disk_checked = !plan->busy;
                 if (!id) continue;
                 if (!plan->busy) r->proof_ = id;
                 wait_for(*r, id, plan->end);
@@ -3059,7 +3059,7 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
                 continue;
             }
             if (path.length <= shared) {
-                r->disk_checked_ = true;
+                r->cache_state_.disk_checked = true;
                 continue;
             }
             // A state alone is read for rows in memory; the path's blocks, where they share more than memory does, are what is read should the host tier have no room for that state beside a host copy holding them.
@@ -3093,7 +3093,7 @@ inline void Cache::prefetch(const std::vector<std::shared_ptr<Request>>& active,
             if (!id && reads + 1 > kDiskReads) continue;
             // A stream takes its room on the devices as it starts, so one without that room now is looked at again next round, as the request's admission would be.
             if (!id && streams && (!stream_room(active, path.length, r->job_) || takes_room(lines, *r, pools_.blocks_for(path.length), active))) continue;
-            r->disk_checked_ = true;
+            r->cache_state_.disk_checked = true;
             if (!id) id = start_read(active, path, state_only, tokens, own, *r, source, state_only && whole.length > shared ? &whole : nullptr);
             if (!id) continue;
             // The read started may be the shorter whole path start_read fell back to, or a stream, or a read another request started, so the wait is for that read's rows.
@@ -3170,7 +3170,7 @@ inline void Cache::stream_round(const Lines& lines) {
         }
         for (auto* q : {&lines.queue, &lines.paused, &jobs_})
             for (auto& r : *q) {
-                if (r->disk_wait_ != s.id) continue;
+                if (r->cache_state_.disk_wait != s.id) continue;
                 if (ok && !r->job_) ++restore_totals_.from_disk;
                 if (ok) r->first_pass_ = true;
                 std::lock_guard<std::mutex> lk(r->m_);

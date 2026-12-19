@@ -2347,9 +2347,9 @@ void set_experts(gguf::GGUFModel& file, size_t experts) {
     }
 }
 
-// A server's automatic KV budget beside experts in host memory leaves a routing profile's hot experts their slots and takes the rest, never below its requests' share.
+// A server's automatic KV budget beside experts in host memory is sized by its requests' need and the slots take the rest, whatever a routing profile says; only a slot for every expert leaves the pool more.
 // Four routed layers of 64 experts of 96 KiB, 16 of which hold 99.4% of a layer's picks; a KV token takes 64 bytes over the layers at f16.
-void kv_auto_leaves_hot_experts() {
+void kv_auto_pool_by_need() {
     const size_t layers = 4, experts = 64, hot = 16, context = size_t(1) << 17, MiB = size_t(1) << 20, stack = experts * (size_t(32) << 10);
     gguf::GGUFModel file = tiny_qwen_moe((int)layers, context, true);
     set_experts(file, experts);
@@ -2401,13 +2401,15 @@ void kv_auto_leaves_hot_experts() {
     std::future<Took> many_on = later(9 * MiB, size_t(1), true, size_t(SIZE_MAX), true, size_t(8)), one_on = later(8 * MiB, size_t(1), true, size_t(SIZE_MAX), true, size_t(1));
     std::future<Took> short_on = later(9 * MiB / 4, size_t(1), true, size_t(SIZE_MAX), true, size_t(4));
     std::future<Took> capped_on = later(20 * MiB, size_t(1), true, four, true, size_t(4)), plain_on = later(20 * MiB, size_t(1), true, four, false, size_t(4));
+    std::future<Took> unprofiled_on = later(20 * MiB, size_t(1), true, size_t(SIZE_MAX), false, size_t(4)), every_on = later(40 * MiB, size_t(1), true, size_t(SIZE_MAX), true, size_t(4));
     const Took full = roomy_on[0].get();
     for (size_t d = 0; d < 2; ++d) {
         const std::string on = " on " + std::to_string(d + 1) + " devices: ";
-        // Room for the hot experts and more: they all have homes, and the pool takes what they leave, more than the experts' 6 MiB.
+        // Room for the hot experts and more but not for every expert: the pool keeps 8192 tokens for each of four requests, and the slots take the rest, far past the hot ones.
         const Took roomy = d ? roomy_on[d].get() : full, tight = tight_on[d].get();
-        require(roomy.share >= 0.99 && roomy.slots >= layers * hot, ("an automatic budget left the hot experts without slots" + on + text(roomy)).c_str());
-        require(roomy.tokens * 64 > 8 * MiB, ("an automatic budget did not take what the hot experts leave" + on + text(roomy)).c_str());
+        require(roomy.share >= 0.99 && roomy.slots >= 2 * layers * hot && roomy.slots < layers * experts,
+                ("an automatic budget did not leave the experts the room past its requests' tokens" + on + text(roomy)).c_str());
+        require(roomy.tokens >= 32768 && roomy.tokens < 32768 + 8192, ("an automatic budget took more than its requests' tokens beside experts without slots" + on + text(roomy)).c_str());
         // Room for some of them: the pool keeps 8192 tokens for each of four requests, and the experts take the rest.
         require(tight.tokens >= 32768 && tight.tokens < 32768 + 8192 && tight.slots > 2 * layers && tight.slots < layers * hot,
                 ("an automatic budget in tight room did not keep its requests' tokens and leave the experts the rest" + on + text(tight)).c_str());
@@ -2418,12 +2420,18 @@ void kv_auto_leaves_hot_experts() {
     // Room short of the requests' tokens goes to the pool beside a slot a layer, as before.
     const Took short_of = short_on.get();
     require(short_of.tokens > 0 && short_of.tokens < 32768 && short_of.slots >= layers, ("an automatic budget short of its requests' tokens was not cut to the room: " + text(short_of)).c_str());
+    // No profile share decides the split: without a profile the same room gives the same pool and slots.
+    const Took unprofiled = unprofiled_on.get();
+    require(unprofiled.tokens == full.tokens && unprofiled.slots == full.slots, ("a routing profile changed the automatic split: " + text(full) + " against " + text(unprofiled)).c_str());
+    // Room for every expert: each has a slot, and only then does the pool take what they leave.
+    const Took every = every_on.get();
+    require(every.slots == layers * experts && every.tokens >= 65536, ("an automatic budget with room for every expert did not give each a slot and the pool the rest: " + text(every)).c_str());
     // A size given with --expert-cache caps the slots the pool leaves, with a profile and without one, and a budget asked for by number stays as it is.
     const Took capped = capped_on.get(), plain = plain_on.get();
     require(capped.slots == 4 * layers && plain.slots == 4 * layers && capped.tokens > full.tokens,
             ("an automatic budget did not leave the slots --expert-cache names: " + text(capped) + " and " + text(plain)).c_str());
     require(place(20 * MiB, 1, false, SIZE_MAX, true, 4).tokens == 4096, "a budget asked for by number changed beside a routing profile");
-    checked += 10;
+    checked += 13;
 }
 
 // One host budget for the lookup tables' hot rows and a server's evicted prefixes (infer::host_shares): the rows first, at most half the budget and at most their cap, the prefixes the rest;
@@ -5283,7 +5291,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_schedule();

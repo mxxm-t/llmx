@@ -11,8 +11,8 @@ This page shows which drafter fits your model, how to turn it on, how to see wha
 | `--drafter` | Drafts from | Works with |
 |---|---|---|
 | `lookup` | The prompt and the reply so far: the tokens that followed the last few tokens the last time they appeared. | Every model. |
-| `embedded` | The MTP block a model file carries after its layers. | Qwen 3.5, 3.6 and 3.8 files and Qwen3.8-Flash-Next files that carry one, often with `MTP` in the name. |
-| `FILE` | A drafter file beside the model: its MTP blocks, a small draft model with the same tokenizer, or a DFlash2, DFlash or DSpine file. | The model the file was made for. |
+| `embedded` | The MTP block a model file carries after its layers. | Qwen 3.5, 3.6 and 3.8 files, Qwen3.8-Flash-Next files and Mistral 5 Nano files that carry one, often with `MTP` in the name. |
+| `FILE` | A drafter file beside the model: its MTP blocks, a small draft model with the same tokenizer, or a DFlash2, DFlash, DFly2, DSpark or DSpine file. | The model the file was made for. |
 | `lookup,embedded`, `lookup,FILE` | Lookup where the last 8 tokens appeared before, the model's drafter everywhere else. | The usual choice where the model has a drafter. |
 
 Lookup costs almost nothing and pays where the reply repeats the prompt or itself: code edits, quoting, forms, lists.
@@ -136,7 +136,7 @@ llmx reads three kinds:
 - **MTP blocks** in a file of their own, which draft as `embedded` does; Qwen4-35B-A3B drafts with the MTP head Unsloth publishes beside its files.
 - **A draft model**, a small model with the same tokenizer, such as Qwen3.5-0.8B for a larger Qwen 3.5 model.
   It loads on the same devices once the model has its room, and `serve` refuses it.
-- **A DFlash2, DFlash or DSpine file** beside a Qwen 3.5-family model, which drafts a block of tokens from the model's own layers.
+- **A block drafter file**, which drafts a block of tokens from the model's own layers: DFlash2, DFlash or DSpine beside a Qwen 3.5-family model, DFlash2 beside a Qwen4 model, DFly2 beside Qwen4-35B-A3B or DeepSeek-V4.1-Flash, and DSpark beside Inkling-2-Mini or DeepSeek-V4.1-Flash.
 
 A draft model, Qwen3.5-0.8B Q4_K_M beside Qwen3.5-9B Q4_K_M on the same card:
 

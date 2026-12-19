@@ -183,5 +183,6 @@ With `--drafter`, the output is the same as without; the drafts come from the te
 
 The messages are from the runs above.
 
-Next: [Serving](SERVING.md), to run the server for others.
 How images are decoded, resized and encoded, and the checks against the reference, are in the design record [VISION](VISION.md).
+
+Next: [Chat UI](CHAT-UI.md), to give your users a chat in the browser.

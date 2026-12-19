@@ -122,12 +122,11 @@ Measured speeds for more models are in the [0.3.0 benchmark record](benchmarks/r
 
 `--dtype` does not touch the rest of the pass: attention, norms, the routers of mixture-of-experts models and the recurrent state compute in F32 under every value.
 The KV cache stores `f16` by default, or `f32` with `--cache-type-k f32 --cache-type-v f32`, and reads back exactly what it stored.
-What each part computes in, part by part, is in [PRECISION](PRECISION.md#what-each-part-computes-in).
 
 ## What `int8` gives up
 
 `auto` never chooses `int8`: it is below the default precision, and it gives up some agreement with the reference for its speed.
-On the checks llmx is held to, measured on an MI50 ([PRECISION](PRECISION.md#what-int8-gives-up)):
+On the checks llmx is held to, measured on an MI50:
 
 - Rankings near a tie can turn: Qwen3-0.6B Q4_0 keeps 3 of the reference's top five tokens after "The capital of France is", where the check asks for 4 and `f16` passes.
 - A mixture-of-experts model picks other experts more often: in 9 to 17 percent of its token-layer routings against 1 to 1.5 percent under `f16`, and its top token then differs from `f16`'s at 6 to 8 of 512 positions.
@@ -157,6 +156,8 @@ It is an opt-in with its own error budget against the reference; today it reache
 | `error: --dtype: expected auto, f16, bf16, f32 or int8`, with the help page | The value is misspelt; the command exits with status 2. | Give one of the five values. |
 | `(warning: emulated or wider fallback)` after the `dtype:` line | A device lacks the value and runs the next wider form, or an exact emulation. | Nothing, if the result is what you want; the run is correct, at the wider form's speed. |
 
-The first message is from the CPU run above with `--dtype fp16`.
+The first message is from `llmx generate Qwen3-0.6B-Q8_0.gguf Hi -n 4 --dtype fp16`, run on 2026-12-19 on Windows with a Ryzen 7 5800X, llmx 0.3.0+g020d2ccf2e1b; it exits with status 2.
 
 How the precision rules were set and how each path is held to them is in the design record [PRECISION](PRECISION.md).
+
+Next: [Serving](SERVING.md), to run the model as an API for apps and users.

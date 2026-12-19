@@ -2,6 +2,23 @@
 
 This page holds the status table, the active feature blocks and the working rules.
 The records, each change's block as it landed or was measured and each landing stack's record, are in a file a month: [2026-09](STATUS-2026-09.md), [2026-10](STATUS-2026-10.md), [2026-11](STATUS-2026-11.md), [2026-12](STATUS-2026-12.md).
+## Vulkan's grouped sparse heads are plan rows (2026-12-19, branch kplan/vulkan-sparse on main f2a961323, issue 1343)
+
+- **Goal:** the grouped builds of Vulkan's sparse decode attention over 256-wide heads are fast-path rows of the Vulkan plan, so `--kernels generic` runs one head a workgroup and `matrix-paths` names them (issue 1343, the last path of the list that PR 1407 left).
+- **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp` and `sparse_attention` in `vulkan_attention.hpp`.
+  `sparse_vec:0` to `sparse_vec:3`, rows of the ROCm and CUDA op `sparse_vec` under the pick `heads_grouped`, take the `_g2`, `_g3` and `_g4` builds of `sparse_attention_vec_d256`, a row a cache's K and V sides; the call's columns are the heads a workgroup whose workgroups give every compute unit one, the rule the backend grouped by before, and one where none do.
+  No default launch changes: every sparse call takes the build it took before, and no shader changes.
+- **Left:** the Radeon VII check at the landing.
+- **Gotchas:** the twin's `sparse_vec` call names its cache sides as types; an untyped call (ROCm, CUDA) runs 16 heads over 2 KV heads as before.
+- **Gates:** at 0d6933042 on main f2a961323, Vulkan builds of both (llmx 0.3.0+g0d6933042a6f and 0.3.0+gf2a961323fa0, built the same way in the build queue), on one MI50 (`AMD Instinct MI60 / MI50 (RADV VEGA20)`).
+  `backend-vulkan` at the test commit 9b287766e fails as expected on the unchanged code and passes at the change, and `vulkan-quantization` passes (281024 values per twin, 0 failing blocks).
+  The driver representations from `backend-vulkan --isa` hold 605 files on main and 621 on the change: the 605 are byte equal, and the 16 more are the `sparse_attention_vec_d256` builds that the plan rows now name for the test, so no kernel of main's default path changed.
+  The 446 SPIR-V `generated/vulkan/*.inc` files of the two builds are byte equal.
+  Qwen4-35B-A3B Q8_0 on two MI50s at int8 and tensor width 2, generating from a 600-token prompt, the change's `--verbose` list names `sparse_vec:3 sparse_attention_vec_d256_kv16_g4` 20 times, while main and `--kernels generic` name no `sparse_vec` row, and all three give the same greedy ids; the landing gate's ids cells against main, by default and under `--kernels generic`, at 2048-token long prompts, are 18 SAME and 0 DIFF.
+  `docs` and `dead-code` pass with the change's binary.
+  Radeon VII check on Windows (`needs-rvii`) runs at the landing.
+
+## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table
 

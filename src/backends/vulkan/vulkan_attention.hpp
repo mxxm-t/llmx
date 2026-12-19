@@ -417,10 +417,12 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
         throw std::runtime_error("vulkan: sparse attention output overlaps an input");
     u32(storage.k_buffer(layer)->size() / kv_elem_bytes(storage.k_type()));
     u32(storage.v_buffer(layer)->size() / kv_elem_bytes(storage.v_type()));
-    // Rows enough to give every compute unit a workgroup group the query heads sharing a KV head, each head's arithmetic and token order unchanged (shaders/attention_vec.comp); fewer keep one head a workgroup, filling the device.
+    // The plan's sparse_vec rows group the query heads sharing a KV head where those workgroups give every compute unit one, the grouping the call's columns; fewer, and --kernels generic, keep one head a workgroup.
     const size_t group = size_t(n_head / n_head_kv);
     uint32_t hg = head_dim != 256 ? 1u : group % 4 == 0 ? 4u : group % 3 == 0 ? 3u : group % 2 == 0 ? 2u : 1u;
     if (size_mul(table.rows, size_t(n_head)) / hg < size_t(dev_->caps.compute_units)) hg = 1;
+    const gpu_plan::RuleId grouped = took(gpu_plan::Op::sparse_vec, kSparseVecRows, {{side_type(storage.k_type()), side_type(storage.v_type()), kAnyT}, table.rows, (unsigned long long)head_dim, (unsigned long long)id_stride << shift, hg});
+    if (!grouped) hg = 1;
     const size_t pairs = size_mul(table.rows, size_t(n_head)) / hg;
     const size_t gx = std::min(pairs, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
     const size_t gy = blocks_for(pairs, gx);
@@ -432,6 +434,7 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
     struct { uint32_t rows, heads, kv_heads, dim, bt; float scale; uint32_t splits, chunk, quant, max_parts, hg, stride, id_shift, id_groups; }
         pc{u32(table.rows), uint32_t(n_head), uint32_t(n_head_kv), uint32_t(head_dim), u32(kVkBlockTokens),
            1.0f / std::sqrt(float(head_dim)), 1, 1, 0, 1, hg, u32(id_stride), shift, u32(groups)};
+    const Ruled ruled(*this, grouped ? grouped : rule_);
     dispatch(kernel, {bind(query), bind(out), bind(CSlice{storage.k_buffer(layer).get(), 0}),
                       bind(CSlice{storage.v_buffer(layer).get(), 0}), args(table.words.data(), table.words.size() * sizeof(uint32_t)),
                       bind(out), bind(out), bind(ids)}, &pc, sizeof(pc), u32(gx), u32(gy));

@@ -2009,6 +2009,15 @@ public:
         {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 0), kv_build(K_ATTENTION_G4, K_ATTENTION_K16_G4, 3, 1)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {}, kGroupHeads, {}, {}},
     };
 #undef LLMX_GROUP_VEC
+    // A sparse decode call of 256-wide heads groups 2 to 4 query heads of a KV head a workgroup where those workgroups give every compute unit one (cols), each head's arithmetic and token order unchanged (shaders/attention_vec.comp).
+#define LLMX_SPARSE_VEC(i) kv_build(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4, K_SPARSE_ATTENTION_VEC_D256_K16_G4, i, 0)
+    static constexpr gpu_plan::Row kSparseVecRows[] = {
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(0)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(1)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF32T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(2)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
+        {gpu_plan::Pick::heads_grouped, {kF16T, kF16T, kAnyT}, {LLMX_SPARSE_VEC(3)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
+    };
+#undef LLMX_SPARSE_VEC
     // Rows of another order, live only under --numerics relaxed where the profile prefers the cooperative-matrix tile, which rounds a prompt's inputs to binary16 where main reads them in F32.
     // Q6_K prompts take its tile in both heights, and routed Q4_K and Q6_K prompts its routed builds (matrix_tile), each held to its build's frozen F16 budget (docs/PRECISION.md, f16-mma-q4k and f16-mma-q6k).
     static constexpr int kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K;
@@ -2022,12 +2031,12 @@ public:
     // The type a call names for a cache side.
     static constexpr int side_type(KVType t) { return t == KVType::f16 ? kF16T : kF32T; }
     static_assert(gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kDeltaRows) && gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kIndexRows) && gpu_plan::sound(kStepRows) &&
-                  gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows) && gpu_plan::sound(kMatrixRows) && gpu_plan::sound(kRoutedMatrixRows));
+                  gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kGroupRows) && gpu_plan::sound(kSparseVecRows) && gpu_plan::sound(kMatrixRows) && gpu_plan::sound(kRoutedMatrixRows));
     // Every table with its op, the one list plan_rows, row_at and the record walk.
     template <class F>
     static void tables(F&& f) {
         f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::select_kv, kSelectKvRows), f(gpu_plan::Op::delta_rule, kDeltaRows), f(gpu_plan::Op::rows_staged, kStagedRows),
-            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows),
+            f(gpu_plan::Op::index_scores, kIndexRows), f(gpu_plan::Op::moe_step, kStepRows), f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::attention_group, kGroupRows), f(gpu_plan::Op::sparse_vec, kSparseVecRows),
             f(gpu_plan::Op::prompt_tile, kMatrixRows), f(gpu_plan::Op::routed_tile, kRoutedMatrixRows);
     }
     // Each table's live rows, a bit a row, among those whose wave size, Q8_0 forms, step routing, matrix tiles and tile staging the device has.

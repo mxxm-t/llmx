@@ -6610,6 +6610,12 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
             for (uint16_t f : {FI, uint16_t(FI | I8)}) in.push_back(g(k, v, dim, heads, f));
         return twin_checks::FastPath{Op::attention_group, uint8_t(i), in, {g(k, v, dim, 4, 0), g(k, v, dim, 1, FI), g(k, v, dim, 5, FI), g(k == F32 ? F16 : F32, v, dim, 4, FI)}, "", ""};
     };
+    // A sparse decode call's types are its cache's sides, its width the head's, its outputs the tokens a row's head selects and its columns the query heads a workgroup whose workgroups fill the device, one where they do not.
+    const auto sv = [](int k, int v, unsigned long long dim, unsigned long long heads) { return gpu_plan::Call{{k, v, gpu_plan::kAnyType}, 30, dim, 256, heads}; };
+    const auto sparse = [&](int i) {
+        const int k = kSides[i][0], v = kSides[i][1];
+        return twin_checks::FastPath{Op::sparse_vec, uint8_t(i), {sv(k, v, 256, 2), sv(k, v, 256, 3), sv(k, v, 256, 4)}, {sv(k, v, 256, 1), sv(k, v, 256, 5), sv(k, v, 128, 4), sv(k == F32 ? F16 : F32, v, 256, 4)}, "", ""};
+    };
     static const std::vector<twin_checks::FastPath> rows = {
         {Op::select_kv, 0, {c(16, 8192, LG), c(1, 8192, LG)}, {c(16, 1024), c(17, 8192, LG)}, "", ""},
         {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
@@ -6629,6 +6635,8 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         // A decode row's query heads share a workgroup, 2, 3 or 4 of a KV head, once its history reaches attention_group_from: rows by head width (128, 256, any other) and cache sides.
         grouped(0, 128), grouped(1, 128), grouped(2, 128), grouped(3, 128), grouped(4, 256), grouped(5, 256), grouped(6, 256), grouped(7, 256),
         grouped(8, 64), grouped(9, 64), grouped(10, 64), grouped(11, 64),
+        // A sparse decode row of 256-wide heads groups 2, 3 or 4 query heads of a KV head a workgroup where the groups give every compute unit one, a row a cache's sides.
+        sparse(0), sparse(1), sparse(2), sparse(3),
         // Rows of another order, live only under --numerics relaxed: Q6_K prompts on the cooperative-matrix tile and routed Q4_K and Q6_K prompts on its routed builds.
         {Op::prompt_tile, 0, {m(Q6K)}, {m(Q4K), m(Q8)}, "", ""},
         {Op::routed_tile, 0, {m(Q4K)}, {m(Q6K), m(Q8)}, "", ""},
@@ -6789,6 +6797,7 @@ void check_plan(backend::Backend& vk) {
         require(loose.count("attention_tile:0") == size_t(matrix), "attention_tile:0 is live under --numerics relaxed exactly where the profile sets attention_matrix and the device has the matrix product");
     }
     for (int i = 0; i < 12; ++i) require(live.count("attention_group:" + std::to_string(i)) != 0, "the record names each grouped decode attention row live");
+    for (int i = 0; i < 4; ++i) require(live.count("sparse_vec:" + std::to_string(i)) != 0, "the record names each grouped sparse decode attention row live");
     const bool paired = caps.subgroup_size == 64 && (prof.q8_decode_forms & 3) == 3;
     // The fused step routes by its last workgroup, which needs subgroups of 32 or 64 lanes, under a profile preferring the integer dot.
     const bool fused = (caps.subgroup_size == 32 || caps.subgroup_size == 64) && prof.prefer_integer_dot;

@@ -206,12 +206,12 @@ inline Floats sink(Backend& g, const Hooks& h, Op op, const Call& c) {
     }
     return all;
 }
-// Sparse decode attention of `rows` rows of 16 heads over 2 KV heads `dim` wide after 2048 positions of an f16 cache, 256 ids a row, the phased builds on where `phased`.
-inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backend::DeviceProfile& profile) {
-    const size_t heads = 16, kv = 2, length = 2048, stride = 256, total = length + rows, bt = g.kv_layout().block_tokens;
+// Sparse decode attention of `rows` rows of `heads` heads over 2 KV heads `dim` wide after 2048 positions of a cache of sides `kt` and `vt`, 256 ids a row, the phased builds on where `phased`.
+inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backend::DeviceProfile& profile, size_t heads = 16, KVType kt = KVType::f16, KVType vt = KVType::f16) {
+    const size_t kv = 2, length = 2048, stride = 256, total = length + rows, bt = g.kv_layout().block_tokens;
     std::vector<int32_t> map(backend::blocks_for(total, bt));
     for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
-    const auto st = g.kv_alloc(1, kv, dim, map.size() * bt, KVType::f16, KVType::f16);
+    const auto st = g.kv_alloc(1, kv, dim, map.size() * bt, kt, vt);
     const BufferPtr kb = held(g, row_classes::values(total * kv * dim, 591)), vb = held(g, row_classes::values(total * kv * dim, 592)), q = held(g, row_classes::values(rows * heads * dim, 593));
     std::vector<uint32_t> ids(rows * stride);
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t(i % stride * 8 + i / stride % 8);
@@ -855,7 +855,10 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::sparse_rows:
         case Op::sparse_values: return sink(g, h, op, c);
         // The heads a block that fill the units follow the compute units, so the call's rows scale with them as rows_place's outputs do, rounded to the nearest.
-        case Op::sparse_vec: return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
+        // A call that names its cache sides, Vulkan's rows, is `cols` heads a KV head over a cache of those sides, in rows enough that a workgroup of `cols` heads gives every compute unit one.
+        case Op::sparse_vec:
+            if (c.types[0] != gpu_plan::kAnyType) return sparse_vec(g, (compute_units + 1) / 2, nin, h.profile.sparse_phased, h.profile, 2 * c.cols, cache_side(c.types[0]), cache_side(c.types[1]));
+            return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, t, nin, nout, c.cols, 1, Dtype::int8, false);

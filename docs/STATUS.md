@@ -140,6 +140,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### MTP draft policy schedule stability at wide draft-max (2026-12-19, branch fix/mtp-draft-policy-m23 on main 0a1779fb4)
+
+- **Goal:** eliminate `DraftPolicy` schedule instability and `k=7` / `k=0` lock-ins on Qwen4-35B-A3B Q8_0 `tw2 --draft-max 23` (issue 1817) while keeping `draft-max 3` and bit-exact output unchanged.
+- **Done:** replaced `DraftPolicy::record_cell`'s upward-drifting EWMA with a 5-sample rolling lower-median (preserving immediate downward drops when `ms < c.ms` and clearing on `kStale`), dropped a narrower cell priced above a wider one in `build_cells_cost`, started step-chained initial learning at `kStepLearn = 3` (`3 -> 6 -> 12 -> 24`, avoiding the `16 = pass_drafts + 1` fixed point in `LongDraft::split`), probed at `kExplore = 2`, and required one explore confirmation step before resting; added regression tests in `tests/sampler.cpp` and `tests/draft_policy_parity.cpp`.
+- **Gates:** C1 fails RED on `main` (`llmx-sampler-test`). C2 passes all 4 CPU speculative CTests (`llmx-sampler-test` 24,763 checks, `llmx-draft-policy-parity-test`, `llmx-spec-test`, `llmx-server-spec-test` 164,768 checks), `dead-code`, and `docs`. On 2 MI50s (`tw2 --dtype int8 --lookup-storage device`, Qwen4-35B-A3B Q8_0 + MTP Q8_0, 519-token prompt, 256 generated tokens, warm, default clocks, matched non-dirty builds of `main 17a123622`, layout control `29d78533e`, and candidate `141173924`):
+  - `draft-max 23` (10 rotated rounds; host load med 21.9, `psi10` med 4.7%): candidate med 174.82 tok/s (mean 171.87, sd 6.70, min 157.79, max 176.55) vs `main` 168.75 (+3.60%; mean 166.12, sd 7.37) and control 162.09 (+7.86%; mean 160.89, sd 9.63); 10/10 bit-exact (`9098000f5fd0`), zero `k=7` lock-ins and zero `k=0` rests.
+  - `draft-max 3` (5 rotated rounds; host load med 49.8, `psi10` med 28.0%): candidate med 151.92 tok/s (mean 151.67, sd 4.23, min 145.85, max 157.72) vs `main` 145.43 (+4.46%; mean 142.92, sd 4.34) and control 152.31 (-0.26% med, +3.74% mean; sd 11.58); 5/5 bit-exact (`9098000f5fd0`). An earlier 3-round `m3` tail run during a host storm (load 40-65, `psi10` up to 65.4%, disk 2107 MB/s) read 130.80 vs `main` 154.02 / control 149.07 despite identical `k=3` schedules on `r2`.
+- **Left:** lands by fast-forward after review.
+- **Gotchas:** starting step-chained learning at `kExplore = 2` hits `2 -> 4 -> 8 -> 16` where `16 = pass_drafts (15) + 1`, trapping `reach_cap` at 16 in `LongDraft::verified` when the 1-token tail is absorbed without pricing; starting at `kStepLearn = 3` avoids that fixed point and matches `draft-max 3` at startup.
+
 ### F32 prompt rows for 2560 inputs and 512 outputs on MI50 (2026-12-16)
 
 - **Goal.** Read the Flash-Next router in its existing layout and compute twelve outputs per block with the same sums.

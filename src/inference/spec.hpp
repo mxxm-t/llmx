@@ -737,7 +737,7 @@ class DraftPolicy {
 public:
     using Clock = std::function<double()>;
 
-    static constexpr size_t kPlainWarmup = 4, kPlainAged = 256, kPriced = 2, kLearn = 7, kExplore = 2;
+    static constexpr size_t kPlainWarmup = 4, kPlainAged = 256, kPriced = 2, kLearn = 7, kStepLearn = 3, kExplore = 2;
 
     struct Ask {
         Record* record = nullptr;
@@ -911,14 +911,16 @@ private:
         }
     }
 
-    static constexpr size_t kMean = 8;
+    // Rolling window of recent cell timings: lower-median resists one-sided host-contention spikes without drifting upward (issue 1817).
+    static constexpr size_t kCellHist = 5;
     // Probes take at most this share of a lone request's time, and a quarter of it beside other requests, whose passes a probe delays all while a request that wakes there gains less.
     static constexpr double kProbeShare = 0.02, kProbeShareShared = 0.005;
     // Passes after which a width the plan left is taken once more (plan_single).
     static constexpr size_t kStale = 64;
     struct Cell {
         double ms = 0;
-        size_t seen = 0, at = 0;   // its measures, and the pass it was last measured or taken at
+        double hist[kCellHist] = {};
+        size_t seen = 0, n = 0, at = 0;   // measures seen, window count, and pass last measured or taken
     };
 
     // The tokens a source that does not pay rests so its probes, two verifies of kExplore drafts that keep none and their chain, take at most their share of the time of a pass's `decoders` requests.
@@ -944,10 +946,21 @@ private:
         if (!(ms > 0.0)) return;
         if (cells.size() <= idx) cells.resize(idx + 1);
         Cell& c = cells[idx];
+        const size_t prev_at = c.at;
         c.at = passes_;
         if (c.seen++ == 0) return;
-        if (c.ms <= 0 || ms < c.ms) c.ms = ms;
-        else c.ms += (std::min(ms, kOutlier * c.ms) - c.ms) / (double)kMean;
+        if (c.n > 0 && passes_ - prev_at >= kStale) c.n = 0;
+        c.hist[c.n++ % kCellHist] = ms;
+        const size_t len = std::min(c.n, kCellHist);
+        double tmp[kCellHist];
+        for (size_t i = 0; i < len; ++i) {
+            double v = c.hist[i];
+            size_t j = i;
+            while (j > 0 && tmp[j - 1] > v) tmp[j] = tmp[j - 1], --j;
+            tmp[j] = v;
+        }
+        const double med = tmp[(len - 1) / 2];
+        c.ms = c.ms > 0.0 && ms < c.ms ? ms : med;
     }
 
     static bool has_verify_cells(const std::vector<Cell>& cells) {
@@ -978,20 +991,28 @@ private:
         c.known = plain_src.size() > 1 && plain_src[1].ms > 0 && !measured.empty();
         if (!c.known) return false;
         c.rows_ms[1] = plain_src[1].ms;
+        // Drop narrower cells not strictly below a wider measured one (early stalls) so a noisy narrow cell never flattens or inverts the curve.
+        std::vector<size_t> mono;
+        for (size_t i = measured.size(); i-- > 0;)
+            if (mono.empty() || verify_src[measured[i]].ms < verify_src[mono.back()].ms) mono.push_back(measured[i]);
+        std::reverse(mono.begin(), mono.end());
+        measured.swap(mono);
+        std::vector<double> eff(measured.size());
+        for (size_t i = 0; i < measured.size(); ++i) eff[i] = std::max(verify_src[measured[i]].ms, plain_src[1].ms);
         const size_t lo = measured.front(), hi = measured.back();
         const size_t below = measured.size() > 1 ? measured[measured.size() - 2] : 1;
-        const double below_ms = below == 1 ? plain_src[1].ms : verify_src[below].ms;
-        c.row_ms = hi > below ? std::max(0.0, (verify_src[hi].ms - below_ms) / (double)(hi - below)) : 0.0;
+        const double below_ms = measured.size() > 1 ? eff[eff.size() - 2] : plain_src[1].ms;
+        c.row_ms = hi > below ? std::max(0.0, (eff.back() - below_ms) / (double)(hi - below)) : 0.0;
         for (size_t r = 2, m = 0; r < c.rows_ms.size(); ++r) {
             while (m + 1 < measured.size() && measured[m + 1] <= r) ++m;
             const size_t a = measured[m];
             if (r < lo && interpolate_below)
-                c.rows_ms[r] = plain_src[1].ms + (verify_src[lo].ms - plain_src[1].ms) * (double)(r - 1) / (double)(lo - 1);
-            else if (r <= lo) c.rows_ms[r] = verify_src[lo].ms;
-            else if (r >= hi) c.rows_ms[r] = verify_src[hi].ms + c.row_ms * (double)(r - hi);
+                c.rows_ms[r] = plain_src[1].ms + (eff.front() - plain_src[1].ms) * (double)(r - 1) / (double)(lo - 1);
+            else if (r <= lo) c.rows_ms[r] = eff.front();
+            else if (r >= hi) c.rows_ms[r] = eff.back() + c.row_ms * (double)(r - hi);
             else {
                 const size_t b = measured[m + 1];
-                c.rows_ms[r] = verify_src[a].ms + (verify_src[b].ms - verify_src[a].ms) * (double)(r - a) / (double)(b - a);
+                c.rows_ms[r] = eff[m] + (eff[m + 1] - eff[m]) * (double)(r - a) / (double)(b - a);
             }
         }
         c.base_ms = c.rows_ms[1];
@@ -1099,15 +1120,16 @@ private:
         size_t reach_cap = 0, narrow = 0;
         const PassCost c = single_cost(q.cap, q.chained, q.step_chained, stall, overlay, reach_cap, narrow);
         if (!c.known) {
-            takes[0] = std::min(q.cap, kLearn);
+            // Flat-cost history and block chains learn at kLearn; step-chained drafters whose chain scales with depth learn at kStepLearn (3 -> 6 -> 12 -> 24).
+            takes[0] = std::min(q.cap, q.step_chained ? kStepLearn : kLearn);
             fill_keeps(0, takes[0]);
             return;
         }
         const size_t k = reach_cap;
         if (!k) return;
         if (a.probing()) {
-            // A chain's cost is paid for its block, so it probes deeper than a history draft, whose every row is the pass's.
-            takes[0] = std::min(k, q.chained ? kLearn : kExplore);
+            // A block chain's cost is flat across its block, so it probes at kLearn; step-chained and history drafts probe at kExplore.
+            takes[0] = std::min(k, q.chained && !q.step_chained ? kLearn : kExplore);
             fill_keeps(0, takes[0]);
             return;
         }
@@ -1117,10 +1139,20 @@ private:
         const size_t paid_take = takes[0];
         takes[0] = std::min(takes[0], a.window());
         if (a.tries() < kPriced) takes[0] = std::max(takes[0], std::min(k, kExplore));
-        // A price is lowered at once and raised by an eighth, so a width priced from slow first passes and left since is taken once more after kStale passes.
+        std::vector<Cell>& cells = q.chained && has_verify_cells(coupled_cells_) ? coupled_cells_ : pass_cells_;
+        // A width left behind after slow first passes is taken once more after kStale passes, clearing its window so old spikes do not stick.
         if (takes[0] && takes[0] < std::min(k, a.window())) {
-            std::vector<Cell>& cells = q.chained && has_verify_cells(coupled_cells_) ? coupled_cells_ : pass_cells_;
-            if (Cell* up = takes[0] + 2 < cells.size() ? &cells[takes[0] + 2] : nullptr; up && up->ms > 0 && passes_ - up->at >= kStale) up->at = passes_, ++takes[0];
+            if (Cell* up = takes[0] + 2 < cells.size() ? &cells[takes[0] + 2] : nullptr; up && up->ms > 0 && passes_ - up->at >= kStale)
+                up->n = 0, up->at = passes_, ++takes[0];
+        }
+        // Confirm a single-sample explore cell once before resting a drafter whose first draft keeps well, so one startup stall cannot force a rest.
+        if (!takes[0] && a.keeps(0) >= 0.5) {
+            const size_t probe_k = std::min(k, kExplore);
+            if (probe_k && probe_k + 1 < cells.size() && cells[probe_k + 1].n == 1) {
+                a.measuring(true);
+                takes[0] = probe_k;
+                return;
+            }
         }
         // The take where widths narrower than any measured verify are priced on the line from the plain step to the narrowest one, not at its cost.
         const auto line_take = [&]() {
@@ -1133,7 +1165,7 @@ private:
             return probe[0];
         };
         if (!takes[0] && narrow > 1 && !a.has_paid()) {
-            if (line_take()) {
+            if (line_take() || (q.step_chained && a.keeps(0) >= 0.5)) {
                 a.measuring(true);
                 takes[0] = std::min(k, narrow / 2);
                 return;

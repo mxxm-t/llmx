@@ -325,8 +325,8 @@ def check_kept_drafts(directory):
         line = re.search(rb"^drafts kept:((?: \d+/\d+)+)$", common.cli_stdout(run.stdout), re.M)
         counts = [tuple(int(n) for n in c.split(b"/")) for c in line[1].split()] if line else []
         assert counts and all(kept == fed for kept, fed in counts), "the model's own greedy drafts at --draft-max %s were not all kept: %s" % (k, counts)
-        # generate's first two verifies (spec::kPriced) feed the cap, at most spec::kLearn = 7 while its rounds are unpriced, before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
-        learn = min(int(k), 7)
+        # generate's first two verifies (spec::kPriced) feed the cap, at most spec::kStepLearn = 3 for a step-chained drafter while its rounds are unpriced, before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
+        learn = min(int(k), 3)
         assert learn <= len(counts) <= int(k) and counts[learn - 1][1] >= 2, "at --draft-max %s the first two verifies did not feed %d drafts: %s" % (k, learn, counts)
         # A rest of a source that never paid lasts 512 tokens at most and ends in two verifies (Acceptance::unpaid), which 599 tokens hold, so every verify feeds the first position.
         assert counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)

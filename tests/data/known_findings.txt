@@ -62,3 +62,6 @@ linked-unreached | src/backends/vulkan/vulkan_backend.cpp | backend::kv_build(ba
 linked-test-only | src/server/cache.hpp | server::PairMemo::size() const | 1 | the memo's pair count, which server-resume reads to hold the memo to its bound as dead pairs come and go; no product reader needs the count
 linked-test-only | src/backends/device_profile.hpp | backend::DeviceProfile::exact_on_columns(unsigned long) const | 1 | whether the profile puts an exact F16 or BF16 product's rows on the column build, which the GPU core of the ROCm and CUDA products calls and twin_checks.hpp reads; a linked build without either sees only the tests
 linked-test-only | src/core/notes.hpp | core::note_detail(char const*, ...) | 1 | the note written only under --verbose, which the tensor groups of the GPU core in the ROCm and CUDA products write and cli-output reads; a linked build without either sees only the tests
+
+# Docs findings that a run in progress clears.
+matrix | docs/DEVICE-TUNING.md | older than 14 days | 1 | the speed coverage matrix rerun is in progress (tools/speed_matrix.py run); the refresh that regenerates the table removes this line

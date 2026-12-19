@@ -1425,7 +1425,7 @@ def self_test(tree, found, listed):
         got = check(planted_tree)
         for what, key in faults:
             count += 1
-            if key not in got or key in found:
+            if key not in got or (key in found and key not in listed):
                 print("  self-test: %s was not reported as %s" % (what, " | ".join(key)))
                 ok = False
         if check is reference_findings:

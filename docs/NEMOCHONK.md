@@ -1,4 +1,4 @@
-# Mistral 5 Nano (NemoChonk), planned
+# Mistral 5 Nano and Flash (NemoChonk)
 
 Mistral 5 Nano (Preview), published 2026-12-17 as `mistralai/NemoChonk-Nano-95B-A7B-Preview`, is a 95.2B mixture of experts with 6.7B active parameters, text and image input and a 1M-token context.
 This page is the design for running it in llmx: the shapes, the forward pass of each layer kind, the GGUF convention the files on the Hub use, what llmx already has and what is new, and the gates.
@@ -46,7 +46,7 @@ What follows is read from the publisher's reference implementation; items marked
 - Decay once a token: `g = -exp(A_log) * softplus(w_decay x + dt_bias)`, no lower bound.
 - State `S[h]` of 64 x 128 in F32: `S *= exp(g)`, then for j = 0..2 `S += beta_j (v_j - S k_j) k_j^T`, then `o = S q`.
   That is the gated delta rule over three sub-tokens a token, with decay only on the first and the output read only after the last.
-- Output gate: `o_norm(o * silu(wo_gate x))`, an RMSNorm per head of 64 with each head's own weight, `ssm_norm` holding heads x 64 (the gate before the norm, unlike qwen35), then `wo`.
+- Output gate: `o_norm(o * silu(attn_gate x))`, an RMSNorm per head of 64 with each head's own weight, `ssm_norm` holding heads x 64 (the gate before the norm, unlike qwen35), then `wo`.
 
 ### Sparse MQA with an indexer
 

@@ -39,16 +39,17 @@ layout(set = 0, binding = 4) readonly buffer T { uint tab[]; };
 layout(set = 0, binding = 5) writeonly buffer XQ { uint xq[]; };
 // A split call's parts, per (dispatch row, head, part): the maximum, the sum, then the unscaled accumulation.
 layout(set = 0, binding = 6) writeonly buffer S { float scratch[]; };
+#include "shapes.glsl"
 #include "views.glsl"
 #include "xquant.glsl"
 // The paired 128-wide build gives each lane two query rows of one 32-row tile, so a workgroup covers two tiles and every K and V value read from shared memory serves both rows.
 // Each row takes the operations of a lane of its own in the same order and stops at its own tile's last token, so its bits do not depend on the pairing.
 #ifdef LLMX_D256
-const uint DIM = 256u, TK = 8u, WG_ROWS = 32u;
+const uint DIM = 256u, TK = 8u, WG_ROWS = LLMX_VK_ATTN_TILE_ROWS;
 #else
-const uint DIM = 128u, TK = 16u, WG_ROWS = 64u;
+const uint DIM = 128u, TK = 16u, WG_ROWS = LLMX_VK_ATTN_PAIRED_ROWS;
 #endif
-const uint TQ = 32u, LANES = 8u, OWN = TK / LANES, RUNS = DIM / 32u;
+const uint TQ = LLMX_VK_ATTN_TILE_ROWS, LANES = 8u, OWN = TK / LANES, RUNS = DIM / 32u;
 shared vec4 ks[TK * DIM / 4u];
 shared vec4 vs[TK * DIM / 4u];
 shared float ps[WG_ROWS * TK];

@@ -855,8 +855,8 @@ const uint32_t kNarrowFloatRows = LLMX_VK_NARROW_FLOAT_ROWS;
 const uint32_t kQ8LanesPerPair = LLMX_VK_Q8_PAIR_LANES;
 const uint32_t kKQuantLanes = LLMX_VK_KQUANT_LANES;
 const uint32_t kLowBitsRowLanes = 32;         // the most lanes a Q1_0 or Q2_0 row takes (VulkanBackend::row_plan)
-const size_t kAttentionTileRows = 64;     // attention_tile.comp: `WG_ROWS`, the query rows of a workgroup of the paired 128-wide build
-const size_t kAttentionTileRowsOne = 32;  // attention_tile.comp: `TQ`, the query rows of a workgroup with one row a lane, as every LLMX_D256 one
+const size_t kAttentionTileRows = LLMX_VK_ATTN_PAIRED_ROWS;
+const size_t kAttentionTileRowsOne = LLMX_VK_ATTN_TILE_ROWS;
 const size_t kFullTileRows = LLMX_VK_FULL_TILE_ROWS;
 
 // The cluster width whose reduction a two-row build transposes (shaders/matmul_row_two.glsl, TREE_CLUSTER): the width a long row of its kernel takes on the device, or 0 where the profile keeps the butterfly.

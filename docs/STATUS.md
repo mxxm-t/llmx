@@ -147,6 +147,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward; Flash 9-card ROCm gate (issue 1837), gfx906 speed optimization (issue 1838), replicated-KV tensor split and parallel serve (issue 1836), and Vulkan (issue 1839) follow on separate branches.
 - **Gotchas:** the delta product's decay floor uses a `<` select matching the CPU's `std::max` so a NaN exponent stays NaN; `llmx_clamped_relu_sq` uses device `tanhf` and is checked to a bound against the CPU rather than bit identity; `llmx_gated_delta_product` and `llmx_gated_delta_product_short` park the write-back pointer in VGPR lanes on wave64 targets (`sgpr_spill` 2-3, zero scratch and zero vector spill); enabling `LLMX_DEVICE` in `tests/nemochonk.py` caught GPU `indexer_scores` and `sparse_attention` ignoring `KVView::first` (1.18 error on Flash MTP, fixed to 1.71e-6).
 
+### The prompt attention tile's rows in shapes.glsl (2026-12-19, branch refactor/vulkan-attention-rows on main f2a961323, issue 1494)
+- **Goal:** the two row counts of `shaders/attention_tile.comp` that the host copied, `kAttentionTileRows` and `kAttentionTileRowsOne`, are written once, the last of issue 1352 step 2's host copies of shader numbers.
+- **Done:** `shaders/shapes.glsl` defines `LLMX_VK_ATTN_TILE_ROWS` (32, a tile's query rows, `TQ` and the 256-wide build's `WG_ROWS`) and `LLMX_VK_ATTN_PAIRED_ROWS` (64, the paired 128-wide build's `WG_ROWS`); the shader includes it in place of its literals and the two host constants read them.
+- **Left:** nothing; the Radeon VII check runs at the landing.
+- **Gates:** shader include and host constants. Vulkan builds of this change and main f2a961323, built the same way: all 446 SPIR-V modules are byte-identical, so the driver compiles the same code for every kernel. On an MI50 under RADV `backend-vulkan` and `vulkan-quantization` pass. `dead-code` and `docs` pass.
+
 ### Ring convolution sums chosen at join (2026-12-18, branch fix/conv-ring-at-join on main f2a961323, issue 1184)
 
 - **Goal:** a tensor group's sum in place that a ring convolution reads runs in the convolution's launch (`conv_ring:0`, `llmx_conv_ring_sum`, or `conv_ring:1` with the mix) from the first sum after load, chosen from what is constant for the loaded model on its devices and not from what ran before (AGENTS.md, Principles), as ruled on issue 1183, item 10.

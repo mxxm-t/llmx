@@ -151,11 +151,9 @@ inline void Model::pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms
                 if (!devices_[m]->b->done(t[m])) return false;
         return true;
     };
-    ++paces_;
-    if (retired(p.queued.back())) ++idle_paces_;
+    const bool idle = retired(p.queued.back());
     const size_t keep = queued_groups(reply_host_ms(p.ran), p.group_ms, wait_ms);
-    queued_ += keep;
-    for (size_t most = most_queued_.load(); keep > most && !most_queued_.compare_exchange_weak(most, keep);) {}
+    clock_.paced(idle, keep);
     while (p.queued.size() >= keep) {
         for (size_t d : st.touches)
             for (size_t m = d; m < d + width_; ++m) devices_[m]->b->wait(p.queued.front()[m]);
@@ -222,17 +220,10 @@ inline void Model::record_stage(ExecContext& ctx, Pass& p, size_t s, size_t laye
     }
     if (p.scratch && !layers) {
         // A replies' stage recorded whole: the host's own time in it, without its waits for the residual, lookup rows and sums, which pacing a chunk's stage here covers.
-        Stage& rec = stages_[s];
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() - p.receive_ms - p.lookup_ms - p.sum_ms;
-        rec.reply_ms[rec.replies++ % rec.reply_ms.size()] = std::max(0.0, ms);
-        reply_host_ms_[s].store(recording_median(rec.reply_ms, rec.replies), std::memory_order_relaxed);
+        clock_.replied(s, std::max(0.0, ms));
     }
-    if (trace_) {
-        const auto ms = [&](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(t - trace_->t0).count(); };
-        const StageTime t{s, p.rows, ms(start), p.receive_ms, p.write_ms, ms(std::chrono::steady_clock::now()), direct};
-        std::lock_guard<std::mutex> lk(trace_->m);
-        trace_->times.push_back(t);
-    }
+    if (clock_.tracing()) clock_.traced(s, p.rows, start, p.receive_ms, p.write_ms, direct);
 }
 
 inline void Model::commit_pass_stage(ExecContext& ctx, size_t slot) {

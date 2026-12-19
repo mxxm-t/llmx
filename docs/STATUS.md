@@ -42,6 +42,12 @@ The records, each change's block as it landed or was measured and each landing s
 - **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, ids on a lookup-table model on the CPU and a device, a timing round against a layout control in `passes.hpp`, the hosted run. PR 1651 changes the comment and callers of `prefetch_lookups`; whichever lands second rebases over a few lines.
 - **Gotchas:** none.
 
+## One owner for the stages' host times (2026-12-19, branch refactor/model-stage-clock on main 4d5477dac, issue 1359 split 5b)
+- **Goal:** the stage timing and tracing that `infer::Model` keeps in its own members, the replies' recording medians, the pacing counts and the stage trace, in one owner of its own.
+- **Done:** `infer::StageClock` (`src/model/stage_clock.hpp`) holds them; `Model` keeps one, and `reply_host_ms`, `pacing`, `trace_stages`, `stage_times` and `forget_counts` call it, so no caller changes. `Model::Stage` loses its reply ring, which the clock keeps per stage. The values, their order and the threads that write them are as before.
+- **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, the suite's `server` component on an MI50, a timing round against a layout control in `passes.hpp`, the hosted run. The drafting state (19 `draft_*` members) is the next split of the class.
+- **Gotchas:** none.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table

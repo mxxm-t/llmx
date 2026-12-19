@@ -34,6 +34,7 @@
 #include "model/kv_cache.hpp"
 #include "model/layer_split.hpp"
 #include "model/slicing.hpp"
+#include "model/stage_clock.hpp"
 #include "model/shard.hpp"
 #include "backends/devices.hpp"
 
@@ -811,12 +812,12 @@ public:
         for (int l = 0; l < (int)n_layer; ++l) {
             const size_t a = (size_t)place_.mixer_device[(size_t)l];
             if (!stages_.empty() && stages_.back().device == a) { stages_.back().end = l + 1; continue; }
-            Stage st{a, l, l + 1, {}, {}, 0};
+            Stage st{a, l, l + 1, {}};
             st.round = devices_[a]->rounds++;
             if (!st.round) ++stage_devices_;
             stages_.push_back(std::move(st));
         }
-        reply_host_ms_ = std::make_unique<std::atomic<double>[]>(stages_.size());
+        clock_.reserve(stages_.size());
         {
             std::vector<size_t> device;
             for (const Stage& st : stages_) device.push_back(st.device);
@@ -1206,7 +1207,8 @@ public:
         for (auto* c : {&expert_work_.streamed, &expert_work_.streamed_bytes, &expert_work_.cpu_ns}) c->store(0, relaxed);
         for (ExpertCache& c : caches_)
             for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) (*c.counts)[kind].clear();
-        for (auto* c : {&paces_, &idle_paces_, &queued_, &most_queued_, &lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
+        for (auto* c : {&lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
+        clock_.forget();
     }
 
     // The device expert caches' counts since the load or forget_counts on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots, which the device counts, and experts its waves pulled.
@@ -1426,13 +1428,10 @@ public:
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);
     void pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms);
-    // The pacing waits since the model was made or its counts forgotten, those that found every queued group already retired, the stage's devices dry behind the host, and the groups each kept queued (docs/API.md, passes.since_start).
-    struct Pacing {
-        size_t paces = 0, idle = 0, queued = 0, most_queued = 0;
-    };
-    Pacing pacing() const { return {paces_.load(), idle_paces_.load(), queued_.load(), most_queued_.load()}; }
-    // The host's own time recording a replies' stage s whole, the median of its last few, without its waits for the residual, lookup rows and sums; 0 before one (pace_pass_stage, docs/SERVER.md, The service rule).
-    double reply_host_ms(size_t s) const { return reply_host_ms_[s].load(std::memory_order_relaxed); }
+    using Pacing = StageClock::Pacing;
+    Pacing pacing() const { return clock_.pacing(); }
+    // The host's own time recording a replies' stage s whole, without its waits for the residual, lookup rows and sums (pace_pass_stage, docs/SERVER.md, The service rule).
+    double reply_host_ms(size_t s) const { return clock_.reply_ms(s); }
     bool pass_apart(ExecContext& ctx, size_t slot) const { return in_flight(ctx, slot).scratch != 0; }
     bool pass_interleaves(ExecContext& ctx, size_t slot) const;
     size_t stage_layers(size_t s) const { return (size_t)std::max(1, stages_.at(s).end - stages_.at(s).first); }
@@ -1459,19 +1458,10 @@ public:
         const Pass& p = in_flight(ctx, slot);
         return {p.lookup_ms, p.sum_ms};
     }
-    // A recorded stage's host times while tracing (bench --profile), in milliseconds from the trace's start: its recording's start and end, and inside it the wait for the residual's sender and the write into its device.
-    struct StageTime {
-        size_t stage = 0, rows = 0;
-        double start = 0, receive_ms = 0, write_ms = 0, end = 0;
-        bool direct = false;   // the residual came behind a device-side wait (Device::served), with no host wait or write
-    };
+    using StageTime = StageClock::Time;
     // Starts or stops keeping each recorded stage's times; stage_times hands over those kept since the last call.
-    void trace_stages(bool on) { trace_ = on ? std::make_unique<StageTrace>() : nullptr; }
-    std::vector<StageTime> stage_times() {
-        if (!trace_) return {};
-        std::lock_guard<std::mutex> lk(trace_->m);
-        return std::exchange(trace_->times, {});
-    }
+    void trace_stages(bool on) { clock_.trace(on); }
+    std::vector<StageTime> stage_times() { return clock_.take(); }
     void commit_pass_stage(ExecContext& ctx, size_t slot);
     const float* pass_logits(ExecContext& ctx, size_t slot, size_t i);
     // Whether the pass in flight in the slot keeps its logits rows on the output device, all its wanting entries asking only their argmax (BatchEntry::argmax), so pass_argmax_id gives its rows' ids.
@@ -2086,9 +2076,6 @@ private:
         size_t device;
         int first, end;
         std::vector<size_t> touches;
-        // The host's own time recording the last replies' stages here whole, which only the stage's recording thread writes and reads (reply_host_ms).
-        std::array<double, 8> reply_ms{};
-        size_t replies = 0;
         size_t round = 0;   // the stages on its device before it; round 0 owns the device's storage in a pass
         size_t routed = 0, on_cpu = 0, stay = 0;   // its routed layers, those whose experts the CPU computes, and of these the ones it computes for a streamed prompt too (Model::count_picks)
     };
@@ -2131,16 +2118,8 @@ private:
     mutable std::mutex periods_m_;               // guards periods_ between the scheduler's slicing, prefill and ServiceRecord's thread
     SlicePeriods periods_;                       // the pipelined prefill's measured slice times, which Model::prefill and server::Scheduler share
     size_t prefill_slices_ = 0;                  // the slices the last prefill ran
-    // The stages' times kept while tracing (trace_stages), each stage's thread appending its own.
-    struct StageTrace {
-        std::mutex m;
-        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        std::vector<StageTime> times;
-    };
-    std::unique_ptr<StageTrace> trace_;
-    std::atomic<size_t> paces_{0}, idle_paces_{0}, queued_{0}, most_queued_{0};   // pacing()
+    StageClock clock_;   // the stages' recording times, pacing waits and trace
     std::atomic<bool> cut_said_{false};   // whether a cut pass has said so on stderr (cut_record), once a model
-    std::unique_ptr<std::atomic<double>[]> reply_host_ms_;   // per stage, reply_host_ms
     int ubatch_ = kDefaultUbatch;
     ModelOptions options_;
     std::shared_ptr<const Architecture> arch_;

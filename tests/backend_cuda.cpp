@@ -10,6 +10,7 @@
 #include "moe_checks.hpp"
 #include "plan_twins.hpp"
 #include "quant/types.hpp"
+#include "nemochonk_checks.hpp"
 #include "qwen35_checks.hpp"
 #include "row_classes.hpp"
 #include "twin_checks.hpp"
@@ -379,6 +380,19 @@ void qwen35(const CudaDevice& d, Backend& g) {
         require(values > 0, "qwen35 ops: " + std::to_string(values) + " values against the CPU, " + std::to_string(runs) + " device runs bit for bit across views, orders and passes");
     });
     guarded("delta_step", [&] { twin_checks::delta_step_bits(g, d.caps, cuda_take_launches, require); });
+}
+
+// The nemochonk layers' ops by the checks backend-rocm shares (nemochonk_checks.hpp), each build they add proven to run.
+void nemochonk(Backend& g) {
+    guarded("nemochonk ops", [&] {
+        q35::Pair p(g);
+        size_t runs = 0;
+        (void)cuda_take_launches(g);
+        const size_t values = nchk::check_ops(p, runs);
+        const auto ran = cuda_take_launches(g);
+        for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
+        require(values > 0 && runs > 0, "nemochonk ops: " + std::to_string(values) + " values against the CPU");
+    });
 }
 
 // The vision encoder's ops by the checks backend-rocm and backend-vulkan share, against the CPU within their bounds, each kernel the core adds for them reached.
@@ -1055,6 +1069,10 @@ int main(int argc, char** argv) {
         qwen35(d, *g);
         return failures ? 1 : 0;
     }
+    if (mode == "nemochonk") {
+        nemochonk(*g);
+        return failures ? 1 : 0;
+    }
     if (mode == "vision") {
         vision_ops(*g);
         return failures ? 1 : 0;
@@ -1111,6 +1129,7 @@ int main(int argc, char** argv) {
     }
     types(d, *g, *cpu);
     if (!only_types) qwen35(d, *g);
+    if (!only_types) nemochonk(*g);
     if (!only_types) moe(d, *g, *cpu);
     if (!only_types) deepseek4(*g);
     if (!only_types) guarded("attention tiles", [&] { attention_tiles::check(*g, cuda_take_launches, require, false); attention_tiles::check_long(*g, cuda_take_launches, require, false); attention_tiles::check_full(*g, cuda_take_launches, require); attention_tiles::gated_layer_bits(*g, Dtype::f16, cuda_take_launches, require); dspine_checks::window(*g, *cpu, cuda_take_launches, require); dspine_checks::window_noncausal(*g, *cpu, cuda_take_launches, require); });

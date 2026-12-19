@@ -15,6 +15,7 @@
 #include "quant/types.hpp"
 #include "group_sums.hpp"
 #include "moe_checks.hpp"
+#include "nemochonk_checks.hpp"
 #include "qwen35_checks.hpp"
 #include "row_classes.hpp"
 #include "scratch_growth.hpp"
@@ -8989,6 +8990,17 @@ void qwen35(Backend& g) {
     std::cout << "backend-rocm: qwen35 ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay flush, state storage\n";
 }
 
+// The nemochonk layers' ops against the CPU (nemochonk_checks.hpp), each build they add proven to run.
+void nemochonk(Backend& g) {
+    q35::Pair p(g);
+    size_t runs = 0;
+    rocm_take_launches(g);
+    const size_t values = nchk::check_ops(p, runs);
+    const std::map<std::string, size_t> ran = rocm_take_launches(g);
+    for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
+    std::cout << "backend-rocm: nemochonk ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay floor\n";
+}
+
 // DeepSeek-V4.1's ops against the CPU (deepseek4_checks.hpp), those whose kernels form each value in the CPU's order held to its bits.
 void deepseek4(Backend& g) {
     q35::Pair p(g);
@@ -10068,6 +10080,12 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm qwen35: FAIL\n" : "backend-rocm qwen35: PASS\n");
             return failures ? 1 : 0;
         }
+        // `nemochonk` runs only the nemochonk layers' ops against the CPU (nemochonk_checks.hpp).
+        if (argc > 1 && std::string(argv[1]) == "nemochonk") {
+            nemochonk(*g);
+            std::cout << (failures ? "backend-rocm nemochonk: FAIL\n" : "backend-rocm nemochonk: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `vision` runs only the vision encoder's ops against the CPU (vision_checks.hpp).
         if (argc > 1 && std::string(argv[1]) == "vision") {
             vision_ops(*g);
@@ -10382,6 +10400,7 @@ int main(int argc, char** argv) {
         handoffs();
         busy_times();
         qwen35(*g);
+        nemochonk(*g);
         vision_ops(*g);
         inkling2(*g);
         rel_lanes_order(*g, 1023);

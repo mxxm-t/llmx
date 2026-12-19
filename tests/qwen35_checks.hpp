@@ -83,6 +83,7 @@ struct Seq {
 };
 struct Inputs {
     std::vector<float> x, w, alpha, b, a, dt_bias;
+    float floor = -std::numeric_limits<float>::infinity();   // the decay's least exponent, DeltaStep::decay_floor
 };
 struct Run {
     std::vector<float> conv, delta;
@@ -94,7 +95,7 @@ Inputs inputs(uint32_t seed, const StateShape& sh, size_t rows) {
     in.x = uniform(rows * sh.channels(), seed, -1.0f, 1.0f);
     in.w = uniform(sh.channels() * backend::kConvTaps, seed + 1, -0.8f, 0.8f);
     in.alpha = uniform(rows * sh.v_heads, seed + 2, -3.0f, 3.0f);
-    in.b = uniform(rows * sh.v_heads, seed + 3, -4.0f, 4.0f);
+    in.b = uniform(rows * sh.steps * sh.v_heads, seed + 3, -4.0f, 4.0f);
     in.a = uniform(sh.v_heads, seed + 4, -2.0f, -0.05f);
     in.dt_bias = uniform(sh.v_heads, seed + 5, -2.0f, 2.0f);
     return in;
@@ -142,7 +143,7 @@ Run run(backend::Backend& b, const StateShape& sh, const std::vector<Seq>& seqs,
     BufferPtr u = b.alloc(rows * C * sizeof(float), backend::Memory::device);
     BufferPtr o = b.alloc(rows * Hv * sh.v_dim * sizeof(float), backend::Memory::device);
     b.causal_conv_silu({u.get(), 0}, {x.get(), 0}, {w.get(), 0}, layer, views.data(), views.size());
-    b.gated_delta_rule({o.get(), 0}, {u.get(), 0}, {alpha.get(), 0}, {bb.get(), 0}, {a.get(), 0}, {dt.get(), 0}, layer, views.data(), views.size());
+    b.gated_delta_rule({o.get(), 0}, {u.get(), 0}, {alpha.get(), 0}, {bb.get(), 0}, {a.get(), 0}, {dt.get(), 0}, layer, views.data(), views.size(), in.floor);
     Run r;
     r.conv = read_floats(b, *u, rows * C);
     r.delta = read_floats(b, *o, rows * Hv * sh.v_dim);
@@ -199,11 +200,12 @@ size_t close_slot(const StateShape& sh, const std::vector<float>& cpu, const std
 }
 
 // Compare fresh, short-history, one-token and verify sequences beside each other against the CPU, with NaN in unread state and history slots.
-size_t check_mix(backend::Backend& vk, backend::CpuBackend& cpu, const StateShape& sh, uint32_t seed) {
+size_t check_mix(backend::Backend& vk, backend::CpuBackend& cpu, const StateShape& sh, uint32_t seed, float floor = -std::numeric_limits<float>::infinity()) {
     const std::vector<Seq> seqs = {{0, 0, 0, 5}, {1, 1, 1, 3}, {2, 2, 2, 1}, {7, 3, 3, 6}, {0, 4, 4, 1}, {9, 5, 6, 4}, {3, 7, 7, 2}};
     size_t rows = 0;
     for (const Seq& q : seqs) rows += q.nq;
-    const Inputs in = inputs(seed, sh, rows);
+    Inputs in = inputs(seed, sh, rows);
+    in.floor = floor;
     std::vector<std::vector<float>> start;
     for (uint32_t s = 0; s < 8; ++s) start.push_back(uniform(sh.slot_floats(), seed + 10 + s, -0.5f, 0.5f));
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -233,11 +235,12 @@ size_t check_mix(backend::Backend& vk, backend::CpuBackend& cpu, const StateShap
 
 // Sequence rows and state must be identical alone, reordered, batched and sliced (docs/QWEN35.md, Row classes).
 // The chosen lengths also compare both delta-rule builds across their threshold.
-size_t check_invariance(backend::Backend& vk, const StateShape& sh, uint32_t seed) {
+size_t check_invariance(backend::Backend& vk, const StateShape& sh, uint32_t seed, float floor = -std::numeric_limits<float>::infinity()) {
     const std::vector<Seq> seqs = {{0, 0, 0, 9}, {4, 1, 1, 8}, {2, 2, 3, 5}, {6, 4, 4, 40}};
     size_t rows = 0;
     for (const Seq& q : seqs) rows += q.nq;
-    const Inputs in = inputs(seed, sh, rows);
+    Inputs in = inputs(seed, sh, rows);
+    in.floor = floor;
     std::vector<std::vector<float>> start;
     for (uint32_t s = 0; s < 5; ++s) start.push_back(uniform(sh.slot_floats(), seed + 20 + s, -0.5f, 0.5f));
     const size_t C = sh.channels(), Hv = sh.v_heads, Dv = sh.v_dim;
@@ -251,7 +254,7 @@ size_t check_invariance(backend::Backend& vk, const StateShape& sh, uint32_t see
         Inputs part = in;
         part.x = slice(in.x, C, first[vi] + r0, n);
         part.alpha = slice(in.alpha, Hv, first[vi] + r0, n);
-        part.b = slice(in.b, Hv, first[vi] + r0, n);
+        part.b = slice(in.b, Hv * sh.steps, first[vi] + r0, n);
         return part;
     };
     size_t runs = 1;

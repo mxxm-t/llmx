@@ -755,20 +755,26 @@ inline Floats rel_tiles(Backend& g, size_t ratio, size_t shift = 0) {
     }
     return all;
 }
-// The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state.
+// The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state, and a 3-step delta product where the backend supports it.
 inline Floats rules(Backend& g, size_t views, size_t nq, size_t dv) {
-    const StateShape sh{4, 8, 128, dv};
-    const size_t rows = views * nq;
-    auto st = g.state_alloc(1, views, sh);
-    const Floats s0 = row_classes::values(views * sh.slot_floats(), 611, 0.1f), dt = row_classes::values(2 * sh.v_heads, 614, 0.1f);
-    g.write(st->layer(0), 0, s0.data(), s0.size() * 4);
-    const BufferPtr u = held(g, row_classes::values(rows * sh.channels(), 612, 0.5f)), ab = held(g, row_classes::values(2 * rows * sh.v_heads, 613)), a = held(g, dt);
-    const BufferPtr out = g.alloc(rows * sh.v_heads * dv * 4);
-    std::vector<StateView> vs;
-    for (size_t v = 0; v < views; ++v) vs.push_back(StateView{st.get(), v, v, 5, nq});
-    g.gated_delta_rule({out.get(), 0}, {u.get(), 0}, {ab.get(), 0}, {ab.get(), rows * sh.v_heads}, {a.get(), 0}, {a.get(), sh.v_heads}, 0, vs.data(), views);
-    Floats all = read(g, *out, rows * sh.v_heads * dv);
-    append(all, read(g, st->layer(0), s0.size()));
+    auto one = [&](size_t steps, float floor) {
+        const StateShape sh{4, 8, 128, dv, steps};
+        const size_t rows = views * nq;
+        auto st = g.state_alloc(1, views, sh);
+        const Floats s0 = row_classes::values(views * sh.slot_floats(), 611 + uint32_t(steps), 0.1f), dt = row_classes::values(2 * sh.v_heads, 614 + uint32_t(steps), 0.1f);
+        g.write(st->layer(0), 0, s0.data(), s0.size() * 4);
+        const BufferPtr u = held(g, row_classes::values(rows * sh.channels(), 612 + uint32_t(steps), 0.5f)),
+                        ab = held(g, row_classes::values(rows * (1 + steps) * sh.v_heads, 613 + uint32_t(steps))), a = held(g, dt);
+        const BufferPtr out = g.alloc(rows * sh.v_heads * dv * 4);
+        std::vector<StateView> vs;
+        for (size_t v = 0; v < views; ++v) vs.push_back(StateView{st.get(), v, v, 5, nq});
+        g.gated_delta_rule({out.get(), 0}, {u.get(), 0}, {ab.get(), 0}, {ab.get(), rows * sh.v_heads}, {a.get(), 0}, {a.get(), sh.v_heads}, 0, vs.data(), views, floor);
+        Floats r = read(g, *out, rows * sh.v_heads * dv);
+        append(r, read(g, st->layer(0), s0.size()));
+        return r;
+    };
+    Floats all = one(1, -std::numeric_limits<float>::infinity());
+    if (g.implements(backend::Op::delta_product)) append(all, one(3, -3.0f));
     return all;
 }
 // A fused delta step of `views` views of nq rows each at hk K heads of kd and hv V heads of vd, Q8_0 projections and F32 alpha and beta: the output, then the state.
@@ -931,7 +937,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
 }
 
 // The rows whose call launches one of their own kernels in place of each, by outputs, rows, input spans or the next product's twin: chunked dense_columns, Q8_0 column, exact column, held half-block, held norm and gate mix builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_columns:0", "rows_columns:1", "rows_columns:2", "rows_columns:3", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4", "rows_pair:5"};
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_columns:0", "rows_columns:1", "rows_columns:2", "rows_columns:3", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4", "rows_pair:5", "delta_rule:0"};
 
 // The ops of the rows a fused step holds, which a call reaches only inside a moe_step row, so that row's launches include theirs.
 inline const std::set<std::string> kStepInner = {"moe_route", "moe_up", "moe_down", "moe_grouped", "expert_slots"};

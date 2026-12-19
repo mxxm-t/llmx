@@ -16,6 +16,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - [Photo search](docker/README.md#optional-photo-search) uses Google Lens in a browser, falls back to Yandex Images and asks no consent once enabled.
 - Chat's status line names a running [search](tools/chat_ui/README.md#photo-search) and counts its seconds.
 - [Photo search](docker/README.md#optional-photo-search) asks Yandex Images for its English site.
+- [Photo search](docker/README.md#optional-photo-search) offers Bing Visual Search and TinEye in English, with requests to Google's names refused.
 - Web search in the deployment can [read a result page](docker/README.md#reading-pages) in a browser that reaches only public addresses.
 - Chat sends a [searched photo](tools/chat_ui/README.md#photo-search) to a model that reads images and tells a text-only model it cannot see it.
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) shows summary progress and can find the first or last matching exchange in the original chat.

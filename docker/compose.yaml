@@ -1,5 +1,5 @@
 # llmx's deployment on one Linux machine (README.md): llmx serve, Chat with a login, web and image search with a page reader and an HTTPS gateway on 127.0.0.1:8443, the only published port.
-# Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own, photos for reverse image search and browser for its Google Lens.
+# Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own, photos for reverse image search and browser for its Google Lens, Bing Visual Search and TinEye.
 # Optional settings: LLMX_TAG (the image channel: nightly, or X.Y.Z of a release after 0.3.0), LLMX_DRI (/dev/dri, or one render node), LLMX_MEMORY (32g) and CHAT_MEMORY (1g).
 
 x-service: &service
@@ -122,19 +122,20 @@ services:
     read_only: true
     cap_drop: [ALL]
     secrets: [photo-key]
-    # PHOTO_BROWSER is the browser service's DevTools address, which offers Google Lens, or empty for Yandex Images alone.
+    # PHOTO_BROWSER is the browser service's DevTools address, which offers Google Lens, Bing Visual Search and TinEye, or empty for Yandex Images alone.
     command: [python, -E, -s, -B, /app/deploy/photo.py, "${PHOTO_BROWSER:-}"]
     mem_limit: 256m
     pids_limit: 32
 
-  # The browser Google Lens needs: Chromium with a window on a virtual screen and a profile of its own that keeps its cookies.
+  # The browser Google Lens, Bing Visual Search and TinEye need: Chromium with a window on a virtual screen and a profile of its own that keeps Google Lens's cookies.
+  # Bing Visual Search and TinEye run in fresh browser contexts whose only way out is browser-proxy.
   # Its DevTools port opens on loopback, where it answers anything, so a forwarder offers it to the photo service's address alone.
   # It runs as root because the profile volume is created root-owned, with no capabilities, no new privileges and a read-only file system.
   browser:
     <<: *service
     profiles: [browser]
     image: mcr.microsoft.com/playwright:v1.60.0-noble
-    networks: [browser, browser-provider]
+    networks: [browser, browser-provider, browser-egress]
     read_only: true
     tmpfs: [/tmp, /root]
     cap_drop: [ALL]
@@ -150,9 +151,22 @@ services:
         --no-sandbox --disable-dev-shm-usage --disable-blink-features=AutomationControlled --remote-debugging-port=9222
         --user-data-dir=/data/profile --disk-cache-dir=/tmp/cache --no-first-run --no-default-browser-check --disable-background-timer-throttling
         --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --lang=en-US --accept-lang=en-US,en
-        --window-size=1440,900 about:blank
+        --force-webrtc-ip-handling-policy=disable_non_proxied_udp --window-size=1440,900 about:blank
     mem_limit: 1536m
     pids_limit: 1024
+
+  # The way out of the browser's Bing Visual Search and TinEye pages: public internet addresses alone and no Google name.
+  browser-proxy:
+    <<: *service
+    profiles: [browser]
+    image: *chat-image
+    user: "10001:10001"
+    networks: [browser-egress, browser-proxy-provider]
+    read_only: true
+    cap_drop: [ALL]
+    command: [python, -E, -s, -B, /app/deploy/proxy.py, browser, --no-google]
+    mem_limit: 128m
+    pids_limit: 128
 
   searxng:
     <<: *service
@@ -186,6 +200,8 @@ networks:
   photo-provider: {}
   browser: {internal: true}
   browser-provider: {}
+  browser-egress: {internal: true}
+  browser-proxy-provider: {}
   reader: {internal: true}
   reader-egress: {internal: true}
   reader-provider: {}

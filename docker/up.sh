@@ -66,7 +66,7 @@ if [[ -n $accounts ]]; then
 fi
 random_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 keys=(model-key search-key)
-# Google Lens runs in the browser service, which photo search with Yandex Images alone leaves out.
+# Google Lens, Bing Visual Search and TinEye run in the browser service, which photo search with Yandex Images alone leaves out.
 export PHOTO_BROWSER=
 if [[ -n $photos ]]; then
     keys+=(photo-key)
@@ -78,7 +78,7 @@ if [[ $photos == lens ]]; then
     PHOTO_BROWSER=http://browser:9223
     profiles+=(--profile browser)
 else
-    unused+=(browser)
+    unused+=(browser browser-proxy)
 fi
 if [[ -z $accounts ]]; then keys+=(owner); fi
 for name in "${keys[@]}"; do

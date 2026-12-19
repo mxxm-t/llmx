@@ -127,7 +127,7 @@ To let users search by example, add the option before the model or account file.
 bash up.sh --photo-search ~/models/my-model.gguf
 ```
 
-This starts a separate photo service with a separate key, internet access and no published port, and beside it the `browser` service, a Chromium that runs Google Lens.
+This starts a separate photo service with a separate key, internet access and no published port, and beside it the `browser` service, a Chromium that runs Google Lens, Bing Visual Search and TinEye, and `browser-proxy`, the only way out of its Bing Visual Search and TinEye pages.
 `--photo-search=yandex` starts the photo service with Yandex Images alone and no browser.
 Grant the `photos` tool group only to members who need it.
 Granting `search` alone only permits text queries.
@@ -141,19 +141,27 @@ While a search runs, the reply's status line and its tool call name the search a
 
 The default is **Google Lens, or Yandex Images if Google Lens fails**: Yandex Images receives the photo only when Google Lens found nothing, failed or asked for a verification.
 **Yandex Images** sends the photo to Yandex Images alone, and is the only choice without the browser service.
+**Bing Visual Search** and **TinEye** send the photo to that engine alone, in the browser.
+Bing Visual Search names visually similar items with their pages' titles; TinEye finds copies of the same picture and names the sites and the matching files.
+For each of them the service opens the engine's own upload page in English in a new tab, Bing's with `mkt=en-US` and `setlang=en`, puts the photo in the page's file input as a user's pick does, and reads the matches from the results page the engine shows.
+That tab opens in a fresh browser context, which holds none of the profile's cookies and sends every request through `browser-proxy`: the page's, its frames', its workers' and its redirects' alike.
+The proxy connects to public internet addresses alone and refuses Google's names, each with every name under it, as [deploy/proxy.py](deploy/proxy.py) lists them: `google.` with each ending Google search is served under, such as `google.com` and `google.co.uk`, the `.google` and `.goog` top-level domains and Google's other domains such as `googleapis.com`, `gstatic.com`, `doubleclick.net`, `2mdn.net`, `ampproject.org`, `recaptcha.net`, `youtube.com` and `goo.gl`, so the analytics those pages load are not fetched.
+It matches names only: a request to a Google server by its IP address, or by a name outside that list such as a site Google hosts for someone else, is not refused, though it carries none of the profile's cookies.
+The engine receives the photo as it receives a user's, after its own script has resized it, in Bing's case.
 For Google Lens the photo service drives the browser over its DevTools port: it opens Google's image search, declines the cookie banner, posts the photo as Google's own upload form does and reads the result links.
 The browser forwards that port on an internal network and accepts a connection only from the photo service's address there, so neither the other services nor the Docker host can drive it; the browser reaches the internet on a network of its own.
 Its profile, in the `browser-profile` volume, keeps Google's cookies and the browser's history, which lists every Google Lens results address the service opened; the page cache stays in the container's temporary memory and goes with it.
+Bing Visual Search's and TinEye's cookies and history stay in their context's memory and go when the search ends, Bing's results address included, which carries the text Bing recognized in the photo, such as `q=Samsung+Ddr4+Server+Memory`.
 The browser runs as root in its container because Docker creates the profile volume owned by root, and it has no capabilities, cannot gain privileges and has a read-only file system.
-Neither `--photo-search=yandex` nor a start without the option removes the volume; after turning Google Lens off, `docker volume rm llmx-chat_browser-profile` removes the profile and its history.
-Google may answer with a verification page, which the service never solves.
+Neither `--photo-search=yandex` nor a start without the option removes the volume; once Google Lens, Bing Visual Search and TinEye are off, `docker volume rm llmx-chat_browser-profile` removes the profile and its history, which only Google Lens writes.
+Google, Bing or TinEye may answer with a verification page, which the service never solves.
 The adapter strips JPEG application segments and comments and removes PNG metadata before sending the copy.
 This removes EXIF location and orientation tags, so the copy may appear rotated.
 Visible details remain in the image.
-Yandex Images is read from its response without signing in or running JavaScript, and Google Lens from the page the browser shows, also without signing in.
+Yandex Images is read from its response without signing in or running JavaScript, and Google Lens, Bing Visual Search and TinEye from the page the browser shows, also without signing in.
 Yandex Images is asked on its international site, yandex.com, in English: `lang=en` on every address, a redirect's included, and an English `Accept-Language` header; the result titles are the pages' own, so a page in another language keeps its title.
 Chat shows candidate source links and their provider or explains why the search returned no candidates.
-The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, or 26 when a stuck attempt has to be ended 1 second after its tab grace, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
+The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, Bing Visual Search or TinEye, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, or 26 when a stuck attempt has to be ended 1 second after its tab grace, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
 It pauses a provider for two hours if it refuses the request or requests a CAPTCHA, and a search of a paused provider reports that without sending the photo.
 
 The operator diagnostic, run in the stack's photo service, sends a generated no-entry sign to Yandex Images and reports HTTP status, paths and the number of candidates:

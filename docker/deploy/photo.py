@@ -1,6 +1,7 @@
 """Search with an explicitly selected photo and provider choice."""
 
 import base64
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 from http.server import ThreadingHTTPServer
@@ -17,25 +18,29 @@ import zlib
 from search import Devtools, Handler, link
 
 
-PROVIDERS = ("Yandex Images", "Google Lens")
+PROVIDERS = ("Yandex Images", "Google Lens", "Bing Visual Search", "TinEye")
 # Each tool names the providers its photo may reach, in the order they are tried.
-ROUTES = {"search_image_lens": ("Google Lens", "Yandex Images"), "search_image_yandex": ("Yandex Images",)}
+ROUTES = {"search_image_lens": ("Google Lens", "Yandex Images"), "search_image_yandex": ("Yandex Images",),
+          "search_image_bing": ("Bing Visual Search",), "search_image_tineye": ("TinEye",)}
+# Providers that need the browser service.
+BROWSER = ("Google Lens", "Bing Visual Search", "TinEye")
 YANDEX = "https://yandex.com/images-apphost/image-download"
 # The international site in English: lang on every address and the header on every request, a redirect's included.
 YANDEX_LANGUAGE = {"Accept-Language": "en-US,en;q=0.9"}
 LENS_START = "https://www.google.com/imghp?hl=en"
 LENS_UPLOAD = "https://lens.google.com/v3/upload?ep=cntpubb&hl=en"
-# A page load in the browser takes seconds where a direct request takes one, so Google Lens gets the longer deadline.
-TIMEOUTS = {"Yandex Images": 9, "Google Lens": 14}
+# A page load in the browser takes seconds where a direct request takes one, so the browser's providers get the longer deadline.
+TIMEOUTS = {"Yandex Images": 9, "Google Lens": 14, "Bing Visual Search": 14, "TinEye": 14}
 # A browser attempt that runs out of time still closes its tab within this grace.
 GRACE = 2
 # The parent ends an upload's process this long after its grace, so a tab that closes at the end of the grace is not cut off.
 REAP = 1
 # The whole route ends inside Chat's 30-second tool request timeout, so a photo never reaches a provider after Chat gave up.
-ROUTE = sum(TIMEOUTS.values()) + GRACE
+ROUTE = max(sum(TIMEOUTS[name] for name in order) for order in ROUTES.values()) + GRACE
 DECLINED = "Provider declined the request."
 FORMATS = {"image/png": (b"\x89PNG\r\n\x1a\n", "png"), "image/jpeg": (b"\xff\xd8\xff", "jpg")}
-PROVIDER_HOSTS = ("yandex.com", "yandex.ru", "yandex.net", "google.com", "gstatic.com", "googleusercontent.com")
+PROVIDER_HOSTS = ("yandex.com", "yandex.ru", "yandex.net", "google.com", "gstatic.com", "googleusercontent.com",
+                  "bing.com", "bing.net", "tineye.com")
 
 
 class Matches:
@@ -303,14 +308,107 @@ LINKS = """[...document.querySelectorAll('a[href]')].filter(a => {
 }).slice(0, 600).map(a => [a.href, (a.innerText || a.getAttribute('aria-label') || a.querySelector('img')?.alt || a.title || '').slice(0, 600)])"""
 
 
+# The page's address, and whether it asks to prove a human is there: a captcha frame or its words.
+STATE = """document.readyState === 'loading' ? null : [location.href,
+  Boolean(document.querySelector('iframe[src*="/turing/"], iframe[src*="captcha"]')) ||
+  /just a few more steps|verify you are human/i.test(document.body ? document.body.innerText.slice(0, 5000) : '')]"""
+
+
+def challenge(url):
+    """Whether an address is an engine's verification page: Google's /sorry and enablejs, Bing's /turing/."""
+    target = urlsplit(url)
+    host = target.hostname or ""
+    if re.fullmatch(r"(?:[a-z0-9-]+\.)*google(?:\.[a-z]{2,3}){1,2}", host):
+        return target.path == "/sorry" or target.path.startswith("/sorry/") or "enablejs" in parse_qs(target.query)
+    return (host == "bing.com" or host.endswith(".bing.com")) and target.path.startswith("/turing/")
+
+
+class Tab:
+    """A page in a new tab of the browser service, which the engine's classifier names by its address."""
+
+    def __init__(self, devtools, session, deadline, classify):
+        self.devtools, self.session, self.deadline, self.classify = devtools, session, deadline, classify
+
+    def navigate(self, url):
+        self.devtools.call("Page.navigate", self.session, url=url)
+
+    def run(self, script):
+        # A navigation in progress fails a script, which then reads as nothing.
+        try:
+            return self.devtools.evaluate(self.session, script)
+        except ValueError:
+            return None
+
+    def page(self):
+        """verification when the page asks to prove a human is there, else the classifier's kind, other while it loads."""
+        value = self.run(STATE)
+        if not (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)):
+            return "other"
+        return "verification" if value[1] is True or challenge(value[0]) else self.classify(value[0])
+
+    def poll(self, test, until=None):
+        """The first true value of test, read every 0.5 s, or its last one at the deadline."""
+        until = self.deadline if until is None else min(until, self.deadline)
+        while True:
+            value = test()
+            if value or time.monotonic() + 0.5 >= until:
+                return value
+            time.sleep(0.5)
+
+    def wait(self, kinds=None, until=None):
+        """The first of kinds the page reaches, or any kind but other without kinds; other at the deadline."""
+        def reached():
+            kind = self.page()
+            return kind if (kind in kinds if kinds else kind != "other") else None
+        return self.poll(reached, until) or "other"
+
+
+@contextmanager
+def browser_tab(browser, deadline, classify, proxy=""):
+    """A new tab of the browser service, closed within the grace however the attempt ends.
+
+    With a proxy the tab opens in a fresh browser context that sends every request through it, its frames', workers' and redirects' included."""
+    devtools, context, target = Devtools(browser, deadline), None, None
+    try:
+        if proxy:
+            context = devtools.call("Target.createBrowserContext", disposeOnDetach=True, proxyServer=proxy,
+                                    proxyBypassList="<-loopback>")["browserContextId"]
+            devtools.call("Browser.setDownloadBehavior", behavior="deny", browserContextId=context)
+        target = devtools.call("Target.createTarget", url="about:blank", **({"browserContextId": context} if context else {}))["targetId"]
+        yield Tab(devtools, devtools.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"], deadline, classify)
+    finally:
+        devtools.deadline = time.monotonic() + GRACE
+        for method, ref in (("Target.closeTarget", dict(targetId=target)), ("Target.disposeBrowserContext", dict(browserContextId=context))):
+            try:
+                if all(ref.values()):
+                    devtools.call(method, **ref)
+            except (OSError, ValueError):
+                pass
+        devtools.close()
+
+
+def photo_file(mime, data, **place):
+    """The photo as the page scripts take it, with where it goes."""
+    return json.dumps(dict(place, type=mime, name="photo." + FORMATS[mime][1], data=base64.b64encode(data).decode()))
+
+
+def found(rows, target):
+    """Matches from a results page's [address, text] rows, the text's first line the title; target gives the page an address leads to."""
+    matches = Matches()
+    for row in rows:
+        if isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row):
+            title, _, snippet = row[1].strip().partition("\n")
+            matches.add(target(row[0]), title, snippet)
+    if matches.matches:
+        return "Candidates found.", list(matches.matches.values())
+    return "No visual matches returned.", []
+
+
 def lens_page(url):
     target = urlsplit(url)
     host, query = target.hostname or "", parse_qs(target.query)
     if host.startswith("consent.google."):
         return "consent"
-    google = re.fullmatch(r"(?:[a-z0-9-]+\.)*google(?:\.[a-z]{2,3}){1,2}", host) is not None
-    if google and (target.path == "/sorry" or target.path.startswith("/sorry/") or "enablejs" in query):
-        return "verification"
     if host in ("www.google.com", "google.com"):
         if target.path == "/imghp":
             return "start"
@@ -321,89 +419,126 @@ def lens_page(url):
     return "other"
 
 
+def google_target(url):
+    target = urlsplit(url)
+    if target.hostname in ("www.google.com", "google.com") and target.path == "/url":
+        return (parse_qs(target.query).get("q") or parse_qs(target.query).get("url") or [""])[0]
+    return url
+
+
 def lens_matches(browser, mime, data, deadline):
-    tab, target = Devtools(browser, deadline), None
-    try:
-        target = tab.call("Target.createTarget", url="about:blank")["targetId"]
-        session = tab.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
-
-        def wait(kinds):
-            while True:
-                try:
-                    kind = lens_page(tab.evaluate(session, "document.readyState === 'loading' ? '' : location.href") or "")
-                except ValueError:
-                    kind = "other"
-                if kind in kinds:
-                    return kind
-                if time.monotonic() + 0.5 >= deadline:
-                    return "other"
-                time.sleep(0.5)
-
-        def settled():
-            # Where the tab is now; a navigation in progress fails a script, so an unknown page is read again for up to 2 s.
-            for _ in range(5):
-                try:
-                    kind = lens_page(tab.evaluate(session, "location.href") or "")
-                except ValueError:
-                    kind = "other"
-                if kind != "other" or time.monotonic() + 0.5 >= deadline:
-                    break
-                time.sleep(0.5)
-            return kind
-
-        tab.call("Page.navigate", session, url=LENS_START)
-        kind = wait(("start", "consent", "verification"))
-        if kind != "verification" and tab.evaluate(session, DECLINE):
-            kind = wait(("start", "verification"))
+    with browser_tab(browser, deadline, lens_page) as tab:
+        tab.navigate(LENS_START)
+        kind = tab.wait(("start", "consent", "verification"))
+        if kind != "verification" and tab.run(DECLINE):
+            kind = tab.wait(("start", "verification"))
         if kind == "verification":
             return DECLINED, []
         if kind != "start":
             return "Google asked for a consent the browser could not decline.", []
-        file = dict(action=LENS_UPLOAD + "&st=" + str(int(time.time() * 1000)), type=mime,
-                    name="photo." + FORMATS[mime][1], data=base64.b64encode(data).decode())
-        tab.evaluate(session, UPLOAD % json.dumps(file))
-        kind = wait(("results", "verification", "consent"))
+        tab.run(UPLOAD % photo_file(mime, data, action=LENS_UPLOAD + "&st=" + str(int(time.time() * 1000))))
+        kind = tab.wait(("results", "verification", "consent"))
         if kind == "verification":
             return DECLINED, []
         if kind != "results":
             return "Google Lens returned no results page.", []
         # Results arrive after the page loads and more appear as it scrolls.
-        rows = None
-        try:
-            for _ in range(4):
-                if time.monotonic() + 0.8 >= deadline:
-                    break
-                time.sleep(0.8)
-                tab.evaluate(session, "window.scrollBy(0, 2200)")
-            rows = tab.evaluate(session, LINKS) or []
-        except ValueError:
-            pass
+        for _ in range(4):
+            if time.monotonic() + 0.8 >= deadline:
+                break
+            time.sleep(0.8)
+            tab.run("window.scrollBy(0, 2200)")
+        rows = tab.run(LINKS)
         # Google can move a results page to its verification page at any time, also while its links are read, so the tab is checked after them.
-        if settled() == "verification":
+        if tab.wait(until=time.monotonic() + 2) == "verification":
             return DECLINED, []
         if rows is None:
             return "Google Lens results could not be read.", []
-        found = Matches()
-        for row in rows:
-            if not (isinstance(row, list) and len(row) == 2 and all(isinstance(v, str) for v in row)):
-                continue
-            url, text = row
-            target_url = urlsplit(url)
-            if target_url.hostname in ("www.google.com", "google.com") and target_url.path == "/url":
-                url = (parse_qs(target_url.query).get("q") or parse_qs(target_url.query).get("url") or [""])[0]
-            title, _, snippet = text.strip().partition("\n")
-            found.add(url, title, snippet)
-        if found.matches:
-            return "Candidates found.", list(found.matches.values())
-        return "No visual matches returned.", []
-    finally:
-        tab.deadline = time.monotonic() + GRACE
+        return found(rows, google_target)
+
+
+# Puts the photo in the upload page's file input, as a user's pick does, and the page sends it as it sends theirs.
+PICK = """(file => {
+  const input = document.querySelector(file.selector);
+  if (!input || input.type !== 'file') return false;
+  const list = new DataTransfer();
+  list.items.add(new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))], file.name, {type: file.type}));
+  input.files = list.files;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})(%s)"""
+READY = "document.readyState === 'complete' && Boolean(document.querySelector(%s))"
+# Bing's visual matches: each card's title and the link to its page, through Bing's click-through address.
+BING_ROWS = """[...document.querySelectorAll('.iacfmit')].map(item => {
+  const title = item.querySelector('.iacf_tt a'), page = item.querySelector('a.iacf_dm');
+  return page ? [page.href, (title ? title.title || title.innerText : '').slice(0, 600)] : null;
+}).filter(Boolean).slice(0, 60)"""
+# TinEye's matches: each page the image is on, its site and the matching file's name and size.
+TINEYE_ROWS = """[...document.querySelectorAll('a[data-test=match-link]')].map(a => {
+  const file = a.closest('h4')?.nextElementSibling;
+  return [a.href, ((a.innerText || '') + '\\n' + (file ? file.innerText : '')).slice(0, 600)];
+}).slice(0, 60)"""
+# The upload pages load Google's analytics, so their tabs reach the internet only through the browser service's proxy, which refuses Google's names.
+PAGE_PROXY = "http://browser-proxy:3128"
+
+
+def bing_target(url):
+    """The page a Bing click-through address leads to, carried base64 encoded after a1 in its u parameter."""
+    target = urlsplit(url)
+    if target.hostname == "www.bing.com" and target.path == "/ck/a":
+        value = (parse_qs(target.query).get("u") or [""])[0]
+        if not value.startswith("a1"):
+            return ""
         try:
-            if target:
-                tab.call("Target.closeTarget", targetId=target)
-        except (OSError, ValueError):
-            pass
-        tab.close()
+            return base64.urlsafe_b64decode(value[2:] + "=" * (-len(value[2:]) % 4)).decode()
+        except ValueError:
+            return ""
+    return url
+
+
+def bing_results(url):
+    target = urlsplit(url)
+    return target.hostname == "www.bing.com" and target.path == "/search" and "bcid" in parse_qs(target.query)
+
+
+def tineye_results(url):
+    target = urlsplit(url)
+    return target.hostname == "tineye.com" and bool(re.fullmatch(r"/search/[0-9a-f]{40}", target.path))
+
+
+# The providers whose own upload page takes the photo, in English, and the results page it leads to.
+PAGES = {
+    "Bing Visual Search": dict(home="https://www.bing.com/images?mkt=en-US&setlang=en&cc=US", input="#sb_fileinput",
+                               results=bing_results, rows=BING_ROWS, target=bing_target),
+    "TinEye": dict(home="https://tineye.com/", input="input[type=file][name=image]",
+                   results=tineye_results, rows=TINEYE_ROWS, target=lambda url: url),
+}
+
+
+def page_matches(name, browser, mime, data, deadline):
+    engine = PAGES[name]
+    with browser_tab(browser, deadline, lambda url: "results" if engine["results"](url) else "other", PAGE_PROXY) as tab:
+        tab.navigate(engine["home"])
+        if not tab.poll(lambda: tab.page() == "verification" or tab.run(READY % json.dumps(engine["input"])) is True):
+            return name + " did not offer its upload.", []
+        if tab.page() == "verification":
+            return DECLINED, []
+        # The page wires its upload as it finishes loading.
+        time.sleep(min(1, max(0, deadline - time.monotonic() - 0.5)))
+        if tab.run(PICK % photo_file(mime, data, selector=engine["input"])) is not True:
+            return name + " did not offer its upload.", []
+        page = tab.wait(("results", "verification"))
+        if page == "verification":
+            return DECLINED, []
+        if page != "results":
+            return name + " returned no results page.", []
+        # The rows can follow the page; a page with none is read for 3 s at most.
+        rows = tab.poll(lambda: tab.run(engine["rows"]), time.monotonic() + 3)
+        # The engine can move a results page to its verification page while its rows are read.
+        if tab.wait(until=time.monotonic() + 2) == "verification":
+            return DECLINED, []
+        return found(rows if isinstance(rows, list) else [], engine["target"])
 
 
 def synthetic_png():
@@ -440,6 +575,8 @@ def check():
 def search_provider(name, mime, data, deadline, browser):
     if name == "Google Lens":
         return lens_matches(browser, mime, data, deadline)
+    if name in PAGES:
+        return page_matches(name, browser, mime, data, deadline)
     return yandex_matches(mime, data, deadline)
 
 
@@ -450,9 +587,9 @@ class PhotoSearch(Handler):
 
     @property
     def catalog(self):
-        # Google Lens needs the browser service, so without it only Yandex Images is offered.
+        # Google Lens, Bing Visual Search and TinEye need the browser service, so without it only Yandex Images is offered.
         return {method: ("images", "Find visually similar items with " + " or, if it fails, ".join(order) + ".")
-                for method, order in ROUTES.items() if self.server.browser or "Google Lens" not in order}
+                for method, order in ROUTES.items() if self.server.browser or not set(order) & set(BROWSER)}
 
     def describe(self, name, description):
         item = super().describe(name, description)

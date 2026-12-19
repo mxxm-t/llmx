@@ -617,7 +617,7 @@ Attach one new JPEG or PNG up to 8 MiB and ask a question such as "Where can I b
 The model decides whether to search: it can search by the photo, then search the web for what the results name, and answer.
 
 The settings and the attachment show who can receive the photo.
-The bundled service offers **Google Lens, or Yandex Images if Google Lens fails**, selected initially, and **Yandex Images** alone.
+The bundled service offers **Google Lens, or Yandex Images if Google Lens fails**, selected initially, **Yandex Images** alone, and with its browser **Bing Visual Search** and **TinEye**, each alone.
 Turning photo search on is the consent to send each new photo of the chat to the providers its choice names, so a photo search asks nothing more.
 A model that cannot read images is told to call `search_image` for each new photo, so it may upload each one.
 While a search runs, the reply's status line and the tool call say what runs, such as "Searching the photo with Google Lens or Yandex Images", naming every provider of the route since it may fall back inside the call, and count its seconds; a finished search shows how many matches or results it found and how long it took.
@@ -636,7 +636,7 @@ Open candidate links to verify the result.
 
 The operator must enable the dedicated photo service on a trusted network and grant the account access.
 Its MCP connection sets `"photo_search": true`.
-The bundled service advertises each choice with its recipients, in the order it tries them, in `_meta["llmx.chat/photoRecipients"]` for `search_image_lens` and `search_image_yandex`, and Chat refuses a choice that names none or more than four.
+The bundled service advertises each choice with its recipients, in the order it tries them, in `_meta["llmx.chat/photoRecipients"]` for `search_image_lens`, `search_image_yandex`, `search_image_bing` and `search_image_tineye`, and Chat refuses a choice that names none or more than four.
 A custom service can expose `search_image` under its configured label.
 Photo search tools run without a prompt whatever the connection's `approval`.
 

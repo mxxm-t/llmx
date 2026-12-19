@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -131,7 +132,7 @@ class Browser(BaseHTTPRequestHandler):
             self.server.messages.append(message)
             if message["params"].get("expression") == search.EXTRACT % search.PAGE_TEXT and "flood" in self.server.page:
                 return self.flood(*self.server.page["flood"])
-            if message["params"].get("expression") == photo.LINKS and "moves" in self.server.page:
+            if message["params"].get("expression") in (photo.LINKS, photo.BING_ROWS, photo.TINEYE_ROWS) and "moves" in self.server.page:
                 # The page moves while its links are read, after the last check of its address; broken also fails the read.
                 self.server.page["url"] = self.server.page["moves"]
             refused = message["method"] in self.server.page.get("errors", ()) or \
@@ -172,7 +173,19 @@ class Browser(BaseHTTPRequestHandler):
         if message["method"] != "Runtime.evaluate":
             return {}
         script = params["expression"]
-        if script == search.PROGRESS:
+        if script == photo.STATE:
+            value = [page["url"], page["url"] == CHALLENGE]
+        elif script.startswith(photo.READY.split("%s")[0]):
+            value = page.get("ready", True)
+        elif script.startswith(photo.PICK.split("%s")[0]):
+            file = json.loads(script[len(photo.PICK.split("%s")[0]):-1])
+            value = page.get("input", True)
+            if value:
+                page["uploads"].append((file["type"], file["name"], base64.b64decode(file["data"]), file["selector"]))
+                page["url"] = page["after"]
+        elif script in (photo.BING_ROWS, photo.TINEYE_ROWS):
+            value = page["rows"]
+        elif script == search.PROGRESS:
             value = ["complete", 100]
         elif script == search.EXTRACT % search.PAGE_TEXT:
             value = page["extract"]
@@ -196,6 +209,10 @@ class Browser(BaseHTTPRequestHandler):
         else:
             value = None
         return {"result": {"value": value}}
+
+
+# The address the stand-in browser's page reports as a verification page.
+CHALLENGE = "https://engine.test/challenge"
 
 
 @contextlib.contextmanager
@@ -346,7 +363,7 @@ class PhotoTests(unittest.TestCase):
     def test_lens_falls_back_to_yandex_only_after_it_fails(self):
         image = photo.synthetic_png()
         args = {"image": "data:image/png;base64," + base64.b64encode(image).decode()}
-        yandex, lens = photo.PROVIDERS
+        yandex, lens, bing, tineye = photo.PROVIDERS
         empty = "No visual matches returned.", []
         declined = "Provider declined the request.", []
         success = "Candidates found.", [{"title": "Fixture", "url": "https://example.test/fixture"}]
@@ -362,6 +379,12 @@ class PhotoTests(unittest.TestCase):
             ("search_image_lens", {}, {lens: declined, yandex: success}, [lens, yandex], yandex),
             ("search_image_lens", {lens: 100}, {yandex: success}, [yandex], yandex),
             ("search_image_lens", {}, {lens: empty, yandex: empty}, [lens, yandex], None),
+            ("search_image_bing", {}, {bing: success}, [bing], bing),
+            ("search_image_bing", {}, {bing: declined}, [bing], None),
+            ("search_image_bing", {yandex: 100, lens: 100}, {bing: success}, [bing], bing),
+            ("search_image_tineye", {}, {tineye: success}, [tineye], tineye),
+            ("search_image_tineye", {}, {tineye: declined}, [tineye], None),
+            ("search_image_tineye", {tineye: 100}, {}, [], None),
         )
         handler = object.__new__(photo.PhotoSearch)
         for tool, cooldown, replies, dispatched, answer in scenarios:
@@ -406,8 +429,8 @@ class PhotoTests(unittest.TestCase):
 
     def test_lens_in_the_browser(self):
         image = photo.synthetic_png() + bytes(70000)
-        self.assertEqual(photo.lens_page("https://shop.test/sorry/index"), "other")
-        self.assertEqual(photo.lens_page("https://www.google.de/sorry/index"), "verification")
+        self.assertEqual([photo.challenge(u) for u in ("https://shop.test/sorry/index", "https://shop.test/turing/x", "https://www.google.de/sorry/index", "https://www.bing.com/turing/captcha/challenge")],
+                         [False, False, True, True])
         links = [["https://www.google.com/url?q=https://shop.test/ram&sa=U", "Samsung 32GB RDIMM\nshop.test\n$45"],
                  ["https://shop.test/ram", "Duplicate"], ["javascript:bad()", "Script"],
                  ["https://lens.google.com/other", "Provider"], ["https://encrypted-tbn0.gstatic.com/x", "Thumbnail"],
@@ -430,6 +453,7 @@ class PhotoTests(unittest.TestCase):
                 self.assertEqual(set(server.hosts), {"localhost"})
                 self.assertEqual(server.methods[:3], ["Target.createTarget", "Target.attachToTarget", "Page.navigate"])
                 self.assertEqual(server.methods[-1], "Target.closeTarget")
+                self.assertNotIn("Target.createBrowserContext", server.methods)
                 self.assertEqual(server.pongs, 1)
                 uploads = server.page["uploads"]
                 if status in ("Candidates found.", "No visual matches returned.", "Google Lens returned no results page.",
@@ -455,6 +479,141 @@ class PhotoTests(unittest.TestCase):
         closed.close()
         with self.assertRaises(OSError):
             photo.lens_matches(f"http://127.0.0.1:{port}", "image/png", image, time.monotonic() + 1)
+
+    def test_upload_pages_in_the_browser(self):
+        # Rows the page scripts read from one live upload of a memory module photo to each engine, and the results address it led to.
+        recorded = json.loads((Path(__file__).parent / "test_photo_rows.json").read_text())
+        image = photo.synthetic_png()
+        for name, fixture, count, first in (
+                ("Bing Visual Search", recorded["bing"], 6,
+                 {"title": "16GB Samsung 16GB PC3-12800 DDR3-1600MHz ECC Registered CL11 240-Pin ...", "domain": "www.amazon.com.au",
+                  "url": "https://www.amazon.com.au/Samsung-PC3-12800-DDR3-1600MHz-Registered-M393B2G70BH0-YK0/dp/B00DIWIHE8"}),
+                ("TinEye", recorded["tineye"], 5,
+                 {"title": "ebay.ca", "url": "https://www.ebay.ca/itm/325559614217", "domain": "www.ebay.ca",
+                  "snippet": "Filename: s-l500.jpg-500 x 500, 29.5 kB"})):
+            engine = photo.PAGES[name]
+            results = dict(after=fixture["url"], rows=fixture["rows"])
+            for page, status, uploads in (
+                    (results, "Candidates found.", 1),
+                    (dict(results, rows=[["https://www.bing.com/ck/a?u=a1!", "Broken"], ["https://tineye.com/x", "Own"]]),
+                     "No visual matches returned.", 1),
+                    (dict(start=CHALLENGE), photo.DECLINED, 0),
+                    (dict(after=CHALLENGE), photo.DECLINED, 1),
+                    (dict(results, moves=CHALLENGE), photo.DECLINED, 1),
+                    (dict(after="https://www.bing.com/turing/captcha/challenge?q=x"), photo.DECLINED, 1),
+                    (dict(ready=False), name + " did not offer its upload.", 0),
+                    (dict(input=False), name + " did not offer its upload.", 0),
+                    (dict(after=engine["home"]), name + " returned no results page.", 1)):
+                with self.subTest(name=name, page=page), browser(**dict(dict(start=engine["home"]), **page)) as (server, url), \
+                        mock.patch.object(photo.time, "sleep"):
+                    status_found, rows = photo.page_matches(name, url, "image/png", image, time.monotonic() + 1)
+                    self.assertEqual(status_found, status)
+                    if rows:
+                        self.assertEqual((len(rows), rows[0]), (count, first))
+                    # The tab opens in a fresh context whose way out is the proxy that refuses Google, before the engine's own upload page.
+                    self.assertEqual(server.methods[:5], ["Target.createBrowserContext", "Browser.setDownloadBehavior", "Target.createTarget",
+                                                          "Target.attachToTarget", "Page.navigate"])
+                    self.assertEqual(server.messages[0]["params"], dict(disposeOnDetach=True, proxyServer=photo.PAGE_PROXY,
+                                                                        proxyBypassList="<-loopback>"))
+                    self.assertEqual(server.messages[2]["params"], dict(url="about:blank", browserContextId="context"))
+                    self.assertEqual(server.messages[4]["params"]["url"], engine["home"])
+                    self.assertEqual(server.methods[-2:], ["Target.closeTarget", "Target.disposeBrowserContext"])
+                    self.assertEqual(server.page["uploads"], [("image/png", "photo.png", image, engine["input"])] * uploads)
+        self.assertIn("setlang=en", photo.PAGES["Bing Visual Search"]["home"])
+        self.assertEqual(photo.bing_target("https://www.bing.com/ck/a?p=x&u=a1aHR0cHM6Ly9zaG9wLnRlc3QvYQ&ntb=1"), "https://shop.test/a")
+        for address in ("https://www.bing.com/ck/a?u=xyz", "https://www.bing.com/ck/a?u=a1%FF%FE", "https://www.bing.com/ck/a"):
+            self.assertEqual(photo.bing_target(address), "")
+        self.assertEqual(photo.bing_target("https://shop.test/b"), "https://shop.test/b")
+        self.assertFalse(photo.tineye_results("https://tineye.com/search"))
+
+    def test_upload_pages_reach_no_google_host_in_a_real_browser(self):
+        """A page's redirect, cross-site frame, worker and service worker in the tab's context reach Google's hosts only as refusals of the proxy."""
+        seen, refused, resolved = [], [], []
+        hosts = {"www.google.com", "accounts.google.com", "www.gstatic.com", "i.ytimg.com", "www.google.co.uk", "www.googletagmanager.com",
+                 "www.recaptcha.net"}
+
+        class Site(BaseHTTPRequestHandler):
+            # Every name leads here, so a request the proxy let through to a Google host would be seen.
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                host = self.headers.get("Host", "").rpartition(":")[0]
+                seen.append((host, self.path))
+                port = self.server.server_port
+                # The upload input appears only after the frame, the worker, the service worker and the page's own fetch have finished.
+                pages = {
+                    "/home": f"""<iframe src="http://frame.test:{port}/frame"></iframe><iframe src="http://accounts.google.com:{port}/frame"></iframe>
+                        <img src="http://www.gstatic.com:{port}/image"><script>let left = 4;
+                        const done = () => --left || document.body.insertAdjacentHTML('beforeend', '<input type=file id=photo>');
+                        document.addEventListener('change', () => location = '/redirect');
+                        onmessage = done; new Worker('/worker.js').onmessage = done;
+                        navigator.serviceWorker.register('/service.js'); navigator.serviceWorker.ready.then(done);
+                        fetch('/search?q=google+pixel').then(done);</script>""",
+                    "/frame": f"""<script>const image = new Image(); image.src = 'http://i.ytimg.com:{port}/image';
+                        new Promise(r => image.onerror = image.onload = r)
+                        .then(() => fetch('http://www.google.co.uk:{port}/frame-fetch').catch(() => {{}}))
+                        .then(() => fetch('/frame-ran')).then(() => parent.postMessage('ran', '*'));</script>""",
+                    "/worker.js": f"fetch('http://www.googletagmanager.com:{port}/worker').catch(() => {{}}).then(() => postMessage('ran'));",
+                    "/service.js": f"self.addEventListener('install', e => e.waitUntil(fetch('http://www.recaptcha.net:{port}/service')"
+                                   ".catch(() => {}).then(() => fetch('/service-ran'))));"}
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://www.google.com:{port}/landing")
+                    self.end_headers()
+                    return
+                body = pages.get(self.path, "").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript" if self.path.endswith(".js") else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def google(host):
+            if not proxy.google(host):
+                return False
+            refused.append(host)
+            return True
+
+        with serve(Site) as (_, site), page_proxy(refused=google) as address:
+            port = urlsplit(site).port
+            home = f"http://engine.test:{port}"
+            endpoint = real_browser(self, "--disable-background-networking", "--disable-features=HttpsUpgrades",
+                                    f"--unsafely-treat-insecure-origin-as-secure={home}")
+            # The fixture ends on the browser's error page for the refused redirect, its results page here.
+            engine = dict(home=home + "/home", input="#photo", results=lambda url: url.startswith("chrome-error:"), rows="[]",
+                          target=lambda url: url)
+            # The proxy looks up every host it connects to, which this records.
+            with mock.patch.object(proxy, "resolve", lambda host, p: resolved.append(host) or ["127.0.0.1"]), \
+                    mock.patch.object(proxy, "PORTS", (port, 443)), \
+                    mock.patch.dict(photo.PAGES, {"Fixture": engine}), mock.patch.object(photo, "PAGE_PROXY", "http://%s:%d" % address):
+                # The page offers its upload once its service worker is active, which a loaded machine reaches only after many seconds.
+                # The test waits on that and on the refused redirect, and its deadline only bounds a hang.
+                status, rows = photo.page_matches("Fixture", endpoint, "image/png", photo.synthetic_png(), time.monotonic() + 60)
+        self.assertEqual((status, rows), ("No visual matches returned.", []))
+        # Each path ran: the page, its frame, worker and service worker, the pick's redirect and a query that names Google.
+        for request in (("engine.test", "/home"), ("frame.test", "/frame"), ("frame.test", "/frame-ran"), ("engine.test", "/worker.js"),
+                        ("engine.test", "/service-ran"), ("engine.test", "/search?q=google+pixel"), ("engine.test", "/redirect")):
+            self.assertIn(request, seen)
+        self.assertEqual((set(resolved) & hosts, [request for request in seen if request[0] in hosts]), (set(), []))
+        self.assertLessEqual(hosts, set(refused))
+
+    def test_proxy_refuses_google_hosts(self):
+        for host in ("google.com", "www.google.com", "lens.google.com", "www.google.co.uk", "WWW.GOOGLE.DE.", "googletagmanager.com",
+                     "www.googleapis.com", "lh3.googleusercontent.com", "www.gstatic.com", "stats.g.doubleclick.net", "www.recaptcha.net",
+                     "www.youtube.com", "i.ytimg.com", "s0.2mdn.net", "app-measurement.com", "cdn.ampproject.org", "3p.ampproject.net",
+                     "r1.gvt1.com", "beacons.gvt2.com", "edgedl.gvt3.com", "pki.goog", "example-com.translate.goog", "blog.google", "youtu.be",
+                     "goo.gl", "g.co", "maps.google.com.au", "www.google.cat", "news.google.com.vn", "pagead2.googlesyndication.com",
+                     "www.googleadservices.com", "yt3.ggpht.com", "www.withgoogle.com"):
+            self.assertTrue(proxy.google(host), host)
+        # Only names are refused: a name that merely contains a Google one, or an IP address, is not.
+        for host in ("www.bing.com", "tineye.com", "th.bing.com", "notgoogle.com", "gstatic.com.example", "example.com", "google.example.com",
+                     "goog.le", "142.250.80.4", "[2607:f8b0:4004:c1b::65]"):
+            self.assertFalse(proxy.google(host), host)
+        with page_proxy(refused=proxy.google) as address, mock.patch.object(proxy, "connect") as opened:
+            self.assertEqual(through(address, b"CONNECT www.google.com:443 HTTP/1.1\r\n\r\n"), proxy.REFUSED)
+            self.assertEqual(through(address, b"GET http://www.gstatic.com/ HTTP/1.1\r\nHost: www.gstatic.com\r\n\r\n"), b"")
+            opened.assert_not_called()
 
     def test_discovery_during_photo_search(self):
         with serve(photo.PhotoSearch) as (server, url):
@@ -510,11 +669,13 @@ class PhotoTests(unittest.TestCase):
             cfg.write_text(json.dumps({"servers": [{"name": "photos", "photo_search": True, "url": url + "/mcp",
                             "headers": {"Authorization": "Bearer photo-secret"}, "approval": True}]}))
             registry = ToolRegistry(cfg)
-            google, yandex = registry.list_tools()
+            google, yandex, bing, tineye = registry.list_tools()
             # Turning photo search on is the consent, so even a connection that asks for approval does not ask again.
-            self.assertFalse(google["approval"] or yandex["approval"])
+            self.assertFalse(google["approval"] or yandex["approval"] or bing["approval"] or tineye["approval"])
             self.assertEqual((google["photo_provider"], google["photo_recipients"]), ("Google Lens", ["Google Lens", "Yandex Images"]))
             self.assertEqual((yandex["photo_provider"], yandex["photo_recipients"]), ("Yandex Images", ["Yandex Images"]))
+            self.assertEqual((bing["photo_provider"], bing["photo_recipients"]), ("Bing Visual Search", ["Bing Visual Search"]))
+            self.assertEqual((tineye["photo_provider"], tineye["photo_recipients"]), ("TinEye", ["TinEye"]))
 
             def send(args, entry=google):
                 return registry.call_tool(entry["name"], args)
@@ -705,8 +866,8 @@ class Upstream(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def page_proxy(browser=""):
-    with proxy.Server(("127.0.0.1", 0), browser) as server:
+def page_proxy(browser="", refused=None):
+    with proxy.Server(("127.0.0.1", 0), browser, refused) as server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -915,16 +1076,6 @@ class ReaderTests(unittest.TestCase):
 
     def test_read_page_in_a_real_browser(self):
         """EXTRACT and PROGRESS against Chromium itself, on a loopback page the address rule would refuse."""
-        chrome = next((str(p) for p in [
-            Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
-            Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe",
-            Path("/usr/bin/google-chrome"), Path("/usr/bin/chromium"), *sorted(Path("/").glob("ms-playwright/chromium-*/chrome-linux64/chrome")),
-        ] if p.is_file()), None)
-        if not chrome:
-            if os.environ.get("LLMX_CHAT_REQUIRE_BROWSER") == "1":
-                self.fail("The page reader check requires Chrome, Chromium or Edge")
-            self.skipTest("needs Chrome, Chromium or Edge")
-
         class Site(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -948,21 +1099,7 @@ class ReaderTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body.encode())
 
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        profile = self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
-        process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", f"--remote-debugging-port={port}",
-                                    f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "about:blank"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(process.wait, 10)
-        self.addCleanup(process.kill)
-        endpoint = f"http://127.0.0.1:{port}"
-        for _ in range(100):
-            with contextlib.suppress(OSError):
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            time.sleep(0.1)
+        endpoint = real_browser(self)
         with serve(Site) as (_, site), mock.patch.object(search, "page_url_error", lambda url: ""):
             page = search.read_page(endpoint, {"url": site + "/article"})
             self.assertEqual((page["title"], page["url"], page["truncated"]), ("Oak chair", site + "/article", False))
@@ -986,6 +1123,43 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual((hostile["title"], len(hostile["text"]), hostile["truncated"]), ("T" * 300, search.PAGE_TEXT, True))
             self.assertLess(time.monotonic() - started, search.PAGE_TIMEOUT / 2)
             self.assertLess(peak, search.PAGE_MESSAGE)
+
+
+def real_browser(test, *flags):
+    """The DevTools address of a headless Chrome, Chromium or Edge that the test starts and ends, or the test's skip without one."""
+    chrome = next((str(p) for p in [
+        Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+        Path("/usr/bin/google-chrome"), Path("/usr/bin/chromium"), *sorted(Path("/").glob("ms-playwright/chromium-*/chrome-linux64/chrome")),
+    ] if p.is_file()), None)
+    if not chrome:
+        if os.environ.get("LLMX_CHAT_REQUIRE_BROWSER") == "1":
+            test.fail("The real browser checks require Chrome, Chromium or Edge")
+        test.skipTest("needs Chrome, Chromium or Edge")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    profile = test.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+    process = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", f"--remote-debugging-port={port}",
+                                f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", *flags, "about:blank"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name != "nt")
+
+    def end():
+        # The browser's children end with it, which killing its first process alone leaves running.
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, timeout=10)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+        process.kill()
+        process.wait(10)
+    test.addCleanup(end)
+    for _ in range(100):
+        with contextlib.suppress(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        time.sleep(0.1)
+    return f"http://127.0.0.1:{port}"
 
 
 def compose_available():
@@ -1042,11 +1216,23 @@ class ComposeTests(unittest.TestCase):
         stack = self.config("vulkan", False, photos=True, browser=True)
         services, service = stack["services"], stack["services"]["browser"]
         self.assertEqual(services["photos"]["command"][-1], "http://browser:9223")
-        self.assertEqual(set(service["networks"]), {"browser", "browser-provider"})
-        self.assertTrue(stack["networks"]["browser"]["internal"])
+        self.assertEqual(set(service["networks"]), {"browser", "browser-provider", "browser-egress"})
+        self.assertTrue(stack["networks"]["browser"]["internal"] and stack["networks"]["browser-egress"]["internal"])
         # Only photos reaches the DevTools port, and nothing else shares the browser's way out.
         self.assertEqual(sorted(name for name, other in services.items() if "browser" in other["networks"]), ["browser", "photos"])
         self.assertEqual([name for name, other in services.items() if "browser-provider" in other["networks"]], ["browser"])
+        # The proxy of the Bing Visual Search and TinEye pages serves the browser alone, refuses Google's hosts and leaves on a network of its own.
+        way_out = services["browser-proxy"]
+        self.assertEqual(sorted(name for name, other in services.items() if "browser-egress" in other["networks"]), ["browser", "browser-proxy"])
+        self.assertEqual(set(way_out["networks"]), {"browser-egress", "browser-proxy-provider"})
+        self.assertEqual([name for name, other in services.items() if "browser-proxy-provider" in other["networks"]], ["browser-proxy"])
+        self.assertEqual(way_out["command"], ["python", "-E", "-s", "-B", "/app/deploy/proxy.py", "browser", "--no-google"])
+        self.assertEqual(photo.PAGE_PROXY, "http://browser-proxy:3128")
+        self.assertEqual(way_out["image"], services["chat"]["image"])
+        self.assertTrue(way_out["read_only"])
+        self.assertEqual(way_out["cap_drop"], ["ALL"])
+        self.assertFalse(way_out.get("ports"))
+        self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", service["command"][0])
         self.assertFalse(service.get("ports"))
         self.assertTrue(service["read_only"])
         self.assertEqual(service["cap_drop"], ["ALL"])
@@ -1148,7 +1334,8 @@ class ComposeTests(unittest.TestCase):
     def test_build_from_checkout(self):
         services = self.config("vulkan", False, files=("compose.yaml", "compose.build.yaml"))["services"]
         services.update(self.config("vulkan", False, files=("compose.yaml", "compose.build.yaml"), photos=True)["services"])
-        for name in ("chat", "search", "photos", "reader-proxy"):
+        services.update(self.config("vulkan", False, files=("compose.yaml", "compose.build.yaml"), photos=True, browser=True)["services"])
+        for name in ("chat", "search", "photos", "reader-proxy", "browser-proxy"):
             build = services[name]["build"]
             self.assertEqual((services[name]["image"], build["target"]), ("llmx-chat:local", "chat"))
             self.assertTrue(Path(build["context"], build["dockerfile"]).is_file())
@@ -1208,7 +1395,7 @@ class LauncherTests(unittest.TestCase):
         state = self.state / "llmx-chat"
         self.assertTrue(any("--profile photos up -d" in call for call in calls))
         self.assertIn("PHOTO_BROWSER=", calls)
-        self.assertTrue(any("rm -fs llmx-vulkan browser" in call for call in calls))
+        self.assertTrue(any("rm -fs llmx-vulkan browser browser-proxy" in call for call in calls))
         services = json.loads((state / "connections.json").read_text())["servers"]
         search_tool, photo_tool = services
         self.assertTrue(photo_tool["photo_search"])
@@ -1228,7 +1415,7 @@ class LauncherTests(unittest.TestCase):
             self.assertIn("PHOTO_BROWSER=http://browser:9223", calls)
         _, calls = self.up(RUNNING_CHAT="1")
         self.assertTrue(any(restart in call for call in calls))
-        self.assertTrue(any("rm -fs llmx-vulkan photos browser" in call for call in calls))
+        self.assertTrue(any("rm -fs llmx-vulkan photos browser browser-proxy" in call for call in calls))
         self.assertEqual(json.loads((state / "connections.json").read_text())["servers"], [search_tool])
         self.up(options=["--photo-search=bing"], status=2)
 
@@ -1239,7 +1426,7 @@ class LauncherTests(unittest.TestCase):
                          ["connections.json", "model-key", "owner", "search-key", "settings.yml"])
         compose = "compose --env-file /dev/null -p llmx-chat -f compose.yaml"
         self.assertIn(compose + " --profile rocm --profile searxng config --quiet", calls)
-        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan photos browser", calls)
+        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan photos browser browser-proxy", calls)
         self.assertIn(compose + " --profile rocm --profile searxng pull --quiet", calls)
         self.assertIn(compose + " --profile rocm --profile searxng up -d", calls)
         self.assertFalse(any("--build" in call for call in calls), calls)
@@ -1274,7 +1461,7 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue((self.state / "second/model-key").is_file())
         self.assertIn("project=second", out)
         compose = "compose --env-file /dev/null -p second -f compose.yaml"
-        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan searxng valkey photos browser", calls)
+        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan searxng valkey photos browser browser-proxy", calls)
         self.assertIn(compose + " --profile rocm up -d", calls)
         self.assertFalse(any(call.startswith("ps ") for call in calls), calls)
 

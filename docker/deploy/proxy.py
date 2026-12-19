@@ -1,4 +1,4 @@
-"""The page reader's only way out: an HTTP proxy that connects to public internet addresses alone."""
+"""The way out of a browser's pages: an HTTP proxy that connects to public internet addresses alone, and with --no-google to none by a Google name."""
 
 import selectors
 import socket
@@ -19,6 +19,30 @@ LIMIT = 64 * 1024 * 1024
 HEAD = 16384
 REFUSED = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 DROPPED = ("proxy-connection", "proxy-authorization", "connection", "keep-alive")
+# Google's names, each refused with the names under it, from https://www.google.com/supported_domains for google.<country>.
+# The other names are those that https://knowledge.workspace.google.com/admin/security/firewall-and-proxy-settings lists, Google's two top-level domains and its ad, analytics, AMP, captcha, code, short-link, update and video domains.
+GOOGLE_COUNTRIES = """
+com ad ae com.af com.ag al am co.ao com.ar as at com.au az ba com.bd be bf bg com.bh bi bj com.bn com.bo com.br bs bt
+co.bw by com.bz ca cd cf cg ch ci co.ck cl cm cn com.co co.cr com.cu cv com.cy cz de dj dk dm com.do dz com.ec ee
+com.eg es com.et fi com.fj fm fr ga ge gg com.gh com.gi gl gm gr com.gt gy com.hk hn hr ht hu co.id ie co.il im co.in
+iq is it je com.jm jo co.jp co.ke com.kh ki kg co.kr com.kw kz la com.lb li lk co.ls lt lu lv com.ly co.ma md me mg mk
+ml com.mm mn com.mt mu mv mw com.mx com.my co.mz com.na com.ng com.ni ne nl no com.np nr nu co.nz com.om com.pa com.pe
+com.pg com.ph com.pk pl pn com.pr ps pt com.py com.qa ro ru rw com.sa com.sb sc se com.sg sh si sk com.sl sn so sm sr
+st com.sv td tg co.th com.tj tl tm tn to com.tr tt com.tw co.tz com.ua co.ug co.uk com.uy co.uz com.vc co.ve co.vi
+com.vn vu ws rs co.za co.zm co.zw cat
+"""
+GOOGLE = frozenset(["google." + country for country in GOOGLE_COUNTRIES.split()] + """
+google goog googleapis.com googleusercontent.com googlesyndication.com googleadservices.com googletagmanager.com googletagservices.com
+google-analytics.com googlevideo.com googledrive.com googlegroups.com googlemail.com gmail.com gstatic.com ggpht.com gvt1.com gvt2.com
+gvt3.com doubleclick.net 2mdn.net app-measurement.com ampproject.org ampproject.net recaptcha.net youtube.com youtube-nocookie.com
+youtu.be ytimg.com withgoogle.com goo.gl g.co 1e100.net google.org google.net googlesource.com googlecode.com googleblog.com
+googleoptimize.com googlezip.net""".split())
+
+
+def google(host):
+    """Whether a host name is Google's: one of GOOGLE's names or a name under one, as in www.google.co.uk or pki.goog; an IP address is not."""
+    labels = host.lower().rstrip(".").split(".")
+    return any(".".join(labels[i:]) in GOOGLE for i in range(len(labels)))
 
 
 def resolve(host, port):
@@ -86,7 +110,7 @@ class Proxy(socketserver.BaseRequestHandler):
         method, target, version = line.split(" ")
         if method == "CONNECT":
             host, _, port = target.rpartition(":")
-            upstream = connect(host.strip("[]"), int(port)) if port.isdigit() else None
+            upstream = self.server.open(host.strip("[]"), int(port)) if port.isdigit() else None
             if upstream is None:
                 client.sendall(REFUSED)
                 return
@@ -96,7 +120,7 @@ class Proxy(socketserver.BaseRequestHandler):
             if url.scheme != "http" or not url.hostname or url.username is not None:
                 return
             # A refused plain request gets no answer, so the browser reports a failed load rather than showing a page.
-            upstream = connect(url.hostname, url.port or 80)
+            upstream = self.server.open(url.hostname, url.port or 80)
             if upstream is None:
                 return
             kept = [f for f in fields if f.partition(":")[0].strip().lower() not in DROPPED]
@@ -113,13 +137,16 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, browser=""):
+    def __init__(self, address, browser="", refused=None):
         super().__init__(address, Proxy)
-        self.browser = browser
+        self.browser, self.refused = browser, refused
         self.slots = threading.BoundedSemaphore(64)
 
+    def open(self, host, port):
+        return None if self.refused and self.refused(host) else connect(host, port)
+
     def allowed(self, peer):
-        # Only the page reader's browser may use the proxy, not the Docker host on the shared network.
+        # Only the browser it serves may use the proxy, not the Docker host on the shared network.
         if not self.browser:
             return True
         try:
@@ -129,7 +156,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("The proxy needs the name of the browser it serves")
-    with Server(("0.0.0.0", 3128), sys.argv[1]) as server:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--no-google"]):
+        sys.exit("The proxy needs the name of the browser it serves, and --no-google to refuse Google's names")
+    with Server(("0.0.0.0", 3128), sys.argv[1], google if sys.argv[2:] else None) as server:
         server.serve_forever()

@@ -1299,6 +1299,69 @@ void stale_width_price() {
     require(k == 3 && p.plan_one(r, 3, false) == 3, "4 rows that cost 34.5 ms where they were priced at 39.1 were not taken again in 100 rounds");
 }
 
+// A narrower verify cell stalled above a wider one must not price the wider cell cheaper and lock onto 0-kept deeper drafts (issue 1817).
+void stalled_narrow_cell_does_not_lock_wide() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 6.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 7, 1, 11.5);
+    p.observe(2, 1, 1, 10.0);
+    p.observe(2, 1, 1, 10.0);
+    p.observe(3, 2, 1, 11.8);
+    p.observe(3, 2, 1, 11.8);
+    p.observe(4, 3, 1, 12.5);
+    p.observe(4, 3, 1, 12.5);
+    infer::spec::Record r;
+    for (size_t i = 0; i < 114; ++i) r.proposer.verified(i % 19 == 0 ? 3 : i % 3 == 0 ? 2 : i % 4 != 3 ? 1 : 0, 7);
+    r.proposer.paid();
+    const size_t k = p.plan_one(r, 23, true, true);
+    require(k > 0 && k <= 3, "stalled narrow cell locked step-chained drafter onto k=" + std::to_string(k) + " despite 0 kept past depth 3");
+}
+
+// Host-contention spikes on the active verify width must not drift its cell price upward until it loses to an unspiked wider width or rests (issue 1817).
+void cell_median_resists_contention_spikes() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(4, 3, 1, 11.8);
+    // 2 drafts (3 rows) normally costs 10.2 ms, with occasional +10 ms host-contention spikes (2 of every 5 steps).
+    p.observe(3, 2, 1, 10.2);
+    for (int i = 0; i < 20; ++i) p.observe(3, 2, 1, (i % 5 == 1 || i % 5 == 3) ? 20.4 : 10.2);
+    infer::spec::Record r;
+    for (size_t i = 0; i < 114; ++i) r.proposer.verified(i % 19 == 0 ? 3 : i % 3 == 0 ? 2 : i % 4 != 3 ? 1 : 0, 3);
+    r.proposer.paid();
+    const size_t k = p.plan_one(r, 23, true, true);
+    require(k == 2, "contention spikes drifted 3-row cell price so policy picked k=" + std::to_string(k) + " instead of 2");
+}
+
+// A step-chained drafter learns at kStepLearn (3) and probes at kExplore (2), not kLearn (7), and confirms a single-sample stalled explore cell before resting (issue 1817).
+void step_chained_learns_and_probes_narrow() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 6.0, true);
+    infer::spec::Record r0;
+    const size_t k0 = p.plan_one(r0, 23, true, true);
+    require(k0 == 3, "step-chained initial learning took " + std::to_string(k0) + ", want 3");
+    // A single startup spike on kExplore (seen==2, 1 recorded sample) must take one confirming verify rather than resting a paying drafter.
+    p.observe(3, 2, 1, 20.0);
+    p.observe(3, 2, 1, 20.0);
+    r0.proposer.verified(2, 2);
+    r0.proposer.verified(1, 2);
+    const size_t kc = p.plan_one(r0, 23, true, true);
+    require(kc == infer::spec::DraftPolicy::kExplore && !r0.proposer.resting(), "single startup spike on explore cell rested paying drafter (k=" + std::to_string(kc) + ")");
+    // Confirming verify records the true latency (9.5 ms), so the lower-median recovers immediately.
+    p.observe(3, 2, 1, 9.5);
+    r0.proposer.verified(2, 2);
+    const size_t kr = p.plan_one(r0, 23, true, true);
+    require(kr >= 2 && !r0.proposer.resting(), "confirmed explore cell did not recover after second sample (k=" + std::to_string(kr) + ")");
+    // After an unpaid rest, step-chained MTP probes at kExplore (2), not kLearn (7).
+    infer::spec::Record r2;
+    r2.proposer.verified(0, 2);
+    r2.proposer.verified(0, 2);
+    p.plan_one(r2, 23, true, true);
+    while (r2.proposer.resting()) r2.proposer.stepped();
+    require(r2.proposer.probing(), "step-chained record did not enter probing after rest");
+    const size_t pk = p.plan_one(r2, 23, true, true);
+    require(pk == infer::spec::DraftPolicy::kExplore, "step-chained post-rest probe took " + std::to_string(pk) + ", want kExplore");
+}
+
 // Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS-2026-11.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
 // The first pass is not taken and the stall is bounded, so the line keeps a row's cost, and a line clamped at a slope of 0 does not give every request its cap where the table prices the widths.
 void outlier_passes() {
@@ -2053,6 +2116,9 @@ int main() {
         first_chain_at_new_width_skipped();
         cross_knee_extra_does_not_steepen_slope();
         stale_width_price();
+        stalled_narrow_cell_does_not_lock_wide();
+        cell_median_resists_contention_spikes();
+        step_chained_learns_and_probes_narrow();
         pass_price();
         censored_depth();
         outlier_passes();

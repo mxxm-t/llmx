@@ -147,6 +147,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward; Flash 9-card ROCm gate (issue 1837), gfx906 speed optimization (issue 1838), replicated-KV tensor split and parallel serve (issue 1836), and Vulkan (issue 1839) follow on separate branches.
 - **Gotchas:** the delta product's decay floor uses a `<` select matching the CPU's `std::max` so a NaN exponent stays NaN; `llmx_clamped_relu_sq` uses device `tanhf` and is checked to a bound against the CPU rather than bit identity; `llmx_gated_delta_product` and `llmx_gated_delta_product_short` park the write-back pointer in VGPR lanes on wave64 targets (`sgpr_spill` 2-3, zero scratch and zero vector spill); enabling `LLMX_DEVICE` in `tests/nemochonk.py` caught GPU `indexer_scores` and `sparse_attention` ignoring `KVView::first` (1.18 error on Flash MTP, fixed to 1.71e-6).
 
+### Qwen4-35B-A3B image F16 budget (2026-12-18, branch prec/qwen4-image-f16-budget on main f2a961323)
+
+- **Goal:** issue 1750's follow-up, approved by the owner on 2026-12-18: a frozen limit for image chat on the default path of the released Q8_0 with `mmproj-BF16.gguf`, calibrated from HF rounded as the cards round, and llmx scored against it.
+  It was calibrated on feat/qwen4-vision (PR 1737), which has since landed.
+- **Done:** 16 inputs (ten scikit-image photographs, six synthetic text images, each a three-turn conversation) and their 32 HF arms, file-exact F32 and rounded, on a CPU machine (docs/PRECISION.md, Qwen4-35B-A3B image F16 budget); the tool's own run on `text` equals the unrounded arm bit for bit.
+  Limits frozen on 2026-12-18 at 15:16 UTC, before llmx ran on any of these inputs: 18 misses, RMS(e) 1.423203 and absolute mean(e) 0.151167 per input.
+  `tools/depth_gate.py` reads a record with `rows_per_input` and holds `--rows` of any of its inputs against that input's canonical arm; `reference-consumer` derives the committed limits again from the arms and holds the per-input reading on a tiny record.
+  llmx 0.3.0+g5ebb8a876e34, built from PR 1737's change before it landed, on ROCm over two MI50s at tensor width 2 passes all 16 inputs on the default path, matrix paths `f32` and `block-int16` on both devices: at most 9 misses (`hubble`), RMS(e) 0.7400 and absolute mean(e) 0.0872 (`retina`) against 18, 1.423203 and 0.151167 (docs/PRECISION.md, Qwen4-35B-A3B image F16 budget, Scores).
+  The same build at `--dtype f32` with F32 caches keeps every top-1 of file-exact HF on 13 inputs with NLL errors of at most 3.2e-4, and leaves it on `text`, `coffee` and `table` (7, 1 and 0 top-1, RMS(e) 0.488, 0.182 and 0.024), with no indexer cut in the HF arms; the three are F32 router near-ties, and with llmx's picks followed there every top-1 holds with NLL errors of at most 6.4e-4 (issue 1815).
+  The scores were taken at that build before this branch moved onto main f2a961323; this branch changes no runtime code.
+- **Left:** nothing.
+- **Gotchas:** the rounded arm's spread differs tenfold between inputs (RMS 0.06 on `slide`, 0.71 on `hubble`), so one set of limits is loose for the inputs that move least; the record keeps each input's values.
+  The HF arms take 8 to 70 minutes each at 4 threads, depending on the host's load, and read the model from its pool path without a copy.
+
 ### The Qwen4-MoE file reference follows llmx's router picks at ties (2026-12-19, branch fix/qwen4-ref-route-ties on main f2a961323, issue 1815)
 
 - **Goal:** the Qwen4-35B-A3B image arms' F32 mismatch with file-exact HF on `text` and `coffee` is explained and the reference made able to judge such inputs (issue 1815).

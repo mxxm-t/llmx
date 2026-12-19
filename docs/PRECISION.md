@@ -300,6 +300,74 @@ The largest share of a limit is 0.48, on Q8_0 `raw`, and 0.46 on the fresh input
 **The mean that was over.** Under the rule of 2026-12-11 Q8_0 on Vulkan was over the 512-row limit on the mean, +0.00531 against 0.00473, and the cell was recorded as not qualified.
 It was no fault of Vulkan's: over all 16,383 targets of `raw` Vulkan less ROCm is +0.00001 with a standard error of 0.00095, and over five inputs -0.0006 with a standard error of 0.0004.
 
+### Qwen4-35B-A3B image F16 budget (frozen 2026-12-18)
+
+The released Q8_0 with Unsloth's `mmproj-BF16.gguf` has limits of its own for image chat on the default path, held by `tools/depth_gate.py` on the record [qwen4-35b-a3b-image-f16-budget-20261218](benchmarks/qwen4-35b-a3b-image-f16-budget-20261218/record.json), which keeps the images, the input ids, the files' hashes, the HF arms' rows and the limits.
+They are released-file limits for these 16 inputs: they hold for no other file or input, and every other bound in this page is unchanged.
+
+**Why a budget.** At `--dtype f32` the image path matched file-exact HF at the F32 bounds on the vision check's three images, but at the default the block-int16 products and F16 K and V move single rows after the image by up to 0.8 in NLL, as an expert choice flipping at a near tie does, and no frozen limit judged image inputs at the default.
+
+**Inputs.** Ten photographs from scikit-image 0.25.0's data and six synthetic text-heavy images (a chart, code, a notice, a receipt, a slide and a table), each in a conversation under HF's chat template: the image and a first question, then three answers and two later questions (`qa.json`, `make_inputs.py`, sources and licences in the record).
+The scored rows run from the row after the image's last pad to the end, 94 to 146 targets per input and 1955 in all, so they judge the text read after the image rather than the image rows.
+
+**Reference and arms.** The canonical arm is file-exact HF `Qwen4MoeForConditionalGeneration` in F32 on the files' own weights, eager attention 128 query rows at a time (`round_image.py none` over `tools/qwen4exp_file_reference.py --mmproj`).
+The rounded arm (`round_image.py int16`) rounds as the cards do on the default path: the input of every product of a Q8_0 weight, the output head included, per block of 32 at 32767 levels, half away from zero, and K and V to binary16 where attention reads them.
+Products of the weights the file stores in F32 or BF16, the routers, every sum, the recurrent state and the whole vision tower stay F32, since llmx runs the tower in F32 under every dtype.
+The tool's own run on `text` gives the `none` arm's rows, so the wrapper changes nothing by itself.
+
+**Metrics and rule.** Misses are `hf_depth_top1`'s at tie 0.1, e is a run's NLL less the canonical arm's at each scored target, and RMS(e) and the absolute mean of e are the other two metrics, each over one input.
+Each limit is twice the largest value of the rounded arm over the 16 inputs, with no floor, no row left out and no other factor, and one set of limits holds every input against its own canonical arm.
+The rule was committed in `calib.py` before the HF arms ran, and the limits were frozen from the HF arms alone, before llmx ran on any of these inputs.
+
+| input | targets | misses | RMS(e) | mean(e) | max abs e | top-5 min |
+|---|---|---|---|---|---|---|
+| `astronaut` | 135 | 0 | 0.1091 | -0.0122 | 0.934 | 4 |
+| `camera` | 129 | 6 | 0.3707 | +0.0016 | 1.395 | 2 |
+| `chart` | 136 | 1 | 0.2705 | -0.0174 | 1.431 | 3 |
+| `chelsea` | 105 | 3 | 0.3470 | +0.0261 | 1.851 | 4 |
+| `clock` | 123 | 2 | 0.2184 | +0.0097 | 1.416 | 3 |
+| `code` | 146 | 5 | 0.4619 | -0.0254 | 2.245 | 0 |
+| `coffee` | 112 | 3 | 0.3137 | +0.0182 | 1.796 | 2 |
+| `coins` | 104 | 1 | 0.4298 | +0.0396 | 2.874 | 3 |
+| `hubble` | 123 | 8 | 0.7116 | +0.0245 | 6.403 | 3 |
+| `notice` | 136 | 3 | 0.2956 | -0.0258 | 1.868 | 2 |
+| `receipt` | 122 | 1 | 0.4454 | +0.0756 | 2.862 | 2 |
+| `retina` | 134 | 9 | 0.6507 | +0.0491 | 4.561 | 2 |
+| `rocket` | 115 | 2 | 0.3776 | -0.0197 | 2.161 | 2 |
+| `slide` | 94 | 0 | 0.0615 | +0.0043 | 0.571 | 4 |
+| `table` | 120 | 0 | 0.0699 | +0.0093 | 0.495 | 4 |
+| `text` | 121 | 3 | 0.5099 | +0.0049 | 2.981 | 2 |
+| **limit** | | **18** | **1.423203** | **0.151167** (abs) | | |
+
+The rounded arm's spread differs by a factor of ten between inputs, from RMS 0.06 on `slide` to 0.71 on `hubble`, so one set of limits is loose for the inputs that move least; the record keeps each input's values for a later per-input rule.
+
+**Scope.** The limits hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
+
+**Scores (2026-12-19).** llmx 0.3.0+g5ebb8a876e34 on ROCm over two MI50s at tensor width 2, the default path, matrix paths `f32` and `block-int16` on both devices, each input against its own canonical arm (measured):
+
+| input | misses | RMS(e) | mean(e) | result |
+|---|---|---|---|---|
+| `astronaut` | 0 | 0.1090 | -0.0118 | pass |
+| `camera` | 6 | 0.3814 | -0.0194 | pass |
+| `chart` | 0 | 0.3127 | -0.0272 | pass |
+| `chelsea` | 1 | 0.3937 | +0.0533 | pass |
+| `clock` | 4 | 0.2307 | +0.0034 | pass |
+| `code` | 5 | 0.4476 | -0.0299 | pass |
+| `coffee` | 4 | 0.3224 | +0.0157 | pass |
+| `coins` | 1 | 0.4526 | +0.0405 | pass |
+| `hubble` | 9 | 0.5704 | +0.0059 | pass |
+| `notice` | 4 | 0.2924 | -0.0073 | pass |
+| `receipt` | 2 | 0.4432 | +0.0572 | pass |
+| `retina` | 8 | 0.7400 | +0.0872 | pass |
+| `rocket` | 3 | 0.3149 | -0.0319 | pass |
+| `slide` | 0 | 0.0128 | +0.0008 | pass |
+| `table` | 1 | 0.2002 | +0.0049 | pass |
+| `text` | 3 | 0.5134 | +0.0049 | pass |
+| **limit** | **18** | **1.423203** | **0.151167** (abs) | |
+
+The largest values, 9 misses on `hubble`, RMS(e) 0.7400 and absolute mean(e) 0.0872 on `retina`, leave 50%, 48% and 42% of the limits as headroom.
+The same build at `--dtype f32` with F32 caches, matrix paths `f32` on both devices, keeps every top-1 of the canonical arm on 13 inputs with NLL errors of at most 3.2e-4, and leaves it on three: `text` (7 of 121 top-1, RMS(e) 0.488, largest error 2.06 from the first scored row), `coffee` (1 of 112, RMS(e) 0.182, from row 184) and `table` (none, RMS(e) 0.024); the HF arms make no indexer cut on any input; the three differ from HF at F32 router near-ties, and with llmx's picks followed there (docs/ASSETS.md, File-exact Qwen4Exp HF companion) the f32 build keeps every top-1 on them with NLL errors of at most 6.4e-4.
+
 ## 5. The dtype flag
 
 `--dtype auto|f16|bf16|f32|int8` on every model command and `serve`, `auto` by default. Synthetic `bench` without a model refuses the flag.

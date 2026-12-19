@@ -1,0 +1,82 @@
+{
+ "astronaut": [
+  ["What is the person in this photo wearing?", "She is wearing an orange flight suit with mission patches on the chest and shoulder, and she is holding a white helmet with a dark visor."],
+  ["What can you see in the background?", "Behind her there is an American flag on the left and a model of the space shuttle on a stand on the right."],
+  ["What kind of photo is this?", "It looks like an official portrait taken in a studio, the kind a space agency makes of its astronauts before a mission."]
+ ],
+ "camera": [
+  ["Describe this image.", "A black and white photo of a man in a dark coat looking through a camera mounted on a tripod, standing on a grassy field."],
+  ["What is in the distance?", "Far behind him there are a few buildings, including a tall tower and a low building with a curved roof, under a pale sky."],
+  ["Is this a recent photo?", "It is hard to say, but the film camera and the black and white tones suggest it was taken several decades ago."]
+ ],
+ "chart": [
+  ["What does this chart show?", "It is a bar chart of monthly rainfall in millimetres for the first six months of the year, from January to June."],
+  ["Which month had the most rain, and how much?", "January had the most rain, with 78 mm."],
+  ["How does the rainfall change over time?", "It falls every month, from 78 mm in January to 64, 52, 41 and 30 mm, and only 12 mm in June."]
+ ],
+ "chelsea": [
+  ["What animal is this?", "It is a cat, a tabby with brown and black stripes, seen close up."],
+  ["What colour are its eyes?", "Its eyes are a pale yellow-green, with dark round pupils."],
+  ["What is the cat doing?", "It is lying down and looking just past the camera, calm and alert, with a soft blurred background behind it."]
+ ],
+ "clock": [
+  ["Describe this image.", "The image is a grey, blurry picture with a bright round shape in the middle, as if a wall clock was photographed while the camera moved."],
+  ["Can you read the time?", "No, the motion blur smears the hands and the numbers, so the time cannot be read."],
+  ["How could the photo be improved?", "Holding the camera still, using a faster shutter speed or more light would give a sharp picture of the clock."]
+ ],
+ "code": [
+  ["What does this code do?", "It defines a Python function called fibonacci that returns the first n Fibonacci numbers as a list, and the script prints the first ten."],
+  ["What will the program print?", "It prints [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]."],
+  ["Is there a problem if n is 1?", "No, the slice at the end returns only [0], so asking for one number works, although an n of zero gives an empty list."]
+ ],
+ "coffee": [
+  ["What is in this picture?", "A cup of espresso with a light brown crema on a red saucer, with a small metal spoon, on a wooden table."],
+  ["What colour is the cup?", "The cup is white inside and a dark red on the outside, matching the saucer."],
+  ["Where might this photo have been taken?", "Probably in a cafe, given the espresso cup and the wooden counter."]
+ ],
+ "coins": [
+  ["What do you see in this image?", "A black and white photo of about two dozen old coins laid out in rows on a dark background."],
+  ["How old do these coins look?", "They look ancient, worn at the edges and stamped with heads and figures, perhaps Greek or Roman."],
+  ["How many rows of coins are there?", "There are four rows of coins."]
+ ],
+ "hubble": [
+  ["What does this image show?", "It shows a deep view of space filled with many small galaxies of different shapes and colours on a black background."],
+  ["How was this picture probably taken?", "It was most likely taken by a space telescope with a very long exposure of one small patch of sky."],
+  ["Why are some of the objects red?", "The reddest galaxies are usually the most distant ones, whose light has been stretched to longer wavelengths on its way to us."]
+ ],
+ "notice": [
+  ["What does this sign say?", "It gives the library's opening hours: Monday to Thursday 9:00 to 20:00, Friday 9:00 to 17:00, Saturday 10:00 to 16:00, and closed on Sunday."],
+  ["Can I visit on Sunday?", "No, the library is closed on Sundays."],
+  ["Where do I return books when it is closed?", "The sign says to use the drop box by the main entrance."]
+ ],
+ "receipt": [
+  ["Where is this receipt from?", "It is from Corner Grocery at 12 Elm Street, Springfield, dated 14 March 2024 at 10:42."],
+  ["What was the most expensive item?", "The coffee beans, at 8.99."],
+  ["How much was paid in total, and how?", "The total was 29.11, paid by a card ending in 4821."]
+ ],
+ "retina": [
+  ["What is this image?", "It is a photograph of the back of an eye, a retinal fundus image, showing the orange retina and its blood vessels."],
+  ["What is the bright spot on the left?", "The bright yellowish disc on the left is the optic disc, where the optic nerve and the main blood vessels enter the eye."],
+  ["Does anything look abnormal?", "I am not a doctor, but the vessels and the dark spot of the macula in the centre look like those of a normal eye."]
+ ],
+ "rocket": [
+  ["What is shown in this photo?", "A white rocket standing on a launch pad at dusk, between tall towers, with bright lights around its base."],
+  ["What time of day is it?", "It looks like evening or early night, with a deep blue sky and the pad lit by floodlights."],
+  ["Is the rocket launching?", "No, it is standing still on the pad, so it is probably being prepared for launch."]
+ ],
+ "slide": [
+  ["What is this slide about?", "It is a quarterly review slide for the third quarter, listing results and plans."],
+  ["How much did revenue grow?", "Revenue grew by 12% compared with the second quarter."],
+  ["How many people were hired?", "Twenty-two people: 18 engineers and 4 designers."]
+ ],
+ "table": [
+  ["What is this table about?", "It lists the largest cities in the world by population, with their country and their population in millions."],
+  ["Which city is the largest?", "Tokyo, in Japan, with 37.4 million people."],
+  ["Which cities have more than 25 million people?", "Tokyo with 37.4 million, Delhi with 31.0 million and Shanghai with 27.1 million."]
+ ],
+ "text": [
+  ["What is written in this image?", "It is a handwritten page of mathematics in pencil, with equations and symbols, seen at an angle."],
+  ["Can you read any of it?", "Only parts: there are brackets, equals signs and what look like the variables x, y and s, but the slant makes it hard to read."],
+  ["What subject could this be?", "It looks like algebra or calculus notes, perhaps a student working through a problem."]
+ ]
+}

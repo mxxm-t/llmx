@@ -1,0 +1,242 @@
+{
+ "astronaut": {
+  "image": "astronaut.jpg",
+  "image_sha256": "af405b1d0b9fcfd8c1daefd240c90f50c843cd0a36a38ed4e0414b0b1750fbc4",
+  "grid_thw": [
+   1,
+   24,
+   24
+  ],
+  "image_tokens": 144,
+  "question": "What is the person in this photo wearing?",
+  "tokens": 296,
+  "prompt_tokens": 177,
+  "first_row": 160,
+  "ids_sha256": "5c5c170082e2d3846807d0d9c15e218ee312b341ae6a52508d23be162eb4650a"
+ },
+ "camera": {
+  "image": "camera.jpg",
+  "image_sha256": "b49755a8f7ca0748964805b322af47fa51f987c739ed53476e1aef719799a0da",
+  "grid_thw": [
+   1,
+   20,
+   20
+  ],
+  "image_tokens": 100,
+  "question": "Describe this image.",
+  "tokens": 246,
+  "prompt_tokens": 128,
+  "first_row": 116,
+  "ids_sha256": "ccf9b921de13992428b7eb45b2b462d57d356082868b7eb926bf5230871b3237"
+ },
+ "chart": {
+  "image": "chart.png",
+  "image_sha256": "d8dcc6d2949e458f8d6eacfced85541bac57b57fd3c258a4f8e1816d9801a3a1",
+  "grid_thw": [
+   1,
+   20,
+   28
+  ],
+  "image_tokens": 140,
+  "question": "What does this chart show?",
+  "tokens": 293,
+  "prompt_tokens": 170,
+  "first_row": 156,
+  "ids_sha256": "dd815e7106eb9b963cdef3b3cbb199d14446cf1f173b77d01911fea060e67efa"
+ },
+ "chelsea": {
+  "image": "chelsea.jpg",
+  "image_sha256": "f397678b9eb21063243f2e9a8fc073337b6fc6fef80546d107e3c4ac87b5e9dc",
+  "grid_thw": [
+   1,
+   18,
+   28
+  ],
+  "image_tokens": 126,
+  "question": "What animal is this?",
+  "tokens": 248,
+  "prompt_tokens": 155,
+  "first_row": 142,
+  "ids_sha256": "c8332b378b2c83f4726e4f184f06408842974cbe901a1d59d0e4060361b0b7e9"
+ },
+ "clock": {
+  "image": "clock.jpg",
+  "image_sha256": "0f296fcc248d06cd4922ede6f218f669f2f040ccdb4edc55d37c33322c347c84",
+  "grid_thw": [
+   1,
+   18,
+   24
+  ],
+  "image_tokens": 108,
+  "question": "Describe this image.",
+  "tokens": 248,
+  "prompt_tokens": 136,
+  "first_row": 124,
+  "ids_sha256": "4dd69a29575afb9d0a26e6ab52def4f5498b25daabd7047d5da6a0d03e433f38"
+ },
+ "code": {
+  "image": "code.png",
+  "image_sha256": "2a14b0cc83558c888f0b697689b3ffeb31c33fceacc81e61a10090b593b8e737",
+  "grid_thw": [
+   1,
+   20,
+   28
+  ],
+  "image_tokens": 140,
+  "question": "What does this code do?",
+  "tokens": 303,
+  "prompt_tokens": 170,
+  "first_row": 156,
+  "ids_sha256": "0285a563e79ed8cbd6d374dfc5d5e31b117c2b633775101023c0dc4be681f827"
+ },
+ "coffee": {
+  "image": "coffee.jpg",
+  "image_sha256": "5b42f5a5e631e3edde12d0b23b20efba2442996b150dc6c54c068ffcecf54d6c",
+  "grid_thw": [
+   1,
+   18,
+   28
+  ],
+  "image_tokens": 126,
+  "question": "What is in this picture?",
+  "tokens": 255,
+  "prompt_tokens": 156,
+  "first_row": 142,
+  "ids_sha256": "1d847ebb3ed8f6bce899c054ff89e8cc7e1b6b25e56720906a0ee0a848f25102"
+ },
+ "coins": {
+  "image": "coins.jpg",
+  "image_sha256": "8c4326dfc9d7768ca20136d103d864026dcc1ec44d6126b966e6bf5961108280",
+  "grid_thw": [
+   1,
+   18,
+   24
+  ],
+  "image_tokens": 108,
+  "question": "What do you see in this image?",
+  "tokens": 229,
+  "prompt_tokens": 140,
+  "first_row": 124,
+  "ids_sha256": "9d99a81346c5acfe4dd27d3c1d6234e1cca698001d8335fa22c1c0b99f491a96"
+ },
+ "hubble": {
+  "image": "hubble.jpg",
+  "image_sha256": "fe86b03ad97f64ecde38b792cb473b5a2373777959cffe289f13f219ad074fae",
+  "grid_thw": [
+   1,
+   24,
+   28
+  ],
+  "image_tokens": 168,
+  "question": "What does this image show?",
+  "tokens": 308,
+  "prompt_tokens": 198,
+  "first_row": 184,
+  "ids_sha256": "d23bc08c7f426471a404cc6582545ef3ae9f762247c5027f287298a9d31b12ff"
+ },
+ "notice": {
+  "image": "notice.png",
+  "image_sha256": "380a81ccde41402fa0a44f32b4c2326d278f25b7392f5f9b0058c187c8244e34",
+  "grid_thw": [
+   1,
+   24,
+   24
+  ],
+  "image_tokens": 144,
+  "question": "What does this sign say?",
+  "tokens": 297,
+  "prompt_tokens": 174,
+  "first_row": 160,
+  "ids_sha256": "19b0e445faff732d6f9b22e5714dcfc2d63a0bffb7e9c413daf77359eb64e3fc"
+ },
+ "receipt": {
+  "image": "receipt.png",
+  "image_sha256": "1c0cad9de7f08be367183408deb31d1750fc55c6f135344384a712faf6581070",
+  "grid_thw": [
+   1,
+   28,
+   20
+  ],
+  "image_tokens": 140,
+  "question": "Where is this receipt from?",
+  "tokens": 279,
+  "prompt_tokens": 170,
+  "first_row": 156,
+  "ids_sha256": "7afb4926a4de6ddf60d85e0672abbe62080189027d602a2d79cbaa4d5534e3a3"
+ },
+ "retina": {
+  "image": "retina.jpg",
+  "image_sha256": "90b13ec00fdbe53bafb0696680aa490d1b454ce75bf0d6b522b0fdeadd0bcacd",
+  "grid_thw": [
+   1,
+   24,
+   24
+  ],
+  "image_tokens": 144,
+  "question": "What is this image?",
+  "tokens": 295,
+  "prompt_tokens": 173,
+  "first_row": 160,
+  "ids_sha256": "ca58b01c27c28aabdc6e80b673f06c31a289e4f3addde720d398238ceefa91ad"
+ },
+ "rocket": {
+  "image": "rocket.jpg",
+  "image_sha256": "74bc2d2d6d2fde34bb8d4a022dc8dd1e5de116712c658ea61b459245a65c4001",
+  "grid_thw": [
+   1,
+   18,
+   28
+  ],
+  "image_tokens": 126,
+  "question": "What is shown in this photo?",
+  "tokens": 258,
+  "prompt_tokens": 157,
+  "first_row": 142,
+  "ids_sha256": "b70907dc778fd5359a1f896be9077f0f304f4e2e94e1164715a120a1c70df178"
+ },
+ "slide": {
+  "image": "slide.png",
+  "image_sha256": "913069024c1dba73b4d483fce38e87c16c9b072a20304bae810a33f762df9fc3",
+  "grid_thw": [
+   1,
+   16,
+   28
+  ],
+  "image_tokens": 112,
+  "question": "What is this slide about?",
+  "tokens": 223,
+  "prompt_tokens": 142,
+  "first_row": 128,
+  "ids_sha256": "6d537298f4527538c1a423f56c253bfc380b090453bd56248819ffc03b81f441"
+ },
+ "table": {
+  "image": "table.png",
+  "image_sha256": "6874e74875c0ea8ab282be8bc5b248bfdc57d1c9c954477a5de9f9a020fcf14c",
+  "grid_thw": [
+   1,
+   18,
+   28
+  ],
+  "image_tokens": 126,
+  "question": "What is this table about?",
+  "tokens": 263,
+  "prompt_tokens": 156,
+  "first_row": 142,
+  "ids_sha256": "9baed8ecb12433a4606dd561d938d8cd787bccf7f0fe9ca01ef55b0f23dc8480"
+ },
+ "text": {
+  "image": "text.jpg",
+  "image_sha256": "21ec6e977b78bcd632328479659c7bfa402e959ac079c22dbc0436be7ff98397",
+  "grid_thw": [
+   1,
+   10,
+   28
+  ],
+  "image_tokens": 70,
+  "question": "What is written in this image?",
+  "tokens": 208,
+  "prompt_tokens": 101,
+  "first_row": 86,
+  "ids_sha256": "833ff40ff8a5023f67c14f1d557c04b971d91c0bb0c8137ce2d5ae6067f8f191"
+ }
+}

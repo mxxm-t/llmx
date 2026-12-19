@@ -1,6 +1,7 @@
-"""Scores a 16k run of `llmx logits` against a released file's frozen depth limits (docs/PRECISION.md, the Qwen4-35B-A3B 16k depth limits).
+"""Scores a run of `llmx logits` against a released file's frozen limits (docs/PRECISION.md, the Qwen4-35B-A3B 16k depth limits and image F16 budget).
 
 The record is a calibration's `record.json` beside its arms, such as docs/benchmarks/qwen4-35b-a3b-16k-depth-20261211/.
+A record with `rows_per_input` holds `--rows` for each of its inputs, named by `--input`, against that input's canonical arm, such as the image record docs/benchmarks/qwen4-35b-a3b-image-f16-budget-20261218/.
 `--rows` is the stdout of `llmx logits MODEL --file EMPTY --then-ids IDS --last 513 --top VOCAB` over the record's first input: misses are `common.hf_depth_top1`'s over the last 512 prediction rows, and e is the run's NLL less the canonical HF arm's over the last 512 targets.
 `--nll` is the stdout of `llmx perplexity MODEL --file TEXT --ctx-size 16384 --chunks 1` over the text of `--input`: its mean NLL less the canonical HF arm's, over every target, is held to that input's limit.
 Either run's stderr holds the `matrix-paths` witness that chooses the limits.
@@ -39,9 +40,9 @@ def spread(reference, top1, nll):
             "mean_e": mean, "abs_mean_e": abs(mean), "standard_error": math.sqrt(sum((x - mean) ** 2 for x in e) / (len(e) * (len(e) - 1)))}
 
 
-def limits(reference, arms):
-    """Twice the larger arm per metric, with no floor."""
-    found = [spread(reference, arm["top1"], arm["nll"]) for arm in arms]
+def limits(pairs):
+    """Twice the largest of the (reference, arm) pairs per metric, with no floor."""
+    found = [spread(reference, arm["top1"], arm["nll"]) for reference, arm in pairs]
     return {m: 2 * max(arm[m] for arm in found) for m in METRICS}
 
 
@@ -91,9 +92,9 @@ def main(argv=None):
     parser.add_argument("--record", required=True, help="the calibration's record.json")
     parser.add_argument("--file", required=True, help="the released file's name in the record")
     run = parser.add_mutually_exclusive_group(required=True)
-    run.add_argument("--rows", help="the stdout of the logits run, held to the limits on misses and RMS(e)")
+    run.add_argument("--rows", help="the stdout of the logits run, held to its path's limits on misses, RMS(e) and, where the path has one, the mean of e")
     run.add_argument("--nll", help="the stdout of the perplexity run, held to the limit on the mean over every target")
-    parser.add_argument("--input", help="the record's input that --nll ran (default: the first)")
+    parser.add_argument("--input", help="the record's input that the run read (default: the first)")
     parser.add_argument("--log", required=True, help="the run's stderr, which holds its matrix-paths line")
     args = parser.parse_args(argv)
     record = read_json(args.record)
@@ -101,8 +102,9 @@ def main(argv=None):
         raise SystemExit("the record holds %s" % ", ".join(sorted(record["files"])))
     first = next(iter(record["inputs"]))
     name = args.input or first
-    if name not in record["inputs"] or (args.rows and name != first):
-        raise SystemExit("--rows holds for %s and --nll for %s" % (first, ", ".join(record["inputs"])))
+    each = record.get("rows_per_input", False)
+    if name not in record["inputs"] or (args.rows and name != first and not each):
+        raise SystemExit("--rows holds for %s and --nll for %s" % (", ".join(record["inputs"]) if each else first, ", ".join(record["inputs"])))
     base = os.path.dirname(os.path.abspath(args.record))
     with open(args.log, encoding="utf-8", errors="replace") as f:
         path, entry = choose(record, args.file, f.read())
@@ -119,6 +121,8 @@ def main(argv=None):
         if hashlib.sha256(json.dumps(input_ids).encode()).hexdigest() != record["inputs"][name]["sha256"]:
             raise SystemExit("the record's input ids do not match its hash")
         canonical = read_json(os.path.join(base, record["files"][args.file]["arms"]))["canonical"]
+        if each:
+            canonical = canonical[name]
         with open(args.rows, encoding="utf-8") as f:
             got = spread(canonical, *run_rows(f, canonical, input_ids))
         report.update(run=got, limits=entry["limits"], over=[m for m in METRICS if m in entry["limits"] and got[m] > entry["limits"][m]])

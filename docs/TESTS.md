@@ -2311,6 +2311,23 @@ The first run is held to the limits on misses and RMS(e) over the last 512 rows 
 A run's `matrix-paths` line chooses the limits, those of the default path or of `--dtype f32 --cache-type-k f32 --cache-type-v f32`, and a run on any other path is refused, as is the mean over every target on the F32 path, which has no such limit; the exit status is 1 when a metric is over its limit.
 `python -X utf8 tools/indexer_probe.py` then says which rows an indexer cut can explain (docs/ASSETS.md).
 
+The released Q8_0 with `mmproj-BF16.gguf` is held on image chat at the default path to its frozen limits against file-exact HF ([PRECISION](PRECISION.md), Qwen4-35B-A3B image F16 budget), one run per input of the record:
+
+```
+R=docs/benchmarks/qwen4-35b-a3b-image-f16-budget-20261218
+M=path/to/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+P=path/to/mmproj-BF16.gguf
+for i in $(python3 -c "import json; print(' '.join(json.load(open('$R/record.json'))['inputs']))"); do
+  q=$(python3 -c "import json; print(json.load(open('$R/record.json'))['inputs']['$i']['question'])")
+  img=$(python3 -c "import json; print(json.load(open('$R/record.json'))['inputs']['$i']['image'])")
+  last=$(python3 -c "import json; e = json.load(open('$R/record.json'))['inputs']['$i']; print(e['tokens'] - e['first_row'])")
+  build/llmx logits $M "$q" --chat --mmproj $P --image $R/$img --then-ids $R/$i.rest --last $last --top 248320 --device rocm:0,rocm:1 --tensor-width 2 > $i.rows 2> $i.err
+  python -X utf8 tools/depth_gate.py --record $R/record.json --file q8_0 --input $i --rows $i.rows --log $i.err
+done
+```
+
+Each run is held to the limits on misses, RMS(e) and the absolute mean of e over the rows from the one after the image's last pad to the end, against that input's canonical arm; a run on other matrix paths than `f32` and `block-int16` is refused, and the exit status is 1 when a metric is over its limit.
+
 A Hugging Face directory of the reference itself, Qwen/Qwen3-0.6B at the goldens' revision c1899de, is held to the pinned goldens of `tests/baseline.py` at the file-exact bounds, as a file-exact file is, its `model.safetensors` named by its SHA-256 (`REFERENCE_DIRECTORY`):
 
 ```

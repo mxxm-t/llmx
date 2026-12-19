@@ -114,13 +114,57 @@ class DepthGateConsumer(unittest.TestCase):
                 reference = arms["canonical"]
                 self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
                 for path in entry["paths"].values():
-                    self.assertEqual(self.tool.limits(reference, [arms[a] for a in path["arms"]]), {**path["limits"], **path.get("superseded", {})})
+                    self.assertEqual(self.tool.limits([(reference, arms[a]) for a in path["arms"]]), {**path["limits"], **path.get("superseded", {})})
                 # The mean over every target is judged on the default path alone, and on the first input never above the limit it replaces.
                 path = entry["paths"]["default"]
                 self.assertEqual(list(path["mean"]), list(record["inputs"]))
                 for name, held in path["mean"].items():
                     derived = self.tool.mean_limit(means[file][name], record["inputs"][name]["tokens"] - 1)["limit"]
                     self.assertEqual(min(derived, path["superseded"]["abs_mean_e"]) if name == first else derived, held["limit"])
+
+    def test_committed_image_limits_follow_their_arms(self):
+        base = Path(common.ROOT) / "docs/benchmarks/qwen4-35b-a3b-image-f16-budget-20261218"
+        record = json.loads((base / "record.json").read_text(encoding="utf-8"))
+        self.assertTrue(record["rows_per_input"])
+        arms = json.loads((base / record["files"]["q8_0"]["arms"]).read_text(encoding="utf-8"))
+        self.assertEqual(list(arms["canonical"]), list(record["inputs"]))
+        for name, entry in record["inputs"].items():
+            ids = [int(i) for i in (base / entry["file"]).read_text(encoding="utf-8").split()]
+            rest = [int(i) for i in (base / entry["rest"]).read_text(encoding="utf-8").split()]
+            self.assertEqual((hashlib.sha256(json.dumps(ids).encode()).hexdigest(), len(ids)), (entry["sha256"], entry["tokens"]))
+            self.assertEqual(hashlib.sha256((base / entry["image"]).read_bytes()).hexdigest(), entry["image_sha256"])
+            # The run reads the first turn through --chat and the rest through --then-ids; the scored rows start after the image's last row.
+            self.assertEqual(ids[-len(rest):], rest)
+            self.assertEqual(arms["canonical"][name]["first_row"] + len(arms["canonical"][name]["top_ids"]), len(ids))
+        path = record["files"]["q8_0"]["paths"]["default"]
+        self.assertEqual(self.tool.limits([(arms["canonical"][n], arms["rounded"][n]) for n in record["inputs"]]), path["limits"])
+
+    def test_record_rows_per_input(self):
+        ids = [0, 1, 2, 0, 1, 2, 0, 1]
+        canonical = {"first_row": 4, "vocab": 3, "top_ids": [[0, 1]] * 4, "top_logits": [[2.0, 1.0]] * 4, "nll": [1.0986122886681098] * 4}
+        other = {**canonical, "top_ids": [[1, 0]] * 4}
+        self.write("ids.txt", " ".join(map(str, ids)))
+        self.write("arms.json", {"canonical": {"a": canonical, "b": other}})
+        entry = {"file": "ids.txt", "sha256": hashlib.sha256(json.dumps(ids).encode()).hexdigest(), "tokens": 8}
+        paths = {"default": {"witness": ["f32", "block-int16"], "limits": {"misses": 1, "rms_e": 0.5, "abs_mean_e": 0.25}}}
+        rows = self.write("rows.txt", "tokens: 8\n" + "".join("%d 0 0.0 1 0.0 2 0.0\n" % p for p in range(3, 8)))
+        log = self.write("run.err", 'matrix-paths: {"dtype":"f16","devices":[["f32","block-int16"]]}\n')
+
+        def gate(name, each=True):
+            record = self.write("record.json", {"rows_per_input": each, "inputs": {"a": entry, "b": entry}, "files": {"tiny": {"arms": "arms.json", "paths": paths}}})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = self.tool.main(["--record", record, "--file", "tiny", "--rows", rows, "--log", log, "--input", name])
+            return status, json.loads(out.getvalue())
+
+        # Each input is held against its own canonical arm: a tie to id 0 matches a, and on b every row's first choice is missed.
+        self.assertEqual(gate("a")[0], 0)
+        status, report = gate("b")
+        self.assertEqual((status, report["input"], report["run"]["misses"], report["over"]), (1, "b", 4, ["misses"]))
+        with self.assertRaisesRegex(SystemExit, "--rows holds for a, b"):
+            gate("c")
+        with self.assertRaisesRegex(SystemExit, "--rows holds for a and"):
+            gate("b", each=False)
 
     def write(self, name, value):
         path = Path(self.directory.name) / name

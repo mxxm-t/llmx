@@ -1,0 +1,270 @@
+{
+ "model": "Qwen4-35B-A3B (qwen4moe, routed) released Q8_0 with Unsloth's mmproj-BF16.gguf, image chat inputs",
+ "rule_fixed": "2026-12-18T11:52Z, in calib.py at 40157220f, before the HF arms ran",
+ "limits_frozen": "2026-12-18T15:16Z, from the HF arms alone, before any llmx run on these inputs",
+ "scores_known_before_rule": "none: llmx had not run on these inputs; the three-image check of feat/qwen4-vision used other images and its last 32 rows",
+ "rule": "each limit is twice the largest value over the 16 inputs of HF rounded as the cards round against unrounded HF, per metric, with no floor, no row left out and no other factor; one set of limits holds each input against its own canonical arm",
+ "rows_per_input": true,
+ "rows": "from the row after the last image pad to the end of the conversation: three answers and two later questions",
+ "reference": {
+  "transformers_release_commit": "e5f7ee364564d7ab48ae13507bbbb7bd4326fbda",
+  "torch_version": "2.11.0+cpu",
+  "config_sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+  "dtype": "float32",
+  "threads": 4,
+  "attention": "eager, 128 query rows at a time",
+  "tool": "round_image.py over tools/qwen4exp_file_reference.py"
+ },
+ "inputs": {
+  "astronaut": {
+   "file": "astronaut.ids",
+   "rest": "astronaut.rest",
+   "image": "images/astronaut.jpg",
+   "image_sha256": "af405b1d0b9fcfd8c1daefd240c90f50c843cd0a36a38ed4e0414b0b1750fbc4",
+   "sha256": "5c5c170082e2d3846807d0d9c15e218ee312b341ae6a52508d23be162eb4650a",
+   "tokens": 296,
+   "first_row": 160,
+   "question": "What is the person in this photo wearing?"
+  },
+  "camera": {
+   "file": "camera.ids",
+   "rest": "camera.rest",
+   "image": "images/camera.jpg",
+   "image_sha256": "b49755a8f7ca0748964805b322af47fa51f987c739ed53476e1aef719799a0da",
+   "sha256": "ccf9b921de13992428b7eb45b2b462d57d356082868b7eb926bf5230871b3237",
+   "tokens": 246,
+   "first_row": 116,
+   "question": "Describe this image."
+  },
+  "chart": {
+   "file": "chart.ids",
+   "rest": "chart.rest",
+   "image": "images/chart.png",
+   "image_sha256": "d8dcc6d2949e458f8d6eacfced85541bac57b57fd3c258a4f8e1816d9801a3a1",
+   "sha256": "dd815e7106eb9b963cdef3b3cbb199d14446cf1f173b77d01911fea060e67efa",
+   "tokens": 293,
+   "first_row": 156,
+   "question": "What does this chart show?"
+  },
+  "chelsea": {
+   "file": "chelsea.ids",
+   "rest": "chelsea.rest",
+   "image": "images/chelsea.jpg",
+   "image_sha256": "f397678b9eb21063243f2e9a8fc073337b6fc6fef80546d107e3c4ac87b5e9dc",
+   "sha256": "c8332b378b2c83f4726e4f184f06408842974cbe901a1d59d0e4060361b0b7e9",
+   "tokens": 248,
+   "first_row": 142,
+   "question": "What animal is this?"
+  },
+  "clock": {
+   "file": "clock.ids",
+   "rest": "clock.rest",
+   "image": "images/clock.jpg",
+   "image_sha256": "0f296fcc248d06cd4922ede6f218f669f2f040ccdb4edc55d37c33322c347c84",
+   "sha256": "4dd69a29575afb9d0a26e6ab52def4f5498b25daabd7047d5da6a0d03e433f38",
+   "tokens": 248,
+   "first_row": 124,
+   "question": "Describe this image."
+  },
+  "code": {
+   "file": "code.ids",
+   "rest": "code.rest",
+   "image": "images/code.png",
+   "image_sha256": "2a14b0cc83558c888f0b697689b3ffeb31c33fceacc81e61a10090b593b8e737",
+   "sha256": "0285a563e79ed8cbd6d374dfc5d5e31b117c2b633775101023c0dc4be681f827",
+   "tokens": 303,
+   "first_row": 156,
+   "question": "What does this code do?"
+  },
+  "coffee": {
+   "file": "coffee.ids",
+   "rest": "coffee.rest",
+   "image": "images/coffee.jpg",
+   "image_sha256": "5b42f5a5e631e3edde12d0b23b20efba2442996b150dc6c54c068ffcecf54d6c",
+   "sha256": "1d847ebb3ed8f6bce899c054ff89e8cc7e1b6b25e56720906a0ee0a848f25102",
+   "tokens": 255,
+   "first_row": 142,
+   "question": "What is in this picture?"
+  },
+  "coins": {
+   "file": "coins.ids",
+   "rest": "coins.rest",
+   "image": "images/coins.jpg",
+   "image_sha256": "8c4326dfc9d7768ca20136d103d864026dcc1ec44d6126b966e6bf5961108280",
+   "sha256": "9d99a81346c5acfe4dd27d3c1d6234e1cca698001d8335fa22c1c0b99f491a96",
+   "tokens": 229,
+   "first_row": 124,
+   "question": "What do you see in this image?"
+  },
+  "hubble": {
+   "file": "hubble.ids",
+   "rest": "hubble.rest",
+   "image": "images/hubble.jpg",
+   "image_sha256": "fe86b03ad97f64ecde38b792cb473b5a2373777959cffe289f13f219ad074fae",
+   "sha256": "d23bc08c7f426471a404cc6582545ef3ae9f762247c5027f287298a9d31b12ff",
+   "tokens": 308,
+   "first_row": 184,
+   "question": "What does this image show?"
+  },
+  "notice": {
+   "file": "notice.ids",
+   "rest": "notice.rest",
+   "image": "images/notice.png",
+   "image_sha256": "380a81ccde41402fa0a44f32b4c2326d278f25b7392f5f9b0058c187c8244e34",
+   "sha256": "19b0e445faff732d6f9b22e5714dcfc2d63a0bffb7e9c413daf77359eb64e3fc",
+   "tokens": 297,
+   "first_row": 160,
+   "question": "What does this sign say?"
+  },
+  "receipt": {
+   "file": "receipt.ids",
+   "rest": "receipt.rest",
+   "image": "images/receipt.png",
+   "image_sha256": "1c0cad9de7f08be367183408deb31d1750fc55c6f135344384a712faf6581070",
+   "sha256": "7afb4926a4de6ddf60d85e0672abbe62080189027d602a2d79cbaa4d5534e3a3",
+   "tokens": 279,
+   "first_row": 156,
+   "question": "Where is this receipt from?"
+  },
+  "retina": {
+   "file": "retina.ids",
+   "rest": "retina.rest",
+   "image": "images/retina.jpg",
+   "image_sha256": "90b13ec00fdbe53bafb0696680aa490d1b454ce75bf0d6b522b0fdeadd0bcacd",
+   "sha256": "ca58b01c27c28aabdc6e80b673f06c31a289e4f3addde720d398238ceefa91ad",
+   "tokens": 295,
+   "first_row": 160,
+   "question": "What is this image?"
+  },
+  "rocket": {
+   "file": "rocket.ids",
+   "rest": "rocket.rest",
+   "image": "images/rocket.jpg",
+   "image_sha256": "74bc2d2d6d2fde34bb8d4a022dc8dd1e5de116712c658ea61b459245a65c4001",
+   "sha256": "b70907dc778fd5359a1f896be9077f0f304f4e2e94e1164715a120a1c70df178",
+   "tokens": 258,
+   "first_row": 142,
+   "question": "What is shown in this photo?"
+  },
+  "slide": {
+   "file": "slide.ids",
+   "rest": "slide.rest",
+   "image": "images/slide.png",
+   "image_sha256": "913069024c1dba73b4d483fce38e87c16c9b072a20304bae810a33f762df9fc3",
+   "sha256": "6d537298f4527538c1a423f56c253bfc380b090453bd56248819ffc03b81f441",
+   "tokens": 223,
+   "first_row": 128,
+   "question": "What is this slide about?"
+  },
+  "table": {
+   "file": "table.ids",
+   "rest": "table.rest",
+   "image": "images/table.png",
+   "image_sha256": "6874e74875c0ea8ab282be8bc5b248bfdc57d1c9c954477a5de9f9a020fcf14c",
+   "sha256": "9baed8ecb12433a4606dd561d938d8cd787bccf7f0fe9ca01ef55b0f23dc8480",
+   "tokens": 263,
+   "first_row": 142,
+   "question": "What is this table about?"
+  },
+  "text": {
+   "file": "text.ids",
+   "rest": "text.rest",
+   "image": "images/text.jpg",
+   "image_sha256": "21ec6e977b78bcd632328479659c7bfa402e959ac079c22dbc0436be7ff98397",
+   "sha256": "833ff40ff8a5023f67c14f1d557c04b971d91c0bb0c8137ce2d5ae6067f8f191",
+   "tokens": 208,
+   "first_row": 86,
+   "question": "What is written in this image?"
+  }
+ },
+ "files": {
+  "q8_0": {
+   "weights": [
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+     "bytes": 44942940960,
+     "sha256": "40181d692173c1a66a6cd4339c409fffd3445bc55a2f194e94f517d0a0adfde4"
+    },
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+     "bytes": 14154445184,
+     "sha256": "594b103c7c297679461e7df01d2978a58bd791b719f024d74795bb8e8e3b77e1"
+    }
+   ],
+   "mmproj": {
+    "file": "mmproj-BF16.gguf",
+    "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+   },
+   "arms": "q8_0.json",
+   "paths": {
+    "default": {
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "cache": "f16",
+     "arms": [
+      "rounded"
+     ],
+     "limits": {
+      "misses": 18,
+      "rms_e": 1.423203091401816,
+      "abs_mean_e": 0.15116744633381599
+     }
+    }
+   }
+  }
+ },
+ "sources": {
+  "photographs": {
+   "astronaut": {
+    "source": "scikit-image 0.25.0 data astronaut.png, NASA, Eileen Collins",
+    "licence": "public domain"
+   },
+   "coffee": {
+    "source": "scikit-image 0.25.0 data coffee.png, Rachel Michetti",
+    "licence": "CC0"
+   },
+   "chelsea": {
+    "source": "scikit-image 0.25.0 data chelsea.png, Stefan van der Walt",
+    "licence": "CC0"
+   },
+   "rocket": {
+    "source": "scikit-image 0.25.0 data rocket.jpg, SpaceX",
+    "licence": "public domain"
+   },
+   "coins": {
+    "source": "scikit-image 0.25.0 data coins.png, Brooklyn Museum Collection",
+    "licence": "no known copyright restrictions"
+   },
+   "hubble": {
+    "source": "scikit-image 0.25.0 data hubble_deep_field.jpg, NASA HubbleSite",
+    "licence": "public domain"
+   },
+   "camera": {
+    "source": "scikit-image 0.25.0 data camera.png, Lav Varshney",
+    "licence": "CC0"
+   },
+   "retina": {
+    "source": "scikit-image 0.25.0 data retina.jpg, Mikael Haggstrom via Wikimedia Commons",
+    "licence": "CC0"
+   },
+   "clock": {
+    "source": "scikit-image 0.25.0 data clock_motion.png, Stefan van der Walt",
+    "licence": "public domain"
+   },
+   "text": {
+    "source": "scikit-image 0.25.0 data text.png, Wikipedia File:Corner.png",
+    "licence": "public domain"
+   }
+  },
+  "synthetic": "chart, code, notice, receipt, slide and table drawn by make_images.py with Pillow 12.1.1's bundled Aileron Regular font (CC0)"
+ },
+ "controls": {
+  "text.plain": {
+   "tool": "tools/qwen4exp_file_reference.py without round_image.py",
+   "output_sha256": "4e07730d69d17920d7ef416b57c915fbc7d14d87317dbc4ad495575888a9ff92",
+   "result": "input ids, rows, top 64 ids and logits and every NLL equal to the none arm of text"
+  }
+ }
+}

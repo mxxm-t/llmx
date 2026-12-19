@@ -21,13 +21,9 @@ inline size_t VulkanBackend::decode_columns() const {
 }
 
 // One unsplit product on the wide float tile; the folding builds keep each block's running totals in the split call's partials (idle when a call is unsplit), in column slices of wide_fold_columns.
-inline void VulkanBackend::wide_tile(KernelId wide, Dtype dtype, Slice out, VkDescriptorBufferInfo w, VkDescriptorBufferInfo words, CSlice X, uint32_t* pc,
+inline void VulkanBackend::wide_tile(KernelId wide, Slice out, VkDescriptorBufferInfo w, VkDescriptorBufferInfo words, CSlice X, uint32_t* pc,
                                      size_t pc_bytes, size_t nin, size_t rows, size_t nbatch) {
     const uint32_t gx = groups(rows, kWideTile);
-    if (dtype == Dtype::bf16) {
-        dispatch(wide, {bind(out), w, words, bind(X), w, bind(X)}, pc, pc_bytes, gx, groups(nbatch, kWideTile), 0, {nbatch * rows});
-        return;
-    }
     const size_t columns = wide_fold_columns(rows), bytes = wide_fold_bytes(rows, nbatch);
     if (!parts_ || parts_->size() < bytes) grow(parts_, bytes);
     const VkDescriptorBufferInfo pb{parts_->handle(), 0, VK_WHOLE_SIZE};
@@ -239,7 +235,7 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 // The wide tile takes the block without `shift`, which its F32, F16 and BF16 weights do not have (shaders/matmul_tile_wide.comp).
                 // An unsplit float product a rows_staged row takes (kStagedRows) runs on the row's wide float tile build, whose outputs are the float tile's bits.
                 const Ruled ruled(*this, wide);
-                wide_tile(planned_kernel(rule_row(wide - 1)->need_kernels[0]), dtype, pr->out, bind(pr->weight.data), words, X, pc, 10 * sizeof(uint32_t), nin, pr->rows, nbatch);
+                wide_tile(planned_kernel(rule_row(wide - 1)->need_kernels[0]), pr->out, bind(pr->weight.data), words, X, pc, 10 * sizeof(uint32_t), nin, pr->rows, nbatch);
             } else {
                 dispatch(kernel, {bind(pr->out), bind(pr->weight.data), words, bind(X), bind(pr->weight.data), bind(X)},
                          pc, sizeof(pc), groups(pr->rows, height), (uint32_t)gy, small, {nbatch * pr->rows});

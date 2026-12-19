@@ -1617,7 +1617,8 @@ def self_test(texts, found, listed):
             ("a line naming a row's kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_down1_q6_k")),
             ("a line naming no kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_planted"))]),
         (kernel_findings, dict(texts, **{kernel_tables.VULKAN: texts[kernel_tables.VULKAN].replace("gpu_plan::step_blocks32}", "gpu_plan::planted_blocks}", 1)
-                                         .replace("kWideMask = gpu_plan::kFills | gpu_plan::kBF16;", "kWideMask = gpu_plan::kFills | gpu_plan::kPlantedFlag;", 1)}), [
+                                         .replace("kWideMask = gpu_plan::kFills | gpu_plan::kBF16;", "kWideMask = gpu_plan::kFills | gpu_plan::kPlantedFlag;", 1)
+                                         .replace("0, kWideMask, gpu_plan::kFills, kWideSides", "0, kWideMask, kWideMask, kWideSides", 1)}), [
             ("a Vulkan row's rule without words", ("kernel", kernel_tables.OPS, "rule planted_blocks")),
             ("a flag of a Vulkan row's mask without words", ("kernel", kernel_tables.OPS, "flag kPlantedFlag"))]),
         (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_planted\n"}),

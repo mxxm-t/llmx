@@ -6615,13 +6615,10 @@ const std::vector<twin_checks::FastPath>& vulkan_fast_paths() {
         {Op::delta_rule, 0, {d(1, 128, 1), d(2, 128, 8)}, {d(1, 128, 9)}, "", ""},
         {Op::rows_place, 0, {q8(64, 1), q8(256, 1), q8(512, 1)}, {q8(96, 1), q8(544, 1), q8(256, 2), q8(256, 1, I8)}, "", ""},
         {Op::rows_place, 1, {q8(64, 1, I8), q8(256, 1, I8), q8(512, 1, I8)}, {q8(96, 1, I8), q8(544, 1, I8), q8(256, 2, I8)}, "", ""},
-        // The wide float tile takes an unsplit float product of at least 128 rows and outputs whose 128-square tiles fill the device, at --dtype bf16 in rows of its own, and the indexer tile keys of 4 to 128 values in fours.
+        // The wide float tile takes an unsplit float product of at least 128 rows and outputs whose 128-square tiles fill the device, never at --dtype bf16, and the indexer tile keys of 4 to 128 values in fours.
         {Op::rows_staged, 0, {w(F32, 1024, 1024, FI)}, {w(F32, 127, 1024, FI), w(F32, 1024, 127, FI), w(F32, 1024, 1024, 0), w(F32, 1024, 1024, FI | BF), w(int(quant::GGML_TYPE_Q8_0), 1024, 1024, FI)}, "", ""},
         {Op::rows_staged, 1, {w(F16, 1024, 1024, FI)}, {w(F16, 127, 1024, FI), w(F16, 1024, 1024, 0), w(F16, 1024, 1024, FI | BF)}, "", ""},
         {Op::rows_staged, 2, {w(B16, 1024, 1024, FI)}, {w(B16, 1024, 127, FI), w(B16, 1024, 1024, 0), w(B16, 1024, 1024, FI | BF)}, "", ""},
-        {Op::rows_staged, 3, {w(F32, 1024, 1024, FI | BF)}, {w(F32, 127, 1024, FI | BF), w(F32, 1024, 1024, BF), w(F32, 1024, 1024, FI | BF, 64)}, "", ""},
-        {Op::rows_staged, 4, {w(F16, 1024, 1024, FI | BF)}, {w(F16, 1024, 127, FI | BF), w(F16, 1024, 1024, BF), w(F16, 1024, 1024, FI | BF, 64)}, "", ""},
-        {Op::rows_staged, 5, {w(B16, 1024, 1024, FI | BF)}, {w(B16, 127, 1024, FI | BF), w(B16, 1024, 1024, BF), w(B16, 1024, 1024, FI | BF, 64)}, "", ""},
         {Op::index_scores, 0, {c(640, 128, FI), c(640, 64, FI)}, {c(640, 128), c(640, 132, FI), c(640, 126, FI)}, "", ""},
         // The fused routed step takes every decode step the backend fuses (moe_build): one of Q8_0 experts at one row, and one of Q4_K experts, Q6_K downs and a Q4_K shared expert at two; 65 rows, 257 picks and widths of 48 and 240 are past its box.
         {Op::moe_step, 0, {s(Q8, 1, 256, 64, 8, Q8, Q8), s(Q4K, 2, 256, 256, 8, Q6K, Q4K)}, {s(Q8, 65, 256, 64, 8, Q8, Q8), s(Q8, 1, 256, 64, 257, Q8, Q8), s(Q8, 1, 256, 48, 8, Q8, Q8), s(Q8, 1, 240, 64, 8, Q8, Q8)}, "", ""},
@@ -6773,7 +6770,7 @@ void check_plan(backend::Backend& vk) {
     vk.generic_kernels(false);
     std::set<std::string> live;
     for (const std::string& r : vk.take_kernel_paths().live) live.insert(r);
-    for (const char* r : {"select_kv:0", "delta_rule:0", "index_scores:0", "rows_staged:0", "rows_staged:1", "rows_staged:2", "rows_staged:3", "rows_staged:4", "rows_staged:5"})
+    for (const char* r : {"select_kv:0", "delta_rule:0", "index_scores:0", "rows_staged:0", "rows_staged:1", "rows_staged:2"})
         require(live.count(r) != 0, (std::string("the record names ") + r + " live").c_str());
     const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
     const backend::DeviceProfile& prof = backend::vulkan_device_profile(vk);

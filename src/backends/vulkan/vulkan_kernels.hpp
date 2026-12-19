@@ -329,11 +329,8 @@ namespace {
     X(K_MATMUL_TILE_WBF16_TALL, "matmul_tile_wbf16_tall", kSpvMatmulTileWbf16, sizeof(kSpvMatmulTileWbf16), 6, nullptr, kSpvMatmulTileWbf16Preserve, sizeof(kSpvMatmulTileWbf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_WBF16_BF16, "matmul_tile_wbf16_bf16", kSpvMatmulTileWbf16Bf16, sizeof(kSpvMatmulTileWbf16Bf16), 6, nullptr, kSpvMatmulTileWbf16Bf16Preserve, sizeof(kSpvMatmulTileWbf16Bf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_WIDE, "matmul_tile_wide", kSpvMatmulTileWide, sizeof(kSpvMatmulTileWide), 6, nullptr, kSpvMatmulTileWidePreserve, sizeof(kSpvMatmulTileWidePreserve), 0, kPreserve32) \
-    X(K_MATMUL_TILE_WIDE_BF16, "matmul_tile_wide_bf16", kSpvMatmulTileWideBf16, sizeof(kSpvMatmulTileWideBf16), 6, nullptr, kSpvMatmulTileWideBf16Preserve, sizeof(kSpvMatmulTileWideBf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_WIDE_WF16, "matmul_tile_wide_wf16", kSpvMatmulTileWideWf16, sizeof(kSpvMatmulTileWideWf16), 6, nullptr, kSpvMatmulTileWideWf16Preserve, sizeof(kSpvMatmulTileWideWf16Preserve), 0, kPreserve32) \
-    X(K_MATMUL_TILE_WIDE_WF16_BF16, "matmul_tile_wide_wf16_bf16", kSpvMatmulTileWideWf16Bf16, sizeof(kSpvMatmulTileWideWf16Bf16), 6, nullptr, kSpvMatmulTileWideWf16Bf16Preserve, sizeof(kSpvMatmulTileWideWf16Bf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_WIDE_WBF16, "matmul_tile_wide_wbf16", kSpvMatmulTileWideWbf16, sizeof(kSpvMatmulTileWideWbf16), 6, nullptr, kSpvMatmulTileWideWbf16Preserve, sizeof(kSpvMatmulTileWideWbf16Preserve), 0, kPreserve32) \
-    X(K_MATMUL_TILE_WIDE_WBF16_BF16, "matmul_tile_wide_wbf16_bf16", kSpvMatmulTileWideWbf16Bf16, sizeof(kSpvMatmulTileWideWbf16Bf16), 6, nullptr, kSpvMatmulTileWideWbf16Bf16Preserve, sizeof(kSpvMatmulTileWideWbf16Bf16Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_WBF16_BF16_TALL, "matmul_tile_wbf16_bf16_tall", kSpvMatmulTileWbf16Bf16, sizeof(kSpvMatmulTileWbf16Bf16), 6, nullptr, kSpvMatmulTileWbf16Bf16Preserve, sizeof(kSpvMatmulTileWbf16Bf16Preserve), 0, kPreserve32) \
     X(K_EMBED_IDS_WF16, "embed_ids_wf16", kSpvEmbedIdsWf16, sizeof(kSpvEmbedIdsWf16), 4, nullptr) \
     X(K_EMBED_IDS_WBF16, "embed_ids_wbf16", kSpvEmbedIdsWbf16, sizeof(kSpvEmbedIdsWbf16), 4, nullptr) \

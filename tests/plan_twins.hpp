@@ -811,7 +811,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             if (t == quant::GGML_TYPE_Q4_K) append(all, quarters(g, t, nin, outs));
             return all;
         }
-        // A row that wants the bf16 flag, which only Vulkan's wide float tile rows do, runs at --dtype bf16, and one that wants kFills, Vulkan's tile rows, as one prompt of the rows.
+        // A case with the bf16 flag runs at --dtype bf16, and one with kFills, Vulkan's tile rows, as one prompt of the rows.
         // Its outputs of 128 or more grow until the 128-square tiles give every compute unit one, as the backend's wide_tile_fits asks.
         case Op::rows_staged: {
             const bool fills = c.flags & gpu_plan::kFills;

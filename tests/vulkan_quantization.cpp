@@ -72,12 +72,9 @@ struct VulkanQuantizationTest {
         const VkDescriptorBufferInfo words = b.weight_floats({type, w}, b.lookup_grid(type, wf));
         const size_t gy = (cols + 63) / 64;
         uint32_t pc[11] = {uint32_t(nin), uint32_t(rows), uint32_t(cols), type, accum ? 1u : 0u, 0, 0, uint32_t((nin + 31) / 32 * 32), uint32_t(gy), uint32_t(wstride), 0};
-        const bool bf16 = dtype == Dtype::bf16;
-        const KernelId wide = type == quant::GGML_TYPE_F32 ? (bf16 ? K_MATMUL_TILE_WIDE_BF16 : K_MATMUL_TILE_WIDE)
-                              : type == quant::GGML_TYPE_F16 ? (bf16 ? K_MATMUL_TILE_WIDE_WF16_BF16 : K_MATMUL_TILE_WIDE_WF16)
-                                                             : (bf16 ? K_MATMUL_TILE_WIDE_WBF16_BF16 : K_MATMUL_TILE_WIDE_WBF16);
+        const KernelId wide = type == quant::GGML_TYPE_F32 ? K_MATMUL_TILE_WIDE : type == quant::GGML_TYPE_F16 ? K_MATMUL_TILE_WIDE_WF16 : K_MATMUL_TILE_WIDE_WBF16;
         if (tile == FloatTile::wide)
-            b.wide_tile(wide, dtype, y, b.bind(w), words, x, pc, 10 * sizeof(uint32_t), nin, rows, cols);
+            b.wide_tile(wide, y, b.bind(w), words, x, pc, 10 * sizeof(uint32_t), nin, rows, cols);
         else
             b.dispatch(float_tile_kernel(tile == FloatTile::tall, dtype, type, false), {b.bind(y), b.bind(w), words, b.bind(x), b.bind(w), b.bind(x)}, pc, sizeof(pc),
                        uint32_t((rows + rows_tile - 1) / rows_tile), uint32_t(gy), 0, {cols * rows});
@@ -242,7 +239,7 @@ void check_f16_tile_time(backend::VulkanBackend& b) {
 }
 
 // The wide float tile (shaders/matmul_tile_wide.comp) against the float tile on the same inputs, every output bit for bit, since a call takes either by its width.
-// Every weight type it serves with and without BF16 inputs, row, column and k tails, accumulation on and off, the float tile at both heights, and through matmul a call on each side of the compute-unit rule.
+// Every weight type it serves, row, column and k tails, accumulation on and off, the float tile at both heights, and through matmul a call on each side of the compute-unit rule.
 void check_wide_tile(backend::VulkanBackend& b, const char* build) {
     using T = backend::VulkanQuantizationTest;
     uint32_t seed = 4127;
@@ -268,27 +265,26 @@ void check_wide_tile(backend::VulkanBackend& b, const char* build) {
     struct Shape { size_t rows, cols, nin; };
     const Shape shapes[] = {{300, 333, 1000}, {1000, 1000, 1152}, {256, 129, 1003}, {128, 128, 16}, {129, 255, 40}};
     for (uint32_t type : {quant::GGML_TYPE_F32, quant::GGML_TYPE_F16, quant::GGML_TYPE_BF16})
-        for (backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::bf16})
-            for (const Shape& s : shapes) {
-                std::vector<float> w(s.rows * s.nin), x(s.nin * s.cols), y0(s.rows * s.cols);
-                for (float& v : w) v = float(int(random_bits(seed) % 65535u) - 32767) / 4099.0f;
-                for (float& v : x) v = float(int(random_bits(seed) % 65535u) - 32767) / 1009.0f;
-                for (float& v : y0) v = float(int(random_bits(seed) % 65535u) - 32767) / 257.0f;
-                const auto wb = stored(type, w);
-                const auto xb = b.adopt(x.data(), x.size() * 4);
-                for (bool accum : {false, true}) {
-                    std::vector<float> wide(y0.size()), tile(y0.size());
-                    const auto yw = b.adopt(y0.data(), y0.size() * 4), yt = b.adopt(y0.data(), y0.size() * 4), ys = b.adopt(y0.data(), y0.size() * 4);
-                    T::float_tile(b, type, dtype, {wb.get(), 0}, {xb.get(), 0}, {yw.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::wide);
-                    T::float_tile(b, type, dtype, {wb.get(), 0}, {xb.get(), 0}, {yt.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::tall);
-                    T::float_tile(b, type, dtype, {wb.get(), 0}, {xb.get(), 0}, {ys.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::short_rows);
-                    b.read(*yw, 0, wide.data(), wide.size() * 4);
-                    b.read(*yt, 0, tile.data(), tile.size() * 4);
-                    compare(wide, tile, "tall", s.rows, s.cols, s.nin);
-                    b.read(*ys, 0, tile.data(), tile.size() * 4);
-                    compare(wide, tile, "short", s.rows, s.cols, s.nin);
-                }
+        for (const Shape& s : shapes) {
+            std::vector<float> w(s.rows * s.nin), x(s.nin * s.cols), y0(s.rows * s.cols);
+            for (float& v : w) v = float(int(random_bits(seed) % 65535u) - 32767) / 4099.0f;
+            for (float& v : x) v = float(int(random_bits(seed) % 65535u) - 32767) / 1009.0f;
+            for (float& v : y0) v = float(int(random_bits(seed) % 65535u) - 32767) / 257.0f;
+            const auto wb = stored(type, w);
+            const auto xb = b.adopt(x.data(), x.size() * 4);
+            for (bool accum : {false, true}) {
+                std::vector<float> wide(y0.size()), tile(y0.size());
+                const auto yw = b.adopt(y0.data(), y0.size() * 4), yt = b.adopt(y0.data(), y0.size() * 4), ys = b.adopt(y0.data(), y0.size() * 4);
+                T::float_tile(b, type, backend::Dtype::f32, {wb.get(), 0}, {xb.get(), 0}, {yw.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::wide);
+                T::float_tile(b, type, backend::Dtype::f32, {wb.get(), 0}, {xb.get(), 0}, {yt.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::tall);
+                T::float_tile(b, type, backend::Dtype::f32, {wb.get(), 0}, {xb.get(), 0}, {ys.get(), 0}, s.nin, s.rows, s.cols, accum, T::FloatTile::short_rows);
+                b.read(*yw, 0, wide.data(), wide.size() * 4);
+                b.read(*yt, 0, tile.data(), tile.size() * 4);
+                compare(wide, tile, "tall", s.rows, s.cols, s.nin);
+                b.read(*ys, 0, tile.data(), tile.size() * 4);
+                compare(wide, tile, "short", s.rows, s.cols, s.nin);
             }
+        }
     // Fold totals past kFloatPartBytes run in column slices (wide_fold_columns): 2110 row tiles take 128 columns a slice, so 136 columns, accumulated, take two at offset inputs and outputs.
     {
         const size_t rows = 270000, cols = 136, nin = 264;

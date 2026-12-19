@@ -403,16 +403,10 @@ set(LLMX_VK_MODULES
     matmul_tile_wbf16_preserve=matmul_tile=LLMX_WEIGHT_BF16+LLMX_PRESERVE_F32
     matmul_tile_wide
     matmul_tile_wide_preserve=matmul_tile_wide=LLMX_PRESERVE_F32
-    matmul_tile_wide_bf16=matmul_tile_wide=LLMX_BF16
-    matmul_tile_wide_bf16_preserve=matmul_tile_wide=LLMX_BF16+LLMX_PRESERVE_F32
     matmul_tile_wide_wf16=matmul_tile_wide=LLMX_WEIGHT_F16
     matmul_tile_wide_wf16_preserve=matmul_tile_wide=LLMX_WEIGHT_F16+LLMX_PRESERVE_F32
-    matmul_tile_wide_wf16_bf16=matmul_tile_wide=LLMX_WEIGHT_F16+LLMX_BF16
-    matmul_tile_wide_wf16_bf16_preserve=matmul_tile_wide=LLMX_WEIGHT_F16+LLMX_BF16+LLMX_PRESERVE_F32
     matmul_tile_wide_wbf16=matmul_tile_wide=LLMX_WEIGHT_BF16
     matmul_tile_wide_wbf16_preserve=matmul_tile_wide=LLMX_WEIGHT_BF16+LLMX_PRESERVE_F32
-    matmul_tile_wide_wbf16_bf16=matmul_tile_wide=LLMX_WEIGHT_BF16+LLMX_BF16
-    matmul_tile_wide_wbf16_bf16_preserve=matmul_tile_wide=LLMX_WEIGHT_BF16+LLMX_BF16+LLMX_PRESERVE_F32
     matmul_tile_wbf16_bf16=matmul_tile=LLMX_WEIGHT_BF16+LLMX_BF16
     matmul_tile_wbf16_bf16_preserve=matmul_tile=LLMX_WEIGHT_BF16+LLMX_BF16+LLMX_PRESERVE_F32
     matmul_row_iq4_dot=matmul_row=LLMX_IQ4+LLMX_DOT+LLMX_PRESERVE_F32

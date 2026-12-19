@@ -1960,18 +1960,14 @@ public:
         {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {planned(K_MATMUL_VEC_Q8, kVecPaired)}, gpu_plan::kWave64 | gpu_plan::kQ8PairForms, gpu_plan::kInt8, 0, {}, {64, 512}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {planned(K_MATMUL_VEC_Q8_I8, kVecPaired)}, gpu_plan::kWave64 | gpu_plan::kQ8PairForms, gpu_plan::kInt8, gpu_plan::kInt8, {}, {64, 512}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
     };
-    // An unsplit float product of at least kWideTile rows and outputs whose tiles give every compute unit one (wide_tile_fits) takes the wide float tile, a row a weight type and a dtype class.
+    // An unsplit float product of at least kWideTile rows and outputs whose tiles give every compute unit one (wide_tile_fits) takes the wide float tile, a row a weight type, never at --dtype bf16.
     static constexpr int kF32T = (int)quant::GGML_TYPE_F32, kF16T = (int)quant::GGML_TYPE_F16, kBF16T = (int)quant::GGML_TYPE_BF16;
-    // At --dtype bf16 the float tile splits every sum of more than one step of 32, so only products 32 wide reach the bf16 rows unsplit.
-    static constexpr gpu_plan::Span kWideSides{kWideTile, ~0ull}, kWideBF16In{1, 32};
+    static constexpr gpu_plan::Span kWideSides{kWideTile, ~0ull};
     static constexpr uint32_t kWideMask = gpu_plan::kFills | gpu_plan::kBF16;
     static constexpr gpu_plan::Row kStagedRows[] = {
         {gpu_plan::Pick::wide_float, {kF32T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE, 0)}, 0, kWideMask, gpu_plan::kFills, kWideSides, {}, kWideSides, {}, {}, {}},
         {gpu_plan::Pick::wide_float, {kF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WF16, 0)}, 0, kWideMask, gpu_plan::kFills, kWideSides, {}, kWideSides, {}, {}, {}},
         {gpu_plan::Pick::wide_float, {kBF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WBF16, 0)}, 0, kWideMask, gpu_plan::kFills, kWideSides, {}, kWideSides, {}, {}, {}},
-        {gpu_plan::Pick::wide_float, {kF32T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_BF16, 0)}, 0, kWideMask, kWideMask, kWideSides, kWideBF16In, kWideSides, {}, {}, {}},
-        {gpu_plan::Pick::wide_float, {kF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WF16_BF16, 0)}, 0, kWideMask, kWideMask, kWideSides, kWideBF16In, kWideSides, {}, {}, {}},
-        {gpu_plan::Pick::wide_float, {kBF16T, kAnyT, kAnyT}, {planned(K_MATMUL_TILE_WIDE_WBF16_BF16, 0)}, 0, kWideMask, kWideMask, kWideSides, kWideBF16In, kWideSides, {}, {}, {}},
     };
     // Index scores of keys of at most 128 values in whole groups of four, whose rows of a view in runs of 16 fill the device twice (tile_fills_twice), take the tile shader.
     static constexpr gpu_plan::Row kIndexRows[] = {
@@ -3105,7 +3101,7 @@ public:
     size_t tile_from(const Projection* projections, size_t count, size_t nin, Dtype dtype) const;
     void matmul_runs(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch,
                      bool accumulate, RowRuns runs, Dtype dtype);
-    void wide_tile(KernelId wide, Dtype dtype, Slice out, VkDescriptorBufferInfo w, VkDescriptorBufferInfo words, CSlice X, uint32_t* pc, size_t pc_bytes,
+    void wide_tile(KernelId wide, Slice out, VkDescriptorBufferInfo w, VkDescriptorBufferInfo words, CSlice X, uint32_t* pc, size_t pc_bytes,
                    size_t nin, size_t rows, size_t nbatch);
     void check_group(const Projection* projections, size_t count, CSlice X, size_t nin, size_t nbatch) const;
     void matmul_group_impl(const Projection* projections, size_t count, CSlice X,

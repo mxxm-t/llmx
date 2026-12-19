@@ -484,78 +484,42 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
     for (int r : metadata::counts(side, q + "attention.compress_ratios"))
         if (r) throw refuse("stage reads compressed entries");
 
-    std::vector<std::pair<std::string, gguf::MetaValue>> kv;
-    for (const auto& item : side.kv)
-        if (item.first.compare(0, q.size(), q)) kv.push_back(item);
-    for (const auto& item : target.kv)
-        if (!item.first.compare(0, p.size(), p)) kv.push_back(item);
-    const auto value = [&](const std::string& key) -> gguf::MetaValue& {
-        for (auto& item : kv)
-            if (item.first == key) return item.second;
-        kv.push_back({key, {}});
-        return kv.back().second;
-    };
-    const auto number = [&](const std::string& key, uint64_t n) {
-        gguf::MetaValue& v = value(key);
-        v = {};
-        v.vtype = gguf::V_UINT32;
-        v.u = n;
-    };
-    const auto copy = [&](const std::string& key, const std::string& from) {
-        const auto* v = side.find(from);
-        if (!v) throw refuse("lacks " + from);
-        value(key) = *v;
-    };
-    value("general.architecture").s = "deepseek41";
-    number(p + "block_count", uint64_t(layers + stages));
-    number(p + "nextn_predict_layers", uint64_t(stages));
+    dflash::StageJoin join(target, side, p, layers, stages, name);
     for (const char* key : {"swiglu_clamp_exp", "swiglu_clamp_shexp"}) {
-        gguf::MetaValue& v = value(p + key);
+        gguf::MetaValue& v = join.value(p + key);
         const auto* extra = side.find(q + key);
         if (v.vtype != gguf::V_ARRAY || !extra || extra->vtype != gguf::V_ARRAY || extra->arr.size() != size_t(stages)) throw refuse("clamps " + std::string(key));
         v.arr.insert(v.arr.end(), extra->arr.begin(), extra->arr.end());
     }
-    copy(p + "nextn.expert_count", q + "expert_count");
-    copy(p + "nextn.expert_used_count", q + "expert_used_count");
-    copy(p + "nextn.block_size", q + "block_size");
-    copy(p + "nextn.target_layers", q + (dfly2 ? "target_kv_layers" : "target_layers"));
-    value(p + "nextn.noise_token_id") = noise;
-    if (dfly2) value(p + "nextn.kind") = *kind;
+    join.copy(side, p + "nextn.expert_count", q + "expert_count");
+    join.copy(side, p + "nextn.expert_used_count", q + "expert_used_count");
+    join.copy(side, p + "nextn.block_size", q + "block_size");
+    join.copy(side, p + "nextn.target_layers", q + (dfly2 ? "target_kv_layers" : "target_layers"));
+    join.value(p + "nextn.noise_token_id") = noise;
+    if (dfly2) join.value(p + "nextn.kind") = *kind;
 
-    // Its stages after the target's layers, and its globals in the first and last stage.
-    const std::string first = "blk." + std::to_string(layers) + ".nextn.", last = "blk." + std::to_string(layers + stages - 1) + ".nextn.";
-    std::vector<std::pair<std::string, std::string>> globals{{"output_norm.weight", last + "output_norm.weight"}};
+    // Its globals in the first and last stage.
+    std::vector<std::pair<std::string, std::string>> globals{{"output_norm.weight", join.last + "output_norm.weight"}};
     if (!dfly2)
-        globals.insert(globals.end(), {{"fc.weight", first + "main_proj.weight"},
-                                       {"enc.output_norm.weight", first + "main_norm.weight"},
-                                       {"markov_w1.weight", last + "markov_embed.weight"},
-                                       {"markov_w2.weight", last + "markov_head.weight"},
-                                       {"conf_proj.weight", last + "confidence.weight"}});
-    std::vector<std::string> names;
-    for (const auto& tensor : side.tensors) {
-        if (const auto block = gguf::block_of(tensor.name)) {
-            if (*block >= size_t(stages)) throw refuse("tensor " + tensor.name + " is past its stages");
-            const size_t dot = tensor.name.find('.', 4);
-            names.push_back("blk." + std::to_string(size_t(layers) + *block) + tensor.name.substr(dot));
-            continue;
-        }
-        static const std::set<std::string> own_globals{
-            "fusion.eh_proj.weight",         "fusion.enorm.weight",         "fusion.hnorm.weight",       "fusion.gate.weight",       "corr.hidden_norm.weight",
-            "corr.embed_norm.weight",        "corr.ffn_gate.weight",        "corr.ffn_up.weight",        "corr.ffn_down.weight",     "corr.attn_q_a.weight",
-            "corr.attn_q_a_norm.weight",     "corr.attn_q_b.weight",        "corr.attn_kv.weight",       "corr.attn_kv_a_norm.weight", "corr.attn_sinks.weight",
-            "corr.attn_output_a.weight",     "corr.attn_output_b.weight",   "corr.block_gate.weight",    "corr.block_gate_bias.weight", "corr.block_rel_bias.weight",
-            "corr.block_sinks.weight"};
-        if (dfly2 && own_globals.count(tensor.name)) {
-            names.push_back((tensor.name.compare(0, 7, "fusion.") ? last : first) + tensor.name);
-            continue;
-        }
-        const auto g = std::find_if(globals.begin(), globals.end(), [&](const auto& m) { return m.first == tensor.name; });
-        if (g == globals.end()) throw refuse("unsupported tensor " + tensor.name);
-        names.push_back(g->second);
-    }
+        globals.insert(globals.end(), {{"fc.weight", join.first + "main_proj.weight"},
+                                       {"enc.output_norm.weight", join.first + "main_norm.weight"},
+                                       {"markov_w1.weight", join.last + "markov_embed.weight"},
+                                       {"markov_w2.weight", join.last + "markov_head.weight"},
+                                       {"conf_proj.weight", join.last + "confidence.weight"}});
+    static const std::set<std::string> own_globals{
+        "fusion.eh_proj.weight",         "fusion.enorm.weight",         "fusion.hnorm.weight",       "fusion.gate.weight",       "corr.hidden_norm.weight",
+        "corr.embed_norm.weight",        "corr.ffn_gate.weight",        "corr.ffn_up.weight",        "corr.ffn_down.weight",     "corr.attn_q_a.weight",
+        "corr.attn_q_a_norm.weight",     "corr.attn_q_b.weight",        "corr.attn_kv.weight",       "corr.attn_kv_a_norm.weight", "corr.attn_sinks.weight",
+        "corr.attn_output_a.weight",     "corr.attn_output_b.weight",   "corr.block_gate.weight",    "corr.block_gate_bias.weight", "corr.block_rel_bias.weight",
+        "corr.block_sinks.weight"};
+    join.rename(side, [&](const std::string& t) -> std::string {
+        if (dfly2 && own_globals.count(t)) return (t.compare(0, 7, "fusion.") ? join.last : join.first) + t;
+        const auto g = std::find_if(globals.begin(), globals.end(), [&](const auto& m) { return m.first == t; });
+        return g == globals.end() ? std::string() : g->second;
+    });
     // Validate the joined geometry before any header changes.
     gguf::GGUFModel header;
-    header.kv = kv;
+    header.kv = join.kv;
     uint32_t vocab = 0;
     for (const auto& tensor : target.tensors)
         if (tensor.name == "token_embd.weight" && tensor.ne.size() >= 2) vocab = uint32_t(tensor.ne[1]);
@@ -572,8 +536,7 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
             if (dflash::tensor_head(target, j, n) == dflash::tensor_head(side, i, n)) throw refuse("experts " + side.tensors[i].name + " are the target's " + twin);
         }
     }
-    side.kv.swap(kv);
-    for (size_t i = 0; i < names.size(); ++i) side.tensors[i].name.swap(names[i]);
+    join.apply(side);
 }
 
 } // namespace infer::deepseek4

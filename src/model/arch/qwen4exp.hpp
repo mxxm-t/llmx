@@ -441,54 +441,21 @@ inline void normalize_dfly2(const gguf::GGUFModel& target, gguf::GGUFModel& side
     if (side.find(q + "rope.freq_base") && metadata::real(side, q + "rope.freq_base", 0) != metadata::real(target, p + "rope.freq_base", 10000000.0f))
         throw refuse("rope base differs from the target's");
 
-    std::vector<std::pair<std::string, gguf::MetaValue>> kv;
-    for (const auto& item : side.kv)
-        if (item.first.compare(0, q.size(), q)) kv.push_back(item);
-    for (const auto& item : target.kv)
-        if (!item.first.compare(0, p.size(), p)) kv.push_back(item);
-    const auto value = [&](const std::string& key) -> gguf::MetaValue& {
-        for (auto& item : kv)
-            if (item.first == key) return item.second;
-        kv.push_back({key, {}});
-        return kv.back().second;
-    };
-    const auto copy = [&](const std::string& key, const std::string& from) {
-        const auto* v = side.find(from);
-        if (!v) throw refuse("lacks " + from);
-        value(key) = *v;
-    };
-    value("general.architecture").s = "qwen4exp";
-    for (const auto& [key, n] : {std::pair<std::string, int>{p + "block_count", layers + stages}, {p + "nextn_predict_layers", stages}}) {
-        gguf::MetaValue& v = value(key);
-        v = {};
-        v.vtype = gguf::V_UINT32;
-        v.u = uint64_t(n);
-    }
-    copy(p + "nextn.kind", q + "kind");
-    copy(p + "nextn.block_size", q + "block_size");
-    copy(p + "nextn.feed_forward_length", q + "feed_forward_length");
-    copy(p + "nextn.target_layers", q + "target_kv_layers");
-    value(p + "nextn.mask_token_id") = mask;
-
-    const std::string first = "blk." + std::to_string(layers) + ".nextn.", last = "blk." + std::to_string(layers + stages - 1) + ".nextn.";
-    std::vector<std::string> names;
-    for (const auto& tensor : side.tensors) {
-        if (const auto block = gguf::block_of(tensor.name)) {
-            if (*block >= size_t(stages)) throw refuse("tensor " + tensor.name + " is past its stages");
-            names.push_back("blk." + std::to_string(size_t(layers) + *block) + tensor.name.substr(tensor.name.find('.', 4)));
-        } else if (!tensor.name.compare(0, 7, "fusion.") || tensor.name == "mask_embd.weight") {
-            names.push_back(first + tensor.name);
-        } else if (!tensor.name.compare(0, 5, "corr.") || tensor.name == "output_norm.weight") {
-            names.push_back(last + tensor.name);
-        } else {
-            throw refuse("unsupported tensor " + tensor.name);
-        }
-    }
+    dflash::StageJoin join(target, side, p, layers, stages, "DFly2");
+    join.copy(side, p + "nextn.kind", q + "kind");
+    join.copy(side, p + "nextn.block_size", q + "block_size");
+    join.copy(side, p + "nextn.feed_forward_length", q + "feed_forward_length");
+    join.copy(side, p + "nextn.target_layers", q + "target_kv_layers");
+    join.value(p + "nextn.mask_token_id") = mask;
+    join.rename(side, [&](const std::string& t) -> std::string {
+        if (!t.compare(0, 7, "fusion.") || t == "mask_embd.weight") return join.first + t;
+        if (!t.compare(0, 5, "corr.") || t == "output_norm.weight") return join.last + t;
+        return {};
+    });
     gguf::GGUFModel header;
-    header.kv = kv;
+    header.kv = join.kv;
     (void)read_config(header, p);
-    side.kv.swap(kv);
-    for (size_t i = 0; i < names.size(); ++i) side.tensors[i].name.swap(names[i]);
+    join.apply(side);
 }
 
 // Released MTP-only exports keep private globals or explicitly borrow the target's, and omit PLE which their graph never reads.

@@ -151,6 +151,67 @@ inline void join_beside(const gguf::GGUFModel& target, gguf::GGUFModel& side, co
     for (auto& tensor : side.tensors) tensor.name = q + tensor.name;
 }
 
+// A sidecar's stages joined after a target's `layers` layers under the target's keys `p`, as DSpark and DFly2 sidecars join (deepseek4/dspark.hpp, qwen4exp.hpp).
+// The joined header and tensor names are built beside the sidecar and moved into it by apply, so a refusal leaves the sidecar as it was.
+struct StageJoin {
+    std::string name, first, last;
+    int layers = 0, stages = 0;
+    std::vector<std::pair<std::string, gguf::MetaValue>> kv;
+    std::vector<std::string> names;
+
+    // The sidecar's keys outside `dflash.`, the target's under `p`, the target's architecture and the joined block and stage counts; `name` names the sidecar in refusals.
+    StageJoin(const gguf::GGUFModel& target, const gguf::GGUFModel& side, const std::string& p, int layers_, int stages_, std::string name_)
+        : name(std::move(name_)), first("blk." + std::to_string(layers_) + ".nextn."), last("blk." + std::to_string(layers_ + stages_ - 1) + ".nextn."),
+          layers(layers_), stages(stages_) {
+        const std::string q = "dflash.";
+        for (const auto& item : side.kv)
+            if (item.first.compare(0, q.size(), q)) kv.push_back(item);
+        for (const auto& item : target.kv)
+            if (!item.first.compare(0, p.size(), p)) kv.push_back(item);
+        value("general.architecture").s = p.substr(0, p.size() - 1);
+        number(p + "block_count", uint64_t(layers + stages));
+        number(p + "nextn_predict_layers", uint64_t(stages));
+    }
+    std::runtime_error refuse(const std::string& text) const { return std::runtime_error("inference: " + name + " sidecar " + text); }
+    // The joined header's value of `key`, added empty when absent.
+    gguf::MetaValue& value(const std::string& key) {
+        for (auto& item : kv)
+            if (item.first == key) return item.second;
+        kv.push_back({key, {}});
+        return kv.back().second;
+    }
+    void number(const std::string& key, uint64_t n) {
+        gguf::MetaValue& v = value(key);
+        v = {};
+        v.vtype = gguf::V_UINT32;
+        v.u = n;
+    }
+    // `key` set to the sidecar's `from`, refused when the sidecar lacks it.
+    void copy(const gguf::GGUFModel& side, const std::string& key, const std::string& from) {
+        const auto* v = side.find(from);
+        if (!v) throw refuse("lacks " + from);
+        value(key) = *v;
+    }
+    // Each sidecar tensor's joined name: a block's tensor in its stage's block after the target's, any other the name `global` gives it, refused when that is empty.
+    template <class Global>
+    void rename(const gguf::GGUFModel& side, const Global& global) {
+        for (const auto& tensor : side.tensors) {
+            if (const auto block = gguf::block_of(tensor.name)) {
+                if (*block >= size_t(stages)) throw refuse("tensor " + tensor.name + " is past its stages");
+                names.push_back("blk." + std::to_string(size_t(layers) + *block) + tensor.name.substr(tensor.name.find('.', 4)));
+                continue;
+            }
+            std::string joined = global(tensor.name);
+            if (joined.empty()) throw refuse("unsupported tensor " + tensor.name);
+            names.push_back(std::move(joined));
+        }
+    }
+    void apply(gguf::GGUFModel& side) {
+        side.kv.swap(kv);
+        for (size_t i = 0; i < names.size(); ++i) side.tensors[i].name.swap(names[i]);
+    }
+};
+
 // A DFlash sidecar beside its target, renamed under `dflash.*` names so pairing joins it as the target's drafter (docs/src/model-arch-dflash.md).
 // Its width and norm epsilon must be the target's and its taps the target's decoder layers; its own context is ignored, as the target's bounds the drafter's.
 inline void normalize_beside(const gguf::GGUFModel& target, gguf::GGUFModel& side) {

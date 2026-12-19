@@ -147,6 +147,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward; Flash 9-card ROCm gate (issue 1837), gfx906 speed optimization (issue 1838), replicated-KV tensor split and parallel serve (issue 1836), and Vulkan (issue 1839) follow on separate branches.
 - **Gotchas:** the delta product's decay floor uses a `<` select matching the CPU's `std::max` so a NaN exponent stays NaN; `llmx_clamped_relu_sq` uses device `tanhf` and is checked to a bound against the CPU rather than bit identity; `llmx_gated_delta_product` and `llmx_gated_delta_product_short` park the write-back pointer in VGPR lanes on wave64 targets (`sgpr_spill` 2-3, zero scratch and zero vector spill); enabling `LLMX_DEVICE` in `tests/nemochonk.py` caught GPU `indexer_scores` and `sparse_attention` ignoring `KVView::first` (1.18 error on Flash MTP, fixed to 1.71e-6).
 
+### DFly2 sidecar join from one owner (2026-12-19, branch refactor/dfly2-join on main f2a961323, issue 1353)
+- **Goal:** the sidecar stage join that DeepSeek-V4.1's `normalize_drafter` and qwen4exp's `normalize_dfly2` each wrote out, written once.
+- **Done:** `dflash::StageJoin` in `model/arch/dflash.hpp` builds the joined header (the sidecar's keys outside `dflash.`, the target's, the architecture and the joined counts), copies a hook's `nextn.` keys, renames the stage and global tensors and moves both into the sidecar once the hook's checks pass.
+  Both hooks keep their own checks, key copies and global maps, in the same order, so every refusal and every joined header and tensor name is unchanged.
+  No output byte changes.
+- **Left:** gates: CTest, the CPU suite, the deepseek4 component with `LLMX_DFLY2_PAIR`, Qwen3-0.6B byte identity against main, the hosted run.
+- **Gotchas:** none.
+
 ### Backends hand out their KV storage as a BlockKVStorage (2026-12-19, branch refactor/kv-storage-handout on main 522782ac2, issue 1354)
 - **Goal:** the model reads a backend's KV blocks without a downcast, `BlockKVStorage` being the one `KVStorage` (structure review issue 1354, UPPER-13 and VULKAN-11).
 - **Done:** `Backend::kv_alloc` returns `std::unique_ptr<BlockKVStorage>`, declared ahead in `backends/backend.hpp`, and the model's per-device storage holds one, so `model/history.hpp` has none of its 16 casts and neither of its two refusals of a storage that cannot be copied to host memory, which no backend could reach. No output byte changes.

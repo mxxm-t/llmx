@@ -79,7 +79,7 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--threads N` | `-t` | 0 | CPU workers. 0 takes the fewest of the hardware threads and the CPUs the affinity and the CPU quota allow, at most 64 | model commands |
 | `--threads-batch N` | `-tb` | `--threads` | CPU prefill workers. Default follows --threads | `chat`, `generate`, `perplexity`, `route-profile` |
 | `--ubatch N` | `-ub` | the widest the devices read faster, where memory allows, else 512, 2048 or the widest that fits with --expert-cache | Prompt tokens read in one pass. A longer prompt is read in slices | model commands |
-| `--kv-tokens N` | `-kv` | the model context; for serve, what the devices' free memory holds | Tokens of conversation memory (KV cache), in whole blocks, backed at load. A server's requests share them | model commands |
+| `--kv-tokens N` | `-kv` | the model context; for serve, what the devices' free memory holds, or 8192 a request beside experts in host memory | Tokens of conversation memory (KV cache), in whole blocks, backed at load. A server's requests share them | model commands |
 | `--cache-type-k T` | `-ctk` | f16 | Key cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--cache-type-v T` | `-ctv` | f16 | Value cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--n-cpu-moe N` | `-ncm` | 0 | Keep the experts of the first N mixture-of-experts layers on the CPU | model commands |
@@ -723,6 +723,7 @@ Paused requests wait apart and are not counted.
 `--ctx-size` (`-c`) is the most tokens one request may hold, prompt and reply together: at most the model's context, which is its default, and a value past it is refused as the server starts, once the file has been read.
 `--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
 Without it the pool is every whole block the devices' free memory holds beside the weights, backed whole at load, so no request grows the cache, and it follows their free memory at each start.
+Beside experts in host memory (`--cpu-moe` with a routing profile or `--expert-cache`) the pool is sized by need instead, 8192 tokens a request and at least 32768 in all, and the expert slots take the rest; a server whose requests are longer than 8192 tokens, or that runs more of them at once than that pool holds, names its pool with `--kv-tokens`.
 
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.

@@ -191,6 +191,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands by fast-forward.
 - **Gotchas:** the rule reads names only; a drafter named without one of those words still makes the quant ambiguous, and `--file` picks it.
 
+### KV pool by need beside offloaded experts (2026-12-20, branch perf/expert-pool-by-need on main 6d8944113)
+
+- **Goal:** a server's automatic KV pool beside experts in host memory holds what its requests need, 8192 tokens a request and 32768 in all, and the expert slots take the rest of each device, so the slots no longer give way to a pool sized past the experts the routing profile calls hot ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
+- **Done:** `fitted_kv` bisects the slots up to the cap at the pool's least tokens and holds the pool there while a layer stays below the cap; `hot_slots` and `kHotPicks` are removed. The `placement` CTest's `kv_auto_pool_by_need` replaces `kv_auto_leaves_hot_experts` and fails on the base.
+  Measured against main 6d8944113 (MOE-OFFLOAD, KV pool by need against main): DeepSeek-V4.1-Flash over eight MI50s decodes 32 to 51% faster and reads a 17066-token prompt at 137 to 139 tok/s against 56 to 65, with a pool of 90880 tokens against 702720, 6.5 pulls a token against 12.5 and the same ids. Qwen3.8-Flash-Next Q8_0 over four MI50s loads in a 92 GiB container where main's automatic pool was killed for memory at the load; against main given the same pool it gives the same ids, and with the zpool quiet it decodes level with main, the long request 2.8% slower at the median; the slow first runs of three earlier rotations were other jobs' model reads on the same disks, which slowed main as much in a fourth.
+- **Left:** the landing gates: CTest, the CPU suite and Qwen3-0.6B ids against main, the suite on a device, and the hosted run.
+- **Gotchas:** a server whose requests are longer than the pool's need now names its pool with `--kv-tokens`, as the start line's request limit says.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

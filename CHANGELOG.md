@@ -51,6 +51,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Q8_0 prompts at the default f16 read about 2.5 times faster on an RTX 3090, with the same results ([CUDA](docs/CUDA.md)).
 - Q4_K_M prompts at the default f16 read about 2.6 times faster on an RTX 3090, with the same results ([CUDA](docs/CUDA.md)).
+- Servers with offloaded MoE experts size the KV pool by need; DeepSeek-V4.1-Flash decodes 32 to 51% faster ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- Such a server holds 8192 tokens a request unless `--kv-tokens` names its pool ([CLI](docs/CLI.md)).
 - Qwen4-35B-A3B verifies 16 or more drafted rows about 6% faster on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 verifies MTP drafts of 4 to 15 tokens 1.7 to 3.6% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).

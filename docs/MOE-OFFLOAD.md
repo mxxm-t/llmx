@@ -83,12 +83,13 @@ An expert's bytes are one size in a model, so the most picked a byte is the most
 `warn_few_homes` (inference/load.hpp) prints a warning at the load where that share is under half, and `/v1/health` gives the share and the pulls since the start under `experts` ([SERVER](SERVER.md), Protocol).
 
 **The KV pool beside the homes.** A pool given by number (`--kv-tokens`), and the one `generate` sizes for its request, is fitted first and the slots take what it leaves.
-A server's automatic pool would take every free byte, so `fitted_kv` (`model/place.hpp`) leaves the slots room before it sizes the pool (`hot_slots`).
-The experts that hold 99% of the profile's picks (`kHotPicks`) come first, as many slots a layer as fit beside the pool's least tokens, and the pool takes what they leave.
+A server's automatic pool would take every free byte, so `fitted_kv` (`model/place.hpp`) sizes it by need: the slots take the most a layer, up to the cap, at which the pool's least tokens still fit, and the pool takes more only where every layer has the cap.
 The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) and 32768 in all (`kPoolTokens`), and a third more where checkpoints then take up to a quarter of the pool.
-- Why the slots come first: in the Qwen4-35B-A3B profile 99% of the picks fall on 69% of the experts and the last 1% on another 25%, so a byte of a hot expert saves host work at every token while a byte of pool past the requests' own tokens only keeps more finished prefixes.
-- Why 99% and not all: the experts past it cost a third as much memory again for one pick in a hundred.
-- `--expert-cache SIZE` caps the slots left; without a profile the pool leaves the SIZE itself, since nothing says which experts are hot.
+- Why the slots come first: a byte of an expert's slot saves a pull at the tokens that pick it, while a byte of pool past the requests' own tokens only keeps more finished prefixes, and the pool's activations and scratch grow with it.
+  A routing profile does not decide the split, as the share of its picks a set of homes holds overstates the share real decoding finds there.
+  On DeepSeek-V4.1-Flash over eight MI50s, the pool by need decoded 32 to 51% faster than main's, which took the room past the hottest experts (KV pool by need against main, below).
+- `--expert-cache SIZE` caps the slots; where every layer has its cap, the pool takes the rest.
+- A server whose requests are longer names its pool with `--kv-tokens`, and the slots take what that leaves.
 
 **The fill.** `Model::home_stacks` (`model/runtime.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and the other experts stay in the file or go to host memory in the same reads (The experts the host keeps, below).
 A copy out of the file's mapping takes a page a fault instead, which read a cold file at 0.16 to 0.22 GiB/s and 2.3 times the bytes against 1.4 to 1.5 GiB/s in the stream's order (docs/DEVICE-TUNING.md, Filling the expert slots from a cold file).
@@ -389,6 +390,68 @@ Qwen3.8-Flash-Next Q8_0 at int8 on one MI50 at 135 W, `--cpu-moe`, a 2143-token 
 | whole layers first, one stage with a profile keeping the spread | 255 / 14.3, 239 / 15.4 | 245 / 14.5, 250 / 14.5 |
 
 On this model and prompt the three are level within the rounds' spread; the rule keeps main's one-device placement with a profile, which the one-card measurements above were taken on.
+
+## KV pool by need measured on eight MI50s (2026-12-19, record)
+
+DeepSeek-V4.1-Flash-1214 MXFP4, `--cpu-moe --expert-cache --expert-profile`, `--dtype int8`, eight MI50s in a layer split, `serve` with one request at a time, on main 40879be86 before this rule: the automatic pool against `--kv-tokens 18432`, one binary, in the order automatic, 18432, 18432, automatic.
+
+| | automatic pool | `--kv-tokens 18432` |
+|---|---|---|
+| KV pool | 702720 tokens | 18432 tokens |
+| activations and scratch a card | 9.2 GiB | 3.0 GiB |
+| expert homes | 9620, 99.1% of the profile's picks | 11400, 99.7% (8 layers whole) |
+| pulls a decoded token | 12.5 | 6.5 |
+| decode, 570 / 626 / 782 / 17002-token prompts, tok/s (two runs) | 4.12, 4.89 / 6.68, 7.43 / 6.65, 6.86 / 6.45, 6.42 | 8.50, 8.05 / 11.94, 9.49 / 10.20, 7.99 / 8.83, 8.93 |
+| prompt, same prompts, tok/s | 18.2, 28.3 / 12.4, 20.3 / 29.6, 31.6 / 45.7, 72.3 | 88.5, 66.4 / 30.4, 18.3 / 54.1, 34.5 / 119.2, 129.9 |
+
+Every cell gave the same ids in all four runs, and the pulls repeat exactly within a pool size.
+The host's load was level between the two sizes (load average 22 to 25), and in each decode cell the slower run at 18432 beat the faster automatic one.
+The profile said its 9620 homes hold 99.1% of its picks, while the run found 80.9% of its picks, prompts included, in the slots.
+
+## KV pool by need against main (2026-12-20, record)
+
+The rule above against main 6d8944113, each arm built the same way from its own commit, in the order main, by need, by need, main.
+
+DeepSeek-V4.1-Flash-1214 MXFP4 as in the record above, `serve` with no `--kv-tokens` in either arm:
+
+| | main | by need |
+|---|---|---|
+| KV pool | 702720 tokens | 90880 tokens |
+| activations and scratch a card | 9.2 GiB | 4.5 GiB |
+| expert homes | 9620, 99.1% of the profile's picks | 11400, 99.7% (8328 slots, 8 layers whole) |
+| pulls a decoded token | 12.5 | 6.5 |
+| decode, 570 / 690 / 846 / 17066-token requests, tok/s (two runs) | 0.55, 4.56 / 7.48, 7.53 / 6.80, 6.89 / 6.43, 5.04 | 8.43, 8.69 / 11.85, 9.92 / 10.41, 10.40 / 8.81, 8.82 |
+| time to first token, same requests, s | 75.8, 19.1 / 67.7, 29.5 / 53.8, 24.1 / 304.6, 260.5 | 6.5, 5.8 / 19.2, 18.9 / 14.1, 13.9 / 124.0, 122.2 |
+
+Every cell gave the same ids in all four runs.
+In each cell the slower run by need beat the faster run of main: past the cold first request it decoded 32 to 51% faster, and the 17066-token prompt read at 137 to 139 tok/s against 56 to 65.
+
+Qwen3.8-Flash-Next Q8_0 at int8 over four MI50s in a layer split, `--cpu-moe --expert-profile`, `serve` with up to 4 requests, in a container capped at 92 GiB.
+Main's automatic pool did not load there: both of its runs were killed for memory at 82% of the load, as at a 64 GiB cap, while by need loaded with a pool of 36864 tokens, 51.00 GiB of host memory and 23544 homes, 100% of the profile's picks.
+Given that pool by `--kv-tokens 36864`, main loaded with the same 51.00 GiB and 23520 homes, so its automatic pool was what overran the cap.
+Aggregate tok/s against that main in two rotations, main, by need, by need, main and then by need, main, main, by need:
+
+| cell | main `--kv-tokens 36864` | by need |
+|---|---|---|
+| warm | 46.59, 47.00, 46.21, 46.87 | 46.49, 46.62, 17.72, 46.56 |
+| one short request | 47.84, 48.01, 47.22, 46.67 | 40.69, 48.24, 25.27, 47.85 |
+| four short requests | 120.42, 129.03, 111.08, 119.67 | 62.71, 131.68, 77.96, 97.55 |
+| one long request | 44.12, 45.07, 43.15, 44.55 | 43.35, 43.46, 44.38, 42.72 |
+
+Every cell gave the same ids in all eight runs, and the placement lines of every run by need were the same.
+The slow runs were the machine's: two more rotations with the zpool's reads logged every 2 s (2026-12-20, one with by need given `--kv-tokens 36864` as a third arm) slowed main as much, each time another job read a model from the same disks at 1.1 to 2.0 GB/s while ours read the experts its tier had not yet kept.
+Main ran 16.2 tok/s on one short request and 19.9 on the long one under such a read, and by need 46.8 on four short requests; the memory cgroup reclaimed nothing until a host-wide OOM at 11:47 UTC, and the pool given by `--kv-tokens` behaved as the automatic one.
+In the 8-run rotation (by need, main, main, by need, main, by need, by need, main), the cells with the disks below 450 MiB/s, by need's runs 4, 6, 7 against main's 3, 5, 8:
+
+| cell | main `--kv-tokens 36864` | by need |
+|---|---|---|
+| warm | 44.02, 44.92, 46.36 | 45.97, 44.77, 45.58 |
+| one short request | 45.56, 45.69, 47.77 | 47.59, 39.80, 46.21 |
+| four short requests | 124.96, 129.81, 108.18 | 124.57, 122.87, 128.20 |
+| one long request | 46.14, 40.72, 44.90 | 43.54, 42.14, 42.61 |
+
+Every cell gave the same ids in all fourteen runs, and the long prompt's first token came at 10.20 s by need against 10.22 s at the median.
+The long request decodes 2.8% slower by need at the median of every quiet run of the four rotations (43.46 against 44.70 tok/s, 9 runs against 8), inside main's own spread of 40.72 to 46.14.
 
 ## Planned: the rest of the host hand-off
 

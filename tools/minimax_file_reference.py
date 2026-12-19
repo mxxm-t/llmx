@@ -74,10 +74,13 @@ def read_routes(path):
 
 class RouteFollower:
     """llmx's picks taken in a sigmoid router where HF cannot order the experts the two picks differ in, each within `margin_ulps` of HF's k-th score; any other differing pick stays HF's and is counted (docs/MINIMAX.md, Classes and checks).
-    `routes` is read_routes' {key: ...}; each router call names its key and takes the key's next rows, so chunked and looped forwards follow too. A followed row's weights are its sigmoid scores over their sum plus `eps`, times `scale`, the gate's own rule, held to HF's weights on the rows it keeps."""
+    `routes` is read_routes' {key: ...}; each router call names its key and takes the key's next rows, so chunked and looped forwards follow too. A followed row's weights are its sigmoid scores over their sum plus `eps`, times `scale`, the gate's own rule, held to HF's weights on the rows it keeps.
+    `space` says what the bias is added to before the top-k: `score`, the sigmoid scores, or `logit`, the router logits; the margin and the deviations are measured on those keys."""
 
-    def __init__(self, torch, routes, margin_ulps, eps=0.0, scale=1.0):
-        self.torch, self.routes, self.margin_ulps, self.eps, self.scale = torch, routes, margin_ulps, eps, scale
+    def __init__(self, torch, routes, margin_ulps, eps=0.0, scale=1.0, space="score"):
+        if space not in ("score", "logit"):
+            raise ValueError("a router adds its bias to a score or a logit, not to a %s" % space)
+        self.torch, self.routes, self.margin_ulps, self.eps, self.scale, self.space = torch, routes, margin_ulps, eps, scale, space
         self.records, self.picks, self.at, self.weights_deviation = {}, [], {}, 0.0
 
     def weigh(self, routing, ids):
@@ -99,8 +102,9 @@ class RouteFollower:
         llmx_ids = torch.from_numpy(np.frombuffer(ids, dtype=np.uint32)[start * k:(start + rows) * k].astype(np.int64).reshape(rows, k))
         llmx_logits = torch.from_numpy(np.frombuffer(theirs, dtype=np.float32)[start * n:(start + rows) * n].reshape(rows, n).copy())
         routing = torch.sigmoid(logits.float())
-        scores = routing + bias
-        deviation = (torch.sigmoid(llmx_logits) + bias - scores).abs()
+        keyed = (lambda x: torch.sigmoid(x)) if self.space == "score" else (lambda x: x)
+        scores = keyed(logits.float()) + bias
+        deviation = (keyed(llmx_logits) + bias - scores).abs()
         kth = scores.topk(k, dim=-1).values[:, -1]
         ulp = torch.nextafter(kth, torch.full_like(kth, math.inf)) - kth
         mine, other = picks.sort(dim=-1).values, llmx_ids.sort(dim=-1).values

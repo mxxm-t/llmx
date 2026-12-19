@@ -52,6 +52,7 @@ It follows transformers' `load_image` and `Qwen2VLImageProcessor` (torchvision b
 2. Apply the EXIF orientation (`ImageOps.exif_transpose`).
 3. Convert to RGB as Pillow's `convert("RGB")` does: alpha dropped without compositing, palettes expanded, gray replicated.
    Inkling's processor composites instead: an image with transparency is converted to RGBA and laid onto a grey checkerboard of 8 px cells, 204 and 153 from the turned image's top left, as (rgb a + cell (255 - a) + 127) / 255 (`image::Matte::checker`). That is the processor given a Pillow image; HF's path and URL route decodes to RGB and drops alpha, so llmx follows the model's own processor and differs from that route only on images with transparency.
+   Pixtral's (mistral_common's) composites onto white an image Pillow does not open in mode RGB, so an RGB file's tRNS key is left alone (`image::Matte::white`, section 14).
 4. Choose the size with `smart_resize`: factor 32 (patch 16 times merge 2), at least 65536 and at most 16777216 pixels, Python's `round` (halves to even), and an aspect ratio past 200 refused.
 5. Resize with torchvision's v2 `resize` on uint8, bicubic with antialiasing (the separable kernel with a = -0.5, its support widened by the downscale factor), rounded and clamped to uint8; an unchanged size is the identity.
 6. Normalize in F32 as `(x - 127.5) / 127.5`, HF's mean 0.5 and std 0.5 fused with its 1/255.
@@ -222,7 +223,18 @@ Its reference is transformers' `Inkling2VisionModel` and `Inkling2ImageProcessor
 `--image-max-tokens N` bounds the tokens a resized image takes, by default at the encoder's bound; it is a count of tokens, so it takes the suffixes `--ctx-size` takes (4k is 4096), and each encoder turns it into its own resize bound, an encoder whose images always take more being refused at start.
 For an `inkling2v` encoder N bounds an image's 40 px tokens, 4096 by default and at most, and an image past it is refused, since Inkling-2's processor never resizes (section 12).
 For a `deepseek41v` encoder N bounds an image's whole block, its markers included (h * (w + 1) + 2 rows, 1024 by default, 4 to 4096), and an image the bound leaves thinner than 3 patches a side is padded to whole tokens, as the official processor pads it (section 11).
+For a `pixtral` encoder N bounds an image's whole block of h (w + 1) rows, its breaks and end included: the longest side is brought within the largest whole cells n whose square block of n (n + 1) rows fits N, 2 to 3080 rows on Mistral 5's file, 3080 by default (section 14).
 The three flags go together and with `--chat`; an image file whose name holds a comma cannot be named, as a `--device` entry cannot.
 A model whose architecture places no image rows, an encoder whose rows are not the embedding's width, a vocabulary without the token the encoder's template marks an image with, and a text whose own image tokens make the prompt mark more images than were given are refused by name.
 The encoder runs on the device of the model's embedding, the CPU or a Vulkan device.
 With `--drafter` the lookup drafts from the prompt's text and never from an image's rows, and the embedded drafter places its rows after an image as the model does, so the output is the same either way (section 5).
+
+## 14. Mistral 5 (`pixtral`)
+
+Mistral 5 Nano's and Flash's mmproj (projector `pixtral`) is the fourth module on the contract of section 9 (`model/arch/pixtral_vision.hpp`), with its preprocessing in section 2's `longest_side` fit and white matte; the tower, its preprocessing and its references are in [NEMOCHONK](NEMOCHONK.md), section 8.
+
+- **Preprocessing:** mistral_common 1.13's `ImageEncoder`: the longest side within `clip.vision.image_size` (1540), each side ceiled to whole cells of 28 pixels, white under any alpha but an RGB file's tRNS key, cv2's float32 `INTER_CUBIC` (`image::resize_cubic_float`) and the normalization in three F32 steps.
+- **Tokens:** an image of h by w tokens takes h (w + 1) rows, `[IMG_BREAK]` after each token row and `[IMG_END]` after the last, at plain text positions, marked `[IMG]` a token; the two markers are rows of the text model's embedding, so the encoder opens with the text model's file (`open_vision`, `llmx-encode-image --text`).
+- **The encoder:** RMSNorm and SwiGLU blocks without biases, the 2D rope on adjacent pairs of the whole head, rows on the even frequencies and columns on the odd ones, bidirectional attention within the image, then the merger's RMSNorm, its matrix over each token's 2x2 patches, and the adapter with the tanh GELU.
+- **Gates:** the `vision` component's tiny pixtral tower against the float64 reference at 1e-5 of the row scale, six images (docs/TESTS.md, Suite components); the Nano file's tower against the same reference by hand, at most 3.4e-5 of a row up to a 1120-row image, below torch float32's own error.
+  The image rows on the text model wait for the module's text placement (`text_position_images`).

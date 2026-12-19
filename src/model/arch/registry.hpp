@@ -18,6 +18,7 @@
 #include "model/arch/nemochonk/model.hpp"
 #include "model/arch/deepseek41_vision.hpp"
 #include "model/arch/inkling2_vision.hpp"
+#include "model/arch/pixtral_vision.hpp"
 #include "model/arch/qwen3vl_vision.hpp"
 #include "model/encoder.hpp"
 
@@ -110,6 +111,7 @@ inline const VisionEntry kVisionEncoders[] = {
     {"clip", "qwen3vl_merger", qwen3vl_vision::open, backend::Dtype::bf16},
     {"clip", "deepseek41v", deepseek41_vision::open, backend::Dtype::bf16},
     {"clip", "inkling2v", inkling2_vision::open, backend::Dtype::bf16},
+    {"clip", "pixtral", pixtral_vision::open, backend::Dtype::bf16},
 };
 
 // The entry an mmproj file names; another architecture or projector is refused by name.

@@ -47,7 +47,7 @@ Each type must be one the device runs (Weight types, below).
 | `inkling2_loop` | Inkling-2-Mini | Supported | Supported | Supported | Supported |
 | `minimax-m3` | MiniMax-M3.1-Flash | Supported | In development | In development | Supported |
 | `sensenova_loop` | SenseNova-Loop-9B | Supported | In development | In development | Untested |
-| `nemochonk` | Mistral 5 Nano (Preview) | In development | Planned | Planned | Untested |
+| `nemochonk` | Mistral 5 Nano (Preview), Mistral 5 Flash (Preview) | In development | Planned | Planned | Untested |
 
 CUDA is in development for the first four families and `deepseek41` ([CUDA](CUDA.md)).
 Every family serves follow-up turns from the [conversation cache](CONVERSATION-CACHE.md).

@@ -28,6 +28,14 @@ struct ImageTokenTexts {
     std::string start, pad, end;
 };
 
+// The tokens whose rows of the text model's `tensor` an encoder lays out among its own rows, each read as a role of `width` floats named text_row_name(tensor, text).
+struct TextRows {
+    std::string tensor;
+    std::vector<std::string> texts;
+    size_t width = 0;
+};
+inline std::string text_row_name(const std::string& tensor, const std::string& text) { return tensor + ":" + text; }
+
 // A matrix role whose input axis the runner reorders once on a host copy: input d * groups + k of each row becomes k * (in / groups) + d, so a row's inputs run group by group.
 struct Regroup {
     uint16_t role = 0;
@@ -93,6 +101,8 @@ public:
     virtual EncodeBound bound(const image::Params& p) const = 0;
     virtual VisionPositions positions() const = 0;
     virtual ImageTokenTexts token_texts() const = 0;
+    // The text-embedding rows its plan reads, which open_encoder decodes from the text model's file; none for a module whose file holds its markers.
+    virtual TextRows text_rows() const { return {}; }
     virtual EncoderPlan plan(const TensorIndex& tensors) const = 0;
     // The tables come sized as the plan says.
     virtual void fill_tables(std::vector<std::vector<float>>& tables) const = 0;
@@ -144,16 +154,16 @@ inline void bilinear_taps(size_t index, size_t size, size_t side, bool align_cor
     }
 }
 
-// The biases of q, k and v added over n rows `width` wide, q and k turned by the rope of fill_stream_rope, the first head_dim / 4 frequencies by a row's first position and the rest by its second, and k and v written to the view.
+// The biases of q, k and v, where given, added over n rows `width` wide, q and k turned by a two-stream rope table, the first head_dim / 4 frequencies by a row's first position and the rest by its second, and k and v written to the view.
 inline void bias_rope_kv(const EncodeStep& s, backend::Slice q, backend::Slice k, backend::Slice v, backend::CSlice qb, backend::CSlice kb, backend::CSlice vb, size_t n, size_t width,
                          size_t heads, backend::CSlice cos, backend::CSlice sin, backend::RopeForm form) {
     const size_t hd = width / heads;
     if (hd / 2 > 128) throw std::logic_error("inference: a vision head wider than 256");
     uint8_t of[128];
     for (size_t j = 0; j < hd / 2; ++j) of[j] = j < hd / 4 ? 0 : 1;
-    s.b.add_bias(q, qb, n, width);
-    s.b.add_bias(k, kb, n, width);
-    s.b.add_bias(v, vb, n, width);
+    if (qb.buffer) s.b.add_bias(q, qb, n, width);
+    if (kb.buffer) s.b.add_bias(k, kb, n, width);
+    if (vb.buffer) s.b.add_bias(v, vb, n, width);
     s.b.norm_rope_partial(q, q, n, width, hd, heads, hd, hd, {}, 0.0f, cos, sin, s.inputs->positions.data(), form, backend::RopeStreams{2, of});
     s.b.norm_rope_partial(k, k, n, width, hd, heads, hd, hd, {}, 0.0f, cos, sin, s.inputs->positions.data(), form, backend::RopeStreams{2, of});
     s.b.kv_write(0, s.view, 1, k, v);

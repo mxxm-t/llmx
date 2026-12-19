@@ -29,7 +29,7 @@
 namespace {
 
 int usage(const std::string& why) {
-    std::cerr << "usage: llmx-encode-image MMPROJ IMAGE OUT [--device D] [--threads N] [--dtype auto|f32|f16|bf16] [--image-max-tokens N] [--repeat N] [--profile]\n"
+    std::cerr << "usage: llmx-encode-image MMPROJ IMAGE OUT [--device D] [--threads N] [--dtype auto|f32|f16|bf16] [--image-max-tokens N] [--text MODEL] [--repeat N] [--profile]\n"
               << "error: " << why << "\n";
     return 2;
 }
@@ -51,7 +51,7 @@ uint64_t positive(const std::string& flag, const std::string& v) {
 int main(int argc, char** argv) {
     const core::Utf8Args utf8_args(argc, argv);
     std::vector<std::string> positional;
-    std::string device = "cpu", dtype = "auto";
+    std::string device = "cpu", dtype = "auto", text;
     int threads = 0;
     std::optional<uint64_t> max_tokens;
     uint64_t repeat = 0;
@@ -67,6 +67,7 @@ int main(int argc, char** argv) {
             else if (a == "--threads") threads = int(positive(a, value()));
             else if (a == "--dtype") dtype = value();
             else if (a == "--image-max-tokens") max_tokens = positive(a, value());
+            else if (a == "--text") text = value();
             else if (a == "--repeat") repeat = positive(a, value());
             else if (a == "--profile") profile = true;
             else if (a.size() > 1 && a[0] == '-') throw std::invalid_argument("unknown flag " + a);
@@ -89,7 +90,9 @@ int main(int argc, char** argv) {
         else if (dtype == "bf16") requested = backend::Dtype::bf16;
         else if (dtype != "auto") throw std::invalid_argument("--dtype takes auto, f32, f16 or bf16");
         const infer::DtypePlan plan = infer::resolve_dtype(weights.declared_dtype, backends, {device}, requested);
-        const std::unique_ptr<infer::Vision> vision = infer::open_encoder(positional[0], *backends[0], plan.effective, max_tokens);
+        // An encoder whose block holds rows of the text embedding reads them from the text model's file, whose header alone is read.
+        const std::optional<gguf::GGUFModel> text_file = text.empty() ? std::nullopt : std::optional<gguf::GGUFModel>(gguf::read_gguf(text));
+        const std::unique_ptr<infer::Vision> vision = infer::open_encoder(positional[0], *backends[0], plan.effective, max_tokens, text_file ? &*text_file : nullptr);
         infer::VisionEncoder& encoder = *vision->encoder;
         std::ifstream in(positional[1], std::ios::binary);
         if (!in) throw std::runtime_error("cannot open " + positional[1]);

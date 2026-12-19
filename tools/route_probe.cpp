@@ -129,7 +129,7 @@ static int probe(int all_argc, const char* const* all_argv) {
                 if (!in) throw std::runtime_error("cannot read " + file);
                 bytes.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
             }
-            const auto vision = infer::open_vision(mmproj, model, *loaded->tok, backend::Dtype::f32);
+            const auto vision = infer::open_vision(mmproj, model, loaded->file, *loaded->tok, backend::Dtype::f32);
             turn = infer::image_prompt(*vision, ids, bytes);
             ids = turn.ids;
         }

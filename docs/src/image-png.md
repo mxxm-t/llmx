@@ -6,7 +6,7 @@
 - RGB, gray with alpha and RGBA of 8 bits;
 - every filter and Adam7 interlacing.
 
-Where Pillow's `has_transparency_data` holds, the alpha `convert("RGBA")` would give is kept beside the RGB in `Raster::alpha` for a model that composites it (Inkling, `image::Matte::checker`); the others drop it as `convert("RGB")` does:
+Where Pillow's `has_transparency_data` holds, the alpha `convert("RGBA")` would give is kept beside the RGB in `Raster::alpha` for a model that composites it (Inkling, `image::Matte::checker`, and Pixtral, `image::Matte::white`, which leaves an RGB file's key alone, `Raster::color_key`); the others drop it as `convert("RGB")` does:
 - gray with alpha and RGBA take their alpha samples;
 - a palette's tRNS gives each entry its alpha, entries past the chunk opaque, an empty chunk all opaque, before or after the image data;
 - a gray or RGB tRNS key makes the pixels equal to it transparent, compared as Pillow's `convert_transparent` compares it: the key's low byte against the scaled sample, a 1-bit gray key read as 0 or 255, so a 2- or 4-bit key other than 0 seldom matches and an 8-bit key past 255 matches its low byte;

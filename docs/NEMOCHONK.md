@@ -120,6 +120,8 @@ New:
 - The released model does not fit a host at F32, so it is checked against the reference's layers run one at a time on the real file (`tools/nemochonk_file_reference.py`, docs/ASSETS.md).
 - The router's biased scores of the real file come within 7.2e-7 of each other at the top-10 cut, where the reference's F32 cannot order the experts, so the reference takes llmx's pick wherever every expert the two picks differ in scores within `MARGIN_ULPS` ulps of its own k-th score (`RouteFollower`, as for minimax-m3 and Inkling-2).
   `MARGIN_ULPS` is twice the largest deviation of llmx's CPU F32 router scores from the reference's over the first 64 ids of the long raw row, every pick followed and the weights exact: 304 ulps, from 152 ulps (2.21e-6), with no pick differing there (2026-12-18, llmx 9560ef796), frozen before the gate's rows were run; a pick beyond it fails the row and is never a reason to widen it.
+  Flash's file chooses by logit plus bias (section 9), so `MARGIN_ULPS` is frozen per bias space, and its keys' distances are ulps of the k-th logit plus bias: 768 ulps, twice the largest deviation measured the same way on Flash's file, 384 ulps (7.39e-6 at most in value), with no pick differing (2026-12-19, llmx bf55c834f), frozen before the gate's rows were run.
+  At that margin llmx's CPU F32 path passes Nano's five rows on Flash's file: the window NLL error is at most 9.5e-7 against 0.02, every top-1 agrees, and the sparse row follows two picks, each 2 ulps from the k-th key, and none beyond it (docs/STATUS.md).
 - The indexer keeps 2048 keys, so a raw row of 2304 tokens is the gate's sparse row; the reference records how far keeping every key would move each sparse position's attention output.
   An indexer score is a weighted sum of relu terms, so many keys score exactly 0, and on that row 158 of layer 22's 256 sparse positions cut inside a run of up to 703 such keys; there the reference keeps the lower keys, llmx's order (docs/DEEPSEEK4.md, section 4.2), where torch's topk leaves the choice unspecified.
 - KV per token at f16: 8 layers x 512 values, about 8 KiB, so 1M positions take about 8.6 GB; the GDP state is about 25 MB a sequence.
@@ -130,3 +132,44 @@ llmx writes its own GGUF files of this model, in the `nemochonk` convention, fro
 - the converter maps names, reorders the expert nibbles into ggml's MXFP4 blocks (scale byte unchanged), and derives the stream weights; its MXFP4 output is checked tensor for tensor against the MXFP4 file on the Hub;
 - files: MXFP4 (lossless, about 59.9 GB), the Q8_0 trunk with the MXFP4 experts (about 55.0 GB), and `mmproj` BF16 (lossless, 3.38 GB); a smaller expert type for one 32 GB card is measured before it is proposed;
 - a file is published only after llmx matches the reference on that file.
+
+### The vision tower
+
+The `mmproj` file (projector `pixtral`, BF16) holds a ViT of patch 14, 2048 wide, 30 blocks of 16 heads of 128, RMSNorm (eps 1e-5, weight only), q, k, v and output products without bias, a SwiGLU feed-forward of 6144 and a 2D rope of base 10000 on adjacent pairs, rows on the even frequencies and columns on the odd ones; then the merger's RMSNorm over every patch, `mm.patch_merger` over each token's 2x2 patches (8192 to 2048), and the adapter's `mm.1` (2048 to 3072), the GELU and `mm.2` (3072 to 3072).
+An image of h by w tokens takes h (w + 1) rows, each token row followed by `[IMG_BREAK]` and the last by `[IMG_END]`, both rows of the text model's `token_embd`, at plain text positions; llmx reads them from the text file (`docs/src/model-arch-pixtral_vision.md`).
+
+Preprocessing is mistral_common 1.13.1's `ImageEncoder`: the longest side brought within 1540 pixels, each side ceiled to whole 28-pixel cells, an image Pillow does not open in mode RGB composited onto white, cv2's float32 `INTER_CUBIC` resize and the CLIP mean and std in three F32 steps (`docs/src/image-image.md`).
+An RGB PNG with a tRNS key stays in mode RGB, so mistral_common, and llmx with it, leaves its keyed pixels as they are, where a palette or gray tRNS and an alpha channel are matted.
+OpenCV keeps the cubic's coordinate, fraction and weights in double and rounds each weight once to float: a float coordinate missed cv2 4.10 by 0.0172 on the 0..255 scale, the double one by 9.2e-5.
+
+The reference, `tools/pixtral_vision_reference.py`, is written from Mistral's definition; on the Nano file's weights with random pixels of 224x336 (96 tokens) it matches transformers 4.57.1's `PixtralVisionModel` and `Mistral3MultiModalProjector` at F32 to 4.44e-6 max abs (1.57e-5 of a row).
+The GELU's form conflicts between sources: `params.json` sets `projector_gelu_tanh_approximate` and transformers uses the tanh form, while one serving runtime's Mistral adapter uses the erf form; llmx follows the file's tanh, and the two forms differ by at most 1.02e-4 (1.07e-4 of a row) on that check.
+llmx on the CPU at F32 against the float64 reference on mistral_common's pixels, row-relative, measured on 2026-12-18: 56x84 8.3e-7, 100x70 1.5e-6, an RGBA 90x61 6.4e-7, and 2000x700 (a 40x110 grid, 1120 rows) 3.4e-5, below torch float32's own 4.7e-5; the `[IMG_END]` row is exact.
+
+## 9. Mistral 5 Flash (Preview)
+
+Mistral 5 Flash Preview, published beside Nano as `mistralai/NemoChonk-Flash-422B-A24B-Preview`, is the same architecture at 422.1B total and 24.1B active parameters, and runs on this module as a second model.
+Its checkpoint (258.3 GB) has the same tensor kinds, the same tokenizer (`tekken.json` byte-identical) and the same vision encoder; the GGUF files use the same names and types.
+
+| | Nano | Flash |
+|---|---|---|
+| width | 3072 | 5632 |
+| GGUF blocks (+ MTP) | 40 + 1 | 52 + 1 |
+| GDP / sparse-attention mixers | 32 / 8 | 40 / 12 |
+| routed / dense FFNs | 28 / 4 | 36 / 4 |
+| attention heads (one 256-wide KV head) | 16 | 32 |
+| indexer heads (128 wide, top 2048) | 4 | 8 |
+| GDP heads (qk 128, v 64, three Householder steps) | 24 | 40 |
+| dense FFN | 12288 | 22528 |
+| expert hidden / latent | 4096 / 768 | 7168 / 1536 |
+| trunk in the checkpoint | BF16 with MXFP8 scales | BF16, no scales |
+
+Three parts of the math take a value from the file, and Nano's file holds one side of each, so the reader reads them and the tiny fixture covers both sides:
+- Router bias space, `nemochonk.router_bias_space`: with `score` (Nano) the top 10 are chosen by `sigmoid(logit) + bias`, with `logit` (Flash) by `logit + bias`; the weights are `sigmoid(logit)` of the chosen ones in both, normalized to sum 1 and times 3.16.
+- Decay lower bound, `nemochonk.ssm.decay_min`: Flash's file holds -20 and its GDP layers clamp `g` from below at it before `exp(g)`; Nano's file has no key, and no clamp.
+- The MTP block's shortcut: Nano's MoE in the MTP block reads the block's input through `ffn_pre_exp_norm`; Flash's MTP block has no such tensor, and its router and routed path read `ffn_norm`'s output, as its shared expert does.
+
+The gate file is the checkpoint's MXFP4 conversion by `tools/nemochonk_convert.py` (section 8; one file, 255.1 GB): the BF16 trunk and the checkpoint's MXFP4 expert blocks unchanged, one expert row decoded equal to the checkpoint's.
+Its 1374 tensors' names, shapes and types and its metadata, but for the `general.*` tags, equal those of ggml-org's MXFP4 file (`ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF`, three shards), and of 106 byte ranges read from both, 94 are equal and the 12 derived F32 stream and decay tensors within 1 ulp; its chat template is Nano's.
+On the cards the text model holds 228.6 GiB of weights, 6.1 GiB more with the MTP block; the KV cache is about 15 KiB a token and the GDP state about 52 MiB a sequence.
+Flash does not fit a host, so it is held to the reference's layers run one at a time (section 7) on the file's own weights, and llmx's CPU F32 path passes there.

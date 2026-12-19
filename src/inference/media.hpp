@@ -10,11 +10,13 @@
 #include <vector>
 
 #include "core/sha.hpp"
+#include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "image/image.hpp"
 #include "model/arch/registry.hpp"
 #include "model/encoder.hpp"
 #include "model/runtime.hpp"
+#include "quant/quant.hpp"
 #include "tokenizer/tokenizer.hpp"
 
 // A prompt with images (docs/VISION.md, sections 4, 5 and 9): a vision encoder's file opened beside a text model, an image encoded, and a rendered prompt's ids made into ids with a run of pad ids for each image.
@@ -24,18 +26,58 @@ namespace infer {
 // A vision encoder's file opened on the backend of a text model's embedding, its weights held while the encoder reads them, and the preprocessing its images take.
 struct Vision {
     gguf::GGUFModel file;
+    std::vector<float> text_rows;   // the text-embedding rows its weights view (add_text_rows)
     VisionWeights weights;
     std::unique_ptr<VisionEncoder> encoder;
     image::Params params;
     uint32_t pad = 0;   // the text model's id of the token its template marks an image with
 };
 
+// The views of the text-model rows an encoder reads (VisionArchitecture::text_rows), each row decoded from the tensor of `text` it names into `rows`, or, without `text`, views without data, which the fit reads.
+inline void add_text_rows(VisionWeights& w, const gguf::GGUFModel* text, std::vector<float>& rows) {
+    const TextRows want = w.arch->text_rows();
+    if (want.texts.empty()) return;
+    const size_t W = want.width;
+    rows.assign(want.texts.size() * W, 0.0f);
+    if (text) {
+        const gguf::MetaValue* tokens = text->find("tokenizer.ggml.tokens");
+        size_t e = 0;
+        while (e < text->tensors.size() && text->tensors[e].name != want.tensor) ++e;
+        if (!tokens || tokens->vtype != gguf::V_ARRAY || e == text->tensors.size()) throw std::runtime_error("inference: the text model has no " + want.tensor + " or vocabulary to read the image markers from");
+        const auto& t = text->tensors[e];
+        const quant::QuantType* qt = quant::Registry::instance().get(t.type);
+        if (t.ne.size() != 2 || t.ne[0] != W || !qt) throw std::runtime_error("inference: the text model's " + want.tensor + " is not " + std::to_string(W) + " floats a row");
+        const size_t bytes = quant::row_bytes(t.type, W);
+        std::vector<uint8_t> raw(bytes);
+        for (size_t k = 0; k < want.texts.size(); ++k) {
+            size_t id = 0;
+            while (id < tokens->arr.size() && tokens->arr[id].s != want.texts[k]) ++id;
+            if (id == tokens->arr.size() || id >= t.ne[1]) throw std::runtime_error("inference: the text model's vocabulary has no " + want.texts[k]);
+            const size_t offset = quant::row_bytes(t.type, W, id);
+            if (const uint8_t* data = text->tensor_data(e)) std::memcpy(raw.data(), data + offset, bytes);
+            else {
+                const format::FileSpan span = text->span(e);
+                if (format::FileReader(span.file).read(span.offset + offset, raw.data(), bytes) != bytes) throw std::runtime_error("inference: a short read of " + want.tensor);
+            }
+            float* dst = rows.data() + k * W;
+            if (qt->dequantize) qt->dequantize(raw.data(), dst, W / qt->block_size);
+            else std::memcpy(dst, raw.data(), bytes);
+        }
+    }
+    for (size_t k = 0; k < want.texts.size(); ++k)
+        w.tensors.push_back(TensorView{text_row_name(want.tensor, want.texts[k]), {W}, quant::GGML_TYPE_F32, text ? reinterpret_cast<const uint8_t*>(rows.data() + k * W) : nullptr, W * sizeof(float)});
+}
+
 // The encoder of `path` on `b` and the preprocessing its images take, `max_tokens` bounding the tokens of a resized image where given, which the encoder turns into its own resize bound.
-inline std::unique_ptr<Vision> open_encoder(const std::string& path, backend::Backend& b, backend::Dtype dtype, std::optional<uint64_t> max_tokens = {}) {
+// An encoder that lays out text-embedding rows reads them from `text`, the text model's file, and is refused without it.
+inline std::unique_ptr<Vision> open_encoder(const std::string& path, backend::Backend& b, backend::Dtype dtype, std::optional<uint64_t> max_tokens = {},
+                                            const gguf::GGUFModel* text = nullptr) {
     auto v = std::make_unique<Vision>();
     v->file = gguf::read_gguf(path);
     gguf::map_payload(v->file);
     v->weights = vision_weights(v->file);
+    if (!text && !v->weights.arch->text_rows().texts.empty()) throw std::runtime_error("inference: the vision encoder lays out rows of the text model's embedding, so it needs the text model's file");
+    add_text_rows(v->weights, text, v->text_rows);
     v->encoder = std::make_unique<VisionEncoder>(v->weights.arch, v->weights.tensors, b, dtype);
     v->params = v->weights.arch->preprocess(max_tokens);
     // A device makes the encoder's buffers at their bound now, as the fit charged them (vision_memory); the host's grow with the images.
@@ -44,10 +86,10 @@ inline std::unique_ptr<Vision> open_encoder(const std::string& path, backend::Ba
 }
 
 // The encoder of `path` beside `model` (open_encoder on its embedding's backend), whose rows must be the embedding's width and whose pad token the tokenizer must hold.
-inline std::unique_ptr<Vision> open_vision(const std::string& path, Model& model, const bpe::Tokenizer& tok, backend::Dtype dtype,
+inline std::unique_ptr<Vision> open_vision(const std::string& path, Model& model, const gguf::GGUFModel& text, const bpe::Tokenizer& tok, backend::Dtype dtype,
                                            std::optional<uint64_t> max_tokens = {}) {
     if (!model.takes_images()) throw std::runtime_error("inference: the model takes no image rows");
-    auto v = open_encoder(path, model.embedding_backend(), dtype, max_tokens);
+    auto v = open_encoder(path, model.embedding_backend(), dtype, max_tokens, &text);
     if (v->encoder->plan().out_width != model.embedding_width())
         throw std::runtime_error("inference: the vision encoder's rows are " + std::to_string(v->encoder->plan().out_width) + " wide and the model's embedding " +
                                  std::to_string(model.embedding_width()));
@@ -66,7 +108,9 @@ inline EncoderMemory vision_memory(const std::string& path, const std::vector<ba
     for (const auto& b : backends)
         if (b) block = std::max(block, b->kv_layout().block_tokens);
     const gguf::GGUFModel file = gguf::read_gguf(path);
-    const VisionWeights weights = vision_weights(file);
+    VisionWeights weights = vision_weights(file);
+    std::vector<float> rows;
+    add_text_rows(weights, nullptr, rows);
     return VisionEncoder::memory(*weights.arch, weights.tensors, weights.arch->preprocess(max_tokens), block);
 }
 
@@ -107,10 +151,10 @@ inline PreparedImage prepare_image(const Vision& v, const std::string& bytes, co
         // A padding fit's own bounds join the digest only under that fit, so a smart_resize image keeps the digest it had.
         uint32_t pad_bits;
         std::memcpy(&pad_bits, &p.pad_value, sizeof pad_bits);
-        const uint64_t padded[3] = {p.max_rows, p.fit == image::Fit::pad_end ? uint64_t(pad_bits) : uint64_t(p.fill), uint64_t(p.fit)};
+        const uint64_t padded[3] = {p.fit == image::Fit::longest_side ? uint64_t(p.max_side) : p.max_rows, p.fit == image::Fit::pad_end ? uint64_t(pad_bits) : uint64_t(p.fill), uint64_t(p.fit)};
         const size_t padded_bytes = p.fit != image::Fit::smart_resize ? sizeof padded : 0;
         out.digest = sha256_bytes({{identity->data(), identity->size()}, {sizes, sizeof sizes}, {p.mean, sizeof p.mean}, {p.std, sizeof p.std},
-                                   {padded, padded_bytes}, {resized->rgb.data(), resized->rgb.size()}});
+                                   {padded, padded_bytes}, {resized->rgb.data(), resized->rgb.size()}, {resized->values.data(), resized->values.size() * sizeof(float)}});
     }
     const Clock::time_point t3 = Clock::now();
     out.tokens = v.encoder->architecture().tokens(out.grid_h, out.grid_w);

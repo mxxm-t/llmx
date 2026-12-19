@@ -2105,7 +2105,7 @@ inline Prepared prepare(const Config& cfg, const std::string& model_path, const 
     // The vision encoder on the model's embedding device, which the chat routes encode a request's images with.
     if (!mmproj.empty()) {
         startup.begin("vision");
-        p.vision = infer::open_vision(mmproj, model, *loaded.tok, loaded.dtype.effective, image_max_tokens);
+        p.vision = infer::open_vision(mmproj, model, loaded.file, *loaded.tok, loaded.dtype.effective, image_max_tokens);
         c.vision = p.vision.get();
         c.vision_identity = vision_identity(mmproj, c.disk);
     }

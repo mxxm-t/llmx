@@ -91,6 +91,7 @@ inline Raster orient(Raster in, int orientation) {
     const bool swap = orientation >= 5;
     Raster out(uint32_t(swap ? h : w), uint32_t(swap ? w : h));
     if (!in.alpha.empty()) out.alpha.resize(in.alpha.size());
+    out.color_key = in.color_key;
     for (size_t y = 0; y < out.height; ++y)
         for (size_t x = 0; x < out.width; ++x) {
             size_t sx = x, sy = y;
@@ -337,21 +338,98 @@ inline Raster pad_to(const Raster& in, uint32_t out_w, uint32_t out_h, uint8_t f
     return out;
 }
 
-// How an image is sized: HF's smart_resize under a pixel bound, resized by torchvision and cut in merge blocks, DeepSeek-V4.1's padded plan under a bound on its block's rows, padded by Pillow and cut in rows of patches,
-// or pad_end, Inkling's: never resized, its bottom and right edges padded with a float to whole merge blocks and cut in merge blocks.
-enum class Fit : uint8_t { smart_resize, padded, pad_end };
+// mistral_common's sizing of a Pixtral image: a side past `max_side` brings both down by their ratio to it, each Python-rounded and at least 1, then each side is ceiled to whole cells of `cell` pixels.
+inline std::pair<uint32_t, uint32_t> longest_side_size(uint32_t height, uint32_t width, uint32_t cell, uint32_t max_side) {
+    if (height == 0 || width == 0 || cell == 0 || max_side == 0) throw std::runtime_error("image: an empty image");
+    double h = height, w = width;
+    const double ratio = std::max(h / max_side, w / max_side);
+    if (ratio > 1.0) {
+        w = std::max(std::nearbyint(w / ratio), 1.0);
+        h = std::max(std::nearbyint(h / ratio), 1.0);
+    }
+    const uint64_t th = (uint64_t(h) - 1) / cell + 1, tw = (uint64_t(w) - 1) / cell + 1;
+    return {uint32_t(th * cell), uint32_t(tw * cell)};
+}
 
-// What becomes of an image's alpha: dropped, as Pillow's convert("RGB") drops it, or composited onto Inkling's grey checkerboard of 8 px cells as its processor does.
-enum class Matte : uint8_t { drop, checker };
+namespace image_detail {
+
+// OpenCV's cubic weights for a fraction x, its A of -0.75, the last weight what the first three leave of 1.
+inline void opencv_cubic(double x, float c[4]) {
+    const double A = -0.75;
+    const double c0 = ((A * (x + 1) - 5 * A) * (x + 1) + 8 * A) * (x + 1) - 4 * A, c1 = ((A + 2) * x - (A + 3)) * x * x + 1;
+    const double c2 = ((A + 2) * (1 - x) - (A + 3)) * (1 - x) * (1 - x) + 1;
+    c[0] = float(c0);
+    c[1] = float(c1);
+    c[2] = float(c2);
+    c[3] = float(1.0 - c0 - c1 - c2);
+}
+
+// One axis of cv2's INTER_CUBIC on a float image: output i reads inputs floor(f) - 1 to floor(f) + 2, clamped to the edge, at f = (i + 0.5) in / out - 0.5.
+// The coordinate, its fraction and the weights stay in double until each weight is rounded once to float, which matches cv2 4.10 to float rounding (docs/NEMOCHONK.md, section 8).
+inline void opencv_taps(size_t in, size_t out, std::vector<int64_t>& first, std::vector<float>& w) {
+    const double scale = 1.0 / (double(out) / double(in));
+    first.resize(out);
+    w.resize(out * 4);
+    for (size_t i = 0; i < out; ++i) {
+        const double f = (double(i) + 0.5) * scale - 0.5, fl = std::floor(f);
+        first[i] = int64_t(fl) - 1;
+        opencv_cubic(f - fl, &w[i * 4]);
+    }
+}
+
+}  // namespace image_detail
+
+// cv2.resize of a float32 RGB image with INTER_CUBIC, as mistral_common calls it: no antialias, each row resized along its width and then the columns, each sum taken tap by tap in float, an unchanged size copied.
+inline Raster resize_cubic_float(const Raster& in, uint32_t out_w, uint32_t out_h) {
+    if (out_w == 0 || out_h == 0 || in.width == 0 || in.height == 0) throw std::runtime_error("image: an empty resize");
+    Raster out;
+    out.width = out_w;
+    out.height = out_h;
+    if (out_w == in.width && out_h == in.height) {
+        out.values.assign(in.rgb.begin(), in.rgb.end());
+        return out;
+    }
+    std::vector<int64_t> fx, fy;
+    std::vector<float> wx, wy;
+    image_detail::opencv_taps(in.width, out_w, fx, wx);
+    image_detail::opencv_taps(in.height, out_h, fy, wy);
+    const auto clamp = [](int64_t v, size_t n) { return size_t(std::min<int64_t>(std::max<int64_t>(v, 0), int64_t(n) - 1)); };
+    std::vector<float> rows(size_t(in.height) * out_w * 3);
+    for (size_t y = 0; y < in.height; ++y)
+        for (size_t x = 0; x < out_w; ++x)
+            for (int c = 0; c < 3; ++c) {
+                float v = 0.0f;
+                for (int k = 0; k < 4; ++k) v += float(in.at(clamp(fx[x] + k, in.width), y)[c]) * wx[x * 4 + k];
+                rows[(y * out_w + x) * 3 + c] = v;
+            }
+    out.values.resize(size_t(out_w) * out_h * 3);
+    for (size_t y = 0; y < out_h; ++y) {
+        const float* s[4];
+        for (int k = 0; k < 4; ++k) s[k] = rows.data() + clamp(fy[y] + k, in.height) * out_w * 3;
+        const float* b = &wy[y * 4];
+        float* d = out.values.data() + y * out_w * 3;
+        for (size_t i = 0; i < size_t(out_w) * 3; ++i) d[i] = s[0][i] * b[0] + s[1][i] * b[1] + s[2][i] * b[2] + s[3][i] * b[3];
+    }
+    return out;
+}
+
+// How an image is sized: HF's smart_resize under a pixel bound, resized by torchvision and cut in merge blocks, DeepSeek-V4.1's padded plan under a bound on its block's rows, padded by Pillow and cut in rows of patches,
+// pad_end, Inkling's: never resized, its bottom and right edges padded with a float to whole merge blocks and cut in merge blocks, or longest_side, Pixtral's: within max_side, resized in float by OpenCV's bicubic and cut in merge blocks.
+enum class Fit : uint8_t { smart_resize, padded, pad_end, longest_side };
+
+// What becomes of an image's alpha: dropped, as Pillow's convert("RGB") drops it, composited onto Inkling's grey checkerboard of 8 px cells as its processor does, or onto white as Pixtral's does.
+// White leaves an RGB file's tRNS key alone (Raster::color_key), as mistral_common returns an image in Pillow's mode RGB unchanged.
+enum class Matte : uint8_t { drop, checker, white };
 
 // How a vision encoder wants its images, which its module hands to prepare (docs/VISION.md, section 9): its patch and merge sizes, the normalization and the sizing.
-// smart_resize reads the pixel bounds; padded reads min_pixels, the block's rows at most and the fill; pad_end reads the merge blocks at most (max_rows) and the pad's value on the 0..255 scale before the normalization.
+// smart_resize reads the pixel bounds; padded reads min_pixels, the block's rows at most and the fill; pad_end reads the merge blocks at most (max_rows) and the pad's value before the normalization; longest_side reads max_side.
 struct Params {
     uint32_t patch = 16, merge = 2;
     float mean[3] = {0.5f, 0.5f, 0.5f}, std[3] = {0.5f, 0.5f, 0.5f};
     uint64_t min_pixels = 65536, max_pixels = 16777216;
     Fit fit = Fit::smart_resize;
     uint64_t max_rows = 0;
+    uint32_t max_side = 0;
     uint8_t fill = 127;
     float pad_value = -1.0f;
     Matte matte = Matte::drop;
@@ -368,6 +446,7 @@ inline std::pair<uint32_t, uint32_t> fit_size(uint32_t height, uint32_t width, c
                                      std::to_string(p.max_rows) + " (--image-max-tokens)");
         return {uint32_t(h * side), uint32_t(w * side)};
     }
+    if (p.fit == Fit::longest_side) return longest_side_size(height, width, p.patch * p.merge, p.max_side);
     return smart_resize(height, width, p.patch * p.merge, p.min_pixels, p.max_pixels);
 }
 
@@ -388,11 +467,23 @@ inline Raster checkered(const Raster& in) {
     return out;
 }
 
-// The image sized and resized under its fit, the pixels a server's digest of the image reads (docs/VISION.md, section 5), its alpha composited first under the checker matte; pad_end leaves it as it is, its pad added as it is cut.
+// The image composited onto white as Pillow's paste with its alpha as the mask rounds it, (rgb a + 255 (255 - a) + 127) / 255.
+inline Raster whitened(const Raster& in) {
+    Raster out(in.width, in.height);
+    for (size_t i = 0; i < size_t(in.width) * in.height; ++i) {
+        const unsigned a = in.alpha[i];
+        for (int c = 0; c < 3; ++c) out.rgb[i * 3 + c] = uint8_t((in.rgb[i * 3 + c] * a + 255u * (255 - a) + 127) / 255);
+    }
+    return out;
+}
+
+// The image sized and resized under its fit, the pixels a server's digest of the image reads (docs/VISION.md, section 5), its alpha composited first under its matte; pad_end leaves it as it is, its pad added as it is cut.
 inline Raster resize_for(const Raster& img, const Params& p) {
     if (p.matte == Matte::checker && !img.alpha.empty()) return resize_for(checkered(img), p);
+    if (p.matte == Matte::white && !img.alpha.empty() && !img.color_key) return resize_for(whitened(img), p);
     const auto [h, w] = fit_size(img.height, img.width, p);
     if (p.fit == Fit::pad_end) return img;
+    if (p.fit == Fit::longest_side) return resize_cubic_float(img, w, h);
     return p.fit == Fit::padded ? pad_to(img, w, h, p.fill) : resize_bicubic(img, w, h);
 }
 
@@ -404,10 +495,11 @@ inline std::pair<uint32_t, uint32_t> grid(const Raster& r, const Params& p) {
 }
 
 // A resized image normalized in F32 as the processor's fused rescale and normalize, (x - 255 mean) / (255 std), cut into patches block by block of merge by merge, or under the padded fit row by row and rounded to BF16.
-// The padded fit's processor rescales and normalizes in two steps, which differ from the fused form in F32 but not once rounded to BF16, for all 256 values.
+// The padded fit's processor rescales and normalizes in two steps, which differ from the fused form in F32 but not once rounded to BF16, for all 256 values; longest_side's takes its three steps in F32 as mistral_common does.
 inline Prepared patches(const Raster& r, const Params& p) {
-    const bool rows = p.fit == Fit::padded, pad = p.fit == Fit::pad_end;
+    const bool rows = p.fit == Fit::padded, pad = p.fit == Fit::pad_end, steps = p.fit == Fit::longest_side;
     const uint32_t side = rows ? p.patch : p.patch * p.merge;
+    if (steps != !r.values.empty()) throw std::logic_error("image: float pixels outside the longest_side fit");
     if (!p.patch || !p.merge || (!pad && (r.height % side || r.width % side))) throw std::runtime_error(rows ? "image: a size of no whole patches" : "image: a size of no whole merged patches");
     Prepared out;
     std::tie(out.grid_h, out.grid_w) = grid(r, p);
@@ -425,6 +517,10 @@ inline Prepared patches(const Raster& r, const Params& p) {
             for (size_t y = 0; y < P; ++y)
                 for (size_t x = 0; x < P; ++x) {
                     const size_t px = gx * P + x, py = gy * P + y;
+                    if (steps) {
+                        dst[(size_t(c) * P + y) * P + x] = (r.values[(py * r.width + px) * 3 + c] / 255.0f - p.mean[c]) / p.std[c];
+                        continue;
+                    }
                     const float in = px < r.width && py < r.height ? float(r.at(px, py)[c]) : p.pad_value;
                     const float v = (in - m[c]) / s[c];
                     dst[(size_t(c) * P + y) * P + x] = rows ? bf16_to_f32(f32_to_bf16(v)) : v;

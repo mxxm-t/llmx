@@ -917,7 +917,7 @@ bool images_flag(int argc, char** argv, int& i, const std::string& a, std::strin
 
 // The prompt `--chat` makes of `text` with `images`: the rendered message's ids with each image's pad run, and the runs its rows are read from, the encoder opened on the model's embedding device at the model's dtype.
 infer::ImagePrompt image_turn(const infer::LoadedModel& loaded, const Images& images, const std::vector<std::string>& bytes, const std::string& text) {
-    const auto vision = infer::open_vision(images.mmproj, *loaded.model, *loaded.tok, loaded.dtype.effective, images.max_tokens);
+    const auto vision = infer::open_vision(images.mmproj, *loaded.model, loaded.file, *loaded.tok, loaded.dtype.effective, images.max_tokens);
     return infer::image_prompt(*vision, chat_ids(loaded.chat, *loaded.tok, text, bytes.size()), bytes);
 }
 

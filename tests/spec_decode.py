@@ -1697,21 +1697,27 @@ def pack_value(vtype, value):
 
 def write_gguf(path, metadata, tensors):
     """Write a GGUF v3 file: `metadata` as GGUF.metadata holds it, and `tensors` as (name, shape, type, data) with data padded to general.alignment (32 when absent).
-    A tensor of a type this file decodes must hold that type's payload; another type's bytes are written as given, as a storage refusal test needs."""
+    A tensor of a type this file decodes must hold that type's payload; another type's bytes are written as given, as a storage refusal test needs.
+    `data` may be a function that returns the payload when it is written, so a converter holds one tensor at a time; its size is then the type's payload."""
     alignment = metadata.get("general.alignment", (4, 32))[1]
     header = [struct.pack("<IIQQ", GGUF_MAGIC, 3, len(tensors), len(metadata))]
     for key, (vtype, value) in metadata.items():
         header.append(pack_string(key) + struct.pack("<I", vtype) + pack_value(vtype, value))
     offset = 0
     for name, shape, type_id, data in tensors:
-        if type_id in TYPES and len(data) != payload_bytes(type_id, math.prod(shape)):
-            raise ValueError("tensor %s: %d bytes for %s %s" % (name, len(data), type_name(type_id), shape))
+        size = payload_bytes(type_id, math.prod(shape)) if callable(data) else len(data)
+        if type_id in TYPES and size != payload_bytes(type_id, math.prod(shape)):
+            raise ValueError("tensor %s: %d bytes for %s %s" % (name, size, type_name(type_id), shape))
         header.append(pack_string(name) + struct.pack("<I", len(shape)) + struct.pack("<%dQ" % len(shape), *shape)
                       + struct.pack("<IQ", type_id, offset))
-        offset += len(data) + -len(data) % alignment
+        offset += size + -size % alignment
     with open(path, "wb") as f:
         head = b"".join(header)
         f.write(head + b"\0" * (-len(head) % alignment))
-        for _, _, _, data in tensors:
+        for name, shape, type_id, data in tensors:
+            if callable(data):
+                data = data()
+                if len(data) != payload_bytes(type_id, math.prod(shape)):
+                    raise ValueError("tensor %s: %d bytes for %s %s" % (name, len(data), type_name(type_id), shape))
             f.write(data)
             f.write(b"\0" * (-len(data) % alignment))

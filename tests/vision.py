@@ -7,6 +7,7 @@ import tempfile
 
 import common
 import fixture_deepseek4
+import fixture_pixtral
 
 # llmx-encode-image (tools/encode_image.cpp) found beside the executable, held to HF's vision tower at every thread count, the same bits each time (docs/VISION.md, section 7).
 # The tiny fixture is held to HF float32, a released mmproj to HF float64 at its goldens' frozen bound, and the tiny deepseek41v tower to DeepSeek's float64 at twice its float32 error in llmx's attention order.
@@ -20,6 +21,8 @@ FILE_EXACT = {("unsloth/Qwen3.5-0.8B-GGUF", "mmproj-BF16.gguf"): "file_exact_d31
               ("unsloth/Qwen4-35B-A3B-GGUF", "mmproj-BF16.gguf"): "file_exact_db3ccef72749.json"}
 # The deepseek41v tower's golden (tools/deepseek4_reference.py --vision), its mmproj rebuilt from the golden's seed.
 DEEPSEEK = os.path.join(DATA, "deepseek41_vision_reference.json")
+# The tiny pixtral tower's golden (tools/pixtral_vision_reference.py golden), its mmproj and text file rebuilt from tests/fixture_pixtral.py.
+PIXTRAL = os.path.join(DATA, "pixtral_vision_reference.json")
 
 
 class Refused(Exception):
@@ -125,6 +128,47 @@ def deepseek_tower(tool, directory):
           % (len(cases), "/".join(map(str, THREADS))))
 
 
+def pixtral_tower(tool, directory):
+    """The tiny pixtral tower and its text file, written torch-free, held to the float64 torch reference on mistral_common's preprocessing at the golden's bound (docs/TESTS.md, vision).
+    Every image is encoded at every thread count to the same bits; a budget below 2 rows and a missing text file are refused."""
+    with open(PIXTRAL, encoding="utf-8") as f:
+        doc = json.load(f)
+    mmproj = fixture_pixtral.write_mmproj(os.path.join(directory, "pixtral-mmproj.gguf"), doc["seed"])
+    text = fixture_pixtral.write_text(os.path.join(directory, "pixtral-text.gguf"), doc["seed"])
+    for key, path in (("mmproj_sha256", mmproj), ("text_sha256", text)):
+        with open(path, "rb") as f:
+            assert hashlib.sha256(f.read()).hexdigest() == doc[key], "vision: the pixtral fixture's %s is not the golden's" % os.path.basename(path)
+    worst_error = 0.0
+    out = os.path.join(directory, "rows.f32")
+    for c in doc["cases"]:
+        flags = ["--image-max-tokens", str(c["max_tokens"])] if c["max_tokens"] else []
+        first = None
+        for threads in THREADS:
+            cmd = [tool, mmproj, os.path.join(DATA, "images", c["file"]), out, "--text", text, "--dtype", "f32", "--threads", str(threads)] + flags + device_flag()
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if common.encoder_refusal(p.returncode, p.stderr):
+                raise Refused(common.encoder_refusal(p.returncode, p.stderr))
+            assert p.returncode == 0, "vision pixtral: %s failed\n%s%s" % (" ".join(cmd), p.stdout, p.stderr)
+            info = json.loads(p.stdout)
+            assert info["grid"] == c["grid"] and info["tokens"] == c["tokens"] and info["width"] == c["width"], \
+                "vision pixtral: %s gave grid %s, %d rows of %d, not the reference's %s, %d of %d" % (c["file"], info["grid"], info["tokens"], info["width"], c["grid"], c["tokens"], c["width"])
+            with open(out, "rb") as f:
+                data = f.read()
+            if first is None:
+                first = data
+                e = worst(struct.unpack("<%df" % (c["tokens"] * c["width"]), data), c["rows"], c["tokens"], c["width"])
+                assert e <= doc["bound"], "vision pixtral: %s at grid %s is %.3g of its row scale from float64, past %.3g" % (c["file"], c["grid"], e, doc["bound"])
+                worst_error = max(worst_error, e)
+            assert data == first, "vision pixtral: %s differs at %d threads" % (c["file"], threads)
+    image = os.path.join(DATA, "images", doc["cases"][0]["file"])
+    p = subprocess.run([tool, mmproj, image, out, "--text", text, "--image-max-tokens", "1"] + device_flag(), capture_output=True, text=True)
+    assert p.returncode == 1 and "vision: an image takes at least 2 tokens, not 1" in p.stderr, (p.returncode, p.stderr)
+    p = subprocess.run([tool, mmproj, image, out] + device_flag(), capture_output=True, text=True)
+    assert p.returncode == 1 and "needs the text model's file" in p.stderr, (p.returncode, p.stderr)
+    print("vision: pixtral tiny tower, %d images at %s threads, worst %.3g of the row scale from float64 against %.3g; --image-max-tokens 1 and no text file refused  [ok]"
+          % (len(doc["cases"]), "/".join(map(str, THREADS)), worst_error, doc["bound"]))
+
+
 def run(require=False):
     tool = tool_path()
     if not os.path.exists(tool):
@@ -149,6 +193,10 @@ def run(require=False):
             deepseek_tower(tool, directory)
         except Refused as refused:
             print("vision: deepseek41v SKIP - the device refuses the encoder: %s" % refused)
+        try:
+            pixtral_tower(tool, directory)
+        except Refused as refused:
+            print("vision: pixtral SKIP - the device refuses the encoder: %s" % refused)
         for (repo, name), goldens in FILE_EXACT.items():
             spec = baseline.pinned_fixture(name, repo)
             path = baseline.snapshot_path(spec["repo"], spec["revision"], spec["file"]) if spec else None

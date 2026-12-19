@@ -157,6 +157,7 @@ inline Raster decode_png(const uint8_t* p, size_t n, PngExtras* extras = nullptr
 
     Raster img(w, h);
     if (color == 4 || color == 6 || has_trns) img.alpha.assign(size_t(w) * h, 255);
+    img.color_key = color == 2 && has_trns;
     // A key is compared as Pillow's convert_transparent compares it, its low byte with the scaled sample: a 1-bit gray key reads as 0 or 255, deeper ones raw, so a 2- or 4-bit key other than 0 seldom matches.
     const unsigned gray_key = has_trns && color == 0 ? (depth == 1 ? ((trns[0] << 8 | trns[1]) ? 255u : 0u) : unsigned(trns[1])) : 256u;
     const auto key = [&](int i) { return trns[size_t(i) * 2 + 1]; };

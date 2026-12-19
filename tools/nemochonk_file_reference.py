@@ -8,7 +8,7 @@
 The released model does not fit a host at F32, so each block's tensors are decoded by tests/spec_decode.py just before every row runs through it, and a routed expert only when a token picks it.
 IDS.json maps row names to token ids; run writes OUT/NAME.json for each row: per position the top 20 logits, the log-sum-exp, the next id's NLL and the SHA-256 of the F32 row.
 OUT/hf-NAME.npy holds the F32 logits of its last WINDOW positions.
-With --routes, run reads DIR/NAME.routes from llmx-route-probe and takes llmx's pick wherever the reference's own scores cannot order the experts the two picks differ in, within MARGIN_ULPS (tools/minimax_file_reference.py, RouteFollower).
+With --routes, run reads DIR/NAME.routes from llmx-route-probe and takes llmx's pick wherever the reference's own scores cannot order the experts the two picks differ in, within MARGIN_ULPS of the file's bias space (tools/minimax_file_reference.py, RouteFollower).
 margin follows every llmx pick and prints the router's largest score deviation from llmx's in ulps, the measurement MARGIN_ULPS is frozen from; compare holds llmx-route-probe's rows to the run's at the file-exact bounds.
 selftest writes the tiny fixture's file and holds the layered run to the whole forward on the same tensors, bit for bit.
 """
@@ -35,8 +35,8 @@ from minimax_file_reference import RouteFollower, read_routes, compare as compar
 TOP = 20
 # The positions whose whole logit rows run keeps for compare, as llmx-route-probe prints them with LAST at this.
 WINDOW = 512
-# A pick is llmx's where the experts it differs in score within this many ulps of the k-th score, frozen at twice llmx's largest router deviation (docs/NEMOCHONK.md, 7. Precision and references).
-MARGIN_ULPS = 304
+# A pick is llmx's where the experts it differs in key within this many ulps of the k-th key, by the router's bias space, each frozen at twice llmx's largest router deviation on its file (docs/NEMOCHONK.md, 7. Precision and references).
+MARGIN_ULPS = {"score": 304, "logit": 768}
 # llmx's RouteRule::sigmoid normalises the picks' scores by their sum with no eps, as the reference does.
 ROUTE_EPS = 0.0
 # The head's tensors, kept across blocks; the embedding is read once, before the first block, and released with it.
@@ -151,7 +151,7 @@ def row_record(torch, logits, ids):
     return out
 
 
-def followed_run(args, margin_ulps):
+def followed_run(args, margin_ulps=None):
     """The model on the file, each row's traces, and its RouteFollower over DIR/NAME.routes when --routes is given."""
     torch = reference.pinned_torch()
     torch.set_num_threads(args.threads)
@@ -162,16 +162,16 @@ def followed_run(args, margin_ulps):
     witness_sparse(model)
     followers = None
     if args.routes:
-        if config["router_bias_space"] != "score":
-            raise SystemExit("RouteFollower scores a pick by sigmoid plus bias; this file adds its bias to the logits")
-        followers = {name: RouteFollower(torch, read_routes(Path(args.routes) / (name + ".routes")), margin_ulps, ROUTE_EPS, model.scale) for name in rows}
+        space = config["router_bias_space"]
+        margin_ulps = MARGIN_ULPS[space] if margin_ulps is None else margin_ulps
+        followers = {name: RouteFollower(torch, read_routes(Path(args.routes) / (name + ".routes")), margin_ulps, ROUTE_EPS, model.scale, space) for name in rows}
     with torch.no_grad():
         outputs, traces = layered(model, rows, followers)
     return torch, rows, outputs, traces, followers or {}
 
 
 def run(args):
-    torch, rows, outputs, traces, followers = followed_run(args, MARGIN_ULPS)
+    torch, rows, outputs, traces, followers = followed_run(args)
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     for name, (logits, _hidden) in outputs.items():
@@ -239,11 +239,10 @@ def selftest(_args):
                     if not torch.equal(logits, layered_out[name][0]):
                         raise RuntimeError("%s row %s: layered logits differ from the whole forward's by %g"
                                            % (variant, name, float((logits - layered_out[name][0]).abs().max())))
-                if read["router_bias_space"] == "score":
-                    followed = follow_own_routes(torch, read, gguf, rows)
-                    if any(not torch.equal(followed[name][0], layered_out[name][0]) for name in rows):
-                        raise RuntimeError("%s: following the reference's own picks moved its logits" % variant)
-        print("%s: layered equals whole on %d rows%s" % (variant, len(rows), ", and following its own picks" if read["router_bias_space"] == "score" else ""))
+                followed = follow_own_routes(torch, read, gguf, rows)
+                if any(not torch.equal(followed[name][0], layered_out[name][0]) for name in rows):
+                    raise RuntimeError("%s: following the reference's own picks moved its logits" % variant)
+        print("%s: layered equals whole on %d rows, and following its own %s-space picks" % (variant, len(rows), read["router_bias_space"]))
 
 
 class _Recorder:
@@ -266,7 +265,7 @@ def follow_own_routes(torch, config, gguf, rows):
     recorders = {name: _Recorder() for name in rows}
     layered(reference.Model(torch, config, FileTensors(torch, gguf)), rows, recorders)
     model = reference.Model(torch, config, FileTensors(torch, gguf))
-    followers = {name: RouteFollower(torch, recorders[name].routes, 0, ROUTE_EPS, model.scale) for name in rows}
+    followers = {name: RouteFollower(torch, recorders[name].routes, 0, ROUTE_EPS, model.scale, config["router_bias_space"]) for name in rows}
     out = layered(model, rows, followers)[0]
     for name, follower in followers.items():
         summary = follower.summary()

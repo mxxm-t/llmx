@@ -18,6 +18,12 @@ The records, each change's block as it landed or was measured and each landing s
   `docs` and `dead-code` pass with the change's binary.
   Radeon VII check on Windows (`needs-rvii`) runs at the landing.
 
+## One base for the cache's kept histories (2026-12-19, branch refactor/cache-kept-base on main 4d5477dac, issue 1359 split 2c)
+- **Goal:** the fields a device donor, a host donor and a boundary each wrote out in `server/cache.hpp`, written once.
+- **Done:** `Cache::Kept` holds the id, the tokens, the row classes, `superseded`, `back`, the digests and the last use; `Donor`, `HostDonor` and `Boundary` derive from it and keep their own fields, so every use reads the same member by the same name.
+- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
+- **Gotchas:** none.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table

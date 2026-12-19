@@ -1279,22 +1279,25 @@ private:
     }
     // Defined below, out of the class.
     bool grow_host();
-    // A finished or paused request kept for its cache: the tokens its history holds, how they were computed, the sequence holding them and the blocks it has reserved.
-    // Shared full blocks are immutable, so a fork of it is safe while it lives; its partial last block, which no fork shares, goes on only in the request that paused, taking it back whole.
-    struct Donor {
-        uint64_t id = 0;   // which paused request may take it back (Request::donor_)
+    // What a device donor, a host donor and a boundary each record: its id, the tokens and row classes below it, its standing and its last use.
+    struct Kept {
+        uint64_t id = 0;   // a donor's is which paused request may take it back (Request::donor_)
         HeldTokens tokens;
         std::vector<RowClass> classes;
+        bool superseded = false;   // a job's donor holds what its conversation's next turn needs, so this is kept only while room allows, as a regenerate's; a boundary's, a cut having orphaned it
+        bool back = false;         // its conversation came back: the request it holds, or the one a job read the reply of, forked a history a tier kept
+        mutable std::vector<std::string> digests;   // its whole blocks' digests, once asked for (digests_of)
+        std::filesystem::file_time_type used = std::filesystem::file_time_type::clock::now();   // its last use: parked, made, renewed, forked or promoted, which a host donor's or boundary's file keeps
+    };
+    // A finished or paused request kept for its cache: the tokens its history holds, how they were computed, the sequence holding them and the blocks it has reserved.
+    // Shared full blocks are immutable, so a fork of it is safe while it lives; its partial last block, which no fork shares, goes on only in the request that paused, taking it back whole.
+    struct Donor : Kept {
         infer::Sequence seq;
         uint64_t on_host = 0;         // the host donor holding the same history, which it was promoted from
         const Request* promoted_for = nullptr;   // the request its promotion was for, the one that may take or fork it while its copies land
-        bool superseded = false;      // a job's donor holds what its conversation's next turn needs, so this one is kept only while room allows, as a regenerate's
-        bool back = false;            // its conversation came back: the request it holds, or the one a job read the reply of, forked a history a tier kept
         bool own = false;             // a paused request's own (Cache::park with `least`), or promoted from its own copy inside a block (HostDonor::own)
         size_t keep = std::numeric_limits<size_t>::max();   // what its next turn's ids share with it, past which nothing is copied or written (trim)
-        mutable std::vector<std::string> digests;   // as HostDonor::digests, of what its cache holds
         std::vector<ImageTail> tails;               // its images' last rows (Request::tails_)
-        std::filesystem::file_time_type used = std::filesystem::file_time_type::clock::now();   // its last use: parked, forked or promoted
     };
     // Defined below, out of the class.
     size_t own_donor(const Request& r) const;
@@ -1309,32 +1312,18 @@ private:
     size_t shareable(const Request& r, const std::vector<uint32_t>& t, const std::vector<RowClass>& classes, const infer::Sequence& seq) const;
     size_t shareable(const Request& r, const std::vector<uint32_t>& t, const std::vector<RowClass>& classes, size_t held, std::optional<size_t> kept) const;
     // A donor the device tier evicted, its history in host memory (Model::save_host): the tokens and row classes it holds, which a request matches as it matches a device donor.
-    struct HostDonor {
-        uint64_t id = 0;
-        HeldTokens tokens;
-        std::vector<RowClass> classes;
+    struct HostDonor : Kept {
         infer::HostHistory history;
-        bool superseded = false;   // as Donor::superseded
-        bool back = false;         // as Donor::back
         bool own = false;          // a paused request's own copy ending inside a block (tail_length), which only that request takes back, whole
         uint64_t disk = 0;         // the file that makes the same history whole on disk (DiskTier::on_disk), 0 while part of it is not there
-        mutable std::vector<std::string> digests;   // its whole blocks' digests, once asked for (digests_of)
         bool from_disk = false;    // read back from disk, so a promotion of it completes a restore from disk
         std::vector<ImageTail> tails;   // as Donor::tails, counted in host_held_
-        std::filesystem::file_time_type used = std::filesystem::file_time_type::clock::now();   // its last use: made, renewed or promoted, which its file keeps
     };
     // A message boundary (docs/SPECULATIVE.md, section 2, Host tier): a job's donor's state alone (Model::save_host without blocks), at its checkpoint where the next user message starts, with the tokens and row classes below it.
     // A request that edits or regenerates that message forks it with the blocks of a history holding the same rows, a donor or a host donor of the same conversation (Model::fork with a state).
-    struct Boundary {
-        uint64_t id = 0;
-        HeldTokens tokens;
-        std::vector<RowClass> classes;
+    struct Boundary : Kept {
         infer::HostHistory state;
         uint64_t disk = 0;         // as HostDonor::disk
-        mutable std::vector<std::string> digests;   // as HostDonor::digests
-        std::filesystem::file_time_type used = std::filesystem::file_time_type::clock::now();   // as HostDonor::used
-        bool back = false;         // as HostDonor::back, the conversation's whose state it is
-        bool superseded = false;   // as HostDonor::superseded, a cut having orphaned it
         bool tail = false;         // a prompt's tail rather than a message's start (Request::boundary_tail_): it loses nothing by going until a request forks it
     };
     // Defined below, out of the class.

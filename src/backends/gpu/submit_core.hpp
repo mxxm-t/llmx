@@ -1,0 +1,856 @@
+#pragma once
+// GpuBackend's submission engine, bodies of the members the class declares: tickets, waits, work beside the stream, kernel arguments, launch failures, held operations, runs and pacing; backend_core.hpp includes it after the class.
+
+namespace backend {
+namespace {
+
+template <class Api>
+inline Ticket GpuBackend<Api>::submit() {
+    raise_failed();
+    pass_.outgrown.clear();   // to the graves under the ticket recorded next, the submission's last
+    const Ticket t = record();
+    pass_.used = 0;
+    next_upload_ = 0;
+    for (Upload& u : uploads_) u.at = nullptr;
+    return t;
+}
+
+template <class Api>
+inline Ticket GpuBackend<Api>::record() {
+    flush();
+    // The event is recorded before the ticket is handed out, so a waiter on another thread never reads a slot not yet recorded for it.
+    const Ticket t = tickets_.last() + 1;
+    const size_t i = t % kEvents;
+    if (t > kEvents) {
+        wait(t - kEvents);
+        // A thread still in wait() on the slot would synchronise on the ticket recorded next, behind work that may need it (the expert ring's reader), so the slot is closed and its waiters, on an event already done, leave first.
+        slot_ticket_[i].store(0, std::memory_order_seq_cst);
+        while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
+    }
+    if (!started_) start();
+    fold(t);
+    Api::check(Api::event_record(events_[i], stream_), "event_record");
+    packets_ += 2;   // with its start
+    beside_slot_[i] = false;
+    ring_seq_[i].store(host_ring_->last, std::memory_order_relaxed);
+    slot_ticket_[i].store(t, std::memory_order_release);
+    tickets_.take();
+    if (!retired_runs_.empty()) {
+        std::lock_guard<std::mutex> lock(graves_->m);
+        for (void* x : retired_runs_) graves_->held.push_back({t, x, Grave::run, 0});
+        retired_runs_.clear();
+    }
+    compute_last_ = t;
+    graves_->recorded();
+    opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = false;
+    for (Ring* r : {&args_, &stage_}) r->tag(t);
+    return t;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::add_busy(Ticket t, double& sum) {
+    if (beside_slot_[t % kEvents]) return true;
+    float ms = 0;
+    const typename Api::Event from = chained_[t % kEvents] ? events_[(t - 1) % kEvents] : starts_[t % kEvents];
+    if (Api::event_elapsed(&ms, from, events_[t % kEvents]) != Api::kSuccess) return false;
+    sum += ms;
+    return true;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::fold(Ticket t) {
+    if (!reading_ || t < kEvents || t - kEvents + 1 <= read_ || beside_slot_[(t + 1) % kEvents]) return;
+    wait(t - kEvents + 1);
+    add_busy(t - kEvents + 1, folded_ms_);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::start() {
+    const Ticket t = tickets_.last() + 1;
+    chained_[t % kEvents] = !waited_ && t > 1 && !beside_slot_[(t - 1) % kEvents] && !tickets_.settled(t - 1) && !syncing_[(t - 1) % kEvents].load(std::memory_order_acquire) &&
+                            Api::event_query(events_[(t - 1) % kEvents]) == Api::kNotReady;
+    if (!chained_[t % kEvents]) Api::check(Api::event_record(starts_[t % kEvents], stream_), "event_record");
+}
+
+template <class Api>
+inline double GpuBackend<Api>::busy_ms(Ticket a, Ticket b) {
+    if (a > b || b > tickets_.last() || a + kEvents <= tickets_.last()) return -1.0;
+    double sum = 0;
+    for (Ticket t = a + 1; t <= b; ++t)
+        if (!add_busy(t, sum)) return -1.0;
+    return sum;
+}
+
+template <class Api>
+inline double GpuBackend<Api>::device_ms() {
+    sync();
+    const Ticket last = tickets_.last();
+    double ms = 0;
+    if (reading_) ms = folded_ms_ + std::max(0.0, busy_ms(std::max(read_, last >= kEvents ? last - kEvents + 1 : Ticket{0}), last));
+    reading_ = true;
+    read_ = last;
+    folded_ms_ = 0;
+    return ms;
+}
+
+template <class Api>
+inline Backend::HostTimes GpuBackend<Api>::host_times() const {
+    HostTimes t;
+    t.launch_ms = launch_ms_;
+    return t;
+}
+
+template <class Api>
+inline Backend::KernelTimes GpuBackend<Api>::kernel_times() {
+    KernelTimes out;
+    if (!timing_) return out;
+    sync();
+    (void)Api::set_device(dev_.index);
+    std::map<std::string, double> ms;
+    for (size_t i = 0; i < timed_.size(); ++i) {
+        float t = 0, gap = 0;
+        if (Api::event_elapsed(&t, timed_events_[2 * i], timed_events_[2 * i + 1]) != Api::kSuccess) {
+            ++out.unresolved;
+            continue;
+        }
+        ms[std::string(timed_[i].name) + (timed_[i].head ? " head" : "")] += t;
+        out.dispatches += timed_[i].kernel;
+        if (i && Api::event_elapsed(&gap, timed_events_[2 * i - 1], timed_events_[2 * i]) == Api::kSuccess) out.gaps.push_back(std::max(gap, 0.0f));
+    }
+    out.kernels.assign(ms.begin(), ms.end());
+    out.coarse = Api::early_stamps;
+    out.ops = timed_.size();
+    out.untimed = untimed_;
+    untimed_ = 0;
+    timed_.clear();
+    return out;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::wait(Ticket t) noexcept {
+    const bool side = is_beside(t);
+    if (!side && tickets_.settled(t)) return;
+    if (side && t > tickets_.last()) return;
+    std::atomic<uint32_t>& held = syncing_[t % kEvents];
+    held.fetch_add(1, std::memory_order_seq_cst);
+    // A slot holds another ticket only once t retired (record).
+    if (slot_ticket_[t % kEvents].load(std::memory_order_seq_cst) != t) {
+        held.fetch_sub(1, std::memory_order_acq_rel);
+        if (!side) tickets_.retired(t);
+        return;
+    }
+    // A ticket's copies into plain memory end on the host, behind its event (docs/src/backends-gpu.md, Plain host memory).
+    const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
+    const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
+    typename Api::Error e = Api::kSuccess;
+    if (has_ring_.load(std::memory_order_relaxed)) {
+        const auto start = std::chrono::steady_clock::now();
+        while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
+            if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+    } else {
+        e = Api::event_sync(events_[t % kEvents]);
+    }
+    held.fetch_sub(1, std::memory_order_acq_rel);
+    if (e != Api::kSuccess) remember(e, "a submission");
+    (side ? beside_ring_ : host_ring_)->wait(seq);
+    // A beside ticket also covers the main ring's jobs queued before its window, such as a write into a slab it fills.
+    if (side) host_ring_->wait(main_seq);
+    if (!side) tickets_.retired(t);
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::done(Ticket t) noexcept {
+    const bool side = is_beside(t);
+    if (!side && tickets_.settled(t)) return true;
+    if (side && t > tickets_.last()) return true;
+    // A slot submitted over again held an earlier ticket that submit waited for; a slot taken while this reads it only reads as later.
+    if (t + kEvents <= tickets_.last()) {
+        if (!side) tickets_.retired(t);
+        return true;
+    }
+    // HIP holds an event while a thread synchronises on it and a query of it waits that long, so an event some thread waits on reads as not done.
+    if (syncing_[t % kEvents].load(std::memory_order_acquire)) return false;
+    const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
+    const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
+    const typename Api::Error e = Api::event_query(events_[t % kEvents]);
+    if (e == Api::kNotReady) return false;
+    if (e != Api::kSuccess) remember(e, "a submission");
+    if (!(side ? beside_ring_ : host_ring_)->done(seq)) return false;
+    if (side && !host_ring_->done(main_seq)) return false;
+    if (!side) tickets_.retired(t);
+    return true;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::sync() noexcept {
+    if (opened_ || graves_->unrecorded()) {
+        flush_quiet();
+        try { record(); } catch (const std::exception&) {}
+    }
+    wait(compute_last_);
+    wait(beside_last_);
+    host_ring_->drain();
+    beside_ring_->drain();
+    if (ring_) ring_->drain();
+}
+
+template <class Api>
+inline void GpuBackend<Api>::begin_beside() {
+    if (beside_open_) return;
+    flush();
+    Api::check(Api::set_device(dev_.index), "set_device");
+    if (!host_stream_) {
+        Api::check(Api::stream_create(&host_stream_), "stream_create");
+        Api::check(Api::event_create(&fork_, true), "event_create");
+        std::lock_guard<std::mutex> lock(graves_->m);
+        graves_->beside = host_stream_;
+    }
+    Api::check(Api::event_record(fork_, stream_), "event_record");
+    Api::check(Api::stream_wait_event(host_stream_, fork_), "stream_wait_event");
+    beside_open_ = true;
+    beside_opened_ = opened_;
+    beside_asked_ = asked_;
+    beside_main_seq_ = host_ring_->last;
+}
+
+template <class Api>
+inline Ticket GpuBackend<Api>::submit_beside() {
+    if (!beside_open_) return submit();
+    raise_failed();
+    flush();
+    beside_open_ = false;
+    opened_ = beside_opened_;
+    asked_ = beside_asked_;
+    const Ticket t = tickets_.last() + 1;
+    const size_t i = t % kEvents;
+    if (t > kEvents) {
+        wait(t - kEvents);
+        slot_ticket_[i].store(0, std::memory_order_seq_cst);
+        while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
+    }
+    fold(t);
+    Api::check(Api::event_record(events_[i], host_stream_), "event_record");
+    beside_slot_[i] = true;
+    ring_seq_[i].store(beside_ring_->last, std::memory_order_relaxed);
+    main_seq_[i].store(beside_main_seq_, std::memory_order_relaxed);
+    slot_ticket_[i].store(t, std::memory_order_release);
+    tickets_.take();
+    beside_last_ = t;
+    graves_->recorded();
+    // A main submission started before the window took this ticket's start event, so it starts again under the next one.
+    if (started_) start();
+    return t;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::wait_device(Ticket t) {
+    if (!is_beside(t) || done(t)) return;
+    hold_wait_event(events_[t % kEvents]);
+    // Its copies into plain memory end on the beside ring's threads, which the main ring's next jobs wait for.
+    host_ring_->after = std::max(host_ring_->after, ring_seq_[t % kEvents].load(std::memory_order_relaxed));
+}
+
+template <class Api>
+inline void GpuBackend<Api>::raise(Ticket t) {
+    (void)t;
+    raise_failed();
+    ExpertRing::raise(ring_, *this, Api::prefix);
+}
+
+template <class Api>
+inline const void* GpuBackend<Api>::arg(const void* src, size_t bytes) {
+    void* p = args_.take(*this, std::max<size_t>(bytes, 1));
+    std::memcpy(p, src, bytes);
+    return p;
+}
+
+template <class Api>
+inline const void* GpuBackend<Api>::pass_arg(const void* src, size_t bytes) {
+    bytes = std::max<size_t>(bytes, 1);
+    for (const Upload& u : uploads_)
+        if (u.at && u.bytes.size() == bytes && !std::memcmp(u.bytes.data(), src, bytes)) return u.at;
+    // The host copy first: a wrap of the argument ring records a ticket, which leaves the pass values in place.
+    const void* h = arg(src, bytes);
+    const size_t take = (bytes + 255) & ~size_t(255);
+    if (pass_.used + take > pass_.buffer->size()) {
+        // A larger block, its start unused, so the values this submission took before stay where its launches read them, in the old block until the submission ends.
+        const size_t grown = std::max(2 * pass_.buffer->size(), size_add(pass_.used, take));
+        pass_.outgrown.push_back(std::move(pass_.buffer));
+        pass_.buffer = alloc(grown, Memory::device);
+        // The new block's zero fill goes with the pass copies, which a flush under runs issues first, so it cannot land after the copies into it.
+        if (!ops_.empty() && ops_.back().kind == Held::fill && ops_.back().dst == as_gpu<Api>(*pass_.buffer).data()) ops_.back().pass = true;
+    }
+    void* d = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
+    pass_.used += take;
+    // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set; a set that starts a ring slot starts a copy, as CUDA refuses one copy over two pinned blocks.
+    if (pass_.copy < ops_.size() && !args_.starts_slot(h) && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
+        ops_[pass_.copy].bytes = pass_.copied + bytes;
+        pass_.copied += take;
+    } else {
+        hold_copy(d, h, bytes, Api::kToDevice, "upload");
+        const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
+        if (held) ops_.back().pass = true;
+        pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
+        pass_.copied = take;
+    }
+    Upload& u = uploads_[next_upload_++ % kUploads];
+    u.bytes.assign((const uint8_t*)src, (const uint8_t*)src + bytes);
+    u.at = d;
+    return d;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::launch_check(typename Api::Error e, const char* what) {
+    Api::check(e, what);
+    opened_ = true;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::remember(typename Api::Error e, const char* where) noexcept {
+    if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
+    std::lock_guard<std::mutex> lk(failed_mu_);
+    if (failed_.empty()) failed_ = Api::prefix + where + " failed on the device with " + Api::error_name(e);
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::device_failed() noexcept {
+    std::lock_guard<std::mutex> lk(failed_mu_);
+    return !failed_.empty();
+}
+
+template <class Api>
+inline void GpuBackend<Api>::raise_failed() {
+    {
+        std::lock_guard<std::mutex> lk(failed_mu_);
+        if (!failed_.empty()) throw std::runtime_error(failed_);
+    }
+    if (host_load(fault_ + 1)) {
+        if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
+        std::lock_guard<std::mutex> lk(failed_mu_);
+        if (failed_.empty())
+            failed_ = Api::prefix + "a grid barrier on " + ordinal() + " waited past its deadline with its blocks never all resident; another process may share the device's compute units";
+        throw std::runtime_error(failed_);
+    }
+    if (!host_load(fault_)) return;
+    const unsigned f = host_exchange(fault_, 0u);
+    if (f == kSumRefused) throw std::runtime_error(Api::prefix + "a held tensor group sum's launch on " + ordinal() + " was refused; the group's later sums take the conservative path");
+    if (f) throw std::runtime_error(Api::prefix + "a tensor group's sum on " + ordinal() + " gave up waiting for its peers; the group's later sums take the conservative path");
+}
+
+template <class Api>
+inline void GpuBackend<Api>::hold(const Held& op) {
+    materialize();
+    if (op.kind == Held::kernel && op.rule) ++row_launches_[op.rule - 1][op.slot];
+    ops_.push_back(op);
+    opened_ = true;
+    // A whole sum the collective held stays held with the work around it, which the group's flush issues on every member together (held_sums).
+    if (flush_held_) {
+        flush_held_ = false;
+        if (!sum_held_) return flush();
+    }
+    // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
+    // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).
+    if (in_sum_) return;
+    if (ops_.size() >= kFirstChunk && !asked_) {
+        asked_ = true;
+        if (runs_on() || done(compute_last_)) return flush_chunk();
+    }
+    if (ops_.size() >= dev_.profile.dispatch_chunk) flush_chunk();
+}
+
+template <class Api>
+inline void GpuBackend<Api>::flush_chunk() {
+    const bool was = keep_slot_;
+    keep_slot_ = true;
+    try {
+        flush();
+    } catch (...) {
+        keep_slot_ = was;
+        throw;
+    }
+    keep_slot_ = was;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared, bool alone,
+                                     std::pair<gpu_plan::RuleId, uint8_t> rule) {
+    // A held inject goes first, since its hold may flush and empty op_bytes_ under an offset taken before it.
+    materialize();
+    const size_t at = (op_bytes_.size() + 15) & ~size_t(15);
+    size_t size = args.size, slots_at = 0;
+    void* slots[gpu_shape::kSeenSlots];
+    if constexpr (Api::seen_args)
+        if (args.named) {
+            // The slots follow the arguments at a pointer's alignment, as Args::put would lay them out, with the gap left zero by the resize.
+            slots_at = (args.size + 7) & ~size_t(7);
+            size = slots_at + sizeof slots;
+            if (size > Args::kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
+            graves_->seen.name(args.bytes, args.size, slots, gpu_shape::kSeenSlots);
+        }
+    op_bytes_.resize(at + size);
+    std::memcpy(op_bytes_.data() + at, args.bytes, args.size);
+    if (slots_at) std::memcpy(op_bytes_.data() + at + slots_at, slots, sizeof slots);
+    hold({Held::kernel, f, gx, gy, gz, threads, name, at, size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone, false, rule.first, rule.second});
+}
+
+template <class Api>
+inline void GpuBackend<Api>::open_slot(bool to_plain) {
+    // A pending take launches first, so a launch that throws leaves no slot open without its wait.
+    materialize();
+    HostRing<Api>& r = ring();
+    const size_t k = r.next;
+    r.next = (r.next + 1) % kRingSlots;
+    const uint64_t use = ++r.uses[k];
+    r.job = {};
+    r.job.kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
+    r.job.slot = k;
+    r.job.use = use;
+    r.open = true;
+    r.used = 0;
+    hold_wait(to_plain ? r.free_word(k) : r.ready_word(k), to_plain ? use - 1 : use);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::close_slot() {
+    HostRing<Api>& r = ring();
+    if (!r.open) return;
+    // A pending take launches first, so the write below is held once the job is queued (a refused flush settles it, settle_ring).
+    materialize();
+    // The launch may have flushed, which closed the slot.
+    if (!r.open) return;
+    r.open = false;
+    const bool to_plain = r.job.kind == HostJob::to_plain;
+    const size_t k = r.job.slot;
+    const uint64_t use = r.job.use;
+    r.last = r.push(std::move(r.job));
+    hold_write(to_plain ? r.ready_word(k) : r.free_word(k), use);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::ring_copy(bool to_plain, const GpuBuffer<Api>& plain, size_t plain_off, uint8_t* device, size_t bytes) {
+    HostRing<Api>& r = ring();
+    r.check();
+    const HostJob::Kind kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
+    for (size_t done = 0; done < bytes;) {
+        if (r.open && (r.job.kind != kind || r.used == kHostSlotBytes)) close_slot();
+        // A hold may flush, and a flush may close the slot, so the slot is checked again after its wait and the piece joins the job before its copy is held.
+        if (!r.open) {
+            open_slot(to_plain);
+            continue;
+        }
+        const size_t m = std::min(bytes - done, kHostSlotBytes - r.used);
+        uint8_t* const at = r.slot(r.job.slot) + r.used;
+        r.job.pieces.push_back({plain.plain_memory(), plain_off + done, r.used, m});
+        r.used += m;
+        if (to_plain) hold_copy(at, device + done, m, Api::kAnyCopy, "readback");
+        else hold_copy(device + done, at, m, Api::kAnyCopy, "upload");
+        done += m;
+    }
+}
+
+template <class Api>
+inline void GpuBackend<Api>::settle_ring(const std::vector<Held>& ops, size_t from) noexcept {
+    HostRing<Api>& r = ring();
+    const typename Api::Stream s = beside_open_ ? host_stream_ : stream_;
+    try {
+        for (size_t k = from; k < ops.size(); ++k)
+            if (ops[k].kind == Held::write_word) settle_word(r, s, ops[k].dst, ops[k].bytes);
+        if (r.open) {
+            r.open = false;
+            const bool to_plain = r.job.kind == HostJob::to_plain;
+            const size_t k = r.job.slot;
+            const uint64_t use = r.job.use;
+            r.last = r.push(std::move(r.job));
+            settle_word(r, s, to_plain ? r.ready_word(k) : r.free_word(k), use);
+        }
+    } catch (...) {
+        host_ring_->abandon();
+        beside_ring_->abandon();
+    }
+}
+
+template <class Api>
+inline void GpuBackend<Api>::settle_word(HostRing<Api>& r, typename Api::Stream s, void* word, uint64_t use) {
+    size_t k;
+    bool ready;
+    if (!r.slot_of(word, k, ready)) return;
+    if (!ready) Api::check(Api::wait_word(s, r.ready_word(k), use), "wait_word");
+    Api::check(Api::write_word(s, word, use), "write_word");
+}
+
+template <class Api>
+inline void GpuBackend<Api>::flush() {
+    // A slot towards the device closes at every flush, since the device waits for its fill.
+    if (host_ring_ && (!keep_slot_ || ring().job.kind == HostJob::from_plain)) close_slot();
+    if (!group_ || group_flush_ || !held_sums()) return flush_own();
+    // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
+    sum_fence().gate_enter();
+    for (GpuBackend<Api>* b : *group_) b->group_flush_ = true;
+    struct Clear {
+        const std::vector<GpuBackend<Api>*>& g;
+        ~Clear() {
+            for (GpuBackend<Api>* b : g) b->group_flush_ = false;
+            sum_fence().gate_leave();
+        }
+    } clear{*group_};
+    // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
+    const bool group_asked = asked_;
+    std::exception_ptr failed;
+    if (!Api::build_runs_first) {
+        for (GpuBackend<Api>* b : *group_) {
+            if (group_asked && !b->ops_.empty()) b->asked_ = true;
+            try {
+                b->flush_own(b == this);
+            } catch (...) {
+                if (!failed) failed = std::current_exception();
+            }
+        }
+        if (failed) std::rethrow_exception(failed);
+        return;
+    }
+    // Every member builds its runs before any member launches: such a build waits for its device's stream, which a launched part of the sum holds until its peers' parts launch.
+    std::vector<char> ready(group_->size(), 0);
+    for (size_t m = 0; m < group_->size(); ++m) {
+        GpuBackend<Api>* b = (*group_)[m];
+        if (group_asked && !b->ops_.empty()) b->asked_ = true;
+        try {
+            b->ready_own(b == this);
+            ready[m] = 1;
+        } catch (...) {
+            if (!failed) failed = std::current_exception();
+        }
+    }
+    for (size_t m = 0; m < group_->size(); ++m) {
+        try {
+            if (ready[m]) (*group_)[m]->launch_own();
+        } catch (...) {
+            if (!failed) failed = std::current_exception();
+        }
+    }
+    if (failed) std::rethrow_exception(failed);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::flush_quiet() noexcept {
+    try {
+        flush();
+    } catch (...) {
+        if (!group_) return;
+        for (GpuBackend<Api>* b : *group_)
+            if (b->lost_) {
+                b->lost_ = false;
+                host_store(b->fault_, kSumRefused);
+            }
+    }
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::held_sums() const {
+    for (const GpuBackend<Api>* b : *group_)
+        if (b->sum_held_) return true;
+    return false;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::first_launch(const std::vector<Held>& ops) {
+    bool first = false;
+    for (const Held& op : ops)
+        if (op.kind == Held::kernel) first |= issued_.insert(op.f).second;
+    return first;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::widen(size_t rows) {
+    wide_ |= rows > kRunRows;
+    rows_ = true;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::flush_own(bool own) {
+    ready_own(own);
+    launch_own();
+}
+
+template <class Api>
+inline void GpuBackend<Api>::ready_own(bool own) {
+    if (own || (pending_ && pending_->take && pending_->take->whole)) materialize();
+    push_.reset();
+    pass_.copy = SIZE_MAX;
+    if (Api::build_runs_first) {
+        ready_runs_.clear();
+        ready_failed_ = nullptr;
+    }
+    if (!runs_on() || ops_.empty()) return;
+    // Pass copies go first, so they do not cut the runs of the kernels around them; those after the sum move it later.
+    if (sum_held_) sum_end_ += (size_t)std::count_if(ops_.begin() + (std::ptrdiff_t)std::min(sum_end_, ops_.size()), ops_.end(), [](const Held& o) { return o.pass; });
+    std::stable_partition(ops_.begin(), ops_.end(), [](const Held& o) { return o.pass; });
+    if constexpr (Api::kRunGraphs) {
+        if (!Api::build_runs_first) return;
+        try {
+            for (size_t i = 0; i < ops_.size(); ++i) {
+                const size_t end = run_end(ops_, i);
+                if (end - i >= kMinRun) ready_runs_.push_back({i, end, find_run(ops_, i, end, op_bytes_)});
+                if (end > i) i = end - 1;
+            }
+        } catch (...) {
+            ready_failed_ = std::current_exception();
+        }
+    }
+}
+
+template <class Api>
+inline void GpuBackend<Api>::launch_own() {
+    lost_ = false;
+    unsigned* const sum = sum_held_ ? sum_status_ : nullptr;
+    unsigned* const cancel = sum_held_ ? sum_cancel_ : nullptr;
+    const size_t sum_end = sum_held_ ? sum_end_ : 0;
+    sum_held_ = false;
+    if (ops_.empty()) return;
+    std::vector<Held> ops;
+    std::vector<uint8_t> bytes;
+    ops.swap(ops_);
+    bytes.swap(op_bytes_);
+    unsigned* const take = take_status_;
+    take_status_ = nullptr;
+    // The host's time in the launches, also where one throws.
+    struct Timed {
+        double& ms;
+        std::chrono::steady_clock::time_point from;
+        ~Timed() { ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); }
+    } timed_launches{launch_ms_, std::chrono::steady_clock::now()};
+    // A timing backend's stream waits behind its gate word until the host has issued the whole chunk, so a host behind its device shows as idle before the chunk's first op rather than inside one (docs/src/backends-gpu.md).
+    // A chunk holding a kernel's first launch goes out ungated: on gfx1201 the first launch of a kernel that keeps scratch memory never returned while its stream waited behind the gate (docs/src/backends-gpu.md).
+    uint64_t* const gate = timing_ && !first_launch(ops) ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
+    // Where an event recorded behind running work may carry an early time, the flush before this one ends first, so this one's starts are its own; the time the host takes to issue it then shows as idle.
+    if (gate && Api::early_stamps && !timed_.empty()) Api::check(Api::event_sync(timed_event(2 * timed_.size() - 1)), "event_sync");
+    if (gate) gate_fence().gate_enter();
+    size_t i = 0, next_run = 0;
+    try {
+        if (Api::build_runs_first && ready_failed_) std::rethrow_exception(std::exchange(ready_failed_, nullptr));
+        // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
+        Api::check(Api::set_device(dev_.index), "set_device");
+        follow_share();
+        if constexpr (Api::kStreamPackets) pace(true);
+        if (gate) {
+            if (!started_ && !beside_open_) waited_ = true;
+            Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
+        }
+        for (; i < ops.size(); ++i) {
+            const Held& op = ops[i];
+            // A gated stream runs nothing until the chunk is out, so no wait for it comes inside one.
+            if constexpr (Api::kStreamPackets) pace(!gate);
+            // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
+            const bool peer = op.kind == Held::wait_word || op.kind == Held::wait_peer;
+            if (!started_ && !beside_open_ && peer) waited_ = true;
+            if (!started_ && !beside_open_ && !peer && op.kind != Held::wait_event) {
+                start();
+                started_ = true;
+            }
+            // A timing backend times each kernel, so its kernels launch one at a time.
+            if constexpr (Api::kRunGraphs) {
+                ReadyRun r{};
+                if (run_at(ops, bytes, i, next_run, r)) {
+                    packets_ += r.to - r.from;
+                    if (r.exec) {
+                        launch_check(Api::run_launch(r.exec, stream_), op.name);
+                        ++run_launches_;
+                    } else {
+                        for (size_t k = r.from; k < r.to; ++k) launch_one(ops[k], bytes);
+                    }
+                    i = r.to - 1;
+                    continue;
+                }
+            }
+            const bool timed = timing_ && !beside_open_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
+            if (timing_ && !beside_open_ && op.kind <= Held::fill && !timed) ++untimed_;
+            if (timed) Api::check(Api::event_record(timed_event(2 * timed_.size()), stream_), "event_record");
+            if (timed && delay_.count()) std::this_thread::sleep_for(delay_);
+            packets_ += (op.kind == Held::kernel ? 1 : kOpPackets) + (timed ? 2 : 0);
+            if (op.kind == Held::kernel) {
+                launch_one(op, bytes);
+            } else if (op.kind == Held::copy) {
+                launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, beside_open_ ? host_stream_ : stream_), "copy_async");
+            } else if (op.kind == Held::wait_word) {
+                launch_check(Api::wait_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
+            } else if (op.kind == Held::write_word) {
+                launch_check(Api::write_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
+            } else if (op.kind == Held::wait_event) {
+                launch_check(Api::stream_wait_event(stream_, (typename Api::Event)op.dst), op.name);
+            } else if (op.kind == Held::wait_peer) {
+                launch_check(Api::stream_wait_event(beside_open_ ? host_stream_ : stream_, (typename Api::Event)op.dst), op.name);
+            } else if (op.kind == Held::record) {
+                launch_check(Api::event_record((typename Api::Event)op.dst, beside_open_ ? host_stream_ : stream_), op.name);
+            } else {
+                launch_check(Api::zero_async(op.dst, op.bytes, stream_), op.name);
+            }
+            if (timed) {
+                Api::check(Api::event_record(timed_event(2 * timed_.size() + 1), stream_), "event_record");
+                timed_.push_back({op.kind == Held::fill ? "fill" : op.name, op.head, op.kind == Held::kernel});
+            }
+        }
+    } catch (...) {
+        if (host_ring_) settle_ring(ops, i);
+        if (gate) host_store(gate, gated_), gate_fence().gate_leave();
+        if (take) host_store(take, 1u);
+        // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
+        if (sum && i < sum_end) {
+            host_store(sum, 1u);
+            host_store(cancel, 1u);
+            lost_ = true;
+        }
+        throw;
+    }
+    if (gate) host_store(gate, gated_), gate_fence().gate_leave();
+    // The vectors keep their capacity for the next records.
+    ops.clear();
+    bytes.clear();
+    ops_.swap(ops);
+    bytes.swap(op_bytes_);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::pace(bool wait) {
+    if (packets_ - packets_marked_ >= kMarkEvery && mark_next_ - mark_first_ < kMarks) {
+        typename Api::Event& e = marks_[mark_next_ % kMarks];
+        if (!e) Api::check(Api::event_create(&e, false), "event_create");
+        Api::check(Api::event_record(e, stream_), "event_record");
+        mark_at_[mark_next_++ % kMarks] = packets_marked_ = ++packets_;
+    }
+    while (wait && packets_ - packets_done_ > Api::kStreamPackets / 2 && mark_first_ != mark_next_) {
+        Api::check(Api::event_sync(marks_[mark_first_ % kMarks]), "event_sync");
+        packets_done_ = mark_at_[mark_first_++ % kMarks];
+    }
+}
+
+template <class Api>
+inline typename Api::Event GpuBackend<Api>::timed_event(size_t i) {
+    while (timed_events_.size() <= i) {
+        typename Api::Event e{};
+        Api::check(Api::event_create(&e, true), "event_create");
+        timed_events_.push_back(e);
+    }
+    return timed_events_[i];
+}
+
+template <class Api>
+inline typename Api::Stream GpuBackend<Api>::sum_stream(bool copies) {
+    typename Api::Stream& s = copies ? copy_stream_ : beside_stream_;
+    if (!s) {
+        Api::check(Api::set_device(dev_.index), "set_device");
+        Api::check(Api::stream_create(&s), "stream_create");
+    }
+    return s;
+}
+
+
+template <class Api>
+inline size_t GpuBackend<Api>::run_end(const std::vector<Held>& ops, size_t i) {
+    if (ops[i].kind != Held::kernel || ops[i].alone) return i;
+    size_t end = i + 1;
+    while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
+    return end;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::run_at(const std::vector<Held>& ops, const std::vector<uint8_t>& bytes, size_t i, size_t& next, ReadyRun& r) {
+    if (Api::build_runs_first) {
+        if (next >= ready_runs_.size() || ready_runs_[next].from != i) return false;
+        r = ready_runs_[next++];
+        return true;
+    }
+    if (!runs_on()) return false;
+    const size_t end = run_end(ops, i);
+    if (end - i < kMinRun) return false;
+    r = {i, end, find_run(ops, i, end, bytes)};
+    return true;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::launch_one(const Held& op, std::vector<uint8_t>& bytes) {
+    launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
+}
+
+template <class Api>
+inline void* GpuBackend<Api>::find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes) {
+    ++run_calls_;
+    run_key_.clear();
+    auto put = [&](const void* p, size_t n) { run_key_.insert(run_key_.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+    for (size_t i = from; i < to; ++i) {
+        const Held& op = ops[i];
+        const unsigned head[6] = {op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, (unsigned)op.size};
+        put(&op.f, sizeof op.f);
+        put(head, sizeof head);
+        put(bytes.data() + op.at, op.size);
+    }
+    // FNV-1a over 64-bit words, then a mix so both halves depend on every word; the key compare below keeps a lookup exact.
+    uint64_t h = 1469598103934665603ull;
+    size_t k = 0;
+    for (; k + 8 <= run_key_.size(); k += 8) {
+        uint64_t w;
+        std::memcpy(&w, run_key_.data() + k, 8);
+        h = (h ^ w) * 1099511628211ull;
+    }
+    for (; k < run_key_.size(); ++k) h = (h ^ run_key_[k]) * 1099511628211ull;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    auto it = runs_.end();
+    for (auto [a, b] = run_index_.equal_range(h); a != b; ++a)
+        if (a->second->key == run_key_) {
+            it = a->second;
+            break;
+        }
+    if (it == runs_.end()) {
+        // Runs issued one kernel at a time age the execs too, so those a prompt left behind give way to a decode's, which comes back every pass.
+        const auto last = run_seen_.find(h);
+        const auto before = last == run_seen_.end() ? run_seen_before_.find(h) : run_seen_before_.end();
+        const bool seen = last != run_seen_.end() || before != run_seen_before_.end();
+        const size_t away = !seen ? 0 : run_calls_ - (last != run_seen_.end() ? last->second : before->second);
+        if (last != run_seen_.end()) {
+            last->second = run_calls_;
+        } else {
+            if (run_seen_.size() >= kSeen) {
+                run_seen_before_.swap(run_seen_);
+                run_seen_.clear();
+            }
+            run_seen_.emplace(h, run_calls_);
+        }
+        if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) return nullptr;
+    }
+    if (it == runs_.end()) {
+        std::vector<typename Api::RunNode> nodes;
+        for (size_t i = from; i < to; ++i) {
+            const Held& op = ops[i];
+            nodes.push_back({op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, bytes.data() + op.at, op.size});
+        }
+        void* exec = nullptr;
+        // A node's function is found through the calling thread's device, which in a group's flush that readies every member first is another member's until this one launches.
+        if (Api::build_runs_first) Api::check(Api::set_device(dev_.index), "set_device");
+        launch_check(Api::run_build(&exec, nodes.data(), nodes.size()), ops[from].name);
+        runs_.push_front({run_key_, h, exec});
+        run_index_.emplace(h, runs_.begin());
+        ++run_builds_;
+        if (runs_.size() > kRuns) {
+            // The least recently launched exec goes once the work recorded before it is done.
+            const Run& old = runs_.back();
+            for (auto [a, b] = run_index_.equal_range(old.hash); a != b; ++a)
+                if (a->second == std::prev(runs_.end())) {
+                    run_index_.erase(a);
+                    break;
+                }
+            // To the graves at the next ticket: a flush may run under the graves' lock (~GpuBuffer).
+            retired_runs_.push_back(old.exec);
+            runs_.pop_back();
+        }
+        it = runs_.begin();
+    } else if (it != runs_.begin()) {
+        runs_.splice(runs_.begin(), runs_, it);
+    }
+    it->launched = run_calls_;
+    return it->exec;
+}
+
+} // namespace
+} // namespace backend

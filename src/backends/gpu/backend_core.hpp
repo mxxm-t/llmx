@@ -1170,242 +1170,35 @@ public:
 
     // The work launched since the last ticket gets the next one; a slot is reused once its earlier ticket retires, which waits only when kEvents tickets are in flight.
     // A submission from the caller ends its calls' use of the pass values, so the next pass's values take the same places (pass_arg).
-    Ticket submit() override {
-        raise_failed();
-        pass_.outgrown.clear();   // to the graves under the ticket recorded next, the submission's last
-        const Ticket t = record();
-        pass_.used = 0;
-        next_upload_ = 0;
-        for (Upload& u : uploads_) u.at = nullptr;
-        return t;
-    }
+    Ticket submit() override;
     // submit without the failure check, for the paths that cannot throw it to anyone: sync and a collective's wait.
     // Every operation held so far is issued first, so a ticket covers only work on the stream.
-    Ticket record() {
-        flush();
-        // The event is recorded before the ticket is handed out, so a waiter on another thread never reads a slot not yet recorded for it.
-        const Ticket t = tickets_.last() + 1;
-        const size_t i = t % kEvents;
-        if (t > kEvents) {
-            wait(t - kEvents);
-            // A thread still in wait() on the slot would synchronise on the ticket recorded next, behind work that may need it (the expert ring's reader), so the slot is closed and its waiters, on an event already done, leave first.
-            slot_ticket_[i].store(0, std::memory_order_seq_cst);
-            while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
-        }
-        if (!started_) start();
-        fold(t);
-        Api::check(Api::event_record(events_[i], stream_), "event_record");
-        packets_ += 2;   // with its start
-        beside_slot_[i] = false;
-        ring_seq_[i].store(host_ring_->last, std::memory_order_relaxed);
-        slot_ticket_[i].store(t, std::memory_order_release);
-        tickets_.take();
-        if (!retired_runs_.empty()) {
-            std::lock_guard<std::mutex> lock(graves_->m);
-            for (void* x : retired_runs_) graves_->held.push_back({t, x, Grave::run, 0});
-            retired_runs_.clear();
-        }
-        compute_last_ = t;
-        graves_->recorded();
-        opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = false;
-        for (Ring* r : {&args_, &stage_}) r->tag(t);
-        return t;
-    }
+    Ticket record();
     // Ticket t's busy time added to `sum`, none for a ticket of the beside stream; false where its events give no time.
-    bool add_busy(Ticket t, double& sum) {
-        if (beside_slot_[t % kEvents]) return true;
-        float ms = 0;
-        const typename Api::Event from = chained_[t % kEvents] ? events_[(t - 1) % kEvents] : starts_[t % kEvents];
-        if (Api::event_elapsed(&ms, from, events_[t % kEvents]) != Api::kSuccess) return false;
-        sum += ms;
-        return true;
-    }
+    bool add_busy(Ticket t, double& sum);
     // Before ticket t takes its event slot, device_ms's count keeps the busy time of the oldest ticket whose events are still whole, t - kEvents + 1, whose start the slot's end event may be.
-    void fold(Ticket t) {
-        if (!reading_ || t < kEvents || t - kEvents + 1 <= read_ || beside_slot_[(t + 1) % kEvents]) return;
-        wait(t - kEvents + 1);
-        add_busy(t - kEvents + 1, folded_ms_);
-    }
+    void fold(Ticket t);
     // The open submission's start: with no wait before it and its device still running the previous ticket, it starts as that one ends, so that one's event times it (docs/src/backends-gpu.md).
-    void start() {
-        const Ticket t = tickets_.last() + 1;
-        chained_[t % kEvents] = !waited_ && t > 1 && !beside_slot_[(t - 1) % kEvents] && !tickets_.settled(t - 1) && !syncing_[(t - 1) % kEvents].load(std::memory_order_acquire) &&
-                                Api::event_query(events_[(t - 1) % kEvents]) == Api::kNotReady;
-        if (!chained_[t % kEvents]) Api::check(Api::event_record(starts_[t % kEvents], stream_), "event_record");
-    }
-    double busy_ms(Ticket a, Ticket b) override {
-        if (a > b || b > tickets_.last() || a + kEvents <= tickets_.last()) return -1.0;
-        double sum = 0;
-        for (Ticket t = a + 1; t <= b; ++t)
-            if (!add_busy(t, sum)) return -1.0;
-        return sum;
-    }
+    void start();
+    double busy_ms(Ticket a, Ticket b) override;
     // The busy time (busy_ms) of the submissions recorded since the last reading, waiting for them; the first reading starts the count and gives 0.
-    double device_ms() override {
-        sync();
-        const Ticket last = tickets_.last();
-        double ms = 0;
-        if (reading_) ms = folded_ms_ + std::max(0.0, busy_ms(std::max(read_, last >= kEvents ? last - kEvents + 1 : Ticket{0}), last));
-        reading_ = true;
-        read_ = last;
-        folded_ms_ = 0;
-        return ms;
-    }
+    double device_ms() override;
     Ticket last_ticket() const noexcept override { return tickets_.last(); }
-    HostTimes host_times() const override {
-        HostTimes t;
-        t.launch_ms = launch_ms_;
-        return t;
-    }
+    HostTimes host_times() const override;
     // The ops timed since the last reading, the first kTimedOps of them, read after the stream drains.
-    KernelTimes kernel_times() override {
-        KernelTimes out;
-        if (!timing_) return out;
-        sync();
-        (void)Api::set_device(dev_.index);
-        std::map<std::string, double> ms;
-        for (size_t i = 0; i < timed_.size(); ++i) {
-            float t = 0, gap = 0;
-            if (Api::event_elapsed(&t, timed_events_[2 * i], timed_events_[2 * i + 1]) != Api::kSuccess) {
-                ++out.unresolved;
-                continue;
-            }
-            ms[std::string(timed_[i].name) + (timed_[i].head ? " head" : "")] += t;
-            out.dispatches += timed_[i].kernel;
-            if (i && Api::event_elapsed(&gap, timed_events_[2 * i - 1], timed_events_[2 * i]) == Api::kSuccess) out.gaps.push_back(std::max(gap, 0.0f));
-        }
-        out.kernels.assign(ms.begin(), ms.end());
-        out.coarse = Api::early_stamps;
-        out.ops = timed_.size();
-        out.untimed = untimed_;
-        untimed_ = 0;
-        timed_.clear();
-        return out;
-    }
-    void wait(Ticket t) noexcept override {
-        const bool side = is_beside(t);
-        if (!side && tickets_.settled(t)) return;
-        if (side && t > tickets_.last()) return;
-        std::atomic<uint32_t>& held = syncing_[t % kEvents];
-        held.fetch_add(1, std::memory_order_seq_cst);
-        // A slot holds another ticket only once t retired (record).
-        if (slot_ticket_[t % kEvents].load(std::memory_order_seq_cst) != t) {
-            held.fetch_sub(1, std::memory_order_acq_rel);
-            if (!side) tickets_.retired(t);
-            return;
-        }
-        // A ticket's copies into plain memory end on the host, behind its event (docs/src/backends-gpu.md, Plain host memory).
-        const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
-        const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
-        typename Api::Error e = Api::kSuccess;
-        if (has_ring_.load(std::memory_order_relaxed)) {
-            const auto start = std::chrono::steady_clock::now();
-            while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
-                if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
-                else std::this_thread::sleep_for(std::chrono::microseconds(50));
-            }
-        } else {
-            e = Api::event_sync(events_[t % kEvents]);
-        }
-        held.fetch_sub(1, std::memory_order_acq_rel);
-        if (e != Api::kSuccess) remember(e, "a submission");
-        (side ? beside_ring_ : host_ring_)->wait(seq);
-        // A beside ticket also covers the main ring's jobs queued before its window, such as a write into a slab it fills.
-        if (side) host_ring_->wait(main_seq);
-        if (!side) tickets_.retired(t);
-    }
-    bool done(Ticket t) noexcept override {
-        const bool side = is_beside(t);
-        if (!side && tickets_.settled(t)) return true;
-        if (side && t > tickets_.last()) return true;
-        // A slot submitted over again held an earlier ticket that submit waited for; a slot taken while this reads it only reads as later.
-        if (t + kEvents <= tickets_.last()) {
-            if (!side) tickets_.retired(t);
-            return true;
-        }
-        // HIP holds an event while a thread synchronises on it and a query of it waits that long, so an event some thread waits on reads as not done.
-        if (syncing_[t % kEvents].load(std::memory_order_acquire)) return false;
-        const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
-        const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
-        const typename Api::Error e = Api::event_query(events_[t % kEvents]);
-        if (e == Api::kNotReady) return false;
-        if (e != Api::kSuccess) remember(e, "a submission");
-        if (!(side ? beside_ring_ : host_ring_)->done(seq)) return false;
-        if (side && !host_ring_->done(main_seq)) return false;
-        if (!side) tickets_.retired(t);
-        return true;
-    }
-    void sync() noexcept override {
-        if (opened_ || graves_->unrecorded()) {
-            flush_quiet();
-            try { record(); } catch (const std::exception&) {}
-        }
-        wait(compute_last_);
-        wait(beside_last_);
-        host_ring_->drain();
-        beside_ring_->drain();
-        if (ring_) ring_->drain();
-    }
+    KernelTimes kernel_times() override;
+    void wait(Ticket t) noexcept override;
+    bool done(Ticket t) noexcept override;
+    void sync() noexcept override;
     // The device's copies from here to submit_beside run on a stream of their own, after the work already recorded on the main stream (Backend::begin_beside).
-    void begin_beside() override {
-        if (beside_open_) return;
-        flush();
-        Api::check(Api::set_device(dev_.index), "set_device");
-        if (!host_stream_) {
-            Api::check(Api::stream_create(&host_stream_), "stream_create");
-            Api::check(Api::event_create(&fork_, true), "event_create");
-            std::lock_guard<std::mutex> lock(graves_->m);
-            graves_->beside = host_stream_;
-        }
-        Api::check(Api::event_record(fork_, stream_), "event_record");
-        Api::check(Api::stream_wait_event(host_stream_, fork_), "stream_wait_event");
-        beside_open_ = true;
-        beside_opened_ = opened_;
-        beside_asked_ = asked_;
-        beside_main_seq_ = host_ring_->last;
-    }
-    Ticket submit_beside() override {
-        if (!beside_open_) return submit();
-        raise_failed();
-        flush();
-        beside_open_ = false;
-        opened_ = beside_opened_;
-        asked_ = beside_asked_;
-        const Ticket t = tickets_.last() + 1;
-        const size_t i = t % kEvents;
-        if (t > kEvents) {
-            wait(t - kEvents);
-            slot_ticket_[i].store(0, std::memory_order_seq_cst);
-            while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
-        }
-        fold(t);
-        Api::check(Api::event_record(events_[i], host_stream_), "event_record");
-        beside_slot_[i] = true;
-        ring_seq_[i].store(beside_ring_->last, std::memory_order_relaxed);
-        main_seq_[i].store(beside_main_seq_, std::memory_order_relaxed);
-        slot_ticket_[i].store(t, std::memory_order_release);
-        tickets_.take();
-        beside_last_ = t;
-        graves_->recorded();
-        // A main submission started before the window took this ticket's start event, so it starts again under the next one.
-        if (started_) start();
-        return t;
-    }
+    void begin_beside() override;
+    Ticket submit_beside() override;
     bool runs_beside() const override { return true; }
-    void wait_device(Ticket t) override {
-        if (!is_beside(t) || done(t)) return;
-        hold_wait_event(events_[t % kEvents]);
-        // Its copies into plain memory end on the beside ring's threads, which the main ring's next jobs wait for.
-        host_ring_->after = std::max(host_ring_->after, ring_seq_[t % kEvents].load(std::memory_order_relaxed));
-    }
+    void wait_device(Ticket t) override;
     // Whether t is a ticket of the beside stream, whose retirement the ledger's watermark does not speak for.
     bool is_beside(Ticket t) const noexcept { return t && slot_ticket_[t % kEvents].load(std::memory_order_acquire) == t && beside_slot_[t % kEvents]; }
     // Results read in place after wait(t): the first failure the device reported throws, then an expert cache fault.
-    void raise(Ticket t) override {
-        (void)t;
-        raise_failed();
-        ExpertRing::raise(ring_, *this, Api::prefix);
-    }
+    void raise(Ticket t) override;
 
     void read(const Buffer& src_b, size_t off, void* dst, size_t bytes) override {
         const GpuBuffer<Api>& src = as_gpu<Api>(src_b);
@@ -6290,46 +6083,10 @@ private:
         return t;
     }
     // Host values a kernel reads, copied into the argument ring.
-    const void* arg(const void* src, size_t bytes) {
-        void* p = args_.take(*this, std::max<size_t>(bytes, 1));
-        std::memcpy(p, src, bytes);
-        return p;
-    }
+    const void* arg(const void* src, size_t bytes);
     // Values a kernel reads, copied into device memory on the stream and found again by their bytes, so kernels do not read them over PCIe (docs/src/backends-gpu.md).
     // Each pass of the same calls puts them at the same places, so its kernels' arguments repeat and their runs launch again (runs).
-    const void* pass_arg(const void* src, size_t bytes) {
-        bytes = std::max<size_t>(bytes, 1);
-        for (const Upload& u : uploads_)
-            if (u.at && u.bytes.size() == bytes && !std::memcmp(u.bytes.data(), src, bytes)) return u.at;
-        // The host copy first: a wrap of the argument ring records a ticket, which leaves the pass values in place.
-        const void* h = arg(src, bytes);
-        const size_t take = (bytes + 255) & ~size_t(255);
-        if (pass_.used + take > pass_.buffer->size()) {
-            // A larger block, its start unused, so the values this submission took before stay where its launches read them, in the old block until the submission ends.
-            const size_t grown = std::max(2 * pass_.buffer->size(), size_add(pass_.used, take));
-            pass_.outgrown.push_back(std::move(pass_.buffer));
-            pass_.buffer = alloc(grown, Memory::device);
-            // The new block's zero fill goes with the pass copies, which a flush under runs issues first, so it cannot land after the copies into it.
-            if (!ops_.empty() && ops_.back().kind == Held::fill && ops_.back().dst == as_gpu<Api>(*pass_.buffer).data()) ops_.back().pass = true;
-        }
-        void* d = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
-        pass_.used += take;
-        // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set; a set that starts a ring slot starts a copy, as CUDA refuses one copy over two pinned blocks.
-        if (pass_.copy < ops_.size() && !args_.starts_slot(h) && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
-            ops_[pass_.copy].bytes = pass_.copied + bytes;
-            pass_.copied += take;
-        } else {
-            hold_copy(d, h, bytes, Api::kToDevice, "upload");
-            const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
-            if (held) ops_.back().pass = true;
-            pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
-            pass_.copied = take;
-        }
-        Upload& u = uploads_[next_upload_++ % kUploads];
-        u.bytes.assign((const uint8_t*)src, (const uint8_t*)src + bytes);
-        u.at = d;
-        return d;
-    }
+    const void* pass_arg(const void* src, size_t bytes);
     static float* f32(Slice s) { return (float*)as_gpu<Api>(*s.buffer).data() + s.offset; }
     static const float* f32(CSlice s) { return (const float*)as_gpu<Api>(*s.buffer).data() + s.offset; }
     // A weight's scales on the device, null without them (check_weight admits them).
@@ -8342,40 +8099,14 @@ private:
         ++launched_[k];
     }
     // A launch or copy refused as it is enqueued throws at once; the stream is still the caller's.
-    void launch_check(typename Api::Error e, const char* what) {
-        Api::check(e, what);
-        opened_ = true;
-    }
+    void launch_check(typename Api::Error e, const char* what);
     // The first asynchronous failure, kept as the cause every later read or launch throws.
-    void remember(typename Api::Error e, const char* where) noexcept {
-        if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
-        std::lock_guard<std::mutex> lk(failed_mu_);
-        if (failed_.empty()) failed_ = Api::prefix + where + " failed on the device with " + Api::error_name(e);
-    }
+    void remember(typename Api::Error e, const char* where) noexcept;
     // Whether the device reported an asynchronous failure, which a collective's wait cancels its sum for.
-    bool device_failed() noexcept {
-        std::lock_guard<std::mutex> lk(failed_mu_);
-        return !failed_.empty();
-    }
+    bool device_failed() noexcept;
     // A group sum that gave up on this device (fault_[0]) throws once, at the next call that checks; the collective's later sums take the conservative path, so the backend goes on.
     // A grid barrier past its deadline (fault_[1]) fails the backend for good, since its kernel left the barrier counters open.
-    void raise_failed() {
-        {
-            std::lock_guard<std::mutex> lk(failed_mu_);
-            if (!failed_.empty()) throw std::runtime_error(failed_);
-        }
-        if (host_load(fault_ + 1)) {
-            if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
-            std::lock_guard<std::mutex> lk(failed_mu_);
-            if (failed_.empty())
-                failed_ = Api::prefix + "a grid barrier on " + ordinal() + " waited past its deadline with its blocks never all resident; another process may share the device's compute units";
-            throw std::runtime_error(failed_);
-        }
-        if (!host_load(fault_)) return;
-        const unsigned f = host_exchange(fault_, 0u);
-        if (f == kSumRefused) throw std::runtime_error(Api::prefix + "a held tensor group sum's launch on " + ordinal() + " was refused; the group's later sums take the conservative path");
-        if (f) throw std::runtime_error(Api::prefix + "a tensor group's sum on " + ordinal() + " gave up waiting for its peers; the group's later sums take the conservative path");
-    }
+    void raise_failed();
     static constexpr unsigned kSumRefused = 2;   // fault_ where a swallowed flush lost a held sum's launch on this member (flush_quiet); a kernel that gave up stores 1
     // A group sum's kernel, launched without raise_failed: the collective checks every member before it launches any, so no member waits for a peer whose launch threw.
     // A stream `beside` the member's takes the launch at once rather than held with the member's operations.
@@ -8508,58 +8239,12 @@ private:
         gpu_plan::RuleId rule = 0;     // a kernel's row (rule_of), its op times kRuleRows plus the row's place plus one, 0 the family; no part of a run's key
         uint8_t slot = 0;     // the kernel's place among the row's own (gpu_plan::launches)
     };
-    void hold(const Held& op) {
-        materialize();
-        if (op.kind == Held::kernel && op.rule) ++row_launches_[op.rule - 1][op.slot];
-        ops_.push_back(op);
-        opened_ = true;
-        // A whole sum the collective held stays held with the work around it, which the group's flush issues on every member together (held_sums).
-        if (flush_held_) {
-            flush_held_ = false;
-            if (!sum_held_) return flush();
-        }
-        // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
-        // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).
-        if (in_sum_) return;
-        if (ops_.size() >= kFirstChunk && !asked_) {
-            asked_ = true;
-            if (runs_on() || done(compute_last_)) return flush_chunk();
-        }
-        if (ops_.size() >= dev_.profile.dispatch_chunk) flush_chunk();
-    }
+    void hold(const Held& op);
     // A flush to keep the device busy, which leaves the open host ring slot filling so it goes out whole.
-    void flush_chunk() {
-        const bool was = keep_slot_;
-        keep_slot_ = true;
-        try {
-            flush();
-        } catch (...) {
-            keep_slot_ = was;
-            throw;
-        }
-        keep_slot_ = was;
-    }
+    void flush_chunk();
     bool chunk_full() const { return ops_.size() >= dev_.profile.dispatch_chunk; }
     void issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared = 0, bool alone = false,
-               std::pair<gpu_plan::RuleId, uint8_t> rule = {}) {
-        // A held inject goes first, since its hold may flush and empty op_bytes_ under an offset taken before it.
-        materialize();
-        const size_t at = (op_bytes_.size() + 15) & ~size_t(15);
-        size_t size = args.size, slots_at = 0;
-        void* slots[gpu_shape::kSeenSlots];
-        if constexpr (Api::seen_args)
-            if (args.named) {
-                // The slots follow the arguments at a pointer's alignment, as Args::put would lay them out, with the gap left zero by the resize.
-                slots_at = (args.size + 7) & ~size_t(7);
-                size = slots_at + sizeof slots;
-                if (size > Args::kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
-                graves_->seen.name(args.bytes, args.size, slots, gpu_shape::kSeenSlots);
-            }
-        op_bytes_.resize(at + size);
-        std::memcpy(op_bytes_.data() + at, args.bytes, args.size);
-        if (slots_at) std::memcpy(op_bytes_.data() + at + slots_at, slots, sizeof slots);
-        hold({Held::kernel, f, gx, gy, gz, threads, name, at, size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone, false, rule.first, rule.second});
-    }
+               std::pair<gpu_plan::RuleId, uint8_t> rule = {});
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name) { hold({Held::copy, nullptr, 0, 0, 0, 0, name, 0, 0, dst, src, bytes, dir}); }
     void hold_fill(void* dst, size_t bytes) { hold({Held::fill, nullptr, 0, 0, 0, 0, "zero_async", 0, 0, dst, nullptr, bytes, Api::kAnyCopy}); }
@@ -8572,312 +8257,36 @@ private:
     void hold_wait_peer(typename Api::Event event) { hold({Held::wait_peer, nullptr, 0, 0, 0, 0, "wait_peer", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
     void hold_record(typename Api::Event event) { hold({Held::record, nullptr, 0, 0, 0, 0, "record", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
     // The next host ring slot, its use's wait held before the device touches it: the host's copy-out of its last use, or the host's fill of this one.
-    void open_slot(bool to_plain) {
-        // A pending take launches first, so a launch that throws leaves no slot open without its wait.
-        materialize();
-        HostRing<Api>& r = ring();
-        const size_t k = r.next;
-        r.next = (r.next + 1) % kRingSlots;
-        const uint64_t use = ++r.uses[k];
-        r.job = {};
-        r.job.kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
-        r.job.slot = k;
-        r.job.use = use;
-        r.open = true;
-        r.used = 0;
-        hold_wait(to_plain ? r.free_word(k) : r.ready_word(k), to_plain ? use - 1 : use);
-    }
+    void open_slot(bool to_plain);
     // The open slot's job goes to the host before its word is held, so a stream that reaches the word never waits on a job not yet queued.
-    void close_slot() {
-        HostRing<Api>& r = ring();
-        if (!r.open) return;
-        // A pending take launches first, so the write below is held once the job is queued (a refused flush settles it, settle_ring).
-        materialize();
-        // The launch may have flushed, which closed the slot.
-        if (!r.open) return;
-        r.open = false;
-        const bool to_plain = r.job.kind == HostJob::to_plain;
-        const size_t k = r.job.slot;
-        const uint64_t use = r.job.use;
-        r.last = r.push(std::move(r.job));
-        hold_write(to_plain ? r.ready_word(k) : r.free_word(k), use);
-    }
+    void close_slot();
     // A copy between a plain buffer and device-side memory in slot-sized pieces, which the ring's threads copy on the host.
-    void ring_copy(bool to_plain, const GpuBuffer<Api>& plain, size_t plain_off, uint8_t* device, size_t bytes) {
-        HostRing<Api>& r = ring();
-        r.check();
-        const HostJob::Kind kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
-        for (size_t done = 0; done < bytes;) {
-            if (r.open && (r.job.kind != kind || r.used == kHostSlotBytes)) close_slot();
-            // A hold may flush, and a flush may close the slot, so the slot is checked again after its wait and the piece joins the job before its copy is held.
-            if (!r.open) {
-                open_slot(to_plain);
-                continue;
-            }
-            const size_t m = std::min(bytes - done, kHostSlotBytes - r.used);
-            uint8_t* const at = r.slot(r.job.slot) + r.used;
-            r.job.pieces.push_back({plain.plain_memory(), plain_off + done, r.used, m});
-            r.used += m;
-            if (to_plain) hold_copy(at, device + done, m, Api::kAnyCopy, "readback");
-            else hold_copy(device + done, at, m, Api::kAnyCopy, "upload");
-            done += m;
-        }
-    }
+    void ring_copy(bool to_plain, const GpuBuffer<Api>& plain, size_t plain_off, uint8_t* device, size_t bytes);
     // A refused launch drops the held operations after it: the ring words among them, and the open slot's, go to the stream behind what it took, so the ring's jobs end and later copies go on.
-    void settle_ring(const std::vector<Held>& ops, size_t from) noexcept {
-        HostRing<Api>& r = ring();
-        const typename Api::Stream s = beside_open_ ? host_stream_ : stream_;
-        try {
-            for (size_t k = from; k < ops.size(); ++k)
-                if (ops[k].kind == Held::write_word) settle_word(r, s, ops[k].dst, ops[k].bytes);
-            if (r.open) {
-                r.open = false;
-                const bool to_plain = r.job.kind == HostJob::to_plain;
-                const size_t k = r.job.slot;
-                const uint64_t use = r.job.use;
-                r.last = r.push(std::move(r.job));
-                settle_word(r, s, to_plain ? r.ready_word(k) : r.free_word(k), use);
-            }
-        } catch (...) {
-            host_ring_->abandon();
-            beside_ring_->abandon();
-        }
-    }
+    void settle_ring(const std::vector<Held>& ops, size_t from) noexcept;
     // A slot towards the device is free again only after the wait for its fill.
-    void settle_word(HostRing<Api>& r, typename Api::Stream s, void* word, uint64_t use) {
-        size_t k;
-        bool ready;
-        if (!r.slot_of(word, k, ready)) return;
-        if (!ready) Api::check(Api::wait_word(s, r.ready_word(k), use), "wait_word");
-        Api::check(Api::write_word(s, word, use), "write_word");
-    }
+    void settle_word(HostRing<Api>& r, typename Api::Stream s, void* word, uint64_t use);
     // Issues the held operations in order; one HIP refuses throws naming it, and those after it are dropped with it.
     // While some member of a tensor group holds a sum's kernels, a flush of any member issues every member's held operations in member order, so no device waits in a sum on a launch the host still holds.
-    void flush() {
-        // A slot towards the device closes at every flush, since the device waits for its fill.
-        if (host_ring_ && (!keep_slot_ || ring().job.kind == HostJob::from_plain)) close_slot();
-        if (!group_ || group_flush_ || !held_sums()) return flush_own();
-        // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
-        sum_fence().gate_enter();
-        for (GpuBackend<Api>* b : *group_) b->group_flush_ = true;
-        struct Clear {
-            const std::vector<GpuBackend<Api>*>& g;
-            ~Clear() {
-                for (GpuBackend<Api>* b : g) b->group_flush_ = false;
-                sum_fence().gate_leave();
-            }
-        } clear{*group_};
-        // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
-        const bool group_asked = asked_;
-        std::exception_ptr failed;
-        if (!Api::build_runs_first) {
-            for (GpuBackend<Api>* b : *group_) {
-                if (group_asked && !b->ops_.empty()) b->asked_ = true;
-                try {
-                    b->flush_own(b == this);
-                } catch (...) {
-                    if (!failed) failed = std::current_exception();
-                }
-            }
-            if (failed) std::rethrow_exception(failed);
-            return;
-        }
-        // Every member builds its runs before any member launches: such a build waits for its device's stream, which a launched part of the sum holds until its peers' parts launch.
-        std::vector<char> ready(group_->size(), 0);
-        for (size_t m = 0; m < group_->size(); ++m) {
-            GpuBackend<Api>* b = (*group_)[m];
-            if (group_asked && !b->ops_.empty()) b->asked_ = true;
-            try {
-                b->ready_own(b == this);
-                ready[m] = 1;
-            } catch (...) {
-                if (!failed) failed = std::current_exception();
-            }
-        }
-        for (size_t m = 0; m < group_->size(); ++m) {
-            try {
-                if (ready[m]) (*group_)[m]->launch_own();
-            } catch (...) {
-                if (!failed) failed = std::current_exception();
-            }
-        }
-        if (failed) std::rethrow_exception(failed);
-    }
+    void flush();
     // flush for the callers that cannot throw: a member whose held sum's launch failed in it throws once at its next checked call (raise_failed), as a sum that gave up does.
-    void flush_quiet() noexcept {
-        try {
-            flush();
-        } catch (...) {
-            if (!group_) return;
-            for (GpuBackend<Api>* b : *group_)
-                if (b->lost_) {
-                    b->lost_ = false;
-                    host_store(b->fault_, kSumRefused);
-                }
-        }
-    }
-    bool held_sums() const {
-        for (const GpuBackend<Api>* b : *group_)
-            if (b->sum_held_) return true;
-        return false;
-    }
+    void flush_quiet() noexcept;
+    bool held_sums() const;
     // Whether `ops` hold a kernel this backend has not issued before, which notes them all as issued.
-    bool first_launch(const std::vector<Held>& ops) {
-        bool first = false;
-        for (const Held& op : ops)
-            if (op.kind == Held::kernel) first |= issued_.insert(op.f).second;
-        return first;
-    }
+    bool first_launch(const std::vector<Held>& ops);
     // Whether this submission launches its kernels in graph runs: a decode submission of a backend that does not time each kernel.
     bool runs_on() const { return Api::kRunGraphs && !timing_ && !wide(); }
     // A call of more rows than a decode step holds makes the submission a prompt's, which launches no runs.
     static constexpr size_t kRunRows = 8;
-    void widen(size_t rows) {
-        wide_ |= rows > kRunRows;
-        rows_ = true;
-    }
+    void widen(size_t rows);
     // An embedding's ids are several a row where a model keeps streams or hashed heads, so more of them than kRunRows make the submission a prompt's only until a product or step names its rows.
     void gathered(size_t ids) { ids_ |= ids > kRunRows; }
     bool wide() const { return wide_ || (ids_ && !rows_); }
-    void flush_own(bool own = true) {
-        ready_own(own);
-        launch_own();
-    }
+    void flush_own(bool own = true);
     // A peer in the group's flush keeps its pending take for its own next launch, which may fold it (llmx_hc_entry), unless the take is a whole sum, which goes with its peers'.
     // Puts the held operations in launch order, and where runs build first (Api::build_runs_first) finds or builds every run's exec, so no build comes after a launch of the same flush; a build that throws is thrown by launch_own.
-    void ready_own(bool own) {
-        if (own || (pending_ && pending_->take && pending_->take->whole)) materialize();
-        push_.reset();
-        pass_.copy = SIZE_MAX;
-        if (Api::build_runs_first) {
-            ready_runs_.clear();
-            ready_failed_ = nullptr;
-        }
-        if (!runs_on() || ops_.empty()) return;
-        // Pass copies go first, so they do not cut the runs of the kernels around them; those after the sum move it later.
-        if (sum_held_) sum_end_ += (size_t)std::count_if(ops_.begin() + (std::ptrdiff_t)std::min(sum_end_, ops_.size()), ops_.end(), [](const Held& o) { return o.pass; });
-        std::stable_partition(ops_.begin(), ops_.end(), [](const Held& o) { return o.pass; });
-        if constexpr (Api::kRunGraphs) {
-            if (!Api::build_runs_first) return;
-            try {
-                for (size_t i = 0; i < ops_.size(); ++i) {
-                    const size_t end = run_end(ops_, i);
-                    if (end - i >= kMinRun) ready_runs_.push_back({i, end, find_run(ops_, i, end, op_bytes_)});
-                    if (end > i) i = end - 1;
-                }
-            } catch (...) {
-                ready_failed_ = std::current_exception();
-            }
-        }
-    }
-    void launch_own() {
-        lost_ = false;
-        unsigned* const sum = sum_held_ ? sum_status_ : nullptr;
-        unsigned* const cancel = sum_held_ ? sum_cancel_ : nullptr;
-        const size_t sum_end = sum_held_ ? sum_end_ : 0;
-        sum_held_ = false;
-        if (ops_.empty()) return;
-        std::vector<Held> ops;
-        std::vector<uint8_t> bytes;
-        ops.swap(ops_);
-        bytes.swap(op_bytes_);
-        unsigned* const take = take_status_;
-        take_status_ = nullptr;
-        // The host's time in the launches, also where one throws.
-        struct Timed {
-            double& ms;
-            std::chrono::steady_clock::time_point from;
-            ~Timed() { ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); }
-        } timed_launches{launch_ms_, std::chrono::steady_clock::now()};
-        // A timing backend's stream waits behind its gate word until the host has issued the whole chunk, so a host behind its device shows as idle before the chunk's first op rather than inside one (docs/src/backends-gpu.md).
-        // A chunk holding a kernel's first launch goes out ungated: on gfx1201 the first launch of a kernel that keeps scratch memory never returned while its stream waited behind the gate (docs/src/backends-gpu.md).
-        uint64_t* const gate = timing_ && !first_launch(ops) ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
-        // Where an event recorded behind running work may carry an early time, the flush before this one ends first, so this one's starts are its own; the time the host takes to issue it then shows as idle.
-        if (gate && Api::early_stamps && !timed_.empty()) Api::check(Api::event_sync(timed_event(2 * timed_.size() - 1)), "event_sync");
-        if (gate) gate_fence().gate_enter();
-        size_t i = 0, next_run = 0;
-        try {
-            if (Api::build_runs_first && ready_failed_) std::rethrow_exception(std::exchange(ready_failed_, nullptr));
-            // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
-            Api::check(Api::set_device(dev_.index), "set_device");
-            follow_share();
-            if constexpr (Api::kStreamPackets) pace(true);
-            if (gate) {
-                if (!started_ && !beside_open_) waited_ = true;
-                Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
-            }
-            for (; i < ops.size(); ++i) {
-                const Held& op = ops[i];
-                // A gated stream runs nothing until the chunk is out, so no wait for it comes inside one.
-                if constexpr (Api::kStreamPackets) pace(!gate);
-                // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
-                const bool peer = op.kind == Held::wait_word || op.kind == Held::wait_peer;
-                if (!started_ && !beside_open_ && peer) waited_ = true;
-                if (!started_ && !beside_open_ && !peer && op.kind != Held::wait_event) {
-                    start();
-                    started_ = true;
-                }
-                // A timing backend times each kernel, so its kernels launch one at a time.
-                if constexpr (Api::kRunGraphs) {
-                    ReadyRun r{};
-                    if (run_at(ops, bytes, i, next_run, r)) {
-                        packets_ += r.to - r.from;
-                        if (r.exec) {
-                            launch_check(Api::run_launch(r.exec, stream_), op.name);
-                            ++run_launches_;
-                        } else {
-                            for (size_t k = r.from; k < r.to; ++k) launch_one(ops[k], bytes);
-                        }
-                        i = r.to - 1;
-                        continue;
-                    }
-                }
-                const bool timed = timing_ && !beside_open_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
-                if (timing_ && !beside_open_ && op.kind <= Held::fill && !timed) ++untimed_;
-                if (timed) Api::check(Api::event_record(timed_event(2 * timed_.size()), stream_), "event_record");
-                if (timed && delay_.count()) std::this_thread::sleep_for(delay_);
-                packets_ += (op.kind == Held::kernel ? 1 : kOpPackets) + (timed ? 2 : 0);
-                if (op.kind == Held::kernel) {
-                    launch_one(op, bytes);
-                } else if (op.kind == Held::copy) {
-                    launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, beside_open_ ? host_stream_ : stream_), "copy_async");
-                } else if (op.kind == Held::wait_word) {
-                    launch_check(Api::wait_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
-                } else if (op.kind == Held::write_word) {
-                    launch_check(Api::write_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
-                } else if (op.kind == Held::wait_event) {
-                    launch_check(Api::stream_wait_event(stream_, (typename Api::Event)op.dst), op.name);
-                } else if (op.kind == Held::wait_peer) {
-                    launch_check(Api::stream_wait_event(beside_open_ ? host_stream_ : stream_, (typename Api::Event)op.dst), op.name);
-                } else if (op.kind == Held::record) {
-                    launch_check(Api::event_record((typename Api::Event)op.dst, beside_open_ ? host_stream_ : stream_), op.name);
-                } else {
-                    launch_check(Api::zero_async(op.dst, op.bytes, stream_), op.name);
-                }
-                if (timed) {
-                    Api::check(Api::event_record(timed_event(2 * timed_.size() + 1), stream_), "event_record");
-                    timed_.push_back({op.kind == Held::fill ? "fill" : op.name, op.head, op.kind == Held::kernel});
-                }
-            }
-        } catch (...) {
-            if (host_ring_) settle_ring(ops, i);
-            if (gate) host_store(gate, gated_), gate_fence().gate_leave();
-            if (take) host_store(take, 1u);
-            // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
-            if (sum && i < sum_end) {
-                host_store(sum, 1u);
-                host_store(cancel, 1u);
-                lost_ = true;
-            }
-            throw;
-        }
-        if (gate) host_store(gate, gated_), gate_fence().gate_leave();
-        // The vectors keep their capacity for the next records.
-        ops.clear();
-        bytes.clear();
-        ops_.swap(ops);
-        bytes.swap(op_bytes_);
-    }
+    void ready_own(bool own);
+    void launch_own();
     // Packets in flight (docs/src/backends-gpu.md, Packets in flight): the stream's packets are counted as issued, and every kMarkEvery of them an event marks how far the device has come.
     // A kernel is one packet and an event one; a copy, a fill or a word counts as kOpPackets, since the runtime may take several for it.
     static constexpr size_t kMarkEvery = 1024, kMarks = 16, kOpPackets = 4;
@@ -8886,37 +8295,12 @@ private:
     uint64_t packets_ = 0, packets_done_ = 0, packets_marked_ = 0;   // issued, known done by a mark, and at the last mark
     size_t mark_first_ = 0, mark_next_ = 0;   // the oldest mark not known done and the next to record
     // Records a due mark, and with `wait` holds the host while more than half the runtime's ring is in flight, until the oldest marks are done; the device keeps thousands of packets queued throughout.
-    void pace(bool wait) {
-        if (packets_ - packets_marked_ >= kMarkEvery && mark_next_ - mark_first_ < kMarks) {
-            typename Api::Event& e = marks_[mark_next_ % kMarks];
-            if (!e) Api::check(Api::event_create(&e, false), "event_create");
-            Api::check(Api::event_record(e, stream_), "event_record");
-            mark_at_[mark_next_++ % kMarks] = packets_marked_ = ++packets_;
-        }
-        while (wait && packets_ - packets_done_ > Api::kStreamPackets / 2 && mark_first_ != mark_next_) {
-            Api::check(Api::event_sync(marks_[mark_first_ % kMarks]), "event_sync");
-            packets_done_ = mark_at_[mark_first_++ % kMarks];
-        }
-    }
+    void pace(bool wait);
     // A timing backend's i-th timing event of the reading interval, made the first time an interval reaches it and kept for the next.
-    typename Api::Event timed_event(size_t i) {
-        while (timed_events_.size() <= i) {
-            typename Api::Event e{};
-            Api::check(Api::event_create(&e, true), "event_create");
-            timed_events_.push_back(e);
-        }
-        return timed_events_[i];
-    }
+    typename Api::Event timed_event(size_t i);
     // The stream every collective of this backend sends its lanes' sums on (`beside`) or its copies' copies on, made the first time one asks.
     // One of each a backend, however many collectives it joins, keeps a device at four hardware queues with HIP's null stream, one to each compute pipe, since two sums waiting on one pipe can starve each other (docs/src/backends-gpu.md).
-    typename Api::Stream sum_stream(bool copies) {
-        typename Api::Stream& s = copies ? copy_stream_ : beside_stream_;
-        if (!s) {
-            Api::check(Api::set_device(dev_.index), "set_device");
-            Api::check(Api::stream_create(&s), "stream_create");
-        }
-        return s;
-    }
+    typename Api::Stream sum_stream(bool copies);
     // Runs (docs/src/backends-gpu.md, Runs): where a graph's kernel arguments live in device memory (Api::kRunGraphs), kMinRun or more held kernels in a row launch as one graph exec.
     // A run seen once before builds an exec kept among the kRuns last launched; a full cache admits one only if it came back sooner than its least recently launched exec.
     struct Run {
@@ -8943,107 +8327,12 @@ private:
     std::vector<ReadyRun> ready_runs_;
     std::exception_ptr ready_failed_;
     // The end of the run of kernels that may start at ops[i], or i where none does.
-    static size_t run_end(const std::vector<Held>& ops, size_t i) {
-        if (ops[i].kind != Held::kernel || ops[i].alone) return i;
-        size_t end = i + 1;
-        while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
-        return end;
-    }
+    static size_t run_end(const std::vector<Held>& ops, size_t i);
     // The run that starts at ops[i], if one does: readied by ready_own where runs build first, else found or built here, between the launches before it and its own.
-    bool run_at(const std::vector<Held>& ops, const std::vector<uint8_t>& bytes, size_t i, size_t& next, ReadyRun& r) {
-        if (Api::build_runs_first) {
-            if (next >= ready_runs_.size() || ready_runs_[next].from != i) return false;
-            r = ready_runs_[next++];
-            return true;
-        }
-        if (!runs_on()) return false;
-        const size_t end = run_end(ops, i);
-        if (end - i < kMinRun) return false;
-        r = {i, end, find_run(ops, i, end, bytes)};
-        return true;
-    }
-    void launch_one(const Held& op, std::vector<uint8_t>& bytes) {
-        launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
-    }
+    bool run_at(const std::vector<Held>& ops, const std::vector<uint8_t>& bytes, size_t i, size_t& next, ReadyRun& r);
+    void launch_one(const Held& op, std::vector<uint8_t>& bytes);
     // The exec of the run of ops from `from` to `to`, found or built, or null where its kernels launch one at a time.
-    void* find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes) {
-        ++run_calls_;
-        run_key_.clear();
-        auto put = [&](const void* p, size_t n) { run_key_.insert(run_key_.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
-        for (size_t i = from; i < to; ++i) {
-            const Held& op = ops[i];
-            const unsigned head[6] = {op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, (unsigned)op.size};
-            put(&op.f, sizeof op.f);
-            put(head, sizeof head);
-            put(bytes.data() + op.at, op.size);
-        }
-        // FNV-1a over 64-bit words, then a mix so both halves depend on every word; the key compare below keeps a lookup exact.
-        uint64_t h = 1469598103934665603ull;
-        size_t k = 0;
-        for (; k + 8 <= run_key_.size(); k += 8) {
-            uint64_t w;
-            std::memcpy(&w, run_key_.data() + k, 8);
-            h = (h ^ w) * 1099511628211ull;
-        }
-        for (; k < run_key_.size(); ++k) h = (h ^ run_key_[k]) * 1099511628211ull;
-        h ^= h >> 33;
-        h *= 0xff51afd7ed558ccdull;
-        h ^= h >> 33;
-        auto it = runs_.end();
-        for (auto [a, b] = run_index_.equal_range(h); a != b; ++a)
-            if (a->second->key == run_key_) {
-                it = a->second;
-                break;
-            }
-        if (it == runs_.end()) {
-            // Runs issued one kernel at a time age the execs too, so those a prompt left behind give way to a decode's, which comes back every pass.
-            const auto last = run_seen_.find(h);
-            const auto before = last == run_seen_.end() ? run_seen_before_.find(h) : run_seen_before_.end();
-            const bool seen = last != run_seen_.end() || before != run_seen_before_.end();
-            const size_t away = !seen ? 0 : run_calls_ - (last != run_seen_.end() ? last->second : before->second);
-            if (last != run_seen_.end()) {
-                last->second = run_calls_;
-            } else {
-                if (run_seen_.size() >= kSeen) {
-                    run_seen_before_.swap(run_seen_);
-                    run_seen_.clear();
-                }
-                run_seen_.emplace(h, run_calls_);
-            }
-            if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) return nullptr;
-        }
-        if (it == runs_.end()) {
-            std::vector<typename Api::RunNode> nodes;
-            for (size_t i = from; i < to; ++i) {
-                const Held& op = ops[i];
-                nodes.push_back({op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, bytes.data() + op.at, op.size});
-            }
-            void* exec = nullptr;
-            // A node's function is found through the calling thread's device, which in a group's flush that readies every member first is another member's until this one launches.
-            if (Api::build_runs_first) Api::check(Api::set_device(dev_.index), "set_device");
-            launch_check(Api::run_build(&exec, nodes.data(), nodes.size()), ops[from].name);
-            runs_.push_front({run_key_, h, exec});
-            run_index_.emplace(h, runs_.begin());
-            ++run_builds_;
-            if (runs_.size() > kRuns) {
-                // The least recently launched exec goes once the work recorded before it is done.
-                const Run& old = runs_.back();
-                for (auto [a, b] = run_index_.equal_range(old.hash); a != b; ++a)
-                    if (a->second == std::prev(runs_.end())) {
-                        run_index_.erase(a);
-                        break;
-                    }
-                // To the graves at the next ticket: a flush may run under the graves' lock (~GpuBuffer).
-                retired_runs_.push_back(old.exec);
-                runs_.pop_back();
-            }
-            it = runs_.begin();
-        } else if (it != runs_.begin()) {
-            runs_.splice(runs_.begin(), runs_, it);
-        }
-        it->launched = run_calls_;
-        return it->exec;
-    }
+    void* find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes);
     template <class> friend class GpuCollective;
     template <class> friend class GpuHandoff;
 
@@ -9206,3 +8495,4 @@ void GpuKVStorage<Api>::retire(const BufferPtr&) {}
 } // namespace backend
 
 #include "backends/gpu/collective_core.hpp"
+#include "backends/gpu/submit_core.hpp"

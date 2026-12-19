@@ -260,6 +260,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the merge gates (AGENTS.md, Merge gates) on the head that lands.
 - **Gotchas:** the GPU backends read slots `a + 1` to `b` only, so their bound of `kEvents` or `kBusy` tickets back is exact and unchanged.
 
+### The GPU submission engine's bodies out of the class (2026-12-19, branch refactor/gpu-submit-core on main 40879be86, issue 1359 step 4, the submit engine)
+
+- **Goal:** `GpuBackend` in `gpu/backend_core.hpp` holds the submission engine's declarations, and its bodies are read in a file of their own (structure review issue 1359, finding GPUHOST-4).
+- **Done:** the 41 multi-line bodies of the engine, tickets and waits, busy and kernel times, the work beside the stream, kernel arguments, launch failures, held operations and their flush, the backend's own launches, pacing and runs, move unchanged to `gpu/submit_core.hpp`, which `backend_core.hpp` includes after `collective_core.hpp`; the class keeps their declarations with their comments and default arguments, its data members, nested types and one-line members (`docs/src/backends-gpu.md`).
+  Each body is defined `inline`, as it was in the class, so the compilers make the same inlining choices.
+- **Gates:** a pure move, held to main 40879be86 by its compiled code: built from both trees, the ROCm build's `rocm_backend.cpp.o` (863 functions), `llmx-gpu-core-test` (1293) and `llmx` (5493) and the CUDA build's `cuda_backend.cpp.o` (842) and `llmx-gpu-core-test` (1293) have every function's bytes equal to main's.
+  On a CPU build machine CTest passes 103 of 103 with `server-resume-device` skipped for want of a device, the CPU suite passes with `baseline` skipped for want of its fixture, and `docs` and `dead-code` pass on the tree that lands.
+  Greedy ids of Qwen3-0.6B Q8_0 after a 600-token prompt and a short one, its chat and Qwen3.5-0.8B Q4_K_M's chat, and Qwen3-0.6B's top-20 logits equal main's.
+- **Left:** issue 1359 step 4's op families, after the kernel tables (issue 1351).
+- **Gotchas:** an out-of-class body without `inline` is a different candidate for the inliner, so a pure move keeps the keyword; the return type before the qualified name is outside the class scope, so `host_times` and `kernel_times` return `Backend::HostTimes` and `Backend::KernelTimes`.
+
 ### Mistral 5 Flash (Preview) on the CPU (2026-12-18, branch feat/mistral5-flash on main 17a123622)
 
 - **Goal:** Mistral 5 Flash Preview (mistralai/NemoChonk-Flash-422B-A24B-Preview, 422.1B total, 24.1B active, GGUF architecture `nemochonk`) runs as a second model of the `nemochonk` module ([NEMOCHONK](NEMOCHONK.md), section 9), with no module of its own, and passes the gates of `docs/ADDING-AN-ARCHITECTURE.md` (Gates) for a family member larger than the host.

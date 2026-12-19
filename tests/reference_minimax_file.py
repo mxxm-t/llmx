@@ -104,6 +104,28 @@ class Rows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "took 0"):
             reference.RouteFollower(torch, routes, 4).summary()
 
+    def test_logit_space_follower_orders_by_logit_plus_bias(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch required by the route follower")
+        from array import array
+        import minimax_file_reference as reference
+        # Experts 0 and 1 tie exactly on logit plus bias, 1.0 each, while their sigmoid plus bias lie 0.77 apart; llmx picks 1, the reference 0.
+        logits, bias = torch.tensor([[0.0, 1.0, -3.0]]), torch.tensor([1.0, 0.0, 0.0])
+        routes = {5: (array("I", [1]), array("f", logits.flatten().tolist()), 1, 3)}
+        weights = lambda follower, ids: follower.weigh(torch.sigmoid(logits), torch.tensor([ids]))
+        logit = reference.RouteFollower(torch, routes, 4, scale=2.0, space="logit")
+        out = logit.follow(5, 1, bias, (logits, weights(logit, [0]), torch.tensor([[0]])))
+        self.assertEqual((out[2].tolist(), out[1].tolist()), ([[1]], [[2.0]]))
+        summary = logit.summary()
+        self.assertEqual((summary["followed"], summary["exact_ties"], summary["beyond"], summary["max_score_deviation"]), (1, 1, 0, 0.0))
+        score = reference.RouteFollower(torch, routes, 4, scale=2.0)
+        self.assertEqual(score.follow(5, 1, bias, (logits, weights(score, [0]), torch.tensor([[0]])))[2].tolist(), [[0]])
+        self.assertEqual(score.summary()["beyond"], 1)
+        with self.assertRaisesRegex(ValueError, "a score or a logit"):
+            reference.RouteFollower(torch, routes, 4, space="probability")
+
 
 class PinnedHF(unittest.TestCase):
     @classmethod

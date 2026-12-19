@@ -98,7 +98,7 @@ def settings_of(value):
     return settings
 
 
-def attachments_of(value):
+def attachments_of(value, preserve_photo_history=False):
     if not isinstance(value, list) or len(value) > 8:
         raise ValueError("Attach at most eight files")
     clean, total = [], 0
@@ -128,6 +128,8 @@ def attachments_of(value):
             if size > 8 * 1024 * 1024:
                 raise ValueError("An image may be at most 8 MiB")
             clean.append(dict(name=name, type=mime, data=data))
+            if preserve_photo_history and isinstance(a.get("photo_search"), str) and a["photo_search"]:
+                clean[-1]["photo_search"] = "tools-only"
         total += size
     if total > 10 * 1024 * 1024:
         raise ValueError("Attachments exceed 10 MiB")
@@ -783,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
             for message in payload["messages"]:
                 if not isinstance(message, dict):
                     raise ValueError("Invalid imported message")
-                message["attachments"] = attachments_of(message.get("attachments", []))
+                message["attachments"] = attachments_of(message.get("attachments", []), preserve_photo_history=True)
             return self._json(self.app.store.import_chat(payload), 201)
         bits = path.strip("/").split("/")
         if len(bits) >= 3 and bits[:2] == ["api", "chats"]:
@@ -818,7 +820,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(dict(version=1, chat=snapshot["chat"], messages=snapshot["messages"]), extra={"Content-Disposition": 'attachment; filename="conversation.json"'})
             if len(bits) == 4 and bits[3] == "runs" and method == "POST":
                 body = self._body()
-                if set(body) - {"content", "attachments", "parent_id", "settings", "regenerate"}:
+                if set(body) - {"content", "attachments", "parent_id", "settings", "regenerate", "photo_attachment"}:
                     raise ValueError("Unsupported run field")
                 content = body.get("content", "")
                 if not isinstance(content, str) or len(content) > 1000000:
@@ -830,6 +832,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid parent message")
                 if "regenerate" in body and not isinstance(body["regenerate"], bool):
                     raise ValueError("Invalid regenerate flag")
+                if "photo_attachment" in body and not isinstance(body["photo_attachment"], bool):
+                    raise ValueError("Invalid photo attachment flag")
                 chat = store.chat(cid)
                 settings = settings_of(body.get("settings", chat["settings"]))
                 if temporary:

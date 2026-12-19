@@ -1,5 +1,5 @@
 # llmx's deployment on one Linux machine (README.md): llmx serve, Chat with a login, web and image search and an HTTPS gateway on 127.0.0.1:8443, the only published port.
-# Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own.
+# Start it with up.sh, which generates the keys this file reads from STATE_DIR and picks the profiles: vulkan or rocm for the server, searxng for a SearXNG of its own, photos for reverse image search.
 # Optional settings: LLMX_TAG (the image channel: nightly, or X.Y.Z of a release after 0.3.0), LLMX_DRI (/dev/dri, or one render node), LLMX_MEMORY (32g) and CHAT_MEMORY (1g).
 
 x-service: &service
@@ -75,6 +75,19 @@ services:
     command: [python, -I, -B, /app/deploy/search.py, "${SEARCH_URL:-http://searxng:8080/search}"]
     mem_limit: 128m
 
+  photos:
+    <<: *service
+    profiles: [photos]
+    image: *chat-image
+    user: "10001:10001"
+    networks: [tools, photo-provider]
+    read_only: true
+    cap_drop: [ALL]
+    secrets: [photo-key]
+    command: [python, -E, -s, -B, /app/deploy/photo.py]
+    mem_limit: 256m
+    pids_limit: 32
+
   searxng:
     <<: *service
     profiles: [searxng]
@@ -104,6 +117,7 @@ networks:
   cache: {internal: true}
   internet: {}
   provider: {}
+  photo-provider: {}
 
 volumes:
   chat-data:
@@ -130,4 +144,5 @@ secrets:
   api-key: {file: "${STATE_DIR:?use up.sh}/model-key"}
   chat-login: {file: "${STATE_DIR:?use up.sh}/${CHAT_AUTH_FILE:-owner}"}
   search-key: {file: "${STATE_DIR:?use up.sh}/search-key"}
+  photo-key: {file: "${STATE_DIR:?use up.sh}/photo-key"}
   connections: {file: "${STATE_DIR:?use up.sh}/connections.json"}

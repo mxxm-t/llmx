@@ -47,6 +47,16 @@ class FakeMCP(BaseHTTPRequestHandler):
                     {"name": "update", "annotations": {"readOnlyHint": False}},
                     {"name": "unclassified"},
                 ]}
+            elif type(self).mode == "photos":
+                result = {"tools": [{"name": "search_image", "inputSchema": {"type": "object"}}]}
+            elif type(self).mode == "photo_routes":
+                result = {"tools": [
+                    {"name": "search_image_one", "_meta": {"llmx.chat/photoRecipients": ["First"]}},
+                    {"name": "search_image_pair", "_meta": {"llmx.chat/photoRecipients": ["First", "Second"]}},
+                    {"name": "search_image_private", "_meta": {"llmx.chat/photoRecipients": ["private-value"]}},
+                    {"name": "search_image_empty", "_meta": {"llmx.chat/photoRecipients": [" "]}},
+                    {"name": "search_image_bad", "_meta": {"llmx.chat/photoRecipients": "unsupported"}},
+                ]}
             elif type(self).mode == "invalid_metadata":
                 result = {"tools": [
                     {"name": "bad_schema", "description": "bad schema", "inputSchema": []},
@@ -118,6 +128,23 @@ class ToolRegistryTests(unittest.TestCase):
         with open(self.config, "w", encoding="utf-8") as output:
             json.dump({"servers": [server]}, output)
         return ToolRegistry(self.config)
+
+    def test_photo_search_needs_operator_opt_in(self):
+        with self.assertRaisesRegex(ValueError, "Invalid photo search setting"):
+            self.registry(photo_search="true")
+        FakeMCP.mode = "photos"
+        self.assertNotIn("photo_search", self.registry().list_tools()[0])
+        entry, = self.registry(photo_search=True).list_tools()
+        self.assertTrue(entry["photo_search"])
+        self.assertTrue(entry["approval"])
+
+    def test_recipient_is_from_the_opted_in_service(self):
+        # A choice names the one service that receives the photo; a list of several, a private, blank or malformed one is refused.
+        FakeMCP.mode = "photo_routes"
+        self.assertEqual(self.registry().list_tools(), [])
+        entry, = self.registry(photo_search=True, headers={"X-Test": "private-value"}).list_tools()
+        self.assertEqual(entry["name"], "local__search_image_one")
+        self.assertEqual(entry["photo_provider"], "First")
 
     def test_connection_label_preserves_tool_identity(self):
         self.assertEqual(self.registry().connections()[0]["name"], "local")

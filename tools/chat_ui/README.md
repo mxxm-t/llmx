@@ -610,6 +610,41 @@ calls. This is a conversation-history option, not anonymous inference: the model
 server can retain logs or caches, and manually copying or exporting a conversation
 creates a separate copy. Workspace files remain independent of chat mode.
 
+## Photo search
+
+In a saved chat, open **Chat settings**, enable **Photo search** and choose a provider.
+Attach one new JPEG or PNG up to 8 MiB and ask a question such as "Where can I buy a chair like this?"
+The model decides whether to search: it can search by the photo, then search the web for what the results name, and answer.
+
+The attachment shows who can receive the photo.
+**Yandex Images** is selected initially.
+Choose **Google Lens** to use it instead; each choice sends the photo to its one service.
+Google Lens may return no links.
+
+When the bundled service first asks to send a photo, **Allow once** covers that photo.
+**Allow for this chat** also covers new photos you attach in this conversation for the same provider choice.
+A model that cannot read images is told to call `search_image` for each new photo, so after this choice it may upload each one without asking again.
+**Deny this call** sends nothing.
+Saving settings with the tool off, switching providers, restoring a database or restarting Chat clears the grant.
+Retrying, editing or restoring a draft cannot send an old attachment again.
+Attach a fresh file to search again.
+
+The file stays in the saved chat.
+Before each reply in a chat that holds a searched photo, Chat asks the server's `/v1/tokenize` to count one small image, which a server started without `--mmproj` refuses.
+A model that reads images gets the photo itself and can still call photo search for exact matches and sellers.
+A text-only model gets, in place of the photo, a note that it cannot see it, should call photo search and should treat the results as the evidence about the item.
+The photo is never part of a tool call's arguments or the saved activity, only of the message it was attached to.
+The bundled service strips JPEG application segments and comments or PNG metadata before uploading.
+Visible details remain.
+Custom services may forward the original file.
+Open candidate links to verify the result.
+
+The operator must enable the dedicated photo service on a trusted network and grant the account access.
+Its MCP connection sets `"photo_search": true`.
+The bundled service advertises each choice with its one recipient in `_meta["llmx.chat/photoRecipients"]` for `search_image_yandex` and `search_image_lens`, and Chat refuses a choice that names more than one.
+A custom service can expose `search_image` under its configured label.
+Connections with `"approval": false` run when called without a prompt.
+
 ## Tools
 
 The operator can attach MCP servers over HTTP. Create a private JSON file:

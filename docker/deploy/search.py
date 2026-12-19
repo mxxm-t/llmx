@@ -98,6 +98,17 @@ def search(endpoint, tool, args):
 
 
 class Handler(BaseHTTPRequestHandler):
+    limit = 16384
+    schema = SCHEMA
+    catalog = TOOLS
+
+    def describe(self, name, description):
+        return dict(name=name, description=description, inputSchema=self.schema,
+                    annotations={"readOnlyHint": True, "openWorldHint": True})
+
+    def query(self, tool, args):
+        return search(self.server.endpoint, tool, args)
+
     def log_message(self, *args):
         pass
 
@@ -123,8 +134,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415)
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            if not 0 < n <= 16384:
+            if not 0 < n <= self.limit:
                 return self.send(413)
+        except ValueError:
+            return self.send(400)
+        self.handle_message(n)
+
+    def handle_message(self, n):
+        try:
             rpc = json.loads(self.rfile.read(n))
         except (ValueError, RecursionError):
             return self.send(400)
@@ -138,17 +155,15 @@ class Handler(BaseHTTPRequestHandler):
             msg["result"] = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                              "serverInfo": {"name": "llmx-search", "version": "1"}}
         elif method == "tools/list":
-            msg["result"] = {"tools": [dict(name=name, description=desc, inputSchema=SCHEMA,
-                                       annotations={"readOnlyHint": True, "openWorldHint": True})
-                                       for name, (_, desc) in TOOLS.items()]}
+            msg["result"] = {"tools": [self.describe(name, desc) for name, (_, desc) in self.catalog.items()]}
         elif method == "tools/call":
             params = rpc.get("params")
             if (not isinstance(params, dict) or not isinstance(params.get("name"), str)
-                    or params["name"] not in TOOLS or not isinstance(params.get("arguments"), dict)):
+                    or params["name"] not in self.catalog or not isinstance(params.get("arguments"), dict)):
                 msg["error"] = {"code": -32602, "message": "Invalid tool or arguments"}
             else:
                 try:
-                    data = search(self.server.endpoint, params["name"], params["arguments"])
+                    data = self.query(params["name"], params["arguments"])
                     msg["result"] = {"content": [{"type": "text", "text": json.dumps(data)}]}
                 except (ValueError, OSError, HTTPException, RecursionError):
                     msg["result"] = {"isError": True, "content": [{"type": "text",

@@ -54,7 +54,8 @@ The stack is [compose.yaml](compose.yaml), run as the Compose project `llmx-chat
 | `search` | the search tools `search_web`, `search_images` and `search_videos` that Chat offers the model ([deploy/search.py](deploy/search.py)), from the `chat` image, which holds it | SearXNG |
 | `searxng`, `valkey` | SearXNG and its cache, left out with a third argument | the internet |
 
-Chat asks before each tool call, and a tool is used only after it is turned on in the conversation's settings.
+A tool is used only after it is turned on in the conversation's settings.
+The stack's keyword searches then run without a prompt, and photo search asks once before it sends a photo (Optional photo search, below).
 Search receives the query the model writes, not the conversation, and returns links and snippets; it does not fetch pages.
 [deploy/search.py](deploy/search.py), at `/app/deploy/search.py` in the `chat` image, runs only inside this stack: it reads its key from the Docker secret `/run/secrets/search-key` and listens on port 9100 inside the stack, where Chat reaches it over the internal `tools` network, so it does not start as a bare script on the host.
 
@@ -67,7 +68,8 @@ The script generates each key on the first start, under `$XDG_STATE_HOME/llmx-ch
 | `owner` | the password of Chat's owner account |
 | `model-key` | the key Chat sends to the model server, which admits no other |
 | `search-key` | the key Chat sends to the search tools |
-| `connections.json` | Chat's tool connection, which holds the search key |
+| `photo-key` | the separate key for optional photo search |
+| `connections.json` | Chat's search connections and their keys |
 | `settings.yml` | the settings of the stack's SearXNG, with its own secret |
 | `accounts.json` | a copy of the accounts file, with `--accounts` |
 
@@ -85,8 +87,45 @@ bash up.sh --accounts ~/chat-users.json ~/models/Qwen3-0.6B-Q8_0.gguf
 ```
 
 Give the option on every start.
-The owner keeps the conversations Chat already had, and grant the `search` tool group only to accounts that may send queries out.
+The owner keeps the conversations Chat already had. Grant the `search` tool group only to accounts that may send queries out.
 A changed accounts file restarts Chat, which ends replies in progress.
+
+## Optional photo search
+
+To let users search by example, add the option before the model or account file.
+
+```sh
+bash up.sh --photo-search ~/models/my-model.gguf
+```
+
+This starts a separate service with a separate key, internet access and no published port.
+Grant the `photos` tool group only to members who need it.
+Granting `search` alone only permits text queries.
+Omit the option on the next start to disconnect the photo service and remove its container.
+Turning photo search on or off restarts Chat and ends replies in progress.
+
+In a saved chat, enable **Photo search** in Chat settings.
+Attach one new JPEG or PNG and ask the model to find the item.
+On the first photo search choose **Allow once**, **Allow for this chat** or **Deny this call**.
+The chat grant ends when you disable the tool, switch providers, restore a database or restart Chat.
+Enabled keyword searches run without a prompt in the bundled stack.
+
+The default is **Yandex Images**.
+You can also choose **Google Lens**, which then receives the photo alone.
+Google Lens may return no links, since its page needs a browser that runs JavaScript.
+The adapter strips JPEG application segments and comments and removes PNG metadata before sending the copy.
+This removes EXIF location and orientation tags, so the copy may appear rotated.
+Visible details remain in the image.
+The service uses the provider response without signing in or running JavaScript.
+It shows candidate source links and their provider or explains why the search returned no candidates.
+The service accepts one search every 20 seconds and allows up to 11 seconds a search.
+It pauses a provider for two hours if it refuses the request or requests a CAPTCHA, and a search of a paused provider reports that without sending the photo.
+
+The operator diagnostic, run in the stack's photo service, sends a generated no-entry sign to Yandex Images and reports HTTP status, paths and the number of candidates:
+
+```sh
+docker compose -p llmx-chat exec photos python -B /app/deploy/photo.py --check
+```
 
 ## Stop, start again and upgrade
 
@@ -114,7 +153,8 @@ To remove everything, data included, run `docker compose -p llmx-chat down -v` a
 
 - The gateway's port on `127.0.0.1` is the only one published; to reach it from another machine, forward it over SSH (`ssh -L 8443:localhost:8443 HOST`).
 - Chat needs a sign-in, and the model server and the search tools each need their own generated key, so no service trusts another for being on its network.
-- The model server, Chat, the search tools and Valkey sit on internal networks without a route out; the gateway and SearXNG are the services with network access, and with a third argument the search tools reach your SearXNG instead.
+- Chat, the model server and Valkey have no route to the internet. The gateway and SearXNG have network access. The search service can reach an external SearXNG if you configure one.
+- The optional photo service uses a separate network for outbound requests. It has no published port.
 - No key appears in a command line, in Compose's output or in a log; Compose mounts each as a file.
 - Every container runs with `no-new-privileges`; Chat and the search tools drop all capabilities, and the search tools run as an unprivileged user on a read-only file system.
 - The gateway's certificate comes from a CA it creates, which the script does not add to any trust store.

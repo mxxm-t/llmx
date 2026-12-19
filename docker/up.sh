@@ -4,13 +4,14 @@
 set -euo pipefail
 umask 077
 usage() {
-    echo "Usage: bash up.sh [--build] [--accounts FILE] MODEL.gguf [vulkan:0|rocm:0] [SEARXNG_SEARCH_URL]" >&2
+    echo "Usage: bash up.sh [--build] [--photo-search] [--accounts FILE] MODEL.gguf [vulkan:0|rocm:0] [SEARXNG_SEARCH_URL]" >&2
     exit 2
 }
-accounts= files=(-f compose.yaml) rebuild=
+accounts= files=(-f compose.yaml) rebuild= photos=false
 while [[ ${1:-} == --* ]]; do
     case $1 in
         --build) files+=(-f compose.build.yaml) rebuild=--build; shift ;;
+        --photo-search) photos=true; shift ;;
         --accounts)
             (( $# >= 3 )) || { echo "Supply an accounts file and a model." >&2; exit 2; }
             accounts=$(realpath -e -- "$2")
@@ -64,6 +65,12 @@ if [[ -n $accounts ]]; then
 fi
 random_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 keys=(model-key search-key)
+if [[ $photos == true ]]; then
+    keys+=(photo-key)
+    profiles+=(--profile photos)
+else
+    unused+=(photos)
+fi
 if [[ -z $accounts ]]; then keys+=(owner); fi
 for name in "${keys[@]}"; do
     key=$STATE_DIR/$name
@@ -82,11 +89,19 @@ if [[ -n $accounts ]] && ! cmp -s -- "$accounts" "$STATE_DIR/accounts.json"; the
     install -m 444 -- "$accounts" "$tmp/accounts.json"
     mv -fT "$tmp/accounts.json" "$STATE_DIR/accounts.json"
 fi
-printf '{"servers":[{"name":"search","label":"Search","url":"http://search:9100/mcp","approval":true,"headers":{"Authorization":"Bearer %s"}}]}\n' \
-    "$(cat "$STATE_DIR/search-key")" > "$tmp/connections.json"
+{
+    printf '{"servers":[{"name":"search","label":"Search","url":"http://search:9100/mcp","approval":false,"headers":{"Authorization":"Bearer %s"}}' \
+        "$(cat "$STATE_DIR/search-key")"
+    if [[ $photos == true ]]; then
+        printf ',{"name":"photos","label":"Photos","url":"http://photos:9100/mcp","approval":true,"photo_search":true,"headers":{"Authorization":"Bearer %s"}}' \
+            "$(cat "$STATE_DIR/photo-key")"
+    fi
+    printf ']}\n'
+} > "$tmp/connections.json"
 chmod 444 "$tmp/connections.json"
 if ! cmp -s "$tmp/connections.json" "$STATE_DIR/connections.json"; then
     mv -fT "$tmp/connections.json" "$STATE_DIR/connections.json"
+    changed=true
 fi
 if [[ ! -e $STATE_DIR/settings.yml ]]; then
     cat > "$tmp/settings.yml" <<YAML
@@ -129,11 +144,11 @@ if [[ $project == llmx-chat ]]; then
 fi
 "${compose[@]}" "${profiles[@]}" config --quiet
 # A change of device or search mode leaves the other mode's services, which are no longer in the selected profiles.
-"${compose[@]}" --profile vulkan --profile rocm --profile searxng rm -fs "${unused[@]}"
+"${compose[@]}" --profile vulkan --profile rocm --profile searxng --profile photos rm -fs "${unused[@]}"
 # A cached older image of the same tag may lack files the stack runs, so a start pulls first; a build from a checkout needs no pull.
 [[ -n $rebuild ]] || "${compose[@]}" "${profiles[@]}" pull --quiet
 if [[ $changed == true ]] && [[ -n $("${compose[@]}" "${profiles[@]}" ps -q chat) ]]; then
-    # Renew the bind mount even when only the contents of the account file changed.
+    # Renew file mounts when accounts or tool connections change.
     "${compose[@]}" "${profiles[@]}" up -d ${rebuild:+"$rebuild"} --no-deps --force-recreate chat
 fi
 "${compose[@]}" "${profiles[@]}" up -d ${rebuild:+"$rebuild"}

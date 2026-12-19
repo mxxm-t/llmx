@@ -35,11 +35,13 @@ class StepGate(threading.Event):
 class BrowserUpstream(FakeUpstream):
     models = [{"id": "qwen3-local", "context_length": 8192}]
     thinking = False
+    sees_images = True
 
     def do_POST(self):
         if self.path == "/v1/tokenize":
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             refused = any("Reject image test" in str(m.get("content")) for m in payload.get("messages", []))
+            refused = refused or not type(self).sees_images and "image_url" in str(payload)
             effort = payload.get("reasoning_effort")
             tokens = [1, {"low": 2, "medium": 3}.get(effort, 4)] if type(self).thinking else [1]
             data = json.dumps({"error": {"message": "can only concatenate str (not list) to str"}} if refused else {"tokens": tokens, "count": len(tokens)}).encode()
@@ -335,6 +337,45 @@ class BrowserTests(unittest.TestCase):
                      text_event(survey + "A tide window opens again at dusk.")]
             self.run_focused_browser(node, chrome, root, "message-find", ("--message-find-only",), [reply],
                                      node_options=("--require", str(delay_page_list)))
+
+    def test_attachment_photo_search(self):
+        class PhotoTools(FakeTools):
+            def list_tools(self, discover=True):
+                tools = [dict(name="photos__search_image_" + method, photo_search=True, photo_provider=label,
+                              approval=True, server="photos", description="Find similar", inputSchema={"type": "object"})
+                         for method, label in (("yandex", "Yandex Images"), ("lens", "Google Lens"))]
+                tools.append(dict(name="web__search_web", approval=False, server="web",
+                                  description="Search the web", inputSchema={"type": "object"}))
+                return tools
+
+            def call_tool(self, name, arguments, cancel_event=None):
+                ordinary = super().call_tool(name, arguments, cancel_event)
+                if name == "web__search_web":
+                    return ordinary
+                result = {"provider": "Yandex Images",
+                          "results": [{"title": "Visual candidate", "url": "https://candidate.test/sign"}]}
+                if name.endswith("_lens"):
+                    result = {"warning": "Google Lens did not return results.", "results": []}
+                return {"content": [{"type": "text", "text": json.dumps(result)}]}
+
+        node, chrome = self.browser_executables()
+        provider = PhotoTools()
+        BrowserUpstream.sees_images = False
+        self.addCleanup(setattr, BrowserUpstream, "sees_images", True)
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_focused_browser(node, chrome, Path(directory), "photo-search", ("--photo-search-only",),
+                                     [[tool_event(name="search_image", arguments="{}")],
+                                      [tool_event(name="web__search_web", arguments='{"text":"chair source"}')],
+                                      [text_event("Photo and web lookup finished.")],
+                                      [tool_event(name="search_image", arguments="{}")], [text_event("Lens attempted.")],
+                                      [text_event("No photo search requested.")],
+                                      [text_event("Retry finished.")], [text_event("Edit kept the photo local.")],
+                                      [text_event("Restored file stayed local.")]], tools=provider)
+        self.assertEqual([name for name, _ in provider.calls],
+                         ["photos__search_image_yandex", "web__search_web", "photos__search_image_lens"])
+        self.assertTrue(all(call["image"].startswith("data:image/png;base64,")
+                            for name, call in provider.calls if name.startswith("photos__")))
+        self.assertNotIn("base64", str(BrowserUpstream.requests))
 
     def test_image_search_tool_results(self):
         node, chrome = self.browser_executables()

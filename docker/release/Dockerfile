@@ -67,7 +67,7 @@ CMD ["--help"]
 FROM python:3.12-slim AS chat
 COPY tools/chat_ui /app/chat_ui
 COPY tools/health_dashboard /app/health_dashboard
-COPY docker/deploy/search.py /app/deploy/search.py
+COPY docker/deploy/search.py docker/deploy/photo.py /app/deploy/
 RUN useradd --system --uid 10001 --user-group --home-dir /data --no-create-home llmx     && mkdir -p /data /app/chat_ui/.pdf-reader     && chown llmx:llmx /data /app/chat_ui/.pdf-reader
 USER llmx
 VOLUME /data

@@ -6,3 +6,4 @@ x-build: &build
 services:
   chat: *build
   search: *build
+  photos: *build

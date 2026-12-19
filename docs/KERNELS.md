@@ -320,7 +320,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_rms_norm_row64_twin16`<br>`llmx_rms_norm_row64_twin8` | one 64-thread block a row | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, values a row up to 8192 | exact | all |
+| `llmx_rms_norm_row64_twin16`<br>`llmx_rms_norm_row64_twin8`<br>`llmx_rms_norm_row64_twin16_major`<br>`llmx_rms_norm_row64_twin8_major` | one 64-thread block a row | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, values a row up to 8192 | exact | all |
 
 ### Norm clipping of many short heads (`clip_rows`)
 
@@ -577,7 +577,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_twin{16,8}{,_major}` | own | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | all |
 | `llmx_silu_mul_twin{16,8}{,_major}`<br>`llmx_rms_norm_{16,32}_twin{16,8}{,_major}`<br>`llmx_tanh_norm_16_twin{16,8}` | shape | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | all |
-| `llmx_rms_norm_row64_twin{16,8}_major` | shape | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | all |
 
 ### Matrix products
 

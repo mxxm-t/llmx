@@ -147,6 +147,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Multi-request `serve` drafting keeps accurate verify prices and wakes waiting-prompt rests ([server drafts](docs/SERVER.md#drafts)).
 - A model that does not fit whole on a host with no GPU is placed or refused at once instead of after up to 30 s ([place](docs/src/model-place.md)).
 - The CPU's float prompt matmul sums wide rows more precisely, as the reference does ([CPU backend](docs/src/backends-cpu.md)).
+- The [GPU kernel report](docs/src/backends-gpu.md) now counts mapped 64-thread RMS norm launches.
 - A layer split over two ROCm cards on Windows gives the right text; its crossings go through the host there ([ROCm](docs/ROCM.md#windows)).
 - A layer split over two ROCm cards on Windows gives the right text ([ROCm](docs/ROCM.md#windows)).
 - A draft model (`--drafter FILE`) no longer drafts the end token, so under `--ignore-eos` its drafts are kept ([SPECULATIVE](docs/SPECULATIVE.md)).

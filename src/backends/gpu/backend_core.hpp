@@ -7740,7 +7740,7 @@ private:
     };
     // A held norm that writes a twin over at least four rows a compute unit (kFills) in the 64-thread build, a call's width being its values (rms_norm_rows); the held builds are the family's.
     static constexpr gpu_plan::Row kNormRows[] = {
-        {gpu_plan::Pick::norm_row64, {kAnyT, kAnyT, kAnyT}, {kRmsNormRow64Twin16 + 1, kRmsNormRow64Twin8 + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {0, 32 * kThreads}},
+        {gpu_plan::Pick::norm_row64, {kAnyT, kAnyT, kAnyT}, {kRmsNormRow64Twin16 + 1, kRmsNormRow64Twin8 + 1, kRmsNormRow64Twin16Major + 1, kRmsNormRow64Twin8Major + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {0, 32 * kThreads}},
     };
     // A clip's segments of lanes where every head is at most 128 wide, a call's width being the widest head rounded up to a power of two, and its blocks fill every compute unit (kFills).
     static constexpr gpu_plan::Row kClipRows[] = {

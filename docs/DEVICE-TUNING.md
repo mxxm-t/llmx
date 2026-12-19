@@ -1305,6 +1305,55 @@ The Q4_K cooperative-matrix tile (`shaders/matmul_tile_m4.comp`, 2026-12-10, AMD
 Decode reads no tile and stays level. `bench --profile` at pp512 puts the tile at 36 ms (12%) of 292 ms of device time, and the float tall tile at 188 ms (64%): that is the file's Q6_K matrices (every layer's routed expert down projection, the shared expert's down and the output head), which keep the float tile because a Q6_K form of this tile costs 0.0388 logit and 0.00742 NLL in calibration, outside the F16 budget (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
 The tile stages a quarter superblock (64 codes times their sub-block scale as exact f16 integers) a barrier, loads B straight from the f16 copy of X, and fetches the next superblock's words a superblock ahead.
 
+### A matrix prompt attention tile with the split tile's bits on the R9700 (2026-12-19, null result)
+
+The question: can the R9700's exact prompt attention, the split tile's bits that `attention_tile_lanes.comp` gives (every score and value step one correctly rounded f32 fma), run on the matrix unit, so that a matrix build with the same bits could take the default in place of the split tile?
+It cannot, and it would be slower than the split tile even if it could.
+
+Method: a standalone Vulkan probe (local, not in the tree) on one R9700 under the AMD driver 26.12.1 (driverVersion 2.0.424), cooperative-matrix f16 x f16 -> f32 16x16x16, which the driver compiles to `v_wmma_f32_16x16x16_f16` (read from the pipeline's ISA); subgroup 32 and 64 give the same bits.
+Random tiles of 256 outputs, each output compared bit for bit with host references: exact sums in double, rounded as each row says.
+
+**The instruction does not round correctly.**
+
+| Case | Outputs | Equal to the reference |
+|---|---|---|
+| one exact f16 product + C, against `fmaf` | 131072 | 129554 (98.8%); the rest are cancellations |
+| Q as three exact f16 parts times K + C, against `fmaf(q, k, c)` | 393216 | 202678 (51.5%) |
+| 16 products + C: exact sum rounded to nearest even / toward zero / a k-ordered fma chain | 523776 | 261776 (50.0%) / 201564 (38.5%) / 207832 (39.7%) |
+| C = 1 and two terms 2^-24 + 2^-x, x = 25 to 36 (want 1 + 2^-23) | 12 | right for x = 25 and 26, 1.0 from x = 27, also with one product |
+
+An addend below the result's ulp keeps about 3 bits and no sticky bit, so a sum that needs the bits below those comes out rounded the wrong way.
+A rule fitted to that (align every term to the largest, cut each to that many bits below its ulp, add exactly, round to nearest even) explains one product but not a sum, so the order of the hardware's additions is not a single aligned sum either:
+
+| Family | Outputs | Cut toward -inf, 3 bits | Cut toward zero, 3 bits |
+|---|---|---|---|
+| one product + C | 131072 | 129715 (99.0%) | 129537 (98.8%) |
+| three-part Q times K + C | 393216 | 272748 (69.4%) | 221470 (56.3%) |
+| 16 products + C | 523776 | 300769 (57.4%) | 263727 (50.4%) |
+| all three, cut toward -inf at 2 / 3 / 4 bits | 1048064 | 728724 (69.5%) / 703232 (67.1%) / 648909 (61.9%) | |
+
+The split tile's fma chains need every step rounded once and correctly, which no arrangement of these products gives; the bf16 cooperative matrix, whose f32 range would hold small probabilities, is not exposed by this driver, and f16 parts cannot hold them exactly in any case.
+
+**A correctly rounding matrix unit would still be slower.** One WMMA rounds 256 outputs; rates are roundings a second over the whole card, median of 5 runs of 8000 iterations:
+
+| Arm | wave32 ms | wave32 roundings/s | wave64 ms | wave64 roundings/s |
+|---|---|---|---|---|
+| WMMA (W) | 12.15 | 5.52e12 | 5.75 | 5.84e12 |
+| `v_fma_f32` (F) | 11.46 | 1.17e13 | 5.78 | 2.32e13 |
+| `v_fma_mix_f32`, halves read from shared memory (FM) | 11.53 | 1.16e13 | 8.66 | 1.55e13 |
+| W and F in one wave | 23.05 | 8.73e12 | 12.09 | 1.39e13 |
+| W and FM in one wave | 25.06 | 8.04e12 | 14.57 | 1.15e13 |
+| W and F in alternate one-wave workgroups, by workgroup parity | 11.03 | 9.13e12 | 5.55 | 1.51e13 |
+
+In one wave the two kinds take the sum of their times, so the matrix unit does not run beside the fma; waves of the two kinds in alternate workgroups overlap by 6.5% on wave32 in this run (about 4% in an earlier one), half of W plus half of F being 11.80 ms, and the wave64 parity row does not show that the two kinds shared a SIMD, so it is no evidence of overlap.
+
+The wave64 `v_fma_f32` rate is twice the wave32 one, and the probe's `v_fma_mix_f32` arm (64 a loop, two shared-memory reads, 17 VGPRs, no scratch), the instruction the split tile issues, runs at 2.7x the WMMA rate on wave64 and 2.1x on wave32; the split tile itself, `attention_tile_kv16_packed_paired`, uses 223 VGPRs with no scratch.
+A prompt of 512 rows at a depth of 16384 rounds about 263 times a row, head and token (128 fma and 7 adds for the score, 128 fma for P times V): 1.00e12 roundings for Qwen3-0.6B and 2.58e12 for Qwen3-8B, so at the best WMMA rate at least 171 and 442 ms (derived).
+In the model (main 020d2ccf2, `bench -p 512 -n 1 --depth 16384 --profile`, one profiled pass on the same card and driver): the split tile (`attention_tile_kv16_packed_paired`) takes 117.8 of 136.7 ms of device time on Qwen3-0.6B Q8_0 (3935 tok/s timed) and 270.2 of 411.1 ms on Qwen3-8B Q8_0 (1250 tok/s), and `attention_tile_mma` under `--numerics relaxed` 60.7 of 78.2 ms (6853 tok/s) and 149.7 of 284.8 ms (1804 tok/s).
+A matrix build with the split tile's bits would need at least 171 and 442 ms on the matrix unit alone, 1.5x and 1.6x the split tile's time.
+
+So a matrix build with the split tile's bits is closed on the R9700 under Vulkan: the split tile stays the exact default, and `attention_tile_mma` stays the `--numerics relaxed` build of another order (docs/PRECISION.md).
+
 ## Patterns that failed, to 2026-11-23
 
 Each line is the arm, the reason as read at the time, and its numbers; "implementation" marks a loss later reversed by another build of the idea.

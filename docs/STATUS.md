@@ -140,6 +140,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The Vulkan device open in its own place (2026-12-19, branch refactor/vulkan-device-open on main 020d2ccf2, issue 1359 split 6)
+- **Goal:** structure review issue 1359, VULKAN-3: the 408 lines of `VulkanBackend`'s constructor that open the device, and the queue plan's probe and table, out of `vulkan_backend.cpp`, as a pure move.
+- **Done:** `Device::open`, declared in `src/backends/vulkan/vulkan_device.hpp`, takes the constructor's device open as it was, with the forced plan as a parameter, and the constructor calls it, then makes its own pools, rings and timelines.
+  The new `src/backends/vulkan/vulkan_queue.hpp` holds the queue plan's types and rule from `vulkan_device.hpp` and `QueueProbe`, `queue_plans` and `plan_queue` from `vulkan_backend.cpp`, byte for byte, then the definition of `Device::open`, which reads the kernel table (docs/src/backends-vulkan.md says why it is defined there).
+  Two locals of the body, `families` and `props`, are renamed `family_total` and `matrix_props`, since a member function's locals of those names would hide `Device`'s members; no other text changes.
+- **Left:** gates: the Vulkan build, CTest on an MI50, the suite on a Vulkan device, Qwen3-0.6B byte identity against main on the CPU and Vulkan, SPIR-V and `--isa` equal to main, docs and dead-code, the Radeon VII check.
+- **Gotchas:** `vulkan_kernels.hpp` includes `vulkan_device.hpp`, so nothing in `vulkan_device.hpp` can call the kernel table or the probe.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

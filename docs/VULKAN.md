@@ -76,7 +76,7 @@ there.
 
 ## Queue plan
 
-The device open in `src/backends/vulkan/vulkan_backend.cpp` (`plan_queue`) is the one owner of a device's queue plan (`QueuePlan` in `vulkan_device.hpp`): the family its one queue comes from and the barrier form.
+The device open in `src/backends/vulkan/vulkan_queue.hpp` (`Device::open`, `plan_queue`) is the one owner of a device's queue plan (`QueuePlan`): the family its one queue comes from and the barrier form.
 The candidates (`queue_candidates`) are today's family, the first compute family without graphics, else the first compute family, then the first compute family with graphics if it is another; each takes both barrier forms.
 The full barrier orders compute and transfer writes before compute and transfer accesses at every op; the matched form records a barrier only where one is owed, from the stages used since the last one to the next command's stages (`VulkanBackend::settle`), and before a command buffer ends and before the collective's ownership barriers it records one only if one is owed, from the stages used since the last one to compute and transfer (`VulkanBackend::settle_all`).
 

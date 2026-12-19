@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import hashlib
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,7 @@ import search
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/chat_ui"))
+import tools as chat_tools
 from tools import ToolRegistry
 
 
@@ -85,6 +88,95 @@ def serve(handler):
             worker.join()
 
 
+class Browser(BaseHTTPRequestHandler):
+    """A stand-in for the browser service's DevTools endpoint: one page whose scripts the test answers."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.hosts.append(self.headers.get("Host"))
+        if self.headers.get("Host") != "localhost":
+            self.send_response(500)
+            self.end_headers()
+            return
+        if self.path == "/json/version":
+            body = json.dumps({"webSocketDebuggerUrl": "ws://localhost/devtools/browser/fixture"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC11B65"
+        accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
+        self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                         f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+        self.wfile.write(b"\x89\x00")
+        while True:
+            head = self.rfile.read(2)
+            if len(head) < 2:
+                return
+            size = head[1] & 127
+            if size >= 126:
+                size = int.from_bytes(self.rfile.read(2 if size == 126 else 8), "big")
+            mask = self.rfile.read(4)
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(size)))
+            if head[0] & 15 == 10:
+                self.server.pongs += 1
+                continue
+            message = json.loads(data)
+            self.server.methods.append(message["method"])
+            reply = json.dumps(dict(id=message["id"], result=self.answer(message))).encode()
+            # An event before the reply, which the client skips, and the reply in two fragments.
+            event = json.dumps({"method": "Page.frameNavigated", "params": {}}).encode()
+            self.wfile.write(b"\x81" + bytes([len(event)]) + event)
+            half = len(reply) // 2
+            for opcode, part in ((0x01, reply[:half]), (0x80, reply[half:])):
+                self.wfile.write(bytes([opcode]) + bytes([126]) + len(part).to_bytes(2, "big") + part)
+
+    def answer(self, message):
+        page, params = self.server.page, message["params"]
+        if message["method"] == "Target.createTarget":
+            return {"targetId": "tab"}
+        if message["method"] == "Target.attachToTarget":
+            return {"sessionId": "session"}
+        if message["method"] == "Page.navigate":
+            page["url"] = page["start"]
+            return {}
+        if message["method"] != "Runtime.evaluate":
+            return {}
+        script = params["expression"]
+        if script.startswith("document.readyState") or script == "location.href":
+            value = page["url"]
+        elif script.startswith("window.scrollBy"):
+            page["url"], value = page.get("late", page["url"]), None
+            page["scrolls"] = page.get("scrolls", 0) + 1
+        elif script == photo.DECLINE:
+            value = page.pop("consent", False)
+            if value:
+                page["url"] = "https://www.google.com/imghp?hl=en"
+        elif script.startswith(photo.UPLOAD.split("%s")[0]):
+            file = json.loads(script[len(photo.UPLOAD.split("%s")[0]):-1])
+            page["uploads"].append((file["type"], file["name"], base64.b64decode(file["data"]), file["action"]))
+            page["url"] = page["after"]
+            value = True
+        elif script == photo.LINKS:
+            time.sleep(page.get("slow", 0))
+            value = page["links"]
+        else:
+            value = None
+        return {"result": {"value": value}}
+
+
+@contextlib.contextmanager
+def browser(**page):
+    with serve(Browser) as (server, url):
+        server.hosts, server.methods, server.pongs = [], [], 0
+        server.page = dict(dict(start="https://www.google.com/imghp?hl=en", after="https://www.google.com/search?vsrid=x",
+                                links=[], uploads=[]), **page)
+        yield server, url
+
+
 def chunk(kind, data=b""):
     return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
 
@@ -111,8 +203,6 @@ class PhotoTests(unittest.TestCase):
         page = ('<div data-state="bad json"></div><div data-state="' + escape(json.dumps(state), quote=True) +
                 '"></div><a href="https://unrelated.test/"><img></a>').encode()
         upload = json.dumps({"url": "//avatars.mds.yandex.net/get-images-cbir/123/abc/preview"}).encode()
-        yandex = photo.PROVIDERS[0]
-
         def reply(content, mime):
             response = mock.Mock(status=200)
             response.headers.get_content_type.return_value = mime
@@ -123,7 +213,7 @@ class PhotoTests(unittest.TestCase):
             with mock.patch.object(photo, "HTTPSConnection") as connection:
                 client = connection.return_value
                 client.getresponse.side_effect = [first] + ([second] if second else [])
-                result = photo.request_matches(yandex, "image/png", b"fixture", time.monotonic() + 2)
+                result = photo.yandex_matches("image/png", b"fixture", time.monotonic() + 2)
                 return result, client.request.call_args_list, connection.call_args_list
 
         (status, rows), calls, hosts = request(reply(upload, "application/json"), reply(page, "text/html"))
@@ -205,58 +295,129 @@ class PhotoTests(unittest.TestCase):
     def test_synthetic_check(self):
         image = photo.synthetic_png()
         self.assertEqual(photo.clean_png(image), image)
-        with mock.patch.object(photo, "request_matches", return_value=("Candidates found.", [{"title": "Fixture"}])) as send:
+        with mock.patch.object(photo, "yandex_matches", return_value=("Candidates found.", [{"title": "Fixture"}])) as send:
             result = photo.check()
         self.assertEqual(result["rows"], 1)
         self.assertEqual(result["provider"], "Yandex Images")
         send.assert_called_once()
-        self.assertEqual(send.call_args.args[:3], (photo.PROVIDERS[0], "image/png", image))
+        self.assertEqual(send.call_args.args[:2], ("image/png", image))
 
-    def test_each_tool_sends_to_its_provider_alone(self):
+    def test_lens_falls_back_to_yandex_only_after_it_fails(self):
         image = photo.synthetic_png()
         args = {"image": "data:image/png;base64," + base64.b64encode(image).decode()}
         yandex, lens = photo.PROVIDERS
         empty = "No visual matches returned.", []
         declined = "Provider declined the request.", []
         success = "Candidates found.", [{"title": "Fixture", "url": "https://example.test/fixture"}]
+        # tool, cooldowns, each provider's reply, providers the photo reaches, the provider that answers
         scenarios = (
-            ("search_image_yandex", {}, success, [yandex]),
-            ("search_image_yandex", {}, empty, [yandex]),
-            ("search_image_yandex", {}, declined, [yandex]),
-            ("search_image_yandex", {"Yandex Images": 100}, None, []),
-            ("search_image_yandex", {"Google Lens": 100}, success, [yandex]),
-            ("search_image_lens", {}, success, [lens]),
+            ("search_image_yandex", {}, {yandex: success}, [yandex], yandex),
+            ("search_image_yandex", {}, {yandex: empty}, [yandex], None),
+            ("search_image_yandex", {}, {yandex: declined}, [yandex], None),
+            ("search_image_yandex", {yandex: 100}, {}, [], None),
+            ("search_image_yandex", {lens: 100}, {yandex: success}, [yandex], yandex),
+            ("search_image_lens", {}, {lens: success}, [lens], lens),
+            ("search_image_lens", {}, {lens: empty, yandex: success}, [lens, yandex], yandex),
+            ("search_image_lens", {}, {lens: declined, yandex: success}, [lens, yandex], yandex),
+            ("search_image_lens", {lens: 100}, {yandex: success}, [yandex], yandex),
+            ("search_image_lens", {}, {lens: empty, yandex: empty}, [lens, yandex], None),
         )
         handler = object.__new__(photo.PhotoSearch)
-        for tool, cooldown, reply, dispatched in scenarios:
-            with self.subTest(tool=tool, cooldown=cooldown, reply=reply), \
+        for tool, cooldown, replies, dispatched, answer in scenarios:
+            with self.subTest(tool=tool, cooldown=cooldown, replies=replies), \
                     mock.patch.object(photo, "time") as clock, mock.patch.object(photo, "upload") as send:
-                handler.server = mock.Mock(ready=0, cooldown=dict(cooldown))
+                handler.server = mock.Mock(ready=0, cooldown=dict(cooldown), browser="http://browser:9223")
                 clock.monotonic.return_value = 10
-                send.return_value = reply
+                send.side_effect = lambda name, *rest: replies[name]
                 result = handler.query(tool, args)
                 self.assertEqual([call.args[0] for call in send.call_args_list], dispatched)
                 for call in send.call_args_list:
-                    self.assertEqual(call.args[1:], ("image/png", image, 21))
-                name = photo.ROUTES[tool][0]
-                if reply is success:
-                    self.assertEqual((result["provider"], result["results"]), (name, success[1]))
+                    self.assertEqual(call.args[1:], ("image/png", image, 10 + photo.TIMEOUTS[call.args[0]], "http://browser:9223"))
+                if answer:
+                    self.assertEqual((result["provider"], result["results"]), (answer, success[1]))
                 else:
                     self.assertEqual(result["results"], [])
-                    self.assertEqual(result["warning"], name + " - " + (reply or ("Provider temporarily unavailable.", 0))[0])
-                self.assertEqual(handler.server.cooldown.get(name), 7210 if reply is declined else cooldown.get(name))
+                    self.assertEqual(result["warning"], "; ".join(name + " - " + status for name, status in result["attempts"].items()))
+                self.assertEqual(list(result["attempts"]), [name for name in photo.ROUTES[tool] if name in dispatched or name in cooldown])
+                for name in photo.ROUTES[tool]:
+                    self.assertEqual(handler.server.cooldown.get(name), 7210 if replies.get(name) is declined else cooldown.get(name))
+
+    def test_photo_route_ends_before_chat_gives_up(self):
+        # Chat writes off a tool call after its request timeout, so every route, with the tab grace, must end before it.
+        self.assertLess(photo.ROUTE + 2, chat_tools._TIMEOUT)
+        for tool, order in photo.ROUTES.items():
+            self.assertLessEqual(sum(photo.TIMEOUTS[name] for name in order) + photo.GRACE, photo.ROUTE, tool)
+        # A slow first provider leaves the second only the rest of the route.
+        image = photo.synthetic_png()
+        args = {"image": "data:image/png;base64," + base64.b64encode(image).decode()}
+        handler = object.__new__(photo.PhotoSearch)
+        handler.server = mock.Mock(ready=0, cooldown={}, browser="http://browser:9223")
+        with mock.patch.object(photo, "time") as clock, mock.patch.object(photo, "upload") as send:
+            clock.monotonic.side_effect = [10, 10, 10 + photo.ROUTE - photo.GRACE - 3]
+            send.return_value = "No visual matches returned.", []
+            handler.query("search_image_lens", args)
+        self.assertEqual([call.args[3] for call in send.call_args_list],
+                         [10 + photo.TIMEOUTS["Google Lens"], 10 + photo.ROUTE - photo.GRACE])
+
+    def test_lens_in_the_browser(self):
+        image = photo.synthetic_png() + bytes(70000)
+        links = [["https://www.google.com/url?q=https://shop.test/ram&sa=U", "Samsung 32GB RDIMM\nshop.test\n$45"],
+                 ["https://shop.test/ram", "Duplicate"], ["javascript:bad()", "Script"],
+                 ["https://lens.google.com/other", "Provider"], ["https://encrypted-tbn0.gstatic.com/x", "Thumbnail"],
+                 ["https://other.test/a b", "Space"], "not a row", ["https://other.test/b", 7]]
+        for page, status, rows in (
+                (dict(links=links), "Candidates found.",
+                 [{"title": "Samsung 32GB RDIMM", "url": "https://shop.test/ram", "domain": "shop.test", "snippet": "shop.test $45"}]),
+                (dict(consent=True, start="https://consent.google.com/ml?continue=x"), "No visual matches returned.", []),
+                (dict(start="https://consent.google.com/ml?continue=x"), "Google asked for a consent the browser could not decline.", []),
+                (dict(start="https://www.google.com/sorry/index"), photo.DECLINED, []),
+                (dict(after="https://www.google.com/sorry/index?continue=x"), photo.DECLINED, []),
+                (dict(late="https://www.google.com/sorry/index?continue=x", links=links), photo.DECLINED, []),
+                (dict(after="https://www.google.com/webhp"), "Google Lens returned no results page.", [])):
+            with self.subTest(page=page), browser(**page) as (server, url), mock.patch.object(photo.time, "sleep"):
+                deadline = time.monotonic() + (5 if status != "Google Lens returned no results page." else 0.5)
+                self.assertEqual(photo.lens_matches(url, "image/png", image, deadline), (status, rows))
+                self.assertEqual(set(server.hosts), {"localhost"})
+                self.assertEqual(server.methods[:3], ["Target.createTarget", "Target.attachToTarget", "Page.navigate"])
+                self.assertEqual(server.methods[-1], "Target.closeTarget")
+                self.assertEqual(server.pongs, 1)
+                uploads = server.page["uploads"]
+                if status in ("Candidates found.", "No visual matches returned.", "Google Lens returned no results page.") or \
+                        page.keys() & {"after", "late"}:
+                    self.assertEqual(len(uploads), 1)
+                    mime, name, data, action = uploads[0]
+                    self.assertEqual((mime, name, data), ("image/png", "photo.png", image))
+                    self.assertTrue(action.startswith(photo.LENS_UPLOAD + "&st="))
+                else:
+                    self.assertEqual(uploads, [])
+        # A search that runs out of time stops scrolling at its deadline and still closes its tab within the grace.
+        with browser(slow=photo.GRACE / 2) as (server, url):
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                photo.lens_matches(url, "image/png", image, started + 1.2)
+            self.assertLess(time.monotonic() - started, 1.2 + photo.GRACE)
+            self.assertLess(server.page.get("scrolls", 0), 4)
+            self.assertEqual(server.methods[-1], "Target.closeTarget")
+        # No browser service listening: the attempt fails and the caller moves on to the next provider.
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        with self.assertRaises(OSError):
+            photo.lens_matches(f"http://127.0.0.1:{port}", "image/png", image, time.monotonic() + 1)
 
     def test_discovery_during_photo_search(self):
         with serve(photo.PhotoSearch) as (server, url):
             server.authorization = b"Bearer test"
             server.busy = threading.Lock()
+            server.browser = ""
             with server.busy:
                 for method in ("initialize", "tools/list"):
                     body = json.dumps(dict(jsonrpc="2.0", id=1, method=method)).encode()
                     req = Request(url + "/mcp", body, {"Authorization": "Bearer test", "Content-Type": "application/json"})
                     with urlopen(req, timeout=3) as response:
                         self.assertIn("result", json.load(response))
-                params = dict(name=photo.METHODS[0], arguments={"image": "busy"})
+                params = dict(name="search_image_yandex", arguments={"image": "busy"})
                 data = json.dumps(dict(jsonrpc="2.0", id=2, method="tools/call", params=params)).encode()
                 headers = {"Authorization": "Bearer test", "Content-Type": "application/json"}
                 with urlopen(Request(url + "/mcp", data, headers), timeout=3) as response:
@@ -265,7 +426,7 @@ class PhotoTests(unittest.TestCase):
                     urlopen(Request(url + "/mcp", data + b" " * search.Handler.limit, headers), timeout=3)
                 self.assertEqual(error.exception.code, 503)
 
-    def test_upload_to_explicit_provider_only(self):
+    def test_upload_to_the_chosen_providers_only(self):
         calls = []
 
         class Reply:
@@ -274,7 +435,7 @@ class PhotoTests(unittest.TestCase):
 
             def __init__(self, host, timeout):
                 self.host = host
-                self.status = {"yandex.com": 429, "lens.google.com": 303, "www.google.com": 200}[host]
+                self.status = 429
 
             def request(self, method, path, body, headers):
                 calls.append((self.host, method, body, headers))
@@ -282,34 +443,30 @@ class PhotoTests(unittest.TestCase):
             def getresponse(self):
                 return contextlib.nullcontext(self)
 
-            def getheader(self, name):
-                return "https://www.google.com/search?vsrid=test"
-
-            def read(self, size):
-                return (b'<a href="javascript:bad()"><img></a><a href="https://google.com/login"><img></a>'
-                        b'<a href="https://site.test/a"><img alt="Chair"></a>'
-                        b'<a href="https://site.test/a"><img></a><a href="https://site.test/nav">Next</a>')
-
             def close(self):
                 pass
 
+        links = [["https://site.test/a", "Chair"], ["https://google.com/login", "Sign in"]]
         with serve(photo.PhotoSearch) as (server, url), tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(photo, "upload", photo.request_matches), \
-                mock.patch.object(photo, "HTTPSConnection", Reply):
+                browser(links=links) as (lens, browser_url), \
+                mock.patch.object(photo, "upload", photo.search_provider), \
+                mock.patch.object(photo, "HTTPSConnection", Reply), mock.patch.object(photo.time, "sleep"):
             server.authorization = b"Bearer photo-secret"
             server.busy = threading.RLock()
             server.ready = 0
             server.cooldown = {}
+            server.browser = browser_url
             cfg = Path(tmp) / "config.json"
             cfg.write_text(json.dumps({"servers": [{"name": "photos", "photo_search": True, "url": url + "/mcp",
                             "headers": {"Authorization": "Bearer photo-secret"}, "approval": True}]}))
             registry = ToolRegistry(cfg)
-            yandex, lens = registry.list_tools()
-            self.assertTrue(yandex["approval"] and lens["approval"])
-            self.assertEqual(yandex["photo_provider"], "Yandex Images")
-            self.assertEqual(lens["photo_provider"], "Google Lens")
+            google, yandex = registry.list_tools()
+            # Turning photo search on is the consent, so even a connection that asks for approval does not ask again.
+            self.assertFalse(google["approval"] or yandex["approval"])
+            self.assertEqual((google["photo_provider"], google["photo_recipients"]), ("Google Lens", ["Google Lens", "Yandex Images"]))
+            self.assertEqual((yandex["photo_provider"], yandex["photo_recipients"]), ("Yandex Images", ["Yandex Images"]))
 
-            def send(args, entry=lens):
+            def send(args, entry=google):
                 return registry.call_tool(entry["name"], args)
 
             with self.assertRaises(HTTPError) as err:
@@ -326,39 +483,43 @@ class PhotoTests(unittest.TestCase):
             for args in ({"image": "https://site.test"}, {"image": "data:image/png;base64,QQ=="},
                          {"image": image, "url": "http://other.test"}):
                 self.assertTrue(send(args)["isError"])
-            self.assertFalse(calls)
+            self.assertFalse(calls or lens.page["uploads"])
             refused = json.loads(send({"image": image}, yandex)["content"][0]["text"])
             self.assertEqual(refused["results"], [])
             self.assertIn("declined", refused["warning"])
-            self.assertEqual([host for host, *_ in calls], ["yandex.com"])
-            server.ready = 0
-            self.assertIn("temporarily unavailable", str(send({"image": image}, yandex)))
-            self.assertEqual(len(calls), 1)
+            self.assertEqual([(host, method, body) for host, method, body, _ in calls], [("yandex.com", "POST", raw)])
+            self.assertNotIn("Authorization", calls[0][3])
+            self.assertFalse(lens.page["uploads"])
             server.ready = 0
             response = send({"image": image})
             data = json.loads(response["content"][0]["text"])
-            self.assertEqual(data["results"], [{"url": "https://site.test/a", "title": "Chair", "domain": "site.test"}])
+            self.assertEqual((data["provider"], data["results"]),
+                             ("Google Lens", [{"url": "https://site.test/a", "title": "Chair", "domain": "site.test"}]))
             self.assertNotIn(image, str(response))
-            self.assertEqual([(host, method) for host, method, *_ in calls],
-                             [("yandex.com", "POST"), ("lens.google.com", "POST"), ("www.google.com", "GET")])
-            self.assertEqual(calls[0][2], raw)
-            self.assertIn(b"encoded_image", calls[1][2])
-            for i in range(2):
-                self.assertFalse(gps in calls[i][2])
-                self.assertIn(raw, calls[i][2])
-                self.assertNotIn("Authorization", calls[i][3])
-            self.assertIsNone(calls[2][2])
+            self.assertEqual([upload[2] for upload in lens.page["uploads"]], [raw])
+            self.assertEqual(len(calls), 1)
             self.assertIn("20 seconds", str(send({"image": image})))
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(lens.page["uploads"]), 1)
+            # Lens asks for verification: it cools down, and the fallback is already cooling down.
             server.ready = 0
-            with mock.patch.object(Reply, "getheader", return_value="https://elsewhere.test/"):
-                self.assertIn("different site or consent", str(send({"image": image})))
-            self.assertEqual(len(calls), 4)
-            self.assertEqual(calls[-1][0], "lens.google.com")
+            lens.page["after"] = "https://www.google.com/sorry/index"
+            data = json.loads(send({"image": image})["content"][0]["text"])
+            self.assertEqual(data["attempts"], {"Google Lens": photo.DECLINED, "Yandex Images": "Provider temporarily unavailable."})
+            self.assertEqual((len(lens.page["uploads"]), len(calls)), (2, 1))
             server.ready = 0
+            self.assertIn("temporarily unavailable", send({"image": image})["content"][0]["text"])
+            self.assertEqual((len(lens.page["uploads"]), len(calls)), (2, 1))
             for bad in (private, raw[:-1], header + b"\xff" * 12, header + chunk(b"IEND")):
                 self.assertTrue(send({"image": "data:image/png;base64," + base64.b64encode(bad).decode()}).get("isError"))
-            self.assertEqual(len(calls), 4)
+            self.assertEqual((len(lens.page["uploads"]), len(calls)), (2, 1))
+        # Without the browser service only Yandex Images is offered.
+        with serve(photo.PhotoSearch) as (server, url):
+            server.authorization, server.browser = b"Bearer test", ""
+            body = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list")).encode()
+            with urlopen(Request(url + "/mcp", body, {"Authorization": "Bearer test", "Content-Type": "application/json"}), timeout=3) as reply:
+                tools = json.load(reply)["result"]["tools"]
+            self.assertEqual([(t["name"], t["_meta"]["llmx.chat/photoRecipients"]) for t in tools],
+                             [("search_image_yandex", ["Yandex Images"])])
 
 
 class SearchTests(unittest.TestCase):
@@ -490,7 +651,7 @@ def compose_available():
 class ComposeTests(unittest.TestCase):
     """docker/compose.yaml as up.sh applies it, for each GPU profile and search mode."""
 
-    def config(self, profile, external, files=("compose.yaml",), photos=False, **env):
+    def config(self, profile, external, files=("compose.yaml",), photos=False, browser=False, **env):
         state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("model-key", "search-key", "owner", "connections.json", "settings.yml"):
             (state / name).write_text("x")
@@ -504,6 +665,9 @@ class ComposeTests(unittest.TestCase):
         if photos:
             (state / "photo-key").write_text("x")
             profiles += ["--profile", "photos"]
+        if browser:
+            environ["PHOTO_BROWSER"] = "http://browser:9223"
+            profiles += ["--profile", "browser"]
         names = [arg for name in files for arg in ("-f", "docker/" + name)]
         done = subprocess.run(["docker", "compose"] + names + profiles + ["config", "--format", "json"],
                               cwd=ROOT, env=environ, capture_output=True, text=True, timeout=60)
@@ -515,15 +679,43 @@ class ComposeTests(unittest.TestCase):
             for external in (True, False):
                 stack = self.config(profile, external, photos=True)
                 service = stack["services"]["photos"]
-                self.assertEqual(set(service["networks"]), {"tools", "photo-provider"})
+                self.assertEqual(set(service["networks"]), {"tools", "photo-provider", "browser"})
                 self.assertTrue(stack["networks"]["tools"]["internal"])
                 self.assertFalse(service.get("ports"))
                 self.assertTrue(service["read_only"])
                 self.assertEqual([s["source"] for s in service["secrets"]], ["photo-key"])
                 # The photo tools run from the chat image, which holds photo.py beside the search.py it imports, and mount nothing.
                 self.assertEqual(service["image"], stack["services"]["chat"]["image"])
-                self.assertEqual(service["command"], ["python", "-E", "-s", "-B", "/app/deploy/photo.py"])
+                self.assertEqual(service["command"], ["python", "-E", "-s", "-B", "/app/deploy/photo.py", ""])
                 self.assertFalse(service.get("volumes"))
+                self.assertNotIn("browser", stack["services"])
+
+    def test_browser_service(self):
+        stack = self.config("vulkan", False, photos=True, browser=True)
+        services, service = stack["services"], stack["services"]["browser"]
+        self.assertEqual(services["photos"]["command"][-1], "http://browser:9223")
+        self.assertEqual(set(service["networks"]), {"browser", "browser-provider"})
+        self.assertTrue(stack["networks"]["browser"]["internal"])
+        # Only photos reaches the DevTools port, and nothing else shares the browser's way out.
+        self.assertEqual(sorted(name for name, other in services.items() if "browser" in other["networks"]), ["browser", "photos"])
+        self.assertEqual([name for name, other in services.items() if "browser-provider" in other["networks"]], ["browser"])
+        self.assertFalse(service.get("ports"))
+        self.assertTrue(service["read_only"])
+        self.assertEqual(service["cap_drop"], ["ALL"])
+        self.assertEqual([(v["type"], v["source"], v["target"]) for v in service["volumes"]], [("volume", "browser-profile", "/data/profile")])
+        self.assertRegex(service["image"], r"^mcr\.microsoft\.com/playwright:v[0-9.]+-noble$")
+        self.assertIn("--user-data-dir=/data/profile", service["command"][0])
+        # The forwarder answers only the photo service's address, so the Docker host cannot reach DevTools on the browser's other network.
+        command = service["command"][0]
+        self.assertIn('dns.lookup("photos", {all: true}', command)
+        self.assertIn("c.remoteAddress", command)
+        self.assertIn('return c.destroy(); const u = net.connect(9222, "127.0.0.1")', command)
+        self.assertIn("listen(9223)", command)
+        # The browser binary is found in the image, so a tag bump does not change its path (Compose keeps the $$ escape), and the disk cache stays in tmpfs.
+        self.assertIn("set -- /ms-playwright/chromium-*/chrome-linux64/chrome;", command)
+        self.assertIn('"$$1" --no-sandbox', command)
+        self.assertIn("--disk-cache-dir=/tmp/cache", command)
+        self.assertIn("/tmp", service["tmpfs"])
 
     def test_stack(self):
         for profile in ("vulkan", "rocm"):
@@ -589,6 +781,7 @@ class ComposeTests(unittest.TestCase):
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >> "$DOCKER_LOG"
 if [[ -n ${RUNNING_CHAT:-} && "$*" == *" ps -q chat" ]]; then echo abc123; fi
+if [[ "$*" == *" up -d"* ]]; then echo "PHOTO_BROWSER=$PHOTO_BROWSER" >> "$DOCKER_LOG"; fi
 case "$1 $2" in
     "ps -aq") if [[ -n ${OLD_CONTAINERS:-} && "$*" == *project=docker\ *service=chat\ *working_dir=$OLD_CONTAINERS ]]; then echo def456; fi ;;
     "volume inspect") grep -qxF -- "$3" "$VOLUME_LIST" || exit 1 ;;
@@ -612,13 +805,13 @@ class LauncherTests(unittest.TestCase):
         self.state.mkdir()
         self.log = self.root / "docker.log"
 
-    def up(self, *args, volumes=(), options=(), photos=False, script=ROOT / "docker/up.sh", status=0, **env):
+    def up(self, *args, volumes=(), options=(), photos=None, script=ROOT / "docker/up.sh", status=0, **env):
         self.log.write_text("")
         (self.root / "volumes").write_text("".join(name + "\n" for name in volumes))
         environ = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "LLMX_", "SEARCH_", "CHAT_"))}
         environ.update(HOME=str(self.root), XDG_STATE_HOME=str(self.state), DOCKER_LOG=str(self.log),
                        VOLUME_LIST=str(self.root / "volumes"), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"], **env)
-        options = [*options, "--photo-search"] if photos else list(options)
+        options = [*options, "--photo-search" + photos] if photos is not None else list(options)
         done = subprocess.run(["bash", str(script), *options, str(self.root / "models/m.gguf"), "rocm:0", *args],
                               env=environ, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, status, done.stderr)
@@ -627,27 +820,35 @@ class LauncherTests(unittest.TestCase):
 
     def test_photo_toggle(self):
         self.up()
-        out, calls = self.up(photos=True, RUNNING_CHAT="1")
+        out, calls = self.up(photos="=yandex", RUNNING_CHAT="1")
         restart = "--force-recreate chat"
         self.assertTrue(any(restart in call for call in calls))
         state = self.state / "llmx-chat"
         self.assertTrue(any("--profile photos up -d" in call for call in calls))
+        self.assertIn("PHOTO_BROWSER=", calls)
+        self.assertTrue(any("rm -fs llmx-vulkan browser" in call for call in calls))
         services = json.loads((state / "connections.json").read_text())["servers"]
         search_tool, photo_tool = services
         self.assertTrue(photo_tool["photo_search"])
-        self.assertTrue(photo_tool["approval"])
+        # Turning photo search on in a chat is the consent; the connection asks for no approval of its own.
+        self.assertNotIn("approval", photo_tool)
         self.assertFalse(search_tool["approval"])
         self.assertEqual(photo_tool["url"], "http://photos:9100/mcp")
         key = (state / "photo-key").read_text().strip()
         self.assertEqual(photo_tool["headers"]["Authorization"], "Bearer " + key)
         self.assertNotEqual(photo_tool["headers"], search_tool["headers"])
         self.assertNotIn(key, out + str(calls))
-        _, calls = self.up(photos=True, RUNNING_CHAT="1")
-        self.assertFalse(any(restart in call for call in calls))
+        # Google Lens is the default and brings the browser service; the tools stay the same, so Chat keeps running.
+        for option in ("", "=lens"):
+            _, calls = self.up(photos=option, RUNNING_CHAT="1")
+            self.assertFalse(any(restart in call for call in calls))
+            self.assertTrue(any("--profile photos --profile browser up -d" in call for call in calls))
+            self.assertIn("PHOTO_BROWSER=http://browser:9223", calls)
         _, calls = self.up(RUNNING_CHAT="1")
         self.assertTrue(any(restart in call for call in calls))
-        self.assertTrue(any("rm -fs llmx-vulkan photos" in call for call in calls))
+        self.assertTrue(any("rm -fs llmx-vulkan photos browser" in call for call in calls))
         self.assertEqual(json.loads((state / "connections.json").read_text())["servers"], [search_tool])
+        self.up(options=["--photo-search=bing"], status=2)
 
     def test_fresh(self):
         out, calls = self.up()
@@ -656,7 +857,7 @@ class LauncherTests(unittest.TestCase):
                          ["connections.json", "model-key", "owner", "search-key", "settings.yml"])
         compose = "compose --env-file /dev/null -p llmx-chat -f compose.yaml"
         self.assertIn(compose + " --profile rocm --profile searxng config --quiet", calls)
-        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos rm -fs llmx-vulkan photos", calls)
+        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan photos browser", calls)
         self.assertIn(compose + " --profile rocm --profile searxng pull --quiet", calls)
         self.assertIn(compose + " --profile rocm --profile searxng up -d", calls)
         self.assertFalse(any("--build" in call for call in calls), calls)
@@ -691,7 +892,7 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue((self.state / "second/model-key").is_file())
         self.assertIn("project=second", out)
         compose = "compose --env-file /dev/null -p second -f compose.yaml"
-        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos rm -fs llmx-vulkan searxng valkey photos", calls)
+        self.assertIn(compose + " --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs llmx-vulkan searxng valkey photos browser", calls)
         self.assertIn(compose + " --profile rocm up -d", calls)
         self.assertFalse(any(call.startswith("ps ") for call in calls), calls)
 

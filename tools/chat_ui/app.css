@@ -1310,6 +1310,8 @@ kbd {
   transform:rotate(45deg)
 }
 .tool-symbol { width:15px; height:15px; flex:none; color:var(--muted) }
+.tool-call summary:has(.tool-activity) { flex-wrap:wrap }
+.tool-call summary .tool-activity { flex-basis:100%; padding-inline-start:28px; color:var(--muted); font-size:11px; overflow-wrap:anywhere }
 .tool-call summary .tool-name {
   font:12px ui-monospace,Consolas,monospace;
   min-width:0;

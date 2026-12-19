@@ -34,14 +34,13 @@ gaps and the independently buffered chart timeline. Startup checks distinguish m
 information that is pending, a failed startup and a ready server that omits a field.
 Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views. Expert cache browser fixtures exercise cache and homes modes, counter resets and idle intervals, decode and prompt copy ratios, per-card coverage and low-estimate warnings at desktop and mobile widths.
 
-The Chat browser test `test_attachment_photo_search` checks the default and individual provider choices, phone-width disclosure, model-directed photo search followed by web search, approval for one call or a chat, links, an empty result, and reuse of a photo without uploading it.
-Engine and tool tests cover the no-argument model tool, one dispatch per turn, operator denial, unauthorized aliases and the ordinary vision path when photo search is off; `test_vision_model_sees_searched_photo_and_text_only_model_is_told_it_cannot` checks that a server whose `/tokenize` counts the small probe image gets the searched photo as an image part, still with photo search, and that one refusing it gets the note that the model cannot see the photo, with the photo kept out of the call and the saved activity.
-Restoring a database clears chat grants even if the chat IDs match.
+The Chat browser test `test_attachment_photo_search` checks the default and individual provider choices and their recipients, phone-width disclosure, model-directed photo search followed by web search with no approval prompt, the status line and tool call that name each running search and count its seconds, the finished counts, links, an empty result, and reuse of a photo without uploading it.
+Engine and tool tests cover the no-argument model tool, one dispatch per turn, a photo call that asks nothing even where the connection asks for approval and records when it started, operator denial, unauthorized aliases and the ordinary vision path when photo search is off; `test_vision_model_sees_searched_photo_and_text_only_model_is_told_it_cannot` checks that a server whose `/tokenize` counts the small probe image gets the searched photo as an image part, still with photo search, and that one refusing it gets the note that the model cannot see the photo, with the photo kept out of the call and the saved activity.
 
 The photo service tests use generated files and simulated providers.
-They cover metadata removal, Yandex upload and result parsing, Google Lens redirects, each tool sending to its one provider, cooldowns, timeouts and discovery during an upload.
-`test_photo_service` checks the optional service's network and secret, and that it runs from the chat image with nothing mounted.
-`test_photo_toggle` checks its separate credential, approval settings and switching it on and off in a running stack.
+They cover metadata removal, Yandex upload and result parsing, Google Lens in a stand-in browser's DevTools endpoint (consent, verification before and after the results page, missing results, link parsing), Yandex Images receiving the photo only after Google Lens fails, each tool sending to its own providers end to end, cooldowns, timeouts and discovery during an upload.
+`test_photo_service` checks the optional service's network and secret, and that it runs from the chat image with nothing mounted; `test_browser_service` checks that only the photo service reaches the browser's DevTools port, that the browser has its own way out, no port, a read-only file system and its profile volume.
+`test_photo_toggle` checks its separate credential, the browser started for Google Lens and left out for Yandex Images alone, and switching it on and off in a running stack.
 
 The Chat workspace workflow runs `python -X utf8 docker/deploy/test_stack.py`
 on Windows and Linux. Local HTTP fixtures cover the search tools, its

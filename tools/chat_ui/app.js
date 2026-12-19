@@ -52,7 +52,8 @@
     return S.chat?.temporary ? [] : (S.config?.tools || []).filter(tool => tool.photo_search);
   }
   function photoRecipients(provider) {
-    return 'A search sends the photo to ' + (provider.photo_provider || provider.name) + '.';
+    const [first, ...rest] = provider.photo_recipients || [provider.photo_provider || provider.name];
+    return 'Photos you ask about go to ' + first + (rest.length ? ', or to ' + rest.join(' or ') + ' if ' + first + ' fails' : '') + '.';
   }
   function draftAttachment(attachment) {
     if (!Object.hasOwn(attachment, 'photo_search')) return attachment;
@@ -422,8 +423,7 @@
         const selectedProvider = providers.find(provider => provider.name === chooser.value);
         chooser.disabled = !toggle.checked;
         toggle.value = chooser.value;
-        disclosure.textContent = photoRecipients(selectedProvider) +
-          (selectedProvider.approval === true ? ' Choose whether to allow one search or searches in this chat when first asked.' : '');
+        disclosure.textContent = photoRecipients(selectedProvider);
       };
       toggle.onchange = chooser.onchange = () => { update(); renderAttachments(); };
       update();
@@ -1712,7 +1712,7 @@
     if (typeof snippet === 'string' && snippet.trim()) row.append(node('p', '', snippet.trim()));
     return row;
   }
-  function toolSearchResults(name, result, parts, photo) {
+  function searchPayload(name, result, parts, photo) {
     const method = typeof name === 'string' ? name.split('__').at(-1) : '';
     const video = method === 'search_videos';
     const field = video ? 'videos' : photo || method === 'search_web' ? 'results' : 'images';
@@ -1721,6 +1721,51 @@
         && typeof parts[0].text === 'string' && parts[0].text.length <= 65536) {
       payload = toolJson(parts[0].text);
     }
+    return {payload, field, video};
+  }
+  function searchQuery(call) {
+    const args = toolJson(call.arguments);
+    return typeof args?.query === 'string' ? args.query.trim().replace(/\s+/g, ' ').slice(0, 120) : '';
+  }
+  // What a running call does and what a finished search found, so a long tool call never looks stuck.
+  function toolActivity(call) {
+    const method = typeof call.name === 'string' ? call.name.split('__').at(-1) : '';
+    const query = searchQuery(call), kinds = {search_web: 'the web', search_images: 'images', search_videos: 'videos'};
+    if (call.status === 'running') {
+      if (call.photo_search) return 'Searching the photo with ' + (call.photo_provider || 'photo search') + '\u2026';
+      if (kinds[method]) return 'Searching ' + kinds[method] + (query ? ': ' + query : '') + '\u2026';
+      return 'Running ' + (call.name || 'a tool') + '\u2026';
+    }
+    if (call.status !== 'completed' || (!call.photo_search && !kinds[method])) return '';
+    const result = toolJson(call.result), parts = Array.isArray(result?.content) ? result.content : [];
+    const {payload, field} = searchPayload(call.name, result, parts, call.photo_search);
+    const items = payload?.[field];
+    if (!Array.isArray(items)) return '';
+    const seconds = Number.isFinite(call.duration_ms) ? ' in ' + (call.duration_ms / 1000).toFixed(1) + ' s' : '';
+    const noun = call.photo_search ? (items.length === 1 ? ' match' : ' matches') : (items.length === 1 ? ' result' : ' results');
+    const source = call.photo_search && typeof payload.provider === 'string' ? ' from ' + payload.provider : '';
+    return items.length + noun + source + seconds;
+  }
+  function liveActivity(run) {
+    if (run.status === 'approval') return {text: 'Waiting for your approval'};
+    const replies = path().filter(m => m.role === 'assistant' && m.run_id === run.id);
+    const running = replies.flatMap(m => (m.tool_calls || []).filter(call => call.status === 'running'));
+    if (running.length) {
+      const started = Math.min(...running.map(call => Number.isFinite(call.started_at) ? call.started_at : Infinity));
+      return {text: running.map(toolActivity).join(' / '), started};
+    }
+    const latest = replies.at(-1), previous = replies.at(-2);
+    if (latest && !latest.content && !latest.reasoning && !latest.tool_calls?.length && previous?.tool_calls?.length) {
+      const found = previous.tool_calls.map(call => {
+        const done = toolActivity(call);
+        return done && (call.photo_search ? call.photo_provider || 'Photo search' : searchQuery(call) || call.name) + ': ' + done;
+      }).filter(Boolean);
+      if (found.length) return {text: found.join(' / ') + '. Reading the results\u2026'};
+    }
+    return {text: 'Working'};
+  }
+  function toolSearchResults(name, result, parts, photo) {
+    const {payload, field, video} = searchPayload(name, result, parts, photo);
     const items = payload?.[field], images = field === 'images';
     if (!Array.isArray(items) || (!images && (payload.error || payload.isError))) return null;
     if (photo && !items.length) {
@@ -1761,6 +1806,12 @@
       wrap.append(workspaceFileActions(target, fromRead));
     } else {
       summary.append(icon('m8 8-4 4 4 4m8-8 4 4-4 4m-3-10-2 12', 'tool-symbol'), node('span', 'tool-name', name), status);
+      const activity = toolActivity(call);
+      if (activity) {
+        const line = node('span', 'tool-activity', activity);
+        if (call.status === 'running' && Number.isFinite(call.started_at)) Object.assign(line.dataset, {started: call.started_at, text: activity});
+        summary.append(line);
+      }
     }
     if (!call.photo_search) body.append(node('div', 'section-label', 'ARGUMENTS'), node('pre', '', json(call.arguments ?? {})));
     if (call.result !== undefined) {
@@ -1800,15 +1851,7 @@
       const label = node('label'); const remember = node('input'); remember.type = 'checkbox'; remember.className = 'remember-approval';
       label.append(remember, document.createTextNode(' Also allow later calls to this tool in this reply, even with different arguments.'));
       remember.addEventListener('change', () => { allow.textContent = remember.checked ? 'Allow for this reply' : 'Allow once'; });
-      actions.append(allow, deny);
-      if (call.photo_search) {
-        approval.textContent = photoRecipients(call) + ' Allow the model to search this photo?';
-        const chat = button('Allow for this chat', 'approve', call.id, 'secondary-button');
-        chat.dataset.run = message.run_id;
-        chat.dataset.scope = 'chat';
-        actions.insertBefore(chat, deny);
-      } else actions.append(label);
-      approval.append(actions); wrap.append(approval);
+      actions.append(allow, deny, label); approval.append(actions); wrap.append(approval);
     }
     return wrap;
   }
@@ -1970,7 +2013,10 @@
     if (tooltipTarget && !tooltipTarget.isConnected) hideActionTooltip();
     container.querySelector('.live-state')?.remove();
     const run = currentRun();
-    if (run) { const live = node('div', 'live-state'); live.append(node('span', 'status-dot'), node('span', 'live-phase', run.status === 'approval' ? 'Waiting for your approval' : 'Working'), node('span', 'live-metrics'), node('span', 'run-elapsed')); container.append(live); }
+    if (run) {
+      const live = node('div', 'live-state'), phase = node('span', 'live-phase', liveActivity(run).text);
+      live.append(node('span', 'status-dot'), phase, node('span', 'live-metrics'), node('span', 'run-elapsed')); container.append(live);
+    }
     $('welcome').hidden = selected.length > 0; $('messages').hidden = selected.length === 0 && !run;
     $('reading-navigation').hidden = !selected.length;
     $('chat-title').textContent = S.chat ? S.chat.title || 'Untitled conversation' : 'Chat';
@@ -2074,7 +2120,9 @@
     if (!phase || !metrics) return;
     const run = currentRun();
     const labels = {queued: 'Queued', paused: 'Paused', encode: 'Processing image', prefill: 'Processing prompt', generate: 'Generating'};
-    phase.textContent = run?.status === 'approval' ? 'Waiting for your approval' : row ? labels[row.phase] || 'Working' : 'Working';
+    const activity = run ? liveActivity(run) : {text: 'Working'};
+    const seconds = Number.isFinite(activity.started) ? ' ' + Math.max(0, Math.floor(Date.now() / 1000 - activity.started)) + ' s' : '';
+    phase.textContent = activity.text !== 'Working' ? activity.text + seconds : row ? labels[row.phase] || 'Working' : 'Working';
     metrics.textContent = '';
     if (!liveMetrics.id) return;
     if (!row) { metrics.textContent = 'Live rates unavailable'; return; }
@@ -2350,7 +2398,10 @@
     const run = currentRun(); if (!run) { $('run-caption').textContent = 'Enter to send / Shift + Enter for a new line'; return; }
     const seconds = Math.max(0, Math.floor((Date.now() - timestamp(run.created).getTime()) / 1000));
     const elapsed = Number.isFinite(seconds) ? (seconds >= 60 ? Math.floor(seconds / 60) + 'm ' : '') + seconds % 60 + 's elapsed' : 'In progress';
-    document.querySelectorAll('.run-elapsed').forEach(el => { el.textContent = elapsed; }); $('run-caption').textContent = elapsed + ' / ' + (run.status === 'approval' ? 'Permission required' : 'Generating');
+    document.querySelectorAll('.run-elapsed').forEach(el => { el.textContent = elapsed; });
+    document.querySelectorAll('[data-started]').forEach(el => {
+      el.textContent = el.dataset.text + ' ' + Math.max(0, Math.floor(Date.now() / 1000 - Number(el.dataset.started))) + ' s';
+    }); $('run-caption').textContent = elapsed + ' / ' + (run.status === 'approval' ? 'Permission required' : 'Generating');
   }
   async function send() {
     if (currentRun() || S.busy || creatingChat || settingsWrites.has(S.chat?.id)) return;
@@ -2769,7 +2820,7 @@
     if (name === 'branch') await branch(el.dataset.id);
     if (name === 'approve' || name === 'deny') {
       const approval = el.closest('.approval'); const allow = name === 'approve';
-      const remember = allow && (el.dataset.scope === 'chat' || !!approval.querySelector('.remember-approval')?.checked);
+      const remember = allow && approval.querySelector('.remember-approval').checked;
       await api('/runs/' + encodeURIComponent(el.dataset.run || currentRun()?.id) + '/approve', 'POST', {call_id: el.dataset.id, allow, remember});
       approval.querySelectorAll('button').forEach(b => { b.disabled = true; });
     }

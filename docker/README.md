@@ -55,7 +55,7 @@ The stack is [compose.yaml](compose.yaml), run as the Compose project `llmx-chat
 | `searxng`, `valkey` | SearXNG and its cache, left out with a third argument | the internet |
 
 A tool is used only after it is turned on in the conversation's settings.
-The stack's keyword searches then run without a prompt, and photo search asks once before it sends a photo (Optional photo search, below).
+The stack's keyword searches and photo searches then run without a prompt (Optional photo search, below).
 Search receives the query the model writes, not the conversation, and returns links and snippets; it does not fetch pages.
 [deploy/search.py](deploy/search.py), at `/app/deploy/search.py` in the `chat` image, runs only inside this stack: it reads its key from the Docker secret `/run/secrets/search-key` and listens on port 9100 inside the stack, where Chat reaches it over the internal `tools` network, so it does not start as a bare script on the host.
 
@@ -98,27 +98,32 @@ To let users search by example, add the option before the model or account file.
 bash up.sh --photo-search ~/models/my-model.gguf
 ```
 
-This starts a separate service with a separate key, internet access and no published port.
+This starts a separate photo service with a separate key, internet access and no published port, and beside it the `browser` service, a Chromium that runs Google Lens.
+`--photo-search=yandex` starts the photo service with Yandex Images alone and no browser.
 Grant the `photos` tool group only to members who need it.
 Granting `search` alone only permits text queries.
 Omit the option on the next start to disconnect the photo service and remove its container.
 Turning photo search on or off restarts Chat and ends replies in progress.
 
-In a saved chat, enable **Photo search** in Chat settings.
+In a saved chat, enable **Photo search** in Chat settings and choose its provider.
+Turning it on is the consent to send the chat's new photos to the providers the settings name, so a photo search asks nothing more, like the enabled keyword searches.
 Attach one new JPEG or PNG and ask the model to find the item.
-On the first photo search choose **Allow once**, **Allow for this chat** or **Deny this call**.
-The chat grant ends when you disable the tool, switch providers, restore a database or restart Chat.
-Enabled keyword searches run without a prompt in the bundled stack.
+While a search runs, the reply's status line and its tool call name the search and count its seconds.
 
-The default is **Yandex Images**.
-You can also choose **Google Lens**, which then receives the photo alone.
-Google Lens may return no links, since its page needs a browser that runs JavaScript.
+The default is **Google Lens, or Yandex Images if Google Lens fails**: Yandex Images receives the photo only when Google Lens found nothing, failed or asked for a verification.
+**Yandex Images** sends the photo to Yandex Images alone, and is the only choice without the browser service.
+For Google Lens the photo service drives the browser over its DevTools port: it opens Google's image search, declines the cookie banner, posts the photo as Google's own upload form does and reads the result links.
+The browser forwards that port on an internal network and accepts a connection only from the photo service's address there, so neither the other services nor the Docker host can drive it; the browser reaches the internet on a network of its own.
+Its profile, in the `browser-profile` volume, keeps Google's cookies and the browser's history, which lists every Google Lens results address the service opened; the page cache stays in the container's temporary memory and goes with it.
+The browser runs as root in its container because Docker creates the profile volume owned by root, and it has no capabilities, cannot gain privileges and has a read-only file system.
+Neither `--photo-search=yandex` nor a start without the option removes the volume; after turning Google Lens off, `docker volume rm llmx-chat_browser-profile` removes the profile and its history.
+Google may answer with a verification page, which the service never solves.
 The adapter strips JPEG application segments and comments and removes PNG metadata before sending the copy.
 This removes EXIF location and orientation tags, so the copy may appear rotated.
 Visible details remain in the image.
-The service uses the provider response without signing in or running JavaScript.
-It shows candidate source links and their provider or explains why the search returned no candidates.
-The service accepts one search every 20 seconds and allows up to 11 seconds a search.
+Yandex Images is read from its response without signing in or running JavaScript, and Google Lens from the page the browser shows, also without signing in.
+Chat shows candidate source links and their provider or explains why the search returned no candidates.
+The service accepts one search every 20 seconds and allows up to 14 seconds for Google Lens, 2 more for the browser to close its tab, and 9 for Yandex Images, and the whole search ends within 25 seconds, before Chat's 30-second tool timeout, so a photo never reaches Yandex Images after Chat gave up on the call.
 It pauses a provider for two hours if it refuses the request or requests a CAPTCHA, and a search of a paused provider reports that without sending the photo.
 
 The operator diagnostic, run in the stack's photo service, sends a generated no-entry sign to Yandex Images and reports HTTP status, paths and the number of candidates:
@@ -154,7 +159,7 @@ To remove everything, data included, run `docker compose -p llmx-chat down -v` a
 - The gateway's port on `127.0.0.1` is the only one published; to reach it from another machine, forward it over SSH (`ssh -L 8443:localhost:8443 HOST`).
 - Chat needs a sign-in, and the model server and the search tools each need their own generated key, so no service trusts another for being on its network.
 - Chat, the model server and Valkey have no route to the internet. The gateway and SearXNG have network access. The search service can reach an external SearXNG if you configure one.
-- The optional photo service uses a separate network for outbound requests. It has no published port.
+- The optional photo service uses a separate network for outbound requests, and its browser another. Neither has a published port.
 - No key appears in a command line, in Compose's output or in a log; Compose mounts each as a file.
 - Every container runs with `no-new-privileges`; Chat and the search tools drop all capabilities, and the search tools run as an unprivileged user on a read-only file system.
 - The gateway's certificate comes from a CA it creates, which the script does not add to any trust store.

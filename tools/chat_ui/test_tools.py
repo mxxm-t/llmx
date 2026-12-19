@@ -53,6 +53,8 @@ class FakeMCP(BaseHTTPRequestHandler):
                 result = {"tools": [
                     {"name": "search_image_one", "_meta": {"llmx.chat/photoRecipients": ["First"]}},
                     {"name": "search_image_pair", "_meta": {"llmx.chat/photoRecipients": ["First", "Second"]}},
+                    {"name": "search_image_many", "_meta": {"llmx.chat/photoRecipients": ["A", "B", "C", "D", "E"]}},
+                    {"name": "search_image_mixed", "_meta": {"llmx.chat/photoRecipients": ["First", "private-value"]}},
                     {"name": "search_image_private", "_meta": {"llmx.chat/photoRecipients": ["private-value"]}},
                     {"name": "search_image_empty", "_meta": {"llmx.chat/photoRecipients": [" "]}},
                     {"name": "search_image_bad", "_meta": {"llmx.chat/photoRecipients": "unsupported"}},
@@ -136,15 +138,18 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertNotIn("photo_search", self.registry().list_tools()[0])
         entry, = self.registry(photo_search=True).list_tools()
         self.assertTrue(entry["photo_search"])
-        self.assertTrue(entry["approval"])
+        # Turning photo search on in a chat is the consent to its uploads, so its tools never ask, whatever the connection says.
+        self.assertFalse(entry["approval"])
+        self.assertTrue(self.registry().list_tools()[0]["approval"])
 
     def test_recipient_is_from_the_opted_in_service(self):
-        # A choice names the one service that receives the photo; a list of several, a private, blank or malformed one is refused.
+        # A choice names the services that may receive the photo, the first tried first; more than four, a private, blank or malformed one is refused.
         FakeMCP.mode = "photo_routes"
         self.assertEqual(self.registry().list_tools(), [])
-        entry, = self.registry(photo_search=True, headers={"X-Test": "private-value"}).list_tools()
-        self.assertEqual(entry["name"], "local__search_image_one")
-        self.assertEqual(entry["photo_provider"], "First")
+        one, pair = self.registry(photo_search=True, headers={"X-Test": "private-value"}).list_tools()
+        self.assertEqual((one["name"], one["photo_provider"], one["photo_recipients"]), ("local__search_image_one", "First", ["First"]))
+        self.assertEqual((pair["name"], pair["photo_provider"], pair["photo_recipients"]),
+                         ("local__search_image_pair", "First", ["First", "Second"]))
 
     def test_connection_label_preserves_tool_identity(self):
         self.assertEqual(self.registry().connections()[0]["name"], "local")

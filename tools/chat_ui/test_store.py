@@ -55,19 +55,6 @@ class StorePersistenceTests(unittest.TestCase):
         store.publish(run["id"], "state", dict(store.run(run["id"]), status="completed"))
         return store, chat["id"], run["id"]
 
-    def test_restore_clears_chat_photo_permission_even_for_the_same_id(self):
-        store = Store(self.path("photo-grant"))
-        provider = dict(name="photos__search_image", photo_provider="Example")
-        backup = self.path("photo-backup")
-        try:
-            cid = store.create_chat({"settings": {"tools": [provider["name"]]}})["id"]
-            self.assertTrue(store.photo_approved(cid, provider, remember=True))
-            store.backup(backup)
-            store.restore(backup)
-            self.assertFalse(store.photo_approved(cid, provider))
-        finally:
-            store.close()
-
     def test_sidebar_run_status_uses_latest_attempt_across_restore_and_restart(self):
         source, cid, old = self.populated(self.path("status-source"), "History")
         replacement = self.path("status-replacement")

@@ -4,14 +4,15 @@
 set -euo pipefail
 umask 077
 usage() {
-    echo "Usage: bash up.sh [--build] [--photo-search] [--accounts FILE] MODEL.gguf [vulkan:0|rocm:0] [SEARXNG_SEARCH_URL]" >&2
+    echo "Usage: bash up.sh [--build] [--photo-search[=lens|yandex]] [--accounts FILE] MODEL.gguf [vulkan:0|rocm:0] [SEARXNG_SEARCH_URL]" >&2
     exit 2
 }
-accounts= files=(-f compose.yaml) rebuild= photos=false
+accounts= files=(-f compose.yaml) rebuild= photos=
 while [[ ${1:-} == --* ]]; do
     case $1 in
         --build) files+=(-f compose.build.yaml) rebuild=--build; shift ;;
-        --photo-search) photos=true; shift ;;
+        --photo-search|--photo-search=lens) photos=lens; shift ;;
+        --photo-search=yandex) photos=yandex; shift ;;
         --accounts)
             (( $# >= 3 )) || { echo "Supply an accounts file and a model." >&2; exit 2; }
             accounts=$(realpath -e -- "$2")
@@ -65,11 +66,19 @@ if [[ -n $accounts ]]; then
 fi
 random_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 keys=(model-key search-key)
-if [[ $photos == true ]]; then
+# Google Lens runs in the browser service, which photo search with Yandex Images alone leaves out.
+export PHOTO_BROWSER=
+if [[ -n $photos ]]; then
     keys+=(photo-key)
     profiles+=(--profile photos)
 else
     unused+=(photos)
+fi
+if [[ $photos == lens ]]; then
+    PHOTO_BROWSER=http://browser:9223
+    profiles+=(--profile browser)
+else
+    unused+=(browser)
 fi
 if [[ -z $accounts ]]; then keys+=(owner); fi
 for name in "${keys[@]}"; do
@@ -92,8 +101,8 @@ fi
 {
     printf '{"servers":[{"name":"search","label":"Search","url":"http://search:9100/mcp","approval":false,"headers":{"Authorization":"Bearer %s"}}' \
         "$(cat "$STATE_DIR/search-key")"
-    if [[ $photos == true ]]; then
-        printf ',{"name":"photos","label":"Photos","url":"http://photos:9100/mcp","approval":true,"photo_search":true,"headers":{"Authorization":"Bearer %s"}}' \
+    if [[ -n $photos ]]; then
+        printf ',{"name":"photos","label":"Photos","url":"http://photos:9100/mcp","photo_search":true,"headers":{"Authorization":"Bearer %s"}}' \
             "$(cat "$STATE_DIR/photo-key")"
     fi
     printf ']}\n'
@@ -144,7 +153,7 @@ if [[ $project == llmx-chat ]]; then
 fi
 "${compose[@]}" "${profiles[@]}" config --quiet
 # A change of device or search mode leaves the other mode's services, which are no longer in the selected profiles.
-"${compose[@]}" --profile vulkan --profile rocm --profile searxng --profile photos rm -fs "${unused[@]}"
+"${compose[@]}" --profile vulkan --profile rocm --profile searxng --profile photos --profile browser rm -fs "${unused[@]}"
 # A cached older image of the same tag may lack files the stack runs, so a start pulls first; a build from a checkout needs no pull.
 [[ -n $rebuild ]] || "${compose[@]}" "${profiles[@]}" pull --quiet
 if [[ $changed == true ]] && [[ -n $("${compose[@]}" "${profiles[@]}" ps -q chat) ]]; then

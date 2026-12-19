@@ -13,7 +13,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
 - Qwen4-35B-A3B reads images with Unsloth's `mmproj-BF16.gguf` ([Images](docs/IMAGES.md#which-models)).
-- Allow [photo search](docker/README.md#optional-photo-search) once or for a chat. Enabled keyword searches in the bundled stack run without prompting.
+- [Photo search](docker/README.md#optional-photo-search) uses Google Lens in a browser, falls back to Yandex Images and asks no consent once enabled.
+- Chat's status line names a running [search](tools/chat_ui/README.md#photo-search) and counts its seconds.
 - Chat sends a [searched photo](tools/chat_ui/README.md#photo-search) to a model that reads images and tells a text-only model it cannot see it.
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) shows summary progress and can find the first or last matching exchange in the original chat.
 - [Chat](tools/chat_ui/README.md#reply-limits-and-context) compares prompt tokens and shows the percentage saved before and after compaction.

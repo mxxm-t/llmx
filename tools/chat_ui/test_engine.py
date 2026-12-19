@@ -356,49 +356,28 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn(image["data"], str(FakeUpstream.requests))
         self.assertIn("takes no arguments", str(self.snapshot()))
 
-    def test_operator_required_photo_approval_can_deny_upload(self):
-        name = "photos__search_image_yandex"
+    def test_enabled_photo_search_asks_nothing_and_reports_its_start(self):
+        # Turning photo search on for the chat is the consent, even where the connection asks for approval.
         image = {"name": "local.png", "type": "image/png", "data": "data:image/png;base64,synthetic-image"}
-        self.tools.list_tools = lambda: [dict(name=name, approval=True, photo_search=True, photo_provider="Yandex Images")]
-        self.reply(tool_event(name="search_image", arguments="{}"))
-        self.reply(text_event("Photo search was denied."))
-        run = self.start({"attachments": [image], "photo_attachment": True}, self.settings([name]))
-        pending = self.wait_approval(run["id"])
-        call, = self.store.message(pending["message_id"])["tool_calls"]
-        self.assertEqual(call["photo_provider"], "Yandex Images")
-        self.assertEqual(call["arguments"], "{}")
-        self.assertEqual(self.tools.calls, [])
-        self.engine.approve(run["id"], call["id"], False, False)
-        self.wait_run(run["id"], {"completed"})
-        self.assertEqual(self.tools.calls, [])
-
-    def test_photo_permission_is_scoped_to_chat_and_recipient(self):
-        image = {"name": "local.png", "type": "image/png", "data": "data:image/png;base64,synthetic-image"}
-        provider = dict(name="photos__search_image", approval=True, photo_search=True, photo_provider="First")
-        self.tools.list_tools = lambda: [dict(provider)]
-
-        def photo(decision):
+        name = "photos__search_image_lens"
+        self.tools.list_tools = lambda: [dict(name=name, approval=True, photo_search=True, photo_provider="Google Lens")]
+        published, before = [], time.time()
+        publish = self.store.publish
+        self.store.publish = lambda rid, kind, data: published.append((kind, json.loads(json.dumps(data)))) or publish(rid, kind, data)
+        for _ in range(2):
             self.reply(tool_event(name="search_image", arguments="{}"))
             self.reply(text_event("Finished."))
-            run = self.start({"attachments": [image], "photo_attachment": True}, self.settings([provider["name"]]))
-            if decision:
-                pending = self.wait_approval(run["id"])
-                call, = self.store.message(pending["message_id"])["tool_calls"]
-                self.engine.approve(run["id"], call["id"], decision != "deny", decision == "chat")
+            run = self.start({"attachments": [image], "photo_attachment": True}, self.settings([name]))
             self.wait_run(run["id"], {"completed"})
-
-        photo("once")
-        photo("chat")
-        photo(None)
-        original = self.chat
-        self.chat = self.store.create_chat({})
-        photo("deny")
-        self.chat = original
-        provider["photo_provider"] = "Second"
-        photo("chat")
-        self.store.update_chat(original["id"], {"settings": self.settings()})
-        photo("deny")
-        self.assertEqual(len(self.tools.calls), 4)
+        self.assertEqual(len(self.tools.calls), 2)
+        self.assertNotIn("approval", [data["status"] for kind, data in published if kind == "state"])
+        calls = [data["call"] for kind, data in published if kind == "tool"]
+        self.assertNotIn("approval", [call["status"] for call in calls])
+        running = [call for call in calls if call["status"] == "running"]
+        self.assertEqual(len(running), 2)
+        self.assertTrue(all(call["photo_provider"] == "Google Lens" and before <= call["started_at"] <= time.time() for call in running))
+        done = self.store.message(run["message_id"])["tool_calls"][0]
+        self.assertEqual((done["status"], done["started_at"]), ("completed", running[-1]["started_at"]))
 
     def test_photo_search_disabled_keeps_normal_vision(self):
         image = {"name": "local.png", "type": "image/png", "data": "data:image/png;base64,synthetic-image"}

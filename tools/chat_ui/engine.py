@@ -455,10 +455,8 @@ class Engine:
                         return {"isError": True, "content": [{"type": "text", "text": "The user declined this tool call."}]}
             if control.cancel.is_set():
                 raise Cancelled()
-            if photo_binding and call["name"] in control.allowed:
-                self.store.photo_approved(self.store.run(rid)["chat_id"], photo_binding[0], remember=True)
             started = time.monotonic()
-            update("running")
+            update("running", started_at=time.time())
             if spec.get("connection") == "builtin:history":
                 matches = self.store.search_history(self.store.run(rid)["chat_id"], args)
                 text = "\n\n".join(item["role"] + ": " + item["excerpt"] for item in matches)
@@ -514,8 +512,8 @@ class Engine:
                 photo_turn = self.store.message(message_id)["parent_id"]
                 photo = next(a for a in self.store.message(photo_turn)["attachments"] if a.get("photo_search"))
                 photo_binding = (photo_tool, photo["data"])
-                ask = photo_tool.get("approval", True) and not self.store.photo_approved(run["chat_id"], photo_tool)
-                with_photo = {**allowed, PHOTO_TOOL["name"]: dict(PHOTO_TOOL, approval=ask)}
+                # Turning photo search on for the chat is the consent, so the call asks nothing more.
+                with_photo = {**allowed, PHOTO_TOOL["name"]: dict(PHOTO_TOOL, approval=False)}
             for _ in range(self.max_rounds):
                 invoke = bind_round() if bind_round else self.tools.call_tool
                 message = self.store.message(message_id)

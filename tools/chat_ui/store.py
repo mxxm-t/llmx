@@ -48,8 +48,6 @@ class Store:
         self.db.execute("PRAGMA foreign_keys=ON")
         self._migrate(version)
         self._latest_runs = {}
-        # Operator connections can change on restart. Never serialize or import grants.
-        self._photo_grants = {}
         self._recover_runs()
         self._load_latest_runs()
 
@@ -276,7 +274,6 @@ class Store:
                     self.db.execute("PRAGMA journal_mode=WAL")
                     self._recover_runs()
                     self._load_latest_runs()
-                    self._photo_grants.clear()
                 except Exception:
                     if self.db is not None:
                         self.db.close()
@@ -388,18 +385,6 @@ class Store:
             updated = max(updated, run["updated"])
         return updated
 
-    def photo_approved(self, key, provider, remember=False):
-        scope = (provider["name"], provider.get("photo_provider"))
-        with self.lock:
-            if remember and scope[0] in self.chat(key).get("settings", {}).get("tools", []):
-                self._photo_grants[key] = scope
-            return self._photo_grants.get(key) == scope
-
-    def _expire_photo_grant(self, key, settings):
-        grant = self._photo_grants.get(key)
-        if grant and grant[0] not in settings.get("tools", []):
-            self._photo_grants.pop(key)
-
     def update_chat(self, key, values):
         with self.lock, self.db:
             chat = self.chat(key)
@@ -408,8 +393,6 @@ class Store:
                 leaf = values["active_leaf"]
                 if leaf is not None and self.message(leaf)["chat_id"] != key:
                     raise ValueError("The selected branch belongs to another conversation.")
-            if "settings" in values:
-                self._expire_photo_grant(key, values["settings"])
             chat.update(values, updated=time.time())
             self.db.execute("UPDATE chats SET data=? WHERE id=?", (encoded(chat), key))
             return chat
@@ -421,7 +404,6 @@ class Store:
                 self._idle(key)
                 self.db.execute("DELETE FROM chats WHERE id=?", (key,))
             self._latest_runs.pop(key, None)
-            self._photo_grants.pop(key, None)
 
     def _ancestors(self, leaf):
         seen = set()
@@ -509,7 +491,6 @@ class Store:
                 self._publish(rid, "message", message)
                 run.update(message_id=message["id"])
                 self._publish(rid, "state", run)
-                self._expire_photo_grant(chat_id, settings)
                 chat.update(active_leaf=message["id"], updated=now, settings=settings)
                 self.db.execute("UPDATE chats SET data=? WHERE id=?", (encoded(chat), chat_id))
                 persisted = self.run(rid)

@@ -616,16 +616,11 @@ In a saved chat, open **Chat settings**, enable **Photo search** and choose a pr
 Attach one new JPEG or PNG up to 8 MiB and ask a question such as "Where can I buy a chair like this?"
 The model decides whether to search: it can search by the photo, then search the web for what the results name, and answer.
 
-The attachment shows who can receive the photo.
-**Yandex Images** is selected initially.
-Choose **Google Lens** to use it instead; each choice sends the photo to its one service.
-Google Lens may return no links.
-
-When the bundled service first asks to send a photo, **Allow once** covers that photo.
-**Allow for this chat** also covers new photos you attach in this conversation for the same provider choice.
-A model that cannot read images is told to call `search_image` for each new photo, so after this choice it may upload each one without asking again.
-**Deny this call** sends nothing.
-Saving settings with the tool off, switching providers, restoring a database or restarting Chat clears the grant.
+The settings and the attachment show who can receive the photo.
+The bundled service offers **Google Lens, or Yandex Images if Google Lens fails**, selected initially, and **Yandex Images** alone.
+Turning photo search on is the consent to send each new photo of the chat to the providers its choice names, so a photo search asks nothing more.
+A model that cannot read images is told to call `search_image` for each new photo, so it may upload each one.
+While a search runs, the reply's status line and the tool call say what runs, such as "Searching the photo with Google Lens", and count its seconds; a finished search shows how many matches or results it found and how long it took.
 Retrying, editing or restoring a draft cannot send an old attachment again.
 Attach a fresh file to search again.
 
@@ -641,9 +636,9 @@ Open candidate links to verify the result.
 
 The operator must enable the dedicated photo service on a trusted network and grant the account access.
 Its MCP connection sets `"photo_search": true`.
-The bundled service advertises each choice with its one recipient in `_meta["llmx.chat/photoRecipients"]` for `search_image_yandex` and `search_image_lens`, and Chat refuses a choice that names more than one.
+The bundled service advertises each choice with its recipients, in the order it tries them, in `_meta["llmx.chat/photoRecipients"]` for `search_image_lens` and `search_image_yandex`, and Chat refuses a choice that names none or more than four.
 A custom service can expose `search_image` under its configured label.
-Connections with `"approval": false` run when called without a prompt.
+Photo search tools run without a prompt whatever the connection's `approval`.
 
 ## Tools
 

@@ -277,11 +277,11 @@ class ToolRegistry:
                         if item["name"] == "search_image":
                             recipients = [server["label"]]
                         if (not (item["name"] == "search_image" or item["name"].startswith("search_image_")) or
-                                not isinstance(recipients, list) or len(recipients) != 1 or
+                                not isinstance(recipients, list) or not 1 <= len(recipients) <= 4 or
                                 not all(isinstance(s, str) and 1 <= len(s) <= 100 and s.strip() and
                                         s.isprintable() and self._redact(server, s) == s for s in recipients)):
                             continue
-                        photo_scope = {"photo_search": True, "photo_provider": recipients[0]}
+                        photo_scope = {"photo_search": True, "photo_provider": recipients[0], "photo_recipients": recipients}
                     elif recipients is not None:
                         continue
                     result_tools.append({
@@ -289,7 +289,8 @@ class ToolRegistry:
                         "description": self._redact(server, item.get("description", "")),
                         "inputSchema": self._redact(server, item.get("inputSchema", {"type": "object"})),
                         "server": server["name"], "connection": "mcp:" + server["name"],
-                        "approval": server["approval"], "_remote_name": item["name"],
+                        # Turning photo search on in a chat is the consent to its uploads, so its calls never ask.
+                        "approval": server["approval"] and not server["photo_search"], "_remote_name": item["name"],
                     })
                 if len(result_tools) >= _MAX_TOOLS:
                     break

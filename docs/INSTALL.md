@@ -178,16 +178,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
 ```text
--- The CXX compiler identification is GNU 14.2.0
--- Detecting CXX compiler ABI info
--- Detecting CXX compiler ABI info - done
--- Check for working CXX compiler: /usr/bin/c++ - skipped
--- Detecting CXX compile features
--- Detecting CXX compile features - done
--- Found Python3: /usr/bin/python3 (found version "3.13.5") found components: Interpreter
--- Performing Test CMAKE_HAVE_LIBC_PTHREAD
--- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
--- Found Threads: TRUE
+...
 -- Configuring done (0.6s)
 -- Generating done (0.3s)
 -- Build files have been written to: /home/user/llmx/build
@@ -217,18 +208,7 @@ cmake --build build --parallel --config Release --target llmx
 .\build\Release\llmx.exe --version
 ```
 
-The first line ends with a warning that Visual Studio does not use `CMAKE_BUILD_TYPE`, which `--config Release` sets in its place:
-
-```text
-CMake Warning:
-  Manually-specified variables were not used by the project:
-
-    CMAKE_BUILD_TYPE
-
-
--- Build files have been written to: C:/llmx/build
-```
-
+The first line warns that the project did not use `CMAKE_BUILD_TYPE`, since Visual Studio takes `--config Release` in its place.
 The second prints compiler warnings and ends with the program's path, and the third gives its version:
 
 ```text

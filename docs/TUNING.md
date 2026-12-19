@@ -29,6 +29,7 @@ bench: tg-forced128     38.34 +- 1.57 tok/s  (3 runs)
   This is the figure a user feels while a reply streams.
 - `tg-forced128`, after the line that says so, is a view of the kernels on fixed tokens, not a model speed.
 - `dtype:` and `matrix-paths:` say what precision and kernels ran, and `load:` how the weights were read (Reading the weights, below).
+  On a GPU `matrix-paths:` lists every kernel family the device has, shortened with `...` below.
 
 Without `-p` and `-n`, the prompt and the reply are 64 tokens each.
 `--file PATH` reads the prompt from your own text, and `--depth N` measures after a history of `N` tokens, as a long chat has.
@@ -48,7 +49,7 @@ load: auto, 5.23 GiB read from 1 file buffered; construct 0.01 s, read 4.70 s, u
 bench: pp-synthetic2048    954.69 +- 7.38 tok/s  (3 runs)
 bench: pp-synthetic2048 slices 1 (962.17 tok/s), 1 (954.50 tok/s), 1 (947.41 tok/s)
 bench: tg128 @ d2048     87.77 +- 0.29 tok/s  (3 runs)
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0","rows_place:1","rows_place:2","rows_place:3","rows_place:4","rows_staged:0","rows_staged:1","rows_staged:2","rows_staged:3","rows_staged:4","prompt_tile:0","prompt_tile:1","prompt_tile:2","prompt_tile:3","prompt_tile:4","prompt_tile:5","repack:0","repack:1","moe_route:0","moe_route:1","moe_up:0","moe_down:0","moe_down:1","moe_down:2","moe_grouped:0","attention_tile:0","attention_tile:1","attention_tile:2","hyper_mix:0","hyper_mix:1","hyper_mix:2","hyper_join:0","select_kv:0","select_kv:1","index_scores:0","index_scores:1","dense_columns:0","dense_group:0","dense_group:1","dense_group:2","dense_group:3","routed_rows:0","routed_rows:1","routed_rows:2","routed_rows:3","routed_rows:4","routed_rows:5","routed_rows:6","routed_rows:7","kv_scores:0","sparse_rows:0","sparse_rows:1","sparse_rows:2","sparse_rows:3","sparse_rows:4","sparse_values:0","sparse_values:1","sparse_values:2","sparse_values:3","sparse_vec:0","sparse_vec:1","sparse_vec:2","sparse_vec:3","sparse_vec:4","rows_half:0","rows_half:2","rows_steps:1","rows_steps:2","rows_steps:5","rows_columns:0","rows_columns:1","rows_columns:2","rows_columns:3","exact_columns:0","exact_columns:1","exact_columns:2","conv_rows:0","routed_glu:0","routed_glu:1","route_step:0","route_step:1","expert_slots:0"],"took":{"attention_tile:0":64},"launches":{"attention_tile:0 llmx_attention_tile256_gfx906":64},"fallbacks":{}}]}
+matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":["rows_place:0",...,"expert_slots:0"],"took":{"attention_tile:0":64},"launches":{"attention_tile:0 llmx_attention_tile256_gfx906":64},"fallbacks":{}}]}
 bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
 bench: tg-forced128     88.73 +- 0.19 tok/s  (3 runs)
 ```
@@ -129,10 +130,7 @@ threads: decode 8
 Generating...
 Hash tables are data structures that store and retrieve data from a set of indexed positions. Each position in the hash table can store a value. The hash function maps the key to an index in the hash table. The hash table is implemented using a linked list to store the values. The hash function is a simple one, such as the one that maps the key to the index in the hash table. The hash table is implemented using a linked list to store the values. The hash function is a simple one, such as the one that maps the key to the index in the hash table. The hash table is implemented using a linked list to
 tg: 128 tok, 2888 ms, 44.32 tok/s
-kv: allocated 29360128 bytes, peak 29360128 bytes, used 16744448 bytes
-ahead: 0 passes recorded ahead, 0 abandoned
-ids: 6370,12632,525,821,14389,429,3553,323,17179,821,504,264,738,315,30581,9892,13,8886,2309,304,279,5175,1965,646,3553,264,897,13,576,5175,729,14043,279,1376,311,458,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311,3553,279,2750,13,576,5175,729,374,264,4285,825,11,1741,438,279,825,429,14043,279,1376,311,279,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311,3553,279,2750,13,576,5175,729,374,264,4285,825,11,1741,438,279,825,429,14043,279,1376,311,279,1922,304,279,5175,1965,13,576,5175,1965,374,11537,1667,264,10592,1140,311
-matrix-paths: {"dtype":"f16","devices":[["f32"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
+...
 ```
 
 `prose.txt` is the one-line prompt of [Faster replies](FASTER-REPLIES.md#the-prompts).
@@ -200,62 +198,24 @@ Qwen3.8-Flash-Next and Qwen4 files carry a large lookup table beside their layer
 | `file` | Read from the model file, only the rows each pass needs. | Neither the cards nor the system memory have room for it. |
 
 With `--verbose`, and always in `bench --model`, a line after the `load:` line gives a table read into system memory and how long reading it took.
-On two MI50s, Qwen4-35B-A3B Q8_0 at `--dtype int8` and tensor width 2 keeps its 20.27 GiB table in system memory under `auto`, and reads it from the file under `file`:
+On two MI50s, Qwen4-35B-A3B Q8_0 at `--dtype int8` and tensor width 2 kept its 20.27 GiB table in system memory under `auto` and read it from the file under `file`:
 
 ```sh
-./llmx bench --model Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --device rocm:0,rocm:1 --tensor-width 2 --dtype int8 -p 512 -n 128
 ./llmx bench --model Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --device rocm:0,rocm:1 --tensor-width 2 --dtype int8 -p 512 -n 128 --lookup-storage file
 ```
 
-```text
-host: logits, tables and staging 20.29 GiB
-load: auto, 34.76 GiB read from 2 files buffered; construct 0.32 s, read 50.79 s, upload 8.10 s (35.49 GiB copied from the reads), waiting for reads 44.62 s
-load: 20.27 GiB of lookup tables read into host memory in 32.41 s
-bench: pp-synthetic512   2626.97 +- 7.14 tok/s  (3 runs)
-bench: tg128 @ d512    150.92 +- 1.69 tok/s  (3 runs)
-bench: lookup storage: layer 1=host
-
-host: logits, tables and staging 3.42 GiB
-load: auto, 34.76 GiB read from 2 files buffered; construct 0.31 s, read 33.50 s, upload 1.77 s (35.49 GiB copied from the reads), waiting for reads 31.73 s
-bench: pp-synthetic512   2629.48 +- 3.87 tok/s  (3 runs)
-bench: tg128 @ d512    151.88 +- 0.20 tok/s  (3 runs)
-bench: lookup storage: layer 1=file
-```
-
-Here the table read from the file costs neither prompt nor reply speed, takes 16.87 GiB less system memory and reads the files 17.29 s sooner, so `file` is the choice where system memory is short; the figures are one load each (llmx 0.3.0+gf9effbcde, ROCm, 2026-12-17).
-A model without a table refuses the setting:
-
-```sh
-./llmx bench --model Qwen3-0.6B-Q8_0.gguf -p 512 -n 128 --lookup-storage host
-```
-
-```text
-error: --lookup-storage host: the model has no lookup tables
-```
+Both ran at the same speed, 2626.97 and 2629.48 tok/s for a 512-token prompt and 150.92 and 151.88 tok/s for the reply.
+`file` took 16.87 GiB less system memory and read the files 17.29 s sooner, so it is the choice where system memory is short; the figures are one load each (llmx 0.3.0+gf9effbcde, ROCm, 2026-12-17), and both runs' commands and output are in the [benchmark record](benchmarks/lookup-storage-generic-kernels-20261217.md).
+A model without a table refuses the setting (Common problems, below).
 
 How `auto` chooses, and what each storage costs, is in [CLI](CLI.md#bounded-lookup-tables---lookup-storage).
 
 ## Kernels: `--kernels`
 
-On a GPU llmx runs faster kernels for many shapes, listed in [KERNELS](KERNELS.md) for ROCm and CUDA, which give the same bits as the generic kernels every card has.
-`--kernels generic` runs the generic ones, to check a problem against the reference:
-
-```sh
-./llmx bench --model Qwen3.5-9B-Q4_K_M.gguf --device rocm:0 -p 2048 -n 128 --kernels generic
-```
-
-```text
-dtype: auto -> f16 (model declares bf16); rocm:0 native: f16 (F16/F8_E4M3 tile inputs), block-int16 (Q8_0/Q4_K/Q5_K/Q6_K/Q5_0/Q5_1/Q4_0/Q4_1/IQ4_NL/MXFP4/NVFP4/Q2_K/Q3_K/IQ4_XS/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/Q1_0/Q2_0 rows, and tiles on the 16-bit dot), f32 (F32 weights, BF16/F16/TQ1_0/TQ2_0/F8_E4M3 rows)
-load: auto, 5.23 GiB read from 1 file buffered; construct 0.01 s, read 2.60 s, upload 0.22 s (5.23 GiB copied from the reads), waiting for reads 2.38 s
-matrix-paths: {"dtype":"f16","devices":[["block-int16"]],"kernels":[{"live":[],"took":{},"launches":{},"fallbacks":{}}]}
-bench: pp-synthetic2048    954.12 +- 0.45 tok/s  (3 runs)
-bench: pp-synthetic2048 slices 1 (954.63 tok/s), 1 (953.94 tok/s), 1 (953.79 tok/s)
-bench: tg128 @ d2048     89.27 +- 0.17 tok/s  (3 runs)
-bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed
-bench: tg-forced128     90.95 +- 0.14 tok/s  (3 runs)
-```
-
-Here the default read the prompt at 954.69 tok/s and wrote at 87.77, against 954.12 and 89.27 with the generic kernels, on different cards at different times, so the few percent between them is the spread of single runs on a shared host and not a difference in the kernels.
+On a GPU llmx runs faster kernels for many shapes, which give the same bits as the generic kernels every card has.
+`--kernels generic` runs the generic ones, to check a problem against the reference.
+On the MI50 above, `bench` with `--kernels generic` read the 2048-token prompt at 954.12 tok/s and wrote at 89.27, against 954.69 and 87.77 by default; the runs were on different cards at different times, so the few percent between them is the spread of single runs on a shared host and not a difference in the kernels.
+The generic run's output is in the same record (Lookup tables, above).
 Keep the default; there is nothing to tune.
 `--numerics relaxed` allows kernels that add in another order where a device has them, which are not bit for bit the same; it is off by default ([Precision](DTYPES.md)).
 
@@ -277,7 +237,9 @@ Keep the default; there is nothing to tune.
 |---|---|---|
 | `error: unknown flag: --threads-batch` from `bench` | `bench` sets one thread count for both phases. | Measure each count with `--threads`, then give `generate` or `chat` both. |
 | The figures differ from run to run | Other programs share the CPU, or the card is still warming up. | Run each setting several times in one session, and `-r` more repeats; compare figures only within one session. |
+| `error: --lookup-storage host: the model has no lookup tables` | The model has no lookup table to place. | Leave `--lookup-storage` out. |
 | `bench` is fast but users see slow replies | `bench` measures one request; a server shares the card among all of them. | Measure with `server_load.py` at your users' count and prompt length. |
 
-Next: [Troubleshooting](TROUBLESHOOTING.md), for messages and what to do about them.
 Every flag is described in [CLI](CLI.md).
+
+Next: [Troubleshooting](TROUBLESHOOTING.md), for messages and what to do about them.

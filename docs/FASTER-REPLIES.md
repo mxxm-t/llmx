@@ -35,27 +35,7 @@ def summarize(orders):
     """Return the total, the average and the largest order value."""
     total = 0
     running_sum = 0
-    count = 0
-    for order in orders:
-        if order.get("cancelled"):
-            continue
-        value = order["quantity"] * order["unit_price"]
-        if order.get("discount"):
-            value -= value * order["discount"]
-        running_sum += value
-        count += 1
-        if running_sum > largest:
-            largest = running_sum
-    if count == 0:
-        return {"total": 0, "average": 0, "largest": 0}
-    average = running_sum / count
-    return {"total": round(running_sum, 2), "average": round(average, 2), "largest": round(largest, 2)}
-
-The function is supposed to be called with the orders as a list of dictionaries. The function is supposed to return the total, average, and largest order value.
-
-But when I call the function with the orders as a list of dictionaries, the function returns the same as before. What is the problem?
-
-The problem is that the function is supposed to return the total, average, and largest order
+...
 tg: 256 tok, 4392 ms, 58.28 tok/s
 ```
 
@@ -66,7 +46,7 @@ tg: 256 tok, 6252 ms, 40.95 tok/s
 ```
 
 so lookup made this reply 42 percent faster.
-The small model's edit is wrong, it keeps `total = 0` and changes the `largest` lines, and it is wrong in the same way without a drafter.
+The output is shortened at `...`: the small model's edit is wrong, it keeps `total = 0` and changes the `largest` lines, and it is wrong in the same way without a drafter.
 
 `--verbose` adds what the drafter kept, after the ids:
 
@@ -90,30 +70,9 @@ On one MI50 through ROCm, the same code edit with Qwen3.6-27B MTP Q8_0:
 ```
 
 The reply is the correct edit, then some chatter up to the 256 tokens, the same text as without a drafter.
-Its speed line:
+Its speed line, `tg: 256 tok, 4869 ms, 52.57 tok/s`, against `tg: 256 tok, 11074 ms, 23.12 tok/s` for the same command without `--drafter`.
 
-```text
-tg: 256 tok, 4869 ms, 52.57 tok/s
-```
-
-and the speed line of the same command without `--drafter`:
-
-```text
-tg: 256 tok, 11074 ms, 23.12 tok/s
-```
-
-Each drafter on the same card, in tokens a second of the reply, with the explanation prompt `prose.txt` beside the code edit:
-
-| `--drafter` | Code edit | Explanation |
-|---|---:|---:|
-| none | 23.12 tok/s | 23.22 tok/s |
-| `lookup` | 39.52 tok/s | not run |
-| `embedded` | 49.82 tok/s | not run |
-| `lookup,embedded` | 52.57 tok/s | 48.19 tok/s |
-| none, through Vulkan | 23.66 tok/s | not run |
-| `lookup,embedded`, through Vulkan | 55.79 tok/s | not run |
-
-Lookup alone helps the code edit, which repeats the prompt, and the MTP block helps both; together they are fastest on the edit.
+Each drafter on the same card is in the [benchmark record](benchmarks/drafters-20261214.md): lookup alone made the code edit 71 percent faster and the MTP block alone 115 percent, and `lookup,embedded` also made the explanation prompt `prose.txt` 108 percent faster.
 With `--verbose`, `lookup,embedded` prints what each kept, the MTP block's drafts first and lookup's as `own drafts kept:`:
 
 ```text
@@ -150,11 +109,7 @@ drafts kept: 29/33 25/32 21/31
 own drafts kept: 45/46 43/46 42/46
 ```
 
-| Qwen3.5-9B Q4_K_M, `--drafter` | Code edit |
-|---|---:|
-| none | 89.55 tok/s |
-| `Qwen3.5-0.8B-Q4_K_M.gguf` | 111.81 tok/s |
-| `lookup,Qwen3.5-0.8B-Q4_K_M.gguf` | 123.18 tok/s |
+Without a drafter the reply came at 89.55 tok/s, and with the draft model alone at 111.81.
 
 The draft model must fit on the cards beside the model: with Qwen3.6-27B Q8_0 on one 32 GB card it did not (Common problems, below).
 
@@ -171,11 +126,7 @@ tg: 256 tok, 4937 ms, 51.86 tok/s
 drafts kept: 67/69 59/68 56/68
 ```
 
-| Qwen3.8-27B Q8_0, `--drafter` | Code edit | Explanation |
-|---|---:|---:|
-| none | 23.13 tok/s | 23.19 tok/s |
-| `Qwen3.8-27B-DFlash2-Q8_0.gguf` | 51.86 tok/s | 44.91 tok/s |
-| `lookup,Qwen3.8-27B-DFlash2-Q8_0.gguf` | 55.65 tok/s | not run |
+Without a drafter the same reply came at 23.13 tok/s; the explanation prompt and `lookup` with the file are in the [benchmark record](benchmarks/drafters-20261214.md).
 
 ## In the server
 
@@ -197,36 +148,12 @@ jq -r '.choices[0].message.content' reply.json
 def summarize(orders):
     """Return the total, the average and the largest order value."""
     running_sum = 0
-    largest = None
-    count = 0
-    for order in orders:
-        if order.get("cancelled"):
-            continue
-        value = order["quantity"] * order["unit_price"]
-        if order.get("discount"):
-            value -= value * order["discount"]
-        running_sum += value
-        count += 1
-        if largest is None or value > largest:
-            largest = value
-    if count == 0:
-        return {"total": 0, "average": 0, "largest": 0}
-    average = running_sum / count
-    return {"total": round(running_sum, 2), "average": round(average, 2), "largest": round(largest, 2)}
+...
 ```
 ````
 
-The reply's `timings` count the checks and the drafts:
-
-```sh
-jq -c .timings reply.json
-```
-
-```text
-{"cache_n":0,"prompt_n":221,"prompt_ms":982.31,"prompt_per_second":224.98,"predicted_n":193,"predicted_ms":3280.0,"predicted_per_second":58.841,"queued_ms":0.036,"prepared_ms":3.601,"steps":5,"verifies":49,"drafted":147,"kept":141,"pass_ms":61.887}
-```
-
-The server prints the same as a line for each request:
+The reply is the correct edit, shortened here at `...`.
+Its `timings` count the checks and the drafts, and the server prints the same as a line for each request:
 
 ```text
 request: 221 prompt tokens (0 reused), 194 generated, 4 ms preparing, 0 ms queued, 986 ms to first token, 58.8 tok/s, 5 steps, 49 verifies, 147 drafted, 141 kept, 61.89 ms a pass, eos
@@ -238,17 +165,7 @@ The same server without `--drafter` gave the same reply with
 request: 221 prompt tokens (0 reused), 194 generated, 1 ms preparing, 0 ms queued, 980 ms to first token, 16.7 tok/s, 195 steps, 0 verifies, 0 drafted, 0 kept, 59.54 ms a pass, eos
 ```
 
-`/v1/health` adds up the drafts of every request since the start, by position and by source:
-
-```sh
-curl -s http://127.0.0.1:8080/v1/health | jq -c .drafting
-```
-
-```text
-{"sources":["lookup","embedded"],"since_start":{"drafted":177,"kept":168,"failed":0,"by_position":[{"position":1,"drafted":59,"kept":57},{"position":2,"drafted":59,"kept":56},{"position":3,"drafted":59,"kept":55}],"by_source":[{"source":"proposer","by_position":[[15,15,15],[15,14,15],[15,14,14]]},{"source":"history 8-15","by_position":[[8,8,8],[8,8,8],[8,8,8]]},{"source":"history 16-31","by_position":[[14,13,14],[14,13,13],[14,12,13]]},{"source":"history 32-127","by_position":[[22,21,22],[22,21,21],[22,21,21]]},{"source":"history 128+","by_position":[]}],"own_history":{"drafted":132,"kept":125}}}
-```
-
-The fields are described in [API](API.md#get-v1health-and-get-v1live).
+`/v1/health` adds up the drafts of every request since the start, by position and by source, in its `drafting` group ([API](API.md#get-v1health-and-get-v1live)).
 The drafter takes card memory: the start line of the server above says `up to 16 sequences over 1600 KV tokens`, where the same file without `--drafter` had 14336.
 
 ## How deep to draft
@@ -331,5 +248,6 @@ Renamed:
 
 `prose.txt` is one line, `The following is a short explanation, for a new programmer, of how a hash table works.`, and an empty line.
 
-Next: [Images](IMAGES.md), for models that read images.
 How the drafters, the checks and the depth choice work is in the design record [SPECULATIVE](SPECULATIVE.md).
+
+Next: [Images](IMAGES.md), for models that read images.

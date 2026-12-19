@@ -853,16 +853,7 @@ inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
             const size_t group = size_t(place_.mixer_device[l]);
             Pass::Lookup& early = p.lookups[l];
             Step step = part(ctx, group, home_row(devices_[group]->member, l), layer.kind, 0, p.rows, {p.runs.data(), p.runs.size()}, int(l));
-            step.indices = early.ids.data();
-            step.indices_size = early.ids.size();
-            step.states = views.data();
-            step.n_views = n;
-            if (layer.token_history) {
-                step.tokens = p.ids.data();
-                step.previous_tokens = previous.data();
-                step.previous_count = W;
-            }
-            arch_->lookup_ids(step);
+            lookup_ids_into(step, l, early.ids, views.data(), n, p.ids.data(), previous.data());
             source(l)->start(early.ids.data(), backend::size_mul(p.rows, layer.lookup->rows), *early.host);
             early.started = true;
         }
@@ -873,14 +864,7 @@ inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
 
 // Advise file-backed lookup tables to warm their hot-row store for an upcoming prompt slice [tokens, tokens + count) following `prev`.
 inline void Model::prefetch_lookups(const uint32_t* tokens, size_t count, const uint32_t* prev, size_t prev_count) const {
-    if (!count || !tokens) return;
-    const size_t L = plan_.layers.size();
-    bool any = false;
-    for (size_t l = 0; l < L && !any; ++l) {
-        const auto& lookup = plan_.layers[l].lookup;
-        if (lookup && home_[l][lookup->role].row_source && home_[l][lookup->role].row_source->can_prefetch()) any = true;
-    }
-    if (!any) return;
+    if (!count || !tokens || !reads_ahead()) return;
     const size_t W = token_width_;
     std::vector<uint32_t> previous(W, token_padding_);
     if (W && prev && prev_count) {
@@ -890,29 +874,7 @@ inline void Model::prefetch_lookups(const uint32_t* tokens, size_t count, const 
     backend::StateView view{};
     view.nq = count;
     try {
-        for (size_t l = 0; l < L; ++l) {
-            const auto& lookup = plan_.layers[l].lookup;
-            if (!lookup) continue;
-            const WeightRows* src = home_[l][lookup->role].row_source.get();
-            if (!src || !src->can_prefetch()) continue;
-            const LayerPlan& layer = plan_.layers[l];
-            const size_t group = size_t(place_.mixer_device[l]);
-            const size_t id_count = backend::size_mul(count, layer.lookup->rows);
-            std::vector<uint32_t> ids(id_count);
-            Step step{*devices_[group]->b, nullptr, nullptr, {}, count, {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
-            step.layer = int(l);
-            step.states = &view;
-            step.n_views = 1;
-            step.indices = ids.data();
-            step.indices_size = ids.size();
-            if (layer.token_history) {
-                step.tokens = tokens;
-                step.previous_tokens = previous.data();
-                step.previous_count = W;
-            }
-            arch_->lookup_ids(step);
-            src->prefetch(ids.data(), id_count);
-        }
+        prefetch_rows(count, &view, 1, tokens, previous.data());
     } catch (const std::exception&) {
         // Advisory prefetch swallows lookup/allocation errors; the real pass surfaces any fault.
     }
@@ -920,14 +882,7 @@ inline void Model::prefetch_lookups(const uint32_t* tokens, size_t count, const 
 
 // Prefetch the lookup rows for the known seed tokens of a drafter chain so file-backed reads overlap with the chain's GPU work.
 inline void Model::prefetch_draft_seeds(const DraftAsk* asks, const std::vector<size_t>& order) const {
-    if (order.empty()) return;
-    const size_t L = plan_.layers.size();
-    bool any = false;
-    for (size_t l = 0; l < L && !any; ++l) {
-        const auto& lookup = plan_.layers[l].lookup;
-        if (lookup && home_[l][lookup->role].row_source && home_[l][lookup->role].row_source->can_prefetch()) any = true;
-    }
-    if (!any) return;
+    if (order.empty() || !reads_ahead()) return;
     const size_t W = token_width_, R = order.size();
     std::vector<uint32_t> tokens, previous;
     std::vector<backend::StateView> views;
@@ -948,23 +903,51 @@ inline void Model::prefetch_draft_seeds(const DraftAsk* asks, const std::vector<
     }
     if (tokens.empty()) return;
     try {
-        for (size_t l = 0; l < L; ++l) {
-            const auto& lookup = plan_.layers[l].lookup;
-            if (!lookup) continue;
-            const WeightRows* src = home_[l][lookup->role].row_source.get();
-            if (!src || !src->can_prefetch()) continue;
-            const LayerPlan& layer = plan_.layers[l];
-            const size_t group = size_t(place_.mixer_device[l]);
-            const size_t id_count = backend::size_mul(tokens.size(), layer.lookup->rows);
-            std::vector<uint32_t> ids(id_count);
-            Step step{*devices_[group]->b, nullptr, nullptr, {}, tokens.size(), {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
-            step.layer = int(l); step.states = views.data(); step.n_views = views.size();
-            step.indices = ids.data(); step.indices_size = ids.size();
-            if (layer.token_history) { step.tokens = tokens.data(); step.previous_tokens = previous.data(); step.previous_count = W; }
-            arch_->lookup_ids(step);
-            src->prefetch(ids.data(), id_count);
-        }
+        prefetch_rows(tokens.size(), views.data(), views.size(), tokens.data(), previous.data());
     } catch (const std::exception&) {}
+}
+
+// The ids lookup layer l reads for the step's rows over `views`, written to `ids`: the tokens and each view's preceding token_width_ tokens where the layer reads its token history.
+inline void Model::lookup_ids_into(Step& step, size_t l, std::vector<uint32_t>& ids, const backend::StateView* views, size_t n_views, const uint32_t* tokens,
+                                   const uint32_t* previous) const {
+    step.indices = ids.data();
+    step.indices_size = ids.size();
+    step.states = views;
+    step.n_views = n_views;
+    if (plan_.layers[l].token_history) {
+        step.tokens = tokens;
+        step.previous_tokens = previous;
+        step.previous_count = token_width_;
+    }
+    arch_->lookup_ids(step);
+}
+
+// Lookup layer l's table where it reads rows ahead into its hot-row store, else null.
+inline const WeightRows* Model::ahead_source(size_t l) const {
+    const auto& lookup = plan_.layers[l].lookup;
+    const WeightRows* src = lookup ? home_[l][lookup->role].row_source.get() : nullptr;
+    return src && src->can_prefetch() ? src : nullptr;
+}
+
+inline bool Model::reads_ahead() const {
+    for (size_t l = 0; l < plan_.layers.size(); ++l)
+        if (ahead_source(l)) return true;
+    return false;
+}
+
+// Has every table that reads ahead read the rows of `count` tokens over `views`, each layer's ids as lookup_ids_into gives them.
+inline void Model::prefetch_rows(size_t count, const backend::StateView* views, size_t n_views, const uint32_t* tokens, const uint32_t* previous) const {
+    for (size_t l = 0; l < plan_.layers.size(); ++l) {
+        const WeightRows* src = ahead_source(l);
+        if (!src) continue;
+        const LayerPlan& layer = plan_.layers[l];
+        const size_t group = size_t(place_.mixer_device[l]);
+        std::vector<uint32_t> ids(backend::size_mul(count, layer.lookup->rows));
+        Step step{*devices_[group]->b, nullptr, nullptr, {}, count, {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
+        step.layer = int(l);
+        lookup_ids_into(step, l, ids, views, n_views, tokens, previous);
+        src->prefetch(ids.data(), ids.size());
+    }
 }
 
 inline void Model::cancel_lookup_prefetch() const {

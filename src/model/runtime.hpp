@@ -2598,6 +2598,10 @@ private:
     void single_prepare(Pass& p, size_t s);
     void start_lookups(ExecContext& ctx, Pass& p, size_t rows);
     void prefetch_draft_seeds(const DraftAsk* asks, const std::vector<size_t>& order) const;
+    void lookup_ids_into(Step& step, size_t l, std::vector<uint32_t>& ids, const backend::StateView* views, size_t n_views, const uint32_t* tokens, const uint32_t* previous) const;
+    const WeightRows* ahead_source(size_t l) const;
+    bool reads_ahead() const;
+    void prefetch_rows(size_t count, const backend::StateView* views, size_t n_views, const uint32_t* tokens, const uint32_t* previous) const;
     void start_lookup(ExecContext& ctx, Pass& p, size_t group, int l);
     void finish_lookup(ExecContext& ctx, const Pass& p, size_t group, size_t width, int l);
     const Role* split_lookup(size_t l) const;

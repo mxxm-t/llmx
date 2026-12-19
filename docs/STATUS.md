@@ -36,6 +36,12 @@ The records, each change's block as it landed or was measured and each landing s
 - **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
 - **Gotchas:** none.
 
+## One helper for the lookup ids (2026-12-19, branch refactor/lookup-ids-helper on main 4d5477dac, issue 1359 split 5a)
+- **Goal:** the three sites in `model/passes.hpp` that fill a step for a lookup layer's ids, `start_lookups`, `prefetch_lookups` and `prefetch_draft_seeds`, through one helper.
+- **Done:** `Model::lookup_ids_into` fills the step's ids, views and token history and asks the architecture; `prefetch_rows` is the one read-ahead loop the two prefetches share, over `ahead_source`, and `reads_ahead` their one early check. The ids, the order of the reads and the swallowed errors are as before.
+- **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, ids on a lookup-table model on the CPU and a device, a timing round against a layout control in `passes.hpp`, the hosted run. PR 1651 changes the comment and callers of `prefetch_lookups`; whichever lands second rebases over a few lines.
+- **Gotchas:** none.
+
 ## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table

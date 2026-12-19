@@ -42,7 +42,7 @@ def _drafter(name, golden, paths, directory, require):
     sequence, want = golden["sequence"], golden["mtp_logits"]
     # Row i of the golden is the draft from ids[i + 1] after ids[0..i]; the forced ids leave the greedy path, which the probe's exit status 1 reports.
     fixture = {"prompt_ids": sequence[:1], "ids": sequence[1:], "tokens": [0, 1], "draft": 1, "draft_from": "forced", "cache": "f32", "dtype": "f32"}
-    p = decode_probe.probe(tool, paths["mtp"], directory, fixture, "cpu")
+    p = decode_probe.probe(tool, paths["mtp"], directory, fixture, os.environ.get("LLMX_DEVICE", "cpu"))
     assert p.returncode in (0, 1), "%s: llmx-decode-probe failed: %s" % (name, p.stdout[-2000:] + p.stderr)
     rows = {int(m.group(1)): [float(v) for v in m.group(2).split()] for m in re.finditer(r"^forced draft (\d+) 0 \d+:((?: \S+)+)$", p.stdout, re.M)}
     assert sorted(rows) == list(range(len(want))), "%s: the probe drafted at %d forced ids, the golden has %d rows" % (name, len(rows), len(want))
@@ -99,7 +99,7 @@ def run(require=False):
         document = json.load(f)
     assert sorted(document["fixtures"]) == sorted(fixture_nemochonk.VARIANTS), "nemochonk: the golden's fixtures are not the fixture module's variants"
     with tempfile.TemporaryDirectory(prefix="llmx_nemochonk_") as directory:
-        # The module runs on the CPU alone so far; a device refuses the file at load by the first op its backend lacks, and nothing is compared.
+        # A backend that lacks one of the model's ops refuses the file at load by that op's name, and nothing is compared.
         if any(d != "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")):
             golden = document["fixtures"]["nano"]
             path = os.path.join(directory, "device.gguf")

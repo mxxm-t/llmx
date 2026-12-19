@@ -344,7 +344,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_gated_delta_rule_short` | the build for at most 8 rows a view | most rows a view holds up to 8 | exact | all |
+| `llmx_gated_delta_rule_short`<br>`llmx_gated_delta_product_short` | the build for at most 8 rows a view | most rows a view holds up to 8 | exact | all |
 
 ### The whole linear-attention step in one launch (`delta_step`)
 
@@ -561,13 +561,14 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_silu_mul`<br>`llmx_gelu`<br>`llmx_sigmoid_mul`<br>`llmx_silu_scaled`<br>`llmx_softcap`<br>`llmx_tanh_gate_mix`<br>`llmx_tanh_gate_add`<br>`llmx_sigmoid_gate_rows` | own | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | all |
+| `llmx_silu_mul`<br>`llmx_gelu`<br>`llmx_sigmoid_mul`<br>`llmx_silu_scaled`<br>`llmx_softcap`<br>`llmx_clamped_relu_sq`<br>`llmx_tanh_gate_mix`<br>`llmx_tanh_gate_add`<br>`llmx_sigmoid_gate_rows` | own | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU and tanh gates | all |
 
 ### Norms
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_rms_norm_rows`<br>`llmx_layer_norm_rows`<br>`llmx_unit_rows`<br>`llmx_l2_clip`<br>`llmx_group_rms_norm`<br>`llmx_gated_rms_norm` | own | RMS norm, layer norm, unit length and norm clipping, for any width | all |
+| `llmx_gated_rms_norm_first` | shape | the gate before the norm, with a weight a head | all |
 | `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | shape | widths of 16 or 32 values a thread | all |
 
 ### Rounding activations to integer blocks
@@ -637,6 +638,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_gated_delta_rule` | own | the recurrent state's update and read | all |
+| `llmx_gated_delta_product` | shape | several steps a token or a decay floor | all |
 | `llmx_delta_step` | shape | the whole step, norms and gates included, in one launch | all |
 
 ### Convolutions over past rows
@@ -650,6 +652,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_moe_route`<br>`llmx_moe_group`<br>`llmx_moe_combine`<br>`llmx_route_biased` | own | picks each row's experts, groups rows by expert and adds the picked experts' results | all |
+| `llmx_route_biased_logit` | shape | a selection bias added to the logits rather than the scores | all |
 
 ### Experts streamed from the host
 

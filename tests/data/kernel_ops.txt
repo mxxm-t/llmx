@@ -252,8 +252,9 @@ family | MoE step in three launches | the experts' down product and the weighted
 family | MoE step in three launches | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
 
 base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_rows llmx_add_bias
-base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
+base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_clamped_relu_sq llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
+shape | Norms | the gate before the norm, with a weight a head | llmx_gated_rms_norm_first
 shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
 shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
@@ -278,9 +279,11 @@ shape | Sparse attention | a few rows, scores then values in two launches, two h
 shape | Sparse attention | 8 rows or more in tiles; _terms where the model adds score terms | llmx_sparse_{scores,values}_tile{,_terms}
 base | Indexed attention: choosing positions | pools the index, scores its groups for a row and picks the best ones | llmx_kv_index_pool llmx_kv_index_scores llmx_kv_index_select llmx_kv_index_all llmx_indexer_scores llmx_raw_index_scores llmx_topk_rows
 base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
+shape | Linear attention (gated delta) | several steps a token or a decay floor | llmx_gated_delta_product
 shape | Linear attention (gated delta) | the whole step, norms and gates included, in one launch | llmx_delta_step
 base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
+shape | MoE: routing and combining | a selection bias added to the logits rather than the scores | llmx_route_biased_logit
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
 shape | Hyper-connections | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | llmx_hc_entry_row | hyper_entry

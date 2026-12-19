@@ -1099,7 +1099,8 @@ public:
                op == Op::unit_rows || op == Op::sigmoid_gate_rows || op == Op::matmul_at_ids || op == Op::chain_pick ||
                op == Op::copy_rows || op == Op::softcap || op == Op::glu_softcap || op == Op::expert_window || op == Op::l2_clip ||
                op == Op::query_mix || op == Op::tanh_gate_mix || op == Op::depthwise_conv_ring || op == Op::attention_rel_sink || op == Op::tap_weighted_rows || op == Op::attention_first ||
-               op == Op::tanh_gate_add || op == Op::gate_mix_sigmoid_lerp;
+               op == Op::tanh_gate_add || op == Op::gate_mix_sigmoid_lerp || op == Op::delta_product || op == Op::norm_gate_first || op == Op::clamped_relu_sq ||
+               op == Op::logit_bias_routing;
     }
     // A generated token is a class; a prompt's extent is classed by the tiles it reaches, product, routed and attention (docs/src/backends-gpu.md, batch invariance).
     size_t row_class(size_t extent) const override {
@@ -1927,6 +1928,17 @@ public:
         else if (db.tracks)
             for (size_t r = 0; r < rows; ++r) wrote(db, (dst.offset + r * dst_stride) * sizeof(float), width * sizeof(float));
     }
+    void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override {
+        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a clamp that is not positive and finite");
+        if (!n) return;
+        floats(dst, n);
+        floats(src, n);
+        float* d = f32(dst);
+        const float* sp = f32(src);
+        unsigned long long nn = n;
+        const Args args(d, sp, nn, cap);
+        launch_writing({{d, n}}, kClampedReluSq, u32((n + kThreads - 1) / kThreads), 1, args);
+    }
     void softcap(Slice x, size_t n, float cap) override {
         if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a softcap that is not positive and finite");
         if (!n) return;
@@ -2441,19 +2453,26 @@ public:
     }
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps, RowRuns runs, NormGate gate) override {
         if (!heads || !dim) throw std::runtime_error(Api::prefix + "invalid gated norm dimensions");
-        if (gate == NormGate::silu_first) throw std::runtime_error(Api::prefix + "no gate before the norm (Op::norm_gate_first)");
+        const bool first = gate == NormGate::silu_first;
+        if (heads > INT32_MAX || dim > INT32_MAX) throw std::runtime_error(Api::prefix + "a gated norm past 32-bit heads");
         const size_t n = size_mul(size_mul(rows, heads), dim);
         for (const CSlice& v : {CSlice(dst), x, z}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(dim, sizeof(float)));
+        span(*w.buffer, w.offset * sizeof(float), size_mul(size_mul(first ? heads : 1, dim), sizeof(float)));
         if (!rows) return;
         float* d = f32(dst);
         const float* xp = f32(x);
         const float* zp = f32(z);
         const float* wp = f32(w);
-        int dm = (int)dim, sig = gate == NormGate::sigmoid;
+        int dm = (int)dim, sig = gate == NormGate::sigmoid, hd = (int)heads;
         StreamTwin t = stream_twin(dst, rows, size_mul(heads, dim), runs, dim % 32 == 0);
-        const Args args(d, xp, zp, wp, dm, eps, sig, t.q, t.d, t.s, t.level, t.map, t.major);
-        launch_writing({{d, n}}, kGatedRmsNorm, (unsigned)size_mul(rows, heads), 1, args);
+        // The gate before the norm takes its own kernel, so the qwen35 norm's build is unchanged (kernels/f32.gpu, llmx_gated_rms_norm_first).
+        if (first) {
+            const Args args(d, xp, zp, wp, dm, hd, eps, t.q, t.d, t.s, t.level, t.map, t.major);
+            launch_writing({{d, n}}, kGatedRmsNormFirst, (unsigned)size_mul(rows, heads), 1, args);
+        } else {
+            const Args args(d, xp, zp, wp, dm, eps, sig, t.q, t.d, t.s, t.level, t.map, t.major);
+            launch_writing({{d, n}}, kGatedRmsNorm, (unsigned)size_mul(rows, heads), 1, args);
+        }
         keep(t.t, d, n);
     }
     // The view count, then five words a view (first row, rows, history length, source slot, destination slot), as the state kernels read them.
@@ -2473,21 +2492,24 @@ public:
     void gated_delta_rule(Slice out, CSlice qkv, CSlice alpha, CSlice b, CSlice a, CSlice dt_bias, size_t layer, const StateView* views, size_t n_views,
                           float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
-        if (views[0].storage->shape().steps != 1 || decay_floor != -std::numeric_limits<float>::infinity())
-            throw std::runtime_error(Api::prefix + "no delta product or decay floor (Op::delta_product)");
         if (!rows) return;
         const std::vector<unsigned> tab = state_table(views, n_views);
         const StateStorage& ss = *views[0].storage;
         const StateShape& sh = ss.shape();
-        const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels();
+        const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels(), R = sh.steps;
+        // Several steps a token or a decay floor take the delta product builds, which stage a token's steps as sub-tokens (kernels/f32.gpu, gated_delta_rule).
+        const bool product = R != 1 || decay_floor != -std::numeric_limits<float>::infinity();
+        if (!R || !(decay_floor < std::numeric_limits<float>::infinity())) throw std::runtime_error(Api::prefix + "a delta rule of no steps or a decay floor of +inf or NaN");
         // A column's K rows sit 16 in each of eight lanes, and a block stages 128 of each q and k row.
         if (Dk > 128) throw std::runtime_error(Api::prefix + "a linear-attention K head wider than 128");
         span(*out.buffer, out.offset * sizeof(float), size_mul(size_mul(rows, Hv * Dv), sizeof(float)));
         span(*qkv.buffer, qkv.offset * sizeof(float), size_mul(size_mul(rows, C), sizeof(float)));
-        for (const CSlice& g : {alpha, b}) span(*g.buffer, g.offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
+        span(*alpha.buffer, alpha.offset * sizeof(float), size_mul(size_mul(rows, Hv), sizeof(float)));
+        span(*b.buffer, b.offset * sizeof(float), size_mul(size_mul(rows, size_mul(R, Hv)), sizeof(float)));
         for (const CSlice& g : {a, dt_bias}) span(*g.buffer, g.offset * sizeof(float), size_mul(Hv, sizeof(float)));
         const size_t blocks = (Dv + 31) / 32, grid = size_mul(size_mul(n_views, Hv), blocks);
-        if (grid > INT32_MAX || C > UINT32_MAX) throw std::runtime_error(Api::prefix + "a delta rule past the launch's grid");
+        if (grid > INT32_MAX || C > UINT32_MAX || size_mul(most_rows(views, n_views), R) > UINT32_MAX)
+            throw std::runtime_error(Api::prefix + "a delta rule past the launch's grid");
         float* o = f32(out);
         const float* u = f32(qkv);
         const float* al = f32(alpha);
@@ -2499,12 +2521,22 @@ public:
         unsigned cc = (unsigned)C, hk = (unsigned)Hk, hv = (unsigned)Hv, dk = (unsigned)Dk, dv = (unsigned)Dv, nb = (unsigned)blocks;
         unsigned long long slot = ss.slot_floats(layer);
         float scale = (float)(1.0 / std::sqrt((double)Dk)), eps = kL2NormEps;
-        const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps);
         // A call's outputs are the most rows a view holds, which the short build's row takes up to 8 of; the staged count changes no bits (kernels/f32.gpu).
+        const Ruled r = plan(gpu_plan::Op::delta_rule, kDeltaRuleRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most_rows(views, n_views)});
+        const bool short_build = r.pick == gpu_plan::Pick::delta_short;
+        if (product) {
+            unsigned steps = (unsigned)R;
+            float least = decay_floor;
+            const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps, steps, least);
+            return launch(r, short_build ? kGatedDeltaProductShort : kGatedDeltaProduct, (unsigned)grid, 1, args);
+        }
+        const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps);
+        launch(r, short_build ? kGatedDeltaRuleShort : kGatedDeltaRule, (unsigned)grid, 1, args);
+    }
+    static size_t most_rows(const StateView* views, size_t n_views) {
         size_t most = 0;
         for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
-        const Ruled r = plan(gpu_plan::Op::delta_rule, kDeltaRuleRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most});
-        launch(r, r.pick == gpu_plan::Pick::delta_short ? kGatedDeltaRuleShort : kGatedDeltaRule, (unsigned)grid, 1, args);
+        return most;
     }
     // Rows a conv thread walks, a chunk of a view; at least the three a window holds, so only a view's first chunk reads the rows it carries in.
     static constexpr size_t kConvChunk = 16;
@@ -4071,18 +4103,29 @@ public:
         const size_t tile_shared = size_mul(size_add(kIndexTileRows, kIndexTilePositions), size_mul(dim + 4, sizeof(float))), tile_bytes = size_add(tile_shared, kIndexTileFixed);
         const bool fills = dim % 4 == 0 && rows >= size_mul(n_views, kIndexTileRows / 4) && tile_bytes <= (Api::shared_block_cap ? dev_.caps.shared_bytes : dev_.caps.shared_bytes / 2) &&
             tile_fills_twice(dev_.caps, tile_bytes, kIndexTileRows, kIndexTilePositions, rows, n);
-        const Ruled tile_rule = plan(gpu_plan::Op::index_scores, kIndexScoreRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, 1, 1, (uint16_t)((key_format == ModelFormat::fp4_power ? gpu_plan::kFp4Keys : 0) | (fills ? gpu_plan::kFills : 0))});
-        const gpu_plan::Pick tile = tile_rule.pick;
-        if (tile != gpu_plan::Pick::family) {
-            const Args args(o, qp, aux, tab, wp, bp, nn, u32(rows), h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws);
-            // FP4 power keys of the one dim the integer tile reads take it: the model rounds the query to FP4 power values first (deepseek4's model_format_qdq).
-            if (tile == gpu_plan::Pick::index_int_tile)
-                return launch(tile_rule, kIndexerScoresInt, u32((n + kIndexIntPositions - 1) / kIndexIntPositions), u32((rows + kIndexIntRows - 1) / kIndexIntRows), args);
-            return launch(tile_rule, kIndexerScoresTile, u32((n + kIndexTilePositions - 1) / kIndexTilePositions), u32((rows + kIndexTileRows - 1) / kIndexTileRows), args, 1, kIndexTileThreads,
-                          u32(tile_shared));
+        bool has_first = false;
+        for (size_t vi = 0; vi < n_views; ++vi) has_first = has_first || views[vi].first != 0;
+        if (!has_first) {
+            const Ruled tile_rule = plan(gpu_plan::Op::index_scores, kIndexScoreRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, 1, 1, (uint16_t)((key_format == ModelFormat::fp4_power ? gpu_plan::kFp4Keys : 0) | (fills ? gpu_plan::kFills : 0))});
+            const gpu_plan::Pick tile = tile_rule.pick;
+            if (tile != gpu_plan::Pick::family) {
+                const Args args(o, qp, aux, tab, wp, bp, nn, u32(rows), h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws);
+                // FP4 power keys of the one dim the integer tile reads take it: the model rounds the query to FP4 power values first (deepseek4's model_format_qdq).
+                if (tile == gpu_plan::Pick::index_int_tile)
+                    return launch(tile_rule, kIndexerScoresInt, u32((n + kIndexIntPositions - 1) / kIndexIntPositions), u32((rows + kIndexIntRows - 1) / kIndexIntRows), args);
+                return launch(tile_rule, kIndexerScoresTile, u32((n + kIndexTilePositions - 1) / kIndexTilePositions), u32((rows + kIndexTileRows - 1) / kIndexTileRows), args, 1, kIndexTileThreads,
+                              u32(tile_shared));
+            }
+        }
+        const unsigned* sp = nullptr;
+        if (has_first) {
+            std::vector<unsigned> starts;
+            starts.reserve(rows);
+            for (size_t vi = 0; vi < n_views; ++vi) starts.insert(starts.end(), views[vi].nq, u32(views[vi].first));
+            sp = (const unsigned*)pass_arg(starts.data(), starts.size() * sizeof(unsigned));
         }
         unsigned per = std::max(1u, (unsigned)kThreads / h);
-        const Args args(o, qp, aux, tab, wp, bp, nn, h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws, per);
+        const Args args(o, qp, aux, tab, wp, bp, nn, h, d, w_scale, tokens, bt, bf, rf, width, bk, bs, kf, kws, per, sp);
         launch(kIndexerScores, u32((n + per - 1) / per), (unsigned)rows, args);
     }
     // indexer_scores' raw form over the token rows of the layer's auxiliary plane, kRawIndexRows rows by 4 heads and one block a block (kernels/f32.gpu, llmx_raw_index_scores).
@@ -4175,10 +4218,10 @@ public:
         float* w = f32(weights);
         unsigned ne = (unsigned)n_expert, kk = (unsigned)k;
         int norm = rule.normalize;
-        // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order (kernels/f32.gpu, llmx_route_biased).
+        // The sqrt_softplus and sigmoid rules take a wave a row in the CPU's order, a logit-space bias its own build (kernels/f32.gpu, LLMX_ROUTE_BIASED).
         if (rule.score != RouteRule::Score::softmax) {
             const int sig = rule.score == RouteRule::Score::sigmoid;
-            if (rule.logit_bias) throw std::runtime_error(Api::prefix + "no selection bias on the logits (Op::logit_bias_routing)");
+            if (rule.logit_bias && (!sig || !rule.bias.buffer)) throw std::runtime_error(Api::prefix + "a logit-space selection bias needs the sigmoid rule and a bias");
             if (!sig) rule.factory_eps(Api::prefix);
             if (!(rule.eps >= 0.0f) || !std::isfinite(rule.eps)) throw std::runtime_error(Api::prefix + "a routing eps that is negative or not finite");
             float eps = rule.eps;
@@ -4187,7 +4230,7 @@ public:
             unsigned long long nr = rows, stride = rule.bias_stride;
             float scale = rule.scale;
             const Args args(sc, bias, id, w, nr, ne, kk, norm, scale, stride, sig, eps);
-            return launch_writing({{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, kRouteBiased, u32(rows), 1, args, 1, 64);
+            return launch_writing({{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, rule.logit_bias ? kRouteBiasedLogit : kRouteBiased, u32(rows), 1, args, 1, 64);
         }
         rule.softmax_only(Api::name);
         const Args args(sc, id, w, ne, kk, norm);
@@ -4829,7 +4872,8 @@ public:
         GpuKVStorage<Api>& s = storage(views[0]);
         if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "sparse attention outside the KV view");
         // A prompt's rows that see at most `dense` positions take attention's causal tile, as attention would choose it by the view's extent; their end of 0 skips them below.
-        std::vector<int32_t> table, firsts, ends, wide;
+        std::vector<int32_t> table, firsts, ends, wide, starts;
+        bool has_first = false;
         int32_t row0 = 0, tiles = 0;
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& view = views[vi];
@@ -4845,9 +4889,11 @@ public:
                 wide.insert(wide.end(), {row0, (int32_t)taken, (int32_t)view.length, first, tiles});
                 tiles += (int32_t)((taken + 31) / 32);
             }
+            has_first = has_first || view.first != 0;
             for (size_t b = 0; b < view.nq; ++b) {
                 firsts.push_back(first);
                 ends.push_back(b < taken ? 0 : (int32_t)(view.length + b + 1));
+                starts.push_back((int32_t)view.first);
             }
             row0 += (int32_t)view.nq;
         }
@@ -4865,14 +4911,16 @@ public:
         const unsigned* idp = (const unsigned*)f32(ids);
         const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
         const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        // Firsts, ends and the tile views before the table, so their places stay as it grows a block (runs).
+        // Firsts, ends, tile views and optional starts before the table, so their places stay as it grows a block (runs).
         std::vector<int32_t> set(firsts.begin(), firsts.end());
         set.insert(set.end(), ends.begin(), ends.end());
         set.insert(set.end(), wide.begin(), wide.end());
+        if (has_first) set.insert(set.end(), starts.begin(), starts.end());
         set.insert(set.end(), table.begin(), table.end());
         const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
         const int* ep = fp + rows;
-        const int* tp = ep + rows + wide.size();
+        const int* sp = has_first ? ep + rows + wide.size() : nullptr;
+        const int* tp = ep + rows + wide.size() + (has_first ? rows : 0);
         int ratio = n_head / n_head_kv, bt = (int)kBlockTokens, kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16, stride = (int)slots, ng = (int)groups;
         float scale = 1.0f / std::sqrt((float)head_dim);
         if (head_dim == 128 || head_dim == 256) {
@@ -4886,19 +4934,29 @@ public:
                 const size_t need = attention_parts_bytes(left, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
                 if (nsplit > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
                 float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-                const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
-                // Heads of a KV head share a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
-                // sparse_vec's rows take the heads a block that fill the units (cols) and, for 256-wide heads whose split holds at most a block's slots, the profile's phased builds (kFills), a thread a slot with the same bits.
-                const size_t units = size_t(dev_.caps.compute_units), heads = left * size_t(n_head);
-                const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
-                const bool phased = head_dim == 256 && ids_per <= kThreads && dev_.profile.sparse_phased;
-                const int want = phased ? (fills(8, 2 * kSparsePhasedFill) ? 8 : fills(4, kSparsePhasedFill) ? 4 : fills(2, kSparsePhasedFill) ? 2 : 1) : fills(4, 1) ? 4 : 1;
-                const Ruled rule = plan(gpu_plan::Op::sparse_vec, kSparseVecRows, {{kAnyT, kAnyT, kAnyT}, left, (unsigned long long)head_dim, ids_per, (unsigned long long)want, (uint16_t)(dev_.profile.sparse_phased ? gpu_plan::kFills : 0)});
-                const gpu_plan::Pick p = rule.pick;
-                const int hb = p == gpu_plan::Pick::vec_g8_phased ? 8 : p == gpu_plan::Pick::vec_g4_phased || p == gpu_plan::Pick::vec_g4 ? 4 : p == gpu_plan::Pick::vec_g2_phased ? 2 : 1;
-                const Kernel k = p == gpu_plan::Pick::vec_g8_phased ? kSparseVec256G8Phased : p == gpu_plan::Pick::vec_g4_phased ? kSparseVec256G4Phased : p == gpu_plan::Pick::vec_g2_phased ? kSparseVec256G2Phased :
-                                 p == gpu_plan::Pick::vec_phased ? kSparseVec256Phased : p == gpu_plan::Pick::vec_g4 ? (head_dim == 256 ? kSparseVec256G4 : kSparseVecG4) : head_dim == 256 ? kSparseVec256 : kSparseVec;
-                launch(rule, k, (unsigned)(left * (n_head / hb) * nsplit), 1, args);
+                if (has_first) {
+                    const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng, sp + lead);
+                    launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
+                } else {
+                    // Heads of a KV head share a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
+                    // sparse_vec's rows take the heads a block that fill the units (cols) and, for 256-wide heads whose split holds at most a block's slots, the profile's phased builds (kFills), a thread a slot with the same bits.
+                    const size_t units = size_t(dev_.caps.compute_units), heads = left * size_t(n_head);
+                    const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
+                    const bool phased = head_dim == 256 && ids_per <= kThreads && dev_.profile.sparse_phased;
+                    const int want = phased ? (fills(8, 2 * kSparsePhasedFill) ? 8 : fills(4, kSparsePhasedFill) ? 4 : fills(2, kSparsePhasedFill) ? 2 : 1) : fills(4, 1) ? 4 : 1;
+                    const Ruled rule = plan(gpu_plan::Op::sparse_vec, kSparseVecRows, {{kAnyT, kAnyT, kAnyT}, left, (unsigned long long)head_dim, ids_per, (unsigned long long)want, (uint16_t)(dev_.profile.sparse_phased ? gpu_plan::kFills : 0)});
+                    const gpu_plan::Pick p = rule.pick;
+                    const int hb = p == gpu_plan::Pick::vec_g8_phased ? 8 : p == gpu_plan::Pick::vec_g4_phased || p == gpu_plan::Pick::vec_g4 ? 4 : p == gpu_plan::Pick::vec_g2_phased ? 2 : 1;
+                    const Kernel k = p == gpu_plan::Pick::vec_g8_phased ? kSparseVec256G8Phased : p == gpu_plan::Pick::vec_g4_phased ? kSparseVec256G4Phased : p == gpu_plan::Pick::vec_g2_phased ? kSparseVec256G2Phased :
+                                     p == gpu_plan::Pick::vec_phased ? kSparseVec256Phased : p == gpu_plan::Pick::vec_g4 ? (head_dim == 256 ? kSparseVec256G4 : kSparseVecG4) : head_dim == 256 ? kSparseVec256 : kSparseVec;
+                    if (p == gpu_plan::Pick::family) {
+                        const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng, sp);
+                        launch(rule, k, (unsigned)(left * n_head * nsplit), 1, args);
+                    } else {
+                        const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
+                        launch(rule, k, (unsigned)(left * (n_head / hb) * nsplit), 1, args);
+                    }
+                }
                 if (nsplit > 1) {
                     bool fuse_gate = g && g->gate.buffer && wide.empty() && lead == 0 && g->rows == rows && rows > 0;
                     const size_t glast = fuse_gate ? size_add(size_add(size_mul(rows - 1, g->stride), size_mul((size_t)n_head - 1, g->head_stride)), (size_t)head_dim) : 0;
@@ -4923,7 +4981,7 @@ public:
         const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
         if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
         float* pp = (float*)as_gpu<Api>(*parts_).data();
-        const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale, idp, stride, shift, ng);
+        const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale, idp, stride, shift, ng, sp);
         launch(kSparseChunk, (unsigned)rows, (unsigned)n_head, args, kChunks);
         const Args margs(pp, o, ep, n_head, head_dim, stride);
         launch(kSparseMerge, (unsigned)rows, (unsigned)n_head, margs);
@@ -7698,7 +7756,7 @@ private:
     };
     // The gated delta rule's short build where every view holds at most 8 rows, a call's outputs being the most a view holds.
     static constexpr gpu_plan::Row kDeltaRuleRows[] = {
-        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {kGatedDeltaRuleShort + 1}, 0, 0, 0, {}, {}, {0, 8}},
+        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {kGatedDeltaRuleShort + 1, kGatedDeltaProductShort + 1}, 0, 0, 0, {}, {}, {0, 8}},
     };
     // The fused delta step's row builds take views of one row at K and V heads of 128 on 64-lane waves with two counters a (view, K head) (delta_call), at two blocks a unit where whole heads pass the units (kPastUnits).
     // Its V split takes views of several rows at V heads of 64 or more in 32-column blocks where the split fills the device and whole heads do not (kFills).

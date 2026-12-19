@@ -1258,6 +1258,14 @@ extern "C" __global__ void llmx_softcap(float* x, unsigned long long n, float ca
     if (i < n) x[i] = gpu_tanhf(x[i] / cap) * cap;
 }
 
+// dst[i] = max(cap tanh(src[i] / cap), 0)^2, the clamped squared ReLU, the max as the CPU's std::max so a NaN passes; dst may be src.
+extern "C" __global__ void llmx_clamped_relu_sq(float* dst, const float* src, unsigned long long n, float cap) {
+    const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
+    if (i >= n) return;
+    const float t = cap * gpu_tanhf(src[i] / cap), c = t < 0.0f ? 0.0f : t;
+    dst[i] = c * c;
+}
+
 // llmx_l2_clip's items, field for field with the host's ClipArgs; the count is backend::kClipItems.
 struct ClipArgs {
     struct Item {
@@ -3100,7 +3108,7 @@ __device__ inline void attention_chunk(const float* Q, float* part, const void* 
     for (int base = first; base < last; base += 64) {
         if (SPARSE && t < 64) {
             const unsigned id = base + t < last ? slot_token(row_ids, shift, base + t, ends[r]) : ~0u;
-            tok[t] = id < (unsigned)ends[r] ? id : ~0u;
+            tok[t] = id < (unsigned)ends[r] && (!starts || id >= (unsigned)starts[r]) ? id : ~0u;
         }
         if (SPARSE) __syncthreads();
         const int p = t / 4, quarter = t % 4;
@@ -3174,8 +3182,8 @@ extern "C" __global__ void llmx_attention_chunk_window(const float* Q, float* pa
 }
 extern "C" __global__ void llmx_sparse_attention_chunk(const float* Q, float* part, const void* kc, const void* vc, const int* table, const int* firsts,
                                                        const int* ends, int n_head, int ratio, int heads_kv, int dim, int bt, int k_half, int v_half,
-                                                       float scale, const unsigned* ids, int stride, unsigned shift, int groups) {
-    attention_chunk<true>(Q, part, kc, vc, table, firsts, ends, n_head, ratio, heads_kv, dim, bt, k_half, v_half, scale, ids, stride, shift, groups);
+                                                       float scale, const unsigned* ids, int stride, unsigned shift, int groups, const int* starts) {
+    attention_chunk<true>(Q, part, kc, vc, table, firsts, ends, n_head, ratio, heads_kv, dim, bt, k_half, v_half, scale, ids, stride, shift, groups, starts);
 }
 
 // Eight values of a K or V row from `i`, as floats: one 16-byte load of halves, or two of floats.
@@ -3862,7 +3870,7 @@ __device__ inline void attention_vec(const float* Q, float* O, const void* kc, c
     const bool pow64 = bt == 64;
     for (int slot = start + stream; slot < end; slot += STREAMS) {
         const unsigned id = SPARSE ? slot_token(row_ids, shift, slot, len) : 0u;
-        if (SPARSE && id >= (unsigned)len) continue;
+        if (SPARSE && (id >= (unsigned)len || (starts && id < (unsigned)starts[r]))) continue;
         const int t = SPARSE ? (int)id : (WINDOW ? starts[r] : 0) + slot;
         const int blk = pow64 ? blocks[t >> 6] : blocks[t / bt];
         const int pos = pow64 ? (t & 63) : (t % bt);
@@ -3956,9 +3964,9 @@ LLMX_WINDOW_VEC(llmx_attention_vec256_window, 256)
 #define LLMX_SPARSE_VEC(name, D) \
     extern "C" __global__ void name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale, int nsplit, int chunk, float* partials, const unsigned* ids, \
-                                    int stride, unsigned shift, int groups) { \
+                                    int stride, unsigned shift, int groups, const int* starts) { \
         attention_vec<D, true>(Q, O, kc, vc, table, firsts, ends, nullptr, n_head, heads_kv, bt, k_half, v_half, scale, nsplit, chunk, 0, partials, nullptr, nullptr, nullptr, 0, \
-                               nullptr, ids, stride, shift, groups);          \
+                               nullptr, ids, stride, shift, groups, starts);  \
     }
 LLMX_SPARSE_VEC(llmx_sparse_attention_vec, 128)
 LLMX_SPARSE_VEC(llmx_sparse_attention_vec256, 256)
@@ -5027,6 +5035,25 @@ extern "C" __global__ void llmx_gated_rms_norm(float* dst, const float* x, const
     }
 }
 
+// A block a (row, head) with the gate before the norm: g = x SiLU(z), then g's RMS norm against the head's own dim of w, heads x dim; dst may be x, as in llmx_gated_rms_norm.
+extern "C" __global__ void llmx_gated_rms_norm_first(float* dst, const float* x, const float* z, const float* w, int dim, int heads, float eps, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major) {
+    __shared__ float lds[kThreads];
+    const unsigned long long o = (unsigned long long)blockIdx.x * dim;
+    const float* wh = w + (unsigned long long)(blockIdx.x % (unsigned)heads) * dim;
+    float s = 0.0f;
+    for (int i = threadIdx.x; i < dim; i += kThreads) {
+        const float zz = z[o + i], g = x[o + i] * (zz / (1.0f + expf(-zz)));
+        s = fmaf(g, g, s);
+    }
+    const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)dim + eps);
+    for (int i = threadIdx.x; i < dim; i += kThreads) {
+        const float zz = z[o + i], g = x[o + i] * (zz / (1.0f + expf(-zz)));
+        const float v = g * (r * wh[i]);
+        dst[o + i] = v;
+        twin_at(v, o + i, tq, td, ts, tlevel, tm, major);
+    }
+}
+
 // A block a (row, head) of a rope over `count` streams: the head's RMS norm when w is given, then pair i rotated at stream of[i]'s position of the row, pos holding `count` a row.
 // A thread reads only the values it writes, after the norm's barrier, so dst may be src over contiguous heads.
 extern "C" __global__ void llmx_norm_rope_streams(float* dst, const float* src, unsigned long long dst_stride, unsigned long long src_stride,
@@ -5094,10 +5121,10 @@ __device__ float log1p_of(float y) {
 
 // The gated delta rule (backend.hpp, gated_delta_rule) in the Vulkan shader's order: a block a (view, V head, 32 V columns), every sum a lane's fused multiply-adds then lanes8.
 // A sequence gives the same bits alone, batched or cut into passes, and with kTb tokens staged a barrier in either build (docs/src/backends-gpu.md); a decay below 2^-126 is 0.
-template <unsigned kTb>
+template <unsigned kTb, bool kProduct>
 __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, const float* bb, const float* a, const float* dt_bias, float* st,
                                  const unsigned* tab, unsigned C, unsigned k_heads, unsigned v_heads, unsigned k_dim, unsigned v_dim,
-                                 unsigned long long slot, unsigned blocks, float scale, float eps) {
+                                 unsigned long long slot, unsigned blocks, float scale, float eps, unsigned steps, float least) {
     constexpr unsigned kRows = 16, kVs = (kTb * 32u + 255u) / 256u;
     static_assert(kTb >= 1 && kTb <= 16, "a block of 256 threads stages at most 16 tokens' q and k rows");
     __shared__ __attribute__((aligned(16))) float4 kn[kTb][4][8], qn[kTb][4][8];
@@ -5107,7 +5134,7 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     const unsigned lid = threadIdx.x, part = lid & 7u, c = blk * 32u + (lid >> 3u);
     const bool col = c < v_dim;
     const unsigned qk = k_heads * k_dim, kh = j % k_heads;
-    const unsigned row0 = tab[1 + 5 * v], nq = tab[2 + 5 * v];
+    const unsigned row0 = tab[1 + 5 * v], nq = kProduct ? tab[2 + 5 * v] * steps : tab[2 + 5 * v];
     const bool fresh = tab[3 + 5 * v] == 0u;
     const unsigned long long matrix = (unsigned long long)j * k_dim * v_dim + c;
     float s[kRows];
@@ -5129,29 +5156,36 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     bool have_m = false;
     const unsigned long long o_stride = (unsigned long long)v_heads * v_dim;
     float* op_ptr = o + ((unsigned long long)row0 * v_heads + j) * v_dim + c;
+    unsigned sub = 0;   // the next staged sub-token's step of its token, in a column's lanes
     for (unsigned t0 = 0; t0 < nq; t0 += kTb) {
         const unsigned n = nq - t0 < kTb ? nq - t0 : kTb;
+        // A staged entry's token and step; q is read only for a token's last step.
+        const unsigned at = t0 + tok, token = kProduct ? at / steps : at, step = kProduct ? at - token * steps : 0u;
+        const bool load = tok < n && (!kProduct || is_k || step + 1u == steps);
         // Every global read of the stage is issued before any is used, so the stage waits on memory once.
         float x[kRows], vx[kVs], gb = 0.0f, ga = 0.0f;
-        if (tok < n) {
-            const unsigned long long in0 = (unsigned long long)(row0 + t0 + tok) * C + (is_k ? qk : 0u) + kh * k_dim;
+        if (load) {
+            const unsigned long long in0 = (unsigned long long)(row0 + token) * C + (is_k ? qk * (1u + step) : 0u) + kh * k_dim;
 #pragma unroll
             for (unsigned ii = 0; ii < kRows; ++ii) {
                 const unsigned i = part + 8u * ii;
                 x[ii] = i < k_dim ? u[in0 + i] : 0.0f;
             }
         }
+        const unsigned g_at = t0 + lid, g_token = kProduct ? g_at / steps : g_at, g_step = kProduct ? g_at - g_token * steps : 0u;
         if (lid < n) {
-            const unsigned long long r = row0 + t0 + lid;
-            gb = bb[r * v_heads + j];
+            const unsigned long long r = row0 + g_token;
+            gb = kProduct ? bb[(r * steps + g_step) * v_heads + j] : bb[r * v_heads + j];
             ga = alpha[r * v_heads + j];
         }
 #pragma unroll
         for (unsigned q = 0; q < kVs; ++q) {
             const unsigned idx = lid + 256u * q, t = idx >> 5u, cc = blk * 32u + (idx & 31u);
-            vx[q] = t < n && cc < v_dim ? u[(unsigned long long)(row0 + t0 + t) * C + 2u * qk + j * v_dim + cc] : 0.0f;
+            const unsigned v_at = t0 + t, v_token = kProduct ? v_at / steps : v_at, v_step = kProduct ? v_at - v_token * steps : 0u;
+            const unsigned long long v0 = kProduct ? (unsigned long long)(1u + steps) * qk + (unsigned long long)v_step * v_heads * v_dim : 2u * qk;
+            vx[q] = t < n && cc < v_dim ? u[(unsigned long long)(row0 + v_token) * C + v0 + j * v_dim + cc] : 0.0f;
         }
-        if (tok < n) {
+        if (load) {
             float ss = 0.0f;
 #pragma unroll
             for (unsigned ii = 0; ii < kRows; ++ii) ss = fmaf(x[ii], x[ii], ss);
@@ -5167,9 +5201,9 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
             const float beta = 1.0f / (1.0f + expf(-gb));
             const float xg = ga + dt_bias[j];
             const float sp = xg > 20.0f ? xg : log1p_of(expf(xg));
-            const float decay = expf(a[j] * sp);
+            const float gl = a[j] * sp, decay = expf(kProduct && gl < least ? least : gl);
             betas[lid] = beta;
-            decays[lid] = decay < 1.17549435e-38f ? 0.0f : decay;
+            decays[lid] = kProduct && g_step ? 1.0f : decay < 1.17549435e-38f ? 0.0f : decay;
         }
 #pragma unroll
         for (unsigned q = 0; q < kVs; ++q)
@@ -5215,7 +5249,7 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                     const float ob = oa + group_xor<8>(oa, 2), nb = na + group_xor<8>(na, 2);
                     const float res = ob + group_xor<8>(ob, 4);
                     m = nb + group_xor<8>(nb, 4);
-                    if (part == 0u) *op_ptr = res;
+                    if (part == 0u && (!kProduct || sub + 1u == steps)) *op_ptr = res;
                 } else {
 #pragma unroll
                     for (unsigned q = 0; q < 4u; ++q) {
@@ -5226,9 +5260,10 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                         s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]); op = fmaf(s[4u * q + 3u], qv.w, op);
                     }
                     const float res = lanes8(op);
-                    if (part == 0u) *op_ptr = res;
+                    if (part == 0u && (!kProduct || sub + 1u == steps)) *op_ptr = res;
                 }
-                op_ptr += o_stride;
+                if (!kProduct || sub + 1u == steps) op_ptr += o_stride;
+                if (kProduct) sub = sub + 1u == steps ? 0u : sub + 1u;
             }
             have_m = false;
         }
@@ -5250,10 +5285,19 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     extern "C" __global__ void __launch_bounds__(kThreads, 2) name(float* o, const float* u, const float* alpha, const float* bb, const float* a, const float* dt_bias, float* st, const unsigned* tab, \
                                     unsigned C, unsigned k_heads, unsigned v_heads, unsigned k_dim, unsigned v_dim, unsigned long long slot, unsigned blocks,            \
                                     float scale, float eps) {                                                                                                           \
-        gated_delta_rule<tb>(o, u, alpha, bb, a, dt_bias, st, tab, C, k_heads, v_heads, k_dim, v_dim, slot, blocks, scale, eps);                                       \
+        gated_delta_rule<tb, false>(o, u, alpha, bb, a, dt_bias, st, tab, C, k_heads, v_heads, k_dim, v_dim, slot, blocks, scale, eps, 1u, -INFINITY);                 \
     }
 LLMX_DELTA_RULE(llmx_gated_delta_rule, 16)
 LLMX_DELTA_RULE(llmx_gated_delta_rule_short, 4)
+// The delta product builds take the steps a token and the decay floor (backend.hpp, StateShape::steps, DeltaStep::decay_floor), staging 16 and 4 sub-tokens.
+#define LLMX_DELTA_PRODUCT(name, tb)                                                                                                                                    \
+    extern "C" __global__ void __launch_bounds__(kThreads, 2) name(float* o, const float* u, const float* alpha, const float* bb, const float* a, const float* dt_bias, float* st, const unsigned* tab, \
+                                    unsigned C, unsigned k_heads, unsigned v_heads, unsigned k_dim, unsigned v_dim, unsigned long long slot, unsigned blocks,            \
+                                    float scale, float eps, unsigned steps, float least) {                                                                              \
+        gated_delta_rule<tb, true>(o, u, alpha, bb, a, dt_bias, st, tab, C, k_heads, v_heads, k_dim, v_dim, slot, blocks, scale, eps, steps, least);                   \
+    }
+LLMX_DELTA_PRODUCT(llmx_gated_delta_product, 16)
+LLMX_DELTA_PRODUCT(llmx_gated_delta_product_short, 4)
 
 // The Flash-Next stream ops (backend.hpp), each at its Vulkan kernel's op boundary and in its order, every value a function of its own row.
 
@@ -8170,7 +8214,8 @@ template <class T> __device__ inline void mark_blocks(T* seen, unsigned at, cons
 // The key is the last dim floats of the pooled row, -inf where the row cannot see it; per positions a block, kThreads / heads at least one, and heads at most 1024.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores(float* out, const float* q, const float* aux, const unsigned* rows, const float* w, const unsigned* blocks, unsigned n,
                                                unsigned heads, unsigned dim, float w_scale, unsigned tokens, unsigned bt, unsigned long long block_floats, unsigned rows_floats,
-                                               unsigned width, unsigned block_k, unsigned block_size, unsigned key_format, unsigned key_words, unsigned per) {
+                                               unsigned width, unsigned block_k, unsigned block_size, unsigned key_format, unsigned key_words, unsigned per,
+                                               const unsigned* starts) {
     __shared__ float dots[1024], lut[272];
     __shared__ int seen[kThreads];
     const unsigned r = blockIdx.y, first = blockIdx.x * per;
@@ -8181,9 +8226,10 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores(float
         mark_blocks(seen, 0u, blocks + (unsigned long long)r * block_k, block_k, block_size, first, per, threadIdx.x, kThreads);
         __syncthreads();
     }
+    const unsigned lo = starts ? starts[r] : 0u;
     for (unsigned p = threadIdx.x; p < per; p += kThreads) {
         const unsigned t = first + p;
-        seen[p] = t < n && t < rows[2u * r + 1u] / tokens && (!block_k || seen[p]);
+        seen[p] = t < n && (unsigned long long)t * tokens >= lo && t < rows[2u * r + 1u] / tokens && (!block_k || seen[p]);
     }
     __syncthreads();
     for (unsigned i = threadIdx.x; i < per * heads; i += kThreads) {
@@ -9212,68 +9258,68 @@ constexpr unsigned kRouteLanes = 64u, kRouteHeld = 1024u / kRouteLanes;   // a l
 __device__ inline void route_best(unsigned& be, float& bb, unsigned oe, float ob, unsigned none) {
     if (oe != none && (be == none || ob > bb || (ob == bb && oe < be))) be = oe, bb = ob;
 }
-extern "C" __global__ void __launch_bounds__(kRouteLanes) llmx_route_biased(const float* scores, const float* bias, unsigned* ids, float* weights, unsigned long long rows,
-                                                                           unsigned n_expert, unsigned k, int normalize, float scale,
-                                                                           unsigned long long bias_stride, int sig, float eps) {
-    __shared__ float s_of[1024];
-    __shared__ unsigned chosen[256], wave_e[kRouteLanes / kWave];
-    __shared__ float wave_b[kRouteLanes / kWave], total_of;
-    const unsigned long long r = blockIdx.x;
-    const unsigned t = threadIdx.x;
-    const float* x = scores + r * n_expert;
-    unsigned* id = ids + r * k;
-    float* wt = weights + r * k;
-    if (bias) bias += r * bias_stride;
-    float b_of[kRouteHeld];
-    bool finite = true;
-#pragma unroll
-    for (unsigned i = 0; i < kRouteHeld; ++i) {
-        const unsigned e = t + i * kRouteLanes;
-        b_of[i] = -INFINITY;
-        if (e < n_expert) {
-            const float s = sig ? 1.0f / (1.0f + expf(-x[e])) : softplus_root(x[e]), b = bias ? s + bias[e] : s;
-            s_of[e] = s;
-            b_of[i] = b;
-            finite = finite && isfinite(b);
-        }
+// The logit build picks by x + bias (logit space) and weighs by sigmoid; expanding directly into each __global__ keeps llmx_route_biased's ISA unchanged.
+#define LLMX_ROUTE_BIASED(name, score_term)                                                                                                                            \
+    extern "C" __global__ void __launch_bounds__(kRouteLanes) name(const float* scores, const float* bias, unsigned* ids, float* weights, unsigned long long rows,      \
+                                                                   unsigned n_expert, unsigned k, int normalize, float scale, unsigned long long bias_stride, int sig,  \
+                                                                   float eps) {                                                                                         \
+        __shared__ float s_of[1024];                                                                                                                                    \
+        __shared__ unsigned chosen[256], wave_e[kRouteLanes / kWave];                                                                                                   \
+        __shared__ float wave_b[kRouteLanes / kWave], total_of;                                                                                                         \
+        const unsigned long long r = blockIdx.x;                                                                                                                        \
+        const unsigned t = threadIdx.x;                                                                                                                                 \
+        const float* x = scores + r * n_expert;                                                                                                                         \
+        unsigned* id = ids + r * k;                                                                                                                                     \
+        float* wt = weights + r * k;                                                                                                                                    \
+        if (bias) bias += r * bias_stride;                                                                                                                              \
+        float b_of[kRouteHeld];                                                                                                                                         \
+        bool finite = true;                                                                                                                                             \
+        _Pragma("unroll") for (unsigned i = 0; i < kRouteHeld; ++i) {                                                                                                   \
+            const unsigned e = t + i * kRouteLanes;                                                                                                                     \
+            b_of[i] = -INFINITY;                                                                                                                                        \
+            if (e < n_expert) {                                                                                                                                         \
+                const float s = sig ? 1.0f / (1.0f + expf(-x[e])) : softplus_root(x[e]), b = bias ? (score_term) + bias[e] : s;                                         \
+                s_of[e] = s;                                                                                                                                            \
+                b_of[i] = b;                                                                                                                                            \
+                finite = finite && isfinite(b);                                                                                                                         \
+            }                                                                                                                                                           \
+        }                                                                                                                                                               \
+        if (!__syncthreads_and(finite)) {                                                                                                                               \
+            for (unsigned j = t; j < k; j += kRouteLanes) id[j] = kNoExpert, wt[j] = 0.0f;                                                                              \
+            return;                                                                                                                                                     \
+        }                                                                                                                                                               \
+        for (unsigned j = 0; j < k; ++j) {                                                                                                                              \
+            unsigned be = n_expert;                                                                                                                                     \
+            float bb = 0.0f;                                                                                                                                            \
+            _Pragma("unroll") for (unsigned i = 0; i < kRouteHeld; ++i)                                                                                                 \
+                if (!isinf(b_of[i]) && (be == n_expert || b_of[i] > bb)) be = t + i * kRouteLanes, bb = b_of[i];                                                        \
+            for (unsigned o = kWave / 2u; o > 0u; o >>= 1) route_best(be, bb, shuffle_xor(be, o, kWave), shuffle_xor(bb, o, kWave), n_expert);                          \
+            if constexpr (kRouteLanes > (unsigned)kWave) {                                                                                                              \
+                if (t % kWave == 0) wave_e[t / kWave] = be, wave_b[t / kWave] = bb;                                                                                     \
+                __syncthreads();                                                                                                                                        \
+                for (unsigned w = 0; w < kRouteLanes / kWave; ++w) route_best(be, bb, wave_e[w], wave_b[w], n_expert);                                                  \
+                __syncthreads();                                                                                                                                        \
+            }                                                                                                                                                           \
+            _Pragma("unroll") for (unsigned i = 0; i < kRouteHeld; ++i)                                                                                                 \
+                if (t + i * kRouteLanes == be) b_of[i] = -INFINITY;                                                                                                     \
+            if (t == 0) chosen[j] = be, id[j] = be;                                                                                                                     \
+        }                                                                                                                                                               \
+        __syncthreads();                                                                                                                                                \
+        if (t == 0) {                                                                                                                                                   \
+            float total = 0.0f;                                                                                                                                         \
+            for (unsigned j = 0; j < k; ++j) total += s_of[chosen[j]];                                                                                                  \
+            total_of = total;                                                                                                                                           \
+        }                                                                                                                                                               \
+        __syncthreads();                                                                                                                                                \
+        const float total = total_of;                                                                                                                                   \
+        const bool divide = normalize && (sig || k > 1u);                                                                                                               \
+        for (unsigned j = t; j < k; j += kRouteLanes) {                                                                                                                 \
+            const float s = s_of[chosen[j]];                                                                                                                            \
+            wt[j] = (divide ? s / (total + eps) : s) * scale;                                                                                                           \
+        }                                                                                                                                                               \
     }
-    if (!__syncthreads_and(finite)) {
-        for (unsigned j = t; j < k; j += kRouteLanes) id[j] = kNoExpert, wt[j] = 0.0f;
-        return;
-    }
-    for (unsigned j = 0; j < k; ++j) {
-        // A taken expert, and a lane's place past the row, holds -inf, below every finite score, so the argmax skips it.
-        unsigned be = n_expert;
-        float bb = 0.0f;
-#pragma unroll
-        for (unsigned i = 0; i < kRouteHeld; ++i)
-            if (!isinf(b_of[i]) && (be == n_expert || b_of[i] > bb)) be = t + i * kRouteLanes, bb = b_of[i];
-        for (unsigned o = kWave / 2u; o > 0u; o >>= 1) route_best(be, bb, shuffle_xor(be, o, kWave), shuffle_xor(bb, o, kWave), n_expert);
-        if constexpr (kRouteLanes > (unsigned)kWave) {
-            if (t % kWave == 0) wave_e[t / kWave] = be, wave_b[t / kWave] = bb;
-            __syncthreads();
-            for (unsigned w = 0; w < kRouteLanes / kWave; ++w) route_best(be, bb, wave_e[w], wave_b[w], n_expert);
-            __syncthreads();
-        }
-#pragma unroll
-        for (unsigned i = 0; i < kRouteHeld; ++i)
-            if (t + i * kRouteLanes == be) b_of[i] = -INFINITY;
-        if (t == 0) chosen[j] = be, id[j] = be;
-    }
-    __syncthreads();
-    if (t == 0) {
-        float total = 0.0f;
-        for (unsigned j = 0; j < k; ++j) total += s_of[chosen[j]];
-        total_of = total;
-    }
-    __syncthreads();
-    const float total = total_of;
-    const bool divide = normalize && (sig || k > 1u);
-    for (unsigned j = t; j < k; j += kRouteLanes) {
-        const float s = s_of[chosen[j]];
-        wt[j] = (divide ? s / (total + eps) : s) * scale;
-    }
-}
+LLMX_ROUTE_BIASED(llmx_route_biased, s)
+LLMX_ROUTE_BIASED(llmx_route_biased_logit, x[e])
 
 constexpr unsigned kRouteStepExperts = 512;   // the most experts route_step takes, J = 8 a lane of 64 or 16 a lane of 32 (backend_core.hpp moe_router)
 // route_wave's picks before the last kWave of them, parked until the sum is known, and in a Scored build every expert's s and s + bias as route_scores leaves them, one set a launch for every key count.

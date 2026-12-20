@@ -171,17 +171,23 @@ public:
         ++counts_.warmed;
         return at(f);
     }
-    // At the load, warm frames for the experts no card starts with, the routing profile's most picked of every layer first, until the budget ends; `every` takes those it never picked too.
+    // At the load, warm frames for the experts no card starts with, the routing profile's most picked first, until the budget ends; `every` takes those it never picked too, then the cards' own, which a prompt pushes out of their slots.
     // Returns the frames given, which the caller fills before any pass.
     size_t warm_ranked(bool every) {
-        std::vector<std::pair<double, std::pair<uint32_t, uint32_t>>> order;
+        std::vector<std::pair<double, std::pair<uint32_t, uint32_t>>> order, cards;
         {
             std::lock_guard<std::mutex> lock(m_);
             for (uint32_t l = 0; l < layers_.size(); ++l)
-                for (uint32_t e = 0; e < layers_[l].frame.size(); ++e)
-                    if (layers_[l].since[e] == kOff && !layers_[l].frame[e] && (every || layers_[l].score[e] > 0)) order.push_back({layers_[l].score[e], {l, e}});
+                for (uint32_t e = 0; e < layers_[l].frame.size(); ++e) {
+                    if (layers_[l].frame[e]) continue;
+                    if (layers_[l].since[e] != kOff) cards.push_back({layers_[l].score[e], {l, e}});
+                    else if (every || layers_[l].score[e] > 0) order.push_back({layers_[l].score[e], {l, e}});
+                }
         }
-        std::stable_sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        const auto higher = [](const auto& x, const auto& y) { return x.first > y.first; };
+        std::stable_sort(order.begin(), order.end(), higher);
+        std::stable_sort(cards.begin(), cards.end(), higher);
+        if (every) order.insert(order.end(), cards.begin(), cards.end());
         size_t n = 0;
         for (const auto& o : order) {
             if (!warm(o.second.first, o.second.second)) break;

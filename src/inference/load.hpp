@@ -869,21 +869,20 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             }
             if (!read_whole[i]) {
                 homed.push_back(i);
-                for (const shard::Run& run : h.runs) {
-                    home_bytes += run.bytes;
-                    if (plan.files[i].first) loaded->times.read_at -= run.bytes;
-                    runs.push_back({i, run.from, run.bytes});
-                }
+                for (const shard::Run& run : h.runs) runs.push_back({i, run.from, run.bytes});
             }
             plan.uploads.push_back({i, h.backend, std::move(h.slots), std::nullopt, std::move(h.runs)});
         }
         homes = std::move(in_memory);
-        // A stack's experts for the slots and those for the host's memory lie among one another, so their reads join where they meet.
+        // A stack's experts for the slots and those for the host's memory lie among one another, so their reads join where they meet, and an expert that goes to both is read once.
         std::sort(runs.begin(), runs.end(), [&](const detail::Extent& a, const detail::Extent& b) {
             return std::tuple(file.offsets[a.tensor], a.tensor, a.offset) < std::tuple(file.offsets[b.tensor], b.tensor, b.offset);
         });
         for (const detail::Extent& r : runs) {
             detail::Extent* last = home_reads.empty() ? nullptr : &home_reads.back();
+            if (last && last->tensor == r.tensor && r.offset + r.bytes <= last->offset + last->bytes) continue;
+            home_bytes += r.bytes;
+            if (plan.files[r.tensor].first) loaded->times.read_at -= r.bytes;
             if (last && last->tensor == r.tensor && last->offset + last->bytes == r.offset) last->bytes += r.bytes;
             else home_reads.push_back(r);
         }

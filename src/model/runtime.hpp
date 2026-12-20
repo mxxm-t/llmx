@@ -1138,7 +1138,7 @@ public:
     }
 
     // The host's tier for the partial layers whose every stack is read from its file (Placement::expert_tier): a frame the widest expert, room for every such expert up to the tier's limit, the cards starting with their homes.
-    // The load fills every expert without a home where the budget holds them all, else the routing profile's most picked up to the budget (home_stacks), so a first request reads few from the file.
+    // The load fills every expert without a home where the budget holds them all, and then the cards' own in the room left, else the routing profile's most picked up to the budget (home_stacks, ExpertTier::warm_ranked).
     void make_tier() {
         size_t frame = 0, frames = 0, others = 0;
         const auto tiered = [&](const ExpertCache& c) { return !c.row.empty() && !c.whole && c.slots.stack[0].file && c.slots.stack[1].file && c.slots.stack[2].file; };

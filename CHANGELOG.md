@@ -159,6 +159,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - `llmx pull` takes the model, not its MTP or other drafter file, when both match the quant ([CLI](docs/CLI.md#llmx-pull)).
+- `--expert-cache` with room for every expert in host memory keeps the cards' experts there too ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).
 
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).

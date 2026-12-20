@@ -4321,14 +4321,12 @@ LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_g8_phased, 8)
 LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_g2_phased, 2)
 LLMX_SPARSE_PHASED(llmx_sparse_attention_vec256_phased, 1)
 
-// The splits of one (row, head) merged (the Vulkan split merge's order, attention_merge.comp): the largest maximum, then the sums in split order, a split without tokens weighing nothing.
-// SPARSE gives zeros for a row whose splits saw no selected id.
-template <int DIM, bool SPARSE>
-__device__ inline void attention_vec_merge(const float* partials, float* O, const int* rows, int n_head, int nsplit, void* tq, float* td, void* ts, int tlevel, const TwinMap* tm) {
+// The sums of nsplit splits of DIM values at base, records of DIM + 2 floats, in the Vulkan split merge's order (attention_merge.comp): the largest maximum, then the sums in split order, a split without tokens weighing nothing.
+// L, and A of value lid for a thread below DIM; false for the others, which take no further part.
+template <int DIM>
+__device__ inline bool merge_sums(const float* base, int nsplit, float& L, float& A) {
     __shared__ float sw[kThreads], sl[kThreads];
-    const int ch = blockIdx.x, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head], lid = threadIdx.x;
-    const unsigned long long rh = (unsigned long long)r * n_head + h;
-    const float* base = partials + (unsigned long long)ch * nsplit * (DIM + 2);
+    const int lid = threadIdx.x;
     if (lid < GPU_WAVE) {
         float m_loc = -INFINITY;
         for (int i = lid; i < nsplit; i += GPU_WAVE) {
@@ -4344,8 +4342,8 @@ __device__ inline void attention_vec_merge(const float* partials, float* O, cons
         }
     }
     __syncthreads();
-    if (lid >= DIM) return;
-    float L = 0.0f, A = 0.0f;
+    if (lid >= DIM) return false;
+    L = 0.0f, A = 0.0f;
     const float* col = base + 2 + lid;
     int i = 0;
     for (; i + 3 < nsplit; i += 4) {
@@ -4363,6 +4361,15 @@ __device__ inline void attention_vec_merge(const float* partials, float* O, cons
         L = fmaf(sl[i], c, L);
         A = fmaf(col[i * (DIM + 2)], c, A);
     }
+    return true;
+}
+// The splits of one (row, head) merged by merge_sums; SPARSE gives zeros for a row whose splits saw no selected id.
+template <int DIM, bool SPARSE>
+__device__ inline void attention_vec_merge(const float* partials, float* O, const int* rows, int n_head, int nsplit, void* tq, float* td, void* ts, int tlevel, const TwinMap* tm) {
+    const int ch = blockIdx.x, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head], lid = threadIdx.x;
+    const unsigned long long rh = (unsigned long long)r * n_head + h;
+    float L, A;
+    if (!merge_sums<DIM>(partials + (unsigned long long)ch * nsplit * (DIM + 2), nsplit, L, A)) return;
     const float o = SPARSE && !(L > 0.0f) ? 0.0f : A / L;
     O[rh * DIM + lid] = o;
     twin_at(o, rh * DIM + lid, tq, td, ts, tlevel, tm);
@@ -4788,31 +4795,15 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_gated256(c
     }
 }
 
-// The merge sums of llmx_attention_vec_merge256 for one decode row, then the sigmoid gate as llmx_sigmoid_mul forms it.
+// merge_sums for one decode row, as llmx_attention_vec_merge256 merges, then the sigmoid gate as llmx_sigmoid_mul forms it.
 // The length's splits are counted from the end as llmx_attention_gated256 counts them.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_gated_merge256(const float* partials, float* O, const int* ends, int chunk0, int max_parts, const float* raw,
         void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, int row, int n_head) {
     constexpr int DIM = 256;
-    __shared__ float sw[kThreads], sl[kThreads];
     const int h = blockIdx.x, lid = threadIdx.x;
     const int nsplit = gated_splits(ends[0], chunk0, max_parts);
-    const float* base = partials + (unsigned long long)h * nsplit * (DIM + 2);
-    float M = -INFINITY;
-    for (int i = 0; i < nsplit; ++i) M = fmaxf(M, base[i * (DIM + 2)]);
-    if (lid < nsplit) {
-        const float mi = base[lid * (DIM + 2)];
-        sw[lid] = isinf(mi) ? 0.0f : expf(mi - M);
-        sl[lid] = base[lid * (DIM + 2) + 1];
-    }
-    __syncthreads();
-    if (lid >= DIM) return;
-    float L = 0.0f, A = 0.0f;
-    for (int i = 0; i < nsplit; ++i) {
-        const float c = sw[i];
-        if (c == 0.0f) continue;
-        L = fmaf(sl[i], c, L);
-        A = fmaf(base[i * (DIM + 2) + 2 + lid], c, A);
-    }
+    float L, A;
+    if (!merge_sums<DIM>(partials + (unsigned long long)h * nsplit * (DIM + 2), nsplit, L, A)) return;
     const float y = (A / L) * (1.0f / (1.0f + expf(-raw[(unsigned long long)h * 2 * DIM + DIM + lid])));
     const unsigned long long orow = ((unsigned long long)row * n_head + h) * DIM;
     O[orow + lid] = y;

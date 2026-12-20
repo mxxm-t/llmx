@@ -3711,3 +3711,25 @@ Every kernel is slower in both arms: Q4_K_M pp512 loses 13.3% (A) and 14.8% (D),
 Both arms give the base's greedy ids at 512 and 2048 tokens on both files, as `--kernels generic` does, and the whole backend-cuda test of each passes 137859 checks and fails only the nemochonk clamped ReLU check (issue 1917); decode, which runs none of the tiles, is unchanged.
 Q4_K loses as much as the others with its registers and blocks an SM unchanged, so occupancy does not explain it; the likely cause, not yet measured, is that half the threads now stage each step's weights, twice the loads and conversions each, where the weight staging was 46% of the tiles' time in the removal arms above, while the barrier and FADD the change removed were not the limit.
 No arm lands; the next try keeps every thread staging both operands into the second buffer, and times the one-FADD start on its own (issue 1940).
+## The gated decode merge with its splits' values in flight on one R9700 (2026-12-20, perf/attn-merge-ahead on main 7ca86c23b)
+`llmx_attention_gated_merge256` merged a decode row's splits with one dependent global load a split: the largest maximum by a serial loop over every split's maximum, then each thread's value sum one split after another, each load waited for before the next.
+It now calls `merge_sums`, the code `llmx_attention_vec_merge256` already ran: the maximum by one wave, then four splits' values loaded before the first is waited for, the sums in split order as before, so every output keeps its bits.
+Bench on one R9700 (card 0300, ROCm on Windows), Qwen3.6-35B-A3B's gated layer shape (16 q heads, 2 KV heads, 256 wide, f16 sides), `llmx_attention_gated256` and the merge of one layer, cold, 5 rounds, median us; every arm's output equals the old merge's bits, and the removal arm runs the attention without its merge.
+| Keys | old merge | four in flight (product) | sixteen in flight | thirty-two in flight | no merge (removal) |
+| 512 | 11.54 | 9.39 | 9.82 | 9.80 | 8.35 |
+| 2048 | 43.70 | 31.14 | 32.29 | 32.38 | 27.84 |
+| 4096 | 65.15 | 48.40 | 49.50 | 49.16 | 43.60 |
+| 8192 | 96.14 | 79.18 | 78.84 | 77.89 | 72.17 |
+| 16384 | 161.55 | 144.94 | 146.43 | 146.07 | 138.82 |
+The merge goes from 15.9 to 3.3 us a layer at 2048 keys and from 22.7 to 6.1 at 16384; more loads in flight than four gain nothing, so the product reuses the vec merge's code rather than adding a second form.
+A layout copy of the sixteen-load form sat within 2% of it in every cell.
+Qwen3.6-35B-A3B (qwen35moe) Q4_K_M at f16 on `rocm:2` (card 0300), 128 greedy tokens, three rounds rotated over main 7ca86c23b, this change, and a layout control that adds the change's merge to main as an unused kernel, medians:
+| Prompt | main tg tok/s | change | control | main pp tok/s | change | control |
+| 2005 tokens | 153.09 | 156.09 (+2.0%) | 154.08 (+0.6%) | 3021.4 | 3020.3 | 3016.4 |
+| 16323 tokens | 127.17 | 130.18 (+2.4%) | 127.76 (+0.5%) | 1831.9 | 1819.6 (-0.7%) | 1827.9 |
+Every round of the change decodes faster than every round of main and of the control, and the greedy ids of all 18 runs are equal within each prompt.
+The prompt does not launch the merge, so its -0.7% at 16323 tokens is code placement or noise; the control moved it by -0.2%.
+Compiled code, all 13 ROCm targets built against main 7ca86c23b: `llmx_attention_gated_merge256`'s arithmetic is the only one that changes. The vec merges, now reached through `merge_sums`, keep their opcode sequence and differ in register names on gfx906, gfx908, gfx1030, gfx1200 and gfx1201, are unchanged on gfx1100 to gfx1151, and on gfx90a, gfx942 and gfx950 are scheduled differently, with the same instruction count, one `s_waitcnt vmcnt` fewer and a trailing `s_nop 0`; the two sparse merges are reordered on gfx906, gfx908 and gfx1030 and unchanged elsewhere.
+rocm-isa's check of 4 global loads in flight in one of the merge's loops fails main's merge on every target, which holds 1, and passes the change on every target, read offline on that job's disassembly, whose own rocm-isa predates the check.
+`f32.gpu` is also the CUDA module, so the CUDA gated merge and vec merges change too; their PTX and SASS were not compared here.
+On gfx906, which an MI50 runs below `gated_shared_from` (2049 positions), the loop issues splits 1 to 3's value loads, reads the four weights with one `ds_read_b128`, and issues split 0's load inside its nonzero-weight branch before the first `s_waitcnt vmcnt`, with 25 VGPRs and no scratch, the same body as `llmx_attention_vec_merge256`; the MI50 was not timed here.

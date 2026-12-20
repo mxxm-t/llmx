@@ -2,53 +2,6 @@
 
 This page holds the status table, the active feature blocks and the working rules.
 The records, each change's block as it landed or was measured and each landing stack's record, are in a file a month: [2026-09](STATUS-2026-09.md), [2026-10](STATUS-2026-10.md), [2026-11](STATUS-2026-11.md), [2026-12](STATUS-2026-12.md).
-## Vulkan's grouped sparse heads are plan rows (2026-12-19, branch kplan/vulkan-sparse on main f2a961323, issue 1343)
-
-- **Goal:** the grouped builds of Vulkan's sparse decode attention over 256-wide heads are fast-path rows of the Vulkan plan, so `--kernels generic` runs one head a workgroup and `matrix-paths` names them (issue 1343, the last path of the list that PR 1407 left).
-- **Done:** layer backends, owner the Vulkan plan tables in `vulkan_backend.cpp` and `sparse_attention` in `vulkan_attention.hpp`.
-  `sparse_vec:0` to `sparse_vec:3`, rows of the ROCm and CUDA op `sparse_vec` under the pick `heads_grouped`, take the `_g2`, `_g3` and `_g4` builds of `sparse_attention_vec_d256`, a row a cache's K and V sides; the call's columns are the heads a workgroup whose workgroups give every compute unit one, the rule the backend grouped by before, and one where none do.
-  No default launch changes: every sparse call takes the build it took before, and no shader changes.
-- **Left:** the Radeon VII check at the landing.
-- **Gotchas:** the twin's `sparse_vec` call names its cache sides as types; an untyped call (ROCm, CUDA) runs 16 heads over 2 KV heads as before.
-- **Gates:** at 0d6933042 on main f2a961323, Vulkan builds of both (llmx 0.3.0+g0d6933042a6f and 0.3.0+gf2a961323fa0, built the same way in the build queue), on one MI50 (`AMD Instinct MI60 / MI50 (RADV VEGA20)`).
-  `backend-vulkan` at the test commit 9b287766e fails as expected on the unchanged code and passes at the change, and `vulkan-quantization` passes (281024 values per twin, 0 failing blocks).
-  The driver representations from `backend-vulkan --isa` hold 605 files on main and 621 on the change: the 605 are byte equal, and the 16 more are the `sparse_attention_vec_d256` builds that the plan rows now name for the test, so no kernel of main's default path changed.
-  The 446 SPIR-V `generated/vulkan/*.inc` files of the two builds are byte equal.
-  Qwen4-35B-A3B Q8_0 on two MI50s at int8 and tensor width 2, generating from a 600-token prompt, the change's `--verbose` list names `sparse_vec:3 sparse_attention_vec_d256_kv16_g4` 20 times, while main and `--kernels generic` name no `sparse_vec` row, and all three give the same greedy ids; the landing gate's ids cells against main, by default and under `--kernels generic`, at 2048-token long prompts, are 18 SAME and 0 DIFF.
-  `docs` and `dead-code` pass with the change's binary.
-  Radeon VII check on Windows (`needs-rvii`) runs at the landing.
-
-## One base for the cache's kept histories (2026-12-19, branch refactor/cache-kept-base on main 4d5477dac, issue 1359 split 2c)
-- **Goal:** the fields a device donor, a host donor and a boundary each wrote out in `server/cache.hpp`, written once.
-- **Done:** `Cache::Kept` holds the id, the tokens, the row classes, `superseded`, `back`, the digests and the last use; `Donor`, `HostDonor` and `Boundary` derive from it and keep their own fields, so every use reads the same member by the same name.
-- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
-- **Gotchas:** none.
-
-## The image encode's own owner (2026-12-19, branch refactor/cache-encode-queue on main 4d5477dac, issue 1359 split 2b)
-- **Goal:** the one image encode at a time out of `Cache` into an owner of its own in `server/`.
-- **Done:** `server/image_encoder.hpp` holds `ImageEncoder` and `ImageSteps`: the encode, its pieces queued on the first stage's thread, the wait, the look a millisecond on, the drop and the progress; it knows its owner as a key only. `Cache::encode_piece` keeps who begins, who gives way and who takes the rows, and the round reaches the rest through `Cache::encoder`.
-- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
-- **Gotchas:** none.
-
-## A request's cache state apart (2026-12-19, branch refactor/cache-request-state on main 4d5477dac, issue 1359 split 2a)
-- **Goal:** the fields of `Request` that only `Cache` reads and writes in one sub-struct, apart from the scheduler's.
-- **Done:** `Request::CacheState` (`cache_state_`) holds the image tails, the boundary's fork and tail flag, the disk wait, its bound, its look and its rows, a job's `whole`, `no_room` and rooms; no scheduler code names it, and it sits where `boundary_seq_` was, so the fork is destroyed in the same order. `Request` still names `Cache` a friend for the fields both read.
-- **Left:** gates: the server CTests, the TSan job, the CPU suite, `--only server` on an MI50, Qwen3-0.6B byte identity against main, the hosted run.
-- **Gotchas:** none.
-
-## One helper for the lookup ids (2026-12-19, branch refactor/lookup-ids-helper on main 4d5477dac, issue 1359 split 5a)
-- **Goal:** the three sites in `model/passes.hpp` that fill a step for a lookup layer's ids, `start_lookups`, `prefetch_lookups` and `prefetch_draft_seeds`, through one helper.
-- **Done:** `Model::lookup_ids_into` fills the step's ids, views and token history and asks the architecture; `prefetch_rows` is the one read-ahead loop the two prefetches share, over `ahead_source`, and `reads_ahead` their one early check. The ids, the order of the reads and the swallowed errors are as before.
-- **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, ids on a lookup-table model on the CPU and a device, a timing round against a layout control in `passes.hpp`, the hosted run. PR 1651 changes the comment and callers of `prefetch_lookups`; whichever lands second rebases over a few lines.
-- **Gotchas:** none.
-
-## One owner for the stages' host times (2026-12-19, branch refactor/model-stage-clock on main 4d5477dac, issue 1359 split 5b)
-- **Goal:** the stage timing and tracing that `infer::Model` keeps in its own members, the replies' recording medians, the pacing counts and the stage trace, in one owner of its own.
-- **Done:** `infer::StageClock` (`src/model/stage_clock.hpp`) holds them; `Model` keeps one, and `reply_host_ms`, `pacing`, `trace_stages`, `stage_times` and `forget_counts` call it, so no caller changes. `Model::Stage` loses its reply ring, which the clock keeps per stage. The values, their order and the threads that write them are as before.
-- **Left:** gates: CTest, the CPU suite, Qwen3-0.6B byte identity against main, the suite's `server` component on an MI50, a timing round against a layout control in `passes.hpp`, the hosted run. The drafting state (19 `draft_*` members) is the next split of the class.
-- **Gotchas:** none.
-
-## Read only active ROCm fast paths (2026-12-17; landed with land-20261218 by fast-forward)
 
 ## Status table
 
@@ -57,7 +10,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
-| CPU busy-time ring read from another thread (issue 1834) | In progress (CPU busy-time ring, below) |
+| CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
 | [Find and reuse a sent attachment](../tools/chat_ui/README.md#conversations) | Done on `fa8197474`. Files are listed by turn on the selected branch. Chrome checked text and image reuse, both versions of a filename, conflict handling, focus and zero server writes. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
@@ -249,38 +202,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The Docker host's connections to the reader and the proxy closed without an answer, Chat could not reach the reader's DevTools, the reader had no direct way out, and no page was left open.
 - **Gotchas:** the published `chat` image holds `proxy.py` only from the first nightly after this lands, so `up.sh` without `--build` needs that image.
   The reader adds the Playwright image and a browser of up to 1 GiB to every start of the stack, since the search service always starts.
-
-### CPU busy-time ring read from another thread (issue 1834, 2026-12-19, branch fix/cpu-busy-ring on main 40879be86)
-
-- **Goal:** `CpuBackend::busy_ms`, which the server's service record and the prefill's completion lane call from their own threads, reads the ring of busy times without a data race and never answers from a slot a submit is rewriting ([backends-cpu](src/backends-cpu.md)).
-- **Done:** ThreadSanitizer reported the race in `llmx-server-passes-cpu-test`: `submit` wrote a plain `double` slot that `busy_ms` had read on the service record's thread.
-  Beside the formal race, `busy_ms` read ticket `a`'s own slot and kept pairs up to 255 tickets back, so at 255 it read the slot the next submit writes before its ticket shows, and both of its ticket checks passed on a rewritten total.
-  The slots are now `std::atomic<double>`, released by `submit` and read with acquire, and a pair is kept only up to 254 tickets back; on x86 both orders are plain loads and stores, and `submit` runs once a submission, outside the kernels.
-  `backend-group`'s `check_busy_ring` fails on main: it expects no answer 255 tickets back, and under ThreadSanitizer its reader thread's read of a slot the test's thread then rewrites is reported as a race.
-- **Left:** the merge gates (AGENTS.md, Merge gates) on the head that lands.
-- **Gotchas:** the GPU backends read slots `a + 1` to `b` only, so their bound of `kEvents` or `kBusy` tickets back is exact and unchanged.
-
-### The GPU submission engine's bodies out of the class (2026-12-19, branch refactor/gpu-submit-core on main 40879be86, issue 1359 step 4, the submit engine)
-
-- **Goal:** `GpuBackend` in `gpu/backend_core.hpp` holds the submission engine's declarations, and its bodies are read in a file of their own (structure review issue 1359, finding GPUHOST-4).
-- **Done:** the 41 multi-line bodies of the engine, tickets and waits, busy and kernel times, the work beside the stream, kernel arguments, launch failures, held operations and their flush, the backend's own launches, pacing and runs, move unchanged to `gpu/submit_core.hpp`, which `backend_core.hpp` includes after `collective_core.hpp`; the class keeps their declarations with their comments and default arguments, its data members, nested types and one-line members (`docs/src/backends-gpu.md`).
-  Each body is defined `inline`, as it was in the class, so the compilers make the same inlining choices.
-- **Gates:** a pure move, held to main 40879be86 by its compiled code: built from both trees, the ROCm build's `rocm_backend.cpp.o` (863 functions), `llmx-gpu-core-test` (1293) and `llmx` (5493) and the CUDA build's `cuda_backend.cpp.o` (842) and `llmx-gpu-core-test` (1293) have every function's bytes equal to main's.
-  On a CPU build machine CTest passes 103 of 103 with `server-resume-device` skipped for want of a device, the CPU suite passes with `baseline` skipped for want of its fixture, and `docs` and `dead-code` pass on the tree that lands.
-  Greedy ids of Qwen3-0.6B Q8_0 after a 600-token prompt and a short one, its chat and Qwen3.5-0.8B Q4_K_M's chat, and Qwen3-0.6B's top-20 logits equal main's.
-- **Left:** issue 1359 step 4's op families, after the kernel tables (issue 1351).
-- **Gotchas:** an out-of-class body without `inline` is a different candidate for the inliner, so a pure move keeps the keyword; the return type before the qualified name is outside the class scope, so `host_times` and `kernel_times` return `Backend::HostTimes` and `Backend::KernelTimes`.
-
-### int16.gpu's last concerns in fragments (2026-12-19, branch refactor/int16-fragments on main 40879be86, issue 1359 step 3)
-
-- **Goal:** `gpu/kernels/int16.gpu` keeps its quantized products, and the concerns after them are read in headers of their own that it includes in today's order (structure review issue 1359, finding GPUKERN-5).
-- **Done:** the hyper-connection mixes, the fused mixes and the sublayer entry move unchanged to `kernels/int16_hc.h`, the dot module's fused decode moe_step with its own `LLMX_DOT16` guard to `kernels/int16_moe_step.h`, and Q4_K's wave64 tile copy and gfx12 matrix tile to `kernels/int16_q4k_tiles.h`; `int16.gpu` includes the three after its products and keeps `llmx_bf16_tile_wide` after them, so every kernel keeps its place and the expanded text has main's 7925 non-blank lines in order.
-  One `LLMX_GPU_KERNEL_HEADERS` list in `CMakeLists.txt` is the dependency of the ROCm, the dot and the CUDA modules, and the tests that read kernel sources by text (`kernel_tables.with_fragments`, used by `dead_code.py`, `rocm_isa.py` and `rocm_isa_loops.py`) read the fragments in place; comments and docs naming a moved name point at its fragment.
-- **Gates:** a pure move, held to main 40879be86 by its compiled code: built from both trees at the 13 default ROCm targets, every code object of the int16, f32, gfx906 set and tile256 bundles and of the gfx906 dot module has main's bytes, `rocm_backend.cpp.o`'s 863 functions equal main's, and the device-preprocessed int16, f32 and dot text of every target equals main's once line markers are removed.
-  At the 8 default CUDA architectures the device-preprocessed int16 and f32 text equals main's without line markers, f32's 2664 kernels have main's SASS, and int16's 6110 kernels differ between fresh builds only in routed 16-wide prompt tiles, which nvcc does not repeat: three fresh main builds differ among themselves in 10 of them, two fresh branch builds differ from the first main build in 4 and 7, and each kernel a branch build differs in has the bytes of another main build or the first main build's bytes in the other branch build.
-  On a CPU build machine the ROCm build's CTest passes, `rocm-isa` and `rocm-isa-loops` among its tests, with the device tests skipped for want of a card, the card-free CUDA CTest (`cuda-sass`, `gpu-core`, `gpu-core-host-ring`, `gpu-port`, `cuda-driver`) passes, and `docs` and `dead-code` pass on the tree that lands.
-- **Left:** nothing for step 3; issue 1359 step 4 goes on in `backend_core.hpp`.
-- **Gotchas:** nvcc does not repeat itself between fresh builds, and the fragments change the preprocessed text's line markers, so the CUDA identity is a main-against-main noise set plus the preprocessed text equal once line markers are removed.
 
 ### Mistral 5 Flash (Preview) on the CPU (2026-12-18, branch feat/mistral5-flash on main 17a123622)
 

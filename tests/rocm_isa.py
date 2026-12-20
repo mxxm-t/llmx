@@ -44,7 +44,8 @@ FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,
 # The gfx12 matrix tiles in the plain int16 module of the targets with the 8-bit matrix product, their products and whether the weight operand is signed, half the products taking the signed high activation plane and half the unsigned low one.
 # Q4_K's weights are unsigned codes and Q8_0's signed bytes, so the compiler writes neg_lo:[0,1,0] and none for Q4_K, and neg_lo:[1,1,0] and [1,0,0] for Q8_0.
 MAT_TILE, MAT_TARGETS, MAT_PRODUCTS = "llmx_q4_k_tile16_mat", ["gfx1200", "gfx1201"], 16
-MAT_TILES = {MAT_TILE: (MAT_PRODUCTS, False), "llmx_q4_k_routed_tile16_mat": (24, False), "llmx_q8_0_tile16_mat": (8, True)}
+# Each matrix tile's products, whether its weight operand is signed, and the shared memory it must at least hold: Q8_0's stages a step's two blocks of 128 outputs and 64 twin rows there.
+MAT_TILES = {MAT_TILE: (MAT_PRODUCTS, False, 0), "llmx_q4_k_routed_tile16_mat": (24, False, 0), "llmx_q8_0_tile16_mat": (32, True, 128 * 80 + 64 * 144)}
 
 
 def fast_path_kernels(prop, source=None):
@@ -971,7 +972,7 @@ def planted():
             bad.append(name)
     wmma = "v_wmma_i32_16x16x16_iu8 v[0:7], v[8:9], v[10:11], v[0:7]"
     hi, lo, q8hi, q8lo = wmma + " neg_lo:[0,1,0]", wmma, wmma + " neg_lo:[1,1,0]", wmma + " neg_lo:[1,0,0]"
-    mnote = lambda scratch=0, vgpr=0: "  - .args:\n    .name:           %s\n    .private_segment_fixed_size: %d\n    .sgpr_spill_count: 0\n    .vgpr_spill_count: %d\n" % (MAT_TILE, scratch, vgpr)
+    mnote = lambda scratch=0, vgpr=0, lds=0: "  - .args:\n    .group_segment_fixed_size: %d\n    .name:           %s\n    .private_segment_fixed_size: %d\n    .sgpr_spill_count: 0\n    .vgpr_spill_count: %d\n" % (lds, MAT_TILE, scratch, vgpr)
     mat = lambda nh, nl, h=hi, l=lo, extra=(): dis(*((0x1100 + 4 * i, t) for i, t in enumerate([h] * nh + [l] * nl + list(extra))))
     mats = {"mat good": (mat(8, 8), mnote(), "gfx1201", False), "mat absent elsewhere": (None, "", "gfx906", False), "mat not built": (None, "", "gfx1201", True),
             "mat on another target": (mat(8, 8), mnote(), "gfx942", True), "mat a product short": (mat(8, 7), mnote(), "gfx1201", True), "mat unsigned high plane": (mat(7, 9), mnote(), "gfx1201", True),
@@ -985,10 +986,12 @@ def planted():
         if (mat_finding(code, mnote().replace(MAT_TILE, routed), "gfx1201", routed) is not None) != fails:
             bad.append(name)
     q8 = "llmx_q8_0_tile16_mat"
-    q8s = {"q8 mat good": (mat(4, 4, q8hi, q8lo), False), "q8 mat a product short": (mat(4, 3, q8hi, q8lo), True), "q8 mat two bodies": (mat(8, 8, q8hi, q8lo), True),
-           "q8 mat unsigned weights": (mat(4, 4), True), "q8 mat one unsigned weight": (mat(4, 3, q8hi, q8lo, [lo]), True), "q8 mat unsigned high plane": (mat(3, 5, q8hi, q8lo), True), "q8 mat not built": (None, True)}
-    for name, (code, fails) in q8s.items():
-        if (mat_finding(code, mnote().replace(MAT_TILE, q8), "gfx1201", q8) is not None) != fails:
+    staged = MAT_TILES[q8][2]
+    q8s = {"q8 mat good": (mat(16, 16, q8hi, q8lo), staged, False), "q8 mat a product short": (mat(16, 15, q8hi, q8lo), staged, True), "q8 mat one block a step": (mat(8, 8, q8hi, q8lo), staged, True),
+           "q8 mat unsigned weights": (mat(16, 16), staged, True), "q8 mat one unsigned weight": (mat(16, 15, q8hi, q8lo, [lo]), staged, True), "q8 mat unsigned high plane": (mat(15, 17, q8hi, q8lo), staged, True),
+           "q8 mat not staged": (mat(16, 16, q8hi, q8lo), 512, True), "q8 mat not built": (None, staged, True)}
+    for name, (code, lds, fails) in q8s.items():
+        if (mat_finding(code, mnote(lds=lds).replace(MAT_TILE, q8), "gfx1201", q8) is not None) != fails:
             bad.append(name)
     ROW_META.clear()
     ROW_META.update(kept[0])
@@ -1005,7 +1008,7 @@ def planted():
 
 def mat_finding(body, notes, target, kernel=MAT_TILE):
     """None when a matrix tile is as designed on its targets and absent elsewhere, else what is wrong."""
-    want, signed_weights = MAT_TILES[kernel]
+    want, signed_weights, lds = MAT_TILES[kernel]
     if target not in MAT_TARGETS:
         return "built for a target without the matrix product" if body is not None else None
     if body is None:
@@ -1016,6 +1019,9 @@ def mat_finding(body, notes, target, kernel=MAT_TILE):
     if signs != expect:
         count = lambda xs: " ".join("%sx%d" % (k, xs.count(k)) for k in sorted(set(xs))) or "none"
         return "%d matrix products with operand signs %s, for %d with %s" % (len(signs), count(signs), want, count(expect))
+    group = (metadata(notes, kernel) or {}).get(".group_segment_fixed_size", "0")
+    if lds and int(group) < lds:
+        return "%s bytes of shared memory, for at least %d" % (group, lds)
     return spill_finding(notes, kernel)
 
 
@@ -1031,7 +1037,7 @@ def mat_check(gen, tool, tmp):
         co = os.path.join(tmp.name, "mat." + t + ".co")
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        for kernel, (products, _) in MAT_TILES.items():
+        for kernel, (products, _, _) in MAT_TILES.items():
             has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
             body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
             notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""

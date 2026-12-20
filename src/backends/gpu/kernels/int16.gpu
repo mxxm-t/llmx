@@ -61,7 +61,7 @@ __device__ inline Row row_of(const RowCall& c, unsigned long long o, unsigned lo
     const float* f = (const float*)pick((unsigned long long)c.f[0], (unsigned long long)c.f[1], (unsigned long long)c.f[2]);
     return {w + local * row_bytes, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
 }
-// row_of on tile copies (llmx_q4_k_tile8_pack): a projection's row is record row % 8 of its 8-row tile, `rec` bytes each, and `row_bytes` a row's records.
+// row_of on tile copies (llmx_q4_k_tile8_pack): a projection's row is record row % Group of its tile of Group rows, `rec` bytes each, and `row_bytes` a row's records.
 template <unsigned Group> __device__ inline Row row_of_tile(const RowCall& c, unsigned long long o, unsigned long long row_bytes, unsigned long long rec) {
     const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
     const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
@@ -490,8 +490,7 @@ __device__ void q8_0_walk(const RowCall& rc, const short* q, const float* dx, un
 #endif
 }
 
-// The int8 class's Q8_0 decode kernel in the Vulkan decode kernel's half-block order, for rows of an even block count: two lanes a block, the even lane handing the scale to the odd one.
-// Each lane scales its integer dots in block order and the lanes fold by wave_sums' transposed tree, so every column has the same bits whatever C and R the call takes.
+// Half h of block b in a packed gate and up row, the 80 blocks' words before their 80 scales, and its scaled dot added to `a`.
 __device__ inline HalfWords p80_load_half(const unsigned* w, unsigned b, unsigned h) {
     const uint4 v = ((const uint4*)w)[2*b+h];
     return {{v.x, v.y, v.z, v.w, ((const unsigned short*)w)[1280+b]}};
@@ -3362,7 +3361,7 @@ __device__ __forceinline__ Array& group_field() {
     return storage;
 }
 
-// The vector body: a block of 256 threads 64 outputs by ROWS rows, each thread 4 outputs by ROWS / 16 rows, a step's sub-blocks staged in shared memory part-major (WQ, XW).
+// The packed Q4_K gate and up pair's four-row tiles for the prompt tile below.
 struct Q4PairRaw : K45Raw<false, 4> {
     static constexpr int tile = 4, bytes = 144;
 };

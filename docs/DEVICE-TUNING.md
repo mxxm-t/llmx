@@ -3687,3 +3687,27 @@ On gfx1201 a decode row takes `llmx_attention_gated256` over 16 times a width of
 At 2048 keys the merge alone takes 14 us of 42.5: each of its threads walks 64 parts one dependent load after another.
 At 16384 keys a layer reads its 32 MB of cache at 212 GB/s, a third of the card's rate, because each of a kv head's 8 q heads reads the whole cache again; the 10 attention layers take 1.6 ms of the 7.8 a token at that depth.
 The next steps are a merge that issues its loads ahead with the same order of sums, and a 32-lane form of the shared kernel with the 64-lane kernel's order of sums (its one cross-lane sum is an xor tree whose first level pairs lanes 32 apart, which two 32-lane waves can form through shared memory with the same bits).
+
+## Double-buffered staging in the F16 class's byte-plane tiles on one RTX 3090 (2026-12-20, perf/cuda-tile-staging-wip c8fd5e6b6 and aae03e678 on 02e6b81f4, null result)
+
+The SASS of the byte-plane tiles at 02e6b81f4 on sm_86 has 680 instructions a step in the Q4_K main loop, with 32 IMMA, 195 FADD and 2 barriers, at 128 registers and two blocks an SM; issue alone accounts for about 78 of the 274 ms the tiles took at pp512, so the change aimed at the stalls.
+It double-buffered each step's stage so a step waits at one barrier, with threads 0 to 127 staging the weights and 128 to 255 the twin in `k_mma`, two steps a pass, and in the Q8_0 PLANES build, and started the high plane's sum from `kHighBias` less 49152 so each sum takes one FADD fewer with the same bits.
+On sm_86 the loops then had one barrier and 67, 130, 64 and 128 FADD (Q4_K, Q6_K, Q8_0, Q8_0 tall); Q4_K kept 128 registers and two blocks an SM with 34816 bytes of shared memory against 31744, while Q6_K went from 134 to 164 registers and the tall Q8_0 build from 128 to 136, one block an SM.
+Arm A leaves the registers unbounded; arm D holds Q6_K and the tall Q8_0 build to two blocks an SM and spills 60 and 24 bytes there, which cuda-sass would refuse.
+
+Qwen3-8B on one RTX 3090 (sm_86, driver 595.84, 350 W limit, another machine than the records above, so its figures do not compare with theirs), `llmx bench --device cuda:0 --dtype f16`, pp512 with tg128 over 3 runs and pp2048 over 2, two rounds in rotated order with every arm built the same way for sm_86;89;120 with the build cache on; each figure is the mean of the two rounds, which agree within 0.5%, and pp16384 is one run.
+The tile times are one `--profile` run at pp512.
+
+| Arm | file | pp512 tok/s | pp2048 tok/s | tg128 tok/s | pp16384 tok/s | tiles at pp512 |
+|---|---|---|---|---|---|---|
+| base 02e6b81f4 | Q4_K_M | 2414.5 | 2059.0 | 110.5 | 855.4 | Q4_K 145.4 ms, Q6_K 39.6 ms |
+| A, unbounded | Q4_K_M | 2093.9 | 1827.3 | 110.4 | 816.6 | Q4_K 170.6 ms, Q6_K 45.5 ms |
+| D, two blocks an SM | Q4_K_M | 2057.8 | 1795.6 | 110.3 | 805.3 | Q4_K 171.6 ms, Q6_K 48.2 ms |
+| base 02e6b81f4 | Q8_0 | 2325.7 | 1997.9 | 85.3 | 834.4 | tall Q8_0 194.5 ms |
+| A, unbounded | Q8_0 | 2127.9 | 1850.4 | 85.3 | 814.1 | tall Q8_0 212.5 ms |
+| D, two blocks an SM | Q8_0 | 1909.2 | 1678.6 | 85.3 | 788.9 | tall Q8_0 239.6 ms |
+
+Every kernel is slower in both arms: Q4_K_M pp512 loses 13.3% (A) and 14.8% (D), Q8_0 pp512 8.5% and 17.9%, and the Q4_K, Q6_K and tall Q8_0 tiles take 17.3%, 14.8% and 9.2% longer in A.
+Both arms give the base's greedy ids at 512 and 2048 tokens on both files, as `--kernels generic` does, and the whole backend-cuda test of each passes 137859 checks and fails only the nemochonk clamped ReLU check (issue 1917); decode, which runs none of the tiles, is unchanged.
+Q4_K loses as much as the others with its registers and blocks an SM unchanged, so occupancy does not explain it; the likely cause, not yet measured, is that half the threads now stage each step's weights, twice the loads and conversions each, where the weight staging was 46% of the tiles' time in the removal arms above, while the barrier and FADD the change removed were not the limit.
+No arm lands; the next try keeps every thread staging both operands into the second buffer, and times the one-FADD start on its own (issue 1940).

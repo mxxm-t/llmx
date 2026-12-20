@@ -351,8 +351,12 @@ void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     require(failures == before, "the F16 half tile, the Q8_0 and MXFP4 decode rows in the host's order and a decode call's columns each its column alone");
     guarded("twin_types", [&] {
         // A K-type's 8-bit prompt takes its tall build where tile_rows_for picks 128 outputs over the extent's column tiles (backend_core.hpp tile, split_tiles_of), the square one above 64 rows.
+        // Where prompt_tile:10 and prompt_tile:11 are live the F16 class's Q4_K and Q6_K prompts run their 16-bit tiles on the tensor cores, whose bits those rows hold to the generic tile's.
         const backend::DeviceProfile prof = backend::profile_for(d.caps);
+        const std::vector<std::string> live = g.take_kernel_paths().live;
+        const bool mma4 = std::find(live.begin(), live.end(), "prompt_tile:10") != live.end(), mma6 = std::find(live.begin(), live.end(), "prompt_tile:11") != live.end();
         const auto tall = [&](uint32_t type, Dtype dt, size_t nin, size_t nout, size_t extent) {
+            if (dt == Dtype::f16 && ((type == quant::GGML_TYPE_Q4_K && mma4) || (type == quant::GGML_TYPE_Q6_K && mma6))) return std::string("_mma");
             const bool k = type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K || type == quant::GGML_TYPE_Q6_K;
             if (!k || dt != Dtype::int8 || backend::tile_rows_for(d.caps, prof, 64, 64, 128, nout, (std::min<size_t>(extent, 512) + 63) / 64, nin, prof.qtile_tall_from_8bit, true) != 128) return std::string();
             return std::string(extent > 64 ? "_square" : "_tall");

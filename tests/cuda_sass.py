@@ -73,8 +73,8 @@ PRE_SM80_SPILLS = ("llmx_q4_k_tile8", "llmx_q5_k_tile8", "llmx_q8_0_tile8")
 INT8_TILE_TYPES = ("q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "mxfp4", "q4_k", "q5_k", "q6_k")
 # A type's 8-bit routed groups of up to 16 entries, and MXFP4's of up to 32, run in the stream (routed_stream), which is no tile and sums an entry's terms in block order on four-way dots.
 IMMA_KERNELS = ("llmx_q8_0_tile8", "llmx_q8_0_tile8_tall") + tuple(f"llmx_{t}_{b}8" for t in INT8_TILE_TYPES for b in ("tile", "routed_tile", "routed_mid") if (t, b) != ("mxfp4", "routed_mid")) + tuple(f"llmx_{t}_tile8_{b}" for t in ("q4_k", "q5_k", "q6_k") for b in ("tall", "square"))
-# The F16 class's Q8_0 tiles as byte planes from sm_80 (docs/CUDA.md): the high plane on signed by signed IMMA, the low on signed by unsigned, and each sum to a float by its bias, with no I2F.
-PLANE_KERNELS = ("llmx_q8_0_tile16_mma", "llmx_q8_0_tile16_mma_tall")
+# The F16 class's Q8_0, Q4_K and Q6_K tiles as byte planes from sm_80 (docs/CUDA.md): the high plane on signed by signed IMMA, the low on signed by unsigned, and each sum to a float by its bias, with no I2F.
+PLANE_KERNELS = ("llmx_q8_0_tile16_mma", "llmx_q8_0_tile16_mma_tall", "llmx_q4_k_tile16_mma", "llmx_q6_k_tile16_mma")
 DP4A_KERNELS = ("llmx_q8_0_half8_1", "llmx_q4_k_rows8_1", "llmx_q4_k_place8_1")
 # The F32 matmul kernels that take an RMS norm's 1 / sqrt of a row before their sums (kernels/f32.gpu).
 IEEE_SCALE = ("llmx_matmul_normed_f32",)

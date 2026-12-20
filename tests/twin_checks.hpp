@@ -101,6 +101,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_tile, 7, {c(Q8, A, A, 64, 256, 128, 1, I8, CQ8), c(Q8, A, A, 512, 2048, 2048, 2, I8, CQ8)}, {c(Q8, A, A, 63, 256, 128, 1, I8, CQ8), c(Q8, A, A, 64, 224, 128, 1, I8, CQ8), c(Q8, A, A, 64, 256, 127, 1, I8, CQ8), c(Q8, A, A, 64, 256, 128, 1, I8)}, "llmx_q8_0_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 8, {c(Q8, A, A, 2048, 2048, 8192), c(Q8, A, A, 16, 32, 64), c(Q8, A, A, 1, 32, 64, 3)}, {c(Q8, A, A, 2048, 2048, 8192, 1, I8), c(Q4K, A, A, 2048, 2048, 8192, 1, I8)}, "llmx_q8_0_tile16_mat", ""},
         {Op::prompt_tile, 9, {c(Q8, A, A, 2048, 4096, 12288), c(Q8, A, A, 16, 256, 64), c(Q8, A, A, 520, 4096, 1024)}, {c(Q8, A, A, 2048, 4096, 12288, 1, I8), c(Q4K, A, A, 2048, 4096, 12288)}, "llmx_q8_0_tile16_mma llmx_q8_0_tile16_mma_tall", ""},
+        {Op::prompt_tile, 10, {c(Q4K, A, A, 2048, 4096, 12288), c(Q4K, A, A, 16, 256, 64), c(Q4K, A, A, 1, 256, 64, 3), c(Q4K, A, A, 520, 4096, 1000)}, {c(Q4K, A, A, 2048, 4096, 12288, 1, I8), c(Q8, A, A, 2048, 4096, 12288)}, "llmx_q4_k_tile16_mma", ""},
+        {Op::prompt_tile, 11, {c(Q6K, A, A, 2048, 12288, 4096), c(Q6K, A, A, 16, 256, 64), c(Q6K, A, A, 520, 4096, 1024), c(Q6K, A, A, 16, 256, 96)}, {c(Q6K, A, A, 2048, 12288, 4096, 1, I8), c(Q4K, A, A, 2048, 4096, 12288, 1, I8)}, "llmx_q6_k_tile16_mma", ""},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 4096, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
         {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
         {Op::repack, 2, {c(Q8, A, A, 128, 256, 1, 1, I8, CQ8), c(Q8, A, A, 2048, 2048, 1, 1, I8, CQ8)}, {c(Q8, A, A, 64, 256, 1, 1, I8, CQ8), c(Q8, A, A, 192, 256, 1, 1, I8, CQ8), c(Q8, A, A, 128, 224, 1, 1, I8, CQ8), c(Q8, A, A, 128, 256, 1, 1, 0, CQ8)}, "", ""},
@@ -686,7 +688,9 @@ inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kind
                     const std::string what = "a " + cls + " prompt of " + std::to_string(e) + " rows";
                     const std::map<std::string, size_t> ran = run(e, e, *yb, 0);
                     const std::string tile = "llmx_" + tname + "_tile" + form + tall(type, dt, nin, nout, e);
-                    require(ran.size() == 1 && ran.begin()->first == tile, what + " runs " + tile + " alone");
+                    std::string names;
+                    for (const auto& r : ran) names += " " + r.first;
+                    require(ran.size() == 1 && ran.begin()->first == tile, what + " runs " + tile + " alone, ran" + names);
                     const std::vector<float> all = read(g, *yb, nout * e);
                     check(all, e, what);
                     const size_t part = (e + 1) / 2;

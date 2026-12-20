@@ -7382,6 +7382,8 @@ private:
         // CUDA's wave is 32 lanes too; its kernel is built for gfx1200 and gfx1201 alone, so the loader's list of kernels a build may lack keeps the row off there.
         {gpu_plan::Pick::mat_tile, {kQ4KT, kAnyT, kAnyT}, {kTileQ4K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
         {gpu_plan::Pick::set_q8_tile, {kQ8T, kAnyT, kAnyT}, {kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {64, ~0ull}, {256, ~0ull}, {128, ~0ull}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyQ8T},
+        // Q8_0's 16-bit tile on the same matrix unit, every call the 16-bit tile takes (docs/DEVICE-TUNING.md, gfx12 Q8_0 matrix tile).
+        {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTileQ8016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where a 64-lane wave's code objects hold the pack and every lt8 build and a live row reads lt8, the set's tile alone, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
@@ -7776,8 +7778,8 @@ private:
             gx64 += (proj[pi].nout + kTileOut - 1) / kTileOut;
         }
         const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
-        // A gfx12 device runs the 16-bit Q4_K tile on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
-        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(tk.tile[0] == kTileQ4K16 ? kQ4KT : kAnyT, proj, nproj, rows, nin, int8, false));
+        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
+        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT, proj, nproj, rows, nin, int8, false));
         const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
         const bool tall = !mat && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
         // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
@@ -7841,7 +7843,7 @@ private:
             c.partials = (float*)as_gpu<Api>(*partials_).data();
         }
         const Args args(c, q, d);
-        if (mat) launch(took(mat_rule), kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
+        if (mat) launch(took(mat_rule), tk.tile[0] == kTile16 ? kTileQ8016Mat : kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         if (c.parts > 1) {
             size_t g = 0;

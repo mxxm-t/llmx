@@ -1,5 +1,5 @@
 #pragma once
-// Q4_K's tile copy on 64-lane waves and its 16-bit prompt tile on the gfx12 matrix unit, which int16.gpu includes after the moe_step.
+// Q4_K's tile copy on 64-lane waves and the 16-bit prompt tiles of Q4_K and Q8_0 on the gfx12 matrix unit, which int16.gpu includes after the moe_step.
 
 #if GPU_WAVE == 64
 // Q4_K's tile copy of a product matrix (backend_core.hpp tile8_of), a thread a row's block: 8-row tiles, block kb of a tile at kb * 8 * 148 and row r of it at + r * 148.
@@ -206,4 +206,86 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_routed_tile16_m
     if (first + 16 < nrows) q4k_mat<true, 2>(c, q, dx, tg);
     else q4k_mat<true, 1>(c, q, dx, tg);
 }
+// Q8_0's 16-bit prompt tile on the matrix unit, llmx_q8_0_tile16's grid and bits: q4k_mat's waves and byte planes over the 34-byte blocks, acc = fma(dw * dx, isum, acc) in block order.
+// A lane reads its output's two 8-byte runs of a block through aligned words, and its first 16 lanes put the block's scale in the wave's shared memory.
+template <int G> __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {
+    constexpr int OUTS = kTileOut, ROWS = kTileRows;
+    static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
+    const unsigned pi = tile_proj(c, blockIdx.x);
+    const unsigned long long nout = c.nout[pi], nrows = c.nrows, nin = c.nin, blocks = nin / 32;
+    const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
+    const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)blockIdx.y * ROWS;
+    const unsigned kbeg = blockIdx.z * c.kper;
+    const unsigned kend = kbeg + c.kper < blocks ? kbeg + c.kper : (unsigned)blocks;
+    __shared__ float scale[kThreads / 32][16];
+    const unsigned long long o = o0 + col;
+    const unsigned char* wrow = c.w[pi] + (o < nout ? o : 0) * blocks * kQ8;
+    const short* qt = q + b0 * c.xrow * 32;
+    const float* dxt = dx + b0 * c.xrow;
+    unsigned xr[G];
+    float acc[G][8];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        const unsigned r = 32 * (wave / 4) + 16 * g + col;
+        xr[g] = b0 + r < nrows ? r * c.xrow : 0u;
+#pragma unroll
+        for (int v = 0; v < 8; ++v) acc[g][v] = 0.0f;
+    }
+    for (unsigned k = kbeg; k < kend; ++k) {
+        const unsigned char* run = wrow + (unsigned long long)k * kQ8 + 2 + 8 * half;
+        const unsigned sh = (unsigned)((unsigned long long)run & 3) * 8;
+        const unsigned* p = (const unsigned*)(run - sh / 8);
+        // The third word of a run is the one holding its last byte, so the block's last run never reads past the word its last code is in.
+        const unsigned last = (sh / 8 + 7) / 4;
+        const unsigned u0 = p[0], u1 = p[1], u2 = p[last], v0 = p[4], v1 = p[5], v2 = p[4 + last];
+        const mat_i2 a0 = {(int)bit_align(u1, u0, sh), (int)bit_align(u2, u1, sh)}, a1 = {(int)bit_align(v1, v0, sh), (int)bit_align(v2, v1, sh)};
+        if (half == 0) scale[wave][col] = __half2float(__ushort_as_half(*(const unsigned short*)(run - 2)));
+        mat_i2 hi[G][2], lo[G][2];
+        float xd[G];
+#pragma unroll
+        for (int g = 0; g < G; ++g) {
+            const unsigned xb = xr[g] + k * c.xblock;
+#pragma unroll
+            for (int e = 0; e < 2; ++e) {
+                const int4 v = at<int4>(qt, xb * 64u + 32u * e + 16u * half);
+                lo[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x06040200u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x06040200u)};
+                hi[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u)};
+            }
+            xd[g] = at<float>(dxt, xb * 4u);
+        }
+        mat_i8 is[G];
+#pragma unroll
+        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, true>(a0, hi[g][0], (mat_i8)0);
+#pragma unroll
+        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, true>(a1, hi[g][1], is[g]);
+#pragma unroll
+        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, false>(a0, lo[g][0], is[g] << 8);
+#pragma unroll
+        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, false>(a1, lo[g][1], is[g]);
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const float wd = scale[wave][v + 8 * half];
+#pragma unroll
+            for (int g = 0; g < G; ++g) acc[g][v] = fmaf(wd * xd[g], (float)is[g][v], acc[g][v]);
+        }
+    }
+    unsigned long long before = 0;
+    for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        const unsigned long long bb = b0 + 32 * (wave / 4) + 16 * g + col;
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const unsigned long long oo = o0 + v + 8 * half;
+            if (oo >= nout || bb >= nrows) continue;
+            if (c.parts > 1) {
+                c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = acc[g][v];
+            } else {
+                float* y = c.y[pi] + bb * nout + oo;
+                *y = c.add ? *y + acc[g][v] : acc[g][v];
+            }
+        }
+    }
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat<2>(c, q, dx); }
 #endif

@@ -148,6 +148,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** gates: the Vulkan build, CTest on an MI50, the suite on a Vulkan device, Qwen3-0.6B byte identity against main on the CPU and Vulkan, SPIR-V and `--isa` equal to main, docs and dead-code, the Radeon VII check.
 - **Gotchas:** `vulkan_kernels.hpp` includes `vulkan_device.hpp`, so nothing in `vulkan_device.hpp` can call the kernel table or the probe.
 
+### gfx12 Q8_0 matrix tile (2026-12-20, branch perf/r9700-q8-f16-tile on main 3432a0662)
+
+- **Goal:** read Q8_0 prompts on ROCm on the R9700's matrix unit with the generic 16-bit tile's bits, as the Q4_K tiles do.
+- **Done:** `llmx_q8_0_tile16_mat`, built for gfx1200 and gfx1201 alone, takes every call `llmx_q8_0_tile16` and its tall build take, through `mat_tile`'s second plan row `prompt_tile:8`, with the generic tile's grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 Q8_0 matrix tile; docs/src/backends-gpu.md).
+  backend-rocm's `mat_tile` holds it to `--kernels generic` bit for bit, and requires a device that takes Q4_K's row to take Q8_0's; `rocm-isa` reads its 8 matrix products, every one with a signed weight operand and 4 on the signed activation plane, and no spill on gfx1200 and gfx1201, and its absence elsewhere.
+- **Gates:** on one R9700 under Windows (gfx1201), at the code of this commit: backend-rocm passes whole, its `mat` piece with 239 Q8_0 matrix-tile calls, 140 of them split; the failing test commit fails `mat_tile` and the layout control fails only the new Q8_0 checks.
+  rocm-runtime, backend-rocm's ring, scratch and order, kv-selection, qwen4exp-graph, sparse-attention, stream-ops, dilated-conv, kv-auxiliary and qwen4exp-mtp pass; backend-rocm-sixteen (134 failures) and backend-rocm-queues (2, tensor groups refused on Windows) fail identically on main 020d2ccf2 on the same card (issue 1877).
+  The 128 greedy tokens after 1963- and 16080-token prompts of Qwen3-0.6B Q8_0 and Qwen3-8B Q8_0, and after Qwen4-35B-A3B Q4_K_M's 2005-token prompt, equal main's.
+  Compiled code read on gfx906, gfx1200 and gfx1201 (ROCm 7.2.1 on Linux): every other kernel's code is main's; the new one has 77 VGPRs, no spill and no scratch.
+  Timing, three rotated rounds against main and a layout control, f16, `rocm:0`: Qwen3-8B Q8_0 prompts 806.3 to 1966.7 tok/s (+144%) at 1963 tokens and 502.1 to 778.3 (+55%) at 16080, Qwen3-0.6B Q8_0 7926.6 to 13373.8 (+69%) at 1963; decode and Qwen4-35B-A3B level, the control within 0.5% of main.
+  The rebase onto 3432a0662 changed no source or build input.
+- **Left:** lands by fast-forward; then the same exact tile on 8-bit byte-plane products against an f16 matrix-unit tile on gfx1201; prompt attention (`llmx_attention_tile`, 26% of a 2048-row 8B pass) is the next cost, and ROCm stays behind Vulkan on the 8B's prompts (3067 to 3111 tok/s at 1963 tokens).
+- **Gotchas:** a Q8_0 block is 34 bytes, so a run of codes starts at any byte; reading a fixed third word went up to 4 bytes past a matrix's end and the full backend-rocm run, not the twin cells, showed it as a launch failure.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

@@ -58,7 +58,9 @@ profile, wave32 decode fusions, HIP WMMA tiles and native FP8/BF16) is in
 [R9700](R9700.md).
 Its dense Q4_K prompt products at 16-bit activations run on the matrix unit as
 `llmx_q4_k_tile16_mat`, with the generic tile's bits
-([device tuning](DEVICE-TUNING.md), gfx12 matrix tile), and its routed Q4_K
+([device tuning](DEVICE-TUNING.md), gfx12 matrix tile), its dense Q8_0 ones as
+`llmx_q8_0_tile16_mat`, with the generic tile's bits
+([device tuning](DEVICE-TUNING.md), gfx12 Q8_0 matrix tile), and its routed Q4_K
 expert products as `llmx_q4_k_routed_tile16_mat`, with the generic routed
 builds' bits ([device tuning](DEVICE-TUNING.md), gfx12 routed matrix tile).
 

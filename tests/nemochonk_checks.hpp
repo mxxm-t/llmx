@@ -139,12 +139,190 @@ size_t check_logit_routing(Pair& p) {
     return values;
 }
 
+
+// KVView::first masks positions below `first` in indexer_scores (-inf, both row and filling tile builds with equal bits) and sparse_attention (skipped even when named in ids).
+size_t check_sparse_first(Pair& p) {
+    size_t values = 0;
+    const size_t total = 20, hist = 12, nq = 8, first = 5, id_heads = 4, id_dim = 16;
+    for (const int head_dim : {64, 128, 256}) {
+        const int n_head = 4, n_head_kv = 1;
+        auto cs = p.cpu.kv_alloc(1, n_head_kv, head_dim, 64, backend::KVType::f32, backend::KVType::f32, {0}, {{1, id_dim}});
+        auto vs = p.dev.kv_alloc(1, n_head_kv, head_dim, 64, backend::KVType::f32, backend::KVType::f32, {0}, {{1, id_dim}});
+        std::vector<int32_t> ct, vt;
+        const size_t cbt = p.cpu.kv_layout().block_tokens, vbt = p.dev.kv_layout().block_tokens;
+        for (size_t i = 0; i < (total + cbt - 1) / cbt; ++i) ct.push_back(int32_t(i));
+        for (size_t i = 0; i < (total + vbt - 1) / vbt; ++i) vt.push_back(int32_t(i));
+        backend::KVView cfill{cs.get(), ct.data(), ct.size(), 0, total};
+        backend::KVView vfill{vs.get(), vt.data(), vt.size(), 0, total};
+        const auto k_data = uniform(total * size_t(n_head_kv) * size_t(head_dim), 110 + uint32_t(head_dim), -1.0f, 1.0f);
+        const auto v_data = uniform(total * size_t(n_head_kv) * size_t(head_dim), 120 + uint32_t(head_dim), -1.0f, 1.0f);
+        Pair::In ki = p.in(k_data), vi = p.in(v_data);
+        p.cpu.kv_write(0, &cfill, 1, ki.cs(), vi.cs());
+        p.dev.kv_write(0, &vfill, 1, ki.vs(), vi.vs());
+        if (head_dim == 64) {
+            const auto idx_k_data = uniform(total * id_dim, 130, -1.0f, 1.0f);
+            Pair::In idx_k = p.in(idx_k_data);
+            p.cpu.pool_write(0, &cfill, 1, idx_k.cs());
+            p.dev.pool_write(0, &vfill, 1, idx_k.vs());
+            backend::KVView cv{cs.get(), ct.data(), ct.size(), hist, nq}; cv.first = first;
+            backend::KVView vv{vs.get(), vt.data(), vt.size(), hist, nq}; vv.first = first;
+            const auto iq_data = uniform(nq * id_heads * id_dim, 131, -1.0f, 1.0f);
+            const auto iw_data = uniform(nq * id_heads, 132, 0.2f, 1.0f);
+            Pair::In iq = p.in(iq_data), iw = p.in(iw_data);
+            Pair::Out sc = p.out(nq * total);
+            static_cast<backend::Backend&>(p.cpu).indexer_scores(sc.cs(), iq.cs(), 0, &cv, 1, iw.cs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, total);
+            p.dev.indexer_scores(sc.vs(), iq.vs(), 0, &vv, 1, iw.vs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, total);
+            auto r = p.results(sc);
+            for (size_t row = 0; row < nq; ++row)
+                for (size_t pos = 0; pos < total; ++pos) {
+                    const float a = r.first[row * total + pos], b = r.second[row * total + pos];
+                    if (pos < first || pos > hist + row) {
+                        require(std::isinf(a) && a < 0.0f && std::isinf(b) && b < 0.0f, "indexer_scores did not mask a position outside [first, visible) with -inf");
+                    } else {
+                        require(std::fabs(a - b) <= 1e-5 * (1.0 + std::fabs(a)), "indexer_scores with KVView::first differs from the CPU beyond 1e-5");
+                    }
+                }
+            values += nq * total;
+        }
+        const size_t k = 8;
+        std::vector<float> ids_f(nq * k);
+        const uint32_t picks[k] = {0, 1, 2, 4, 5, 7, 9, 11};
+        for (size_t row = 0; row < nq; ++row)
+            for (size_t j = 0; j < k; ++j) std::memcpy(&ids_f[row * k + j], &picks[j], sizeof(uint32_t));
+        const auto q_data = uniform(nq * size_t(n_head) * size_t(head_dim), 140 + uint32_t(head_dim), -1.0f, 1.0f);
+        Pair::In qi = p.in(q_data), idsi = p.in(ids_f);
+        backend::KVView cv{cs.get(), ct.data(), ct.size(), hist, nq}; cv.first = first;
+        backend::KVView vv{vs.get(), vt.data(), vt.size(), hist, nq}; vv.first = first;
+        backend::KVView vv0{vs.get(), vt.data(), vt.size(), hist, nq};
+        Pair::Out out = p.out(nq * size_t(n_head) * size_t(head_dim));
+        Pair::Out out0 = p.out(nq * size_t(n_head) * size_t(head_dim));
+        static_cast<backend::Backend&>(p.cpu).sparse_attention(qi.cs(), 0, &cv, 1, idsi.cs(), k, out.cs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention(qi.vs(), 0, &vv, 1, idsi.vs(), k, out.vs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention(qi.vs(), 0, &vv0, 1, idsi.vs(), k, out0.vs(), n_head, n_head_kv, head_dim);
+        auto r = p.results(out);
+        values += q35::close(r.first, r.second, 1e-5, "sparse_attention with KVView::first differs from the CPU beyond 1e-5");
+        require(!q35::same_bits(q35::read_floats(p.dev, *out0.v, nq * size_t(n_head) * size_t(head_dim)), r.second),
+                "sparse_attention with KVView::first matched first = 0 everywhere");
+    }
+    // Mixed-view sparse_attention and indexer_scores (one view first == 0, one first > 0) held to CPU and bit-exact to single-kind calls.
+    {
+        const int n_head = 4, n_head_kv = 1, head_dim = 128;
+        const size_t nq0 = 4, nq1 = 5, tot0 = 16, tot1 = 18, h0 = tot0 - nq0, h1 = tot1 - nq1, f1 = 5, k = 8;
+        const size_t cbt = p.cpu.kv_layout().block_tokens, vbt = p.dev.kv_layout().block_tokens;
+        const size_t cb0 = (tot0 + cbt - 1) / cbt, cb1 = (tot1 + cbt - 1) / cbt;
+        const size_t vb0 = (tot0 + vbt - 1) / vbt, vb1 = (tot1 + vbt - 1) / vbt;
+        auto cs = p.cpu.kv_alloc(1, n_head_kv, head_dim, (cb0 + cb1) * cbt, backend::KVType::f16, backend::KVType::f16, {0}, {{1, id_dim}});
+        auto vs = p.dev.kv_alloc(1, n_head_kv, head_dim, (vb0 + vb1) * vbt, backend::KVType::f16, backend::KVType::f16, {0}, {{1, id_dim}});
+        std::vector<int32_t> ct0, ct1, vt0, vt1;
+        for (size_t i = 0; i < cb0; ++i) ct0.push_back(int32_t(i));
+        for (size_t i = 0; i < cb1; ++i) ct1.push_back(int32_t(cb0 + i));
+        for (size_t i = 0; i < vb0; ++i) vt0.push_back(int32_t(i));
+        for (size_t i = 0; i < vb1; ++i) vt1.push_back(int32_t(vb0 + i));
+        backend::KVView cf[2] = {{cs.get(), ct0.data(), ct0.size(), 0, tot0}, {cs.get(), ct1.data(), ct1.size(), 0, tot1}};
+        backend::KVView vf[2] = {{vs.get(), vt0.data(), vt0.size(), 0, tot0}, {vs.get(), vt1.data(), vt1.size(), 0, tot1}};
+        const auto kd = uniform((tot0 + tot1) * size_t(n_head_kv) * size_t(head_dim), 160, -1.0f, 1.0f);
+        const auto vd = uniform((tot0 + tot1) * size_t(n_head_kv) * size_t(head_dim), 161, -1.0f, 1.0f);
+        const auto ik = uniform((tot0 + tot1) * id_dim, 162, -1.0f, 1.0f);
+        Pair::In ki = p.in(kd), vi = p.in(vd), iki = p.in(ik);
+        p.cpu.kv_write(0, cf, 2, ki.cs(), vi.cs());
+        p.dev.kv_write(0, vf, 2, ki.vs(), vi.vs());
+        p.cpu.pool_write(0, cf, 2, iki.cs());
+        p.dev.pool_write(0, vf, 2, iki.vs());
+        backend::KVView cv[2] = {{cs.get(), ct0.data(), ct0.size(), h0, nq0}, {cs.get(), ct1.data(), ct1.size(), h1, nq1}};
+        backend::KVView vv[2] = {{vs.get(), vt0.data(), vt0.size(), h0, nq0}, {vs.get(), vt1.data(), vt1.size(), h1, nq1}};
+        cv[1].first = f1; vv[1].first = f1;
+        const size_t nq_all = nq0 + nq1, row_w = size_t(n_head) * size_t(head_dim);
+        std::vector<float> ids_f(nq_all * k);
+        const uint32_t picks[k] = {0, 1, 2, 4, 5, 7, 9, 11};
+        for (size_t r = 0; r < nq_all; ++r)
+            for (size_t j = 0; j < k; ++j) std::memcpy(&ids_f[r * k + j], &picks[j], sizeof(uint32_t));
+        const auto qd = uniform(nq_all * row_w, 163, -1.0f, 1.0f);
+        Pair::In qi = p.in(qd), idsi = p.in(ids_f);
+        Pair::Out out_mix = p.out(nq_all * row_w), out_sep = p.out(nq_all * row_w);
+        static_cast<backend::Backend&>(p.cpu).sparse_attention(qi.cs(), 0, cv, 2, idsi.cs(), k, out_mix.cs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention(qi.vs(), 0, vv, 2, idsi.vs(), k, out_mix.vs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention(qi.vs(), 0, &vv[0], 1, idsi.vs(), k, out_sep.vs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention({qi.v.get(), nq0 * row_w}, 0, &vv[1], 1, {idsi.v.get(), nq0 * k}, k, {out_sep.v.get(), nq0 * row_w}, n_head, n_head_kv, head_dim);
+        auto rm = p.results(out_mix);
+        values += q35::close(rm.first, rm.second, 5e-4, "mixed first/plain f16 sparse_attention differs from the CPU");
+        require(q35::same_bits(rm.second, q35::read_floats(p.dev, *out_sep.v, nq_all * row_w)),
+                "mixed first/plain sparse_attention differs from single-kind calls");
+        // Mixed-view indexer_scores (view 0 first == 0, view 1 first == f1)
+        const size_t npos = tot1;
+        const auto iqd = uniform(nq_all * id_heads * id_dim, 164, -1.0f, 1.0f);
+        const auto iwd = uniform(nq_all * id_heads, 165, 0.2f, 1.0f);
+        Pair::In iq = p.in(iqd), iw = p.in(iwd);
+        Pair::Out sc_mix = p.out(nq_all * npos), sc_sep = p.out(nq_all * npos);
+        static_cast<backend::Backend&>(p.cpu).indexer_scores(sc_mix.cs(), iq.cs(), 0, cv, 2, iw.cs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, npos);
+        p.dev.indexer_scores(sc_mix.vs(), iq.vs(), 0, vv, 2, iw.vs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, npos);
+        p.dev.indexer_scores(sc_sep.vs(), iq.vs(), 0, &vv[0], 1, iw.vs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, npos);
+        p.dev.indexer_scores({sc_sep.v.get(), nq0 * npos}, {iq.v.get(), nq0 * id_heads * id_dim}, 0, &vv[1], 1, {iw.v.get(), nq0 * id_heads}, 0.25f, id_heads, id_dim, backend::ModelFormat::f32, npos);
+        auto rsc = p.results(sc_mix);
+        require(q35::same_bits(rsc.second, q35::read_floats(p.dev, *sc_sep.v, nq_all * npos)),
+                "mixed first/plain indexer_scores differs from single-kind calls");
+        for (size_t r = 0; r < nq_all; ++r) {
+            const size_t lo = r < nq0 ? 0 : f1;
+            const size_t hi = r < nq0 ? h0 + r : h1 + (r - nq0);
+            for (size_t pos = 0; pos < npos; ++pos) {
+                const float a = rsc.first[r * npos + pos], b = rsc.second[r * npos + pos];
+                if (pos < lo || pos > hi)
+                    require(std::isinf(a) && a < 0.0f && std::isinf(b) && b < 0.0f, "mixed indexer_scores did not mask outside [first, visible) with -inf");
+                else
+                    require(std::fabs(a - b) <= 1e-5 * (1.0 + std::fabs(a)), "mixed indexer_scores differs from CPU beyond 1e-5");
+            }
+        }
+        values += nq_all * npos;
+    }
+    // Filling indexer_scores call with KVView::first > 0 (reaches the tile kernel on wide GPUs) held bit-exact against generic row kernel and within 1e-5 of CPU.
+    {
+        const size_t ftot = 2048, fhist = 1920, fnq = 128, ffirst = 17;
+        auto cs = p.cpu.kv_alloc(1, 1, 64, ftot, backend::KVType::f32, backend::KVType::f32, {0}, {{1, id_dim}});
+        auto vs = p.dev.kv_alloc(1, 1, 64, ftot, backend::KVType::f32, backend::KVType::f32, {0}, {{1, id_dim}});
+        std::vector<int32_t> ct, vt;
+        const size_t cbt = p.cpu.kv_layout().block_tokens, vbt = p.dev.kv_layout().block_tokens;
+        for (size_t i = 0; i < (ftot + cbt - 1) / cbt; ++i) ct.push_back(int32_t(i));
+        for (size_t i = 0; i < (ftot + vbt - 1) / vbt; ++i) vt.push_back(int32_t(i));
+        backend::KVView cfill{cs.get(), ct.data(), ct.size(), 0, ftot};
+        backend::KVView vfill{vs.get(), vt.data(), vt.size(), 0, ftot};
+        const auto idx_k_data = uniform(ftot * id_dim, 150, -1.0f, 1.0f);
+        Pair::In idx_k = p.in(idx_k_data);
+        p.cpu.pool_write(0, &cfill, 1, idx_k.cs());
+        p.dev.pool_write(0, &vfill, 1, idx_k.vs());
+        backend::KVView cv{cs.get(), ct.data(), ct.size(), fhist, fnq}; cv.first = ffirst;
+        backend::KVView vv{vs.get(), vt.data(), vt.size(), fhist, fnq}; vv.first = ffirst;
+        const auto iq_data = uniform(fnq * id_heads * id_dim, 151, -1.0f, 1.0f);
+        const auto iw_data = uniform(fnq * id_heads, 152, 0.2f, 1.0f);
+        Pair::In iq = p.in(iq_data), iw = p.in(iw_data);
+        Pair::Out sc_tile = p.out(fnq * ftot), sc_row = p.out(fnq * ftot);
+        static_cast<backend::Backend&>(p.cpu).indexer_scores(sc_tile.cs(), iq.cs(), 0, &cv, 1, iw.cs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, ftot);
+        p.dev.indexer_scores(sc_tile.vs(), iq.vs(), 0, &vv, 1, iw.vs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, ftot);
+        p.dev.generic_kernels(true);
+        p.dev.indexer_scores(sc_row.vs(), iq.vs(), 0, &vv, 1, iw.vs(), 0.25f, id_heads, id_dim, backend::ModelFormat::f32, ftot);
+        p.dev.generic_kernels(false);
+        auto r = p.results(sc_tile);
+        const auto row_dev = q35::read_floats(p.dev, *sc_row.v, fnq * ftot);
+        require(q35::same_bits(r.second, row_dev), "filling indexer_scores with KVView::first differs from generic row kernel bits");
+        for (size_t row = 0; row < fnq; ++row)
+            for (size_t pos = 0; pos < ftot; ++pos) {
+                const float a = r.first[row * ftot + pos], b = r.second[row * ftot + pos];
+                if (pos < ffirst || pos > fhist + row) {
+                    require(std::isinf(a) && a < 0.0f && std::isinf(b) && b < 0.0f, "filling indexer_scores did not mask a position outside [first, visible) with -inf");
+                } else {
+                    require(std::fabs(a - b) <= 1e-5 * (1.0 + std::fabs(a)), "filling indexer_scores with KVView::first differs from the CPU beyond 1e-5");
+                }
+            }
+        values += fnq * ftot;
+    }
+    return values;
+}
+
 // Every nemochonk op a device takes (docs/TESTS.md); `runs` counts the device runs held bit for bit.
 size_t check_ops(Pair& p, size_t& runs) {
     size_t values = check_delta_product(p, runs);
     values += check_norm_first(p, 2, 10) + check_norm_first(p, 24, 64);
     values += check_clamped_relu_sq(p);
     values += check_logit_routing(p);
+    values += check_sparse_first(p);
     return values;
 }
 }  // namespace nchk

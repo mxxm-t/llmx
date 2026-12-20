@@ -35,6 +35,7 @@
 #include "deepseek4_checks.hpp"
 #include "inkling2_checks.hpp"
 #include "dspine_checks.hpp"
+#include "nemochonk_checks.hpp"
 #include "plan_twins.hpp"
 #include "vision_checks.hpp"
 
@@ -4827,6 +4828,129 @@ size_t check_gated_attention(Pair& p, bool integer_dot) {
 }
 }  // namespace vk35
 
+// The nemochonk layers' ops and KVView::first against the CPU (nemochonk_checks.hpp), each new shader proven to run.
+size_t check_nemochonk_sparse_matrix(Pair& p, const backend::DeviceCaps& caps) {
+    size_t values = 0;
+    const size_t cbt = p.cpu.kv_layout().block_tokens, vbt = p.dev.kv_layout().block_tokens;
+    const size_t k = 8, hist = 12, first = 5;
+    const uint32_t picks[k] = {0, 1, 2, 4, 5, 7, 9, 11};
+    // Sweep every KV cache type across head_dim 64, 128, and 256 (hg 1, 2, 3, 4) so all 24 _first sparse builds run and match CPU.
+    struct Shape { int dim, n_head, n_head_kv; size_t rows; };
+    const size_t fill_rows = std::max<size_t>(4, size_t(caps.compute_units) + 4);
+    const Shape shapes[] = {
+        {64,  2, 1, 4},
+        {128, 2, 1, 4},
+        {256, 2, 1, 2},
+        {256, 2, 1, fill_rows},
+        {256, 3, 1, fill_rows},
+        {256, 4, 1, fill_rows},
+    };
+    uint32_t seed = 300;
+    for (const Shape& sh : shapes) {
+        const size_t total = hist + sh.rows;
+        std::vector<int32_t> ct((total + cbt - 1) / cbt), vt((total + vbt - 1) / vbt);
+        for (size_t i = 0; i < ct.size(); ++i) ct[i] = int32_t(i);
+        for (size_t i = 0; i < vt.size(); ++i) vt[i] = int32_t(i);
+        const auto kd = uniform(total * size_t(sh.n_head_kv) * size_t(sh.dim), ++seed, -1.0f, 1.0f);
+        const auto vd = uniform(total * size_t(sh.n_head_kv) * size_t(sh.dim), ++seed, -1.0f, 1.0f);
+        const auto qd = uniform(sh.rows * size_t(sh.n_head) * size_t(sh.dim), ++seed, -1.0f, 1.0f);
+        std::vector<float> ids_f(sh.rows * k);
+        for (size_t r = 0; r < sh.rows; ++r)
+            for (size_t j = 0; j < k; ++j) std::memcpy(&ids_f[r * k + j], &picks[j], sizeof(uint32_t));
+        Pair::In ki = p.in(kd), vi = p.in(vd), qi = p.in(qd), idsi = p.in(ids_f);
+        for (backend::KVType kt : {backend::KVType::f32, backend::KVType::f16})
+            for (backend::KVType vt_t : {backend::KVType::f32, backend::KVType::f16}) {
+                auto cs = p.cpu.kv_alloc(1, sh.n_head_kv, sh.dim, ct.size() * cbt, kt, vt_t);
+                auto vs = p.dev.kv_alloc(1, sh.n_head_kv, sh.dim, vt.size() * vbt, kt, vt_t);
+                backend::KVView cf{cs.get(), ct.data(), ct.size(), 0, total};
+                backend::KVView vf{vs.get(), vt.data(), vt.size(), 0, total};
+                p.cpu.kv_write(0, &cf, 1, ki.cs(), vi.cs());
+                p.dev.kv_write(0, &vf, 1, ki.vs(), vi.vs());
+                backend::KVView cv{cs.get(), ct.data(), ct.size(), hist, sh.rows}; cv.first = first;
+                backend::KVView vv{vs.get(), vt.data(), vt.size(), hist, sh.rows}; vv.first = first;
+                Pair::Out out = p.out(sh.rows * size_t(sh.n_head) * size_t(sh.dim));
+                static_cast<backend::Backend&>(p.cpu).sparse_attention(qi.cs(), 0, &cv, 1, idsi.cs(), k, out.cs(), sh.n_head, sh.n_head_kv, sh.dim);
+                p.dev.sparse_attention(qi.vs(), 0, &vv, 1, idsi.vs(), k, out.vs(), sh.n_head, sh.n_head_kv, sh.dim);
+                auto r = p.results(out);
+                const double tol = (kt == backend::KVType::f16 || vt_t == backend::KVType::f16) ? 5e-4 : 1e-5;
+                values += q35::close(r.first, r.second, tol, "sparse_attention _first matrix build differs from CPU");
+            }
+    }
+    return values;
+}
+
+size_t check_nemochonk(backend::Backend& vk) {
+    Pair p(vk);
+    const backend::DeviceCaps caps = backend::vulkan_device_caps(vk);
+    size_t runs = 0;
+    (void)backend::vulkan_take_launches(vk);
+    size_t values = nchk::check_ops(p, runs);
+    const std::map<std::string, size_t> ran_ops = backend::vulkan_take_launches(vk);
+    // Isolated single-call witness: one sparse_attention call mixing first == 0 and first > 0 must split into both plain and _first builds.
+    {
+        const int n_head = 4, n_head_kv = 1, head_dim = 128;
+        const size_t nq0 = 4, nq1 = 5, tot0 = 16, tot1 = 18, h0 = tot0 - nq0, h1 = tot1 - nq1, f1 = 5, k = 8;
+        const size_t cbt = p.cpu.kv_layout().block_tokens, vbt = p.dev.kv_layout().block_tokens;
+        const size_t cb0 = (tot0 + cbt - 1) / cbt, cb1 = (tot1 + cbt - 1) / cbt;
+        const size_t vb0 = (tot0 + vbt - 1) / vbt, vb1 = (tot1 + vbt - 1) / vbt;
+        auto cs = p.cpu.kv_alloc(1, n_head_kv, head_dim, (cb0 + cb1) * cbt, backend::KVType::f16, backend::KVType::f16);
+        auto vs = p.dev.kv_alloc(1, n_head_kv, head_dim, (vb0 + vb1) * vbt, backend::KVType::f16, backend::KVType::f16);
+        std::vector<int32_t> ct0(cb0), ct1(cb1), vt0(vb0), vt1(vb1);
+        for (size_t i = 0; i < cb0; ++i) ct0[i] = int32_t(i);
+        for (size_t i = 0; i < cb1; ++i) ct1[i] = int32_t(cb0 + i);
+        for (size_t i = 0; i < vb0; ++i) vt0[i] = int32_t(i);
+        for (size_t i = 0; i < vb1; ++i) vt1[i] = int32_t(vb0 + i);
+        backend::KVView cf[2] = {{cs.get(), ct0.data(), ct0.size(), 0, tot0}, {cs.get(), ct1.data(), ct1.size(), 0, tot1}};
+        backend::KVView vf[2] = {{vs.get(), vt0.data(), vt0.size(), 0, tot0}, {vs.get(), vt1.data(), vt1.size(), 0, tot1}};
+        const auto kd = uniform((tot0 + tot1) * size_t(n_head_kv) * size_t(head_dim), 401, -1.0f, 1.0f);
+        const auto vd = uniform((tot0 + tot1) * size_t(n_head_kv) * size_t(head_dim), 402, -1.0f, 1.0f);
+        const size_t nq_all = nq0 + nq1, row_w = size_t(n_head) * size_t(head_dim);
+        const auto qd = uniform(nq_all * row_w, 403, -1.0f, 1.0f);
+        std::vector<float> ids_f(nq_all * k);
+        const uint32_t picks[k] = {0, 1, 2, 4, 5, 7, 9, 11};
+        for (size_t r = 0; r < nq_all; ++r)
+            for (size_t j = 0; j < k; ++j) std::memcpy(&ids_f[r * k + j], &picks[j], sizeof(uint32_t));
+        Pair::In ki = p.in(kd), vi = p.in(vd), qi = p.in(qd), idsi = p.in(ids_f);
+        p.cpu.kv_write(0, cf, 2, ki.cs(), vi.cs());
+        p.dev.kv_write(0, vf, 2, ki.vs(), vi.vs());
+        backend::KVView cv[2] = {{cs.get(), ct0.data(), ct0.size(), h0, nq0}, {cs.get(), ct1.data(), ct1.size(), h1, nq1}};
+        backend::KVView vv[2] = {{vs.get(), vt0.data(), vt0.size(), h0, nq0}, {vs.get(), vt1.data(), vt1.size(), h1, nq1}};
+        cv[1].first = f1; vv[1].first = f1;
+        Pair::Out out_mix = p.out(nq_all * row_w), out_sep = p.out(nq_all * row_w);
+        static_cast<backend::Backend&>(p.cpu).sparse_attention(qi.cs(), 0, cv, 2, idsi.cs(), k, out_mix.cs(), n_head, n_head_kv, head_dim);
+        (void)backend::vulkan_take_launches(vk);
+        p.dev.sparse_attention(qi.vs(), 0, vv, 2, idsi.vs(), k, out_mix.vs(), n_head, n_head_kv, head_dim);
+        const std::map<std::string, size_t> ran_mix = backend::vulkan_take_launches(vk);
+        require(ran_mix.count("sparse_attention_vec_kv16") == 1 && ran_mix.at("sparse_attention_vec_kv16") == 1 &&
+                ran_mix.count("sparse_attention_vec_kv16_first") == 1 && ran_mix.at("sparse_attention_vec_kv16_first") == 1,
+                "single mixed first/plain sparse_attention call did not split into one plain and one _first launch");
+        p.dev.sparse_attention(qi.vs(), 0, &vv[0], 1, idsi.vs(), k, out_sep.vs(), n_head, n_head_kv, head_dim);
+        p.dev.sparse_attention({qi.v.get(), nq0 * row_w}, 0, &vv[1], 1, {idsi.v.get(), nq0 * k}, k, {out_sep.v.get(), nq0 * row_w}, n_head, n_head_kv, head_dim);
+        auto rm = p.results(out_mix);
+        values += q35::close(rm.first, rm.second, 5e-4, "isolated mixed first/plain sparse_attention differs from CPU");
+        require(q35::same_bits(rm.second, q35::read_floats(p.dev, *out_sep.v, nq_all * row_w)),
+                "isolated mixed first/plain sparse_attention differs from single-kind calls");
+    }
+    values += check_nemochonk_sparse_matrix(p, caps);
+    const std::map<std::string, size_t> ran_mat = backend::vulkan_take_launches(vk);
+    auto launched = [&](const char* k) { return ran_ops.count(k) != 0 || ran_mat.count(k) != 0; };
+    for (const char* k : {"delta_product", "delta_product_short", "clamped_relu_sq", "gated_rms_norm_first", "route_biased_logit",
+                          "indexer_scores_first",
+                          "sparse_attention_first", "sparse_attention_k16_first", "sparse_attention_v16_first", "sparse_attention_kv16_first",
+                          "sparse_attention_vec_first", "sparse_attention_vec_k16_first", "sparse_attention_vec_v16_first", "sparse_attention_vec_kv16_first",
+                          "sparse_attention_vec_d256_first", "sparse_attention_vec_d256_k16_first", "sparse_attention_vec_d256_v16_first", "sparse_attention_vec_d256_kv16_first",
+                          "sparse_attention_vec_d256_g2_first", "sparse_attention_vec_d256_k16_g2_first", "sparse_attention_vec_d256_v16_g2_first", "sparse_attention_vec_d256_kv16_g2_first",
+                          "sparse_attention_vec_d256_g3_first", "sparse_attention_vec_d256_k16_g3_first", "sparse_attention_vec_d256_v16_g3_first", "sparse_attention_vec_d256_kv16_g3_first",
+                          "sparse_attention_vec_d256_g4_first", "sparse_attention_vec_d256_k16_g4_first", "sparse_attention_vec_d256_v16_g4_first", "sparse_attention_vec_d256_kv16_g4_first"})
+        require(launched(k), (std::string("the nemochonk checks did not run ") + k).c_str());
+    constexpr size_t tile_bytes = (32 + 16) * 132 * sizeof(float) + 16 * 32 * sizeof(uint32_t);
+    if (backend::tile_fills_twice(caps, tile_bytes, 16, 32, 128, 2048))
+        require(launched("indexer_scores_tile_first"), "the nemochonk checks did not run indexer_scores_tile_first");
+    std::cout << "backend-vulkan: nemochonk ops: " << values << " values against the CPU, " << runs
+              << " device runs bit for bit across views, orders and passes; decay floor, KVView::first (all 24 _first sparse builds + mixed split)\n";
+    return values;
+}
+
 size_t check_qwen35(backend::Backend& vk) {
     Pair p(vk);
     const bool integer_dot = backend::vulkan_device_profile(p.dev).prefer_integer_dot;
@@ -6843,10 +6967,10 @@ int main(int argc, char** argv) {
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
     const std::string isa_dir = argc == 3 && mode == "--isa" ? arg : "";
     const bool columns_only = mode == "--decode-columns", rates_only = mode == "--decode-rates", routed_only = mode == "--routed" && argc == 2;
-    const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2;
+    const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2, nemochonk_only = mode == "--nemochonk" && argc == 2;
     const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3;
-    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !routing_only && !collective_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --collective FIRST]\n";
+    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !nemochonk_only && !routing_only && !collective_only)) {
+        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --nemochonk | --collective FIRST]\n";
         return 2;
     }
     backend::BackendPtr b;
@@ -6875,6 +6999,10 @@ int main(int argc, char** argv) {
         if (dspine_only) {
             check_dspine();
             std::cout << "backend-vulkan: dspine windowed attention and ops against the CPU\n";
+            return 0;
+        }
+        if (nemochonk_only) {
+            check_nemochonk(*b);
             return 0;
         }
         if (routing_only) {
@@ -7100,7 +7228,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_int8_twin_width() << " int8 outputs unchanged when the input row width changes\n";
         std::cout << "backend-vulkan: " << check_write_sets() << " kernel bindings written or read as their shaders declare them\n";
         std::cout << "backend-vulkan: " << check_twin_table() << " products from kept twins equal to products from fresh copies\n";
-        const size_t values = check_kernels(*b) + check_qwen35(*b) + vkvision::check_ops(*b) + [&] { Pair p(*b); return ds4::check_ops(p) + ds4::check_sparse_shapes(p, {}, true); }();
+        const size_t values = check_kernels(*b) + check_qwen35(*b) + check_nemochonk(*b) + vkvision::check_ops(*b) + [&] { Pair p(*b); return ds4::check_ops(p) + ds4::check_sparse_shapes(p, {}, true); }();
         std::cout << "backend-vulkan: " << checks << " storage and submission checks; "
                   << values << " kernel outputs against the CPU backend\n";
         std::cout << "backend-vulkan: " << check_float_workspace(*b) << " exact products across bounded float workspace slices\n";

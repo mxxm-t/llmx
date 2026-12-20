@@ -206,8 +206,9 @@ inline Floats sink(Backend& g, const Hooks& h, Op op, const Call& c) {
     }
     return all;
 }
-// Sparse decode attention of `rows` rows of `heads` heads over 2 KV heads `dim` wide after 2048 positions of a cache of sides `kt` and `vt`, 256 ids a row, the phased builds on where `phased`.
-inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backend::DeviceProfile& profile, size_t heads = 16, KVType kt = KVType::f16, KVType vt = KVType::f16) {
+// Sparse decode attention of `rows` rows of `heads` heads over 2 KV heads `dim` wide after 2048 positions of sides `kt` and `vt`, 256 ids a row, phased on `phased`.
+// With `with_first`, also runs `KVView::first = 64` so grouped `_first` builds match the generic one-head twin.
+inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backend::DeviceProfile& profile, size_t heads = 16, KVType kt = KVType::f16, KVType vt = KVType::f16, bool with_first = false) {
     const size_t kv = 2, length = 2048, stride = 256, total = length + rows, bt = g.kv_layout().block_tokens;
     std::vector<int32_t> map(backend::blocks_for(total, bt));
     for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
@@ -223,8 +224,15 @@ inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backe
     const bool keep = profile.sparse_phased;
     profile.sparse_phased = phased;
     g.sparse_attention({q.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {out.get(), 0}, int(heads), int(kv), int(dim));
+    Floats res = read(g, *out, rows * heads * dim);
+    if (with_first) {
+        KVView fv = view;
+        fv.first = 64;
+        g.sparse_attention({q.get(), 0}, 0, &fv, 1, {ib.get(), 0}, stride, {out.get(), 0}, int(heads), int(kv), int(dim));
+        append(res, read(g, *out, rows * heads * dim));
+    }
     profile.sparse_phased = keep;
-    return read(g, *out, rows * heads * dim);
+    return res;
 }
 // Scores of 640 rows over 2048 pooled keys of `dim` values, F32 or packed in FP4, 4 heads.
 inline Floats scores(Backend& g, size_t dim, bool fp4, bool fills = true, size_t req_rows = 1, size_t req_heads = 4) {
@@ -244,6 +252,8 @@ inline Floats scores(Backend& g, size_t dim, bool fp4, bool fills = true, size_t
         g.model_format_qdq({q.get(), 0}, rows * heads * dim, format);
     }
     const KVView all{st.get(), map.data(), map.size(), 0, tokens}, last{st.get(), map.data(), map.size(), tokens - rows, rows};
+    KVView last_first = last;
+    last_first.first = ratio;
     g.pool_write(0, &all, 1, {pool.get(), 0});
     g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
     Floats out = read(g, *o, rows * n);
@@ -255,6 +265,8 @@ inline Floats scores(Backend& g, size_t dim, bool fp4, bool fills = true, size_t
         g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n, {cb.get(), 0}, bk, bs);
         append(out, read(g, *o, rows * n));
     }
+    g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last_first, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
+    append(out, read(g, *o, rows * n));
     return out;
 }
 // A group of `count` projections of one input, 2 to 6, of `nout` and then 128 outputs, in one matmul_group call.
@@ -867,7 +879,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // The heads a block that fill the units follow the compute units, so the call's rows scale with them as rows_place's outputs do, rounded to the nearest.
         // A call that names its cache sides, Vulkan's rows, is `cols` heads a KV head over a cache of those sides, in rows enough that a workgroup of `cols` heads gives every compute unit one.
         case Op::sparse_vec:
-            if (c.types[0] != gpu_plan::kAnyType) return sparse_vec(g, (compute_units + 1) / 2, nin, h.profile.sparse_phased, h.profile, 2 * c.cols, cache_side(c.types[0]), cache_side(c.types[1]));
+            if (c.types[0] != gpu_plan::kAnyType) return sparse_vec(g, (compute_units + 1) / 2, nin, h.profile.sparse_phased, h.profile, 2 * c.cols, cache_side(c.types[0]), cache_side(c.types[1]), true);
             return sparse_vec(g, std::max<size_t>(1, (rows * compute_units + 30) / 60), nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0, (c.flags & gpu_plan::kFills) != 0, rows, nout);
         // A call's columns are one int8 product's input rows at its width and outputs, whose outputs pick the 16-column build or its four-row form (kFourRowOutputs), so both chunked kernels run over the row's calls.
@@ -949,8 +961,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     }
 }
 
-// The rows whose call launches one of their own kernels in place of each, by outputs, rows, input spans or the next product's twin: chunked dense_columns, Q8_0 column, exact column, held half-block, held norm and gate mix builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_columns:0", "rows_columns:1", "rows_columns:2", "rows_columns:3", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4", "rows_pair:5", "delta_rule:0"};
+// Rows whose call launches one of their own kernels by outputs, rows, spans, next twin or view offset: chunked dense_columns, Q8_0 column, exact column, held half-block, held norm, gate mix, delta_rule, index_scores and sparse_vec builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "rows_columns:0", "rows_columns:1", "rows_columns:2", "rows_columns:3", "rows_half:0", "rows_half:1", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0", "rows_pair:0", "rows_pair:1", "rows_pair:2", "rows_pair:3", "rows_pair:4", "rows_pair:5", "delta_rule:0", "index_scores:0", "sparse_vec:0", "sparse_vec:1", "sparse_vec:2", "sparse_vec:3"};
 
 // The ops of the rows a fused step holds, which a call reaches only inside a moe_step row, so that row's launches include theirs.
 inline const std::set<std::string> kStepInner = {"moe_route", "moe_up", "moe_down", "moe_grouped", "expert_slots"};

@@ -140,6 +140,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### gfx12 Q4_K matrix tile order (2026-12-20, branch perf/r9700-q4k-band on main efcee9371)
+
+- **Goal:** find whether `llmx_q4_k_tile16_mat` loses time to weight traffic in output-first workgroup order on gfx1201, as the Q8_0 matrix tile did (issue 1920), and keep the generic tile's bits.
+- **Done:** a dense call's workgroups run in bands of 8 output tiles over every row tile; the grid, the host, the routed build and each output's sums are unchanged (docs/DEVICE-TUNING.md, gfx12 Q4_K matrix tile order; docs/src/backends-gpu.md).
+  A warm-weights removal arm gains only 2 to 7.5% on Qwen3-8B's Q4_K products, which already ran at 41 to 44 T ops/s; band 8 gains 4 to 10% a call, cold.
+- **Gates:** on one R9700 under Windows (gfx1201, card 0300 as HIP device 2): backend-rocm's `mat` piece passes with 215 Q4_K matrix-tile calls, 124 split, and 5 routed; rocm-isa passes on an all-default-targets build with the new size record.
+  The 64 greedy tokens after Qwen3-8B Q4_K_M prompts of 1963 and 16080 tokens and Qwen4-35B-A3B Q4_K_M prompts of 2005 and 16323 tokens equal the base's.
+  Timing, three rotated rounds against main efcee9371 and a layout control, f16, `rocm:2`: Qwen3-8B Q4_K_M prompts 1633.6 to 1654.9 tok/s (+1.3%) at 1963 tokens and 741.1 to 747.5 (+0.9%) at 16080; Qwen4-35B-A3B Q4_K_M and decode level; the control within 0.2% of the base.
+- **Left:** the landing gates on the head that lands; the tile's block loop, at about a quarter of the matrix unit's rate, is the next cost.
+- **Gotchas:** Q4_K's weights are about half Q8_0's, so a 512-row down's weights and activations fit the 64 MB cache and output-first order costs little; the PR 1919 Q8_0 band is a separate branch, and its band formula is shared word for word with this kernel's; it moves into one helper beside tile_proj when the second of 1919 and 1924 lands.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

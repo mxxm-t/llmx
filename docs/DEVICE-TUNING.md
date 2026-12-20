@@ -2921,6 +2921,50 @@ llmx Vulkan of main on the same card reads the 8B's 1963-token prompt at 3067 an
 
 **Null: 128-output workgroups.** A form whose workgroup took 128 outputs, two waves an output group, read the 8B's 1963-token prompt at 1887 and 1883 tok/s against the 64-output form's 2055 and 2056 (one run each, two rounds), 8% slower, and was dropped.
 
+## gfx12 Q4_K matrix tile order: bands of 8 output tiles (2026-12-20, perf/r9700-q4k-band)
+
+On gfx1201 the Q8_0 matrix tile lost about a quarter of its down projection to weight traffic in output-first workgroup order, and bands of 8 output tiles gave it back (PR 1919, branch perf/r9700-q8-down-tile).
+`llmx_q4_k_tile16_mat` (gfx12 matrix tile, above) ran in the same order, so this asks whether its dense products lose the same way.
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `q4kdown` bench on block-major data with the twin's half sums, two runs of three rotated rounds, 20 launches an arm, us a call, the median of each run; cold: 256 MB written before each launch).
+The arms are the product kernel, a copy of it, the copy in bands of 4, 8 or 16 output tiles over every row tile, and a removal arm whose every workgroup reads the same 64 weight rows (`warm weights`, other bits).
+The shapes are Qwen3-8B's Q4_K products as the model groups them: q and k as one call of two projections, o, gate and up as one call, and the down, which is Q4_K in 18 of the Q4_K_M file's 36 layers and Q6_K in the rest.
+
+| rows, product | base | copy | band 4 | band 8 | band 16 | warm weights |
+|---|---|---|---|---|---|---|
+| 512, down 4096 x 12288 | 1235 / 1245 | 1231 / 1243 | 1140 / 1152 | 1138 / 1129 | 1139 / 1147 | 1138 / 1147 |
+| 512, o 4096 x 4096 | 393 / 402 | 391 / 407 | 370 / 374 | 374 / 368 | 372 / 362 | 379 / 376 |
+| 512, q and k 4096 + 1024 x 4096 | 494 / 505 | 494 / 507 | 466 / 474 | 462 / 470 | 469 / 472 | 465 / 478 |
+| 512, gate and up 2 x 12288 x 4096 | 2385 / 2412 | - | 2275 / 2290 | 2264 / 2285 | 2266 / 2284 | 2263 / 2287 |
+| 2048, down | 4731 / 4766 | 4726 / 4762 | 4537 / 4577 | 4516 / 4559 | 4561 / 4598 | 4575 / 4619 |
+| 2048, o | 1579 / 1591 | 1577 / 1591 | 1532 / 1557 | 1517 / 1538 | 1520 / 1533 | 1539 / 1549 |
+| 2048, q and k | 1984 / 1991 | 1983 / 1993 | - | 1905 / 1912 | 1890 / 1917 | 1920 / 1935 |
+| 2048, gate and up | 10269 / 10376 | 10254 / 10352 | 9275 / 9368 | 9220 / 9300 | 9225 / 9302 | 9781 / 9885 |
+
+Cells marked - were broken by the monitor's lines in one run and are left out.
+Unlike Q8_0's down (33 T ops/s against 46 with warm weights), every Q4_K product already ran at 41 to 44 T ops/s in output-first order, and warm weights gain 2 to 7.5%, so weight traffic is a small part of this tile's time.
+Band 8 gains 4 to 10% in every cell with the base's bits, more than warm weights on the 2048-row gate and up; bands of 4, 8 and 16 are within a few percent of each other.
+A 512-row layer's Q4_K products (q and k, o, gate and up, and the down in half the layers) fall from about 3890 to 3670 us cold (-6%), a 2048-row layer's from about 16200 to 14900 (-8%).
+In two cells, the 512-row down and the 2048-row o, one low sample of the base or the copy reaches the band's range; every median is faster in both runs.
+A removal arm whose row tiles all read the first row tile's activations is 25% slower at 2048 rows, so it says nothing about activation traffic and is not shown.
+Each run's monitor saw other processes take no CPU.
+
+**Compiled code** (gfx1200 and gfx1201, ROCm 7.2.1 `hipcc` on Linux at the production flags, read): the kernel keeps 130 VGPRs, no spill and no scratch, with 42 SGPRs against 40, and its three block loops keep 317, 391 and 394 instructions with 16 `v_wmma_i32_16x16x16_iu8` and 212, 244 and 246 other vector instructions; only the prologue, which maps the workgroup to its tiles, differs, and `tests/data/rocm_rows.tsv` records the kernel's size on gfx1201 as 1477 in place of 1396.
+`llmx_q4_k_routed_tile16_mat` is unchanged: a routed group is one expert's entries, read once a group in either order.
+
+**Model.** Qwen3-8B Q4_K_M and Qwen4-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480`, three rotated rounds against main efcee9371 and a layout control, the same edit with the band as wide as the grid; prompt tok/s at the median, decode tok/s.
+
+| model, prompt | base | band 8 | control |
+|---|---|---|---|
+| 8B Q4_K_M, 1963 tokens | 1633.6 / 99.0 | 1654.9 (+1.3%) / 99.0 | 1630.3 / 99.2 |
+| 8B Q4_K_M, 16080 tokens | 741.1 / 72.0 | 747.5 (+0.9%) / 71.9 | 741.0 / 71.7 |
+| 35B-A3B Q4_K_M, 2005 tokens | 2957.2 / 153.2 | 2963.1 / 153.9 | 2963.5 / 153.3 |
+| 35B-A3B Q4_K_M, 16323 tokens | 1810.7 / 128.4 | 1809.5 / 128.4 | 1809.8 / 128.4 |
+
+The 8B's 1963-token prompt is faster in each of the three rounds (+1.3%, +1.1%, +1.6%), its 16080-token prompt in two of three, and the control stays within 0.2% of the base; the 35B-A3B, whose prompt products are mostly routed, and decode are level.
+The 64 greedy tokens are equal in every cell, and the matrix tile took 576 calls a run of the 8B (`matrix-paths`).
+The gain is small because the tile's loop, not its weight traffic, sets its rate on this card: at 42 to 45 T ops/s in band order it reaches about a quarter of what the unit's 8-bit rate allows the two-plane split (gfx12 matrix tile, above), so the loop's 212 other vector instructions a step are the next lever.
+
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 
 Every figure here is measured on one MI50 with the kernel of the stream split above at Qwen4-35B-A3B's shape (Q8_0, low rank 256), in a harness that launches the mix alone, 30 rounds of 40 launches, with the outputs' bits equal to the base over 40 sets in every arm.

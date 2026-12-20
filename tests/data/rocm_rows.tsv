@@ -223,7 +223,7 @@ size	llmx_pack_bf16_exact	gfx906=28 gfx908=28 gfx90a=28 gfx942=25 gfx950=25 gfx1
 size	llmx_pack_q8_0_tile8	gfx906=48 gfx908=48 gfx90a=47 gfx942=47 gfx950=47 gfx1030=51 gfx1100=55 gfx1151=57 gfx1201=55
 size	llmx_q4_k_place8_1	gfx906=422 gfx908=606 gfx90a=600 gfx942=583 gfx950=583 gfx1030=592 gfx1100=620 gfx1151=620 gfx1201=661
 size	llmx_q4_k_routed_tile16_mat	gfx1201=1960
-size	llmx_q4_k_tile16_mat	gfx1201=1396
+size	llmx_q4_k_tile16_mat	gfx1201=1477
 size	llmx_q4_k_tile8_gfx906	gfx906=2690
 size	llmx_q4_k_tile8_pack	gfx906=279 gfx908=279 gfx90a=295 gfx942=310 gfx950=310
 size	llmx_q4_k_tile8_rows	gfx906=273 gfx908=361 gfx90a=359 gfx942=344 gfx950=344

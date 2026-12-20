@@ -796,13 +796,19 @@ private:
             if (!held)
                 for (GpuBackend<Api>* b : members_) b->flush();
             std::vector<typename GpuBackend<Api>::TakeDesc> takes;
-            if (n) {
-                if (p.form == GpuSumForm::copies) copied(residual, n, replace, areas(p.transport), p, from);
-                else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, replace && ((fold == Fold::entry && members_.size() == 2) || fold == Fold::whole) ? &takes : nullptr, walked, from, lane, fold == Fold::whole);
-                else pulled(residual, n, replace, fast_ ? areas(p.transport) : sets_[0], from);
+            {
+                // A kernel form's sum not held, a lane's beside or a probe's, launches its members one after another here, so like a group's flush it keeps frees on other threads out; a timing backend's own gate would nest in it.
+                bool timing = false;
+                for (GpuBackend<Api>* b : members_) timing = timing || b->timing_;
+                const GroupFlush<Api> fence(members_, !held && n && fast_ && members_.size() > 1 && !timing && kernel_form(p.form));
+                if (n) {
+                    if (p.form == GpuSumForm::copies) copied(residual, n, replace, areas(p.transport), p, from);
+                    else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, replace && ((fold == Fold::entry && members_.size() == 2) || fold == Fold::whole) ? &takes : nullptr, walked, from, lane, fold == Fold::whole);
+                    else pulled(residual, n, replace, fast_ ? areas(p.transport) : sets_[0], from);
+                }
+                if (!held)
+                    for (GpuBackend<Api>* b : members_) b->flush();
             }
-            if (!held)
-                for (GpuBackend<Api>* b : members_) b->flush();
             for (size_t m = 0; m < takes.size(); ++m) members_[m]->pend_take(takes[m]);
             mark(false);
             // The chunk flushes the members skipped while the sum was held, asked once for the group.

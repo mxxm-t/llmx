@@ -173,6 +173,26 @@ inline GateFence& sum_fence() {
     static GateFence f;
     return f;
 }
+// Held while a group's members launch their parts of one sum one after another: it holds the sum fence and marks the members so their own flushes issue only their own work (group_flush_).
+template <class Api>
+class GroupFlush {
+public:
+    GroupFlush(const std::vector<GpuBackend<Api>*>& members, bool on) : members_(members), on_(on) {
+        if (!on_) return;
+        sum_fence().gate_enter();
+        for (GpuBackend<Api>* b : members_) b->group_flush_ = true;
+    }
+    ~GroupFlush() {
+        if (!on_) return;
+        for (GpuBackend<Api>* b : members_) b->group_flush_ = false;
+        sum_fence().gate_leave();
+    }
+    GroupFlush(const GroupFlush&) = delete;
+    GroupFlush& operator=(const GroupFlush&) = delete;
+private:
+    const std::vector<GpuBackend<Api>*>& members_;
+    const bool on_;
+};
 // Held around a runtime call that may wait on a stream: a synchronise, a free, an unregister or a teardown; all but a synchronise also wait out a group's flush of a held sum (sum_fence).
 struct Fenced {
     explicit Fenced(bool frees = true) : frees_(frees) {
@@ -8368,6 +8388,7 @@ private:
     void* find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes);
     template <class> friend class GpuCollective;
     template <class> friend class GpuHandoff;
+    template <class> friend class GroupFlush;
 
     typename Api::Device dev_;
     std::shared_ptr<Graves<Api>> graves_ = std::make_shared<Graves<Api>>();   // before every buffer member, so it outlives them

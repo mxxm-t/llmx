@@ -165,6 +165,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx pull` takes the model, not its MTP or other drafter file, when both match the quant ([CLI](docs/CLI.md#llmx-pull)).
 - `--expert-cache` with room for every expert in host memory keeps the cards' experts there too ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on gfx906 without its kernel set now runs the short and paired Q8_0 MoE expert kernels ([backends-gpu](docs/src/backends-gpu.md#kernel-selection)).
+- A ROCm tensor group's prompt no longer gives up after 30 s when a buffer is freed during a sum ([tensor split](docs/TENSOR-SPLIT.md)).
 
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).

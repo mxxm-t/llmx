@@ -486,15 +486,7 @@ inline void GpuBackend<Api>::flush() {
     if (host_ring_ && (!keep_slot_ || ring().job.kind == HostJob::from_plain)) close_slot();
     if (!group_ || group_flush_ || !held_sums()) return flush_own();
     // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
-    sum_fence().gate_enter();
-    for (GpuBackend<Api>* b : *group_) b->group_flush_ = true;
-    struct Clear {
-        const std::vector<GpuBackend<Api>*>& g;
-        ~Clear() {
-            for (GpuBackend<Api>* b : g) b->group_flush_ = false;
-            sum_fence().gate_leave();
-        }
-    } clear{*group_};
+    const GroupFlush<Api> fence(*group_, true);
     // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
     const bool group_asked = asked_;
     std::exception_ptr failed;

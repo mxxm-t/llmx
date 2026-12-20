@@ -64,6 +64,7 @@ op | routed_tile | Expert product of prompt rows | rows=picked experts of all ro
 op | conv_rows | Q8_0 matrix product of one decode row whose result a ring convolution reads | cols=input rows
 op | routed_glu | Expert gate and up products of generated rows with their activation in one launch | nin=input width
 op | route_step | MoE router of generated rows, its norm included | rows=input rows, nout=experts, cols=experts picked a row
+op | route_rows | Expert routing of score rows | rows=score rows, nout=experts, cols=experts picked a row
 op | expert_slots | Experts streamed from the host: a step that looks its picks up in their slots |
 
 pick | q4_k_place | decodes the file's rows where they lie
@@ -157,6 +158,7 @@ pick | heads_grouped | 2, 3 or 4 query heads of one KV head a workgroup, sharing
 pick | coop_tile | the Q6_K prompt tile on Vulkan's cooperative-matrix product, inputs rounded to binary16
 pick | routed_coop_tile | the routed Q4_K and Q6_K prompt tiles on Vulkan's cooperative-matrix product, inputs rounded to binary16
 pick | coop_attention | 128-wide prompt attention over f16 K and V on Vulkan's cooperative-matrix product, Q and the probabilities in two binary16 parts
+pick | route_keys | a wave a row, a pick the largest key of probability bits over the id's complement, a 32-lane wave's lane holding two lanes of the 64-lane tree
 pick | q8_two_step1 | two output rows a wave, a block at a time
 pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
@@ -194,6 +196,7 @@ rule | down_blocks | outputs in whole blocks of 64 |
 rule | step_blocks | a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 |
 rule | v_blocks | V heads of whole blocks of 32 columns |
 rule | quads | outputs in whole groups of 4 |
+rule | expert_groups | experts in whole groups of 64 |
 rule | key_quads | keys in whole groups of 4 values |
 rule | step_blocks32 | input and feed-forward widths of whole 32-value blocks |
 rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |

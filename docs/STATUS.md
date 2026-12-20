@@ -141,6 +141,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 ## Active feature blocks
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
+### Expert routing as sorted keys in one wave (2026-12-20, branch perf/r9700-route-keys on perf/r9700-gated-shared32 ae8a1d2c4)
+
+- **Goal:** cut `route_experts`' time on the R9700, where `llmx_moe_route`'s block of 64 is two waves with a barrier, with the same ids and weights.
+- **Done:** `route_experts` asks the plan row `route_rows:0`, which takes `llmx_moe_route_keys`, the fused step's `mf_route` on one wave a row, for 64 to 512 experts in whole groups of 64 and 1 to 32 picks; a 32-lane wave's lane holds two lanes of the 64-lane tree, so the sums keep their order on every wave width (docs/src/backends-gpu.md, docs/KERNELS.md). HIP alone builds it (`kOptional`) and holds two tree lanes a lane on 32-lane waves; CUDA routes in `llmx_moe_route` until issue 1963 times it, and its `mf_route` keeps a thread a tree lane, so its compiled code is the parent's (all 339 f32 functions' SASS on sm_86 equal). `routing_keys` holds the keyed kernel to `llmx_moe_route`'s bits through a row with one more expert scored -inf, and the plan twin `route_rows:0` holds its boxes (docs/TESTS.md).
+- **Gates:** on one R9700, `backend-rocm moe` fails the test commit on its 24 launch witnesses alone and passes the change; `backend-rocm plan` names `route_rows:0` with `llmx_moe_route_keys` and passes, and `backend-rocm twins` passes.
+  The full `backend-rocm` on the R9700 (card 0700) fails the test commit on the same 24 witnesses alone and passes the change; a first run of the change while two box builds ran was ended by `gated_drop`'s watchdog, and the rerun with the box idle passes, as main does.
+  Qwen3.6-35B-A3B Q4_K_M at f16 on `rocm:2` (card 0300) decodes 159.47 to 163.20 tok/s (+2.3%) after 2005 tokens and 143.63 to 146.90 (+2.3%) after 16323 against the parent, three rotated rounds with a layout control at +0.1% and +0.1%, prompts level and greedy ids equal in all 48 runs; against main 182a51613 it decodes 6.8% and 15.6% faster with the parent's shared row (docs/DEVICE-TUNING.md, Routing a row as sorted keys in one wave).
+  On one MI50 the keyed kernel is faster than `llmx_moe_route` in every bench cell with the same bits, so the row has no wave-width limit.
+  The checks run by hand on an R9700 and an MI50 because no hosted job has a device.
+- **Left:** landing gates on the head that lands: MI50 byte identity (greedy ids against main on a qwen3moe or qwen35moe file, where the row now routes) and a timing round on an MI50 against main and a layout control. The branch stands on PR 1960 and lands after it.
+- **Gotchas:** the "no-spill" property of a fast-path twin is read only in the int16 modules, so rocm-isa fails `route_rows:0` with "no metadata" if the twin names it; the twin names the kernel and no property.
+
 ### The shared gated decode row on 32-lane waves (2026-12-20, branch perf/r9700-gated-shared32 on perf/attn-merge-ahead 8ffa6da86)
 
 - **Goal:** run a long gated attention decode row of Qwen3.6-35B-A3B on the R9700 as `llmx_attention_gated_shared256`, built for 64-lane waves alone, rather than in splits and a merge.

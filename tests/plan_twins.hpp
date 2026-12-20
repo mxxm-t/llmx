@@ -457,6 +457,14 @@ inline Floats route(Backend& g, uint32_t type, size_t nin, size_t ne, size_t k) 
     append(all, read(g, *ids, k)), append(all, read(g, *weights, k));
     return all;
 }
+// Softmax routing of `rows` rows of ne experts, k picks, normalized: the ids' bits, then the weights.
+inline Floats routes(Backend& g, size_t rows, size_t ne, size_t k) {
+    const BufferPtr scores = held(g, row_classes::values(rows * ne, 574)), ids = g.alloc(rows * k * 4), weights = g.alloc(rows * k * 4);
+    g.route_experts({scores.get(), 0}, rows, ne, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0});
+    Floats all = read(g, *ids, rows * k);
+    append(all, read(g, *weights, rows * k));
+    return all;
+}
 // An expert cache's int8 step of `rows` rows under step()'s routing, 10 picks among the first 24 of 512 experts: `loaded` of the 24 in its 24 slots, expected to find every pick in one at `cover` (ExpertSlots::cover).
 inline Floats slots_step(Backend& g, size_t rows, size_t loaded, double cover) {
     const size_t nin = 2560, ne = 512, k = 10, ff = 320, few = 24, entries = rows * k;
@@ -930,6 +938,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::query_mix_few: return mixes(g, c.flags & gpu_plan::kFills ? compute_units : rows, nin, nout);
         // A Q4_K routed down at f16, which no walk build takes, so its parts join the row in the combine.
         case Op::moe_combine: return experts_sum(g, quant::GGML_TYPE_Q4_K, 256, nout, rows);
+        case Op::route_rows: return routes(g, rows, nout, c.cols);
         // The entry's rows mix after a held inject: one row folds it, several issue it first, and the twin issues it alone and mixes a row at a time.
         case Op::hyper_entry: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
         // Three items lie one after another for their norms; one mixes in place.

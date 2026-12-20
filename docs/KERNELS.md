@@ -480,6 +480,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_inject_streams_four` | reads each block vector once as float4 and updates every stream | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on; for attention_tile paired workgroups that give every compute unit one, and for attention_group a history reaching the profile's attention_group_from, rows 8 to 65535, stream width from 4, keys in whole groups of 4 values | exact | all |
 
+### Expert routing of score rows (`route_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_moe_route_keys` | a wave a row, a pick the largest key of probability bits over the id's complement, a 32-lane wave's lane holding two lanes of the 64-lane tree | experts 64 to 512, experts picked a row 1 to 32, experts in whole groups of 64 | exact | AMD |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.

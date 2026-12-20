@@ -3997,7 +3997,7 @@ public:
         launch_writing({{d, n}}, build, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
         keep(t, d, n);
     }
-    // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32.gpu, llmx_moe_route).
+    // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32.gpu, llmx_moe_route), or a wave a row where kRouteKeyRows takes the call.
     void route_experts(CSlice scores, size_t rows, size_t n_expert, size_t k, const RouteRule& rule, Slice ids, Slice weights) override {
         if (!k || k > n_expert || k > 256 || n_expert > 1024) throw std::runtime_error(Api::prefix + "routing takes 1 to 256 of at most 1024 experts");
         if (rule.score != RouteRule::Score::softmax && !std::isfinite(rule.scale)) throw std::runtime_error(Api::prefix + "a routing scale that is not finite");
@@ -4025,6 +4025,8 @@ public:
         }
         rule.softmax_only(Api::name);
         const Args args(sc, id, w, ne, kk, norm);
+        const Ruled r = plan(gpu_plan::Op::route_rows, kRouteKeyRows, {{kAnyT, kAnyT, kAnyT}, rows, 1, n_expert, k});
+        if (r.pick == gpu_plan::Pick::route_keys) return launch_writing(r, {{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, kMoeRouteKeys, (unsigned)rows, 1, args, 1, dev_.caps.subgroup_size);
         launch_writing({{id, size_mul(rows, k)}, {w, size_mul(rows, k)}}, kMoeRoute, (unsigned)rows, 1, args, 1, 64);
     }
     void matmul_experts(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype) override {
@@ -7528,6 +7530,10 @@ private:
         {gpu_plan::Pick::delta_split, {kAnyT, kAnyT, kAnyT}, {kDeltaStepSplit + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {64, kDeltaHead}, {2, kDeltaRows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::v_blocks},
         {gpu_plan::Pick::delta_row_two, {kAnyT, kAnyT, kAnyT}, {kDeltaStepRowOcc2 + 1}, gpu_plan::kWave64, gpu_plan::kPastUnits, gpu_plan::kPastUnits, {0, kDeltaCounters / 2}, {kDeltaHead, kDeltaHead}, {kDeltaHead, kDeltaHead}, {1, 1}},
     };
+    // Softmax routing a wave a row as sorted keys with llmx_moe_route's bits (mf_route), its experts whole groups of 64 up to mf_route's 8 a tree lane and its picks at most a 32-lane wave's.
+    static constexpr gpu_plan::Row kRouteKeyRows[] = {
+        {gpu_plan::Pick::route_keys, {kAnyT, kAnyT, kAnyT}, {kMoeRouteKeys + 1}, 0, 0, 0, {}, {}, {64, 512}, {1, 32}, {}, {}, gpu_plan::Tier::bits, gpu_plan::expert_groups},
+    };
     // The routed combine four outputs a thread, its outputs whole groups of four (quads) and its entries' parts within 32-bit offsets.
     static constexpr gpu_plan::Row kCombineRows[] = {
         {gpu_plan::Pick::combine4, {kAnyT, kAnyT, kAnyT}, {kMoeCombine4 + 1}, 0, 0, 0, {}, {}, {}, {}, {}, {0, (1ull << 32) - 1}, gpu_plan::Tier::bits, gpu_plan::quads},
@@ -7670,7 +7676,7 @@ private:
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
-        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kRouteKeyRows>(gpu_plan::Op::route_rows, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
         table<kRopeKvPlan>(gpu_plan::Op::rope_kv, f), table<kRopeKvAuxPlan>(gpu_plan::Op::rope_kv_aux, f), table<kConvRingPlan>(gpu_plan::Op::conv_ring, f), table<kGroupSumPlan>(gpu_plan::Op::group_sum, f),
         table<kTileMixPlan>(gpu_plan::Op::tile_mix, f), table<kPairRows>(gpu_plan::Op::rows_pair, f);
         table<kBF16ColRows>(gpu_plan::Op::bf16_columns, f), table<kPushRows>(gpu_plan::Op::rows_push, f);

@@ -51,6 +51,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes about 2% faster with ROCm on an R9700, with the same results ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes a further 3% faster after 2k-token prompts and 11% after 16k with ROCm on an R9700 ([device tuning](docs/DEVICE-TUNING.md)).
+- Qwen3.6-35B-A3B decodes another 2% faster with ROCm on an R9700, its experts routed faster with the same results ([device tuning](docs/DEVICE-TUNING.md)).
 - Q8_0 prompts at the default f16 read about 2.5 times faster on an RTX 3090, with the same results ([CUDA](docs/CUDA.md)).
 - Q4_K_M prompts at the default f16 read about 2.6 times faster on an RTX 3090, with the same results ([CUDA](docs/CUDA.md)).
 - Servers with offloaded MoE experts size the KV pool by need; DeepSeek-V4.1-Flash decodes 32 to 51% faster ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).

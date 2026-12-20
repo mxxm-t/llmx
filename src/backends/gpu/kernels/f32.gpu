@@ -7453,51 +7453,65 @@ extern "C" __global__ void llmx_argmax_pick(const float* cands, unsigned* ids, u
 
 namespace {
 
-// The sum over a wave of 64 lanes, pairing lane xor 32, 16, ... 1 as route_tree does, so its sums keep their bits.
-__device__ inline float rm_sum(float v) {
+// The tree lanes of 64 a lane holds, t and t + 32 on a 32-lane HIP wave, so a row's sums pair lanes as on a 64-lane wave; CUDA keeps a thread a tree lane until issue 1963 times the halves.
+#if defined(__HIP__)
+constexpr unsigned kRouteHalves = 64 / GPU_WAVE;
+#else
+constexpr unsigned kRouteHalves = 1;
+#endif
+
+// route_tree's sum of the 64 tree lanes' parts, a lane's parts of tree lanes t and t + 32 (part[1]) added first as the tree's level 32, then lane xor 16 to 1, so its sums keep their bits.
+__device__ inline float rm_sum(const float (&part)[kRouteHalves]) {
+    float v = part[0];
+    if constexpr (kRouteHalves == 2) v = v + part[1];
 #pragma unroll
-    for (int m = 32; m > 0; m >>= 1) v += group_xor<64>(v, m);
+    for (int m = 64 / (int)kRouteHalves / 2; m > 0; m >>= 1) v += group_xor<64 / kRouteHalves>(v, m);
     return v;
 }
 
-// The most experts mf_route takes, J = n_expert / 64 of them a lane (backend_core.hpp kStepExperts).
+// The most experts mf_route takes, J = n_expert / 64 of them a tree lane (backend_core.hpp kStepExperts).
 constexpr unsigned kStepExperts = 512;
 
-// llmx_moe_route's picks and weights for one row of 64 J experts and k picks on one wave, a pick the largest key of probability bits over the id's complement; the scores are read past this compute unit's cache.
-template <unsigned J>
+// llmx_moe_route's picks and weights for one row of 64 J experts and k picks, k at most the wave's lanes, on one wave, a pick the largest key of probability bits over the id's complement.
+// Tree lane t + 32 h holds experts t + 32 h + 64 j, its keys key[h J + j]; Fresh reads the scores past this compute unit's cache.
+template <unsigned J, bool Fresh>
 __device__ inline void mf_route(const float* s, unsigned* ids, float* weights, unsigned k, int normalize) {
-    const unsigned t = threadIdx.x % 64;
-    float p[J];
+    constexpr unsigned N = J * kRouteHalves;
+    const unsigned t = threadIdx.x % (64 / kRouteHalves);
+    float p[N];
     float top = -INFINITY;
 #pragma unroll
-    for (unsigned j = 0; j < J; ++j) p[j] = atomic_load_relaxed_device(s + t + j * 64);
+    for (unsigned i = 0; i < N; ++i) {
+        const float* e = s + t + i / J * 32 + i % J * 64;
+        p[i] = Fresh ? atomic_load_relaxed_device(e) : *e;
+    }
 #pragma unroll
-    for (unsigned j = 0; j < J; ++j) top = fmaxf(top, p[j]);
+    for (unsigned i = 0; i < N; ++i) top = fmaxf(top, p[i]);
     // A maximum in any order is route_tree's but for a zero's sign, which exp(p - top) does not see.
     top = wave_fmax(top);
-    float part = 0.0f;
+    float part[kRouteHalves] = {};
 #pragma unroll
-    for (unsigned j = 0; j < J; ++j) {
-        const float v = expf(p[j] - top);
-        p[j] = v;
-        part += v;
+    for (unsigned i = 0; i < N; ++i) {
+        const float v = expf(p[i] - top);
+        p[i] = v;
+        part[i / J] += v;
     }
     const float sum = rm_sum(part);
     if (isnan(sum)) {
         if (t < k) ids[t] = kNoExpert, weights[t] = 0.0f;
         return;
     }
-    unsigned long long key[J];
+    unsigned long long key[N];
 #pragma unroll
-    for (unsigned j = 0; j < J; ++j) {
-        const float v = p[j] / sum;
+    for (unsigned i = 0; i < N; ++i) {
+        const float v = p[i] / sum;
         const float c = v < __uint_as_float(0x00800000u) ? 0.0f : v;
-        key[j] = ((unsigned long long)__float_as_uint(c) << 32) | (0xffffffffu - (t + j * 64));
+        key[i] = ((unsigned long long)__float_as_uint(c) << 32) | (0xffffffffu - (t + i / J * 32 + i % J * 64));
     }
 #pragma unroll
-    for (unsigned a = 0; a < J; ++a)
+    for (unsigned a = 0; a < N; ++a)
 #pragma unroll
-        for (unsigned b = 0; b + 1 < J - a; ++b)
+        for (unsigned b = 0; b + 1 < N - a; ++b)
             if (key[b] < key[b + 1]) { const unsigned long long x = key[b]; key[b] = key[b + 1]; key[b + 1] = x; }
     float total = 0.0f, cw = 0.0f;
     unsigned cid = kNoExpert;
@@ -7509,8 +7523,8 @@ __device__ inline void mf_route(const float* s, unsigned* ids, float* weights, u
         total += c;
         const bool won = hi == mh && lo == ml;
 #pragma unroll
-        for (unsigned j = 0; j + 1 < J; ++j) key[j] = won ? key[j + 1] : key[j];
-        key[J - 1] = won ? 0ull : key[J - 1];
+        for (unsigned j = 0; j + 1 < N; ++j) key[j] = won ? key[j + 1] : key[j];
+        key[N - 1] = won ? 0ull : key[N - 1];
         if (q == t) cw = c, cid = 0xffffffffu - ml;
     }
     if (t < k) {
@@ -7577,27 +7591,47 @@ __device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
     if (threadIdx.x == 0) *a.counter = 0;
     static_assert(kStepExperts == 8 * 64, "mf_route's builds below take 1 to 8 keys a lane");
     if constexpr (J > 0) {
-        if (w == 0) mf_route<J>(a.scores, a.ids, a.weights, a.k, a.normalize);
+        if (w == 0) mf_route<J, true>(a.scores, a.ids, a.weights, a.k, a.normalize);
     } else {
         for (unsigned r = w; r < a.rows; r += 4) {
             const float* s = a.scores + r * a.nout;
             unsigned* ids = a.ids + r * a.k;
             float* wt = a.weights + r * a.k;
             switch (a.n_expert / 64) {
-            case 1: mf_route<1>(s, ids, wt, a.k, a.normalize); break;
-            case 2: mf_route<2>(s, ids, wt, a.k, a.normalize); break;
-            case 3: mf_route<3>(s, ids, wt, a.k, a.normalize); break;
-            case 4: mf_route<4>(s, ids, wt, a.k, a.normalize); break;
-            case 5: mf_route<5>(s, ids, wt, a.k, a.normalize); break;
-            case 6: mf_route<6>(s, ids, wt, a.k, a.normalize); break;
-            case 7: mf_route<7>(s, ids, wt, a.k, a.normalize); break;
-            default: mf_route<8>(s, ids, wt, a.k, a.normalize); break;
+            case 1: mf_route<1, true>(s, ids, wt, a.k, a.normalize); break;
+            case 2: mf_route<2, true>(s, ids, wt, a.k, a.normalize); break;
+            case 3: mf_route<3, true>(s, ids, wt, a.k, a.normalize); break;
+            case 4: mf_route<4, true>(s, ids, wt, a.k, a.normalize); break;
+            case 5: mf_route<5, true>(s, ids, wt, a.k, a.normalize); break;
+            case 6: mf_route<6, true>(s, ids, wt, a.k, a.normalize); break;
+            case 7: mf_route<7, true>(s, ids, wt, a.k, a.normalize); break;
+            default: mf_route<8, true>(s, ids, wt, a.k, a.normalize); break;
             }
         }
     }
 }
 
 } // namespace
+
+#if defined(__HIP__)
+// Expert routing (backend.hpp route_experts) of a row of 64 J experts, J at most 8, and k picks, k at most the wave's lanes, a wave a row with llmx_moe_route's picks and weights (mf_route); HIP alone until CUDA times it.
+extern "C" __global__ void __launch_bounds__(GPU_WAVE) llmx_moe_route_keys(const float* scores, unsigned* ids, float* weights, unsigned n_expert, unsigned k, int normalize) {
+    const unsigned long long r = blockIdx.x;
+    const float* s = scores + r * n_expert;
+    unsigned* i = ids + r * k;
+    float* w = weights + r * k;
+    switch (n_expert / 64) {
+    case 1: mf_route<1, false>(s, i, w, k, normalize); break;
+    case 2: mf_route<2, false>(s, i, w, k, normalize); break;
+    case 3: mf_route<3, false>(s, i, w, k, normalize); break;
+    case 4: mf_route<4, false>(s, i, w, k, normalize); break;
+    case 5: mf_route<5, false>(s, i, w, k, normalize); break;
+    case 6: mf_route<6, false>(s, i, w, k, normalize); break;
+    case 7: mf_route<7, false>(s, i, w, k, normalize); break;
+    default: mf_route<8, false>(s, i, w, k, normalize); break;
+    }
+}
+#endif
 
 // The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of backend_core.hpp's TypeKernels::step_route (moe_step).
 #define LLMX_MOE_STEP_ROUTE(name, RW, GW)                                                                                                \
@@ -7746,14 +7780,14 @@ __device__ inline void step_route_g(MfRouteG ag, Prefetch prefetch) {
         unsigned* ids = a.ids + (unsigned long long)r * a.k;
         float* wt = a.weights + (unsigned long long)r * a.k;
         switch (a.n_expert / 64) {
-        case 1: mf_route<1>(sc, ids, wt, a.k, a.normalize); break;
-        case 2: mf_route<2>(sc, ids, wt, a.k, a.normalize); break;
-        case 3: mf_route<3>(sc, ids, wt, a.k, a.normalize); break;
-        case 4: mf_route<4>(sc, ids, wt, a.k, a.normalize); break;
-        case 5: mf_route<5>(sc, ids, wt, a.k, a.normalize); break;
-        case 6: mf_route<6>(sc, ids, wt, a.k, a.normalize); break;
-        case 7: mf_route<7>(sc, ids, wt, a.k, a.normalize); break;
-        default: mf_route<8>(sc, ids, wt, a.k, a.normalize); break;
+        case 1: mf_route<1, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 2: mf_route<2, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 3: mf_route<3, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 4: mf_route<4, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 5: mf_route<5, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 6: mf_route<6, true>(sc, ids, wt, a.k, a.normalize); break;
+        case 7: mf_route<7, true>(sc, ids, wt, a.k, a.normalize); break;
+        default: mf_route<8, true>(sc, ids, wt, a.k, a.normalize); break;
         }
     }
     __threadfence_block();

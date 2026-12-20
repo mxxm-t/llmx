@@ -3785,3 +3785,97 @@ The binaries timed and scored here, all `0.3.0+unknown` and built the same way f
 
 Memory ordering on gfx1201, read from the fixed build (rocm-isa checks it on gfx906 alone): one `s_dcache_inv`, after `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier; `s_wait_kmcnt 0x0` before the two `s_load_b512` q loads; the part stores, then `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier before the one counter atomic at device scope, whose return is waited for before the next barrier; and `s_wait_loadcnt 0x0` and `global_inv scope:SCOPE_DEV` before the first part load.
 No `global_wb` appears in the kernel.
+
+## Routing a row in one wave32 wave on the R9700 (2026-12-20, null result on 7ca86c23b)
+
+`llmx_moe_route` runs a row in a block of 64 threads, which is two waves on a wave32 device, so the tree's level 32 goes through shared memory behind a barrier.
+The candidate ran a row in one wave of 32 lanes: a thread holds tree lanes t and t + 32 and adds them itself for level 32, the levels below go by xor exchanges, with no shared memory and no barrier, and every pick and weight keeps its bits on 32- and 64-lane waves.
+A first build exchanged the levels by shuffles and a second by DPP (`group_xor`); neither beats the block of 64 at the expert counts the models have, and nothing lands.
+
+**Setup** (one R9700 under Windows, card 0300 as HIP device 2, a bench that launches each arm 512 times back to back over 64 score sets after 16 warm launches, 5 rotated rounds, us a launch at the median with the range of the rounds, k 8, normalized softmax, scores uniform in -4 to 4 with 16 tied ids a set; ids and weights compared bit for bit with the block of 64).
+The null arm is an empty launch of the same block, the floor of a launch in that loop.
+
+| experts | rows | block of 64 (main) | one wave, DPP | one wave, shuffles | empty launch |
+|---|---|---|---|---|---|
+| 128 | 1 | 4.16 (4.06..13.20) | 3.40 (3.12..8.09) | 4.54 (4.20..5.42) | 0.29 |
+| 128 | 4 | 4.15 (4.12..4.20) | 3.43 (3.20..3.45) | 4.49 (4.36..4.60) | 0.50 |
+| 256 | 1 | 5.23 (4.93..5.39) | 5.50 (5.42..5.71) | 6.61 (6.24..6.66) | 0.27 |
+| 256 | 4 | 5.73 (5.41..6.06) | 6.03 (5.52..6.35) | 7.13 (3.80..7.50) | 0.72 |
+| 512 | 1 | 7.92 (7.74..8.81) | 9.88 (9.67..10.23) | 10.78 (10.53..11.11) | 0.88 |
+| 512 | 4 | 7.92 (7.78..8.81) | 9.77 (9.58..10.26) | 11.00 (10.73..11.22) | 0.82 |
+
+Every arm gave the block of 64's ids and weights in every cell; a second copy of the block of 64 took 4.08 to 8.04 us, within 2% of the first.
+The DPP build is 18% faster at 128 experts and 5% slower at 256 and 25% slower at 512; the shuffle build is slower everywhere.
+
+**Reading.** The launch floor is under 1 us, so the kernel's own work sets these times.
+Over the floor, at one row, the block of 64 grows by about 1.1 us from 128 to 256 experts and 2.1 from 256 to 512, the one wave by 2.1 and 3.8: a lane of one wave scans twice the scores for each of the 8 picks and the softmax, and that serial work outgrows the barrier the one wave saves, about 0.8 us at 128 experts (an inference from the slopes; no arm isolates the barrier).
+Qwen3.6-35B-A3B has 256 experts, where the candidate is slower, so its decode was not timed.
+Choosing the one wave for 128 experts or fewer, a shape constant for the loaded model, would save about 0.75 us a layer, 36 us a token over Qwen3-30B-A3B's 48 layers, under 1% of a token at any decode rate below 270 tok/s and so inside the layout band; it is not built.
+
+## Routing a row as sorted keys in one wave (2026-12-20, perf/r9700-route-keys on perf/r9700-gated-shared32 ae8a1d2c4)
+
+`route_experts` ran every row in `llmx_moe_route`, a block of 64 threads, which is two waves on a 32-lane device with the tree's level 32 behind a barrier.
+The null result above (Routing a row in one wave32 wave on the R9700, above) moved that row to one wave but kept a scan of every score for each pick, and lost at 256 and 512 experts.
+This change takes the fused step's route (`mf_route`, kernels/f32.gpu) as `llmx_moe_route_keys`, through the plan row `route_rows:0`: a lane holds n_expert / 64 keys of probability bits over the id's complement per tree lane, two tree lanes a lane on a 32-lane wave, sorts them once in registers, and each pick is one wave maximum of the lanes' first keys, the winner dropping its first.
+Its sums are the tree's in the tree's order and a pick is the same total order, so every id and weight keeps `llmx_moe_route`'s bits.
+The row takes 64 to 512 experts in whole groups of 64 and 1 to 32 picks; CUDA does not build the kernel yet (issue 1963).
+
+**Bench on one R9700** (card 0300 as HIP device 2, the null result's loop and scores, k 8, 5 rotated rounds, us a launch at the median), the experiment's builds of the keyed route: sorted keys in one 32-lane wave (keys), the same in a block of 64 (keys in 64), and a lane's largest key taken at each pick without sorting (unsorted); every arm gave `llmx_moe_route`'s ids and weights in every cell:
+
+| experts | rows | `llmx_moe_route` | keys | keys in 64 | unsorted | empty launch |
+|---|---|---|---|---|---|---|
+| 128 | 1 | 4.38 | 1.44 | 1.46 | 1.36 | 0.53 |
+| 128 | 4 | 4.33 | 1.40 | 1.40 | 1.29 | 0.56 |
+| 256 | 1 | 5.62 | 1.41 | 1.52 | 1.76 | 0.55 |
+| 256 | 4 | 5.57 | 1.46 | 1.49 | 1.70 | 0.57 |
+| 512 | 1 | 8.39 | 2.94 | 2.92 | 3.06 | 0.77 |
+| 512 | 4 | 8.23 | 2.91 | 2.88 | 3.01 | 0.96 |
+
+A second copy of `llmx_moe_route` took 4.34 to 8.33 us, within 2% of the first.
+The keyed route takes a quarter of the time at 256 experts, Qwen3.6-35B-A3B's count, and a third at 512; a block of 64 gives the same time, so the gain is the sort and not the wave count, and the unsorted pick is level at 128 experts and slower from 256.
+
+**Bench on one MI50** (renderD128 under cardsched, gfx906, the product's `llmx_moe_route_keys` against `llmx_moe_route` in the same loop, each twice, 5 rounds, us a launch at the median; the host's load average was 34 to 35 from other cards' jobs):
+
+| experts | k | rows | `llmx_moe_route` | second copy | `llmx_moe_route_keys` | second copy |
+|---|---|---|---|---|---|---|
+| 64 | 8 | 1 | 14.02 | 10.53 | 4.65 | 4.65 |
+| 64 | 8 | 4 | 27.96 | 32.01 | 4.61 | 22.45 |
+| 64 | 8 | 8 | 10.60 | 10.63 | 4.69 | 4.75 |
+| 128 | 8 | 1 | 11.75 | 11.67 | 4.91 | 4.93 |
+| 128 | 8 | 4 | 13.64 | 25.26 | 4.94 | 16.58 |
+| 128 | 8 | 8 | 28.75 | 28.09 | 5.00 | 9.89 |
+| 256 | 8 | 1 | 25.90 | 37.62 | 13.53 | 29.05 |
+| 256 | 8 | 4 | 14.23 | 14.17 | 5.82 | 5.84 |
+| 256 | 8 | 8 | 14.04 | 19.80 | 5.77 | 5.83 |
+| 256 | 10 | 1 | 16.09 | 16.14 | 6.31 | 6.37 |
+| 256 | 10 | 4 | 16.09 | 16.35 | 6.26 | 6.32 |
+| 256 | 10 | 8 | 16.19 | 16.18 | 6.32 | 6.38 |
+| 384 | 8 | 1 | 16.54 | 16.49 | 5.76 | 5.81 |
+| 384 | 8 | 4 | 16.30 | 27.30 | 5.69 | 16.36 |
+| 384 | 8 | 8 | 20.62 | 22.59 | 5.81 | 5.87 |
+| 512 | 8 | 1 | 16.25 | 16.24 | 5.46 | 5.50 |
+| 512 | 8 | 4 | 18.22 | 16.30 | 5.68 | 5.88 |
+| 512 | 8 | 8 | 18.48 | 17.42 | 6.40 | 6.34 |
+| 512 | 10 | 1 | 20.75 | 21.03 | 6.98 | 14.55 |
+| 512 | 10 | 4 | 21.45 | 21.16 | 6.82 | 14.55 |
+| 512 | 10 | 8 | 21.88 | 20.87 | 6.46 | 25.00 |
+
+Every arm gave `llmx_moe_route`'s ids and weights bit for bit in all 21 cells.
+The keyed route's first copy is faster than both copies of `llmx_moe_route` in every cell, at 512 experts 5.5 to 7.0 us against 16.2 to 21.9, and its second copy in all but two (256 experts, k 8, 1 row, and 512 experts, k 10, 8 rows); the copies of either kernel disagree by up to 3x in some cells, slow copies that came with the host's load, and no cell was dropped.
+So the row stays on 64-lane devices too, which a wave-width limit on the row would have left on the generic route.
+
+Compiled code, a Linux build of every default target against main 182a51613: on the 64-lane targets only the new kernel is added (3080 instructions on gfx906 at 72 VGPRs, no scratch or spill) and `mf_route`'s other builds are unchanged; on the 32-lane targets the fused step's route builds change too, since `mf_route` now holds two tree lanes a lane there (`llmx_moe_step_route` on gfx1201 from 5059 to 8359 instructions and 61 to 104 VGPRs, no scratch or spill), builds no plan row launches there, since the fused step's rows need 64-lane waves, and `tests/data/rocm_rows.tsv` takes the new sizes.
+A CUDA build for sm_86 of the tree before the HIP guards changed the same step route builds (`llmx_moe_step_route` from 64 to 80 registers, no spill) and added the keyed kernel at 74 registers; with the keyed kernel and `mf_route`'s two tree lanes a lane both under HIP, CUDA keeps a thread a tree lane, and the SASS of all 339 f32 functions on sm_86 equals the parent's, addresses and hexadecimal immediates aside.
+
+Qwen3.6-35B-A3B (qwen35moe, 256 experts, 8 picks) Q4_K_M at f16 on `rocm:2` (card 0300), 128 greedy tokens, three rounds rotated over main 182a51613 (main), the parent perf/r9700-gated-shared32 ae8a1d2c4 (parent), this change (keys) and a layout control that is this change with `route_rows:0` asked and never taken (control), all `0.3.0+unknown` built the same way, with numerics hashes 97476226 (main), a9e78d3b (parent), 77c961a2 (keys) and ed98a2ec (control), medians with card 0700 idle and no other process on the box:
+
+| Prompt | main tg tok/s | parent | keys | control | parent pp tok/s | keys | control |
+|---|---|---|---|---|---|---|---|
+| 2005 tokens | 152.82 | 159.47 | 163.20 (+2.3%) | 159.61 | 2991.9 | 2981.7 | 2977.8 |
+| 16323 tokens | 127.08 | 143.63 | 146.90 (+2.3%) | 143.82 | 1809.7 | 1808.8 | 1804.7 |
+
+The percentages are against the parent; the control is within 0.2% of the parent, so the gain is the route and not code placement, and the prompt, whose rows also route through the row, is level.
+Against main the change decodes 6.8% faster after 2005 tokens and 15.6% after 16323, the parent's shared gated row included.
+One slow round of the change, 139.89 tok/s at 16323 tokens, is kept in the median.
+Three earlier rounds of the same binaries ran while card 0700 ran the gap runs and main's full `backend-rocm`, which slowed main alone to 140.43 and 124.61; there the change decoded 160.82 and 146.64 against the parent's 158.58 and 143.43 (+1.4% and +2.2%) and the control's 158.24 and 143.55.
+The greedy ids of all 48 runs are equal within each prompt.

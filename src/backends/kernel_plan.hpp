@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, rel_tile, attention_group, group_norm, stream_mix, stream_inject, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, rel_tile, attention_group, group_norm, stream_mix, stream_inject, route_rows, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step", "moe_combine", "hyper_entry", "gate_mix", "query_norm", "normed_product", "rope_kv", "rope_kv_aux", "conv_ring", "group_sum", "tile_mix", "rows_pair", "bf16_columns", "moe_step", "rows_push", "rel_tile", "attention_group", "group_norm", "stream_mix", "stream_inject"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step", "moe_combine", "hyper_entry", "gate_mix", "query_norm", "normed_product", "rope_kv", "rope_kv_aux", "conv_ring", "group_sum", "tile_mix", "rows_pair", "bf16_columns", "moe_step", "rows_push", "rel_tile", "attention_group", "group_norm", "stream_mix", "stream_inject", "route_rows"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -147,6 +147,7 @@ enum class Pick : uint8_t {
     stream_mix_four,
     stream_inject_four,
     coop_attention,
+    route_keys,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
@@ -238,6 +239,8 @@ constexpr bool step_blocks(const Call& c) { return c.nin % 256 == 0 && c.nout % 
 constexpr bool v_blocks(const Call& c) { return c.nout % 32 == 0; }
 // Outputs in whole groups of four.
 constexpr bool quads(const Call& c) { return c.nout % 4 == 0; }
+// A row of experts in whole groups of 64.
+constexpr bool expert_groups(const Call& c) { return c.nout % 64 == 0; }
 // Keys in whole groups of four values.
 constexpr bool key_quads(const Call& c) { return c.nin % 4 == 0; }
 // A step whose input and feed-forward widths are whole blocks of 32 values.

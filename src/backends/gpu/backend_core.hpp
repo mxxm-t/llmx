@@ -7386,6 +7386,9 @@ private:
         {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTileQ8016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
         // The Q8_0 16-bit tiles on the integer tensor cores as byte planes take every call of the 16-bit tile at the height it chose, with its grid, parts and bits (docs/CUDA.md); only the CUDA modules from sm_80 have them.
         {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTile16Mma + 1, kTile16MmaTall + 1}, 0, gpu_plan::kInt8, 0},
+        // Q4_K's and Q6_K's 16-bit tiles the same way, at 64 outputs as theirs; on gfx12 the matrix tile's row above takes Q4_K first.
+        {gpu_plan::Pick::mat_tile, {kQ4KT, kAnyT, kAnyT}, {kTileQ4K16Mma + 1}, 0, gpu_plan::kInt8, 0},
+        {gpu_plan::Pick::mat_tile, {kQ6KT, kAnyT, kAnyT}, {kTileQ6K16Mma + 1}, 0, gpu_plan::kInt8, 0},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where a 64-lane wave's code objects hold the pack and every lt8 build and a live row reads lt8, the set's tile alone, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
@@ -7780,8 +7783,9 @@ private:
             gx64 += (proj[pi].nout + kTileOut - 1) / kTileOut;
         }
         const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
-        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile), and a CUDA device from sm_80 the 16-bit Q8_0 tile at either height on its tensor cores.
-        const int mat_type = tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT;
+        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
+        // A CUDA device from sm_80 runs the 16-bit Q8_0 tile at either height and the Q4_K and Q6_K tiles on its tensor cores.
+        const int mat_type = tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTileQ6K16 ? kQ6KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT;
         const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(mat_type, proj, nproj, rows, nin, int8, false));
         const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
         // CUDA's byte-plane tiles keep the height the 16-bit tile chose, and the gfx12 matrix tiles its 64-output grid.
@@ -7848,7 +7852,7 @@ private:
             c.partials = (float*)as_gpu<Api>(*partials_).data();
         }
         const Args args(c, q, d);
-        if (mat) launch(took(mat_rule), planes ? (tall ? kTile16MmaTall : kTile16Mma) : mat_type == kQ8T ? kTileQ8016Mat : kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
+        if (mat) launch(took(mat_rule), planes ? (tall ? kTile16MmaTall : kTile16Mma) : (Kernel)(kPromptTileRows[mat_rule.rule].need_kernels[0] - 1), (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         if (c.parts > 1) {
             size_t g = 0;

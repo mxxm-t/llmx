@@ -199,6 +199,7 @@ From sm_80 the F16 class's Q8_0 prompt tile runs as `llmx_q8_0_tile16_mma`, or a
 Each 16-bit twin value splits into a signed high byte and an unsigned low byte, so a block's integer sum is 256 times the high plane's sum on `mma.sync` m16n8k32 s8.s8 plus the low plane's on s8.u8, both exact.
 The high plane's sum starts from the bits of 1.5 * 2^31, whose float steps by 256, and the low plane's from `kSumBias`, so each float less its start is its exact part while the high sum stays inside 2^19 and the low inside 2^20 in magnitude, and one rounded add of the two is `(float)isum`; the tile then folds as the 16-bit tile does, with no I2F.
 The 64-output build is compiled for two blocks an SM (`LLMX_TILE8_BOUNDS`), since sm_120's ptxas otherwise stops at 78 registers and spills; the tall build keeps the block size alone, and neither build spills on any target from sm_80 to sm_120.
+The 16-bit Q4_K and Q6_K prompt tiles run the same way as `llmx_q4_k_tile16_mma` and `llmx_q6_k_tile16_mma` (plan rows `prompt_tile:10` and `prompt_tile:11`), with the 64-output grid, parts and bits of `llmx_q4_k_tile16` and `llmx_q6_k_tile16`: the 8-bit K tile's body (`k_mma`) stages the twin's two planes, Q6_K's halves of 16 values on `mma.sync` m16n8k16, and Q6_K's weights less 32 as signed bytes, so each sub-block's or half's integer sum is the 16-bit tile's.
 
 ## BF16 prompt tile
 

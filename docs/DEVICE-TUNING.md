@@ -3500,3 +3500,31 @@ It is not bound by the tensor cores: removing both IMMAs saves 4.8% of the tile,
 The int8 tile's removal arms put its IMMA at about 1% of the tile and its fold at 12%, and converting by bias in place of I2F is 1.6% slower, so its remaining time is the staging, shared-memory traffic and barriers, which no arm here removed.
 
 On sm_120 the 64-output build first stopped at 78 registers with 32 bytes of stack, spilling the planes' bias starts across the 8-row loop; holding it to two blocks an SM (`LLMX_TILE8_BOUNDS(2)`) gives 122 registers and no spill, while starting the sums from zero and adding the bias after (74 registers, 63 more IADD3) and rematerializing the starts by inline assembly (no change) were not taken.
+
+## The F16 class's Q4_K and Q6_K prompt tiles as byte planes on one RTX 3090 (2026-12-20, perf/cuda-tile16-mma-k 8a489d21f on main 811c57f03)
+
+Qwen3-8B Q4_K_M on one RTX 3090 (sm_86, 300 W limit, another machine than the Q8_0 record above, so its figures do not compare with those), `llmx bench --device cuda:0`, pp512 over 3 runs and pp2048 over 2, two rounds in rotated order with every arm built the same way for sm_86;89;120; each figure is the mean of the two rounds, which agree within 0.3%.
+The tile times are the sum of the Q4_K and Q6_K prompt tiles in one `--profile` run at pp512.
+The removal arms carry a timing-only patch on the change and are not bit exact.
+
+| Arm | dtype | pp512 tok/s | pp2048 tok/s | tiles at pp512 |
+|---|---|---|---|---|
+| main, `llmx_q4_k_tile16` and `llmx_q6_k_tile16` | f16 | 582.6 | 555.6 | 836.6 ms |
+| change, `llmx_q4_k_tile16_mma` and `llmx_q6_k_tile16_mma` | f16 | 1554.6 | 1413.2 | 273.7 ms |
+| change under `--kernels generic` | f16 | 582.4 | 555.7 | 839.1 ms |
+| change with both IMMAs of each step replaced by integer adds | f16 | 2058.9 | 1845.0 | 213.6 ms |
+| change staging and loading the weights at the first step alone | f16 | 2605.4 | 2223.1 | 147.1 ms |
+| change loading every step's weights from the first step's addresses | f16 | 1993.9 | 1734.4 | 230.0 ms |
+| main, the 8-bit K tiles | int8 | 2747.1 | 2292.7 | 142.5 ms |
+| vLLM 0.35.0, AWQ Qwen3-8B, time to first token | int4 | 3630.1 | 3680.6 | |
+| vLLM 0.35.0, BF16 Qwen3-8B, time to first token | bf16 | 3480.4 | 3771.7 | |
+
+The byte-plane tiles take the F16 class's Q4_K_M pp512 from 582.6 to 1554.6 tok/s (2.67 times) and pp2048 from 555.6 to 1413.2 (2.54 times); pp16384, one run, goes from 391.9 to 689.2 (1.76 times), where attention takes a larger share.
+On the card both plan rows give their twin's bits at three shapes each and every twin product of Q4_K and Q6_K stays within its bound, and greedy ids equal main's at 512 and 2048 tokens; decode, which runs neither kernel, is 89.6 against main's 90.3 tok/s, inside the 1.4 to 1.7 tok/s spread of either arm's runs.
+On the same card and binaries the Q8_0 byte-plane tile goes from 603.8 to 1590.9 at pp512 and from 579.3 to 1438.4 at pp2048.
+Unlike the Q8_0 tile, the K tiles are partly bound by their IMMAs: replacing them by integer adds saves 22% of the tiles' time, most of it on Q6_K, whose m16n8k16 form issues twice as many.
+Staging is the larger cost: loading and staging only the first step's weights saves 46% of the tiles, and reading every step from the first step's addresses, which keeps the stores and drops the misses, saves 16%, so the conversion and shared-memory stores take about 30% and the weight misses about 16%.
+The change stays 0.57 times the int8 tiles and 0.43 times vLLM's AWQ prompt rate at pp512, 0.38 times at pp2048.
+
+The SASS of the int16 module against the base on all 8 default targets differs in the two new kernels alone, apart from one or two unrelated routed 16-bit tiles on sm_70 to sm_90 of the class two builds of main also differ in; the f32 module is the same on every target.
+From sm_80 to sm_120 `llmx_q4_k_tile16_mma` has 1312 to 1680 instructions with 32 IMMA.16832 S8.S8 and S8.U8, and `llmx_q6_k_tile16_mma` 1704 to 2104 with 64 IMMA.16816 of both forms, each with no I2F, no local loads or stores and no spill.

@@ -859,6 +859,8 @@ constexpr int kSumBias = 0x4B400000;
 // The bits of 1.5 * 2^31, whose float less that is 256 times an integer sum added to them exactly for |sum| < 2^22: the byte planes' high sums.
 constexpr int kHighBias = 0x4F400000;
 template <bool BIASED> __device__ inline float sum_float(int v) { return BIASED ? __int_as_float(v) - 12582912.0f : (float)v; }
+// A small integer as a float, under EXACT by an add from kSumBias rather than a conversion, exact for |v| < 2^22, for the byte-plane tiles, which run no I2F.
+template <bool EXACT, typename T> __device__ inline float small_float(T v) { return EXACT ? __int_as_float(kSumBias + (int)v) - 12582912.0f : (float)v; }
 // A scale times an integer sum, under BIASED one fma against the scale times 1.5 * 2^23, which rounds the product once wherever the scale times 3 is exact, as for a half scale times a byte (docs/PRECISION.md).
 template <bool BIASED> __device__ inline float scaled_sum(float ds, int v) { return BIASED ? fmaf(ds, __int_as_float(v), -12582912.0f * ds) : ds * (float)v; }
 // A tile thread's four adjacent outputs from oo, a multiple of 4, as one 16-byte store for each row row(j) with the scalar stores' values val(j), where nout and the destination keep every row 16-byte aligned, else false and no store.
@@ -2272,7 +2274,7 @@ template <bool Q5> struct K45Raw {
     }
     // Sub-block 2j + 1 reads the same words as sub-block 2j, its nibbles the high ones.
     __device__ void pair(const K45Raw& e, const WBased&, unsigned, unsigned) { *this = e; }
-    __device__ void decode(unsigned sub, unsigned, unsigned (&v)[2], float& ds, float& dmin) const {
+    template <bool EXACT = false> __device__ void decode(unsigned sub, unsigned, unsigned (&v)[2], float& ds, float& dmin) const {
         unsigned s, m;
         k45_scale_min(sc, sub, s, m);
         const unsigned sh = 4 * (sub & 1);
@@ -2281,8 +2283,8 @@ template <bool Q5> struct K45Raw {
             v[i] = (q[i] >> sh) & 0x0F0F0F0Fu;
             if constexpr (Q5) v[i] |= ((h[i] >> sub) & 0x01010101u) << 4;
         }
-        ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * (float)s;
-        dmin = __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * (float)m;
+        ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * small_float<EXACT>(s);
+        dmin = __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * small_float<EXACT>(m);
     }
 };
 template <> struct KRaw<rq::Q4_K> : K45Raw<false> { static constexpr int offset = 0, halves = 1; using Lane = K45Lane<false>; };
@@ -2343,14 +2345,14 @@ template <> struct KRaw<rq::Q6_K> {
         sc = s[0];
         d = e.d;
     }
-    __device__ void decode(unsigned sub, unsigned, unsigned (&v)[2], float& ds, float& dmin) const {
+    template <bool EXACT = false> __device__ void decode(unsigned sub, unsigned, unsigned (&v)[2], float& ds, float& dmin) const {
         const unsigned quarter = sub & 3, ls = 4 * (quarter >> 1), hs = 2 * quarter;
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
             const unsigned l = lo[2 * i] | ((unsigned)lo[2 * i + 1] << 16), h = hi[2 * i] | ((unsigned)hi[2 * i + 1] << 16);
             v[i] = ((l >> ls) & 0x0F0F0F0Fu) | (((h >> hs) & 0x03030303u) << 4);
         }
-        ds = __half2float(__ushort_as_half(d)) * (float)sc;
+        ds = __half2float(__ushort_as_half(d)) * small_float<EXACT>(sc);
         dmin = 0.0f;
     }
 };
@@ -3192,8 +3194,8 @@ __device__ void k45_rows1(const RowCall& rc, const signed char* q, const float* 
 template <typename KT, int NB> struct StreamWords;
 template <typename KT> struct StreamDecode;
 #if GPU_IMMA8
-template <typename KT, bool ROUTED, int ROWS, int OUTS>
-__device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, const TileGroups& tg);
+template <typename KT, bool ROUTED, int ROWS, int OUTS, typename QT = signed char>
+__device__ void k_mma(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg);
 template <typename KT, typename QT, bool ROUTED, int ROWS, typename RAW = KRaw<KT>>
 __device__ void k_vec(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg);
 
@@ -3472,12 +3474,13 @@ template <typename KT, int N> struct KStage {
             for (int p = 0; p < 4; ++p) raw[i][p].load(row + kk / (KT::values / 32) * KT::bytes, sub[i], p);
         }
     }
-    __device__ void decode(int i, unsigned (&v)[8], float2& s) const {
+    template <bool EXACT = false> __device__ void decode(int i, unsigned (&v)[8], float2& s) const {
         float ds[4], dm[4];
 #pragma unroll
         for (int p = 0; p < 4; ++p) {
             unsigned w[2];
-            raw[i][p].decode(sub[i], p, w, ds[p], dm[p]);
+            if constexpr (EXACT) raw[i][p].template decode<true>(sub[i], p, w, ds[p], dm[p]);
+            else raw[i][p].decode(sub[i], p, w, ds[p], dm[p]);
             v[2 * p] = w[0], v[2 * p + 1] = w[1];
         }
         less_offset<KT>(v);
@@ -3550,10 +3553,12 @@ template <> struct KStage<rq::Q4_K, 2> : KPair45<false> {};
 template <> struct KStage<rq::Q5_K, 2> : KPair45<true> {};
 template <> struct KStage<rq::Q6_K, 2> : KPair6 {};
 
-// k_tile on the integer tensor cores: eight warps over OUTS outputs by ROWS rows, a step's four sub-blocks staged as byte rows that ldmatrix reads as fragments, the scales as float2.
-// Each output sums its sub-blocks, and Q6_K's halves, in order with k_term's terms from exact integers, an offset type's codes staged less the offset, so a row has the dot build's bits wherever the tile falls.
-template <typename KT, bool ROUTED, int ROWS, int OUTS>
-__device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, const TileGroups& tg) {
+// k_tile on the integer tensor cores: eight warps over OUTS outputs by ROWS rows, a step's sub-blocks staged as byte rows for ldmatrix, an offset type's codes less the offset, and each output summed in order from exact integers.
+// A 16-bit QT stages the twin as byte planes (PLANES), signed high in xq and unsigned low in xl, summed on s8.s8 and s8.u8 IMMA from bias starts whose one add is the 16-bit tile's (float)isum (docs/CUDA.md).
+template <typename KT, bool ROUTED, int ROWS, int OUTS, typename QT>
+__device__ void k_mma(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg) {
+    constexpr bool PLANES = sizeof(QT) == 2;
+    static_assert(!PLANES || GPU_FLOAT_MMA, "the low plane's signed by unsigned products need sm_80");
     constexpr int N = OUTS * 4 / kThreads, STEP = 4, RS = 32 * STEP + 16, H = KRaw<KT>::halves;   // RS: a staged row's bytes, padded so ldmatrix's eight rows fall in distinct banks
     constexpr int NWP = 8 / (OUTS / 32) < ROWS / 8 ? 8 / (OUTS / 32) : ROWS / 8, MWP = 8 / NWP;   // warps along the rows and the outputs
     constexpr int WO = OUTS / MWP, WR = ROWS / NWP, MI = WO / 16, NN = WR / 8;   // a warp's outputs and rows, as 16-output and 8-row fragments
@@ -3563,6 +3568,7 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
     using R = KStage<KT, N>;
     __shared__ __attribute__((aligned(16))) unsigned char wq[OUTS][RS];
     __shared__ __attribute__((aligned(16))) unsigned char xq[ROWS][RS];
+    __shared__ __attribute__((aligned(16))) unsigned char xl[PLANES ? ROWS : 1][RS];
     __shared__ __attribute__((aligned(16))) float2 ws[STEP][OUTS];
     __shared__ __attribute__((aligned(16))) float2 xs[STEP][ROWS];
     const unsigned pi = tile_proj(c, blockIdx.x);
@@ -3580,9 +3586,9 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
     const unsigned row_bytes = (unsigned)(c.nin / KT::values * KT::bytes);
     const unsigned char* Wt = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + o0 * row_bytes;
     const unsigned wbase = o0 + wr < nout ? (unsigned)wr * row_bytes : 0u;
-    const signed char* qt = q + b0 * c.xrow * 32;
+    const QT* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
-    const unsigned char* sxt = (const unsigned char*)c.xs + b0 * c.xrow * 4;
+    const unsigned char* sxt = (const unsigned char*)c.xs + b0 * c.xrow * 4 * sizeof(QT);
     unsigned xbase[XN];
 #pragma unroll
     for (int j = 0; j < XN; ++j) {
@@ -3590,7 +3596,7 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
         xbase[j] = xt && b0 + r < nrows ? (ROUTED ? ent[r] / tg.per : r) * c.xrow : 0u;
     }
     R raw;
-    int4 xv[XN][2];
+    int4 xv[XN][2 * sizeof(QT)];
     float xd_[XN] = {}, xh_[XN] = {};
     const auto load = [&](unsigned k0) {
         raw.load(Wt + wbase, k0 + R::first(wp), blocks);
@@ -3599,10 +3605,13 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
 #pragma unroll
         for (int j = 0; j < XN; ++j) {
             const unsigned xb = xbase[j] + (k < blocks ? k : 0u) * c.xblock;
-            xv[j][0] = at<int4>(qt, xb * 32u);
-            xv[j][1] = at<int4>(qt, xb * 32u + 16u);
+#pragma unroll
+            for (int i = 0; i < 2 * (int)sizeof(QT); ++i) xv[j][i] = at<int4>(qt, xb * 32u * sizeof(QT) + 16u * i);
             xd_[j] = at<float>(dxt, xb * 4u);
-            if constexpr (!OFF && !NOMIN) {
+            if constexpr (!OFF && !NOMIN && PLANES) {
+                // The sums plane starts at total * 68 bytes, so a block-int16 pair is only 4-aligned and takes two 4-byte loads.
+                xh_[j] = small_float<true>(at<int>(sxt, xb * 8u) + at<int>(sxt, xb * 8u + 4u));
+            } else if constexpr (!OFF && !NOMIN) {
                 const int s = at<int>(sxt, xb * 4u);
                 xh_[j] = (float)(twin_half(s, 0) + twin_half(s, 1));
             }
@@ -3613,7 +3622,8 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
         for (int i = 0; i < N; ++i) {
             unsigned v[8];
             float2 s;
-            raw.decode(i, v, s);
+            if constexpr (PLANES) raw.template decode<true>(i, v, s);
+            else raw.decode(i, v, s);
             const int sb = (int)(R::first(wp) + R::step(i));
             uint4* dst = (uint4*)&wq[wr][32 * sb];
             dst[0] = make_uint4(v[0], v[1], v[2], v[3]);
@@ -3625,7 +3635,18 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
         for (int j = 0; j < XN; ++j) {
             const int r = xr + j * (kThreads / 4);
             int4* dst = (int4*)&xq[r][32 * xsb];
-            dst[0] = xv[j][0], dst[1] = xv[j][1];
+            if constexpr (PLANES) {
+                // Each word of a plane four values in k order: the high bytes of two 16-bit pairs, and their low bytes at the same place in xl.
+                int4* dl = (int4*)&xl[r][32 * xsb];
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    const int4 u = xv[j][2 * h], v = xv[j][2 * h + 1];
+                    dst[h] = make_int4((int)__byte_perm(u.x, u.y, 0x7531), (int)__byte_perm(u.z, u.w, 0x7531), (int)__byte_perm(v.x, v.y, 0x7531), (int)__byte_perm(v.z, v.w, 0x7531));
+                    dl[h] = make_int4((int)__byte_perm(u.x, u.y, 0x6420), (int)__byte_perm(u.z, u.w, 0x6420), (int)__byte_perm(v.x, v.y, 0x6420), (int)__byte_perm(v.z, v.w, 0x6420));
+                }
+            } else {
+                dst[0] = xv[j][0], dst[1] = xv[j][1];
+            }
             xs[xsb][r] = make_float2(xd_[j], xh_[j]);
         }
     };
@@ -3648,20 +3669,24 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
 #pragma unroll
         for (int s = 0; s < STEP; ++s) {
             if (!(live >> s & 1u)) continue;
-            int a[MI][4], b[NN][2];
+            int a[MI][4], b[NN][2], bl[PLANES ? NN : 1][2];
 #pragma unroll
             for (int mi = 0; mi < MI; ++mi) ldsm_x4(a[mi], &wq[WO * wm + 16 * mi + lane % 8 + 8 * (lane / 8 % 2)][32 * s + 16 * (lane / 16)]);
-            if constexpr (NN % 2 == 0) {
+            const auto frag = [&](const unsigned char (&x)[ROWS][RS], int (&f)[NN][2]) {
+                if constexpr (NN % 2 == 0) {
 #pragma unroll
-                for (int np = 0; np < NN / 2; ++np) {
-                    int r4[4];
-                    ldsm_x4(r4, &xq[WR * wn + 16 * np + 8 * (lane / 16) + lane % 8][32 * s + 16 * (lane / 8 % 2)]);
-                    b[2 * np][0] = r4[0], b[2 * np][1] = r4[1], b[2 * np + 1][0] = r4[2], b[2 * np + 1][1] = r4[3];
+                    for (int np = 0; np < NN / 2; ++np) {
+                        int r4[4];
+                        ldsm_x4(r4, &x[WR * wn + 16 * np + 8 * (lane / 16) + lane % 8][32 * s + 16 * (lane / 8 % 2)]);
+                        f[2 * np][0] = r4[0], f[2 * np][1] = r4[1], f[2 * np + 1][0] = r4[2], f[2 * np + 1][1] = r4[3];
+                    }
+                } else {
+#pragma unroll
+                    for (int n = 0; n < NN; ++n) f[n][0] = *(const int*)&x[WR * wn + 8 * n + g][32 * s + 4 * tq], f[n][1] = *(const int*)&x[WR * wn + 8 * n + g][32 * s + 16 + 4 * tq];
                 }
-            } else {
-#pragma unroll
-                for (int n = 0; n < NN; ++n) b[n][0] = *(const int*)&xq[WR * wn + 8 * n + g][32 * s + 4 * tq], b[n][1] = *(const int*)&xq[WR * wn + 8 * n + g][32 * s + 16 + 4 * tq];
-            }
+            };
+            frag(xq, b);
+            if constexpr (PLANES) frag(xl, bl);
             float2 wsc[MI][2];
 #pragma unroll
             for (int mi = 0; mi < MI; ++mi)
@@ -3674,15 +3699,27 @@ __device__ void k_mma(const TileCall& c, const signed char* q, const float* dx, 
                     const float4 x = *(const float4*)&xs[s][WR * wn + 8 * n + 2 * tq];   // rows 2 * tq and the next: xd, xh, xd, xh
 #pragma unroll
                     for (int mi = 0; mi < MI; ++mi) {
-                        int d[4] = {kSumBias, kSumBias, kSumBias, kSumBias};
-                        if constexpr (H == 1) mma_s8(d, a[mi], b[n]);
-                        else mma_s8_k16(d, a[mi][2 * h], a[mi][2 * h + 1], b[n][h]);
+                        int d[4] = {kSumBias, kSumBias, kSumBias, kSumBias}, dh[4] = {kHighBias, kHighBias, kHighBias, kHighBias};
+                        if constexpr (PLANES) {
+#if GPU_FLOAT_MMA
+                            if constexpr (H == 1) mma_s8(dh, a[mi], b[n]), mma_s8u8(d, a[mi], bl[n]);
+                            else mma_s8_k16(dh, a[mi][2 * h], a[mi][2 * h + 1], b[n][h]), mma_s8u8_k16(d, a[mi][2 * h], a[mi][2 * h + 1], bl[n][h]);
+#endif
+                        } else if constexpr (H == 1) {
+                            mma_s8(d, a[mi], b[n]);
+                        } else {
+                            mma_s8_k16(d, a[mi][2 * h], a[mi][2 * h + 1], b[n][h]);
+                        }
 #pragma unroll
                         for (int e = 0; e < 4; ++e) {
                             const float2 w = wsc[mi][e / 2];
                             const float xd = e % 2 ? x.z : x.x, xh = e % 2 ? x.w : x.y;
                             float term;
-                            if constexpr (NOMIN) term = w.x * sum_float<true>(d[e]);
+                            if constexpr (PLANES) {
+                                // (float)isum as the 16-bit tile rounds it, then its term: ds * isum for an offset type, whose staged weights are signed, else k_term's.
+                                const float is = (__int_as_float(dh[e]) - 3221225472.0f) + sum_float<true>(d[e]);
+                                term = OFF ? (h ? w.y : w.x) * is : NOMIN ? w.x * is : fmaf(w.x, is, -(w.y * xh));
+                            } else if constexpr (NOMIN) term = w.x * sum_float<true>(d[e]);
                             else if constexpr (OFF) term = (h ? w.y : w.x) * sum_float<true>(d[e]);
                             else term = k_term<KT, true, float>(w.x, w.y, d[e], xh);
                             acc[mi][n][e] = fmaf(xd, term, acc[mi][n][e]);
@@ -4387,8 +4424,10 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_tile_reduce(LLMX_GRI
 extern "C" __global__ void LLMX_TILE8_BOUNDS(2) llmx_q8_0_tile8_tall(LLMX_GRID_CONST TileCall c, const signed char* q, const float* dx LLMX_SEEN) { q8_0_tile<signed char, 8>(c, q, dx); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_tall(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 8>(c, q, dx); }
 #if GPU_FLOAT_MMA
-// The 16-bit tiles on the integer tensor cores as byte planes, with llmx_q8_0_tile16's and llmx_q8_0_tile16_tall's grids and bits (docs/CUDA.md).
-// The 64-output build is held to two blocks an SM, as the 8-bit tiles are, since sm_120's ptxas otherwise stops at 78 registers and spills the planes' bias starts.
+// The 16-bit Q4_K, Q6_K and Q8_0 tiles on the integer tensor cores as byte planes, with the grids and bits of llmx_q4_k_tile16, llmx_q6_k_tile16, llmx_q8_0_tile16 and llmx_q8_0_tile16_tall (docs/CUDA.md).
+// The 64-output Q8_0 build is held to two blocks an SM, as the 8-bit tiles are, since sm_120's ptxas otherwise stops at 78 registers and spills the planes' bias starts.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mma(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { k_mma<rq::Q4_K, false, kTileRows, kTileOut>(c, q, dx, TileGroups{}); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q6_k_tile16_mma(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { k_mma<rq::Q6_K, false, kTileRows, kTileOut>(c, q, dx, TileGroups{}); }
 extern "C" __global__ void LLMX_TILE8_BOUNDS(2) llmx_q8_0_tile16_mma(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 4, false, kTileRows, 1, true>(c, q, dx); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mma_tall(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 8, false, kTileRows, 1, true>(c, q, dx); }
 #endif

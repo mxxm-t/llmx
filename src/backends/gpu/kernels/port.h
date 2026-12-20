@@ -540,6 +540,12 @@ __device__ __forceinline__ void mma_s8u8(int (&d)[4], const int (&a)[4], const i
                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
 }
+// The same over 16 bytes at mma_s8_k16's places (mma m16n8k16 s8.u8), for the K-quants whose scale changes every 16 values.
+__device__ __forceinline__ void mma_s8u8_k16(int (&d)[4], int a0, int a1, int b) {
+    asm("mma.sync.aligned.m16n8k16.row.col.s32.s8.u8.s32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+                 : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+                 : "r"(a0), "r"(a1), "r"(b));
+}
 #endif
 // Four 8 by 16-byte matrices from shared memory, lane l giving row l % 8 of matrix l / 8; r[j] gets matrix j's row l / 4 at bytes 4 * (l % 4) on (ldmatrix x4).
 // Before sm_75, which lacks ldmatrix, each lane takes matrix j's row l / 4 address from lane 8 j + l / 4 and loads its word, the same bytes.

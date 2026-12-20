@@ -208,88 +208,142 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_routed_tile16_m
     if (first + 16 < nrows) q4k_mat<true, 2>(c, q, dx, tg);
     else q4k_mat<true, 1>(c, q, dx, tg);
 }
-// Q8_0's 16-bit prompt tile on the matrix unit, llmx_q8_0_tile16's grid and bits: q4k_mat's waves and byte planes over the 34-byte blocks, acc = fma(dw * dx, isum, acc) in block order.
-// A lane reads its output's two 8-byte runs of a block through aligned words, and its first 16 lanes put the block's scale in the wave's shared memory.
-template <int G> __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {
-    constexpr int OUTS = kTileOut, ROWS = kTileRows;
-    static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
+// Q8_0's 16-bit prompt tile on the matrix unit, llmx_q8_0_tile16's parts and bits: 128 outputs by 64 rows a workgroup, a wave 32 outputs by 32 rows, acc = fma(dw * dx, isum, acc) in block order.
+// A step stages two blocks in shared memory, the weights' codes in the lane order the matrix unit reads with their scales as floats, and the twin as its signed high and unsigned low byte planes.
+__device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {
+    constexpr int OUTS = 2 * kTileOut, ROWS = kTileRows, WS = 80, XS = 144;
+    static_assert(kThreads == 256 && kThreads == 2 * OUTS && ROWS == 64, "eight waves of 32 outputs by 32 rows fill the tile, a thread staging one weight block and two twin chunks a step");
+    __shared__ __attribute__((aligned(16))) unsigned char wl[OUTS * WS];
+    __shared__ __attribute__((aligned(16))) unsigned char xl[ROWS * XS];
+    __shared__ __attribute__((aligned(16))) float wsc[2][OUTS];
+    __shared__ float xdl[2][ROWS];
     unsigned bx, by;
     tile_band(bx, by);
     const unsigned pi = tile_proj(c, bx);
-    const unsigned long long nout = c.nout[pi], nrows = c.nrows, nin = c.nin, blocks = nin / 32;
+    const unsigned long long nout = c.nout[pi], nrows = c.nrows, blocks = c.nin / 32;
     const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
-    const unsigned long long o0 = (unsigned long long)(bx - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)by * ROWS;
+    const unsigned long long ob = (unsigned long long)(bx - c.start[pi]) * OUTS, b0 = (unsigned long long)by * ROWS;
     const unsigned kbeg = blockIdx.z * c.kper;
     const unsigned kend = kbeg + c.kper < blocks ? kbeg + c.kper : (unsigned)blocks;
-    __shared__ float scale[kThreads / 32][16];
-    const unsigned long long o = o0 + col;
-    const unsigned char* wrow = c.w[pi] + (o < nout ? o : 0) * blocks * kQ8;
+    const int om = (wave % 4) * 32, rn = (wave / 4) * 32;
     const short* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
-    unsigned xr[G];
-    float acc[G][8];
+    // Thread t stages block t / 128 of output t % 128, and chunk t % 4 of row t / 4 % 64 of both blocks' twin; its first 128 the row scales.
+    const int so = t % OUTS, sb = t / OUTS, xj = t % 4, xrw = t / 4 % ROWS;
+    const unsigned char* wrow = c.w[pi] + (ob + so < nout ? ob + so : 0) * blocks * kQ8 + sb * kQ8;
+    const unsigned xbase = (b0 + xrw < nrows ? (unsigned)xrw * c.xrow : 0u) * 64u + 16u * xj;
+    const unsigned dbase = (b0 + t % ROWS < nrows ? (unsigned)(t % ROWS) : 0u) * c.xrow * 4u + (unsigned)(t / ROWS % 2) * c.xblock * 4u;
+    unsigned wp[9];
+    int4 xv[2];
+    float dv = 0.0f;
+    auto fetch = [&](unsigned k) {
+        if (k + sb < kend) {
+            // A block starts on a word or two bytes into one; its last two codes are read as a half word when it starts on a word, so the matrix's last block reads nothing past it.
+            const unsigned char* a = wrow + (unsigned long long)k * kQ8;
+            const unsigned* p = (const unsigned*)(a - ((unsigned long long)a & 2));
 #pragma unroll
-    for (int g = 0; g < G; ++g) {
-        const unsigned r = 32 * (wave / 4) + 16 * g + col;
-        xr[g] = b0 + r < nrows ? r * c.xrow : 0u;
-#pragma unroll
-        for (int v = 0; v < 8; ++v) acc[g][v] = 0.0f;
-    }
-    for (unsigned k = kbeg; k < kend; ++k) {
-        const unsigned char* run = wrow + (unsigned long long)k * kQ8 + 2 + 8 * half;
-        const unsigned sh = (unsigned)((unsigned long long)run & 3) * 8;
-        const unsigned* p = (const unsigned*)(run - sh / 8);
-        // The third word of a run is the one holding its last byte, so the block's last run never reads past the word its last code is in.
-        const unsigned last = (sh / 8 + 7) / 4;
-        const unsigned u0 = p[0], u1 = p[1], u2 = p[last], v0 = p[4], v1 = p[5], v2 = p[4 + last];
-        const mat_i2 a0 = {(int)bit_align(u1, u0, sh), (int)bit_align(u2, u1, sh)}, a1 = {(int)bit_align(v1, v0, sh), (int)bit_align(v2, v1, sh)};
-        if (half == 0) scale[wave][col] = __half2float(__ushort_as_half(*(const unsigned short*)(run - 2)));
-        mat_i2 hi[G][2], lo[G][2];
-        float xd[G];
-#pragma unroll
-        for (int g = 0; g < G; ++g) {
-            const unsigned xb = xr[g] + k * c.xblock;
-#pragma unroll
-            for (int e = 0; e < 2; ++e) {
-                const int4 v = at<int4>(qt, xb * 64u + 32u * e + 16u * half);
-                lo[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x06040200u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x06040200u)};
-                hi[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u)};
-            }
-            xd[g] = at<float>(dxt, xb * 4u);
+            for (int i = 0; i < 8; ++i) wp[i] = p[i];
+            wp[8] = (unsigned long long)a & 2 ? p[8] : *(const unsigned short*)(p + 8);
         }
-        mat_i8 is[G];
 #pragma unroll
-        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, true>(a0, hi[g][0], (mat_i8)0);
+        for (int e = 0; e < 2; ++e)
+            if (k + e < kend) xv[e] = at<int4>(qt, xbase + (k + e) * c.xblock * 64u);
+        if (t < 2 * ROWS && k + t / ROWS < kend) dv = at<float>(dxt, dbase + k * c.xblock * 4u);
+    };
+    auto put = [&](unsigned k) {
+        if (k + sb < kend) {
+            const bool mid = (unsigned long long)(wrow + (unsigned long long)k * kQ8) & 2;
+            unsigned d[8];
 #pragma unroll
-        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, true>(a1, hi[g][1], is[g]);
+            for (int i = 0; i < 8; ++i) d[i] = mid ? wp[i + 1] : bit_align(wp[i + 1], wp[i], 16);
+            *(uint4*)(wl + so * WS + sb * 32) = make_uint4(d[0], d[1], d[4], d[5]);
+            *(uint4*)(wl + so * WS + sb * 32 + 16) = make_uint4(d[2], d[3], d[6], d[7]);
+            wsc[sb][so] = __half2float(__ushort_as_half((unsigned short)(mid ? wp[0] >> 16 : wp[0] & 0xffff)));
+        }
+        const int pos = ((xj & 1) << 1) | (xj >> 1);
 #pragma unroll
-        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, false>(a0, lo[g][0], is[g] << 8);
+        for (int e = 0; e < 2; ++e) {
+            if (k + e >= kend) continue;
+            const int4 v = xv[e];
+            unsigned char* row = xl + xrw * XS + e * 64 + pos * 8;
+            *(uint2*)row = make_uint2(byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u));
+            *(uint2*)(row + 32) = make_uint2(byte_perm((unsigned)v.y, (unsigned)v.x, 0x06040200u), byte_perm((unsigned)v.w, (unsigned)v.z, 0x06040200u));
+        }
+        if (t < 2 * ROWS && k + t / ROWS < kend) xdl[t / ROWS][t % ROWS] = dv;
+    };
+    float acc[2][2][8];
 #pragma unroll
-        for (int g = 0; g < G; ++g) is[g] = mat_iu8<true, false>(a1, lo[g][1], is[g]);
+    for (int i = 0; i < 2; ++i)
 #pragma unroll
-        for (int v = 0; v < 8; ++v) {
-            const float wd = scale[wave][v + 8 * half];
+        for (int j = 0; j < 2; ++j)
 #pragma unroll
-            for (int g = 0; g < G; ++g) acc[g][v] = fmaf(wd * xd[g], (float)is[g][v], acc[g][v]);
+            for (int v = 0; v < 8; ++v) acc[i][j][v] = 0.0f;
+    fetch(kbeg);
+    for (unsigned k = kbeg; k < kend; k += 2) {
+        __syncthreads();
+        put(k);
+        __syncthreads();
+        if (k + 2 < kend) fetch(k + 2);
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            if (k + b >= kend) break;
+            mat_i2 a0[2], a1[2], h0[2], h1[2], l0[2], l1[2];
+            float xd[2];
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const uint4 w = *(const uint4*)(wl + (om + 16 * i + col) * WS + b * 32 + 16 * half);
+                a0[i] = (mat_i2){(int)w.x, (int)w.y};
+                a1[i] = (mat_i2){(int)w.z, (int)w.w};
+            }
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const unsigned char* row = xl + (rn + 16 * j + col) * XS + b * 64 + 16 * half;
+                const uint4 h = *(const uint4*)row, l = *(const uint4*)(row + 32);
+                h0[j] = (mat_i2){(int)h.x, (int)h.y};
+                h1[j] = (mat_i2){(int)h.z, (int)h.w};
+                l0[j] = (mat_i2){(int)l.x, (int)l.y};
+                l1[j] = (mat_i2){(int)l.z, (int)l.w};
+                xd[j] = xdl[b][rn + 16 * j + col];
+            }
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const float4 s0 = *(const float4*)&wsc[b][om + 16 * i + 8 * half], s1 = *(const float4*)&wsc[b][om + 16 * i + 8 * half + 4];
+                const float wd[8] = {s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w};
+                mat_i8 is[2];
+#pragma unroll
+                for (int j = 0; j < 2; ++j) is[j] = mat_iu8<true, true>(a0[i], h0[j], (mat_i8)0);
+#pragma unroll
+                for (int j = 0; j < 2; ++j) is[j] = mat_iu8<true, true>(a1[i], h1[j], is[j]);
+#pragma unroll
+                for (int j = 0; j < 2; ++j) is[j] = mat_iu8<true, false>(a0[i], l0[j], is[j] << 8);
+#pragma unroll
+                for (int j = 0; j < 2; ++j) is[j] = mat_iu8<true, false>(a1[i], l1[j], is[j]);
+#pragma unroll
+                for (int v = 0; v < 8; ++v)
+#pragma unroll
+                    for (int j = 0; j < 2; ++j) acc[i][j][v] = fmaf(wd[v] * xd[j], (float)is[j][v], acc[i][j][v]);
+            }
         }
     }
     unsigned long long before = 0;
     for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
 #pragma unroll
-    for (int g = 0; g < G; ++g) {
-        const unsigned long long bb = b0 + 32 * (wave / 4) + 16 * g + col;
+    for (int i = 0; i < 2; ++i)
 #pragma unroll
-        for (int v = 0; v < 8; ++v) {
-            const unsigned long long oo = o0 + v + 8 * half;
-            if (oo >= nout || bb >= nrows) continue;
-            if (c.parts > 1) {
-                c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = acc[g][v];
-            } else {
-                float* y = c.y[pi] + bb * nout + oo;
-                *y = c.add ? *y + acc[g][v] : acc[g][v];
+        for (int j = 0; j < 2; ++j) {
+            const unsigned long long bb = b0 + rn + 16 * j + col;
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const unsigned long long oo = ob + om + 16 * i + v + 8 * half;
+                if (oo >= nout || bb >= nrows) continue;
+                if (c.parts > 1) {
+                    c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = acc[i][j][v];
+                } else {
+                    float* y = c.y[pi] + bb * nout + oo;
+                    *y = c.add ? *y + acc[i][j][v] : acc[i][j][v];
+                }
             }
         }
-    }
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat<2>(c, q, dx); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat(c, q, dx); }
 #endif

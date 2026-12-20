@@ -2188,7 +2188,7 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 | `staged_bf16` (`llmx_matmul_rows_staged_bf16`) | BF16 rows past the column builds: width at least 256 and at least 12 outputs; or width 2048 and fewer outputs | `llmx_matmul_rows_bf16` | gfx906: SenseNova-Loop-9B BF16, one MI50, f16, a 524-token prompt 116.02 to 138.55 tok/s (control 115.86), greedy ids identical (`docs/STATUS.md`, the 12x8 BF16 block); the box below 12 outputs was not timed alone |
 | `mat_tile` (`llmx_q4_k_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q4_k_tile16` | gfx1201: `attn_output` 2048 x 4096 5225 to 824 us a call, the `qkv` group 12047 to 1952; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1006.6 to 1830.9 tok/s and a 16323-token text 927.4 to 1589.1 (gfx12 matrix tile, below) |
 | `routed_mat_tile` (`llmx_q4_k_routed_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every routed group of a prompt, of any size | `llmx_q4_k_routed_tile16`, `_mid16`, `_narrow16` | gfx1201: a 2048-row expert step's routed Q4_K kernels 12598 to 3161 us, a 64-row step's 1124 to 646; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1820.0 to 2856.1 tok/s and a 16323-token text 1586.0 to 2432.4 (gfx12 routed matrix tile, below) |
-| `mat_tile` (`llmx_q8_0_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q8_0 at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q8_0_tile16`, `llmx_q8_0_tile16_tall` | gfx1201: the tile's device time in a 2048-row Qwen3-8B Q8_0 pass 2222 to 735 ms; Qwen3-8B Q8_0, one R9700, f16, a 1963-token prompt 806.3 to 1966.7 tok/s and a 16080-token prompt 502.1 to 778.3 (gfx12 Q8_0 matrix tile, below); its workgroups in bands of 8 output tiles, card 0300, 1995.8 to 2145.6 and 795.1 to 821.5 (gfx12 Q8_0 matrix tile order, below) |
+| `mat_tile` (`llmx_q8_0_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q8_0 at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q8_0_tile16`, `llmx_q8_0_tile16_tall` | gfx1201: the tile's device time in a 2048-row Qwen3-8B Q8_0 pass 2222 to 735 ms; Qwen3-8B Q8_0, one R9700, f16, a 1963-token prompt 806.3 to 1966.7 tok/s and a 16080-token prompt 502.1 to 778.3 (gfx12 Q8_0 matrix tile, below); its workgroups in bands of 8 output tiles, card 0300, 1995.8 to 2145.6 and 795.1 to 821.5 (gfx12 Q8_0 matrix tile order, below); 128 outputs a workgroup staged in shared memory, 2477.3 to 3257.8 and 1334.6 to 1548.8 (gfx12 Q8_0 matrix tile staged, below) |
 
 ## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
 
@@ -3056,6 +3056,56 @@ Every candidate falls inside that band or above it.
 **Reading.** The frozen prediction for e8 to e11 was -1 to -4%, from 17 to 25 fewer instructions and 7 or 8 more dual issues a step; they are 0.6 to 3.3% slower, so the loop's time follows neither its instruction count nor its dual issues in the range a source change reaches.
 The removal arm `ne` takes away the epilogue's instructions and also its dependence on each step's matrix results, and the candidates that cut the first left the second; that the dependence of the epilogue on the products, rather than the issue slots, sets the time is a guess no arm here isolates.
 The lever that remains is a byte-plane layout of the activations, which the activation quantizer would write already split into low and high bytes so the loop loads each plane in place of building it with 32 perms a step; `np` bounds its gain at 5 to 7% of the kernel, and it is not started.
+
+## gfx12 Q8_0 matrix tile staged: 128 outputs a workgroup through shared memory (2026-12-20, perf/r9700-q8-mat-staged)
+
+`llmx_q8_0_tile16_mat` (gfx12 Q8_0 matrix tile and its order, above) read every weight block and every twin row from global memory in each wave, 8 matrix products a block over 141 loop instructions, and a 512-row Qwen3-8B layer's products took 4.5 ms, 46 T ops/s.
+Its compiled loop had 93 other vector instructions beside the 8 products, and removal arms on a copy of the kernel put the time on those and on the products, not on the loads: no products took the layer 20 to 22% faster, no F32 epilogue 7 to 8% and no byte-plane permutes 2%.
+
+**Design.** A workgroup of 256 threads takes 128 outputs by 64 rows, a wave 32 outputs by 32 rows, so each staged weight operand serves two row groups and each twin operand two output groups.
+A step stages two blocks in shared memory: each thread reads one output's 34-byte block through aligned words and stores its codes in the order the matrix unit reads them, its scale as a float, and four threads a row store the twin's two blocks as signed high and unsigned low byte planes; 16 `v_wmma_i32_16x16x16_iu8` products a block follow, the high plane first, with the generic tile's F32 steps per block, so the bits are the generic tile's.
+The host launches the tile at 128 outputs a workgroup and keeps the 64-output build's split, so parts and bits are unchanged; a step past a part's last block is skipped, and a block that starts on a word reads its last two codes as a half word, so the matrix's last block reads nothing past it.
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `q8loop` bench on block-major model-like data, two runs of three rotated rounds, us for a 512-row layer's q, k, v, o, gate, up and down, the median, warm / cold; every exact arm gave the product kernel's bits in every cell).
+
+| arm | Qwen3-8B, 512 rows | change | Qwen3-0.6B, 512 rows | change |
+|---|---|---|---|---|
+| product kernel | 4486 / 4468 | | 425 / 431 | |
+| copy | 4453 / 4466 | -0.7% / -0.1% | 409 / 424 | -3.7% / -1.6% |
+| copy, no F32 epilogue (other bits) | 4164 / 4093 | -7.2% / -8.4% | 358 / 338 | -15.8% / -21.6% |
+| copy, no byte-plane permutes (other bits) | 4389 / 4364 | -2.2% / -2.3% | 386 / 381 | -9.1% / -11.6% |
+| copy, no matrix products (other bits) | 3579 / 3474 | -20.2% / -22.3% | 337 / 310 | -20.7% / -28.1% |
+| staged 128 x 64, waves 32 x 32 (this change) | 3144 / 3137 | -29.9% / -29.8% | 303 / 290 | -28.6% / -32.8% |
+| staged 64 x 64, 128 threads | 3262 / 3262 | -27.3% / -27.0% | 316 / 312 | -25.6% / -27.6% |
+| staged 64 x 64, waves 16 x 32 | 3520 / 3491 | -21.6% / -21.9% | 320 / 319 | -24.8% / -25.9% |
+| staged 128 x 128, waves 32 x 64 | 3096 / 3030 | -31.0% / -32.2% | | |
+| this change, no F32 epilogue (other bits) | 2268 / 2301 | -49.4% / -48.5% | 239 / 231 | -43.8% / -46.3% |
+| this change, no matrix products (other bits) | 2060 / 1992 | -54.1% / -55.4% | 214 / 205 | -49.5% / -52.5% |
+
+At 502 rows the change takes the 8B layer from 4584 to 3146 us warm (-31.4%) and the 128-row form to 3102 (-32.3%).
+The 128 by 128 form is 1.5% faster warm and 3.4% cold than this one but takes 201 VGPRs and 128-row tiles, which run short calls half empty, so it was not taken.
+In the staged kernel taking out either the matrix products or the epilogue removes about half of the time, so the loop is bound by issuing the products and the epilogue's vector instructions together.
+The bench's product kernel took 4461 us a 512-row 8B layer against 4.58 ms in the model's profile, 2.6% apart.
+
+**Compiled code** (gfx1201, ROCm 7.2.1 `hipcc` on Linux at the production flags, read): 124 VGPRs, 32 SGPRs, 20992 bytes of shared memory, no spill and no scratch; the block loop runs a step of two blocks in 463 instructions with 32 matrix products, 64 conversions, 52 shifts and 16 permutes, against the bench form's 375 without the guards for an odd block count and the half-word read.
+Each `__syncthreads` also emits a `global_inv`, two a step.
+
+**Model.** Qwen3-8B Q8_0 and Qwen3-0.6B Q8_0 at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480` on 1963- and 16080-token prompts, three rotated rounds, prompt tok/s at the median (each round) / decode tok/s at the median: base perf/r9700-attn-long 978fb3cc1; this change; and a layout control, the base with this change's kernel built beside its own under another name and never launched, and the host's grid expression in this change's form but never true.
+All three were built the same way on the box from source archives; a landing run on the box's other card took up to 17% of the machine's CPU during 8 of the 27 runs, spread over the three arms, and the driver gives no GPU counters.
+
+| cell | base | staged tile | layout control |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 1963 tokens | 2477.3 (2513.3, 2477.3, 2474.8) / 66.04 | 3257.8 (3299.3, 3257.8, 3244.1) / 65.69 | 2479.6 (2509.2, 2479.6, 2467.7) / 65.53 |
+| Qwen3-8B Q8_0, 16080 tokens | 1334.6 (1357.4, 1331.6, 1334.6) / 52.84 | 1548.8 (1555.5, 1548.8, 1536.0) / 52.97 | 1340.8 (1340.9, 1333.6, 1340.8) / 52.93 |
+| Qwen3-0.6B Q8_0, 1963 tokens | 18627.9 (18627.9, 18656.7, 18577.9) / 416.35 | 20337.5 (20337.5, 20209.2, 20452.8) / 415.80 | 18582.6 (18700.5, 18582.6, 18078.5) / 414.71 |
+
+Qwen3-8B's prompt reads 31.5% faster at 1963 tokens and 16.1% at 16080, where attention takes a larger share, and Qwen3-0.6B's 9.2% faster; every round of the change is above every round of the base and the control, the control is within 0.5% of the base, and decode, which runs no tile, is level.
+The 64 greedy tokens of each cell are equal in all three builds.
+
+**Vulkan, read.** Vulkan's `matmul_tile_m` stages weights in shared memory too, over four wave64 subgroups of 64 by 64 on f16 cooperative matrices with the activations rounded to f16, other numerics than the exact tile here, and its epilogue is one fused multiply-add an element a block against this tile's four instructions.
+
+**What is left of a pass** (`bench --p 16080 --n 4 --profile` and `--p 2048`, this change in a diagnostic build that times every op of a reading in place of the first 4096, so all 11555 dispatches of the 16080-token pass are timed; one run each, read): at 16080 tokens `llmx_attention_tile_h` takes 6624 ms (63%) of 10461 ms of device time and `llmx_q8_0_tile16_mat` 3592 ms (34%), against a wall time of 10.54 s; at 2048 tokens the tile takes 478 ms (76%) of 627 and attention 116 ms (19%).
+Vulkan's matrix tile and its reduction took about 3.99 s of the 16080-token pass and its attention about 4.18 s (scaled from a profile of the first 5683 tokens), so on this card ROCm's deficit at depth is now attention, and at 2048 tokens the matrix tile.
 
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 

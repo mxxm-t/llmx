@@ -161,6 +161,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands after perf/r9700-q8-down-tile, by fast-forward, with the landing gates on the stacked head; every wave32 HIP target but gfx1201 takes the tile unmeasured, its code read on gfx1030, gfx1100, gfx1151 and gfx1201, and a gfx11 card's measurement is issue 1933; 64-row tiles measured 4 to 5% faster at depth in the bench but need the host's attention and sparse paths to count them.
 - **Gotchas:** the wave64 tile's code is not byte-identical to the base's: one uniform branch tests a scalar compare in place of a mask, with every other opcode count equal.
 
+### gfx12 Q8_0 matrix tile staged (2026-12-20, branch perf/r9700-q8-mat-staged on perf/r9700-attn-long 978fb3cc1)
+
+- **Goal:** cut `llmx_q8_0_tile16_mat`'s loop, bound by its products and their F32 epilogue, by sharing each staged operand across waves, with the generic tile's bits.
+- **Done:** the tile takes 128 outputs by 64 rows a workgroup and stages a step of two blocks of weights and twin in shared memory, a wave taking 32 outputs by 32 rows; the host launches it at 128 outputs and keeps the 64-output split (docs/DEVICE-TUNING.md, gfx12 Q8_0 matrix tile staged; docs/src/backends-gpu.md).
+- **Gates:** on one R9700 under Windows (gfx1201, card 0300 as HIP device 2): backend-rocm's `mat` piece passes with 239 Q8_0 matrix-tile calls, 140 split, its cells including a 65-block width and split calls; rocm-isa on a Linux build of every default target passes the 32 products, the signs and the shared memory, and fails on the base with the test commit (8 products), and the size record moves to the build's 2436 instructions.
+  The checks run by hand on that card because no hosted job has a gfx12 device.
+  The 64 greedy tokens after 1963- and 16080-token prompts of Qwen3-8B Q8_0 and a 1963-token prompt of Qwen3-0.6B Q8_0 equal the base's and the control's.
+  Timing, three rotated rounds against the base and a layout control, f16, `rocm:2`: Qwen3-8B Q8_0 prompts 2477.3 to 3257.8 tok/s (+31.5%) at 1963 tokens and 1334.6 to 1548.8 (+16.1%) at 16080; Qwen3-0.6B Q8_0 18627.9 to 20337.5 (+9.2%); decode level; the control within 0.5% of the base.
+- **Left:** lands after perf/r9700-attn-long, by fast-forward, with the landing gates on the stacked head; the 128 by 128 form measured 1.5 to 3.4% faster in the bench at 201 VGPRs; each `__syncthreads` emits a `global_inv`, unmeasured; the Q4_K matrix tiles still read their operands per wave.
+- **Gotchas:** the bench form assumed an even count of blocks and word-aligned rows; a part may start on an odd block and a 65-block matrix's rows start two bytes into a word, so each step tests its second block and reads by the block's own alignment.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

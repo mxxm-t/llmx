@@ -7796,7 +7796,8 @@ private:
         const bool tall = (!mat || planes) && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
         // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
         const bool square = tall && int8 && tk.square != kKernels && rows > kTileRows;
-        const size_t per = tall ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
+        // Q8_0's matrix tile takes 128 outputs a workgroup, and its split stays the 64-output build's too.
+        const size_t per = tall || (mat && tk.tile[0] == kTile16) ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
         const size_t kper = group_kper ? group_kper : own ? own_kper[0] : split_blocks(dev_.profile, dev_.caps, gx64 * tiles, nblk);
         const size_t marked = size_t(std::count_if(proj, proj + nproj, [](const Proj& p) { return p.tile8 != nullptr; }));
         const size_t held = int8 && !tall && tk.tile[1] == kTileQ4K8 && kernels_[kTileQ4KT8] ? marked : 0;

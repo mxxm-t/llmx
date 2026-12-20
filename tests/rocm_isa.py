@@ -1037,13 +1037,13 @@ def mat_check(gen, tool, tmp):
         co = os.path.join(tmp.name, "mat." + t + ".co")
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        for kernel, (products, _, _) in MAT_TILES.items():
+        for kernel, (products, _, lds) in MAT_TILES.items():
             has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
             body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
             notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
             why = mat_finding(body, notes, t, kernel)
             if why or t in MAT_TARGETS:
-                print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products, no scratch or spill" % products))
+                print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products%s, no scratch or spill" % (products, ", at least %d bytes of shared memory" % lds if lds else "")))
             fails += why is not None
     return fails
 

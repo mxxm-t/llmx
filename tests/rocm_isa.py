@@ -46,6 +46,10 @@ FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,
 MAT_TILE, MAT_TARGETS, MAT_PRODUCTS = "llmx_q4_k_tile16_mat", ["gfx1200", "gfx1201"], 16
 # Each matrix tile's products, whether its weight operand is signed, and the shared memory it must at least hold: Q8_0's stages a step's two blocks of 128 outputs and 64 twin rows there.
 MAT_TILES = {MAT_TILE: (MAT_PRODUCTS, False, 0), "llmx_q4_k_routed_tile16_mat": (24, False, 0), "llmx_q8_0_tile16_mat": (32, True, 128 * 80 + 64 * 144)}
+# The decode rows whose 16-bit twin runs as byte planes on gfx11 and gfx12 (int16.gpu, split_dot), and whether their weight bytes are signed.
+# As many mixed-sign four-way dots take the signed high plane as the unsigned low one, and no 24-bit multiply is left of the emulated 16-bit dot.
+SPLIT_ROWS = {"llmx_q4_k_rows16_1": False, "llmx_q4_k_routed16": False, "llmx_q6_k_rows16_1": False, "llmx_q6_k_routed16": False, "llmx_q8_0_rows16_1": True}
+SPLIT_FAMILIES = ("gfx11", "gfx12")
 
 
 def fast_path_kernels(prop, source=None):
@@ -993,6 +997,16 @@ def planted():
     for name, (code, lds, fails) in q8s.items():
         if (mat_finding(code, mnote(lds=lds).replace(MAT_TILE, q8), "gfx1201", q8) is not None) != fails:
             bad.append(name)
+    iu8 = "v_dot4_i32_iu8 v0, v1, v2, v0"
+    shi, slo, uhi = iu8 + " neg_lo:[1,1,0]", iu8 + " neg_lo:[1,0,0]", iu8 + " neg_lo:[0,1,0]"
+    rows = lambda *code: dis(*((0x1100 + 4 * i, t) for i, t in enumerate(code)))
+    splits = {"split good": (rows(uhi, iu8, uhi, iu8), "llmx_q4_k_rows16_1", False), "split signed good": (rows(shi, slo), "llmx_q8_0_rows16_1", False),
+              "split not built": (None, "llmx_q4_k_rows16_1", True), "split no dot": (rows("v_add_nc_u32 v0, v1, v2"), "llmx_q4_k_rows16_1", True),
+              "split word dot left": (rows(uhi, iu8, "v_mul_i32_i24 v0, v1, v2"), "llmx_q4_k_rows16_1", True), "split a plane short": (rows(uhi, uhi, iu8), "llmx_q4_k_rows16_1", True),
+              "split signed codes": (rows(shi, slo), "llmx_q4_k_rows16_1", True), "split unsigned weights": (rows(uhi, iu8), "llmx_q8_0_rows16_1", True)}
+    for name, (code, kernel, fails) in splits.items():
+        if (split_finding(code, kernel) is not None) != fails:
+            bad.append(name)
     ROW_META.clear()
     ROW_META.update(kept[0])
     globals()["ROW_VECTORS"], globals()["ROW_LAST"] = kept[1], kept[2]
@@ -1025,8 +1039,24 @@ def mat_finding(body, notes, target, kernel=MAT_TILE):
     return spill_finding(notes, kernel)
 
 
+def split_finding(body, kernel):
+    """None when a decode row runs its 16-bit twin as byte planes on the mixed-sign four-way dot, else what is wrong."""
+    if body is None:
+        return "not built"
+    dots = [l for l in body.splitlines() if re.search(r"\bv_dot4_i32_iu8\b", l)]
+    signs = [(re.findall(r"neg_lo:\[(\d),(\d),\d\]", l) or [("0", "0")])[0] for l in dots]
+    high = sum(b == "1" for _, b in signs)
+    left = len([l for l in body.splitlines() if re.search(r"\bv_(mul|mad)_i32_i24\b", l)])
+    w = "1" if SPLIT_ROWS[kernel] else "0"
+    if not dots or high * 2 != len(dots):
+        return "%d mixed-sign four-way dots, %d on the high plane, for a positive count half on each plane" % (len(dots), high)
+    if any(a != w for a, _ in signs):
+        return "weight operand %s where the weights are %s" % ("unsigned" if w == "1" else "signed", "signed" if w == "1" else "unsigned")
+    return "%d 24-bit multiplies of the emulated 16-bit dot left" % left if left else None
+
+
 def mat_check(gen, tool, tmp):
-    """The matrix tiles in each code object of the plain int16 bundle; the number of faults."""
+    """The matrix tiles and the split decode rows in each code object of the plain int16 bundle; the number of faults."""
     mb = os.path.join(gen, "int16.hipfb")
     if not os.path.exists(mb):
         print("SKIP int16.hipfb: not built")
@@ -1044,6 +1074,15 @@ def mat_check(gen, tool, tmp):
             why = mat_finding(body, notes, t, kernel)
             if why or t in MAT_TARGETS:
                 print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products%s, no scratch or spill" % (products, ", at least %d bytes of shared memory" % lds if lds else "")))
+            fails += why is not None
+        if not t.startswith(SPLIT_FAMILIES):
+            continue
+        for kernel in SPLIT_ROWS:
+            has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
+            body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
+            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
+            why = split_finding(body, kernel) or spill_finding(notes, kernel)
+            print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "16-bit twin as byte planes on the mixed-sign four-way dot, no scratch or spill"))
             fails += why is not None
     return fails
 

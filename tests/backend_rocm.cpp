@@ -2236,20 +2236,26 @@ void write_order(Backend& g) {
     }
 }
 
-// By default a gfx12 device's Q4_K 16-bit prompt tile runs on the matrix unit (llmx_q4_k_tile16_mat) with the generic tile's bits, in the cells docs/TESTS.md lists.
-// A device where its row, prompt_tile:6, is not live runs the generic tile in both arms; where it is live the row takes calls.
-void mat_tile(Backend& g) {
+// By default a gfx12 device's Q4_K and Q8_0 16-bit prompt tiles run on the matrix unit (llmx_q4_k_tile16_mat, llmx_q8_0_tile16_mat) with the generic tile's bits, in the cells docs/TESTS.md lists.
+// A device where a type's row, prompt_tile:6 or prompt_tile:8, is not live runs the generic tile in both arms; where it is live the row takes calls.
+struct MatKind {
+    uint32_t type;
+    const char *row, *mat, *tile, *tall;
+};
+void mat_tile(Backend& g, const MatKind& kind) {
     g.generic_kernels(false);
     const std::vector<std::string> live = g.take_kernel_paths().live;
-    const bool mat_live = std::find(live.begin(), live.end(), "prompt_tile:6") != live.end();
-    const uint32_t type = quant::GGML_TYPE_Q4_K;
+    const bool mat_live = std::find(live.begin(), live.end(), kind.row) != live.end();
+    const uint32_t type = kind.type;
+    const size_t qk = type == quant::GGML_TYPE_Q4_K ? 256 : 32;
     const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
-    const auto generic_tile = [&](const std::map<std::string, size_t>& l) { return has(l, "llmx_q4_k_tile16") || has(l, "llmx_q4_k_tile16_tall"); };
+    const auto generic_tile = [&](const std::map<std::string, size_t>& l) { return has(l, kind.tile) || has(l, kind.tall); };
     size_t took = 0, split = 0;
     struct Shape {
         size_t nout, nin;
     };
-    for (const Shape s : {Shape{8192, 2048}, Shape{4096, 2048}, Shape{2048, 4096}, Shape{512, 2048}, Shape{1024, 2304}, Shape{640, 5376}, Shape{1000, 2048}, Shape{77, 256}, Shape{4096, 5120}}) {
+    for (const Shape s : {Shape{8192, 2048}, Shape{4096, 2048}, Shape{2048, 4096}, Shape{512, 2048}, Shape{1024, 2304}, Shape{640, 5376}, Shape{1000, 2048}, Shape{77, 256}, Shape{4096, 5120}, Shape{1000, 2080}}) {
+        if (s.nin % qk) continue;
         const std::vector<uint8_t> w = typed_matrix(type, s.nin, s.nout, uint32_t(s.nin * 7 + s.nout));
         auto wb = g.adopt(w.data(), w.size());
         for (size_t rows : {size_t(8), size_t(16), size_t(17), size_t(33), size_t(63), size_t(64), size_t(65), size_t(127), size_t(449), size_t(512), size_t(1025), size_t(2049)}) {
@@ -2268,19 +2274,19 @@ void mat_tile(Backend& g) {
                     else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
                     const std::map<std::string, size_t> l = rocm_take_launches(g);
                     const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
-                    if (set && took_by.count("prompt_tile:6")) ruled += took_by.at("prompt_tile:6");
+                    if (set && took_by.count(kind.row)) ruled += took_by.at(kind.row);
                     g.generic_kernels(false);
                     return std::make_pair(read(g, *yb, s.nout * rows), l);
                 };
                 const auto [base, gl] = run(false);
                 const auto [got, tl] = run(true);
-                require(!has(gl, "llmx_q4_k_tile16_mat"), cell + ": the generic set never runs the matrix tile");
+                require(!has(gl, kind.mat), cell + ": the generic set never runs the matrix tile");
                 require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
                 if (mat_live && generic_tile(gl)) {
-                    require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile in place of the generic tile");
+                    require(has(tl, kind.mat) && !generic_tile(tl), cell + ": the default takes the matrix tile in place of the generic tile");
                     took += ruled;
                     split += has(tl, "llmx_tile_reduce");
-                } else require(!has(tl, "llmx_q4_k_tile16_mat"), cell + ": a call the generic tile does not run, or a device without the kernel, never runs the matrix tile");
+                } else require(!has(tl, kind.mat), cell + ": a call the generic tile does not run, or a device without the kernel, never runs the matrix tile");
             }
         }
     }
@@ -2302,7 +2308,7 @@ void mat_tile(Backend& g) {
                 g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::f16);
                 const std::map<std::string, size_t> l = rocm_take_launches(g);
                 const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
-                if (set && took_by.count("prompt_tile:6")) ruled += took_by.at("prompt_tile:6");
+                if (set && took_by.count(kind.row)) ruled += took_by.at(kind.row);
                 g.generic_kernels(false);
                 std::vector<float> all = read(g, *yb[0], nouts[0] * rows);
                 for (int i : {1, 2}) {
@@ -2315,14 +2321,22 @@ void mat_tile(Backend& g) {
             const auto [got, tl] = run(true);
             require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
             if (mat_live && generic_tile(gl)) {
-                require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile for a group");
+                require(has(tl, kind.mat) && !generic_tile(tl), cell + ": the default takes the matrix tile for a group");
                 took += ruled;
                 split += has(tl, "llmx_tile_reduce");
             }
         }
     }
-    if (mat_live) require(took > 0 && split > 0, "the matrix tile's row, prompt_tile:6, took whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
-    std::cout << "mat_tile: " << took << " matrix-tile calls, " << split << " split\n";
+    if (mat_live) require(took > 0 && split > 0, std::string("the matrix tile's row, ") + kind.row + ", took whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
+    std::cout << "mat_tile " << kind.mat << ": " << took << " matrix-tile calls, " << split << " split\n";
+}
+void mat_tile(Backend& g) {
+    g.generic_kernels(false);
+    const std::vector<std::string> live = g.take_kernel_paths().live;
+    const auto is_live = [&](const char* row) { return std::find(live.begin(), live.end(), row) != live.end(); };
+    require(is_live("prompt_tile:6") == is_live("prompt_tile:8"), "a device whose matrix unit takes Q4_K's 16-bit prompt tile takes Q8_0's");
+    mat_tile(g, {quant::GGML_TYPE_Q4_K, "prompt_tile:6", "llmx_q4_k_tile16_mat", "llmx_q4_k_tile16", "llmx_q4_k_tile16_tall"});
+    mat_tile(g, {quant::GGML_TYPE_Q8_0, "prompt_tile:8", "llmx_q8_0_tile16_mat", "llmx_q8_0_tile16", "llmx_q8_0_tile16_tall"});
 }
 
 // By default a gfx12 device's routed Q4_K groups of a prompt at 16-bit activations run on the matrix unit (llmx_q4_k_routed_tile16_mat) with the generic builds' bits, in the cells docs/TESTS.md lists.

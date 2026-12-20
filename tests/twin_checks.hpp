@@ -99,6 +99,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, I8, LT8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 6, {c(Q4K, A, A, 2048, 2048, 8192), c(Q4K, A, A, 16, 256, 64), c(Q4K, A, A, 1, 256, 64, 3)}, {c(Q4K, A, A, 2048, 2048, 8192, 1, I8), c(Q8, A, A, 2048, 2048, 8192)}, "llmx_q4_k_tile16_mat", ""},
         {Op::prompt_tile, 7, {c(Q8, A, A, 64, 256, 128, 1, I8, CQ8), c(Q8, A, A, 512, 2048, 2048, 2, I8, CQ8)}, {c(Q8, A, A, 63, 256, 128, 1, I8, CQ8), c(Q8, A, A, 64, 224, 128, 1, I8, CQ8), c(Q8, A, A, 64, 256, 127, 1, I8, CQ8), c(Q8, A, A, 64, 256, 128, 1, I8)}, "llmx_q8_0_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 8, {c(Q8, A, A, 2048, 2048, 8192), c(Q8, A, A, 16, 32, 64), c(Q8, A, A, 1, 32, 64, 3)}, {c(Q8, A, A, 2048, 2048, 8192, 1, I8), c(Q4K, A, A, 2048, 2048, 8192, 1, I8)}, "llmx_q8_0_tile16_mat", ""},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 4096, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
         {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
         {Op::repack, 2, {c(Q8, A, A, 128, 256, 1, 1, I8, CQ8), c(Q8, A, A, 2048, 2048, 1, 1, I8, CQ8)}, {c(Q8, A, A, 64, 256, 1, 1, I8, CQ8), c(Q8, A, A, 192, 256, 1, 1, I8, CQ8), c(Q8, A, A, 128, 224, 1, 1, I8, CQ8), c(Q8, A, A, 128, 256, 1, 1, 0, CQ8)}, "", ""},
@@ -1023,6 +1024,8 @@ inline void twin_products(Backend& g, const DeviceCaps& caps, Dtype dt, const La
                 if (meets({base[0], base[1], m * 128 - 28, ms * 128 - 28})) shapes.push_back({base[0], base[1], m * 128 - 28, ms * 128 - 28});
     }
     bool tall_met = false;
+    // The tall build is a generic one: where a matrix-unit tile takes the call (gfx12) it keeps the 64-output grid, so this check runs on the generic kernels.
+    g.generic_kernels(true);
     for (const std::array<size_t, 4>& shape : shapes) {
         const size_t tw = shape[0], tr = shape[1], tn = shape[2], slice = shape[3];
         if (kper_of(tn, tw, tr) != kper_of(slice, tw, tr)) continue;
@@ -1048,6 +1051,7 @@ inline void twin_products(Backend& g, const DeviceCaps& caps, Dtype dt, const La
         }
         require(same, form + ": the tall tile's outputs are the 64-output tile's bits, at the matrix's start and at its end inside a partial tile");
     }
+    g.generic_kernels(false);
     require(tall_met, form + ": a shape of one inner split sets the tall tile against the 64-output tile on this device");
     // The twin's layout: a prompt's rows block-major, padded to an odd multiple of 4 rows, give the bits of the same rows laid row after row, which a call of more regions than the layout holds takes.
     // Row counts either side of each padding step (4, 12, 20) and of a 64-row tile, final tiles cut short, the tall build at 261 and 520 rows, and runs of both kernels side by side, a prompt's region after a row kernel's.

@@ -2905,7 +2905,7 @@ The Windows code object is not read.
 **Kernel, in the model.** `bench --model --p 2048 --n 8 --profile`, Qwen3-8B Q8_0 at f16, one R9700 under Windows, two rotated rounds: the tile's device time falls from 2222 and 2244 ms (`llmx_q8_0_tile16_tall`) to 735 and 736 ms, 3.0x, and the pass from 2503 and 2531 to 1041 and 1042 ms.
 Counted from the model's 6.95 billion weights of its 36 layers, the matrix tile reaches about 39 T ops/s at 2048 rows, near the Q4_K tile's 42; `llmx_attention_tile` (273 ms, 26% of the pass) is the next cost.
 
-**Model.** Qwen3-8B Q8_0, Qwen3-0.6B Q8_0 and Qwen4-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0700 as `rocm:0`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480` on 1963-, 2005- and 16080-token prompts, the median of three rotated rounds, tok/s, prompt / decode: main 020d2ccf2; this change; and a layout control, the change without its plan row, so it runs main's kernels from the change's code layout.
+**Model.** Qwen3-8B Q8_0, Qwen3-0.6B Q8_0 and Qwen3.6-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0700 as `rocm:0`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480` on 1963-, 2005- and 16080-token prompts, the median of three rotated rounds, tok/s, prompt / decode: main 020d2ccf2; this change; and a layout control, the change without its plan row, so it runs main's kernels from the change's code layout.
 Each run's monitor saw other processes take at most 0.2% of the machine's CPU; the box's driver gives no GPU counters, so other GPU work is not known.
 
 | cell | main | Q8_0 matrix tile | layout control |
@@ -2913,7 +2913,7 @@ Each run's monitor saw other processes take at most 0.2% of the machine's CPU; t
 | Qwen3-8B Q8_0, 1963 tokens | 806.3 / 65.79 | 1966.7 / 65.75 | 805.8 / 65.76 |
 | Qwen3-8B Q8_0, 16080 tokens | 502.1 / 52.87 | 778.3 / 52.98 | 502.2 / 52.90 |
 | Qwen3-0.6B Q8_0, 1963 tokens | 7926.6 / 417.80 | 13373.8 / 418.83 | 7965.4 / 417.52 |
-| Qwen4-35B-A3B Q4_K_M, 2005 tokens | 2966.7 / 154.31 | 2966.6 / 154.55 | 2964.3 / 154.06 |
+| Qwen3.6-35B-A3B Q4_K_M, 2005 tokens | 2966.7 / 154.31 | 2966.6 / 154.55 | 2964.3 / 154.06 |
 
 Qwen3-8B's prompts read 144% faster at 1963 tokens and 55% faster at 16080, where attention takes a larger share, and Qwen3-0.6B's 69% faster; decode, which reads no tile, and the A3B, which runs no Q8_0 tile, are level, and the control is within 0.5% of main in every cell.
 The 128 greedy tokens after the 1963- and 16080-token prompts of both Qwen3 models and after the A3B's 2005-token prompt are equal in main and the change.
@@ -2993,7 +2993,7 @@ Each run's monitor saw other processes take no CPU.
 **Compiled code** (gfx1200 and gfx1201, ROCm 7.2.1 `hipcc` on Linux at the production flags, read): the kernel keeps 130 VGPRs, no spill and no scratch, with 42 SGPRs against 40, and its three block loops keep 317, 391 and 394 instructions with 16 `v_wmma_i32_16x16x16_iu8` and 212, 244 and 246 other vector instructions; only the prologue, which maps the workgroup to its tiles, differs, and `tests/data/rocm_rows.tsv` records the kernel's size on gfx1201 as 1477 in place of 1396.
 `llmx_q4_k_routed_tile16_mat` is unchanged: a routed group is one expert's entries, read once a group in either order.
 
-**Model.** Qwen3-8B Q4_K_M and Qwen4-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480`, three rotated rounds against main efcee9371 and a layout control, the same edit with the band as wide as the grid; prompt tok/s at the median, decode tok/s.
+**Model.** Qwen3-8B Q4_K_M and Qwen3.6-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480`, three rotated rounds against main efcee9371 and a layout control, the same edit with the band as wide as the grid; prompt tok/s at the median, decode tok/s.
 
 | model, prompt | base | band 8 | control |
 |---|---|---|---|

@@ -123,40 +123,41 @@ inline std::vector<float> run_views(Backend& g, const std::vector<float>& q, con
     return read(g, *ob, rows * qw);
 }
 
-// Heads 128 and 256 wide, 40 rows (a full tile and a part one) after histories across the tile's key steps and the cache's blocks.
-// Four heads over two KV heads, so two query heads read each KV head.
+// Heads 128 and 256 wide, 40, 45 and 63 rows, whose part tile ends in a lane group's first, second or fourth row on a 64-thread tile, after histories across the tile's key steps and the cache's blocks.
+// Four heads over two KV heads, so two query heads read each KV head; heads 128 wide also after 4133 tokens.
 inline void check(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h") {
     const int n_head = 4;
-    const size_t rows = 40;
     for (const int dim : {128, 256})
-        for (const size_t hist : {size_t(0), size_t(37), size_t(300)}) {
-            const size_t n = hist + rows, kvw = 2 * (size_t)dim;
-            std::vector<float> k = row_classes::values(n * kvw, 61), v = row_classes::values(n * kvw, 62);
-            for (float& x : k) x = f16_to_f32(f32_to_f16(x));
-            for (float& x : v) x = f16_to_f32(f32_to_f16(x));
-            // Subnormal halves of both signs and negative zeros among the keys and values, which the halves' widening must keep.
-            for (size_t i = 0; i < k.size(); i += 97) k[i] = v[i] = (i & 1 ? -1.0f : 1.0f) * f16_to_f32((uint16_t)(1 + i % 1023));
-            for (size_t i = 5; i < k.size(); i += 89) k[i] = v[i] = -0.0f;
-            const std::vector<float> q = row_classes::values(rows * n_head * dim, 63, 4.0f);
-            const std::string at = std::to_string(dim) + " wide after " + std::to_string(hist) + " tokens";
-            // Where `halves`, the f16 cache takes the tile that stages halves, and an f32 cache of the same values the f32 staging, with the same bits.
-            const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = !halves ? plain : dim == 256 ? halves256 : plain + "_h";
-            launches(g);
-            const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false);
-            require(launches(g).count(build) == 1, "a prompt of heads " + at + " takes " + build);
-            const std::vector<float> wide = run(g, q, k, v, hist, rows, n_head, 2, dim, false, KVType::f32);
-            require(launches(g).count(plain) == 1, "a prompt of heads " + at + " over an f32 cache takes " + plain);
-            require(std::memcmp(wide.data(), got.data(), got.size() * 4) == 0, "the tile of heads " + at + " has the same bits over an f16 cache and an f32 cache of its values");
-            const std::vector<float> want = host(q, k, v, hist, rows, n_head, 2, dim);
-            double worst = 0.0, top = 0.0;
-            for (float x : v) top = std::max(top, (double)std::fabs(x));
-            for (size_t i = 0; i < got.size(); ++i) worst = std::max(worst, std::fabs((double)got[i] - want[i]) / (top * 1e-5));
-            char what[200];
-            std::snprintf(what, sizeof(what), "the tile of heads %s is within 1e-5 of the values' largest magnitude of a double softmax, worst %.3f of it", at.c_str(), worst);
-            require(worst <= 1.0, what);
-            require(std::memcmp(run(g, q, k, v, hist, rows, n_head, 2, dim, true).data(), got.data(), got.size() * 4) == 0,
-                    "every row of a tile of heads " + at + " alone is its row in the prompt, bit for bit");
-        }
+        for (const size_t rows : {size_t(40), size_t(45), size_t(63)})
+            for (const size_t hist : {size_t(0), size_t(37), size_t(300), size_t(4133)}) {
+                if (hist == 4133 && dim != 128) continue;
+                const size_t n = hist + rows, kvw = 2 * (size_t)dim;
+                std::vector<float> k = row_classes::values(n * kvw, 61), v = row_classes::values(n * kvw, 62);
+                for (float& x : k) x = f16_to_f32(f32_to_f16(x));
+                for (float& x : v) x = f16_to_f32(f32_to_f16(x));
+                // Subnormal halves of both signs and negative zeros among the keys and values, which the halves' widening must keep.
+                for (size_t i = 0; i < k.size(); i += 97) k[i] = v[i] = (i & 1 ? -1.0f : 1.0f) * f16_to_f32((uint16_t)(1 + i % 1023));
+                for (size_t i = 5; i < k.size(); i += 89) k[i] = v[i] = -0.0f;
+                const std::vector<float> q = row_classes::values(rows * n_head * dim, 63, 4.0f);
+                const std::string at = std::to_string(dim) + " wide, " + std::to_string(rows) + " rows after " + std::to_string(hist) + " tokens";
+                // Where `halves`, the f16 cache takes the tile that stages halves, and an f32 cache of the same values the f32 staging, with the same bits.
+                const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = !halves ? plain : dim == 256 ? halves256 : plain + "_h";
+                launches(g);
+                const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false);
+                require(launches(g).count(build) == 1, "a prompt of heads " + at + " takes " + build);
+                const std::vector<float> wide = run(g, q, k, v, hist, rows, n_head, 2, dim, false, KVType::f32);
+                require(launches(g).count(plain) == 1, "a prompt of heads " + at + " over an f32 cache takes " + plain);
+                require(std::memcmp(wide.data(), got.data(), got.size() * 4) == 0, "the tile of heads " + at + " has the same bits over an f16 cache and an f32 cache of its values");
+                const std::vector<float> want = host(q, k, v, hist, rows, n_head, 2, dim);
+                double worst = 0.0, top = 0.0;
+                for (float x : v) top = std::max(top, (double)std::fabs(x));
+                for (size_t i = 0; i < got.size(); ++i) worst = std::max(worst, std::fabs((double)got[i] - want[i]) / (top * 1e-5));
+                char what[200];
+                std::snprintf(what, sizeof(what), "the tile of heads %s is within 1e-5 of the values' largest magnitude of a double softmax, worst %.3f of it", at.c_str(), worst);
+                require(worst <= 1.0, what);
+                require(std::memcmp(run(g, q, k, v, hist, rows, n_head, 2, dim, true).data(), got.data(), got.size() * 4) == 0,
+                        "every row of a tile of heads " + at + " alone is its row in the prompt, bit for bit");
+            }
 }
 
 // Non-causal attention of heads 64 wide, a vision encoder's: 40 rows and 1297 rows, alone and after 37 tokens, take llmx_attention_tile64 over an f16 cache and an f32 cache.

@@ -4825,8 +4825,8 @@ void scratch_reserved(const std::string& file, int index) {
     require(scratch_growth::held(infer::gguf_weights(m), make, name, used, false, why), file + ": " + why);
 }
 
-// Whether the device's f16 cache takes the prompt tiles that stage halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile_h).
-bool tile_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
+// Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile256_h); every target builds the 128-wide one.
+bool tile256_stages_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
 
 // The gfx906 assembly tile's module (rocm/sets/gfx906/attention_tile256_gfx906.s), null in a build without it, as the backend takes it.
 #if defined(LLMX_ROCM_SET_MODULE)
@@ -4837,8 +4837,9 @@ constexpr bool tile_built = true;
 constexpr const unsigned char* tile_module = nullptr;
 constexpr bool tile_built = false;
 #endif
-// The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin.
+// The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin, and the f32 staging on a 32-lane device.
 std::string tile256_halves(Backend& g) {
+    if (!tile256_stages_halves(g)) return "llmx_attention_tile256";
     const bool hand = tile_built && g.identity().find(" gfx906") != std::string::npos;
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
 }
@@ -5249,7 +5250,7 @@ void sparse_dense_route(Backend& g) {
                 if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
                 if (name.rfind("llmx_sparse_attention_vec", 0) == 0) vec += n;
             }
-            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + ran.count(head_dim == 256 ? (tile_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : "llmx_attention_tile") == 1,
+            require(tile == 1 && ran.count(head_dim == 256 ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile_h") + (head_dim == 256 ? ran.count(tile256_stages_halves(g) ? "llmx_attention_tile256_h" : "llmx_attention_tile256") : 0) == 1,
                     at + "the rows under the dense limit run one launch of the f16 causal tile");
             require((taken_all == rows) == (vec == 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
             g.sparse_attention({qb.get(), 0}, 0, views.data(), views.size(), {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, head_dim, 1, 1, 0);
@@ -10165,8 +10166,8 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "tiles") {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
-            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+            attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
@@ -10194,8 +10195,8 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             fused_norm_rope_kv_aux(*g);
             gated_sparse_attention_bits(*g);
-            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+            attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
             dspine_checks::window(*g, *c, rocm_take_launches, require);
             dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
@@ -10367,8 +10368,8 @@ int main(int argc, char** argv) {
         attention_chunks(*g);
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);
-        attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+        attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
+        attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
         tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);

@@ -53,7 +53,7 @@ inline KernelId kv_variant(KernelId f32, KernelId k16, const VulkanKVStorage& s)
 // The per-row attention build of 128- or 256-wide heads taken `hg` a workgroup, for a storage's K and V types.
 inline KernelId vec_attention_kernel(int head_dim, uint32_t hg, const VulkanKVStorage& s);
 // The per-row sparse attention build of 256-wide heads taken `hg` a workgroup, for a storage's K and V types.
-inline KernelId sparse_attention_kernel(uint32_t hg, const VulkanKVStorage& s);
+inline KernelId sparse_attention_kernel(uint32_t hg, const VulkanKVStorage& s, bool has_first = false);
 
 // 64 tokens per KV block, half the CPU's: the attention workgroup reads a block per iteration, and a smaller block wastes less tail per sequence.
 const size_t kVkBlockTokens = 64;

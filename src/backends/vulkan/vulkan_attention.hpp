@@ -419,25 +419,42 @@ inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KV
     u32(storage.v_buffer(layer)->size() / kv_elem_bytes(storage.v_type()));
     // The plan's sparse_vec rows group the query heads sharing a KV head where those workgroups give every compute unit one, the grouping the call's columns; fewer, and --kernels generic, keep one head a workgroup.
     const size_t group = size_t(n_head / n_head_kv);
-    uint32_t hg = head_dim != 256 ? 1u : group % 4 == 0 ? 4u : group % 3 == 0 ? 3u : group % 2 == 0 ? 2u : 1u;
-    if (size_mul(table.rows, size_t(n_head)) / hg < size_t(dev_->caps.compute_units)) hg = 1;
-    const gpu_plan::RuleId grouped = took(gpu_plan::Op::sparse_vec, kSparseVecRows, {{side_type(storage.k_type()), side_type(storage.v_type()), kAnyT}, table.rows, (unsigned long long)head_dim, (unsigned long long)id_stride << shift, hg});
-    if (!grouped) hg = 1;
-    const size_t pairs = size_mul(table.rows, size_t(n_head)) / hg;
-    const size_t gx = std::min(pairs, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
-    const size_t gy = blocks_for(pairs, gx);
-    if (gy > dev_->props.limits.maxComputeWorkGroupCount[1])
-        throw std::runtime_error("vulkan: sparse attention exceeds the workgroup count limit");
-    const KernelId kernel = head_dim == 256 ? sparse_attention_kernel(hg, storage)
-                          : head_dim == 128 ? kv_variant(K_SPARSE_ATTENTION_VEC, K_SPARSE_ATTENTION_VEC_K16, storage)
-                                           : kv_variant(K_SPARSE_ATTENTION, K_SPARSE_ATTENTION_K16, storage);
-    struct { uint32_t rows, heads, kv_heads, dim, bt; float scale; uint32_t splits, chunk, quant, max_parts, hg, stride, id_shift, id_groups; }
-        pc{u32(table.rows), uint32_t(n_head), uint32_t(n_head_kv), uint32_t(head_dim), u32(kVkBlockTokens),
-           1.0f / std::sqrt(float(head_dim)), 1, 1, 0, 1, hg, u32(id_stride), shift, u32(groups)};
-    const Ruled ruled(*this, grouped ? grouped : rule_);
-    dispatch(kernel, {bind(query), bind(out), bind(CSlice{storage.k_buffer(layer).get(), 0}),
-                      bind(CSlice{storage.v_buffer(layer).get(), 0}), args(table.words.data(), table.words.size() * sizeof(uint32_t)),
-                      bind(out), bind(out), bind(ids)}, &pc, sizeof(pc), u32(gx), u32(gy));
+    auto run_subset = [&](const ViewTable& sub, bool has_first) {
+        uint32_t hg = head_dim != 256 ? 1u : group % 4 == 0 ? 4u : group % 3 == 0 ? 3u : group % 2 == 0 ? 2u : 1u;
+        if (size_mul(sub.rows, size_t(n_head)) / hg < size_t(dev_->caps.compute_units)) hg = 1;
+        const gpu_plan::RuleId grouped = took(gpu_plan::Op::sparse_vec, kSparseVecRows, {{side_type(storage.k_type()), side_type(storage.v_type()), kAnyT}, sub.rows, (unsigned long long)head_dim, (unsigned long long)id_stride << shift, hg});
+        if (!grouped) hg = 1;
+        const size_t pairs = size_mul(sub.rows, size_t(n_head)) / hg;
+        const size_t gx = std::min(pairs, size_t(dev_->props.limits.maxComputeWorkGroupCount[0]));
+        const size_t gy = blocks_for(pairs, gx);
+        if (gy > dev_->props.limits.maxComputeWorkGroupCount[1])
+            throw std::runtime_error("vulkan: sparse attention exceeds the workgroup count limit");
+        const KernelId kernel = head_dim == 256 ? sparse_attention_kernel(hg, storage, has_first)
+                              : head_dim == 128 ? (has_first ? kv_variant(K_SPARSE_ATTENTION_VEC_FIRST, K_SPARSE_ATTENTION_VEC_K16_FIRST, storage)
+                                                             : kv_variant(K_SPARSE_ATTENTION_VEC, K_SPARSE_ATTENTION_VEC_K16, storage))
+                                               : (has_first ? kv_variant(K_SPARSE_ATTENTION_FIRST, K_SPARSE_ATTENTION_K16_FIRST, storage)
+                                                            : kv_variant(K_SPARSE_ATTENTION, K_SPARSE_ATTENTION_K16, storage));
+        struct { uint32_t rows, heads, kv_heads, dim, bt; float scale; uint32_t splits, chunk, quant, max_parts, hg, stride, id_shift, id_groups; }
+            pc{u32(sub.rows), uint32_t(n_head), uint32_t(n_head_kv), uint32_t(head_dim), u32(kVkBlockTokens),
+               1.0f / std::sqrt(float(head_dim)), 1, 1, 0, 1, hg, u32(id_stride), shift, u32(groups)};
+        const Ruled ruled(*this, grouped ? grouped : rule_);
+        dispatch(kernel, {bind(query), bind(out), bind(CSlice{storage.k_buffer(layer).get(), 0}),
+                          bind(CSlice{storage.v_buffer(layer).get(), 0}), args(sub.words.data(), sub.words.size() * sizeof(uint32_t)),
+                          bind(out), bind(out), bind(ids)}, &pc, sizeof(pc), u32(gx), u32(gy));
+    };
+    // Views with first == 0 stay on the plain sparse builds; views with first != 0 take the LLMX_SPARSE_FIRST builds.
+    bool any_plain = false, any_first = false;
+    for (const Placed& pv : placed) (pv.view->first ? any_first : any_plain) = true;
+    if (!any_first) {
+        run_subset(table, false);
+    } else if (!any_plain) {
+        run_subset(table, true);
+    } else {
+        std::vector<Placed> plain, firsts;
+        for (const Placed& pv : placed) (pv.view->first ? firsts : plain).push_back(pv);
+        run_subset(view_table(layer, plain, false), false);
+        run_subset(view_table(layer, firsts, false), true);
+    }
 }
 
 inline void VulkanBackend::select_kv(CSlice query, size_t layer, const KVView* views, size_t n_views, Slice ids,
@@ -605,13 +622,15 @@ inline void VulkanBackend::indexer_scores(Slice out, CSlice q, size_t layer, con
     const VkDescriptorBufferInfo tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
     // Rows of a view in runs of 16 share each decoded key in the tile shader (shaders/indexer_scores_tile.comp), taken where its work fills the device; rows a view each, as decode's, keep a workgroup a row.
     constexpr size_t tile_bytes = (32 + 16) * 132 * sizeof(float) + 16 * 32 * sizeof(uint32_t);   // the tile shader's ks, qs and seen
+    bool any_first = false;
+    for (size_t vi = 0; vi < n_views && views; ++vi) any_first = any_first || views[vi].first != 0;
     const bool fills = rows >= size_mul(n_views, 4) && tile_fills_twice(dev_->caps, tile_bytes, 16, 32, rows, n);
     if (const gpu_plan::RuleId rule = took(gpu_plan::Op::index_scores, kIndexRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, 1, 1, fills ? gpu_plan::kFills : 0u})) {
         if (groups(n, 32) > dev_->props.limits.maxComputeWorkGroupCount[0]) throw std::runtime_error("vulkan: index scores of more positions than a dispatch holds");
         const Ruled ruled(*this, rule);
-        return dispatch(K_INDEXER_SCORES_TILE, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc), groups(n, 32), u32((rows + 15) / 16));
+        return dispatch(any_first ? K_INDEXER_SCORES_TILE_FIRST : K_INDEXER_SCORES_TILE, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc), groups(n, 32), u32((rows + 15) / 16));
     }
-    dispatch(K_INDEXER_SCORES, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc),
+    dispatch(any_first ? K_INDEXER_SCORES_FIRST : K_INDEXER_SCORES, {bind(out), bind(q), pooled.aux, tab, bind(w), bn ? bind(blocks) : bind(w)}, &pc, sizeof(pc),
              std::min<uint32_t>(groups(n, std::max<size_t>(1, 256 / heads)), 65535), u32(rows));
 }
 
@@ -781,7 +800,7 @@ inline VulkanBackend::ViewTable VulkanBackend::view_table(size_t layer, const st
         t.words.push_back(u32(view.nq));
         t.words.push_back(u32(view.length));
         t.words.push_back(u32(blocks.size()));
-        t.words.push_back(u32(used));
+        t.words.push_back(u32(view.first));
         for (size_t b = 0; b < used; ++b) blocks.push_back((uint32_t)view.blocks[b]);
         local = size_add(local, view.nq);
     }
@@ -823,7 +842,15 @@ inline KernelId vec_attention_kernel(int head_dim, uint32_t hg, const VulkanKVSt
     }
 }
 
-inline KernelId sparse_attention_kernel(uint32_t hg, const VulkanKVStorage& s) {
+inline KernelId sparse_attention_kernel(uint32_t hg, const VulkanKVStorage& s, bool has_first) {
+    if (has_first) {
+        switch (hg) {
+        case 2: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_G2_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G2_FIRST, s);
+        case 3: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_G3_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G3_FIRST, s);
+        case 4: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_G4_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G4_FIRST, s);
+        default: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_FIRST, s);
+        }
+    }
     switch (hg) {
     case 2: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, s);
     case 3: return kv_variant(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, s);

@@ -111,6 +111,11 @@ void main() {
     barrier();
     #ifdef LLMX_SPARSE
     uint visible = view_hist(v) + b + 1u;
+#ifdef LLMX_SPARSE_FIRST
+    uint first_pos = view_first(v);
+    // visible - 1 is this row's own position, always held in view.blocks even when first_pos >= visible.
+    uint fallback = first_pos < visible ? first_pos : visible - 1u;
+#endif
     uint start = 0u, end = p.selected_stride << p.id_shift;
     uint sb = slot_base(view_row0(v) + b, kvh);
 #elif defined(LLMX_WINDOW)
@@ -192,11 +197,19 @@ void main() {
     // A selection's tokens sit anywhere in the history, so each stream takes four at a time, their ids and rows all loaded before the first is absorbed; the order is unchanged.
     for (; t + 3u * streams < end; t += 4u * streams) {
         uint sel[4], at[4];
+#ifdef LLMX_SPARSE_FIRST
+        [[unroll]] for (uint u = 0u; u < 4u; ++u) sel[u] = slot_token(sb, t + u * streams, visible, first_pos);
+        [[unroll]] for (uint u = 0u; u < 4u; ++u) {
+            uint x = sel[u] < visible ? sel[u] : fallback;
+            at[u] = view_block(v, x / p.bt) * bf + (kvh * p.bt + x % p.bt) * p.dim + d0;
+        }
+#else
         [[unroll]] for (uint u = 0u; u < 4u; ++u) sel[u] = slot_token(sb, t + u * streams, visible);
         [[unroll]] for (uint u = 0u; u < 4u; ++u) {
             uint x = sel[u] < visible ? sel[u] : 0u;
             at[u] = view_block(v, x / p.bt) * bf + (kvh * p.bt + x % p.bt) * p.dim + d0;
         }
+#endif
         float kq[4][8], vq[4][8];
         [[unroll]] for (uint u = 0u; u < 4u; ++u) { k_load8(at[u], kq[u]); v_load8(at[u], vq[u]); }
         [[unroll]] for (uint u = 0u; u < 4u; ++u)
@@ -208,10 +221,17 @@ void main() {
         uint t1 = t + streams;
 #ifdef LLMX_SPARSE
         // A selection slot past the row's visible tokens holds no token and is passed over, as in the single loop below.
+#ifdef LLMX_SPARSE_FIRST
+        uint s0 = slot_token(sb, t, visible, first_pos), s1 = slot_token(sb, t1, visible, first_pos);
+        bool u0 = s0 < visible, u1 = s1 < visible;
+        s0 = u0 ? s0 : fallback;
+        s1 = u1 ? s1 : fallback;
+#else
         uint s0 = slot_token(sb, t, visible), s1 = slot_token(sb, t1, visible);
         bool u0 = s0 < visible, u1 = s1 < visible;
         s0 = u0 ? s0 : 0u;
         s1 = u1 ? s1 : 0u;
+#endif
         uint b0 = view_block(v, s0 / p.bt) * bf + (kvh * p.bt + s0 % p.bt) * p.dim + d0;
         uint b1 = view_block(v, s1 / p.bt) * bf + (kvh * p.bt + s1 % p.bt) * p.dim + d0;
 #else
@@ -235,7 +255,11 @@ void main() {
     // The one-head build takes one token at a time: its short histories gain nothing from the pair, and its registers stay those of a single token.
     for (; t < end; t += streams) {
         #ifdef LLMX_SPARSE
+#ifdef LLMX_SPARSE_FIRST
+        uint token = slot_token(sb, t, visible, first_pos);
+#else
         uint token = slot_token(sb, t, visible);
+#endif
         if (token >= visible) continue;
         uint b0 = view_block(v, token / p.bt) * bf + (kvh * p.bt + token % p.bt) * p.dim + d0;
 #else

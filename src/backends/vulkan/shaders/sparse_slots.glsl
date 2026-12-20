@@ -4,7 +4,16 @@ uint slot_base(uint row, uint kvh) {
     return (row * p.id_groups + kvh / (p.n_head_kv / p.id_groups)) * p.selected_stride;
 }
 // An id past the visible blocks, padding included, names none before the shift, which would wrap it into the history.
+#ifdef LLMX_SPARSE_FIRST
+uint slot_token(uint base, uint t, uint visible, uint first_pos) {
+    uint id = ids[base + (t >> p.id_shift)];
+    if (id > (visible >> p.id_shift)) return visible;
+    uint tok = (id << p.id_shift) + (t & ((1u << p.id_shift) - 1u));
+    return tok < first_pos ? visible : tok;
+}
+#else
 uint slot_token(uint base, uint t, uint visible) {
     uint id = ids[base + (t >> p.id_shift)];
     return id > (visible >> p.id_shift) ? visible : (id << p.id_shift) + (t & ((1u << p.id_shift) - 1u));
 }
+#endif

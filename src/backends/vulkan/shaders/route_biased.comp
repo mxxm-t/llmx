@@ -33,7 +33,11 @@ void main() {
     for (uint e = t; e < n; e += LANES) {
         float v = scores[r * n + e];
         float s = p.sigmoid != 0u ? 1.0 / (1.0 + exp(-v)) : sqrt(v > 20.0 ? v : log1p_of(exp(v)));
+#ifdef LLMX_LOGIT_BIAS
+        precise float b = p.has_bias != 0u ? v + bias[r * p.bias_stride + e] : s;
+#else
         precise float b = p.has_bias != 0u ? s + bias[r * p.bias_stride + e] : s;
+#endif
         s_of[e] = s;
         b_in[e] = b;
         if (isnan(b) || isinf(b)) all_finite = 0u;

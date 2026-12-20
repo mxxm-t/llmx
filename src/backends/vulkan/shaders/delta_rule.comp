@@ -5,7 +5,11 @@
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
+#ifdef LLMX_PRODUCT
+layout(push_constant) uniform P { uint C; uint k_heads; uint v_heads; uint k_dim; uint v_dim; uint slot; uint blocks; float scale; float eps; uint steps; float decay_floor; } p;
+#else
 layout(push_constant) uniform P { uint C; uint k_heads; uint v_heads; uint k_dim; uint v_dim; uint slot; uint blocks; float scale; float eps; } p;
+#endif
 layout(set = 0, binding = 0) writeonly buffer O { float o[]; };
 layout(set = 0, binding = 1) readonly buffer U { float u[]; };
 layout(set = 0, binding = 2) readonly buffer AL { float alpha[]; };
@@ -64,6 +68,101 @@ void main() {
     bool is_k = (g & 1u) != 0u;
     precise float m = 0.0;
     bool have_m = false;
+#ifdef LLMX_PRODUCT
+    uint total = nq * p.steps;
+    for (uint t0 = 0u; t0 < total; t0 += TB) {
+        uint n = min(TB, total - t0);
+        if (tok < n) {
+            uint st_idx = t0 + tok;
+            uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
+            // Only the last substep of each token reads qn; intermediate substeps skip staging q.
+            if (is_k || sub + 1u == p.steps) {
+                uint in0 = (row0 + tr) * p.C + (is_k ? (1u + sub) * qk : 0u) + kh * p.k_dim;
+                float x[ROWS];
+                precise float ss = 0.0;
+                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                    uint i = part + 8u * ii;
+                    x[ii] = i < p.k_dim ? u[in0 + i] : 0.0;
+                    ss = fma(x[ii], x[ii], ss);
+                }
+                precise float inv = 1.0 / sqrt(lanes8(ss) + p.eps);
+                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                    precise float nv = x[ii] * inv;
+                    if (is_k) kn[tok][part + 8u * ii] = nv;
+                    else qn[tok][part + 8u * ii] = nv * p.scale;
+                }
+            }
+        }
+        if (lid < n) {
+            uint st_idx = t0 + lid;
+            uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps, r = row0 + tr;
+            float bj = bb[(r * p.steps + sub) * p.v_heads + j];
+            betas[lid] = 1.0 / (1.0 + exp(-bj));
+            if (sub == 0u) {
+                precise float xg = alpha[r * p.v_heads + j] + dt_bias[j];
+                precise float sp = xg > 20.0 ? xg : log1p_of(exp(xg));
+                precise float lg = a[j] * sp;
+                // Match CPU std::max(lg, decay_floor) so a NaN exponent stays NaN.
+                precise float cl = lg < p.decay_floor ? p.decay_floor : lg;
+                precise float decay = exp(cl);
+                decays[lid] = decay < 1.17549435e-38 ? 0.0 : decay;
+            } else {
+                decays[lid] = 1.0;
+            }
+        }
+        for (uint idx = lid; idx < n * 32u; idx += 256u) {
+            uint t = idx >> 5u, cc = blk * 32u + (idx & 31u);
+            uint st_idx = t0 + t;
+            uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
+            vs[t][idx & 31u] = cc < p.v_dim ? u[(row0 + tr) * p.C + (1u + p.steps) * qk + (sub * p.v_heads + j) * p.v_dim + cc] : 0.0;
+        }
+        barrier();
+        if (t0 == 0u)
+            [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                uint i = part + 8u * ii;
+                s[ii] = col && i < p.k_dim && !fresh ? st[src + i * p.v_dim] : 0.0;
+            }
+        if (col) {
+            if (!have_m) {
+                precise float mp = 0.0;
+                float decay = decays[0];
+                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                    s[ii] = s[ii] * decay;
+                    mp = fma(s[ii], kn[0][part + 8u * ii], mp);
+                }
+                m = lanes8(mp);
+                have_m = true;
+            }
+            for (uint t = 0u; t < n; ++t) {
+                uint st_idx = t0 + t;
+                uint tr = st_idx / p.steps, sub = st_idx - tr * p.steps;
+                bool emit = sub + 1u == p.steps;
+                precise float d = betas[t] * (vs[t][lid >> 3u] - m);
+                precise float op = 0.0;
+                [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                    s[ii] = fma(kn[t][part + 8u * ii], d, s[ii]);
+                    if (emit) op = fma(s[ii], qn[t][part + 8u * ii], op);
+                }
+                precise float np = 0.0;
+                bool next = t + 1u < n;
+                if (next) {
+                    float decay = decays[t + 1u];
+                    [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
+                        s[ii] = s[ii] * decay;
+                        np = fma(s[ii], kn[t + 1u][part + 8u * ii], np);
+                    }
+                }
+                if (emit) {
+                    float res = lanes8(op);
+                    if (part == 0u) o[(row0 + tr) * p.v_heads * p.v_dim + j * p.v_dim + c] = res;
+                }
+                if (next) m = lanes8(np);
+            }
+            have_m = false;
+        }
+        barrier();
+    }
+#else
     for (uint t0 = 0u; t0 < nq; t0 += TB) {
         uint n = min(TB, nq - t0);
         if (tok < n) {
@@ -143,6 +242,7 @@ void main() {
         }
         barrier();
     }
+#endif
     if (col)
         [[unroll]] for (uint ii = 0u; ii < ROWS; ++ii) {
             uint i = part + 8u * ii;

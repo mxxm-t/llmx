@@ -58,6 +58,30 @@ namespace {
     X(K_SPARSE_ATTENTION_VEC_D256_K16_G4, "sparse_attention_vec_d256_k16_g4", kSpvSparseAttentionVecD256K16G4, sizeof(kSpvSparseAttentionVecD256K16G4), 8, nullptr) \
     X(K_SPARSE_ATTENTION_VEC_D256_V16_G4, "sparse_attention_vec_d256_v16_g4", kSpvSparseAttentionVecD256V16G4, sizeof(kSpvSparseAttentionVecD256V16G4), 8, nullptr) \
     X(K_SPARSE_ATTENTION_VEC_D256_KV16_G4, "sparse_attention_vec_d256_kv16_g4", kSpvSparseAttentionVecD256Kv16G4, sizeof(kSpvSparseAttentionVecD256Kv16G4), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_FIRST, "sparse_attention_first", kSpvSparseAttentionFirst, sizeof(kSpvSparseAttentionFirst), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_K16_FIRST, "sparse_attention_k16_first", kSpvSparseAttentionK16First, sizeof(kSpvSparseAttentionK16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_V16_FIRST, "sparse_attention_v16_first", kSpvSparseAttentionV16First, sizeof(kSpvSparseAttentionV16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_KV16_FIRST, "sparse_attention_kv16_first", kSpvSparseAttentionKv16First, sizeof(kSpvSparseAttentionKv16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_FIRST, "sparse_attention_vec_first", kSpvSparseAttentionVecFirst, sizeof(kSpvSparseAttentionVecFirst), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_K16_FIRST, "sparse_attention_vec_k16_first", kSpvSparseAttentionVecK16First, sizeof(kSpvSparseAttentionVecK16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_V16_FIRST, "sparse_attention_vec_v16_first", kSpvSparseAttentionVecV16First, sizeof(kSpvSparseAttentionVecV16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_KV16_FIRST, "sparse_attention_vec_kv16_first", kSpvSparseAttentionVecKv16First, sizeof(kSpvSparseAttentionVecKv16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_FIRST, "sparse_attention_vec_d256_first", kSpvSparseAttentionVecD256First, sizeof(kSpvSparseAttentionVecD256First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_K16_FIRST, "sparse_attention_vec_d256_k16_first", kSpvSparseAttentionVecD256K16First, sizeof(kSpvSparseAttentionVecD256K16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_V16_FIRST, "sparse_attention_vec_d256_v16_first", kSpvSparseAttentionVecD256V16First, sizeof(kSpvSparseAttentionVecD256V16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_KV16_FIRST, "sparse_attention_vec_d256_kv16_first", kSpvSparseAttentionVecD256Kv16First, sizeof(kSpvSparseAttentionVecD256Kv16First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_G2_FIRST, "sparse_attention_vec_d256_g2_first", kSpvSparseAttentionVecD256G2First, sizeof(kSpvSparseAttentionVecD256G2First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_K16_G2_FIRST, "sparse_attention_vec_d256_k16_g2_first", kSpvSparseAttentionVecD256K16G2First, sizeof(kSpvSparseAttentionVecD256K16G2First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_V16_G2_FIRST, "sparse_attention_vec_d256_v16_g2_first", kSpvSparseAttentionVecD256V16G2First, sizeof(kSpvSparseAttentionVecD256V16G2First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_KV16_G2_FIRST, "sparse_attention_vec_d256_kv16_g2_first", kSpvSparseAttentionVecD256Kv16G2First, sizeof(kSpvSparseAttentionVecD256Kv16G2First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_G3_FIRST, "sparse_attention_vec_d256_g3_first", kSpvSparseAttentionVecD256G3First, sizeof(kSpvSparseAttentionVecD256G3First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_K16_G3_FIRST, "sparse_attention_vec_d256_k16_g3_first", kSpvSparseAttentionVecD256K16G3First, sizeof(kSpvSparseAttentionVecD256K16G3First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_V16_G3_FIRST, "sparse_attention_vec_d256_v16_g3_first", kSpvSparseAttentionVecD256V16G3First, sizeof(kSpvSparseAttentionVecD256V16G3First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_KV16_G3_FIRST, "sparse_attention_vec_d256_kv16_g3_first", kSpvSparseAttentionVecD256Kv16G3First, sizeof(kSpvSparseAttentionVecD256Kv16G3First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_G4_FIRST, "sparse_attention_vec_d256_g4_first", kSpvSparseAttentionVecD256G4First, sizeof(kSpvSparseAttentionVecD256G4First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_K16_G4_FIRST, "sparse_attention_vec_d256_k16_g4_first", kSpvSparseAttentionVecD256K16G4First, sizeof(kSpvSparseAttentionVecD256K16G4First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_V16_G4_FIRST, "sparse_attention_vec_d256_v16_g4_first", kSpvSparseAttentionVecD256V16G4First, sizeof(kSpvSparseAttentionVecD256V16G4First), 8, nullptr) \
+    X(K_SPARSE_ATTENTION_VEC_D256_KV16_G4_FIRST, "sparse_attention_vec_d256_kv16_g4_first", kSpvSparseAttentionVecD256Kv16G4First, sizeof(kSpvSparseAttentionVecD256Kv16G4First), 8, nullptr) \
     X(K_ATTENTION_MERGE, "attention_merge", kSpvAttentionMerge, sizeof(kSpvAttentionMerge), 4, nullptr) \
     X(K_KV_INDEX_POOL, "kv_index_pool", kSpvKvIndexPool, sizeof(kSpvKvIndexPool), 7, nullptr) \
     X(K_KV_INDEX_SCORES_TILE, "kv_index_scores_tile", kSpvKvIndexScoresTile, sizeof(kSpvKvIndexScoresTile), 4, nullptr) \
@@ -197,6 +221,7 @@ namespace {
     X(K_MATMUL_ROW_F32_ONLY, "matmul_row_f32_only", kSpvMatmulRowF32Only, sizeof(kSpvMatmulRowF32Only), 12, kMatmulRowCounts) \
     X(K_SIGMOID_MUL, "sigmoid_mul", kSpvSigmoidMul, sizeof(kSpvSigmoidMul), 4, nullptr) \
     X(K_GATED_RMS_NORM, "gated_rms_norm", kSpvGatedRmsNorm, sizeof(kSpvGatedRmsNorm), 5, nullptr) \
+    X(K_GATED_RMS_NORM_FIRST, "gated_rms_norm_first", kSpvGatedRmsNormFirst, sizeof(kSpvGatedRmsNormFirst), 5, nullptr) \
     X(K_CAUSAL_CONV_SILU, "causal_conv_silu", kSpvCausalConvSilu, sizeof(kSpvCausalConvSilu), 5, nullptr) \
     X(K_DELTA_RULE, "delta_rule", kSpvDeltaRule, sizeof(kSpvDeltaRule), 8, nullptr) \
     X(K_ATTENTION_TILE_D256, "attention_tile_d256", kSpvAttentionTileD256, sizeof(kSpvAttentionTileD256), 7, nullptr) \
@@ -299,6 +324,9 @@ namespace {
     X(K_ARGMAX_ROWS, "argmax_rows", kSpvArgmaxRows, sizeof(kSpvArgmaxRows), 4, nullptr) \
     X(K_EMBED_IDS, "embed_ids", kSpvEmbedIds, sizeof(kSpvEmbedIds), 4, nullptr) \
     X(K_DELTA_RULE_SHORT, "delta_rule_short", kSpvDeltaRuleShort, sizeof(kSpvDeltaRuleShort), 8, nullptr) \
+    X(K_DELTA_PRODUCT, "delta_product", kSpvDeltaProduct, sizeof(kSpvDeltaProduct), 8, nullptr) \
+    X(K_DELTA_PRODUCT_SHORT, "delta_product_short", kSpvDeltaProductShort, sizeof(kSpvDeltaProductShort), 8, nullptr) \
+    X(K_CLAMPED_RELU_SQ, "clamped_relu_sq", kSpvClampedReluSq, sizeof(kSpvClampedReluSq), 3, nullptr, kSpvClampedReluSqPreserve, sizeof(kSpvClampedReluSqPreserve), 0, kPreserve32) \
     X(K_EMBED_IDS_MXFP4, "embed_ids_mxfp4", kSpvEmbedIdsMxfp4, sizeof(kSpvEmbedIdsMxfp4), 4, nullptr) \
     X(K_GROUP_RMS_NORM, "group_rms_norm", kSpvGroupRmsNorm, sizeof(kSpvGroupRmsNorm), 4, nullptr) \
     X(K_SILU_SCALED, "silu_scaled", kSpvSiluScaled, sizeof(kSpvSiluScaled), 3, nullptr, kSpvSiluScaledPreserve, sizeof(kSpvSiluScaledPreserve), 0, kPreserve32) \
@@ -390,8 +418,11 @@ namespace {
     X(K_COMPRESS_POOL, "compress_pool", kSpvCompressPool, sizeof(kSpvCompressPool), 4, nullptr) \
     X(K_INDEXER_SCORES, "indexer_scores", kSpvIndexerScores, sizeof(kSpvIndexerScores), 6, nullptr) \
     X(K_INDEXER_SCORES_TILE, "indexer_scores_tile", kSpvIndexerScoresTile, sizeof(kSpvIndexerScoresTile), 6, nullptr) \
+    X(K_INDEXER_SCORES_FIRST, "indexer_scores_first", kSpvIndexerScoresFirst, sizeof(kSpvIndexerScoresFirst), 6, nullptr) \
+    X(K_INDEXER_SCORES_TILE_FIRST, "indexer_scores_tile_first", kSpvIndexerScoresTileFirst, sizeof(kSpvIndexerScoresTileFirst), 6, nullptr) \
     X(K_RAW_INDEX_SCORES, "raw_index_scores", kSpvRawIndexScores, sizeof(kSpvRawIndexScores), 4, nullptr)     X(K_POOL_WRITE, "pool_write", kSpvPoolWrite, sizeof(kSpvPoolWrite), 3, nullptr) \
     X(K_ROUTE_BIASED, "route_biased", kSpvRouteBiased, sizeof(kSpvRouteBiased), 4, nullptr) \
+    X(K_ROUTE_BIASED_LOGIT, "route_biased_logit", kSpvRouteBiasedLogit, sizeof(kSpvRouteBiasedLogit), 4, nullptr) \
     X(K_NORM_ROPE_PARTIAL_FORM, "norm_rope_partial_form", kSpvNormRopePartialForm, sizeof(kSpvNormRopePartialForm), 7, nullptr) \
     X(K_SILU_MUL_CLAMP, "silu_mul_clamp", kSpvSiluMulClamp, sizeof(kSpvSiluMulClamp), 4, nullptr) \
     X(K_MODEL_FORMAT_QDQ, "model_format_qdq", kSpvModelFormatQdq, sizeof(kSpvModelFormatQdq), 2, nullptr, nullptr, 0, kPreserve32, 0) \

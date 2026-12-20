@@ -44,6 +44,9 @@ void main() {
             ++s1;
         }
         uint live = min(p.n, (view_hist(v) + b0 + (s1 - s0)) / p.tokens);
+#ifdef LLMX_INDEX_FIRST
+        uint lo = (view_first(v) + p.tokens - 1u) / p.tokens;
+#endif
         barrier();
         for (uint i = tid; i < TR * TP; i += NT) seen[i] = p.block_k == 0u ? 1u : 0u;
         barrier();
@@ -57,17 +60,29 @@ void main() {
         for (uint i = tid; i < TR * TP; i += NT) {
             uint rr = i / TP, t = t0 + i % TP;
             bool in_seg = rr >= s0 && rr < s1;
+#ifdef LLMX_INDEX_FIRST
+            seen[i] = in_seg && seen[i] != 0u && t >= lo && t < p.n && t < (view_hist(v) + b0 + rr - s0 + 1u) / p.tokens ? 1u : 0u;
+#else
             seen[i] = in_seg && seen[i] != 0u && t < p.n && t < (view_hist(v) + b0 + rr - s0 + 1u) / p.tokens ? 1u : 0u;
+#endif
         }
         // A tile past every row's reach takes no barrier below, and its outputs read other invocations' marks.
         barrier();
         precise float acc[2][2];
         [[unroll]] for (uint a = 0u; a < 2u; ++a) [[unroll]] for (uint c = 0u; c < 2u; ++c) acc[a][c] = 0.0;
+#ifdef LLMX_INDEX_FIRST
+        if (t0 < live && t0 + TP > lo) {
+            for (uint i = tid; i < TP * p.dim; i += NT) {
+                uint pp = i / p.dim, d = i - pp * p.dim, t = t0 + pp;
+                ks[pp * STRIDE + d] = t >= lo && t < live ? key_value(pooled_row(v, t, p.tokens, p.bt, p.block_floats, p.rows_floats, p.width) + p.width - p.key_words, d) : 0.0;
+            }
+#else
         if (t0 < live) {
             for (uint i = tid; i < TP * p.dim; i += NT) {
                 uint pp = i / p.dim, d = i - pp * p.dim, t = t0 + pp;
                 ks[pp * STRIDE + d] = t < live ? key_value(pooled_row(v, t, p.tokens, p.bt, p.block_floats, p.rows_floats, p.width) + p.width - p.key_words, d) : 0.0;
             }
+#endif
             for (uint h = 0u; h < p.heads; ++h) {
                 barrier();
                 for (uint i = tid; i < TR * p.dim; i += NT) {

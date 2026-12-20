@@ -819,7 +819,7 @@ Their reference inputs use the same rounding; independent HF gates measure the r
 - **The view table** (`views.glsl`): every cache kernel takes one
   table over the views it processes. The host writes that table
   into the args arena, per view its batch row, dispatch-local row, row
-  count, history length, block-table offset and length, then every
+  count, history length, block-table offset and first visible position (`KVView::first`), then every
   view's block ids, and a workgroup or thread finds its view by walking
   the entries. Attention splits a batch into the views the tiled kernel
   takes and the rest for the per-row kernel, with an additional merge

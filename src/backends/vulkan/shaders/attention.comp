@@ -78,6 +78,9 @@ void main() {
     // The row's parts: chunk tokens each, the chunk doubling until at most max_parts cover the row, so they depend only on the row's length; a split past them is empty.
     #ifdef LLMX_SPARSE
     uint visible = view_hist(v) + b + 1u;
+#ifdef LLMX_SPARSE_FIRST
+    uint first_pos = view_first(v);
+#endif
     uint start = 0u, end = p.selected_stride << p.id_shift;
     uint sb = slot_base(view_row0(v) + b, kvh);
 #else
@@ -123,7 +126,11 @@ void main() {
     }
     for (uint t = start + sg; t < end; t += nsg) {
         #ifdef LLMX_SPARSE
+#ifdef LLMX_SPARSE_FIRST
+        uint token = slot_token(sb, t, visible, first_pos);
+#else
         uint token = slot_token(sb, t, visible);
+#endif
         if (token >= visible) continue;
         uint base = view_block(v, token / p.bt) * bf + (kvh * p.bt + token % p.bt) * p.dim;
 #elif defined(LLMX_WINDOW)

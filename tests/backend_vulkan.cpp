@@ -38,6 +38,7 @@
 #include "nemochonk_checks.hpp"
 #include "plan_twins.hpp"
 #include "vision_checks.hpp"
+#include "vulkan_shader_sources.hpp"
 
 namespace {
 
@@ -4558,9 +4559,10 @@ size_t check_half_weights(backend::Backend& vk) {
 size_t check_refusals(backend::Backend& vk) {
     require(!vk.implements(backend::Op::mixed_experts), "Vulkan advertises unsupported mixed routed projections");
     // An op the backend does not list, as a new op is until it is, is refused.
-    require(!vk.implements(backend::Op(uint8_t(backend::Op::gate_mix_sigmoid_lerp) + 1)), "Vulkan advertises an op it does not list");
-    // DeepSeek-V4.1's ops and modes, which ds4::check_ops holds to the CPU.
-    for (backend::Op op : {backend::Op::sqrt_softplus_routing, backend::Op::silu_mul_clamp, backend::Op::rope_forms, backend::Op::hc_coeffs, backend::Op::pool_write})
+    require(!vk.implements(backend::Op(uint8_t(backend::Op::logit_bias_routing) + 1)), "Vulkan advertises an op it does not list");
+    // DeepSeek-V4.1 and nemochonk ops and modes, which ds4::check_ops and nchk::check_ops hold to the CPU.
+    for (backend::Op op : {backend::Op::sqrt_softplus_routing, backend::Op::silu_mul_clamp, backend::Op::rope_forms, backend::Op::hc_coeffs, backend::Op::pool_write,
+                           backend::Op::delta_product, backend::Op::norm_gate_first, backend::Op::clamped_relu_sq, backend::Op::logit_bias_routing})
         require(vk.implements(op), (std::string("Vulkan lacks ") + backend::op_name(op)).c_str());
     const backend::DeviceProfile prof = backend::vulkan_device_profile(vk);
     const bool integer_dot = prof.prefer_integer_dot;

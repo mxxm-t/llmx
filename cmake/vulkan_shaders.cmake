@@ -214,6 +214,7 @@ set(LLMX_VK_MODULES
     matmul_row_q8w_preserve=matmul_row=LLMX_Q8W+LLMX_PRESERVE_F32
     matmul_vec_q8_preserve=matmul_vec_q8=LLMX_PRESERVE_F32
     silu_scaled_preserve=silu_scaled=LLMX_PRESERVE_F32
+    clamped_relu_sq_preserve=clamped_relu_sq=LLMX_PRESERVE_F32
     mix_streams_preserve=mix_streams=LLMX_PRESERVE_F32
     inject_streams_preserve=inject_streams=LLMX_PRESERVE_F32
     matmul_vec_q8_i8=matmul_vec_q8=LLMX_I8
@@ -327,6 +328,7 @@ set(LLMX_VK_MODULES
     # The qwen35 layers' ops (docs/QWEN35.md).
     sigmoid_mul
     gated_rms_norm
+    gated_rms_norm_first=gated_rms_norm=LLMX_GATE_FIRST
     causal_conv_silu
     copy_rows
     l2_clip
@@ -344,6 +346,9 @@ set(LLMX_VK_MODULES
     embed_ids=embed=LLMX_DEVICE_IDS
     embed_ids_mxfp4=embed=LLMX_DEVICE_IDS+LLMX_MXFP4
     delta_rule_short=delta_rule=LLMX_SHORT
+    delta_product=delta_rule=LLMX_PRODUCT
+    delta_product_short=delta_rule=LLMX_PRODUCT+LLMX_SHORT
+    clamped_relu_sq
     group_rms_norm
     silu_scaled
     mix_streams
@@ -387,6 +392,30 @@ set(LLMX_VK_MODULES
     sparse_attention_vec_d256_k16_g4=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_G4
     sparse_attention_vec_d256_v16_g4=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_V16+LLMX_G4
     sparse_attention_vec_d256_kv16_g4=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_V16+LLMX_G4
+    sparse_attention_first=attention=LLMX_SPARSE+LLMX_SPARSE_FIRST
+    sparse_attention_k16_first=attention=LLMX_SPARSE+LLMX_K16+LLMX_SPARSE_FIRST
+    sparse_attention_v16_first=attention=LLMX_SPARSE+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_kv16_first=attention=LLMX_SPARSE+LLMX_K16+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_first=attention_vec=LLMX_SPARSE+LLMX_SPARSE_FIRST
+    sparse_attention_vec_k16_first=attention_vec=LLMX_SPARSE+LLMX_K16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_v16_first=attention_vec=LLMX_SPARSE+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_kv16_first=attention_vec=LLMX_SPARSE+LLMX_K16+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_k16_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_v16_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_kv16_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_V16+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_g2_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_G2+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_k16_g2_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_G2+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_v16_g2_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_V16+LLMX_G2+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_kv16_g2_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_V16+LLMX_G2+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_g3_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_G3+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_k16_g3_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_G3+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_v16_g3_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_V16+LLMX_G3+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_kv16_g3_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_V16+LLMX_G3+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_g4_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_G4+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_k16_g4_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_G4+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_v16_g4_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_V16+LLMX_G4+LLMX_SPARSE_FIRST
+    sparse_attention_vec_d256_kv16_g4_first=attention_vec=LLMX_SPARSE+LLMX_D256+LLMX_K16+LLMX_V16+LLMX_G4+LLMX_SPARSE_FIRST
     embed_wf16=embed=LLMX_WEIGHT_F16
     embed_ids_wf16=embed=LLMX_DEVICE_IDS+LLMX_WEIGHT_F16
     matmul_row_wf16=matmul_row=LLMX_WEIGHT_F16
@@ -427,10 +456,13 @@ set(LLMX_VK_MODULES
     compress_pool
     indexer_scores
     indexer_scores_tile
+    indexer_scores_first=indexer_scores=LLMX_INDEX_FIRST
+    indexer_scores_tile_first=indexer_scores_tile=LLMX_INDEX_FIRST
     raw_index_scores
     pool_write
     model_format_qdq
     route_biased
+    route_biased_logit=route_biased=LLMX_LOGIT_BIAS
     norm_rope_partial_form=norm_rope_partial=LLMX_STREAMS+LLMX_FORM
     silu_mul_clamp=silu_mul=LLMX_CLAMP
     norm_rope_partial_streams=norm_rope_partial=LLMX_STREAMS

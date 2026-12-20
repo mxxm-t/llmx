@@ -445,7 +445,8 @@ public:
             case Op::silu_mul_clamp: case Op::rope_forms: case Op::glu_quick_gelu: case Op::raw_index_scores: case Op::sparse_attention_blocks: case Op::attention_window:
             case Op::chain_pick: case Op::tap_weighted_rows: case Op::attention_first: case Op::gate_mix_sigmoid_lerp:
             case Op::l2_clip: case Op::query_mix: case Op::tanh_gate_mix: case Op::depthwise_conv_ring: case Op::attention_rel_sink:
-            case Op::glu_softcap: case Op::softcap: case Op::expert_window: case Op::copy_rows: return true;
+            case Op::glu_softcap: case Op::softcap: case Op::expert_window: case Op::copy_rows:
+            case Op::delta_product: case Op::norm_gate_first: case Op::clamped_relu_sq: case Op::logit_bias_routing: return true;
             default: return false;
         }
     }
@@ -1168,7 +1169,7 @@ public:
         {gpu_plan::Pick::select_wide, {kAnyT, kAnyT, kAnyT}, {planned(K_KV_INDEX_SELECT_WIDE, 0)}, 0, gpu_plan::kLong, gpu_plan::kLong, {1, kSelectRows}, {}, {}, {}, {}, {}},
     };
     static constexpr gpu_plan::Row kDeltaRows[] = {
-        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {planned(K_DELTA_RULE_SHORT, 0)}, 0, 0, 0, {}, {}, {0, kShortRows}, {}, {}, {}},
+        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {planned(K_DELTA_RULE_SHORT, 0), planned(K_DELTA_PRODUCT_SHORT, 0)}, 0, 0, 0, {}, {}, {0, kShortRows}, {}, {}, {}},
     };
     // A one-column chunk of Q8_0 decode rows of an even count of at most 16 blocks takes the paired build, two rows a half of a 64-lane subgroup, at f16 and under int8 (docs/src/backends-vulkan.md, Decode builds).
     static constexpr int kQ8T = (int)quant::GGML_TYPE_Q8_0;
@@ -1187,7 +1188,7 @@ public:
     };
     // Index scores of keys of at most 128 values in whole groups of four, whose rows of a view in runs of 16 fill the device twice (tile_fills_twice), take the tile shader.
     static constexpr gpu_plan::Row kIndexRows[] = {
-        {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {planned(K_INDEXER_SCORES_TILE, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {4, 128}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::key_quads},
+        {gpu_plan::Pick::index_tile, {kAnyT, kAnyT, kAnyT}, {planned(K_INDEXER_SCORES_TILE, 0), planned(K_INDEXER_SCORES_TILE_FIRST, 0)}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {4, 128}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::key_quads},
     };
     // A decode step of 1 to 64 rows (kMoeStepRows), at most 256 picks a row and widths of whole 32-value blocks takes the fused routed step moe_build forms (vulkan_moe.hpp), whose twin is the base's unfused ops (Backend::moe_step).
     // The row names 4 of the step's 24 builds, those the plan twin's steps launch; check_moe_step holds every build to the base's bits (docs/src/backends-vulkan.md).
@@ -1226,7 +1227,7 @@ public:
     };
 #undef LLMX_GROUP_VEC
     // A sparse decode call of 256-wide heads groups 2 to 4 query heads of a KV head a workgroup where those workgroups give every compute unit one (cols), each head's arithmetic and token order unchanged (shaders/attention_vec.comp).
-#define LLMX_SPARSE_VEC(i) kv_build(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4, K_SPARSE_ATTENTION_VEC_D256_K16_G4, i, 0)
+#define LLMX_SPARSE_VEC(i) kv_build(K_SPARSE_ATTENTION_VEC_D256_G2, K_SPARSE_ATTENTION_VEC_D256_K16_G2, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3, K_SPARSE_ATTENTION_VEC_D256_K16_G3, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4, K_SPARSE_ATTENTION_VEC_D256_K16_G4, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G2_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G2_FIRST, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G3_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G3_FIRST, i, 0), kv_build(K_SPARSE_ATTENTION_VEC_D256_G4_FIRST, K_SPARSE_ATTENTION_VEC_D256_K16_G4_FIRST, i, 0)
     static constexpr gpu_plan::Row kSparseVecRows[] = {
         {gpu_plan::Pick::heads_grouped, {kF32T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(0)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
         {gpu_plan::Pick::heads_grouped, {kF16T, kF32T, kAnyT}, {LLMX_SPARSE_VEC(1)}, 0, 0, 0, {}, kHead256, {}, kGroupHeads, {}, {}},
@@ -1420,6 +1421,21 @@ public:
         dispatch(K_SOFTCAP, {bind(x)}, &pc, sizeof(pc), striding_groups(n), 1, 0, {n});
     }
 
+    void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override {
+        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error("backend: a clamp that is not positive and finite");
+        if (!n) return;
+        if (floats_from(dst) < n || floats_from(src) < n)
+            throw std::runtime_error("vulkan: clamped squared ReLU operand outside its allocation");
+        if (overlaps(CSlice(dst), n, src, n) && !(dst.buffer == src.buffer && dst.offset == src.offset))
+            throw std::runtime_error("vulkan: clamped squared ReLU output must be disjoint or exactly in place");
+        const bool quant = n % 32 == 0;
+        struct { uint32_t n, quant; float cap; } pc{u32(n), quant ? 1u : 0u, cap};
+        const size_t slot = quant ? take_twin(n) : 0;
+        dispatch(K_CLAMPED_RELU_SQ, {bind(dst), bind(src), quant ? twin_binding(slot) : bind(dst)},
+                 &pc, sizeof(pc), striding_groups(n), 1, quant ? twin_variant() : 0, {n, 0, n});
+        if (quant) keep_twin(slot, bind(dst), n, 0);
+    }
+
     void silu_mul(Slice dst, CSlice gate, CSlice up, size_t n, Glu glu, RowRuns runs = {}) override {
         const float limit = glu.limit, up_limit = glu.up_limit;
         const GluForm form = glu.form;
@@ -1510,9 +1526,9 @@ public:
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps,
                         RowRuns runs = {}, NormGate gate = NormGate::silu) override {
         if (!heads || !dim) throw std::runtime_error("vulkan: invalid gated norm dimensions");
-        if (gate == NormGate::silu_first) throw std::runtime_error("vulkan: no gate before the norm (Op::norm_gate_first)");
+        const bool first = gate == NormGate::silu_first;
         const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
-        if (floats_from(dst) < n || floats_from(x) < n || floats_from(z) < n || floats_from(w) < dim)
+        if (floats_from(dst) < n || floats_from(x) < n || floats_from(z) < n || floats_from(w) < (first ? width : dim))
             throw std::runtime_error("vulkan: gated norm operand outside its allocation");
         if (!rows) return;
         const bool quant = dim % 32 == 0;
@@ -1521,7 +1537,8 @@ public:
         struct { uint32_t heads, dim; float eps; uint32_t quant, n, major, gate; }
             pc{u32(heads), u32(dim), eps, tile ? 2u : quant ? 1u : 0u, u32(n), major, gate == NormGate::sigmoid ? 1u : 0u};
         const size_t slot = quant ? take_twin(n) : 0;
-        dispatch(K_GATED_RMS_NORM, {bind(dst), bind(x), bind(z), bind(w), quant ? twin_binding(slot) : bind(dst)},
+        dispatch(first ? K_GATED_RMS_NORM_FIRST : K_GATED_RMS_NORM,
+                 {bind(dst), bind(x), bind(z), bind(w), quant ? twin_binding(slot) : bind(dst)},
                  &pc, sizeof(pc), u32(rows * heads), 1, quant ? twin_variant() : 0, {n, 0, 0, 0, n});
         if (quant) keep_twin(slot, bind(dst), n, major);
     }
@@ -2122,29 +2139,37 @@ public:
                           size_t layer, const StateView* views, size_t n_views,
                           float decay_floor = -std::numeric_limits<float>::infinity()) override {
         const size_t rows = check_state_views(views, n_views, layer);
-        if (views[0].storage->shape().steps != 1 || decay_floor != -std::numeric_limits<float>::infinity())
-            throw std::runtime_error("vulkan: no delta product or decay floor (Op::delta_product)");
         if (!rows) return;
         const StateTable t = state_table(views, n_views, layer);
         const StateShape& sh = t.storage->shape();
-        const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels();
+        const size_t Hk = sh.k_heads, Hv = sh.v_heads, Dk = sh.k_dim, Dv = sh.v_dim, C = sh.channels(), steps = sh.steps;
+        const bool product = steps > 1 || decay_floor != -std::numeric_limits<float>::infinity();
         // The recurrence holds a column's rows in registers, 16 in each of eight lanes, and stages 128 of each q and k row.
         if (Dk > 128) throw std::runtime_error("vulkan: a linear-attention K head wider than 128");
         if (floats_from(out) < size_mul(rows, Hv * Dv) || floats_from(qkv) < size_mul(rows, C) || floats_from(alpha) < size_mul(rows, Hv) ||
-            floats_from(b) < size_mul(rows, Hv) || floats_from(a) < Hv || floats_from(dt_bias) < Hv)
+            floats_from(b) < size_mul(rows, size_mul(steps, Hv)) || floats_from(a) < Hv || floats_from(dt_bias) < Hv)
             throw std::runtime_error("vulkan: delta rule operand outside its allocation");
         const size_t blocks = (Dv + 31) / 32;
-        const struct { uint32_t C, k_heads, v_heads, k_dim, v_dim, slot, blocks; float scale, eps; }
-            pc{u32(C), u32(Hk), u32(Hv), u32(Dk), u32(Dv), u32(t.storage->slot_floats(layer)), u32(blocks), (float)(1.0 / std::sqrt((double)Dk)), kL2NormEps};
-        // Views of at most kShortRows rows each take the build that stages 4 tokens a block, which leaves room for more workgroups: a decode step, a verify of a few drafts and its rerun (shaders/delta_rule.comp).
+        // Views of at most kShortRows substeps each take the build that stages 4 steps a block, leaving room for more workgroups (shaders/delta_rule.comp).
         size_t most = 0;
-        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
+        for (size_t i = 0; i < n_views; ++i) most = std::max(most, size_mul(views[i].nq, steps));
         const gpu_plan::RuleId rule = took(gpu_plan::Op::delta_rule, kDeltaRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most});
         const Ruled ruled(*this, rule);
-        dispatch(rule ? K_DELTA_RULE_SHORT : K_DELTA_RULE,
-                 {bind(out), bind(qkv), bind(alpha), bind(b), bind(a), bind(dt_bias), bind(CSlice{&t.storage->layer(layer), 0}),
-                  args(t.words.data(), t.words.size() * sizeof(uint32_t))},
-                 &pc, sizeof(pc), groups(size_mul(n_views * Hv, blocks), 1));
+        const std::initializer_list<VkDescriptorBufferInfo> binds = {
+            bind(out), bind(qkv), bind(alpha), bind(b), bind(a), bind(dt_bias),
+            bind(CSlice{&t.storage->layer(layer), 0}), args(t.words.data(), t.words.size() * sizeof(uint32_t))};
+        const uint32_t gx = groups(size_mul(n_views * Hv, blocks), 1);
+        if (product) {
+            const struct { uint32_t C, k_heads, v_heads, k_dim, v_dim, slot, blocks; float scale, eps; uint32_t steps; float decay_floor; }
+                pc{u32(C), u32(Hk), u32(Hv), u32(Dk), u32(Dv), u32(t.storage->slot_floats(layer)), u32(blocks),
+                   (float)(1.0 / std::sqrt((double)Dk)), kL2NormEps, u32(steps), decay_floor};
+            dispatch(rule ? K_DELTA_PRODUCT_SHORT : K_DELTA_PRODUCT, binds, &pc, sizeof(pc), gx);
+        } else {
+            const struct { uint32_t C, k_heads, v_heads, k_dim, v_dim, slot, blocks; float scale, eps; }
+                pc{u32(C), u32(Hk), u32(Hv), u32(Dk), u32(Dv), u32(t.storage->slot_floats(layer)), u32(blocks),
+                   (float)(1.0 / std::sqrt((double)Dk)), kL2NormEps};
+            dispatch(rule ? K_DELTA_RULE_SHORT : K_DELTA_RULE, binds, &pc, sizeof(pc), gx);
+        }
     }
 
     void gather_rows(Slice dst, CSlice src, size_t width, const uint32_t* rows,

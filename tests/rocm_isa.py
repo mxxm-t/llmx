@@ -126,6 +126,9 @@ REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
+# The gated decode merge reads its splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums), on every target.
+MERGE = "llmx_attention_gated_merge256"
+MERGE_AHEAD = 4
 # The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
 PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
 # The gfx906 set's 256-wide tile in assembly (rocm/sets/gfx906), in a bundle of its own for xnack- alone: its metadata and its instructions as written.
@@ -568,6 +571,33 @@ def shared_finding(dis):
     if not load or not at("buffer_wbinvl1", bar[0], load[0]):
         return "the parts are read without an acquire after the counter"
     return None
+def ahead_finding(dis, ahead=MERGE_AHEAD):
+    """None when some loop of the kernel has `ahead` global loads in flight at once, the waits for loads followed around its back edge twice, else the most any loop has."""
+    rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    most = 0
+    for i, (addr, text) in enumerate(rows):
+        op, _, rest = text.partition(" ")
+        if not (op == "s_branch" or op.startswith("s_cbranch")):
+            continue
+        n = int(rest.split()[0])
+        to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+        if to is None or to > i:
+            continue
+        flight = 0
+        for _, t in rows[to:i + 1] * 2:
+            o, _, r = t.partition(" ")
+            if o.startswith(("global_load", "buffer_load", "flat_load")):
+                flight += 1
+                most = max(most, flight)
+            elif o == "s_waitcnt" and "vmcnt(" in r:
+                flight = min(flight, int(r.split("vmcnt(")[1].split(")")[0]))
+            elif o in ("s_waitcnt_vmcnt", "s_wait_loadcnt", "s_wait_loadcnt_dscnt"):
+                v = int(r.split(",")[-1].strip(), 0)
+                flight = min(flight, v >> 8 if o == "s_wait_loadcnt_dscnt" else v)
+    return None if most >= ahead else "at most %d global loads in flight in a loop, want %d" % (most, ahead)
+
+
 def regs(text):
     """The vector and scalar registers a text names, each as its kind and number."""
     return {(k, i) for k, one, lo, hi in REG.findall(text) for i in (range(int(lo), int(hi) + 1) if lo else [int(one)])}
@@ -762,6 +792,21 @@ def planted():
             bad.append(name)
     for name, (text, fails) in cases.items():
         if (prefetch_finding(text, start, size) is not None) != fails:
+            bad.append(name)
+    def loop(*body):
+        # The body from 0x2000, 8 bytes an instruction, and a back edge to its start.
+        rows = [(0x2000 + 8 * i, t) for i, t in enumerate(body)]
+        end = 0x2000 + 8 * len(body)
+        return dis(*rows, (end, "s_cbranch_scc1 %d" % (65536 + (0x2000 - end - 4) // 4)), (end + 4, "s_endpgm"))
+    one = ["global_load_dword v1, v[2:3], off", "s_waitcnt vmcnt(0)", "v_fmac_f32_e32 v4, v1, v5"]
+    four = ["global_load_dword v%d, v[2:3], off offset:%d" % (10 + j, 1032 * j) for j in range(4)] + ["s_waitcnt vmcnt(3)", "v_fmac_f32_e32 v4, v10, v5", "s_waitcnt vmcnt(0)"]
+    four12 = [t.replace("dword", "b32") for t in four[:4]] + ["s_wait_loadcnt 0x3", "v_fmac_f32_e32 v4, v10, v5", "s_wait_loadcnt 0x0"]
+    ahead = {"ahead one": (loop(*one), True), "ahead four": (loop(*four), False), "ahead four gfx12": (loop(*four12), False),
+             "ahead waited each": (loop(*[x for t in four12[:4] for x in (t, "s_wait_loadcnt 0x0")]), True), "ahead combined waits": (loop(*[x for t in four12[:4] for x in (t, "s_wait_loadcnt_dscnt 0x0")]), True),
+             "ahead combined wait": (loop(*four12[:4], "s_wait_loadcnt_dscnt 0x300", "v_fmac_f32_e32 v4, v10, v5"), False),
+             "ahead outside the loop": (dis((0x1000, four[0]), (0x1008, four[1]), (0x1010, four[2]), (0x1018, four[3])) + loop(*one), True), "ahead no loop": (dis(*[(0x2000 + 8 * i, t) for i, t in enumerate(four)]), True)}
+    for name, (text, fails) in ahead.items():
+        if (ahead_finding(text) is not None) != fails:
             bad.append(name)
     stop = lambda lit: dis((0x1100, "s_getpc_b64 s[4:5]"), (0x1104, "s_mov_b32 s6, 0x%x" % lit))
     for name, text, fails in (("stop exact", stop(0x1efc), False), ("stop short", stop(0x1ef8), True), ("stop label", good, True), ("stop past", stop(0x1f00), True)):
@@ -1478,11 +1523,12 @@ def main():
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
+        merge = [(MERGE, lambda d, s, n: ahead_finding(d), "%d split values read in flight" % MERGE_AHEAD)]
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
         route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
         route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        for kernel, check, good in prefetching + route_size + early + split_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        for kernel, check, good in prefetching + route_size + early + merge + split_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:

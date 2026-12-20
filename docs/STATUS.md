@@ -172,6 +172,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands after perf/r9700-attn-long, by fast-forward, with the landing gates on the stacked head; the 128 by 128 form measured 1.5 to 3.4% faster in the bench at 201 VGPRs; each `__syncthreads` emits a `global_inv`, unmeasured; the Q4_K matrix tiles still read their operands per wave.
 - **Gotchas:** the bench form assumed an even count of blocks and word-aligned rows; a part may start on an odd block and a 65-block matrix's rows start two bytes into a word, so each step tests its second block and reads by the block's own alignment.
 
+### gfx11 and gfx12 byte planes for decode rows (2026-12-20, branch perf/r9700-a3b-decode on perf/r9700-q8-mat-staged 48d57675e)
+
+- **Goal:** close part of the R9700's ROCm decode gap to Vulkan on Qwen3.6-35B-A3B Q4_K_M (6.38 against 5.69 ms a token), whose 16-bit twin row dots ran as 24-bit multiplies on gfx11 and gfx12, with the same bits.
+- **Done:** on gfx11 and gfx12 (`GPU_SUDOT4`) the one-column builds of `k_rows` and `q8_0_rows`, 65 kernels a target, take the twin's row products on its byte planes with `v_dot4_i32_iu8`, the 16-bit dot's integer exactly; wider column builds keep the word dots (docs/DEVICE-TUNING.md, gfx11 and gfx12 byte planes; docs/src/backends-gpu.md).
+- **Gates:** rocm-isa on a Linux build of every default target passes the planes and fails 35 checks (5 kernels on 7 targets) on the base with the test commit; the experiment's instruction compare shows only the gfx11 and gfx12 int16 modules changed.
+  The checks run by hand on an R9700 because no hosted job has a gfx11 or gfx12 device.
+  In the kernel bench every arm gives the product kernel's bits, and the 128 greedy tokens of every timed cell equal the base's.
+  Timing on one R9700 (card 0300 as `rocm:2`), f16: Qwen3.6-35B-A3B Q4_K_M decodes 153.03 to 156.71 tok/s (+2.4%) after a 2005-token prompt and 127.08 to 130.03 (+2.3%) after 16323 tokens, three rotated rounds against the base 48d57675e; a control with the planes off was within 0.1% of the base; Qwen3-8B Q8_0 decode is level (+0.4%) and prompts are level within 0.6%.
+- **Left:** lands after perf/r9700-q8-mat-staged, by fast-forward, with the landing gates on the stacked head; wider column builds (2 to 16 sequences) take the planes only once timed, since the planes grew registers and scratch in some of them; on the A3B decode the gated attention and its merge (42.5 us a layer at 2048 keys, 157.9 at 16384) are the largest cost left, then the launch gaps and `llmx_moe_route` (docs/DEVICE-TUNING.md).
+- **Gotchas:** a split branch written as `if constexpr (...) { ...; continue; }` before the base code still instantiates the base code with the split's narrower weight array; the base code has to sit in the `else`.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

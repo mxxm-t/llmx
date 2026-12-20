@@ -3622,3 +3622,68 @@ Prompts read 15.4% faster at 1963 tokens and 63.4% faster at 16080 on Qwen3-8B a
 The 64 greedy tokens of each cell are equal in all three builds.
 In the change's profile of the same 16080-token pass `attention_tile:1` launches `llmx_attention_tile_h` 4608 times, and over the first 5683 tokens it takes 921 ms against the base's 2000 for `llmx_attention_tile`, with the Q8_0 matrix tile at 1878 ms (65% of the timed time); Vulkan still reads that prompt faster (1863 tok/s in `bench --p 16080` with main 020d2ccf2 on the same card).
 Every wave32 HIP target but gfx1201 takes the same tile unmeasured (gfx1030 to gfx1032, gfx1100 to gfx1103, gfx1150 to gfx1153 and gfx1200 in the default lists); its code was read on gfx1030, gfx1100, gfx1151 and gfx1201, and a gfx11 card's measurement is issue 1933.
+
+## gfx11 and gfx12 byte planes: the 16-bit twin's decode rows on the mixed-sign four-way dot (2026-12-20, perf/r9700-a3b-decode)
+
+gfx11 and gfx12 have no 16-bit pair dot, so the block-int16 twin's `word_dot` compiled to sign extensions, two `v_mul_i32_i24` and a `v_add3_u32` a word on the R9700, where gfx9 takes one `v_dot2_i32_i16`.
+They do have `v_dot4_i32_iu8`, a four-way dot with each operand's sign chosen, so the one-column row builds now keep a unit's weights as their decoded bytes and take each pair of twin words as a word of four signed high bytes and a word of four unsigned low bytes: 256 times the high plane's dots plus the low plane's is the 16-bit dot's integer exactly, so every output keeps its bits (docs/src/backends-gpu.md, Byte planes on gfx11 and gfx12).
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `q4loop` bench at Qwen3.6-35B-A3B's and Qwen3-8B's decode shapes, cold over a 512 MB ring of weight copies, five rotated rounds, us a call at the median; the change's and the word dots' arms gave the product kernel's bits in every cell).
+`old` is the same kernel with the base's word dots, `no dots` drops the dot arithmetic (other bits) and `empty` is the launch alone.
+
+| shape | change | old (word dots) | no dots | empty |
+|---|---|---|---|---|
+| Q4_K rows, 2048 x 12288 (q, k, v, gate) | 24.6 | 25.9 (+5.2%) | 24.4 | 2.4 |
+| Q4_K rows, 2048 x 9216 (attention q, k, v) | 19.3 | 21.2 (+10.1%) | 19.2 | 2.3 |
+| Q4_K rows, 2048 x 4096 | 11.0 | 11.4 (+3.1%) | 11.1 | 2.5 |
+| Q4_K rows, 4096 x 2048 | 10.8 | 11.0 (+2.0%) | 10.7 | 2.1 |
+| Q4_K routed up, 2048 x 1024, 8 experts | 15.2 | 17.0 (+11.7%) | 14.7 | 1.5 |
+| Q4_K routed down, 512 x 2048, 8 experts | 8.6 | 9.6 (+11.4%) | 8.6 | 1.7 |
+| Q6_K rows, 2048 x 8192 | 26.6 | 27.6 (+3.5%) | 24.0 | 2.2 |
+| Q6_K routed down, 512 x 2048, 8 experts | 12.4 | 13.3 (+7.1%) | 12.0 | 2.8 |
+| Q8_0 rows, Qwen3-8B q, k, v / o / gate, up / down | 43.6 / 31.0 / 172.0 / 90.3 | 43.8 / 30.9 / 172.1 / 90.5 | | |
+
+With the planes the Q4_K rows sit within 2% of the arm with no dot arithmetic, at 550 to 620 GB/s; the word dots cost up to 12% on the routed experts.
+Q8_0 rows were already at the memory's rate, so they are level, and two tiny shapes (Q4_K 2048 x 1024 and Q6_K 512 x 2048, 2 to 3 us) are inside their spread.
+
+**Compiled code** (ROCm 7.2.1 on Linux, int16 module, every default target, read with the experiment's instruction compare): only the int16 module of gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 and gfx1201 changes, in the 65 one-column row and routed builds of each; every gfx9 target, gfx1030 and every other module keep their code, and those 65 kernels' code is the same as in the every-column build that was timed.
+On gfx1201 the one-column builds lose VGPRs, `llmx_q4_k_rows16_1` 109 to 71, `llmx_q4_k_routed16` 83 to 71, `llmx_q6_k_rows16_1` 75 to 56 (1771 to 764 instructions) and `llmx_q8_0_rows16_1` 43 to 38, with no spill or scratch; the one kernel that grows is `llmx_q5_k_routed16` on gfx12, 87 to 88 VGPRs.
+The planes first covered every column count: there Q4_0, Q4_1, Q5_0 and Q5_1 rows of 16 columns (and Q5_0 of 8) went from no scratch to 68 to 584 bytes of it, and Q2_K, Q3_K and Q6_K rows of 16 columns from about 150 to 235 VGPRs, while Q4_K and Q5_K rows of 16 columns lost their scratch; no cell wider than one column was timed, so wider builds keep the word dots (`KSplit<QT, C>`), and their timing is a follow-up.
+
+**Model.** Qwen3.6-35B-A3B Q4_K_M and Qwen3-8B Q8_0 at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 128 --ignore-eos`, rotated rounds, decode tok/s at the median with prompt tok/s after the slash.
+Run g2 (3 rounds) took the base perf/r9700-q8-mat-staged 48d57675e, the planes at every column count and a control built from the same source with the planes off; run g3 (3 rounds, with a 16323-token prompt cell) took the base, the one-column change of this commit and the every-column build again.
+All builds were made the same way on the box from source archives; each run's monitor saw other processes take at most 0.1% of the machine's CPU, and the driver gives no GPU counters.
+
+| cell | base | every column (g2: change) | control, planes off (g2) | one column, this commit (g3) |
+|---|---|---|---|---|
+| A3B Q4_K_M, 2005 tokens, g2 | 152.66 / 2982.5 | 156.59 (+2.6%) / 2989.3 | 152.84 (+0.1%) / 2982.7 | |
+| A3B Q4_K_M, 2005 tokens, g3 | 153.03 / 2994.5 | 156.54 (+2.3%) / 2993.8 | | 156.71 (+2.4%) / 2991.8 |
+| A3B Q4_K_M, 16323 tokens, g3 | 127.08 / 1806.0 | 130.25 (+2.5%) / 1809.1 | | 130.03 (+2.3%) / 1817.5 |
+| Qwen3-8B Q8_0, 1963 tokens, g2 | 65.52 / 3264.1 | 65.81 (+0.4%) / 3253.9 | 65.55 / 3261.9 | |
+| Qwen3-8B Q8_0, 1963 tokens, g3 | 65.58 / 3264.9 | 65.76 (+0.3%) / 3262.8 | | 65.81 (+0.4%) / 3254.9 |
+
+In both runs every round of the planes decodes A3B faster than every round of the base, and prompts are level within 0.6%.
+
+The 128 greedy tokens of every cell are equal in every build.
+The one-column change runs the same one-column kernels as the every-column build, which is all a single sequence's decode launches on these models.
+
+**What is left of the gap to Vulkan** (R97GAP16's profile of this change at every column count, the experiment's run-time arms on Qwen3.6-35B-A3B Q4_K_M after a 2005-token prompt; ROCm 6.38 ms a token against Vulkan's 5.69 on the same card).
+A token launches 695 kernels (Q4_K rows 162, Q6_K rows 40, routed 80, `llmx_matmul_f32` 80, `llmx_rms_norm` 81, `llmx_silu_mul` 80, `llmx_sigmoid_mul` 40, `llmx_moe_route` 40, `llmx_moe_combine` 40, `llmx_delta_step` 30, gated attention 10 and its merge 10, the head 1) against Vulkan's 780.
+An empty launch after every kernel adds 0.98 ms a token (1.4 us a launch), a second one 0.55; the host's own work with every launch skipped is 0.38 ms a token and runs ahead of the device.
+Launching one kind twice (greedy ids equal) adds 0.55 to 0.78 ms a token for the gated attention and its merge, against 0.03 for Vulkan's attention, 0.70 to 0.96 for the head (Vulkan 0.74), 0.74 for the routed rows, 0.25 for `llmx_moe_route` (6 us a call against Vulkan's 1.9), 0.12 for `llmx_matmul_f32` and 0.12 to 0.37 for `llmx_silu_mul`.
+Skipping a kind that feeds the routing collapses the routed experts and reads too fast, so those arms were discarded.
+
+**Gated decode attention** (the experiment's `attnloop` bench at Qwen3.6-35B-A3B's shape, 16 q heads over 2 kv heads, 256 wide, f16 cache, cold over a 512 MB ring of cache copies, five rotated rounds, us a layer at the median).
+On gfx1201 a decode row takes `llmx_attention_gated256` over 16 times a width of splits of 32 keys (64 at most) and `llmx_attention_gated_merge256`; `llmx_attention_gated_shared256`, which reads each 64-key tile once for all q heads of a kv head, needs 64-lane waves, so the R9700 never takes it.
+
+| history | gated256 and merge | gated256 alone | empty launches | chunk 128 (other bits) | chunk 512 (other bits) |
+|---|---|---|---|---|---|
+| 512 | 11.6 | 8.3 | 2.6 | 15.3 | 49.5 |
+| 2048 | 42.5 | 28.2 | 2.1 | 23.1 | 51.4 |
+| 4096 | 63.4 | 42.6 | 4.7 | 46.2 | 56.6 |
+| 8192 | 95.6 | 71.9 | 4.9 | 95.2 | 71.1 |
+| 16384 | 157.9 | 136.4 | 5.5 | 159.0 | 143.1 |
+
+At 2048 keys the merge alone takes 14 us of 42.5: each of its threads walks 64 parts one dependent load after another.
+At 16384 keys a layer reads its 32 MB of cache at 212 GB/s, a third of the card's rate, because each of a kv head's 8 q heads reads the whole cache again; the 10 attention layers take 1.6 ms of the 7.8 a token at that depth.
+The next steps are a merge that issues its loads ahead with the same order of sums, and a 32-lane form of the shared kernel with the 64-lane kernel's order of sums (its one cross-lane sum is an xor tree whose first level pairs lanes 32 apart, which two 32-lane waves can form through shared memory with the same bits).

@@ -169,6 +169,31 @@ __device__ inline void store_sums(float (&acc)[R][C], const Row (&r)[R], int lan
     }
 }
 
+#if GPU_SUDOT4
+// Whether a twin of QT runs its row dots on byte planes (split_dot): the 16-bit twin, with the weights kept as their decoded bytes.
+// k_rows and q8_0_rows take it in their one-column builds alone, as wider builds grew registers and scratch on gfx1201 (docs/DEVICE-TUNING.md).
+template <typename QT, int C> struct KSplit { static constexpr bool value = sizeof(QT) == 2 && C == 1; };
+// The dot of N words of bytes w, signed where S, with the 2N twin words x of 16-bit values: 256 times the dot with their signed high bytes plus the dot with their unsigned low bytes, the 16-bit dot's integer.
+template <bool S, int N>
+__device__ __forceinline__ int split_dot(const int* w, const int* x) {
+    int h = 0;
+#pragma unroll
+    for (int m = 0; m < N; ++m) h = sudot4<S, true>(w[m], (int)byte_perm((unsigned)x[2 * m + 1], (unsigned)x[2 * m], 0x07050301u), h);
+    int s = h * 256;
+#pragma unroll
+    for (int m = 0; m < N; ++m) s = sudot4<S, false>(w[m], (int)byte_perm((unsigned)x[2 * m + 1], (unsigned)x[2 * m], 0x06040200u), s);
+    return s;
+}
+// The sum of N twin words' 16-bit values, as split_dot against bytes of one.
+template <int N>
+__device__ __forceinline__ int split_sum(const int* x) {
+    int ones[N / 2];
+#pragma unroll
+    for (int m = 0; m < N / 2; ++m) ones[m] = 0x01010101;
+    return split_dot<false, N / 2>(ones, x);
+}
+#endif
+
 #if GPU_DOT4 && GPU_WAVE == 64
 // Separate the high and low bytes once for either form of the integer dot.
 struct XBytes {
@@ -317,6 +342,14 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
 #pragma unroll
                     for (int i = 0; i < 4; ++i) {
                         const unsigned short pair = pw[j][i];
+#if GPU_SUDOT4
+                        // A split twin keeps the weights as two words of bytes.
+                        if constexpr (KSplit<QT, C>::value) {
+                            if (i % 2) ww[j][i / 2] |= (int)pair << 16;
+                            else ww[j][i / 2] = pair;
+                            continue;
+                        }
+#endif
                         if constexpr (NW == 4)
                             ww[j][i] = ((int)(signed char)(pair & 0xff) & 0xffff) | ((int)(signed char)(pair >> 8) << 16);
                         else if (i % 2)
@@ -352,6 +385,10 @@ __device__ void q8_0_rows(const RowCall& rc, const QT* q, const float* dx, unsig
                             const int lo = dot4_i8(ww[j][1], (int)x.l1 ^ bias, dot4_i8(ww[j][0], (int)x.l0 ^ bias, offset[j]));
                             isum = hi * 256 + lo;
                         } else
+#endif
+#if GPU_SUDOT4
+                        if constexpr (KSplit<QT, C>::value) isum = split_dot<true, 2>(ww[j], xw[c]);
+                        else
 #endif
                         {
 #pragma unroll
@@ -3028,11 +3065,33 @@ __device__ __forceinline__ void k_unit(const int (&ww)[NW], const int (&xw)[NW],
         acc = fmaf(xd, term, acc);
     }
 }
+#if GPU_SUDOT4
+// k_unit on a split twin (KSplit): NU words of the unit's decoded bytes against its 2 NU twin words, the same integer sums and the same F32 steps.
+template <typename KT, int CH, int NU, int NW>
+__device__ __forceinline__ void k_unit_split(const int (&ww)[NU], const int (&xw)[NW], int xsum, float ds, float dm, float xd, float& acc, float& acc2) {
+    static_assert(NW == 2 * NU && (CH == 1 || NU % 2 == 0), "a split chain takes whole words of bytes");
+    constexpr bool S = KSigned<KT>::value;
+    if constexpr (CH == 2) {
+        const int ia = split_dot<S, NU / 2>(ww, xw), ib = split_dot<S, NU / 2>(ww + NU / 2, xw + NU);
+        acc = fmaf(xd, ds * (float)ia, acc);
+        acc2 = fmaf(xd, ds * (float)ib, acc2);
+    } else {
+        const int isum = split_dot<S, NU>(ww, xw);
+        const float term = KNoMin<KT>::value ? ds * (float)isum : k_term<KT>(ds, dm, isum, xsum);
+        acc = fmaf(xd, term, acc);
+    }
+}
+#endif
 // A cluster of rc.cluster lanes computes R output rows for up to C generated rows; each lane adds its runs' terms into F32 in block order, and the cluster folds them by one xor tree.
 // The cluster and the lane follow the row's width and type alone (backend_core.hpp, row_cluster and row_form), so a row and a column keep their bits in every build.
 template <typename KT, int C, typename QT, int R, int G, typename M = Cols, typename L = typename KRaw<KT>::Lane>
 __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV;
+#if GPU_SUDOT4
+    constexpr bool SP = KSplit<QT, C>::value;
+#else
+    constexpr bool SP = false;
+#endif
     constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const int lanes = warpSize, lane = threadIdx.x % lanes;
     const unsigned cl = rc.cluster, sl = lane & (cl - 1), groups = lanes / cl;
@@ -3063,19 +3122,27 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
             for (int j = 0; j < R; ++j) raw[j].load(r[j].w + kb * (LB * LT), t);
 #pragma unroll
             for (int s = 0; s < L::segments; ++s) {
-                int ww[R][NW];
+                int ww[R][SP ? NV : NW];
                 float ds[R], dm[R];
 #pragma unroll
                 for (int j = 0; j < R; ++j) {
                     unsigned v[NV];
                     raw[j].decode(t, s, v, ds[j], dm[j]);
+#if GPU_SUDOT4
+                    if constexpr (SP) {
 #pragma unroll
-                    for (int i = 0; i < NV; i += 2) {
-                        const unsigned pair[2] = {v[i], v[i + 1]};
-                        int w2[KWords<QT>::n];
-                        widen<QT, KT>(pair, w2);
+                        for (int i = 0; i < NV; ++i) ww[j][i] = (int)v[i];
+                    } else
+#endif
+                    {
 #pragma unroll
-                        for (int x = 0; x < KWords<QT>::n; ++x) ww[j][i / 2 * KWords<QT>::n + x] = w2[x];
+                        for (int i = 0; i < NV; i += 2) {
+                            const unsigned pair[2] = {v[i], v[i + 1]};
+                            int w2[KWords<QT>::n];
+                            widen<QT, KT>(pair, w2);
+#pragma unroll
+                            for (int x = 0; x < KWords<QT>::n; ++x) ww[j][i / 2 * KWords<QT>::n + x] = w2[x];
+                        }
                     }
                 }
                 const unsigned long long xb = kb * (KT::values / 32) + L::xblock(t, s);
@@ -3104,12 +3171,21 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #pragma unroll
                     for (int c = 0; c < G; ++c) {
                         int xsum = 0;
-                        if constexpr (!KNoMin<KT>::value) {
+#if GPU_SUDOT4
+                        if constexpr (SP) {
+                            if constexpr (!KNoMin<KT>::value) xsum = split_sum<NW>(xw[c]);
 #pragma unroll
-                            for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[c][i], xsum, QT(0));
+                            for (int j = 0; j < R; ++j) k_unit_split<KT, CH>(ww[j], xw[c], xsum, ds[j], dm[j], xd[c], acc[j][g + c], acc2[j][g + c]);
+                        } else
+#endif
+                        {
+                            if constexpr (!KNoMin<KT>::value) {
+#pragma unroll
+                                for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[c][i], xsum, QT(0));
+                            }
+#pragma unroll
+                            for (int j = 0; j < R; ++j) k_unit<KT, QT, CH>(ww[j], xw[c], xsum, ds[j], dm[j], xd[c], acc[j][g + c], acc2[j][g + c]);
                         }
-#pragma unroll
-                        for (int j = 0; j < R; ++j) k_unit<KT, QT, CH>(ww[j], xw[c], xsum, ds[j], dm[j], xd[c], acc[j][g + c], acc2[j][g + c]);
                     }
                 }
             }

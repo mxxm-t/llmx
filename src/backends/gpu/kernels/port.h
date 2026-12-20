@@ -179,6 +179,14 @@ __device__ __forceinline__ int dot2_i16(int a, int b, int s) {
     typedef short halves __attribute__((ext_vector_type(2)));
     return __builtin_amdgcn_sdot2(__builtin_bit_cast(halves, a), __builtin_bit_cast(halves, b), s, false);
 }
+// 1 on gfx11 and gfx12, which have the mixed-sign four-way dot (v_dot4_i32_iu8) and no 16-bit pair dot: the 16-bit twin's row dots run on its byte planes there (int16.gpu, KSplit).
+#if defined(__GFX11__) || defined(__GFX12__)
+#define GPU_SUDOT4 1
+// s plus the four products of a's and b's bytes, a's signed where AS and b's where BS, without saturation (v_dot4_i32_iu8).
+template <bool AS, bool BS> __device__ __forceinline__ int sudot4(int a, int b, int s) { return __builtin_amdgcn_sudot4(AS, a, BS, b, s, false); }
+#else
+#define GPU_SUDOT4 0
+#endif
 // s plus the two products of a's and b's binary16 halves, in F32 (v_dot2_f32_f16).
 __device__ __forceinline__ float dot2_f16(unsigned a, unsigned b, float s) {
     typedef _Float16 halves __attribute__((ext_vector_type(2)));
@@ -365,6 +373,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 #define GPU_WAVE 32
 #define GPU_DOT4 1
 #define GPU_DOT4_TAKEN 1
+#define GPU_SUDOT4 0
 #define GPU_DELTA_STATE_LATE 0
 #define GPU_REL_LANES_AHEAD 0
 // The delta step kernels state loads and stores, plain under CUDA until nontemporal ones are measured there.

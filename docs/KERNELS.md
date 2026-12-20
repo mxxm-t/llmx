@@ -611,7 +611,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_attention_vec{,256}{,_major}`<br>`llmx_attention_vec_merge{,256}{,_major}` | shape | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | all |
 | `llmx_attention_chunk_window`<br>`llmx_attention_vec{,256}_window` | shape | caches whose model keeps only a window of positions | all |
 | `llmx_attention_gated256`<br>`llmx_attention_gated_merge256` | shape | a gated layer's decode row in one launch | all |
-| `llmx_attention_gated_shared256` | build | the gated decode row that reads the keys once for several heads on a long history | AMD gfx9 |
+| `llmx_attention_gated_shared256` | build | the gated decode row that reads the keys once for several heads on a long history | AMD |
 
 ### Attention with relative positions
 

@@ -292,6 +292,7 @@ CARDS = {
     "GPU_IMMA8": "NVIDIA",
     "GPU_FLOAT_MMA": "NVIDIA from sm_80",
     "defined(__CUDA_ARCH__)": "NVIDIA",
+    "defined(__HIP__)": "AMD",
 }
 # The cards a plan row's backend property limits it to, for the properties that name cards as a condition of CARDS does.
 ROW_CARDS = {"kWave64": CARDS["GPU_WAVE == 64"]}

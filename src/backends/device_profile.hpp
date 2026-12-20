@@ -225,6 +225,9 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.striped_norm_from[0] = 32;
              p.striped_norm_from[1] = 32;
          }},
+        {"R9700", "HIP", [](DeviceProfile& p) {
+             p.gated_shared_from = 257;
+         }},
         {"MI60 / MI50", "radv", [](DeviceProfile& p) {
              p.tile_from_8bit = 16;
              p.tile_from_8bit_narrow = 32;

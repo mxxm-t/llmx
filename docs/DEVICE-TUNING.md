@@ -3733,3 +3733,55 @@ Compiled code, all 13 ROCm targets built against main 7ca86c23b: `llmx_attention
 rocm-isa's check of 4 global loads in flight in one of the merge's loops fails main's merge on every target, which holds 1, and passes the change on every target, read offline on that job's disassembly, whose own rocm-isa predates the check.
 `f32.gpu` is also the CUDA module, so the CUDA gated merge and vec merges change too; their PTX and SASS were not compared here.
 On gfx906, which an MI50 runs below `gated_shared_from` (2049 positions), the loop issues splits 1 to 3's value loads, reads the four weights with one `ds_read_b128`, and issues split 0's load inside its nonzero-weight branch before the first `s_waitcnt vmcnt`, with 25 VGPRs and no scratch, the same body as `llmx_attention_vec_merge256`; the MI50 was not timed here.
+
+## The shared gated decode row on 32-lane waves on one R9700 (2026-12-20, perf/r9700-gated-shared32 on perf/attn-merge-ahead 8ffa6da86)
+
+`llmx_attention_gated_shared256` was built for 64-lane waves alone, so the R9700 ran a long gated decode row as `llmx_attention_gated256` in splits and `llmx_attention_gated_merge256`.
+Every HIP target now builds it: a 32-lane wave holds keys u and u + 32 in two registers (`kSharedKeys`), adds them itself as the 64-lane xor tree's first level and takes the levels below by shuffles, so its sums keep a 64-lane build's order, and the block stays eight waves (`kSharedThreads`).
+The R9700 HIP row of the device profile takes it from 257 positions (`gated_shared_from`).
+Bench on one R9700 (card 0300, ROCm on Windows), Qwen3.6-35B-A3B's gated layer shape (16 q heads, 2 KV heads, 256 wide, f16 sides), one layer's attention and merge against the shared row, median us:
+
+| Keys | split and merge | shared row |
+|---|---|---|
+| 160 | 4.08 | 6.77 |
+| 256 | 5.90 | 7.16 |
+| 257 | 8.79 | 7.03 |
+| 320 | 9.62 | 7.40 |
+| 448 | 9.46 | 8.34 |
+| 2048 | 36.30 | 15.73 |
+| 4096 | 54.80 | 23.00 |
+| 16384 | 141.78 | 62.78 |
+
+Below 257 keys the split takes 8 parts and is faster; at 257 it takes 16 and the shared row wins from there on, so the row's threshold is 257.
+Qwen3.6-35B-A3B (qwen35moe) Q4_K_M at f16 on `rocm:2` (card 0300), 128 greedy tokens, three rounds rotated over main 7ca86c23b (base), the merge branch (merge), this change (shared) and a layout control that is this change with the R9700 profile line removed, so it never takes the shared row, medians:
+
+| Prompt | base tg tok/s | merge | shared | control | merge pp tok/s | shared | control |
+|---|---|---|---|---|---|---|---|
+| 2005 tokens | 153.39 | 155.33 | 159.84 (+2.9%) | 155.32 | 2986.8 | 2974.7 | 2979.7 |
+| 16323 tokens | 127.49 | 129.62 | 143.52 (+10.7%) | 129.49 | 1818.9 | 1810.5 | 1808.1 |
+
+The percentages are against the merge, the change's parent, and every round of the change decodes faster than every round of the other three arms; the greedy ids of all 24 runs are equal within each prompt.
+The prompt does not take the shared row, so its -0.5% at 16323 tokens is code placement, the control having moved it by -0.6%.
+A `bench --profile` at a depth of 1024 lists `llmx_attention_gated_shared256` in decode for the change and `llmx_attention_gated256` with `llmx_attention_gated_merge256` for the merge, on Qwen3.6-35B-A3B and Qwen3.5-0.8B.
+The table's change read lane k's key from a register chosen by k, which put the pair of a 32-lane wave's halves in 12 bytes of scratch; `shared_at` now reads both halves and chooses the scalar, and its per-token logits on Qwen3.5-0.8B equal the table's change's at f16 on a raw and a chat sequence.
+Retimed in three rounds rotated over the fixed build, the table's change and the control, medians: after 2005 tokens 159.59 tok/s against 159.27 and the control's 154.84, after 16323 tokens 143.28 against 143.50 and 129.44, with the greedy ids of all 18 runs equal within each prompt.
+The fixed build's slowest rounds, 150.67 at 2005 tokens and 136.20 at 16323, are kept in the medians: in the first another llmx process on the box took 5.9 CPU seconds, and in the second the monitor saw no other activity.
+
+The shared row sums in another order than the split, so it changes the R9700's numerics: against file-exact HF F32 at 512 positions after 16383 tokens of Qwen3.5-0.8B Q4_K_M, 4 raw and 4 chat sequences, every token a decode step (docs/PRECISION.md, Attention value sums).
+The rule, frozen before any capture with sha256 e7a06425843063f5, copies the MI50's: a row is exact at HF's top-1, an accepted tie at HF's second within an HF gap of 0.1 (`hf_depth_top1`) and a miss otherwise, and an input passes when the change's misses are none or a subset of the merge's with the same token; f16 is the gate, int8 is reported, a capture short of 512 rows fails and no bound is widened.
+The scored change is the build before the scratch fix below, carried by its bit-equal per-token f16 logits.
+At f16, the default, the change and the merge each take HF's top-1 at 4094 of 4096 positions and HF's second at the other 2, ties within 0.1, with no miss, and the change's top-1 equals the merge's at all 4096; the largest difference to HF over the common top-8 ids is 0.0033 to 0.0063 against the merge's 0.0030 to 0.0069.
+At int8, which the rule reports and does not gate since no int8 budget at this depth exists for the model, the change takes HF's top-1 at 4045 positions, HF's second within 0.1 at 43 and misses 8, against the merge's 4040, 52 and 4.
+Seven of the change's misses are HF's second at HF gaps of 0.10 to 0.18 and the eighth is a position the merge misses with the same token, while the largest difference to HF over the common top-8 ids is 0.25 to 0.53 against the merge's 0.31 to 0.64, so the misses sit inside int8's own distance from HF.
+The merge's 4 misses are at HF gaps of 0.16 to 0.28.
+The rule's subset test, which fails an input where the change misses a position the merge does not, would fail 4 of the 8 int8 inputs: raw 2 (3 misses at HF gaps of 0.11 to 0.15, the merge none), chat 1 (one at 0.18, the merge none), chat 2 (one at 0.16 beside the miss both share) and chat 3 (two at 0.10 and 0.14, the merge one elsewhere).
+Under the frozen rule int8 is reported only and f16 is the gate, so this does not block the change.
+
+Compiled code, a Linux build of every default target, the fixed build against the timed one: only `llmx_attention_gated_shared256` changes, and only on the eight 32-lane targets (gfx1030, gfx1100 to gfx1102, gfx1150, gfx1151, gfx1200 and gfx1201), where its 12 bytes of scratch go to none with 87 VGPRs, no spill and 0 to 5 fewer instructions; the five 64-lane targets' code is unchanged.
+rocm-isa passes all 578 of its checks on the fixed build and fails the timed build only on that scratch, at gfx1030, gfx1100, gfx1151 and gfx1201, the 32-lane targets it reads.
+Against the parent 8ffa6da86 the 64-lane targets' build of the kernel changes 8 instructions on gfx906, with the same source order and registers.
+
+The binaries timed and scored here, all `0.3.0+unknown` and built the same way from trees on main 7ca86c23b, carry the numerics hashes 086976b1 (main), 99ce58a9 (the merge, perf/attn-merge-ahead), 5ec40c26 (the shared row), d5e351f6 (the layout control) and a9e78d3b (the scratch fix).
+
+Memory ordering on gfx1201, read from the fixed build (rocm-isa checks it on gfx906 alone): one `s_dcache_inv`, after `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier; `s_wait_kmcnt 0x0` before the two `s_load_b512` q loads; the part stores, then `s_wait_storecnt 0x0`, `global_inv scope:SCOPE_DEV` and a barrier before the one counter atomic at device scope, whose return is waited for before the next barrier; and `s_wait_loadcnt 0x0` and `global_inv scope:SCOPE_DEV` before the first part load.
+No `global_wb` appears in the kernel.

@@ -4352,7 +4352,7 @@ public:
                            in.k_w.buffer && n_head > 0 && n_head_kv > 0 && n_head % n_head_kv == 0 && g.gate.buffer == in.raw.buffer && g.gate.offset == in.raw.offset + (size_t)head_dim &&
                            g.stride == 2 * (size_t)n_head * (size_t)head_dim && g.head_stride == 2 * (size_t)head_dim;
         const bool sharable = shape && in.rope_dim == 64 && n_head / n_head_kv >= 2 && n_head / n_head_kv <= 8 && (size_t)n_head_kv <= kDeltaCounters && kernels_[kAttentionGatedShared256] &&
-                              dev_.profile.gated_shared_from != SIZE_MAX && dev_.caps.subgroup_size == 64 && storage(views[0]).k_type() == KVType::f16 && storage(views[0]).v_type() == KVType::f16;
+                              dev_.profile.gated_shared_from != SIZE_MAX && storage(views[0]).k_type() == KVType::f16 && storage(views[0]).v_type() == KVType::f16;
         bool rows_go = false, all_by_row = true;
         for (size_t i = 0; shape && i < n_views; ++i) {
             if (!views[i].nq) continue;
@@ -4420,7 +4420,7 @@ public:
                     float *parts = (float*)as_gpu<Api>(*parts_).data(), *slots = parts + slots_at;
                     int np = (int)units;
                     const Args args(raw, qw, kr, vp, kw, eps, c, sn, pr, o, t.kc, t.vc, tp, ep, target, hq, hkv, scale, np, parts, slots, counter, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major, at_row);
-                    launch_writing({{o + row * floats, floats}}, kAttentionGatedShared256, u32(size_mul(Hkv, units)), 1, args, 1, 512);
+                    launch_writing({{o + row * floats, floats}}, kAttentionGatedShared256, u32(size_mul(Hkv, units)), 1, args, 1, 8 * dev_.caps.subgroup_size);
                     continue;
                 }
                 // The grid takes the splits rounded up to a power of two and the kernels count the length's own splits from the end, so a decode's launches change shape 7 times over a context, not every chunk (runs).

@@ -199,13 +199,11 @@ __device__ __forceinline__ void schedule_barrier() { __builtin_amdgcn_sched_barr
 __device__ __forceinline__ void spin_pause() { __builtin_amdgcn_s_sleep(1); }
 // Two values the compiler keeps in scalar registers from here on, by an empty asm that ties them to the s constraint.
 __device__ __forceinline__ void pin_scalar(unsigned& a, unsigned& b) { asm volatile("" : "+s"(a), "+s"(b)); }
-#if defined(__GFX9__)
 // The scalar data cache invalidated (s_dcache_inv), and no memory access the compiler moves across the call.
 __device__ __forceinline__ void scalar_cache_inv() {
     __builtin_amdgcn_s_dcache_inv();
     asm volatile("" ::: "memory");
 }
-#endif
 #if defined(__gfx906__)
 // A buffer resource of `bytes` from p, whose loads past the end read 0, and its 16- and 8-byte loads at a byte offset.
 using buffer_rsrc = __amdgpu_buffer_rsrc_t;

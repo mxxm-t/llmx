@@ -3338,3 +3338,29 @@ Open: the mix still grows about 0.34 ms a row from 4 to 12 rows in `llmx_hc_mix_
 Variants of it, compiled for the int16 module of those three targets and compared per kernel against main: V1 and V2 (job 20261219-054409-STRUCT13-7222) without the zero initialisers and with main's local constants, V3 to V6 (20261219-060053-STRUCT14-20230) sign first, a float return with the caller casting, a struct return and the first two together, and V8 (20261219-062521-STRUCT15-16646) `twin_code8` through `twin_code` alone: each left a changed kernel on at least one of the three targets (V8 changes `llmx_hc_mix_q8c` on gfx90a, gfx942 and gfx950 and `llmx_hc_wide_prep` on gfx942 and gfx950).
 V7, `twin_code8` with main's text and the other sites through `twin_code`, leaves all 27 bundles (f32 and int16 on 13 ROCm targets, int16dot on gfx906) unchanged against main, with no compile failure (same job as V8).
 So that one site stays written out, and the twin's rounding is written once for every other site.
+
+## The F16 class's Q8_0 prompt tile as byte planes on one RTX 3090 (2026-12-20, perf/cuda-tile16-mma 346d8fd80 on main c47130758)
+
+Qwen3-8B Q8_0 on one RTX 3090 (sm_86, 270 W limit), `llmx bench --device cuda:0 --kv-tokens 4096`, pp512 over 3 runs and pp2048 over 2, two rounds in rotated order with every arm built the same way for sm_86; each figure is the mean of the two rounds, which agree within 0.6%.
+The tile times are one `--profile` run at pp512.
+The removal, HMMA and bias arms carry a timing-only patch on the change and are not bit exact.
+
+| Arm | dtype | pp512 tok/s | pp2048 tok/s | tile at pp512 |
+|---|---|---|---|---|
+| main, `llmx_q8_0_tile16_tall` | f16 | 787.5 | 745.5 | 607.6 ms |
+| change, `llmx_q8_0_tile16_mma_tall` | f16 | 2011.5 | 1780.2 | 221.9 ms |
+| change under `--kernels generic` | f16 | 787.4 | 744.7 | 607.8 ms |
+| change with an unused kernel ahead of the tiles (layout control) | f16 | 2012.9 | 1778.4 | 223.1 ms |
+| byte planes on f16 HMMA m16n8k16 instead | f16 | 1853.7 | 1643.4 | 244.4 ms |
+| byte planes with both IMMAs removed | f16 | 2087.3 | 1855.4 | 211.3 ms |
+| main, `llmx_q8_0_tile8_tall` | int8 | 2502.6 | 2152.2 | 167.9 ms |
+| change | int8 | 2497.2 | 2149.6 | 167.5 ms |
+| int8 sums converted by `kSumBias` in place of I2F | int8 | 2468.6 | 2129.2 | 170.2 ms |
+| int8 with the IMMA removed | int8 | 2589.7 | 2219.7 | 165.9 ms |
+| int8 with the per-32 fold cut to one FADD | int8 | 2870.4 | 2407.6 | 146.6 ms |
+
+The byte-plane tile takes the F16 class's pp512 from 787.5 to 2011.5 tok/s (2.55 times) and pp2048 from 745.5 to 1780.2 (2.39 times), with the twin's bits on the card and greedy ids equal to main's at 512 and 2048 tokens; the layout control moves it by under 0.1%, and decode is unchanged within that control.
+It is not bound by the tensor cores: removing both IMMAs saves 4.8% of the tile, and the same staging on f16 HMMA is 10% slower than on IMMA.
+The int8 tile's removal arms put its IMMA at about 1% of the tile and its fold at 12%, and converting by bias in place of I2F is 1.6% slower, so its remaining time is the staging, shared-memory traffic and barriers, which no arm here removed.
+
+On sm_120 the 64-output build first stopped at 78 registers with 32 bytes of stack, spilling the planes' bias starts across the 8-row loop; holding it to two blocks an SM (`LLMX_TILE8_BOUNDS(2)`) gives 122 registers and no spill, while starting the sums from zero and adding the bias after (74 registers, 63 more IADD3) and rematerializing the starts by inline assembly (no change) were not taken.

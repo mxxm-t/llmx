@@ -849,6 +849,8 @@ template <int MW, int RW> __device__ inline int mma_row(int t, int f) { return t
 // An integer sum as a float: plain, or under BIASED one the tensor cores accumulated from kSumBias, the bits of 1.5 * 2^23, whose float less that is the sum exactly for |sum| < 2^22.
 // The tiles' 8-bit sums stay below 2^20, so an add replaces the conversion, which sm_80 to sm_90 run at a quarter of the FP32 rate.
 constexpr int kSumBias = 0x4B400000;
+// The bits of 1.5 * 2^31, whose float less that is 256 times an integer sum added to them exactly for |sum| < 2^22: the byte planes' high sums.
+constexpr int kHighBias = 0x4F400000;
 template <bool BIASED> __device__ inline float sum_float(int v) { return BIASED ? __int_as_float(v) - 12582912.0f : (float)v; }
 // A scale times an integer sum, under BIASED one fma against the scale times 1.5 * 2^23, which rounds the product once wherever the scale times 3 is exact, as for a half scale times a byte (docs/PRECISION.md).
 template <bool BIASED> __device__ inline float scaled_sum(float ds, int v) { return BIASED ? fmaf(ds, __int_as_float(v), -12582912.0f * ds) : ds * (float)v; }
@@ -900,10 +902,10 @@ constexpr bool kDenseQuads = false;
 #endif
 
 // The prompt tile in the Vulkan tile's design: a block of 256 threads 64 outputs by 64 rows, each thread 4 by 4, the steps staged k-major in shared memory.
-// Each output sums its blocks in order, acc = fma(dw * dx, isum, acc), so a row gives the same bits wherever the tile falls; routed, a block row is a group.
-template <typename QT, int RO, bool ROUTED = false, int ROWS = kTileRows, int GG = 1>
+// Each output sums its blocks in order, acc = fma(dw * dx, isum, acc), so a row gives the same bits wherever the tile falls; routed, a block row is a group; PLANES sums the 16-bit twin as byte planes on IMMA.
+template <typename QT, int RO, bool ROUTED = false, int ROWS = kTileRows, int GG = 1, bool PLANES = false>
 __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{}) {
-    constexpr bool AHEAD = TileStep<QT, RO>::ahead;
+    constexpr bool AHEAD = PLANES || TileStep<QT, RO>::ahead;
     constexpr int STEP = TileStep<QT, RO>::n, WORDS = 32 * (int)sizeof(QT) / 4, OUTS = RO * 16;
     constexpr int WT = kThreads / OUTS, WQ = 32 / WT / 4;   // threads a weight row and the quant words each stages
     constexpr int J = ROWS / 16;   // a thread's rows
@@ -924,14 +926,16 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     const unsigned char* W = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0);
 #if GPU_IMMA8
     // The 8-bit twin's block sums on the integer tensor cores, each warp 16 outputs by RW rows; the sums are exact, so the tile keeps the dot build's bits.
-    constexpr bool MMA = sizeof(QT) == 1 && !ROUTED;
+    constexpr bool MMA = (sizeof(QT) == 1 || PLANES) && !ROUTED;
 #else
     constexpr bool MMA = false;
 #endif
+    static_assert(!PLANES || (MMA && sizeof(QT) == 2), "the byte planes split the 16-bit twin on the tensor cores");
+    constexpr int WW = sizeof(QT) == 1 || PLANES ? 8 : WORDS;   // a staged weight block's words: its bytes as stored, or widened to 16-bit pairs
     constexpr int PAD = MMA ? 8 : 0;   // a fragment's eight rows and four words fall in 32 distinct banks
     constexpr int MW = OUTS / 16, RW = ROWS / (kThreads / 32 / MW), NT = RW / 8;   // the warps along the outputs, a warp's rows and its 8-row products
     static_assert(!MMA || NT * 4 == RO * J, "a lane's fragments are its outputs by rows");
-    __shared__ __attribute__((aligned(16))) int wq[STEP * WORDS][OUTS + PAD];
+    __shared__ __attribute__((aligned(16))) int wq[STEP * WW][OUTS + PAD];
     __shared__ __attribute__((aligned(16))) int xw[STEP * WORDS][ROWS + PAD];
     __shared__ float wd[STEP][OUTS], xd[STEP][ROWS];
     // The routed builds give each wave a quarter of the rows rather than of the outputs, so a wave whose rows a short group leaves empty skips its dots.
@@ -1018,7 +1022,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
             for (int i = 0; i < WQ; ++i) {
                 const unsigned next = i + 1 < WQ ? wv[s][i + 1] : last;
                 const unsigned qw = wok[s] ? (al[s] ? wv[s][i] : bit_align(next, wv[s][i], 16)) : 0;
-                if constexpr (sizeof(QT) == 2) {
+                if constexpr (sizeof(QT) == 2 && !PLANES) {
 #pragma unroll
                     for (int h = 0; h < 2; ++h) {
                         const unsigned pair = (qw >> (16 * h)) & 0xffff;
@@ -1026,14 +1030,25 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
                                                                     ((unsigned)(unsigned short)(short)(signed char)(pair >> 8) << 16));
                     }
                 } else {
-                    wq[s * WORDS + ws * WQ + i][wr] = (int)qw;
+                    wq[s * WW + ws * WQ + i][wr] = (int)qw;
                 }
             }
             const unsigned short sc = wok[s] ? (unsigned short)(al[s] ? last >> 16 : wv[s][0] & 0xffff) : 0;
             if (ws == 0) wd[s][wr] = __half2float(__ushort_as_half(sc));
+            if constexpr (PLANES) {
+                // The quarter's 8 values as two words of high bytes at words 2 seg.. and two of low bytes 8 words on, each word 4 values in k order as the weights' bytes.
 #pragma unroll
-            for (int w = 0; w < WORDS / 4; ++w)
-                if (r < ROWS) xw[s * WORDS + seg * (WORDS / 4) + w][row_of(r)] = xok[s] ? xv[s][w] : 0;
+                for (int m = 0; m < 2; ++m)
+                    if (r < ROWS) {
+                        const int x0 = xok[s] ? xv[s][2 * m] : 0, x1 = xok[s] ? xv[s][2 * m + 1] : 0;
+                        xw[s * WORDS + 2 * seg + m][row_of(r)] = (int)__byte_perm(x0, x1, 0x7531);
+                        xw[s * WORDS + 8 + 2 * seg + m][row_of(r)] = (int)__byte_perm(x0, x1, 0x6420);
+                    }
+            } else {
+#pragma unroll
+                for (int w = 0; w < WORDS / 4; ++w)
+                    if (r < ROWS) xw[s * WORDS + seg * (WORDS / 4) + w][row_of(r)] = xok[s] ? xv[s][w] : 0;
+            }
             if (seg == 0 && r < ROWS) xd[s][row_of(r)] = xok[s] ? xs_[s] : 0.0f;
         }
     };
@@ -1073,7 +1088,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
         }
     };
     // On a 64-lane wave the 16-bit twin on 64 outputs stages half a weight block a thread (row t / 4, block t / 2 % 2, half t % 2) as four words and one, and its twin as before.
-    constexpr bool HALF = GPU_WAVE == 64 && sizeof(QT) == 2 && OUTS == 64 && STEP == 2;
+    constexpr bool HALF = GPU_WAVE == 64 && sizeof(QT) == 2 && !PLANES && OUTS == 64 && STEP == 2;
     unsigned hw[5];
     bool hok = false, hal = false;
     const int hb = t / 2 % 2, hh = t % 2;
@@ -1140,7 +1155,9 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
             // JN of the thread's TJ rows, one build of the loop each.
             const auto rows = [&](auto jn) {
             constexpr int JN = decltype(jn)::value;
-            int is[TO][TJ];
+            // The integer sums, or under PLANES their floats, (float)isum's bits.
+            using IS = std::conditional_t<PLANES, float, int>;
+            IS is[TO][TJ];
 #pragma unroll
             for (int i = 0; i < TO; ++i)
 #pragma unroll
@@ -1148,16 +1165,29 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
             if constexpr (MMA) {
 #if GPU_IMMA8
                 const int g = t % 32 / 4, gk = t % 4, wm = t / 32 % MW, wn = t / 32 / MW;
-                const int* q0 = wq[s * WORDS + gk];
-                const int* q1 = wq[s * WORDS + gk + 4];
+                const int* q0 = wq[s * WW + gk];
+                const int* q1 = wq[s * WW + gk + 4];
                 const int a[4] = {q0[16 * wm + g], q0[16 * wm + g + 8], q1[16 * wm + g], q1[16 * wm + g + 8]};
 #pragma unroll
                 for (int n = 0; n < NT; ++n) {
                     const int b[2] = {xw[s * WORDS + gk][wn * RW + 8 * n + g], xw[s * WORDS + gk + 4][wn * RW + 8 * n + g]};
-                    int d[4] = {0, 0, 0, 0};
-                    mma_s8(d, a, b);
+                    if constexpr (PLANES) {
+#if GPU_FLOAT_MMA
+                        // The high plane's sum starts from the bits of 1.5 * 2^31, whose float steps by 256, and the low plane's from kSumBias, so each float less its start is 256 * high or low exactly (|high| <= 2^19, low < 2^20).
+                        // Their one rounded add is (float)(256 * high + low).
+                        const int bl[2] = {xw[s * WORDS + 8 + gk][wn * RW + 8 * n + g], xw[s * WORDS + 12 + gk][wn * RW + 8 * n + g]};
+                        int dh[4] = {kHighBias, kHighBias, kHighBias, kHighBias}, dl[4] = {kSumBias, kSumBias, kSumBias, kSumBias};
+                        mma_s8(dh, a, b);
+                        mma_s8u8(dl, a, bl);
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) is[(4 * n + e) / TJ][(4 * n + e) % TJ] = d[e];
+                        for (int e = 0; e < 4; ++e) is[(4 * n + e) / TJ][(4 * n + e) % TJ] = (__int_as_float(dh[e]) - 3221225472.0f) + (__int_as_float(dl[e]) - 12582912.0f);
+#endif
+                    } else {
+                        int d[4] = {0, 0, 0, 0};
+                        mma_s8(d, a, b);
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) is[(4 * n + e) / TJ][(4 * n + e) % TJ] = d[e];
+                    }
                 }
 #endif
             } else {   // braced: nvcc takes a #pragma right after a bare else as the whole else branch
@@ -1200,17 +1230,34 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     }
     unsigned long long before = 0;
     for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
-    for (int j = 0; j < TJ; ++j)
-        for (int i = 0; i < TO; ++i) {
-            const unsigned long long o = o0 + oat(i, j), b = b0 + row_of(rat(i, j));
-            if (o >= nout || b >= nrows) continue;
-            if (c.parts > 1) {
-                c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + b * nout + o] = acc[i][j];
-            } else {
-                float* y = c.y[pi] + (ROUTED ? ent[b] : b) * nout + o;
-                *y = c.add ? *y + acc[i][j] : acc[i][j];
+    if constexpr (PLANES) {
+        // Unrolled, so acc stays in registers: sm_120's ptxas keeps the rolled loop and indexes acc in local memory; the other builds keep the rolled loop.
+#pragma unroll
+        for (int j = 0; j < TJ; ++j)
+#pragma unroll
+            for (int i = 0; i < TO; ++i) {
+                const unsigned long long o = o0 + oat(i, j), b = b0 + row_of(rat(i, j));
+                if (o >= nout || b >= nrows) continue;
+                if (c.parts > 1) {
+                    c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + b * nout + o] = acc[i][j];
+                } else {
+                    float* y = c.y[pi] + (ROUTED ? ent[b] : b) * nout + o;
+                    *y = c.add ? *y + acc[i][j] : acc[i][j];
+                }
             }
-        }
+    } else {
+        for (int j = 0; j < TJ; ++j)
+            for (int i = 0; i < TO; ++i) {
+                const unsigned long long o = o0 + oat(i, j), b = b0 + row_of(rat(i, j));
+                if (o >= nout || b >= nrows) continue;
+                if (c.parts > 1) {
+                    c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + b * nout + o] = acc[i][j];
+                } else {
+                    float* y = c.y[pi] + (ROUTED ? ent[b] : b) * nout + o;
+                    *y = c.add ? *y + acc[i][j] : acc[i][j];
+                }
+            }
+    }
 }
 
 // A Q8_0 routed group of up to kNarrowRows entries on the 16-bit twin, a thread an output row and four output tiles a workgroup, with q8_0_tile's sums: acc = fma(dw * dx, isum, acc) in block order.
@@ -4332,6 +4379,12 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_tile_reduce(LLMX_GRI
 
 extern "C" __global__ void LLMX_TILE8_BOUNDS(2) llmx_q8_0_tile8_tall(LLMX_GRID_CONST TileCall c, const signed char* q, const float* dx LLMX_SEEN) { q8_0_tile<signed char, 8>(c, q, dx); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_tall(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 8>(c, q, dx); }
+#if GPU_FLOAT_MMA
+// The 16-bit tiles on the integer tensor cores as byte planes, with llmx_q8_0_tile16's and llmx_q8_0_tile16_tall's grids and bits (docs/CUDA.md).
+// The 64-output build is held to two blocks an SM, as the 8-bit tiles are, since sm_120's ptxas otherwise stops at 78 registers and spills the planes' bias starts.
+extern "C" __global__ void LLMX_TILE8_BOUNDS(2) llmx_q8_0_tile16_mma(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 4, false, kTileRows, 1, true>(c, q, dx); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mma_tall(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 8, false, kTileRows, 1, true>(c, q, dx); }
+#endif
 // The routed prompt tiles: the 64-output tile over a group a block row (TileGroups), 64 rows a group or, narrow, 16; the 16-bit twin's narrow groups take the thin build.
 // The 8-bit 64-row build is held to 3 waves a SIMD, which its shared memory allows and its whole-block staging needs to hide the shared reads (docs/DEVICE-TUNING.md).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_tile16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 4, true>(c, q, dx, g); }

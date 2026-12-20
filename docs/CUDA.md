@@ -193,6 +193,13 @@ At 128 outputs the dense guard bounds the 32-bit weight offsets to about 31.5 mi
 Each IMMA's per-32 fold costs about 16 FP32 instructions, fixed by the formats' scales and the CPU's bits; Ada and Hopper double the IMMA rate an SM, so there the fold takes as many issue slots as the IMMA and the tile caps near 50 to 60 percent of the integer peak rather than Ampere's 35 to 45, and fewer issues a fold, not a wider integer sum, is the next lever there.
 ROCm does not build the tensor-core body (`GPU_IMMA8`), so MI300X's int8 tile stays on four-way dots, with MFMA int8 its own lever.
 
+## The F16 class's Q8_0 prompt tile on the integer tensor cores
+
+From sm_80 the F16 class's Q8_0 prompt tile runs as `llmx_q8_0_tile16_mma`, or at 128 outputs `llmx_q8_0_tile16_mma_tall` (plan row `prompt_tile:9`), with the grid, parts and bits of `llmx_q8_0_tile16` and `llmx_q8_0_tile16_tall`, which `--kernels generic` keeps.
+Each 16-bit twin value splits into a signed high byte and an unsigned low byte, so a block's integer sum is 256 times the high plane's sum on `mma.sync` m16n8k32 s8.s8 plus the low plane's on s8.u8, both exact.
+The high plane's sum starts from the bits of 1.5 * 2^31, whose float steps by 256, and the low plane's from `kSumBias`, so each float less its start is its exact part while the high sum stays inside 2^19 and the low inside 2^20 in magnitude, and one rounded add of the two is `(float)isum`; the tile then folds as the 16-bit tile does, with no I2F.
+The 64-output build is compiled for two blocks an SM (`LLMX_TILE8_BOUNDS`), since sm_120's ptxas otherwise stops at 78 registers and spills; the tall build keeps the block size alone, and neither build spills on any target from sm_80 to sm_120.
+
 ## BF16 prompt tile
 
 CUDA advertises f16, f32 and int8, so a BF16 file runs in the F16 class: exact weights, activations rounded to binary16, F32 sums.

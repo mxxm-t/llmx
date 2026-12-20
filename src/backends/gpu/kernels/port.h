@@ -533,6 +533,14 @@ __device__ __forceinline__ void mma_s8_k16(int (&d)[4], int a0, int a1, int b) {
                  : "r"(a0), "r"(a1), "r"(b));
 #endif
 }
+#if GPU_FLOAT_MMA
+// d += the product of a's signed bytes and b's unsigned bytes at mma_s8's places (mma m16n8k32 s8.u8), which the 16-bit tile's low byte plane takes from sm_80 on.
+__device__ __forceinline__ void mma_s8u8(int (&d)[4], const int (&a)[4], const int (&b)[2]) {
+    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+                 : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+}
+#endif
 // Four 8 by 16-byte matrices from shared memory, lane l giving row l % 8 of matrix l / 8; r[j] gets matrix j's row l / 4 at bytes 4 * (l % 4) on (ldmatrix x4).
 // Before sm_75, which lacks ldmatrix, each lane takes matrix j's row l / 4 address from lane 8 j + l / 4 and loads its word, the same bytes.
 __device__ __forceinline__ void ldsm_x4(int (&r)[4], const void* row) {

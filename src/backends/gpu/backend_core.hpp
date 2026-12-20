@@ -7384,6 +7384,8 @@ private:
         {gpu_plan::Pick::set_q8_tile, {kQ8T, kAnyT, kAnyT}, {kQ8Tile8Gfx906 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {64, ~0ull}, {256, ~0ull}, {128, ~0ull}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyQ8T},
         // Q8_0's 16-bit tile on the same matrix unit, every call the 16-bit tile takes (docs/DEVICE-TUNING.md, gfx12 Q8_0 matrix tile).
         {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTileQ8016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+        // The Q8_0 16-bit tiles on the integer tensor cores as byte planes take every call of the 16-bit tile at the height it chose, with its grid, parts and bits (docs/CUDA.md); only the CUDA modules from sm_80 have them.
+        {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTile16Mma + 1, kTile16MmaTall + 1}, 0, gpu_plan::kInt8, 0},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where a 64-lane wave's code objects hold the pack and every lt8 build and a live row reads lt8, the set's tile alone, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
@@ -7778,10 +7780,13 @@ private:
             gx64 += (proj[pi].nout + kTileOut - 1) / kTileOut;
         }
         const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
-        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
-        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT, proj, nproj, rows, nin, int8, false));
+        // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile), and a CUDA device from sm_80 the 16-bit Q8_0 tile at either height on its tensor cores.
+        const int mat_type = tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT;
+        const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(mat_type, proj, nproj, rows, nin, int8, false));
         const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
-        const bool tall = !mat && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
+        // CUDA's byte-plane tiles keep the height the 16-bit tile chose, and the gfx12 matrix tiles its 64-output grid.
+        const bool planes = mat && mat_type == kQ8T && kernels_[kTile16Mma];
+        const bool tall = (!mat || planes) && tk.tall[int8] != kKernels && kernels_[tk.tall[int8]] && tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, outputs, tiles, nin, tall_from, int8) == kTileOutTall;
         // A call of more than kTileRows rows takes the K-quants' square build, whose 128 rows read each weight half as often; the 64-row build keeps shorter calls from running half-empty blocks.
         const bool square = tall && int8 && tk.square != kKernels && rows > kTileRows;
         const size_t per = tall ? kTileOutTall : kTileOut, trows = square ? kTileRowsTall : kTileRows;
@@ -7843,7 +7848,7 @@ private:
             c.partials = (float*)as_gpu<Api>(*partials_).data();
         }
         const Args args(c, q, d);
-        if (mat) launch(took(mat_rule), tk.tile[0] == kTile16 ? kTileQ8016Mat : kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
+        if (mat) launch(took(mat_rule), planes ? (tall ? kTile16MmaTall : kTile16Mma) : mat_type == kQ8T ? kTileQ8016Mat : kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         if (c.parts > 1) {
             size_t g = 0;

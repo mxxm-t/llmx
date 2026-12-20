@@ -77,9 +77,10 @@ struct Moe {
 
     // Routing against the CPU: the same picks, ties to the lower id, rows without a candidate giving kNoExpert, and weights within the F32 bound.
     void routing(Backend& g, Backend& c) {
-        for (size_t n_expert : {16, 128, 1024})
-            for (size_t k : {1, 4, 8})
+        for (size_t n_expert : {16, 128, 256, 512, 1024})
+            for (size_t k : {1, 4, 8, 33})
                 for (bool normalize : {false, true}) {
+                    if (k > n_expert) continue;
                     const size_t rows = 37;
                     std::vector<float> s = row_classes::values(rows * n_expert, uint32_t(n_expert + k), 4.0f);
                     s[1 * n_expert + 3] = s[1 * n_expert + 9] = 30.0f;   // a tie at the top
@@ -105,6 +106,34 @@ struct Moe {
                     std::vector<float> hw(rows * k);
                     for (size_t r = 0; r < rows; ++r) route_host(s.data() + r * n_expert, n_expert, k, normalize, hid.data() + r * k, hw.data() + r * k);
                     require(std::memcmp(hid.data(), ids[0].data(), rows * k * 4) == 0, "routing " + at + " picks the host's experts in the kernel's order");
+                }
+    }
+
+    // Where `keyed`, a row of whole groups of 64 experts, at most 512, and at most 32 picks routes in llmx_moe_route_keys (backend_core.hpp route_experts), and every other row in llmx_moe_route; elsewhere every row routes in llmx_moe_route.
+    // The same row with one more expert scored -inf takes llmx_moe_route, whose sums add that expert's exact 0, so both kernels must give the same ids and weights bit for bit.
+    void routing_keys(Backend& g, bool keyed) {
+        for (size_t n_expert : {64, 128, 256, 512})
+            for (size_t k : {1, 8, 32})
+                for (bool normalize : {false, true}) {
+                    const size_t rows = 37, wide = n_expert + 1;
+                    std::vector<float> s = row_classes::values(rows * n_expert, uint32_t(n_expert * 3 + k), 4.0f), sw(rows * wide, -INFINITY);
+                    s[1 * n_expert + 3] = s[1 * n_expert + 9] = 30.0f;   // a tie at the top
+                    s[2 * n_expert + 5] = NAN;
+                    for (size_t e = 0; e < n_expert; ++e) s[3 * n_expert + e] = -INFINITY;
+                    s[4 * n_expert] = INFINITY;
+                    for (size_t e = 0; e < 16; ++e) s[5 * n_expert + e * 3 % n_expert] = 3.5f;   // ties below the top
+                    for (size_t r = 0; r < rows; ++r) std::copy(s.begin() + r * n_expert, s.begin() + (r + 1) * n_expert, sw.begin() + r * wide);
+                    auto sb = g.adopt(s.data(), s.size() * 4), swb = g.adopt(sw.data(), sw.size() * 4), ib = g.alloc(rows * k * 4), wb = g.alloc(rows * k * 4), ib2 = g.alloc(rows * k * 4), wb2 = g.alloc(rows * k * 4);
+                    const std::string at = std::to_string(k) + " of " + std::to_string(n_expert) + (normalize ? " normalized" : "");
+                    launches(g);
+                    g.route_experts({sb.get(), 0}, rows, n_expert, k, backend::RouteRule::softmax(normalize), {ib.get(), 0}, {wb.get(), 0});
+                    const auto rows_run = launches(g);
+                    g.route_experts({swb.get(), 0}, rows, wide, k, backend::RouteRule::softmax(normalize), {ib2.get(), 0}, {wb2.get(), 0});
+                    const auto tree = launches(g);
+                    const char *by = keyed ? "llmx_moe_route_keys" : "llmx_moe_route", *other = keyed ? "llmx_moe_route" : "llmx_moe_route_keys";
+                    require(rows_run.count(by) == 1 && !rows_run.count(other), "routing " + at + " runs " + by);
+                    require(tree.count("llmx_moe_route") == 1 && !tree.count("llmx_moe_route_keys"), "routing " + at + " and one expert more runs llmx_moe_route");
+                    require(same(read(g, *ib, rows * k), read(g, *ib2, rows * k)) && same(read(g, *wb, rows * k), read(g, *wb2, rows * k)), "routing " + at + " keeps llmx_moe_route's ids and weights bit for bit");
                 }
     }
 

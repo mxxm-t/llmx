@@ -440,6 +440,7 @@ void moe(const CudaDevice& d, Backend& g, Backend& cpu) {
     const int before = failures;
     moe_checks::Moe m{d.caps.subgroup_size, cuda_take_launches, cuda_route_only, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
     guarded("routing", [&] { m.routing(g, cpu); });
+    guarded("routing_keys", [&] { m.routing_keys(g, false); });
     guarded("experts", [&] { m.experts(g, cpu); });
     guarded("experts_grouped", [&] { m.experts_grouped(g); });
     guarded("experts_tile", [&] { m.experts_tile(g, cpu); });

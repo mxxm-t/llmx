@@ -10118,6 +10118,7 @@ int main(int argc, char** argv) {
         // `moe` runs only the routed experts' checks, the focused test of their kernels.
         if (argc > 1 && std::string(argv[1]) == "moe") {
             moe().routing(*g, *c);
+            moe().routing_keys(*g, true);
             moe().experts(*g, *c);
             moe().experts_grouped(*g);
             moe().experts_tile(*g, *c);
@@ -10407,6 +10408,7 @@ int main(int argc, char** argv) {
         ds4::sparse_tile_pair(*g, rocm_caps, rocm_take_launches, require);
         ds4::router(*g, rocm_caps, rocm_take_launches, require);
         moe().routing(*g, *c);
+        moe().routing_keys(*g, true);
         moe().experts(*g, *c);
         moe().experts_add(*g);
         moe().experts_quads(*g);

@@ -258,20 +258,23 @@ def check_expert_cache(directory, devices):
 
 def check_expert_tier(args, expected, expert):
     """Three slots a layer of eight read the other ten experts of the two layers through the host's tier, whose room changes where a pull's bytes come from and never the logits.
-    With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads; with room for all the load fills the ten and the prompt reads none from the file."""
+    With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads; with room for all the load fills the ten and then the six homes, and the prompt reads none from the file."""
     for host, label in ((0, "no room"), (5 * expert, "five frames"), (None, "room for all")):
         run = common.run_process(args + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
         assert run.returncode == 0, "expert tier: " + run.stderr.decode("utf-8", "replace")
         assert [line for line in run.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] == expected, "expert tier: logits with %s differ from the experts on the device" % label
         said = run.stderr.decode("utf-8", "replace").splitlines()
         held, warmed, served, fills, passed, evicted = tier_counts(said)[:6]
+        # With every expert in a slot or a frame from the load, each read once, the load leaves none to be read from the file as it is routed to.
+        left = [line for line in said if "experts on the CPU read from their files" in line]
+        assert bool(left) == (host is not None), "expert tier: with %s the load says %s of experts left in their files" % (label, left or "nothing")
         served_cache = int([line for line in said if line.startswith("expert cache: ")][0].split(", ")[-1].split()[0])
         if host == 0:
             assert held == 0 and served == 0 and fills == 0 and passed > 0, "expert tier: a tier with no room served or kept a pull (%s)" % ((held, served, fills, passed),)
         elif host:
             assert held == 5 and fills >= 5 and warmed == 0 and passed + evicted > 0, "expert tier: five frames did not keep five of the experts read (%s)" % ((held, fills, warmed, passed, evicted),)
         else:
-            assert held == warmed == 10 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert without a home (%s)" % ((held, warmed, fills, passed, served),)
+            assert held == warmed == 16 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert, the homes after the others (%s)" % ((held, warmed, fills, passed, served),)
         assert served_cache == served, "expert tier: the cache counts %d pulls from host memory and the tier %d" % (served_cache, served)
         print("moe: --expert-cache logits through the host tier with %s identical to the experts on the device; %d held, %d served  [ok]" % (label, held, served))
 
@@ -348,10 +351,10 @@ def check_expert_homes(directory, devices):
                 assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
             else:
                 assert int(total[0].split(", ")[1].split()[0]), "expert homes: no pick found its expert in a slot (%s)" % total[0]
-                # The host's tier keeps the experts without a home from the load, so a pull of one copies it from memory; a pull of a home a later expert took the slot of reads the file.
+                # The host's tier keeps every expert from the load where it has the room, the homes after the others, so a pull copies its expert from memory.
                 # A direct load has every expert in memory already.
                 tier = tier_counts(homed.stderr.decode("utf-8", "replace").splitlines())
-                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or tier and tier[1] == 2 * (n - 3) and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (tier, total[0])
+                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or tier and tier[1] == 2 * n and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (tier, total[0])
                 if args[0] == "logits" and os.environ.get("LLMX_LOAD_MODE") != "direct":
                     # With room for five of the ten experts without a home, the load fills five, the profile's most picked of them.
                     five = common.run_process(args + ["--cpu-moe", "--expert-profile", profile, "--verbose", "--expert-host", str(5 * expert)] + extra, cache="f32")

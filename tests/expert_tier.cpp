@@ -1,5 +1,5 @@
 // backend::ExpertTier through ExpertRing::copy_wave: a later pull of a kept expert reads no file bytes, and a hot expert outranks a newer cold one.
-// A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and where not all fit the load warms the routing profile's most picked.
+// A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and the load warms the routing profile's most picked, the cards' own only with room past every other.
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -171,7 +171,8 @@ void warm_serves_first_pull(const Fixture& f) {
     require(!none.warm(0, 1) && n.copy(Wave{{0, 1}, {1, 2}}, 1) == 0 && n.holds(1, 2, 1) && none.counts().held == 0 && none.counts().passed == 2, "a tier of no frames kept or served a pull");
 }
 
-// Where not every expert fits, the load warms the routing profile's most picked experts of every layer up to the budget, none a card starts with and none the profile never picked; with `every`, those too.
+// Where not every expert fits, the load warms the routing profile's most picked experts of every layer up to the budget, none a card starts with and none the profile never picked.
+// With `every` it warms those too and then the cards' own, most picked first, so a card's expert a prompt pushes out of its slot is still in memory.
 void warm_ranked_takes_profile_top() {
     std::vector<double> a(kExperts, 0.0), b(kExperts, 0.0);
     a[1] = 0.30, a[5] = 0.20, a[7] = 0.05, b[2] = 0.25, b[9] = 0.10, b[11] = 0.02;
@@ -185,7 +186,22 @@ void warm_ranked_takes_profile_top() {
     roomy.add_layer(kExperts, 2, kStride, {1}, a);
     roomy.add_layer(kExperts, 2, kStride, {}, b);
     require(roomy.warm_ranked(false) == 5 && !roomy.holds(0, 0) && !roomy.holds(0, 1), "the load warmed an expert the profile never picked, or a card's");
-    require(roomy.warm_ranked(true) == 2 * kExperts - 6 && roomy.counts().warmed == 2 * kExperts - 1 && !roomy.holds(0, 1), "with every expert, the load did not warm each one without a card");
+    require(roomy.warm_ranked(true) == 2 * kExperts - 5 && roomy.counts().warmed == 2 * kExperts && roomy.holds(0, 1), "with every expert, the load did not warm each one, a card's too");
+
+    Tier tight(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>((2 * kExperts - 1) * frame()); });
+    tight.add_layer(kExperts, 2, kStride, {5, 1}, a);
+    tight.add_layer(kExperts, 2, kStride, {}, b);
+    require(tight.warm_ranked(true) == 2 * kExperts - 1 && tight.holds(0, 1) && !tight.holds(0, 5) && tight.holds(0, 0) && tight.holds(1, 15), "short of one frame, the load did not leave out the cards' least picked expert");
+
+    // The edges of the room: frames for the experts without a card and no more warm none of the cards', and one frame fewer, which the load does not call with `every`, warms the profile's picks alone.
+    Tier exact(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>((2 * kExperts - 2) * frame()); });
+    exact.add_layer(kExperts, 2, kStride, {5, 1}, a);
+    exact.add_layer(kExperts, 2, kStride, {}, b);
+    require(exact.warm_ranked(true) == 2 * kExperts - 2 && !exact.holds(0, 1) && !exact.holds(0, 5) && exact.holds(0, 0) && exact.holds(1, 15), "with frames for the experts without a card alone, the load warmed a card's or left one of the others out");
+    Tier under(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>((2 * kExperts - 3) * frame()); });
+    under.add_layer(kExperts, 2, kStride, {5, 1}, a);
+    under.add_layer(kExperts, 2, kStride, {}, b);
+    require(under.warm_ranked(false) == 4 && under.holds(0, 7) && under.holds(1, 2) && under.holds(1, 9) && under.holds(1, 11) && !under.holds(0, 1) && !under.holds(0, 5), "short of the experts without a card, the load warmed other than the profile's picks among them");
 }
 
 }  // namespace

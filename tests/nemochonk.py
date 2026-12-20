@@ -6,22 +6,31 @@ On a device whose backend lacks one of the model's ops the file is refused at lo
 The golden's prompt is ids, so its greedy ids are checked by teacher forcing: the argmax of each row from the prompt's last on, over the prompt and the greedy ids but the last, gives the reference's ids.
 The MTP block as the embedded drafter: llmx-decode-probe drafts from each forced id of the golden's ids after the ids before it, and every draft logit is held within 2e-5 of the golden's mtp_logits row, nano's routed input being the block's shortcut and flash's the ffn-normed residual.
 Then generate with `--drafter embedded` prints the ids and text it prints with drafts off (common.check_drafts), and the trunk file is refused as a drafter by name.
+On CPU backends each fixture also runs as a tensor group of two and as two stages of groups of two, whole and token by token, held to the same bounds, the two stages giving the one group's logits (docs/TENSOR-SPLIT.md, section 4.4), and the MTP block drafts on both, held to the golden's draft rows.
+Under LLMX_TENSOR_WIDTH 2 every run is a group's, as the fixtures' two GDP and two attention heads split at width 2 alone.
 """
 import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 
 import common
 import decode_probe
 import fixture_nemochonk
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import check_device  # noqa: E402
+
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "nemochonk_reference.json")
 LOGIT_BOUND = common.F32_HF_LOGIT_BOUND
 NLL_BOUND = common.F32_HF_NLL_BOUND
 # The routed experts are MXFP4, whose default execution dtype is not f32, so the exact comparisons name it.
 F32 = common.F32_SIDES + ["--dtype", "f32"]
+# CPU groups of two: one group, and two stages of one (docs/TENSOR-SPLIT.md, section 4.6).
+GROUPS = ("cpu,cpu", "cpu,cpu,cpu,cpu")
 
 
 def _sha256(path):
@@ -42,15 +51,48 @@ def _drafter(name, golden, paths, directory, require):
     sequence, want = golden["sequence"], golden["mtp_logits"]
     # Row i of the golden is the draft from ids[i + 1] after ids[0..i]; the forced ids leave the greedy path, which the probe's exit status 1 reports.
     fixture = {"prompt_ids": sequence[:1], "ids": sequence[1:], "tokens": [0, 1], "draft": 1, "draft_from": "forced", "cache": "f32", "dtype": "f32"}
-    p = decode_probe.probe(tool, paths["mtp"], directory, fixture, os.environ.get("LLMX_DEVICE", "cpu"))
-    assert p.returncode in (0, 1), "%s: llmx-decode-probe failed: %s" % (name, p.stdout[-2000:] + p.stderr)
-    rows = {int(m.group(1)): [float(v) for v in m.group(2).split()] for m in re.finditer(r"^forced draft (\d+) 0 \d+:((?: \S+)+)$", p.stdout, re.M)}
-    assert sorted(rows) == list(range(len(want))), "%s: the probe drafted at %d forced ids, the golden has %d rows" % (name, len(rows), len(want))
+    # On CPU backends the block also drafts on the groups of _groups, whole on the head's first member.
+    runs = [(os.environ.get("LLMX_DEVICE", "cpu"), common.tensor_width())]
+    if not os.environ.get("LLMX_DEVICE") and common.tensor_width() == 1:
+        runs += [(devices, 2) for devices in GROUPS]
     worst = 0.0
-    for i, row in enumerate(want):
-        assert len(rows[i]) == len(row), "%s: a draft row of %d logits, the golden's %d" % (name, len(rows[i]), len(row))
-        worst = max(worst, max(abs(a - b) for a, b in zip(rows[i], row)))
+    for devices, width in runs:
+        p = decode_probe.probe(tool, paths["mtp"], directory, fixture, devices, width)
+        assert p.returncode in (0, 1), "%s: llmx-decode-probe on %s at width %d failed: %s" % (name, devices, width, p.stdout[-2000:] + p.stderr)
+        rows = {int(m.group(1)): [float(v) for v in m.group(2).split()] for m in re.finditer(r"^forced draft (\d+) 0 \d+:((?: \S+)+)$", p.stdout, re.M)}
+        assert sorted(rows) == list(range(len(want))), "%s: the probe drafted at %d forced ids on %s, the golden has %d rows" % (name, len(rows), devices, len(want))
+        for i, row in enumerate(want):
+            assert len(rows[i]) == len(row), "%s: a draft row of %d logits, the golden's %d" % (name, len(rows[i]), len(row))
+            worst = max(worst, max(abs(a - b) for a, b in zip(rows[i], row)))
     assert worst <= LOGIT_BOUND, "%s: an MTP logit %.3g from the reference's (bound %g)" % (name, worst, LOGIT_BOUND)
+    return worst
+
+
+def _groups(name, path, directory, golden, require):
+    """The largest logit and NLL errors of the fixture on CPU groups of two, one stage and two, batched and token by token, after the two stages are checked to give the one group's bits; None where the tool is missing or the suite runs on devices."""
+    if os.environ.get("LLMX_DEVICE") or common.tensor_width() > 1:
+        return None
+    tool = os.path.join(os.path.dirname(common.exe_path()), "llmx-model-logits" + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(tool):
+        assert not require, "nemochonk: llmx-model-logits is not beside the executable, and --require-tools asks for it"
+        print("%s: SKIP the tensor groups - llmx-model-logits is not beside the executable" % name)
+        return None
+    sequence, vocab = golden["sequence"], golden["config"]["vocab_size"]
+    ids = os.path.join(directory, "group.ids")
+    with open(ids, "w") as f:
+        f.write(" ".join(str(i) for i in sequence))
+    worst, staged = [0.0, 0.0], []
+    for devices in GROUPS:
+        prefix = os.path.join(directory, "group-%d" % (devices.count(",") + 1))
+        cmd = [tool, path, ids, prefix, devices, "f32", "3", "0", "-", "2", "f32"]
+        p = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+        assert p.returncode == 0, "%s: groups of two on %s failed: %s\n%s" % (name, devices, " ".join(cmd), p.stderr[-800:])
+        rows = {phase: [list(r) for r in check_device.captured_rows(prefix, phase, len(sequence), vocab)] for phase in ("batched", "decode")}
+        for phase, got in rows.items():
+            label = "%s as groups of two, %s" % (devices, phase)
+            worst = [max(a, b) for a, b in zip(worst, common.held_to_golden(name, label, [dict(enumerate(r)) for r in got], golden, "the reference's"))]
+        staged.append(rows)
+    assert staged[0] == staged[1], "%s: two stages of groups of two do not give one group's logits" % name
     return worst
 
 
@@ -77,6 +119,9 @@ def _fixture(variant, golden, margin_floor, directory, require):
         if len(ids) == len(sequence) and not flags:
             whole = got
         worst = [max(a, b) for a, b in zip(worst, common.held_to_golden(name, label, got, golden, "the reference's"))]
+    grouped = _groups(name, path, directory, golden, require)
+    if grouped:
+        worst = [max(a, b) for a, b in zip(worst, grouped)]
     mean = sum(common.nll(whole[t], sequence[t + 1]) for t in range(len(sequence) - 1)) / (len(sequence) - 1)
     assert abs(mean - golden["mean_nll"]) <= NLL_BOUND, "%s: mean NLL %.9f against the reference's %.9f" % (name, mean, golden["mean_nll"])
     prompt, greedy = golden["prompt"], golden["greedy"]
@@ -84,16 +129,16 @@ def _fixture(variant, golden, margin_floor, directory, require):
     picks = [max(row, key=row.get) for row in rows[len(prompt) - 1:]]
     assert picks == greedy, "%s: teacher-forced greedy ids %s, the reference's %s" % (name, picks, greedy)
     mtp = _drafter(name, golden, paths, directory, require)
-    print("nemochonk %s: %d runs from 1 to %d tokens, every logit within %.3g of the reference's (bound %g), each target's NLL within %.3g (bound %g), "
+    print("nemochonk %s: %d runs from 1 to %d tokens%s, every logit within %.3g of the reference's (bound %g), each target's NLL within %.3g (bound %g), "
           "mean NLL %.9f against %.9f, %d teacher-forced greedy ids the reference's, no pick nearer a tie than %.3g"
-          % (variant, len(runs), len(sequence), worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, mean, golden["mean_nll"], len(greedy), golden["greedy_margin"]))
+          % (variant, len(runs), len(sequence), " and on CPU groups of two, one stage and two" if grouped else "", worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, mean, golden["mean_nll"], len(greedy), golden["greedy_margin"]))
     if mtp is not None:
         print("nemochonk %s: the MTP block's %d draft rows within %.3g of the reference's (bound %g), the routed input %s; generate with the drafter gives the ids without it"
               % (variant, len(golden["mtp_logits"]), mtp, LOGIT_BOUND, "the block's shortcut" if golden["config"]["mtp_shortcut"] else "the ffn-normed residual"))
 
 
 def run(require=False):
-    if common.tensor_width_skip("nemochonk") or common.f32_cache_skip("nemochonk"):
+    if (common.tensor_width() > 2 and common.tensor_width_skip("nemochonk")) or common.f32_cache_skip("nemochonk"):
         return common.SKIPPED
     with open(GOLDEN, encoding="utf-8") as f:
         document = json.load(f)

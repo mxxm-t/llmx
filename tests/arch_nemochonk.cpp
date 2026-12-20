@@ -12,6 +12,7 @@
 #include "backends/cpu/cpu_backend.hpp"
 #include "model/arch/nemochonk/model.hpp"
 #include "model/arch/registry.hpp"
+#include "model/shard.hpp"
 
 namespace {
 int failures = 0;
@@ -279,8 +280,10 @@ void plans_drafter() {
             const infer::TensorIndex index(views);
             infer::ModelPlan p = arch.plan(index);
             arch.plan_drafter(index, p);
-            require(p.drafter.has_value() && p.draft_first == 1 && !p.draft_groups && p.drafter->cache == infer::Cache::kv && p.drafter->kv_pool == 1,
-                    name + ": the drafter is not a KV block from position 1 off tensor groups");
+            require(p.drafter.has_value() && p.draft_first == 1 && p.draft_groups && infer::drafts_whole(p) && p.drafter->cache == infer::Cache::kv && p.drafter->kv_pool == 1,
+                    name + ": the drafter is not a KV block from position 1 that drafts whole on a tensor group");
+            // The fixture's two GDP and two attention heads split at width 2, the drafter with them (docs/NEMOCHONK.md, section 10).
+            infer::shard::check_plan(p, views, 2);
             const infer::LayerPlan& d = *p.drafter;
             require(bool(d.kind & infer::nemochonk::mtp_shortcut) == cut, name + ": the drafter's shortcut does not follow ffn_pre_exp_norm");
             require(lists(d, backend::Op::logit_bias_routing) == flash && lists(d, backend::Op::attention_first), name + ": the drafter's ops");

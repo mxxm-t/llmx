@@ -7636,6 +7636,53 @@ void held_sums() {
         require(!threw && s < 5.0, "a held sum with a free on member 0's graves thread " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s (free phase " + std::to_string(phase) + "): the free held member 1's launch behind member 0's sum");
         require(bits(group_sums::oracle(cs, false)), "a held sum with a free on a graves thread is not the oracle's");
     }
+    // A free on member 0's graves thread that would start between the members' launches of a lane's sum beside waits for those launches, so it never holds member 1's launch behind member 0's part.
+    {
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        const auto lane = [&] {
+            stage();
+            c->send(0, 0, 1, width, &xs);
+            c->finish(0, 0, 1, width);
+        };
+        start(cs);
+        free_set_real = f.hipSetDevice;
+        f.hipSetDevice = free_set;
+        f.hipModuleLaunchKernel = sum_noted;
+        lane();
+        for (Backend* b : group) b->wait(b->submit());
+        f.hipModuleLaunchKernel = real_launch;
+        start(cs);
+        malloc_real = f.hipMalloc;
+        f.hipMalloc = malloc_noted;
+        BufferPtr dropped = group[0]->alloc(bytes);
+        f.hipMalloc = malloc_real;
+        free_real = f.hipFree;
+        f.hipFree = free_behind_launch;
+        f.hipModuleLaunchKernel = launch_behind_sum;
+        free_phase.store(1);
+        dropped.reset();
+        group[0]->submit();
+        const bool entered = phase_reached(2, 2000);
+        const clock::time_point t0 = clock::now();
+        const bool threw = throws([&] {
+            lane();
+            group[0]->wait(group[0]->submit());
+            group[1]->wait(group[1]->submit());
+        });
+        const double s = seconds(t0);
+        (void)phase_reached(4, 1000);
+        f.hipModuleLaunchKernel = real_launch;
+        f.hipSetDevice = free_set_real;
+        f.hipFree = free_real;
+        const int phase = free_phase.exchange(0);
+        free_target = nullptr;
+        sum_kernel = nullptr;
+        kernels_behind_sum.store(0);
+        require(entered, "lane sums: member 0's graves thread never freed the dropped buffer, so a free between a lane's launches is not checked");
+        require(!threw && s < 5.0, "a lane's sum beside with a free on member 0's graves thread " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s (free phase " + std::to_string(phase) + "): the free held member 1's launch behind member 0's part");
+        require(phase == 5, "lane sums: member 0's part launched while its graves thread's free was in its hook (free phase " + std::to_string(phase) + "): the lane's launches did not wait for the free");
+        require(bits(group_sums::oracle(cs, false)), "a lane's sum beside with a free on a graves thread is not the oracle's");
+    }
     // A wait for member 0's work on its graves thread that starts once member 0's part of a held sum is out never holds member 0's next launch behind that sum, whose peer part the host has not issued.
     // The sum goes out once alone with an add behind it and once inside a graph run with a copy and a second run behind it, each time behind long work the awaited ticket covers.
     {

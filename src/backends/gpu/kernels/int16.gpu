@@ -830,6 +830,13 @@ __device__ inline unsigned tile_proj(const TileCall& c, unsigned bx) {
     return pi;
 #endif
 }
+// The output tile bx and row tile by of a workgroup when the grid runs in bands of 8 output tiles, a band taking every row tile before the next starts.
+// A band's weights then stay in cache while each of its row tiles reads them; the grid and each output's sums are unchanged (docs/DEVICE-TUNING.md, gfx12 Q4_K matrix tile order).
+__device__ __forceinline__ void tile_band(unsigned& bx, unsigned& by) {
+    constexpr unsigned BAND = 8;
+    const unsigned wg = blockIdx.x + gridDim.x * blockIdx.y, span = BAND * gridDim.y, first = wg / span * BAND, band = gridDim.x - first < BAND ? gridDim.x - first : BAND;
+    bx = first + wg % span % band, by = wg % span / band;
+}
 // A routed tile call's groups (kernels/f32.gpu, llmx_moe_group): group first + blockIdx.y a tile of its expert's rows, its columns its entries.
 // The call never splits, so an entry's sums do not depend on the entries beside it.
 struct TileGroups {

@@ -101,13 +101,8 @@ LLMX_KROWS(llmx_q4_kt_rows8_16, rq::Q4_K, 16, signed char, 4, K4T8Lane)
 template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
     constexpr int OUTS = kTileOut, ROWS = kTileRows;   // G is a wave's row groups of 16
     static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
-    // A dense call's workgroups run in bands of BAND output tiles over every row tile, so a band's weights stay in cache while each row tile reads them.
-    constexpr unsigned BAND = 8;
     unsigned bx = blockIdx.x, by = blockIdx.y;
-    if constexpr (!ROUTED) {
-        const unsigned wg = blockIdx.x + gridDim.x * blockIdx.y, span = BAND * gridDim.y, first = wg / span * BAND, band = gridDim.x - first < BAND ? gridDim.x - first : BAND;
-        bx = first + wg % span % band, by = wg % span / band;
-    }
+    if constexpr (!ROUTED) tile_band(bx, by);   // the routed build keeps its order
     const unsigned pi = tile_proj(c, bx);
     const unsigned long long gi = ROUTED ? tg.first + by : 0;
     const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / 256 * 144;
@@ -218,10 +213,12 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_routed_tile16_m
 template <int G> __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {
     constexpr int OUTS = kTileOut, ROWS = kTileRows;
     static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
-    const unsigned pi = tile_proj(c, blockIdx.x);
+    unsigned bx, by;
+    tile_band(bx, by);
+    const unsigned pi = tile_proj(c, bx);
     const unsigned long long nout = c.nout[pi], nrows = c.nrows, nin = c.nin, blocks = nin / 32;
     const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
-    const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)blockIdx.y * ROWS;
+    const unsigned long long o0 = (unsigned long long)(bx - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)by * ROWS;
     const unsigned kbeg = blockIdx.z * c.kper;
     const unsigned kend = kbeg + c.kper < blocks ? kbeg + c.kper : (unsigned)blocks;
     __shared__ float scale[kThreads / 32][16];

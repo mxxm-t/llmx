@@ -151,6 +151,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates on the head that lands; the tile's block loop, at about a quarter of the matrix unit's rate, is the next cost.
 - **Gotchas:** Q4_K's weights are about half Q8_0's, so a 512-row down's weights and activations fit the 64 MB cache and output-first order costs little; the PR 1919 Q8_0 band is a separate branch, and its band formula is shared word for word with this kernel's; it moves into one helper beside tile_proj when the second of 1919 and 1924 lands.
 
+### gfx12 Q8_0 matrix tile order (2026-12-20, branch perf/r9700-q8-down-tile on perf/r9700-q8-f16-tile 151c837e0)
+
+- **Goal:** run `llmx_q8_0_tile16_mat` on Qwen3-8B's down projection (12288 inputs) at the rate of the layer's other products, with the generic tile's bits.
+- **Done:** its workgroups run in bands of 8 output tiles over every row tile, so a band's weights stay in cache for each row tile; the grid, the host and each output's sums are unchanged (docs/DEVICE-TUNING.md, gfx12 Q8_0 matrix tile order; docs/src/backends-gpu.md).
+  A removal arm with warm weights showed the down's 33 T ops/s against 40 to 46 elsewhere was its weights' traffic; band 8 takes it to 44 to 45 at 512 and 2048 rows, cold.
+- **Gates:** on one R9700 under Windows (gfx1201, card 0300 as HIP device 2): backend-rocm's `mat` piece passes with 239 Q8_0 matrix-tile calls, 140 split; the generic twin cells already cover bands cut short (640 and 77 outputs), groups of projections and 33 row tiles.
+  The checks run by hand on that card because no hosted job has a gfx12 device.
+  The 64 greedy tokens after 1963- and 16080-token prompts of Qwen3-8B Q8_0 and a 1963-token prompt of Qwen3-0.6B Q8_0 equal the base's.
+  Timing, three rotated rounds against the base and a layout control, f16, `rocm:2`: Qwen3-8B Q8_0 prompts 1995.8 to 2145.6 tok/s (+7.5%) at 1963 tokens and 795.1 to 821.5 (+3.3%) at 16080; Qwen3-0.6B Q8_0 and decode level; the control within 0.2% of the base on the 8B.
+- **Left:** lands after perf/r9700-q8-f16-tile, by fast-forward, with the landing gates on the stacked head; the Q4_K matrix tiles keep output-first order, unmeasured on their 12288-input downs.
+- **Gotchas:** a band of 32 output tiles gains a few percent on the down (7% at 512 rows, 2.5% at 2048) against band 8's 28% and rows first loses 5% on q and o at 2048 rows; band 8 costs k and v 4 to 5% at 2048 rows, 15 to 17 us a call.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

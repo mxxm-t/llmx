@@ -2287,8 +2287,8 @@ void mat_tile(Backend& g, const MatKind& kind) {
                     took += ruled;
                     split += has(tl, "llmx_tile_reduce");
                 } else require(!has(tl, kind.mat), cell + ": a call the generic tile does not run, or a device without the kernel, never runs the matrix tile");
-                if (mat_live && type == quant::GGML_TYPE_Q4_K && s.nout == 640 && s.nin == 5376 && rows >= 449)
-                    require(has(tl, kind.mat), cell + ": the 640 outputs, a band cut to 2 tiles, took the Q4_K matrix tile");
+                if (mat_live && s.nout == 640 && s.nin == 5376 && rows >= 449)
+                    require(has(tl, kind.mat), cell + ": the 640 outputs, a band cut to 2 tiles, took the type's matrix tile");
             }
         }
     }

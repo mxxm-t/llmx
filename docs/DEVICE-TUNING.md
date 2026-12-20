@@ -2965,6 +2965,57 @@ The 8B's 1963-token prompt is faster in each of the three rounds (+1.3%, +1.1%, 
 The 64 greedy tokens are equal in every cell, and the matrix tile took 576 calls a run of the 8B (`matrix-paths`).
 The gain is small because the tile's loop, not its weight traffic, sets its rate on this card: at 42 to 45 T ops/s in band order it reaches about a quarter of what the unit's 8-bit rate allows the two-plane split (gfx12 matrix tile, above), so the loop's 212 other vector instructions a step are the next lever.
 
+## gfx12 Q4_K matrix tile block loop: removal arms and nine null candidates (2026-12-20, perf/r9700-q4k-loop on cdde5c55c)
+
+The band order (above) left `llmx_q4_k_tile16_mat` at 42 to 45 T ops/s, limited by its block loop rather than its weight traffic, so this asks which part of the loop sets its time and whether a source change with the same bits takes it down (issue 1925).
+No candidate did, and nothing lands.
+
+**Setup** (one R9700 under Windows, card 0300 as HIP device 2, an experiment build that adds copies of the loop beside the product kernel in the same code object, its `q4kloop` bench on block-major data, three rotated rounds an arm a run, 1 to 4 runs, warm us a call at the median, every arm with the product kernel's band order and grid).
+The cells are Qwen3-8B's Q4_K products at 512 and 2048 rows, as in the band section (above): the down 4096 x 12288, o 4096 x 4096, q and k 4096 + 1024 x 4096 as one call, and gate and up 2 x 12288 x 4096 as one call.
+The product kernel takes 1132 to 1154, 2319 to 2335, 360 to 363 and 457 to 458 us at 512 rows, and 4624 to 4667, 9339 to 9443, 1531 to 1549 and 1934 to 1952 at 2048.
+Every percentage is the arm's warm time against the product kernel's in the same run, the range over the 8 cells; the last builds' cold times (256 MB written before each launch) move the same way within about a point.
+The monitor saw other processes take at most 0.1% CPU in every run.
+
+**Removal arms** (other bits, what the loop's parts cost; x1, one run, `ne` and `nw` repeated in the later runs within 1.5 points):
+
+| arm | removed | warm time |
+|---|---|---|
+| ne | the float epilogue: the scale, the minimum term and the f32 accumulation of each step's 8 integer sums | -29.2 to -34.4% |
+| nw | the 16 `v_wmma_i32_16x16x16_iu8` a step (an empty asm keeps their operands) | -22.3 to -26.6% |
+| np | the 32 byte-plane `v_perm_b32` that split each activation into its low and high byte | -5.0 to -7.2% |
+| cl | the perms, the scale decode and the nibble masks | -8.8 to -11.1% |
+| nd | the super-block scale decode (scales written once before the loop) | -0.1 to +9.4% |
+
+The epilogue and the matrix products are more than half of the time and the perms a twentieth.
+nd is slower although it has 351 instructions a step and 111 VGPRs against the base's 391 and 130: the compiler then issues the step's global loads one after another, each waited for before the next.
+
+**Candidates**, all with the product's bits in every cell, the instructions and other vector instructions in the middle block loop a step and the VGPRs read from the gfx1201 code object (gfx1200 the same):
+
+| arm | change | instr / VALU / VGPR | warm time |
+|---|---|---|---|
+| base | the product kernel | 391 / 244 / 130 | - |
+| c1 | every lane decodes the super-block's scales once per 4 steps; the minimum stored negated, so its term is a plain multiply | 340 / - / 92 | -0.2 to +10.3% |
+| c2 | flat loop, every input loaded a step ahead, the decode at super-block entry | - / - / - | +0.3 to +4.2% |
+| c3 | c2 with two buffers used in turn and a branchless decode | 364 / 240 / 159 | -1.8 to +0.2% |
+| c4 | half-step prefetch: the second half's activations load during the first, the next step's during the second, weights a step ahead | 385 / - / 133 | -1.2 to +0.3% |
+| a0w6, a0w8, c1w6, c2w6 | `amdgpu_waves_per_eu` of 6 or 8 on the base, c1 and c2 | code unchanged | -2.2 to +0.5% (base), c1 and c2 as without it |
+| e8 | negated minimum and the epilogue rewritten to give the compiler independent multiplies and fused multiply-adds to pair as dual issues | 374 / 237 / 130, 28 `v_dual_*` against 21 | +0.6 to +2.5% |
+| e9 | e8 with the accumulators interleaved by row group in one 16-float vector | as e8 | +0.6 to +2.7% |
+| e10 | e9 with the epilogue issued one operation for all 16 sums at a time | 366 / 236 / 132, 29 `v_dual_*` | +0.6 to +3.3% |
+| e11 | e10 without the interleaving | as e10 | +0.7 to +3.2% |
+
+A dash is a count not read.
+c1 at 92 VGPRs (16 waves a SIMD against the base's 10) serializes its loads as nd does; c3 has 7% fewer instructions but 159 VGPRs and 9 waves; c2 copies 52 registers a step from the next step's buffers to the current ones.
+e9 and e11 differ from e8 and e10 in 44 lines each with the same counts, so the interleaving changed nothing that was counted.
+
+**Controls.** a0, a copy of the loop, takes -1.6 to +0.9% over the runs.
+o8 and o6 were written as occupancy caps, the base with an LDS array for 8 or 6 waves, but the compiler removed the array's only store, so they compiled to a0's code at other addresses; they take -0.2 to +2.9%, so placement alone moves this loop by up to 3% on the 512-row o and by up to 1.3% elsewhere.
+Every candidate falls inside that band or above it.
+
+**Reading.** The frozen prediction for e8 to e11 was -1 to -4%, from 17 to 25 fewer instructions and 7 or 8 more dual issues a step; they are 0.6 to 3.3% slower, so the loop's time follows neither its instruction count nor its dual issues in the range a source change reaches.
+The removal arm `ne` takes away the epilogue's instructions and also its dependence on each step's matrix results, and the candidates that cut the first left the second; that the dependence of the epilogue on the products, rather than the issue slots, sets the time is a guess no arm here isolates.
+The lever that remains is a byte-plane layout of the activations, which the activation quantizer would write already split into low and high bytes so the loop loads each plane in place of building it with 32 perms a step; `np` bounds its gain at 5 to 7% of the kernel, and it is not started.
+
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 
 Every figure here is measured on one MI50 with the kernel of the stream split above at Qwen4-35B-A3B's shape (Q8_0, low rank 256), in a harness that launches the mix alone, 30 rounds of 40 launches, with the outputs' bits equal to the base over 40 sets in every arm.

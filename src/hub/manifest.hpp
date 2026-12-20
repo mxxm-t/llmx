@@ -169,6 +169,19 @@ inline File sibling_file(const jmini::Value& sibling, const std::string& name) {
     return file;
 }
 
+// Whether a lowercase GGUF name before its quant suffix names a drafter: a word between '-', '_', '.' and '/' is mtp, draft or drafter, or starts with dflash, dfly, dspark or dspine.
+inline bool drafter_name(const std::string& prefix) {
+    for (size_t start = 0; start <= prefix.size();) {
+        const size_t end = std::min(prefix.find_first_of("-_./", start), prefix.size());
+        const std::string word = prefix.substr(start, end - start);
+        if (word == "mtp" || word == "draft" || word == "drafter") return true;
+        for (const char* kind : {"dflash", "dfly", "dspark", "dspine"})
+            if (word.rfind(kind, 0) == 0) return true;
+        start = end + 1;
+    }
+    return false;
+}
+
 inline Manifest select(const std::string& metadata, const std::string& quant,
                        const std::string& filename = {}) {
     validate_quant(quant);
@@ -177,7 +190,7 @@ inline Manifest select(const std::string& metadata, const std::string& quant,
     Manifest result;
     const auto& siblings = siblings_of(root, result);
     std::map<std::string, std::vector<File>> groups;
-    std::set<std::string> paths;
+    std::set<std::string> paths, drafters;
     const std::string suffix = lower(quant) + ".gguf";
     for (const auto& sibling : siblings.arr) {
         const std::string name = string_member(sibling, "rfilename");
@@ -191,7 +204,9 @@ inline Manifest select(const std::string& metadata, const std::string& quant,
         shard_name(name);
         validate_path(name);
         if (!paths.insert(lower(name)).second) throw std::runtime_error("pull: duplicate or case-colliding GGUF paths");
-        groups[shard.base + '\0' + std::to_string(shard.count)].push_back(sibling_file(sibling, name));
+        const std::string key = shard.base + '\0' + std::to_string(shard.count);
+        groups[key].push_back(sibling_file(sibling, name));
+        if (drafter_name(base.substr(0, prefix))) drafters.insert(key);
     }
     if (groups.empty()) throw std::runtime_error("pull: no GGUF file matches quant " + quant);
     auto chosen = groups.begin();
@@ -201,9 +216,15 @@ inline Manifest select(const std::string& metadata, const std::string& quant,
             for (const auto& file : it->second) if (file.name == filename) chosen = it;
         if (chosen == groups.end()) throw std::runtime_error("pull: --file does not match the requested quant");
     } else if (groups.size() != 1) {
-        std::string message = "pull: ambiguous quant; select a file with --file:";
-        for (const auto& group : groups) message += "\n  " + group.second.front().name;
-        throw std::runtime_error(message);
+        // Several candidates of which exactly one is not a drafter: that one is the model.
+        size_t models = 0;
+        for (auto it = groups.begin(); it != groups.end(); ++it)
+            if (!drafters.count(it->first)) { chosen = it; ++models; }
+        if (models != 1) {
+            std::string message = "pull: ambiguous quant; select a file with --file:";
+            for (const auto& group : groups) message += "\n  " + group.second.front().name;
+            throw std::runtime_error(message);
+        }
     }
     result.files = std::move(chosen->second);
     std::sort(result.files.begin(), result.files.end(), [](const File& a, const File& b) { return a.name < b.name; });

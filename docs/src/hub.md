@@ -6,7 +6,7 @@ It does not import format, quantization or backend code.
 
 `manifest.hpp` validates Hub metadata and selects a quant suffix or explicit
 repository file. It pins the returned commit SHA, distinguishes standalone
-files from complete shard sets, rejects ambiguous variants and nonportable paths,
+files from complete shard sets, takes the one model when every other candidate is a drafter by name (`drafter_name`, docs/CLI.md, `llmx pull`), rejects other ambiguous variants and nonportable paths,
 and obtains exact sizes plus LFS SHA256 or Git blob SHA1 identities (`sibling_file`).
 `select_directory`, the selector of a pull without a quant, takes a safetensors model directory from the sibling list alone, at the repository's root: `config.json`, `tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja` where present, and `model.safetensors` or `model.safetensors.index.json` with every `model-NNNNN-of-NNNNN.safetensors` shard (`safetensors_shard`), refusing by name a repository without one of the three files, with `.bin` weights only, an incomplete shard set or another root `.safetensors` file; whether the index names exactly each shard's tensors is the loader's check (`safetensors::read_directory`).
 

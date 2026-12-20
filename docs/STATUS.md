@@ -183,6 +183,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands after perf/r9700-q8-mat-staged, by fast-forward, with the landing gates on the stacked head; wider column builds (2 to 16 sequences) take the planes only once timed, since the planes grew registers and scratch in some of them; on the A3B decode the gated attention and its merge (42.5 us a layer at 2048 keys, 157.9 at 16384) are the largest cost left, then the launch gaps and `llmx_moe_route` (docs/DEVICE-TUNING.md).
 - **Gotchas:** a split branch written as `if constexpr (...) { ...; continue; }` before the base code still instantiates the base code with the split's narrower weight array; the base code has to sit in the `else`.
 
+### Pull takes the model beside its drafter (2026-12-20, issue 1881, branch fix/pull-prefer-model on main 7ca86c23b)
+
+- **Goal:** `llmx pull mxxm-t/Qwen4-35B-A3B-GGUF:Q8_0` refused as ambiguous, since `Qwen4-35B-A3B-MTP-Q8_0.gguf` matches the quant beside the two model shards; the owner chose on issue 1881 that pull takes the one candidate that is not a drafter, with no change to the Hub repository.
+- **Done:** `hub::select` marks a candidate a drafter by its name before the quant (`drafter_name`: a word `mtp`, `draft` or `drafter`, or one starting with `dflash`, `dfly`, `dspark` or `dspine`), since the sibling list gives names and sizes only, and takes the one non-drafter when the quant matches several; two models, or drafters alone, still refuse, and `--file` still names any file. `hub-manifest` holds the Qwen4 layout, every drafter word, a sharded drafter beside a single-file model, a word only containing `mtp` and both refusals, and failed on main.
+- **Gates:** on Windows (MSVC, fresh build dir), `hub-manifest` fails on main at the test commit and passes with the change; CTest passes 104 of 104 with `format-output-link` and `server-resume-device` skipped; the CPU suite passes 57 components and `docs`, rerun after its CHANGELOG and CLI paragraph findings were fixed, passes on the tree that lands. Qwen3-0.6B Q8_0 greedy output of 128 tokens on the CPU is byte identical to main on two prompts (`0.3.0+g899a8c67513b`, the test commit, against `0.3.0+gad28cbc853fe`, whose code is this change's). One reviewer read the diff; its findings were fixed in tests and docs.
+- **Left:** lands by fast-forward.
+- **Gotchas:** the rule reads names only; a drafter named without one of those words still makes the quant ambiguous, and `--file` picks it.
+
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
 - **Goal:** run Mistral 5 Nano (Preview) (`nemochonk`) and its MTP drafter on ROCm and CUDA through the GPU core, held to the CPU twins, the tiny fixtures, and the Nano file reference, then follow with Flash ROCm, gfx906 speed optimization, replicated-KV tensor split, and Vulkan on separate branches. Design in [NEMOCHONK](NEMOCHONK.md).

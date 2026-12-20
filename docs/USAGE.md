@@ -163,6 +163,7 @@ These work for both `chat` and `generate`.
 | `error: cannot open file: Qwen3-0.6B-Q8.gguf` | No file at that path. | Check the path; `pull` prints where it saved the model. |
 | `error: not a GGUF file (bad magic)` | The path is not a model file, or the download is incomplete. | Give the `.gguf` file; run `pull` again to resume a download. |
 | `error: pull: no GGUF file matches quant Q2_K` | The repository has no file of that type. | Look at the repository's files on Hugging Face and pick one it has. |
+| `error: pull: ambiguous quant; select a file with --file:` | The repository has more than one model file of that type, or several drafter files and no model; a drafter file beside one model is left out on its own ([CLI](CLI.md#llmx-pull)). | Add `--file` with one of the names listed. |
 | `error: inference: unsupported metadata general.architecture` | llmx does not run this model family. | See the families it runs in [Models](MODELS.md). |
 | `error: --device vulkan: this build has no Vulkan backend (LLMX_HAS_BACKEND_VULKAN)` | The binary was built without Vulkan, such as with `build.bat`. | Use a release download, or build with `-DLLMX_HAS_BACKEND_VULKAN=ON` ([BUILD](BUILD.md)). |
 | The reply stops mid-sentence | It reached `-n`, 64 tokens by default. | Raise `-n`. |

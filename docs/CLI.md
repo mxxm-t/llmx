@@ -232,8 +232,12 @@ A repository without `config.json`, `tokenizer.json` or `tokenizer_config.json`,
 | `--parallel N` | Maximum streams per file, from 1 to 16; default 4. Files of 8 MiB and more download as byte-range chunks over these streams. |
 
 Quant matching is case insensitive and uses the filename's quant suffix.
-Ambiguous matches and incomplete shard sets fail with an error.
+A single match is taken whatever its name; two models, several drafters and no model, and incomplete shard sets fail with an error.
 Files smaller than 8 MiB take one plain request.
+
+When the quant matches several files and all but one are drafter files, `pull` takes the one that is not, a shard set counting as one file.
+So `mxxm-t/Qwen4-35B-A3B-GGUF:Q8_0` fetches the two model shards and leaves `Qwen4-35B-A3B-MTP-Q8_0.gguf` alone, which `--file` can still name.
+A drafter is told by its repository path before the quant, folders included: a word between `-`, `_`, `.` or `/` that is `mtp`, `draft` or `drafter`, or starts with `dflash`, `dfly`, `dspark` or `dspine`, in any case.
 
 A larger file is cut into chunks of at most 64 MiB, and at least 8 MiB where that gives up to 16 chunks, and its streams take the chunks from one queue.
 The chunks depend on the file size alone, never on `--parallel`.

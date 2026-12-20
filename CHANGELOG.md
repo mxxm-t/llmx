@@ -12,6 +12,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
+- Mistral 5 runs on tensor groups and stages of groups, its MTP drafter included ([NEMOCHONK](docs/NEMOCHONK.md#10-tensor-split)).
 - Qwen4-35B-A3B reads images with Unsloth's `mmproj-BF16.gguf` ([Images](docs/IMAGES.md#which-models)).
 - [Photo search](docker/README.md#optional-photo-search) uses Google Lens in a browser, falls back to Yandex Images and asks no consent once enabled.
 - Chat's status line names a running [search](tools/chat_ui/README.md#photo-search) and counts its seconds.

@@ -214,22 +214,22 @@ A declaration is an axis, a unit and an order:
 
 A tiled member's share is several spans; on the column axis each span starts and ends on a whole quant block, checked span by span and not only over the member's total.
 
-| role | qwen3 / qwen3moe | qwen35 full attention | qwen35 linear attention | qwen4exp (QSA and linear layers) |
-|---|---|---|---|---|
-| attention / mixer norm, q and k norms | replicated | replicated | replicated; `ssm_norm` is one V head wide and serves every head | q and k norms replicated; the mixer's own norm is its hyper-connection mix's, replicated with the mix, the indexer's projections and norms (the QSA selection) and PLE |
-| q, k, v | rows by unit: q heads, KV heads | rows by unit: a q head with its gate, KV heads | `attn_qkv`: q and k rows by K head, v rows tiled | QSA layers as qwen35 full attention; linear layers as qwen35 linear attention |
-| gate z, alpha, beta, `ssm_a`, `ssm_dt` | | | rows tiled by V head | linear layers as qwen35 |
-| conv taps | | | the channels of the member's q, k and v rows | linear layers as qwen35 |
-| attention output, `ssm_out` | columns by head | columns by head | columns tiled by V head | QSA layers columns by head; linear layers as qwen35 |
-| feed-forward norm | replicated | replicated | replicated | the feed-forward hyper-connection mix's own norm, replicated with the mix |
-| gate, up | rows | rows | rows | every feed-forward is routed (next two rows) |
-| down | columns | columns | columns | every feed-forward is routed (next two rows) |
-| router | replicated | replicated | replicated | replicated, with the shared expert's gate |
-| routed experts' gate and up, the shared expert's | rows of each expert | rows of each expert; the shared expert's rows | as full attention | rows of each expert; the shared expert's rows |
-| routed experts' down, the shared expert's | columns | columns | as full attention | columns |
-| embedding | replicated, or rows (vocabulary) where the module declares it | replicated | replicated | replicated |
-| head | rows (vocabulary) | rows | rows | rows (vocabulary), after the output hyper-connection mix, which is replicated |
-| output norm | replicated | replicated | replicated | none; the output hyper-connection mix's norm, replicated |
+| role | qwen3 / qwen3moe | qwen35 full attention | qwen35 linear attention | qwen4exp (QSA and linear layers) | nemochonk (GDP and sparse MQA layers) |
+|---|---|---|---|---| --- |
+| attention / mixer norm, q and k norms | replicated | replicated | replicated; `ssm_norm` is one V head wide and serves every head | q and k norms replicated; the mixer's own norm is its hyper-connection mix's, replicated with the mix, the indexer's projections and norms (the QSA selection) and PLE | the stream reads' and writes' weights and every norm replicated; GDP's `ssm_norm` columns by head |
+| q, k, v | rows by unit: q heads, KV heads | rows by unit: a q head with its gate, KV heads | `attn_qkv`: q and k rows by K head, v rows tiled | QSA layers as qwen35 full attention; linear layers as qwen35 linear attention | GDP: q rows by head, k and v rows by head of each Householder step; sparse MQA: `attn_q` rows by head, the one KV head and the indexer replicated |
+| gate z, alpha, beta, `ssm_a`, `ssm_dt` | | | rows tiled by V head | linear layers as qwen35 | GDP: `attn_gate` and alpha rows by head, beta rows by head of each step, `ssm_a` and `ssm_dt` by head |
+| conv taps | | | the channels of the member's q, k and v rows | linear layers as qwen35 | GDP: the channels of the member's q, k and v rows |
+| attention output, `ssm_out` | columns by head | columns by head | columns tiled by V head | QSA layers columns by head; linear layers as qwen35 | columns by head |
+| feed-forward norm | replicated | replicated | replicated | the feed-forward hyper-connection mix's own norm, replicated with the mix | replicated |
+| gate, up | rows | rows | rows | every feed-forward is routed (next two rows) | dense layers: `ffn_up` rows (no gate) |
+| down | columns | columns | columns | every feed-forward is routed (next two rows) | dense layers: `ffn_down` columns |
+| router | replicated | replicated | replicated | replicated, with the shared expert's gate | replicated, with its bias, the latent's projections and `ffn_routed_norm` |
+| routed experts' gate and up, the shared expert's | rows of each expert | rows of each expert; the shared expert's rows | as full attention | rows of each expert; the shared expert's rows | up rows of each expert (no gate); the shared expert's rows |
+| routed experts' down, the shared expert's | columns | columns | as full attention | columns | columns, into the latent for the routed experts |
+| embedding | replicated, or rows (vocabulary) where the module declares it | replicated | replicated | replicated | replicated |
+| head | rows (vocabulary) | rows | rows | rows (vocabulary), after the output hyper-connection mix, which is replicated | rows (vocabulary) |
+| output norm | replicated | replicated | replicated | none; the output hyper-connection mix's norm, replicated | replicated, with `hc_head_read` |
 
 - **Attention, KV and state:** each member runs attention and the recurrence over its own heads, keeps the KV of its KV heads and the recurrent state's common-prefix V heads, and needs no exchange inside the mixer. If a state layer has an optional per-layer F32 tail, each member also holds that complete tail under the shared slot ids. A declared token-history tail is one model-global host U32 array indexed by those slot IDs; every member receives the same current and preceding IDs for its layer step.
   Where the width exceeds the KV heads and divides into them evenly, each KV head is replicated on width / Hkv members as vLLM does, its K and V products computed on each; the fit counts the replicated cache.
@@ -425,6 +425,7 @@ The candidates of a row take 3 floats a member, so where a model's summed row is
 - **The embedded MTP drafter** (SPECULATIVE section 7) is a layer of the target's last stage: its roles shard as a layer's do (its attention by heads with its KV in the group's pool, its feed-forward rows and columns, `eh_proj` replicated, a 2E by E product the draft chain reads whole), and the head is the target's vocabulary-split head.
   The draft chain's argmax over the vocabulary becomes each member's argmax over its slice and one small exchange of (value, id) pairs, the largest value winning and the lower id on a tie, which gives one device's id exactly; every member then embeds the same id from its replicated table.
   A draft row costs two sums and one argmax exchange, about 0.4 ms on two Vulkan cards, beside its share of the block and the head.
+  A drafter whose roles split none (`drafts_whole`), as nemochonk's MTP block, instead runs whole on the first member of the head's group, its KV at its whole shape, with no sum.
 - **The verify** is a pass with k + 1 rows a sequence, so it pays each of the 2L sums once for all its rows: on a group, whose decode is latency-bound by the sums, speculative decoding gains more than on one device, and the scheduler's measured pass price (`spec::draft_depths` over `PassCost`, landed with SPECULATIVE's step 5) sees a pass whose fixed cost the sums raise, so it drafts more there with no change of its own.
 - **Rollback:** `retract` returns blocks in the group's pool, the same table on every member; the state rerun reads each member's saved inputs of its own V heads and writes its own slot, the conv and the recurrence being per channel and per head, so the rerun is local to each member with no sum, and SPECULATIVE's estimate of 1 to 2 ms a rejected round on the 27B is divided by the width.
 - **vLLM and SGLang** run MTP and EAGLE drafters inside the target's tensor group, as here.

@@ -68,17 +68,23 @@ inline void shard_vocab(std::vector<Role>& roles, uint16_t id, uint64_t vocab) {
     shard(roles, id, Axis::rows, {rows});
 }
 
-// A routed layer's split: each expert's hidden rows, the gate and up stacks by the `ff` rows of each of their `experts` matrices and the down stack by as many columns, the shared expert likewise as one expert; the router stays whole.
-// The down stack splits on whole blocks of its type, so a member holds the blocks covering its share and its gate and up stacks a row for each covered column, zero where another member owns it (ShardSection::align).
-inline void shard_experts(std::vector<Role>& roles, const TensorIndex& tensors, uint16_t gate, uint16_t up, uint16_t down, uint64_t ff, uint64_t experts) {
+// An ungated routed layer's split: the up stack by the `ff` rows of each of its `experts` matrices and the down stack by as many columns; it returns the down stack's block.
+// The down stack splits on whole blocks of its type, so a member holds the blocks covering its share and its up stack a row for each covered column, zero where another member owns it (ShardSection::align).
+inline uint64_t shard_up_down(std::vector<Role>& roles, const TensorIndex& tensors, uint16_t up, uint16_t down, uint64_t ff, uint64_t experts) {
     uint64_t block = 1;
     for (const Role& role : roles)
         if (role.id == down)
             if (const auto tensor = tensors.find(role.name))
                 if (const quant::StorageType* type = quant::storage_type(tensors.view(*tensor).type)) block = type->block_size;
-    shard(roles, gate, Axis::rows, {{ff, 1, experts, "rows of each expert", false, block}});
     shard(roles, up, Axis::rows, {{ff, 1, experts, "rows of each expert", false, block}});
     shard(roles, down, Axis::columns, {{ff, 1, 1, "expert columns", false, block}});
+    return block;
+}
+
+// A routed layer's split as shard_up_down's with the gate stack split as the up stack, the shared expert likewise as one expert; the router stays whole.
+inline void shard_experts(std::vector<Role>& roles, const TensorIndex& tensors, uint16_t gate, uint16_t up, uint16_t down, uint64_t ff, uint64_t experts) {
+    const uint64_t block = shard_up_down(roles, tensors, up, down, ff, experts);
+    shard(roles, gate, Axis::rows, {{ff, 1, experts, "rows of each expert", false, block}});
 }
 
 // The SwiGLU block's split: the gate and up projections by their `ff` rows, the down projection by as many columns.

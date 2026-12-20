@@ -173,3 +173,15 @@ The gate file is the checkpoint's MXFP4 conversion by `tools/nemochonk_convert.p
 Its 1374 tensors' names, shapes and types and its metadata, but for the `general.*` tags, equal those of ggml-org's MXFP4 file (`ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF`, three shards), and of 106 byte ranges read from both, 94 are equal and the 12 derived F32 stream and decay tensors within 1 ulp; its chat template is Nano's.
 On the cards the text model holds 228.6 GiB of weights, 6.1 GiB more with the MTP block; the KV cache is about 15 KiB a token and the GDP state about 52 MiB a sequence.
 Flash does not fit a host, so it is held to the reference's layers run one at a time (section 7) on the file's own weights, and llmx's CPU F32 path passes there.
+
+## 10. Tensor split
+
+Both models run on tensor groups and on stages of groups (docs/TENSOR-SPLIT.md, section 4.2 gives each role's split).
+Each member runs its share of the GDP heads and their three Householder steps, its share of the attention's query heads over the one KV head, and its share of every feed-forward's hidden rows: the dense FFN's, each routed expert's and the shared expert's.
+The KV head, the indexer and its pooled keys, the router with its bias, the latent's down and up projections, `ffn_routed_norm`, the embedding and every stream weight stay whole on every member, and the head splits by vocabulary rows.
+The widths that divide every split are those dividing both the GDP heads and the attention heads: 2, 4 and 8 on Nano (24 and 16) and on Flash (40 and 32).
+
+The streams are replicated, so every member reads them and writes the part's update into them itself.
+A mixer's partial rows are its `attn_output` product, which the group sums.
+`ffn_routed_norm` is not linear in the routed sum, so a routed layer's partial rows hold the shared expert's product and, after it, the routed experts' sum in the latent, both summed in one call; the join then norms the summed latent, raises it by `ffn_latent_up`, adds the summed shared expert and writes the update into the streams.
+The MTP block splits no role and runs whole on the first member of the head's group, its KV at its whole shape, reading the replicated streams there.

@@ -3537,3 +3537,38 @@ On one MI50 at the real shape a 1-row call over 16965 positions takes 73.4 again
 
 In the model, DeepSeek-V4.1-Flash-1214 MXFP4 on nine MI50s with the experts on the host, 256 greedy tokens after a 16965-token prompt over 2 rounds, decode is 20.56 tok/s at the median against main's 20.27 (+1.5%) and 20.10 for the same tree with the kernel switched off (+2.3%), close to the 2.2% the kernel timing predicts; ids are equal in all 12 runs.
 An earlier cell with the host's experts sharing all 16 threads with other jobs showed -25%, and on threads no other job used it does not reappear: a decode cell whose experts run on the host is only read on threads held for it.
+
+## R9700 prompt attention: the halves tile on 32-lane waves (2026-12-20, perf/r9700-attn-long)
+
+On one R9700 (gfx1201) under ROCm, a 16080-token Qwen3-8B Q8_0 prompt read at 820 tok/s against Vulkan's 1863 on the same card, and the in-model profile of its first 5683 tokens gave `llmx_attention_tile` 2000 ms, 51% of the timed device time, against 1812 ms for the Q8_0 matrix tile.
+The tile that stages halves (`llmx_attention_tile_h`) was built for wave64 alone, so a 32-lane device took the f32 staging, one row a lane group, at about 5 T FLOP/s at depth; its loop was LDS bound, one `ds_load_b128` to four FMAs (gfx1201, 104 VGPRs, read).
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `attnx` bench at Qwen3-8B's shape, 32 heads over 8, f16 cache, two runs of three rounds, warm us a call; every arm the product's bits in every cell).
+The arms are the product (f32 staging, 256 threads, one row a lane group), `h1` (halves, 256 threads), `t2` (halves, 128 threads, two rows a lane group), the chosen `q4` (halves, 64 threads, four rows a lane group) and `q4f` (`q4` with f32 staging).
+
+| rows / history | product | h1 | t2 | q4 | q4f |
+|---|---|---|---|---|---|
+| 512 / 0 | 410 to 411 | 250 | 156 to 157 | 170 to 174 | 263 |
+| 512 / 1536 | 2562 to 2609 | 1458 | 1110 to 1134 | 1149 to 1163 | 1846 |
+| 502 / 7530 | 10980 to 11088 | 6636 | 5143 to 5160 | 5111 to 5126 | 8013 |
+| 502 / 15578 | 22430 to 22645 | 13608 | 10601 to 10679 | 10392 to 10452 | 16694 |
+
+Halves staging alone gives about 1.65x and several rows a lane group about 1.31x more, 2.16x together at 15578 tokens; four rows at 64 threads are within 2% of two at 128, and arms of 64 rows a tile (4 to 5% faster at depth) were left out because the host's attention and sparse paths count 32-row tiles.
+`q4` keeps the 32-row tile and the host's tile count, so it is the 256-thread tile at 64 threads (`gpu_shape::attention_tile_threads`): 8 lane groups of four rows 8 apart, each thread staging four chunks.
+
+**Compiled code** (ROCm 7.2.1 on Linux, f32 module, every default target, read): on gfx1201 and gfx1151 `llmx_attention_tile_h` takes 256 VGPRs, no spill and no scratch, with 512 `v_fma_mix_f32` in its tile loop; on gfx1030 and gfx1100 one VGPR spills, stored once before the tile loop and loaded once after it.
+On gfx906, gfx908, gfx90a, gfx942 and gfx950 the wave64 tile keeps the base's instruction count and every opcode count but one uniform branch, which tests a scalar compare in place of a mask (`s_cmp_lt_i32` and `s_cbranch_scc0` for `s_and_b64` and `s_cbranch_vccnz`); gfx906 takes 80 VGPRs against 81, and no other kernel of the module changes beyond its code addresses.
+
+**Model.** Qwen3-8B Q8_0 and Qwen3-0.6B Q8_0 at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 64 --ignore-eos --kv-tokens 20480` on 1963- and 16080-token prompts, three rotated rounds, prompt tok/s (each round) and decode tok/s at the median: base perf/r9700-q8-down-tile a52c2d86a; this change; and a layout control, this change with the wave32 build of the halves tile switched off, so the device takes the base's tile from this change's code.
+All three were built the same way on the box from source archives; each run's monitor saw other processes take at most 0.1% of the machine's CPU, and the driver gives no GPU counters, so the box's other card is not covered.
+
+| cell | base | change | layout control |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 1963 tokens | 2147.8 (2178.8, 2145.2, 2147.8) / 66.05 | 2478.6 (2514.9, 2474.6, 2478.6) / 66.04 | 2144.6 (2173.1, 2144.6, 2140.4) / 66.03 |
+| Qwen3-8B Q8_0, 16080 tokens | 820.5 (828.5, 820.1, 820.5) / 52.96 | 1340.8 (1340.8, 1344.7, 1329.8) / 53.03 | 821.2 (821.2, 821.1, 822.8) / 53.03 |
+| Qwen3-0.6B Q8_0, 1963 tokens | 13112.2 (12811.8, 13134.9, 13112.2) / 417.32 | 18449.5 (18449.5, 17993.0, 18815.4) / 416.55 | 13009.1 (13111.8, 13009.1, 12978.9) / 416.33 |
+
+Prompts read 15.4% faster at 1963 tokens and 63.4% faster at 16080 on Qwen3-8B and 40.7% faster on Qwen3-0.6B, each round of the change above every round of the base and the control; the control is within 0.8% of the base, and decode is level.
+The 64 greedy tokens of each cell are equal in all three builds.
+In the change's profile of the same 16080-token pass `attention_tile:1` launches `llmx_attention_tile_h` 4608 times, and over the first 5683 tokens it takes 921 ms against the base's 2000 for `llmx_attention_tile`, with the Q8_0 matrix tile at 1878 ms (65% of the timed time); Vulkan still reads that prompt faster (1863 tok/s in `bench --p 16080` with main 020d2ccf2 on the same card).
+Every wave32 HIP target but gfx1201 takes the same tile unmeasured (gfx1030 to gfx1032, gfx1100 to gfx1103, gfx1150 to gfx1153 and gfx1200 in the default lists); its code was read on gfx1030, gfx1100, gfx1151 and gfx1201, and a gfx11 card's measurement is issue 1933.

@@ -4587,7 +4587,7 @@ public:
         const Kernel plain = head_dim == 256 ? kAttentionTile256 : head_dim == 64 ? kAttentionTile64 : kAttentionTile;
         const Kernel k = rule.pick == gpu_plan::Pick::attention_tile256_gfx906 ? kAttentionTile256Gfx906 : rule.pick == gpu_plan::Pick::tile256_halves ? kAttentionTile256Halves :
                          rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
-        launch(rule, k, (unsigned)(tiles * n_head), 1, args);
+        launch(rule, k, (unsigned)(tiles * n_head), 1, args, 1, gpu_shape::attention_tile_threads(k == kAttentionTileHalves || k == kAttentionTile256Halves, dev_.caps.subgroup_size));
     }
 
     // Attention with terms: every row on attention_terms (kernels/f32.gpu), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.

@@ -5697,7 +5697,7 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
     uint32_t& units = rocm_caps(g).compute_units;
     const uint32_t keep_units = units;
     double worst_cpu = 0.0, worst_one = 0.0;
-    // `from` lowers gated_shared_from for a case, so a length of one tile reaches the shared kernel.
+    // `from` lowers gated_shared_from for a case, so a length of one tile reaches the shared kernel, on a device whose profile never takes it as well.
     // A one-tile row comes first: its one part never merges over a counter that is not zero, where a longer row's early merge can set it back to zero.
     struct Case { size_t hist, rows, views, rope; KVType kt, vt; bool apart = false; size_t from = 0, units = 0; };
     // `units` sets the compute units the rows shared are dealt to; 65 tiles wrap at each of them.
@@ -5710,7 +5710,7 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
                           {62, 1, 1, 64, f16, f16, false, 1}, {63, 1, 1, 64, f16, f16, false, 1}, {64, 1, 1, 64, f16, f16, false, 1}, {100, 1, 1, 64, f16, f16, false, 1}, {127, 1, 1, 64, f16, f16, false, 1}};
     for (const Case& cs : cases) {
         const size_t rows = cs.rows * cs.views;
-        const size_t from = cs.from && keep_from != SIZE_MAX ? cs.from : keep_from;
+        const size_t from = cs.from ? cs.from : keep_from;
         const size_t shared_rows = cs.kt != f16 || cs.vt != f16 || cs.rope != 64 || cs.apart || cs.hist + cs.rows < from ? 0 : cs.views * std::min(cs.rows, cs.hist + cs.rows + 1 - from);
         if (!shared_rows && (cs.units || cells == GatedCells::shared || (cells == GatedCells::types && cs.kt == f16 && cs.vt == f16))) continue;
         const bool fits = cs.rows == 1 && cs.views == 1 && !cs.apart;
@@ -5840,7 +5840,7 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
     std::printf("shared rows, heads %zu/%zu: largest error to F32 CPU %.3g, to gated256 %.3g, bound %.3g\n", Hq, Hkv, worst_cpu, worst_one, kBound);
 }
 
-// A shared gated row and then a shorter row in splits on one backend keep one scratch, at a unit count whose shared bytes are below the 64 splits'.
+// A shared gated row and then a row in splits below gated_shared_from on one backend keep one scratch, at a unit count whose shared bytes are below the 64 splits'.
 void gated_shared_regrow() {
     BackendPtr own = make_rocm_backend(used[0]);
     Backend& b = *own;
@@ -5876,7 +5876,7 @@ void gated_shared_regrow() {
     auto hist = adopt(2101 * kvw, 8);
     b.kv_write(0, &whole, 1, {hist.get(), 0}, {hist.get(), 0});
     at[0] = row(2100, "llmx_attention_gated_shared256");
-    at[1] = row(1500, "llmx_attention_gated_merge256");
+    at[1] = row(std::min<size_t>(1500, rocm_profile(b).gated_shared_from - 2), "llmx_attention_gated_merge256");
     read(b, *o, qw);
     seq.abort();
     require(at[0] && at[0] == at[1], "a row in splits after a shared gated row keeps the scratch");

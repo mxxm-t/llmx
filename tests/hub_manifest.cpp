@@ -144,6 +144,21 @@ int main() {
         rejects([&] { hub::select(metadata(file("a-Q8_0.gguf") + "," + file("b-Q8_0.gguf")), "q8_0"); });
         const auto selected = hub::select(metadata(file("a-Q8_0.gguf") + "," + file("b-Q8_0.gguf")), "q8_0", "b-Q8_0.gguf");
         require(selected.files[0].name == "b-Q8_0.gguf", "explicit file selection");
+        // mxxm-t/Qwen4-35B-A3B-GGUF's Q8_0 layout: a model in two shards beside its MTP drafter, which the quant also matches.
+        const std::string qwen4 = metadata(file("Qwen4-35B-A3B-MTP-Q8_0.gguf") + "," + file("Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf") + "," +
+                                           file("Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf") + "," + file("Qwen4-35B-A3B-Q4_K_M.gguf"));
+        require(names(hub::select(qwen4, "Q8_0")) == "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf,Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+                "the one model beside its MTP drafter");
+        require(names(hub::select(qwen4, "q8_0", "Qwen4-35B-A3B-MTP-Q8_0.gguf")) == "Qwen4-35B-A3B-MTP-Q8_0.gguf", "the drafter named with --file");
+        require(names(hub::select(metadata(file("Qwen3.8-27B-DFlash2-Q8_0.gguf") + "," + file("dfly2/x-Q8_0.gguf") + "," + file("x-draft-Q8_0.gguf") + "," +
+                                           file("x_mtp.Q8_0.gguf") + "," + file("x-drafter-Q8_0.gguf") + "," + file("x-DSpark-Q8_0.gguf") + "," +
+                                           file("x-DSpine-Q8_0.gguf") + "," + file("Smtp-Q8_0.gguf")), "q8_0")) == "Smtp-Q8_0.gguf",
+                "the one model among drafters of every kind");
+        require(names(hub::select(metadata(file("m-MTP-Q8_0-00001-of-00002.gguf") + "," + file("m-MTP-Q8_0-00002-of-00002.gguf") + "," + file("m-Q8_0.gguf")), "q8_0")) ==
+                "m-Q8_0.gguf", "the one model beside a sharded drafter");
+        refuses([&] { hub::select(metadata(file("a-MTP-Q8_0.gguf") + "," + file("a-Q8_0.gguf") + "," + file("b-Q8_0.gguf")), "q8_0"); },
+                "ambiguous quant; select a file with --file:\n  a-MTP-Q8_0.gguf\n  a-Q8_0.gguf\n  b-Q8_0.gguf");
+        refuses([&] { hub::select(metadata(file("a-MTP-Q8_0.gguf") + "," + file("a-DFlash2-Q8_0.gguf")), "q8_0"); }, "ambiguous quant");
         rejects([&] { hub::select(metadata(file("x-IQ8_0.gguf")), "q8_0"); });
         rejects([&] { hub::select(metadata(file("../x-Q8_0.gguf")), "q8_0"); });
         rejects([&] { hub::select(metadata(file("x-Q8_0.gguf")), "Q4_0"); });

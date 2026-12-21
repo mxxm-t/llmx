@@ -2473,10 +2473,22 @@ void routed_mat_tile(Backend& g) {
     std::cout << "routed_mat_tile: " << took << " routed matrix-tile calls\n";
 }
 
+// Both gfx906 assembly modules are built together. A gfx906 device alone does not imply either is present.
+#if defined(LLMX_ROCM_SET_MODULE)
+extern "C" const unsigned char llmx_rocm_tile256_module[], llmx_rocm_gfx906set_module[];
+constexpr const unsigned char* tile_module = llmx_rocm_tile256_module;
+constexpr const unsigned char* set_module = llmx_rocm_gfx906set_module;
+constexpr bool set_built = true;
+#else
+constexpr const unsigned char* tile_module = nullptr;
+constexpr const unsigned char* set_module = nullptr;
+constexpr bool set_built = false;
+#endif
+
 // By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.
 // Fewer than 16 rows, a split call, a group or a shape hand_tile does not name runs the generic tile by default; every other 64-output or tall call takes the gfx906 tile.
 void set_tile(Backend& g) {
-    const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
+    const bool have_set = set_built && rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
     const uint32_t type = quant::GGML_TYPE_Q4_K;
     size_t took = 0, routed = 0, ruled = 0;
     struct Shape {
@@ -2512,14 +2524,15 @@ void set_tile(Backend& g) {
                 const bool tiled = has(gl, "llmx_q4_k_tile8") || has(gl, "llmx_q4_k_tile8_tall");
                 const bool ran = has(tl, "llmx_q4_k_tile8_gfx906");
                 const bool split = has(gl, "llmx_tile_reduce");
-                if (rows < 16) require(!ran, cell + ": fewer than 16 rows run the generic tile by default");
-                else if (gfx906 && tiled && split) {
+                if (!have_set) require(!ran && (!tiled || has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a build without the set keeps the generic Q4_K tile");
+                else if (rows < 16) require(!ran, cell + ": fewer than 16 rows run the generic tile by default");
+                else if (tiled && split) {
                     require(!ran && (has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a split call runs the generic tile by default");
                     ++routed;
-                } else if (gfx906 && tiled && hand_tile(false, rows, s.nin, s.nout)) {
+                } else if (tiled && hand_tile(false, rows, s.nin, s.nout)) {
                     require(ran && !has(tl, "llmx_q4_k_tile8") && !has(tl, "llmx_q4_k_tile8_tall"), cell + ": the default takes the gfx906 tile in place of the generic tile");
                     took += ran;
-                } else if (gfx906 && tiled) {
+                } else if (tiled) {
                     require(!ran && (has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a shape hand_tile does not name runs the generic tile by default");
                     ++ruled;
                 }
@@ -2567,7 +2580,7 @@ void set_tile(Backend& g) {
             raw[i] = g.adopt(w[i].data(), w[i].size());
             rep[i] = g.alloc(w[i].size());
             g.write(*rep[i], 0, w[i].data(), w[i].size());
-            require(g.repack_matrix({type, {rep[i].get(), 0}}, nin, nouts[i]), "a Q4_K matrix of whole tiles is repacked for the lt8 tile");
+            require(g.repack_matrix({type, {rep[i].get(), 0}}, nin, nouts[i]) == have_set, "Q4_K repacks exactly when the gfx906 set can read lt8");
         }
         const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
         for (size_t rows : {size_t(8), size_t(16), size_t(449), size_t(512), size_t(513), size_t(2047), size_t(2048)}) {
@@ -2597,7 +2610,7 @@ void set_tile(Backend& g) {
                     require(!count(gl, "llmx_q4_kt_tile8_gfx906"), cell + ": the generic set never runs the gfx906 lt8 tile");
                     const bool ran = count(tl, "llmx_q4_kt_tile8_gfx906") > 0;
                     const bool tiled = count(gl, "llmx_q4_kt_tile8") > 0, split = count(gl, "llmx_tile_reduce") > 0;
-                    if (rows < 16 || split || !gfx906) require(!ran, cell + ": the call runs the generic tiles by default");
+                    if (rows < 16 || split || !have_set) require(!ran, cell + ": the call runs the generic tiles by default");
                     else if (tiled && hand_tile(true, rows, nin, nouts[i])) {
                         require(ran && !count(tl, "llmx_q4_kt_tile8") && !count(tl, "llmx_q4_k_tile8_gfx906"), cell + ": the default takes the gfx906 lt8 tile in place of the generic lt8 tile");
                         ++lt8_took;
@@ -2623,7 +2636,7 @@ void set_tile(Backend& g) {
             require(std::memcmp(b0.data(), g0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), g1.data(), b1.size() * 4) == 0, cell + ": the generic group gives the file rows' bits");
             require(std::memcmp(b0.data(), t0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), t1.data(), b1.size() * 4) == 0, cell + ": the default group gives the file rows' bits");
             // The generic group already launches a call for each layout at the group's split, so each call is the one-projection call hand_tile timed.
-            const bool whole = gfx906 && !count(gl, "llmx_tile_reduce");
+            const bool whole = have_set && !count(gl, "llmx_tile_reduce");
             const size_t lt8_tiles = count(gl, "llmx_q4_kt_tile8"), file_tiles = count(gl, "llmx_q4_k_tile8") + count(gl, "llmx_q4_k_tile8_tall");
             const bool hand_lt8 = whole && lt8_tiles && hand_tile(true, rows, nin, nouts[0]);
             const bool hand_file = whole && file_tiles && hand_tile(false, rows, nin, nouts[1]);
@@ -2633,9 +2646,9 @@ void set_tile(Backend& g) {
             mixed_took += size_t(hand_lt8) + size_t(hand_file);
         }
         g.set_run_dtype(Dtype::f16, true);
-        if (gfx906) require(lt8_took > 0 && mixed_took > 0, "the gfx906 lt8 tile ran in no cell, or no mixed group took a set tile");
+        if (have_set) require(lt8_took > 0 && mixed_took > 0, "the gfx906 lt8 tile ran in no cell, or no mixed group took a set tile");
     }
-    if (gfx906) require(took > 0 && routed > 0 && ruled > 0, "the gfx906 tile ran " + std::to_string(took) + " cells, " + std::to_string(routed) + " split cells and " + std::to_string(ruled) + " ruled cells ran generic");
+    if (have_set) require(took > 0 && routed > 0 && ruled > 0, "the gfx906 tile ran " + std::to_string(took) + " cells, " + std::to_string(routed) + " split cells and " + std::to_string(ruled) + " ruled cells ran generic");
     // Repacked Q8_0 tile copies (kCopyQ8T): bit-exact against file rows on generic and default paths, running llmx_q8_0_tile8_gfx906 at 64+ rows on gfx906 and splitting mixed groups.
     size_t q8_took = 0, q8_mixed = 0;
     {
@@ -2649,7 +2662,7 @@ void set_tile(Backend& g) {
             raw[i] = g.adopt(w.data(), w.size());
             rep[i] = g.alloc(w.size());
             g.write(*rep[i], 0, w.data(), w.size());
-            require(g.repack_matrix({q8, {rep[i].get(), 0}}, nins[i], nouts[i]) == gfx906, "Q8_0 matrix repacks on gfx906 alone");
+            require(g.repack_matrix({q8, {rep[i].get(), 0}}, nins[i], nouts[i]) == have_set, "Q8_0 repacks exactly when the gfx906 set can read the tile copy");
         }
         for (size_t rows : {size_t(16), size_t(64), size_t(512), size_t(751), size_t(1024)}) {
             const RowRun rr{rows, rows};
@@ -2678,7 +2691,9 @@ void set_tile(Backend& g) {
                     require(!count(gl, "llmx_q8_0_tile8_gfx906"), cell + ": generic set never runs llmx_q8_0_tile8_gfx906");
                     const bool ran = count(tl, "llmx_q8_0_tile8_gfx906") > 0;
                     const bool split = count(gl, "llmx_tile_reduce") > 0;
-                    if (rows < 64 || split || !gfx906) require(!ran, cell + ": runs generic Q8_0 tile");
+                    if (!have_set) require(!ran && count(tl, "llmx_q8_0_tile8") == count(gl, "llmx_q8_0_tile8") &&
+                                           count(tl, "llmx_q8_0_tile8_tall") == count(gl, "llmx_q8_0_tile8_tall"), cell + ": the generic Q8_0 tiles stay in use without the set");
+                    else if (rows < 64 || split) require(!ran, cell + ": runs generic Q8_0 tile");
                     else {
                         require(ran && !count(tl, "llmx_q8_0_tile8") && !count(tl, "llmx_q8_0_tile8_tall"), cell + ": default takes llmx_q8_0_tile8_gfx906");
                         ++q8_took;
@@ -2706,13 +2721,13 @@ void set_tile(Backend& g) {
             const auto [t0, t1, tl] = run(rep[0], true);
             require(std::memcmp(b0.data(), g0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), g1.data(), b1.size() * 4) == 0, cell + ": generic group gives file rows' bits");
             require(std::memcmp(b0.data(), t0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), t1.data(), b1.size() * 4) == 0, cell + ": default mixed group gives file rows' bits");
-            if (gfx906 && !count(gl, "llmx_tile_reduce")) {
+            if (have_set && !count(gl, "llmx_tile_reduce")) {
                 require(count(tl, "llmx_q8_0_tile8_gfx906") == 1 && count(tl, "llmx_q8_0_tile8") + count(tl, "llmx_q8_0_tile8_tall") >= 1, cell + ": mixed group splits repacked onto llmx_q8_0_tile8_gfx906 and raw onto generic");
                 ++q8_mixed;
             }
         }
         // Per-tensor repack budget (Backend::set_repack_budget): fits one matrix and skips the next cleanly with generic bits.
-        if (gfx906) {
+        if (have_set) {
             const std::vector<uint8_t> wa = typed_matrix(q8, nins[1], nouts[1], 71), wb = typed_matrix(q8, nins[1], nouts[1], 72);
             auto ba = g.alloc(wa.size()), bb = g.alloc(wb.size());
             g.write(*ba, 0, wa.data(), wa.size());
@@ -2723,10 +2738,10 @@ void set_tile(Backend& g) {
             g.set_repack_budget(SIZE_MAX);
         }
         g.set_run_dtype(Dtype::f16, true);
-        if (gfx906) require(q8_took > 0 && q8_mixed > 0, "llmx_q8_0_tile8_gfx906 ran " + std::to_string(q8_took) + " cells and " + std::to_string(q8_mixed) + " mixed splits");
-        std::cout << "gfx906 set Q8_0 tile: " << q8_took << " repacked cells, " << q8_mixed << " mixed-group splits" << (gfx906 ? "\n" : " (not gfx906: generic only)\n");
+        if (have_set) require(q8_took > 0 && q8_mixed > 0, "llmx_q8_0_tile8_gfx906 ran " + std::to_string(q8_took) + " cells and " + std::to_string(q8_mixed) + " mixed splits");
+        std::cout << "gfx906 set Q8_0 tile: " << q8_took << " repacked cells, " << q8_mixed << " mixed-group splits" << (have_set ? "\n" : " (generic only)\n");
     }
-    std::cout << "gfx906 set Q4_K tile: " << took << " cells on the gfx906 set, " << routed << " split cells generic, " << ruled << " cells generic by hand_tile, " << lt8_took << " repacked cells on the lt8 tile, " << mixed_took << " mixed-group calls on the set's tiles" << (gfx906 ? "\n" : " (not gfx906: generic only)\n");
+    std::cout << "gfx906 set Q4_K tile: " << took << " cells on the gfx906 set, " << routed << " split cells generic, " << ruled << " cells generic by hand_tile, " << lt8_took << " repacked cells on the lt8 tile, " << mixed_took << " mixed-group calls on the set's tiles" << (have_set ? "\n" : " (generic only)\n");
 }
 
 // The 8-bit tile's offset types, IQ4_NL and the types whose decode sets no min take their term in one fma against the scale times 1.5 * 2^23 (docs/PRECISION.md, Biased sums in the 8-bit HIP tile).
@@ -4898,19 +4913,10 @@ void scratch_reserved(const std::string& file, int index) {
 // Whether the device's f16 cache takes the 256-wide prompt tile that stages halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile256_h); every target builds the 128-wide one.
 bool tile256_stages_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
 
-// The gfx906 assembly tile's module (rocm/sets/gfx906/attention_tile256_gfx906.s), null in a build without it, as the backend takes it.
-#if defined(LLMX_ROCM_SET_MODULE)
-extern "C" const unsigned char llmx_rocm_tile256_module[];
-constexpr const unsigned char* tile_module = llmx_rocm_tile256_module;
-constexpr bool tile_built = true;
-#else
-constexpr const unsigned char* tile_module = nullptr;
-constexpr bool tile_built = false;
-#endif
 // The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin, and the f32 staging on a 32-lane device.
 std::string tile256_halves(Backend& g) {
     if (!tile256_stages_halves(g)) return "llmx_attention_tile256";
-    const bool hand = tile_built && g.identity().find(" gfx906") != std::string::npos;
+    const bool hand = set_built && g.identity().find(" gfx906") != std::string::npos;
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
 }
 
@@ -5113,13 +5119,6 @@ void hc_grids() {
 decltype(HipFn::hipModuleLoadData) real_load = nullptr;
 hipError_t refuse_tile(hipModule_t* m, const void* image) { return image == tile_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
 
-// The gfx906 set's Q4_K module, null in a build without it, as the backend takes it.
-#if defined(LLMX_ROCM_SET_MODULE)
-extern "C" const unsigned char llmx_rocm_gfx906set_module[];
-constexpr const unsigned char* set_module = llmx_rocm_gfx906set_module;
-#else
-constexpr const unsigned char* set_module = nullptr;
-#endif
 hipError_t refuse_set(hipModule_t* m, const void* image) { return image == set_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
 
 // The routed Q8_0 short and pair kernels are the dot module's, so a gfx906 backend whose set module is refused, as on Windows or under xnack, takes them with the same launches.

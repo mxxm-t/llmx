@@ -140,6 +140,20 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### ROCm tile checks without the assembly set (2026-12-21, branch test/rocm-set-build on main 14b008f5e)
+
+- **Goal.** Check the default and generic Q4_K and Q8_0 tiles on a gfx906
+  device both with and without the assembly set.
+- **Done.** On Radeon VII, 86fa2a738 and the resident expert branch
+  failed the same 63 path checks. The test now checks the build as well
+  as the architecture before expecting the assembly tiles.
+  The set test passed on Windows without the assembly set and on
+  Linux MI50 with it. Linux ran 34 Q4_K file tiles, 8 repacked Q4_K
+  tiles and 14 repacked Q8_0 tiles, plus both mixed groups.
+- **Left.** Review and the landing checks.
+- **Gotchas.** Both assembly readers of the Q4_K layout need the set.
+  A build without it keeps file rows even when the wave has 64 lanes.
+
 ### Windows HIP expert cache lookup (2026-12-21, branch fix/rocm-look-progress on main 14b008f5e)
 
 - **Goal.** Let the host see the result of the expert lookup on Windows.

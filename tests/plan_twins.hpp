@@ -105,9 +105,20 @@ inline Floats pairs(Backend& g, size_t nin, size_t nout, size_t calls, Dtype dt)
     else g.matmul_group({p(0, 0), p(1, 0), p(2, 0), p(3, 0), p(4, 1), p(5, 1), p(6, 1), p(7, 1)}, {x.get(), 0}, nin, 1, {run, 1}, dt);
     return read(g, *y, nout);
 }
+// Fill the whole expert stack on the device. Repeat 16 different experts so
+// testing the real dimensions needs only one small upload per projection.
+inline BufferPtr expert_stack(Backend& g, uint32_t type, size_t nin, size_t nout, uint32_t seed) {
+    const Bytes slab = matrix(type, nin, nout * 16, seed);
+    const size_t bytes = slab.size() * 32;
+    const BufferPtr w = g.alloc(bytes);
+    g.write(*w, 0, slab.data(), slab.size());
+    for (size_t count = slab.size(); count < bytes; count *= 2) g.copy(*w, count, *w, 0, count);
+    return w;
+}
+
 // A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
 // The router favours 24 experts of the first row by steps of 0.17, and every value of the router and the row gate is a bf16 one.
-inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8) {
+inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8, bool pair = false, bool stripe = false) {
     const size_t few = 24, entries = rows * k;
     const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared == quant::GGML_TYPE_Q8_0 ? shared : down;
     const auto exact = [](double d) { return bf16_to_f32(f32_to_bf16(float(d))); };
@@ -119,8 +130,13 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     for (size_t e = 0; e < ne; ++e)
         for (size_t i = 0; i < nin; ++i) router[e * nin + i] = exact(h[i] * (e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0) / hh);
     const BufferPtr hb = held(g, h), zero = held(g, Floats(rows * nin, 0.0f)), rb = held(g, router), gb = held(g, gate_row);
-    const BufferPtr wg = held(g, matrix(up, nin, ff * ne, 513)), wu = held(g, matrix(up, nin, ff * ne, 514)), wd = held(g, matrix(down, ff, nin * ne, 515));
+    const auto stack = [&](uint32_t t, size_t in, size_t out, uint32_t seed) {
+        return pair ? expert_stack(g, t, in, out, seed) : held(g, matrix(t, in, out * ne, seed));
+    };
+    const BufferPtr wg = stack(up, nin, ff, 513), wu = stack(up, nin, ff, 514), wd = stack(down, ff, nin, 515);
+    if (pair) (void)g.repack_experts({up, {wg.get(), 0}}, {up, {wu.get(), 0}}, nin, ff, ne, k);
     const BufferPtr sg = held(g, matrix(shared, nin, ff, 516)), su = held(g, matrix(shared, nin, ff, 517)), sd = held(g, matrix(shared_down, ff, nin, 518));
+    if (stripe) (void)g.repack_experts({down, {wd.get(), 0}}, {}, ff, nin, ne, k);
     if (mark) (void)g.repack_matrix({f32, {rb.get(), 0}}, nin, ne), (void)g.repack_matrix({f32, {gb.get(), 0}}, nin, 1);
     g.sync();
     // The shared expert's outputs sit right after the routed ones, as a model lays them out, which Vulkan's fused step needs.
@@ -832,8 +848,64 @@ inline Floats deltas(Backend& g, size_t views, size_t nq, size_t hk, size_t hv, 
     return all;
 }
 
+// The down stack runs once per expert pick. Cover both short and long groups on the tile call.
+inline Floats expert_down(Backend& g, Op op, const Call& c) {
+    constexpr uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    constexpr size_t nin = 640, nout = 2560, ne = 512, picks = 10;
+    if (op == Op::moe_down) return step(g, q8, q8, q8, c.rows, nout, nin, picks, ne, false, Dtype::int8, true, true);
+    const size_t entries = op == Op::repack ? picks : c.rows, rows = entries / picks;
+    const BufferPtr w = expert_stack(g, q8, nin, nout, 551), x = held(g, row_classes::values(entries * nin, 552));
+    const BufferPtr y = held(g, Floats(rows * nout, 0.125f)), ids = g.alloc(entries * 4);
+    const BufferPtr weight = held(g, row_classes::values(entries, 553));
+    std::vector<uint32_t> index(entries);
+    for (size_t i = 0; i < entries; ++i) index[i] = uint32_t((ne - 1 + i % picks + (i / picks) % 12) % ne);
+    g.write(*ids, 0, index.data(), entries * 4);
+    const Backend::Routing routing{{ids.get(), 0}, {weight.get(), 0}, picks, ne};
+    const WeightView stack{q8, {w.get(), 0}};
+    (void)g.repack_experts(stack, {}, nin, nout, ne, picks);
+    const RowRun run{rows, rows};
+    g.matmul_experts_add(stack, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {&run, op == Op::routed_tile ? size_t(1) : size_t(0)}, Dtype::int8, nullptr);
+    return read(g, *y, rows * nout);
+}
+
+// Row calls cover single and grouped readers. A prompt also exercises the stream and tile readers.
+inline Floats expert_pair(Backend& g, Op op, const Call& c) {
+    constexpr uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    constexpr size_t nin = 2560, ff = 640, ne = 512, picks = 10;
+    const uint32_t type = uint32_t(c.types[0]);
+    const uint32_t down = type == q8 ? q8 : quant::GGML_TYPE_Q5_1;
+    if (op == Op::moe_up) return step(g, type, down, q8, c.rows, nin, ff, picks, ne, false, Dtype::int8, true);
+    const size_t entries = op == Op::repack ? picks : c.rows, rows = entries / picks;
+    const BufferPtr wg = expert_stack(g, type, nin, ff, 561), wu = expert_stack(g, type, nin, ff, 562);
+    const BufferPtr x = held(g, row_classes::values(rows * nin, 563)), ids = g.alloc(entries * 4);
+    const BufferPtr gate = g.alloc(entries * ff * 4), up = g.alloc(entries * ff * 4);
+    std::vector<uint32_t> index(entries);
+    // At 128 prompt rows the ends have 10 or 11 entries and the middle more than 16.
+    for (size_t i = 0; i < entries; ++i) index[i] = uint32_t((ne - 1 + i % picks + (i / picks) % 12) % ne);
+    g.write(*ids, 0, index.data(), entries * 4);
+    const Backend::Routing routing{{ids.get(), 0}, {}, picks, ne};
+    MoeStep m{};
+    m.k = picks;
+    m.gate = Projection{{type, {wg.get(), 0}}, {gate.get(), 0}, ff};
+    m.up = Projection{{type, {wu.get(), 0}}, {up.get(), 0}, ff};
+    (void)g.repack_experts(m.gate.weight, m.up.weight, nin, ff, ne, picks);
+    if (op == Op::routed_glu) {
+        const BufferPtr act = g.alloc(entries * ff * 4);
+        m.act = {act.get(), 0};
+        g.moe_act(m, {x.get(), 0}, nin, rows, routing, {}, Dtype::int8);
+        return read(g, *act, entries * ff);
+    }
+    const RowRun run{rows, rows};
+    g.matmul_experts({m.gate, m.up}, {x.get(), 0}, nin, rows, routing, {&run, op == Op::routed_tile ? size_t(1) : size_t(0)}, Dtype::int8);
+    Floats all = read(g, *gate, entries * ff);
+    append(all, read(g, *up, entries * ff));
+    return all;
+}
+
 // A listed call run through the backend's own op; empty where no real call has its numbers: a quantized width that is not whole blocks, or a prompt the 8-bit tiles leave to the rows or split.
 inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
+    if (c.layout == gpu_plan::kLayoutExp80 || c.layout == gpu_plan::kLayoutQ4Pair) return expert_pair(g, op, c);
+    if (c.layout == gpu_plan::kLayoutExp20) return expert_down(g, op, c);
     const uint32_t t = uint32_t(c.types[0]);
     const bool marked = c.layout != 0;
     const size_t rows = c.rows, nin = c.nin, nout = c.nout, compute_units = h.caps.compute_units;
@@ -868,8 +940,12 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             return all;
         }
         case Op::moe_route: return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, rows, nin, 64, 8, nout, marked);
-        case Op::moe_up: return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
-        case Op::moe_down: return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
+        case Op::moe_up:
+            if (t == quant::GGML_TYPE_Q4_K) return step(g, t, quant::GGML_TYPE_Q5_1, uint32_t(c.types[1]), rows, nin, nout, c.cols, 64, false);
+            return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
+        case Op::moe_down:
+            if (t == quant::GGML_TYPE_Q5_1) return step(g, quant::GGML_TYPE_Q4_K, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 64, false);
+            return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
         case Op::moe_grouped: {
             // The route's build over the BF16 copies of a marked router of 256 experts and its row gate runs too.
             Floats all = step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
@@ -1030,7 +1106,7 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
         ++rows;
         // The row's own kernels by name, those it launches under its choice and its build where the backend has it.
         std::set<std::string> named;
-        for (int i = 0; i < row->own && i < 8; ++i)
+        for (int i = 0; i < row->own && i < gpu_plan::kLaunchSlots; ++i)
             if (const char* k = h.kernel(row->need_kernels[i])) named.insert(k);
         if (const char* k = h.kernel(row->built)) named.insert(k);
         const bool is_live = live.count(id) != 0;

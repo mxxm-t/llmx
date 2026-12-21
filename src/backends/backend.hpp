@@ -1085,6 +1085,8 @@ public:
     // Repacks a marked product matrix in place into the layout resident_bytes priced, or keeps the copy it priced beside the rows, once its rows are whole, at once or at the write that completes a streamed upload.
     // Says whether the matrix takes that layout; a repacked matrix takes no later writes.
     virtual bool repack_matrix(WeightView weight, size_t nin, size_t rows) { (void)weight; (void)nin; (void)rows; return false; }
+    // A resident gate and up pair, or the down stack alone with an empty second view. Stacks keep their byte count and a pair changes together.
+    virtual bool repack_experts(WeightView, WeightView, size_t, size_t, size_t, size_t) { return false; }
     // The dtype a run's products take on this backend, given before its fit and its build, so a copy only that dtype reads is counted and made for that run alone, and not at all without `copies`.
     // Returns whether the backend counts and makes such copies under these settings, none by default.
     virtual bool set_run_dtype(Dtype dtype, bool copies) { (void)dtype; (void)copies; return false; }

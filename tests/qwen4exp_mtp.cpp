@@ -16,6 +16,7 @@
 #include <vector>
 #include "backends/devices.hpp"
 #include "core/list.hpp"
+#include "core/notes.hpp"
 #include "model/arch/qwen4exp.hpp"
 #include "model/runtime.hpp"
 #include "inference/load.hpp"
@@ -181,9 +182,23 @@ struct Oracle {
 };
 
 backend::BackendPtr cpu() { auto b = backend::make_cpu_backend(); b->set_threads(1); return b; }
-// A CPU that counts the bytes of the weights it adopts.
+// Count adopted bytes and observe each expert stack offered for packing. Keep the original file rows.
 struct AdoptingCpu : backend::CpuBackend {
-    size_t adopted = 0;
+    size_t adopted = 0, matrices = 0, pairs = 0, downs = 0;
+    // Simulate one accepted matrix so a load reports both accepted and declined offers.
+    bool repack_matrix(backend::WeightView, size_t, size_t) override { return ++matrices == 1; }
+    std::vector<const backend::Buffer*> experts;
+    bool repack_experts(backend::WeightView first, backend::WeightView second, size_t, size_t, size_t, size_t) override {
+        require(first.data.buffer != nullptr, "a complete expert stack is required");
+        if (second.data.buffer) ++pairs;
+        else ++downs;
+        for (const auto* b : {first.data.buffer, second.data.buffer}) {
+            if (!b) break;
+            require(b && std::find(experts.begin(), experts.end(), b) == experts.end(), "expert buffer missing or offered twice");
+            experts.push_back(b);
+        }
+        return false;
+    }
     backend::BufferPtr adopt(const void* src, size_t bytes) override {
         adopted += bytes;
         return backend::CpuBackend::adopt(src, bytes);
@@ -255,12 +270,25 @@ double within(const std::vector<float>& actual, const std::vector<float>& expect
 }
 
 // The weight bytes a CPU adopts loading the model beside `side`, and its drafts after the prompt.
-std::pair<size_t, std::vector<float>> adopted_load(const flash_mtp::Files& files, const std::vector<uint32_t>& prompt) {
+std::pair<size_t, std::vector<float>> adopted_load(const flash_mtp::Files& files, const std::vector<uint32_t>& prompt, size_t layers) {
     auto device = std::make_shared<AdoptingCpu>();
     device->set_threads(1);
     infer::PlacementRequest request;
     request.dtype = backend::Dtype::f32;
+    struct Report {
+        std::string line;
+        core::LiveLine previous = core::hold_live_line([this](const std::string& text) {
+            if (text.find("marked matrices repacked") != std::string::npos) line = text;
+        });
+        ~Report() { core::hold_live_line(std::move(previous)); }
+    } report;
     auto loaded = infer::load_model(files.target_path, {device}, request, options(), {}, infer::LoadMode::mapped, files.side_path);
+    const size_t offered = device->matrices + device->experts.size();
+    require(report.line == "device 0: 1 of " + std::to_string(offered) + " marked matrices repacked in place",
+            "expected " + std::to_string(offered) + " marked matrices including refused expert stacks, got " + report.line);
+    require(device->pairs == layers + 1 && device->downs == layers + 1 && device->experts.size() == 3 * (layers + 1),
+            "expected gate, up and down for each layer and the MTP head, got " +
+            std::to_string(device->experts.size()) + " expert buffers");
     auto sequence = loaded->model->make_sequence();
     (void)feed(*loaded->model, sequence, prompt, prompt.size());
     return {device->adopted, drafts(*loaded->model, sequence, 2)};
@@ -372,7 +400,8 @@ void paired_loader(Fixture& f, const std::vector<uint32_t>& prompt, const std::v
     auto [repeat_target, repeat_side] = flash_mtp::headers(f, layout);
     const auto repeated_data = flash_mtp::private_globals(f, repeat_side, true);
     flash_mtp::Files repeated(f, std::move(repeat_target), std::move(repeat_side), repeated_data);
-    const auto own = adopted_load(files, prompt), shared = adopted_load(repeated, prompt);
+    const auto own = adopted_load(files, prompt, f.c.n_layer);
+    const auto shared = adopted_load(repeated, prompt, f.c.n_layer);
     require(own.second == draft_expected && shared.second == expected_drafts, "a private embedding and head of the target's bytes draft otherwise than the target's own");
     require(own.first == shared.first + 2 * E * V * sizeof(float),
             "a private embedding and head of the target's bytes adopted again: " + std::to_string(shared.first) + " bytes against " + std::to_string(own.first) + " with other values");

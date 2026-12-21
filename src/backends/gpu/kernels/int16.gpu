@@ -62,14 +62,14 @@ __device__ inline Row row_of(const RowCall& c, unsigned long long o, unsigned lo
     return {w + local * row_bytes, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
 }
 // row_of on tile copies (llmx_q4_k_tile8_pack): a projection's row is record row % 8 of its 8-row tile, `rec` bytes each, and `row_bytes` a row's records.
-__device__ inline Row row_of_tile8(const RowCall& c, unsigned long long o, unsigned long long row_bytes, unsigned long long rec) {
+template <unsigned Group> __device__ inline Row row_of_tile(const RowCall& c, unsigned long long o, unsigned long long row_bytes, unsigned long long rec) {
     const bool p1 = c.nproj > 1 && o >= c.start[0], p2 = c.nproj > 2 && o >= c.start[1];
     const auto pick = [&](unsigned long long a, unsigned long long b, unsigned long long d) { return a + (p1 ? b - a : 0) + (p2 ? d - b : 0); };
     const unsigned long long local = o - pick(0, c.start[0], c.start[1]);
     const unsigned char* w = (const unsigned char*)(const GPU_GLOBAL_SPACE unsigned char*)pick((unsigned long long)c.w[0], (unsigned long long)c.w[1], (unsigned long long)c.w[2]);
     float* y = (float*)(GPU_GLOBAL_SPACE float*)pick((unsigned long long)c.y[0], (unsigned long long)c.y[1], (unsigned long long)c.y[2]);
     const float* f = (const float*)pick((unsigned long long)c.f[0], (unsigned long long)c.f[1], (unsigned long long)c.f[2]);
-    return {w + (local & ~7ull) * row_bytes + (local & 7) * rec, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
+    return {w + (local / Group * Group) * row_bytes + (local % Group) * rec, y + local, pick(c.nout[0], c.nout[1], c.nout[2]), f};
 }
 
 // A row build's columns: column c reads twin column x(c) and writes output column y(c), c itself for a plain call.
@@ -492,7 +492,36 @@ __device__ void q8_0_walk(const RowCall& rc, const short* q, const float* dx, un
 
 // The int8 class's Q8_0 decode kernel in the Vulkan decode kernel's half-block order, for rows of an even block count: two lanes a block, the even lane handing the scale to the odd one.
 // Each lane scales its integer dots in block order and the lanes fold by wave_sums' transposed tree, so every column has the same bits whatever C and R the call takes.
-template <int C, int R, int G, typename M = Cols>
+__device__ inline HalfWords p80_load_half(const unsigned* w, unsigned b, unsigned h) {
+    const uint4 v = ((const uint4*)w)[2*b+h];
+    return {{v.x, v.y, v.z, v.w, ((const unsigned short*)w)[1280+b]}};
+}
+__device__ inline float p80_half_dot(const HalfWords& h, int4 x, float dx, float a) {
+    int t = word_dot((int)h.t[0],x.x,0,(signed char)0);
+    t = word_dot((int)h.t[1],x.y,t,(signed char)0);
+    t = word_dot((int)h.t[2],x.z,t,(signed char)0);
+    t = word_dot((int)h.t[3],x.w,t,(signed char)0);
+    return fmaf(__half2float(__ushort_as_half((unsigned short)h.t[4]))*dx,(float)t,a);
+}
+// A panel of 32 packed down rows interleaves four rows at a time in stripes of four blocks, its 640 scales after the blocks in the same order.
+struct Exp20 {
+    unsigned panel, block;
+    __device__ Exp20(unsigned row, unsigned k)
+        : panel((row & ~31u) * 680u),
+          block((row / 4 % 8) * 80 + k / 4 * 16 + row % 4 * 4 + k % 4) {}
+    __device__ unsigned quants() const { return panel + 32 * block; }
+    __device__ unsigned scale() const { return panel + 20480 + 2 * block; }
+};
+
+__device__ inline HalfWords p20_load_half(const unsigned* w, unsigned row, unsigned b, unsigned h) {
+    const Exp20 a(row, b);
+    const uint4 v = ((const uint4*)w)[a.quants() / 16 + h];
+    return {{v.x, v.y, v.z, v.w, ((const unsigned short*)w)[a.scale() / 2]}};
+}
+
+// The int8 class's Q8_0 decode kernel in the Vulkan decode kernel's half-block order, for rows of an even block count: two lanes a block, the even lane handing the scale to the odd one.
+// Each lane scales its integer dots in block order and the lanes fold by wave_sums' transposed tree, so every column has the same bits whatever C and R the call takes.
+template <int C, int R, int G, typename M = Cols, int Packed = 0>
 __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     // A plain build computes every column it holds, one past the call reading the call's last column, so no column branch splits its loads, where a grouped build of up to 8 columns skips it (docs/STATUS.md).
     constexpr bool whole = C > 8 || (C > 1 && __is_same(M, Cols));
@@ -551,7 +580,13 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
             if constexpr (ahead) {
 #pragma unroll
                 for (int j = 0; j < R; ++j) {
-                    tw[j][0] = w[j][wi], tw[j][1] = w[j][wi + 1], tw[j][2] = w[j][wi + 2], tw[j][3] = w[j][wi + 3], tw[j][4] = w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
+                    if constexpr (Packed) {
+                        const HalfWords h = Packed == 20 ? p20_load_half((const unsigned*)rc.w[0], (unsigned)o + j, b, hl) : p80_load_half(w[j], b, hl);
+#pragma unroll
+                        for (int t = 0; t < 5; ++t) tw[j][t] = h.t[t];
+                    } else {
+                        tw[j][0] = w[j][wi], tw[j][1] = w[j][wi + 1], tw[j][2] = w[j][wi + 2], tw[j][3] = w[j][wi + 3], tw[j][4] = w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
+                    }
                 }
                 if constexpr (C > G) load(G);
                 schedule_barrier();
@@ -560,6 +595,13 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
             float dw[R];
 #pragma unroll
             for (int j = 0; j < R; ++j) {
+                if constexpr (Packed) {
+                    static_assert(ahead);
+#pragma unroll
+                    for (int t = 0; t < 4; ++t) wq[j][t] = tw[j][t];
+                    dw[j] = __half2float(__ushort_as_half((unsigned short)tw[j][4]));
+                    continue;
+                }
                 const unsigned t0 = ahead ? tw[j][0] : w[j][wi], t1 = ahead ? tw[j][1] : w[j][wi + 1], t2 = ahead ? tw[j][2] : w[j][wi + 2], t3 = ahead ? tw[j][3] : w[j][wi + 3],
                                t4 = ahead ? tw[j][4] : w[j][wi + 3 + (hl == 0 || sh ? 1 : 0)];
                 wq[j] = q8_half_words(q8_half_src(t0, t1, t2, t3, t4, s0));
@@ -949,7 +991,7 @@ constexpr bool kDenseQuads = false;
 
 // The prompt tile in the Vulkan tile's design: a block of 256 threads 64 outputs by 64 rows, each thread 4 by 4, the steps staged k-major in shared memory.
 // Each output sums its blocks in order, acc = fma(dw * dx, isum, acc), so a row gives the same bits wherever the tile falls; routed, a block row is a group; PLANES sums the 16-bit twin as byte planes on IMMA.
-template <typename QT, int RO, bool ROUTED = false, int ROWS = kTileRows, int GG = 1, bool PLANES = false>
+template <typename QT, int RO, bool ROUTED = false, int ROWS = kTileRows, int GG = 1, bool PLANES = false, int Packed = 0>
 __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{}) {
     constexpr bool AHEAD = PLANES || TileStep<QT, RO>::ahead;
     constexpr int STEP = TileStep<QT, RO>::n, WORDS = 32 * (int)sizeof(QT) / 4, OUTS = RO * 16;
@@ -963,7 +1005,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     }
     const unsigned pi = tile_proj(c, bx);
     const unsigned long long gi = ROUTED ? tg.first + blockIdx.y : 0;
-    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = c.nin;
+    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = Packed ? Packed * 32 : c.nin;
     // A routed group runs in the build of the fewest rows that holds it: the 8-bit twin's stream or the 16-bit twin's thin build up to kNarrowRows, the 16-bit twin's mid tile up to kMidRows, then the 64-row tile.
     // A column's sums are the same in all of them.
     constexpr unsigned long long LO = ROWS == kMidRows || sizeof(QT) == 1 ? kNarrowRows : kMidRows;
@@ -1014,8 +1056,8 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
 #else
     using KU = unsigned;
 #endif
-    const KU blocks = nin / 32, kbeg = (KU)blockIdx.z * c.kper;
-    const KU kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
+    const KU blocks = nin / 32, kbeg = Packed ? 0 : (KU)blockIdx.z * c.kper;
+    const KU kend = Packed ? Packed : kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
     float acc[TO][TJ];
     for (int i = 0; i < TO; ++i)
         for (int j = 0; j < TJ; ++j) acc[i][j] = 0.0f;
@@ -1030,7 +1072,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     float xs_[STEP];
     // The tile's first output and first row as uniform bases, so each thread's offsets from them are 32-bit bytes (`at`) and its loads take the base from scalar registers.
     const unsigned char* Wt = W + o0 * blocks * kQ8;
-    const unsigned mis = (unsigned)((unsigned long long)Wt & 3);
+    const unsigned mis = Packed ? 0u : (unsigned)((unsigned long long)Wt & 3);
     const unsigned* W4 = (const unsigned*)(Wt - mis);   // the words around the tile's weights, as a pointer into the same buffer so its loads stay global ones
     const QT* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
@@ -1109,14 +1151,17 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     const auto load_whole = [&](KU k0) {
         const KU k = k0 + bs;
         bxok = k < kend && b < nrows;
-        bwok = k < kend && o < nout;
-        const unsigned a = mis + (bwok ? ((unsigned)wr * (unsigned)blocks + (unsigned)k) * 34u : 0u), w = a & ~3u;
+        bwok = Packed || (k < kend && o < nout);
+        const unsigned a = mis + (bwok ? ((unsigned)wr * (unsigned)blocks + (unsigned)k) * 34u : 0u), w = Packed == 20 ? Exp20(wr, k).quants()
+            : Packed ? (unsigned)wr * 2720u + (unsigned)k * 32u : a & ~3u;
         bal = (a & 2) != 0;   // the quants start on a word
         const QWords<4> v0 = at<QWords<4>>(W4, w), v1 = at<QWords<4>>(W4, w + 16u);
 #pragma unroll
         for (int i = 0; i < 4; ++i) bw[i] = v0[i], bw[4 + i] = v1[i];
-        bw[8] = at<unsigned>(W4, w + 32u);
-        const unsigned xb = bxok ? xr * c.xrow + (unsigned)k * c.xblock : 0u;
+        if constexpr (Packed == 20) bw[8] = at<unsigned short>(W4, Exp20(wr, k).scale());
+        else if constexpr (Packed) bw[8] = at<unsigned short>(W4, (unsigned)wr * 2720u + 2560u + 2u * (unsigned)k);
+        else bw[8] = at<unsigned>(W4, w + 32u);
+        const unsigned xb = bxok ? (Packed ? xr * Packed + (unsigned)k : xr * c.xrow + (unsigned)k * c.xblock) : 0u;
         const int4 x0 = at<int4>(qt, xb * 32u), x1 = at<int4>(qt, xb * 32u + 16u);
         bv8[0] = x0.x, bv8[1] = x0.y, bv8[2] = x0.z, bv8[3] = x0.w, bv8[4] = x1.x, bv8[5] = x1.y, bv8[6] = x1.z, bv8[7] = x1.w;
         bxs = at<float>(dxt, xb * 4u);
@@ -1124,8 +1169,8 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     // A lane out of range stages block 0 as it is, with no zero chosen: its output or row is never stored and a block it reads past kend is never summed.
     const auto store_whole = [&]() {
 #pragma unroll
-        for (int i = 0; i < 8; ++i) wq[bs * WORDS + i][wr] = (int)(bal ? bw[i + 1] : bit_align(bw[i + 1], bw[i], 16));
-        const unsigned short sc = (unsigned short)(bal ? bw[0] >> 16 : bw[0] & 0xffff);
+        for (int i = 0; i < 8; ++i) wq[bs * WORDS + i][wr] = (int)(Packed ? bw[i] : bal ? bw[i + 1] : bit_align(bw[i + 1], bw[i], 16));
+        const unsigned short sc = (unsigned short)(Packed ? bw[8] : bal ? bw[0] >> 16 : bw[0] & 0xffff);
         wd[bs][wr] = __half2float(__ushort_as_half(sc));
         if (r < ROWS) {
 #pragma unroll
@@ -2099,6 +2144,18 @@ template <bool Q5> struct K45Lane {
 // Q4_K's lane on a tile copy's record (llmx_q4_k_tile8_pack): the d and dmin word, the chunk's word of decoded scales and mins and the lane's 16 quant bytes.
 struct K4T8Lane {
     static constexpr int lanes = 8, segments = 2, values = 16, bytes = 148, tile = 8;
+    // Build the same pair of scale and minimum bytes directly from a file block.
+    // The upper four pairs take their high bits from the lower pairs' two spare bits.
+    template <unsigned Pitch = 1> __device__ void file_pair(const unsigned char* b, unsigned t) {
+        const QWords<4> header = *(const QWords<4>*)b, data = *(const QWords<4>*)(b + 16 * Pitch * (1 + t));
+        const unsigned shift = 8 * (t & 2);
+        const unsigned low = ((header.y >> shift) & 0xffff) | ((header.z >> shift) << 16);
+        const unsigned pair = (header.w >> shift) & 0xffff;
+        const unsigned high = (pair & 0x0f0f) | ((pair & 0xf0f0) << 12) | ((low & 0xc0c0c0c0) >> 2);
+        dm = header.x;
+        sm = t < 4 ? low & 0x3f3f3f3f : high;
+        q[0] = data.x, q[1] = data.y, q[2] = data.z, q[3] = data.w;
+    }
     unsigned dm, sm, q[4];
     __device__ void load(const unsigned char* b, unsigned t) {
         dm = *(const unsigned*)b, sm = *(const unsigned*)(b + 4 + 4 * (t >> 1));
@@ -2262,7 +2319,7 @@ struct Q50Lane {
     }
 };
 // Q5_1: one lane a 24-byte block, 4-byte aligned, its scale and min, fifth bits and nibbles as words; the min joins as a negative dm, so the term adds it.
-struct Q51Lane {
+template <bool Spread> struct Q51Block {
     static constexpr int lanes = 1, segments = 1, values = 32;
     unsigned dm, h, l[4];
     __device__ void load(const unsigned char* b, unsigned) {
@@ -2274,11 +2331,20 @@ struct Q51Lane {
     __device__ static unsigned xoff(unsigned, int) { return 0; }
     __device__ void decode(unsigned, int, unsigned (&v)[8], float& ds, float& dmin) const {
         nibbles32(l, v);
-        fifth_bits32(h, v);
+        if constexpr (Spread) {
+            // Copies seven bits apart put nibble bit j at bit 4 of byte j.
+            // Shift first so both factors fit in 24 bits on gfx906.
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const unsigned nibble = (h >> (4 * i)) & 15u;
+                v[i] |= ((nibble << 4) * 0x204081u) & 0x10101010u;
+            }
+        } else fifth_bits32(h, v);
         ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff)));
         dmin = -__half2float(__ushort_as_half((unsigned short)(dm >> 16)));
     }
 };
+using Q51Lane = Q51Block<false>;
 
 template <typename KT> struct KRaw;
 template <typename KT> struct QuarterLane;
@@ -2292,7 +2358,7 @@ struct WBased {
 template <typename KT, typename = void> struct KBased { static constexpr bool value = false; };
 template <typename KT> struct KBased<KT, decltype(std::declval<KRaw<KT>&>().load(std::declval<const WBased&>(), 0u, 0u))> { static constexpr bool value = !__is_same(KT, rq::MXFP4); };
 // Q4_K and Q5_K: the f16 scale and min word, the 12 packed scale bytes, the lane's eight nibble bytes and Q5_K's eight fifth-bit bytes, all 4-byte aligned since a block is a multiple of 16 bytes.
-template <bool Q5> struct K45Raw {
+template <bool Q5, unsigned Pitch = 1> struct K45Raw {
     unsigned dm, sc[3], q[2], h[2];
     __device__ void load(const unsigned char* b, unsigned sub, unsigned part) {
         const unsigned* w = (const unsigned*)b;
@@ -2306,7 +2372,7 @@ template <bool Q5> struct K45Raw {
         unsigned w[4];
         b.get(0, 0, w);
         dm = w[0], sc[0] = w[1], sc[1] = w[2], sc[2] = w[3];
-        b.get((Q5 ? 48 : 16) + 32 * (sub >> 1), 8 * part, q);
+        b.get(Pitch * ((Q5 ? 48 : 16) + 32 * (sub >> 1)), (part / 2) * 16 * Pitch + (part % 2) * 8, q);
         if constexpr (Q5) b.get(16, 8 * part, h);
     }
     // Sub-block 2j + 1 reads the same words as sub-block 2j, its nibbles the high ones.
@@ -3104,7 +3170,7 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
 #pragma unroll
         for (int j = 0; j < R; ++j) {
             const unsigned long long oj = o + j < rc.total ? o + j : rc.total - 1;
-            if constexpr (LT > 1) r[j] = row_of_tile8(rc, oj, row_bytes, LB);
+            if constexpr (LT > 1) r[j] = row_of_tile<LT>(rc, oj, row_bytes, LT == 4 ? 16 : LB);
             else r[j] = row_of(rc, oj, row_bytes);
         }
         constexpr int CH = LaneChains<L>::n;
@@ -3297,6 +3363,14 @@ __device__ __forceinline__ Array& group_field() {
 }
 
 // The vector body: a block of 256 threads 64 outputs by ROWS rows, each thread 4 outputs by ROWS / 16 rows, a step's sub-blocks staged in shared memory part-major (WQ, XW).
+struct Q4PairRaw : K45Raw<false, 4> {
+    static constexpr int tile = 4, bytes = 144;
+};
+struct Q4PairLane : K4T8Lane {
+    static constexpr int tile = 4, bytes = 144;
+    __device__ void load(const unsigned char* b, unsigned t) { file_pair<4>(b, t); }
+};
+// The vector body: a block of 256 threads 64 outputs by ROWS rows, each thread 4 outputs by ROWS / 16 rows, a step's sub-blocks staged in shared memory part-major (WQ, XW).
 LLMX_KVEC {
     constexpr int STEP = TileStep<QT, 4>::n, WORDS = 32 * (int)sizeof(QT) / 4, OUTS = kTileOut, NW = KWords<QT>::n, H = KRaw<KT>::halves;
     constexpr int J = ROWS / 16;   // a thread's rows
@@ -3318,7 +3392,7 @@ LLMX_KVEC {
     const unsigned* ent = ROUTED ? tg.tab + tg.order0 + tg.tab[4 * gi + 1] : nullptr;
     // RAW reads the type's own rows or, for Q4_K, a tile copy's records, LT rows side by side a block of LB bytes each (LaneBlock).
     constexpr int LB = LaneBlock<KT, RAW>::bytes, LT = LaneBlock<KT, RAW>::tile;
-    static_assert(LT == 1 || (KBased<KT>::value && !ROUTED && OUTS % LT == 0), "a tile copy is read through the based form, whole tiles a workgroup");
+    static_assert(LT == 1 || (KBased<KT>::value && (!ROUTED || LT == 4) && OUTS % LT == 0), "a tile copy is read through the based form, whole tiles a workgroup");
     const unsigned long long blocks = nin / 32, row_bytes = nin / KT::values * LB;
     __shared__ float local_wd[STEP][H][OUTS], local_wm[STEP][H][OUTS], local_xd[STEP][ROWS];
     auto& wd = small_group ? group_field<decltype(local_wd), 0>() : local_wd;
@@ -3367,7 +3441,7 @@ LLMX_KVEC {
     // The based form: the workgroup's first row as a uniform base and the lane's row as a 32-bit offset, row o0 past nout.
     constexpr bool BASED = KBased<KT>::value;
     const gpu_based wb = gpu_base(c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + o0 * row_bytes);
-    const unsigned wlo = o < nout ? (unsigned)(wr / LT * LT * row_bytes + wr % LT * LB) : 0u;
+    const unsigned wlo = o < nout ? (unsigned)(wr / LT * LT * row_bytes + wr % LT * (LT == 4 ? 16 : LB)) : 0u;
     RAW raw[STEP];
     bool xok[STEP];
     // The 8-bit MXFP4 step: thread t stages block t % 4 of row t / 4 whole, from one 16-byte and one 4-byte load (StreamWords) rather than sixteen scattered words, into the same slots.
@@ -3935,12 +4009,12 @@ template <> struct StreamScalar<rq::Q4_1> { static constexpr bool value = true; 
 template <> struct StreamScalar<rq::Q5_0> { static constexpr bool value = true; };
 template <> struct StreamScalar<rq::Q5_1> { static constexpr bool value = true; };
 
-template <typename KT, unsigned LO = 0, unsigned HI = kStreamRows>
+template <typename KT, unsigned LO = 0, unsigned HI = kStreamRows, int Packed = 0, bool Pair = false>
 __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const signed char* q, const float* dx) {
     constexpr bool Q8 = std::is_same<KT, rq::Q8_0>::value, SCALAR = StreamScalar<KT>::value;
     constexpr int H = StreamDecode<KT>::H, SUBS = KT::values / 32, R = (int)HI;
     constexpr int NB = KT::values >= 256 ? 1 : 128 / KT::values;   // blocks a lane loads at once
-    constexpr unsigned KB = kStreamBlocks;
+    constexpr unsigned KB = Pair ? SUBS : Packed == 20 ? 20 : kStreamBlocks;
     static_assert(KB % (NB * SUBS) == 0, "a chunk holds whole loads");
     const unsigned pi = tile_proj(c, blockIdx.x);
     const unsigned long long gi = tg.first + blockIdx.y;
@@ -3948,9 +4022,9 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
     if (nrows <= LO || nrows > HI) return;   // the other builds' groups
     const unsigned* ent = tg.tab + tg.order0 + tg.tab[4 * gi + 1];
     const unsigned long long nout = c.nout[pi], o = (unsigned long long)(blockIdx.x - c.start[pi]) * kStreamLanes + threadIdx.x;
-    const unsigned blocks = (unsigned)(c.nin / 32);
+    const unsigned blocks = Packed == 20 ? 20 : (unsigned)(c.nin / 32);
     const unsigned long long row_bytes = c.nin / KT::values * KT::bytes;
-    const unsigned char* wrow = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (o < nout ? o : 0) * row_bytes;
+    const unsigned char* wrow = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (o < nout ? o : 0) / (Pair ? 4 : 1) * (Pair ? 4 : 1) * row_bytes;
     __shared__ int4 xs[SCALAR ? 1 : R][SCALAR ? 1 : 2 * KB];
     __shared__ int2 xm[R][KB * H];   // a half block's twin sum and its block's scale
     unsigned xr[SCALAR ? R : 1];   // the entries' first twin blocks, 32-bit as the host bounds them
@@ -4008,7 +4082,13 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
                     const unsigned bl = cb + i * SUBS + sub;
                     int v[8];
                     float ds[H], dm[H];
-                    StreamDecode<KT>::get(wc, i, (unsigned)sub, v, ds, dm);
+                    if constexpr (Packed) {
+                        static_assert(Q8 && !SCALAR && N == 4);
+#pragma unroll
+                        for (unsigned u = 0; u < 8; ++u) v[u] = (int)wc.w[i * 8 + u];
+                        ds[0] = __half2float(__ushort_as_half((unsigned short)(wc.w[32 + (i >> 1)] >> (16 * (i & 1)))));
+                        dm[0] = 0.f;
+                    } else StreamDecode<KT>::get(wc, i, (unsigned)sub, v, ds, dm);
 #pragma unroll
                     for (int j = 0; j < R; ++j) {
                         if (j >= (int)nrows) {
@@ -4032,7 +4112,7 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
     };
     const unsigned loads = blocks / (NB * SUBS);   // a lane's whole loads
     for (unsigned k0 = 0; k0 < blocks; k0 += KB) {
-        const unsigned kn = blocks - k0 < KB ? blocks - k0 : KB;
+        const unsigned kn = !Pair && blocks - k0 < KB ? blocks - k0 : KB;
         __syncthreads();
         for (unsigned u = threadIdx.x; u < nrows * kn; u += kStreamLanes) {
             const unsigned j = u / kn, b = u % kn;
@@ -4043,15 +4123,46 @@ __device__ void routed_stream(const TileCall& c, const TileGroups& tg, const sig
             for (int h = 0; h < H; ++h) xm[j][b * H + h] = make_int2(H == 1 ? twin_half(hs, 0) + twin_half(hs, 1) : twin_half(hs, h), d);
         }
         __syncthreads();
+        uint4 low{}, high{};
+        if constexpr (Packed == 80) {
+            const uint4* scales = (const uint4*)(wrow + 2560 + 2 * k0);
+            low = scales[0];
+            high = scales[1];
+        }
         const unsigned l0 = k0 / (NB * SUBS), l1 = l0 + kn / (NB * SUBS) < loads ? l0 + kn / (NB * SUBS) : loads;
 #pragma unroll 1
         for (unsigned l = l0; l < l1; ++l) {
             StreamWords<KT, NB> wc;
-            wc.load(wrow + (unsigned long long)l * NB * KT::bytes);
+            if constexpr (Pair) {
+                static_assert(__is_same(KT, rq::Q4_K) && NB == 1);
+#pragma unroll
+                for (int i = 0; i < 9; ++i) {
+                    const QWords<4> v = *(const QWords<4>*)(wrow + 16 * ((l * 9 + i) * 4 + o % 4));
+                    wc.w[4 * i] = v.x, wc.w[4 * i + 1] = v.y, wc.w[4 * i + 2] = v.z, wc.w[4 * i + 3] = v.w;
+                }
+            } else if constexpr (Packed) {
+                const auto* base = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi];
+                const Exp20 a((unsigned)o, l * 4);
+                const unsigned char* p = Packed == 20 ? base + a.quants() : wrow + 128 * l;
+#pragma unroll
+                for (unsigned t = 0; t < 8; ++t) {
+                    const QWords<4> v = *(const QWords<4>*)(p + 16 * t);
+                    wc.w[4 * t] = v.x, wc.w[4 * t + 1] = v.y, wc.w[4 * t + 2] = v.z, wc.w[4 * t + 3] = v.w;
+                }
+                if constexpr (Packed == 20) {
+                    const uint2 v = *(const uint2*)(base + a.scale());
+                    wc.w[32] = v.x;
+                    wc.w[33] = v.y;
+                } else {
+                    const uint4 v = (l & 2) ? high : low;
+                    wc.w[32] = l & 1 ? v.z : v.x;
+                    wc.w[33] = l & 1 ? v.w : v.y;
+                }
+            } else wc.load(wrow + (unsigned long long)l * NB * KT::bytes);
             compute(wc, l * NB * SUBS - k0, k0);
         }
         // Past the last whole load, one block at a time.
-        if constexpr (NB > 1)
+        if constexpr (NB > 1 && !Packed)
             for (unsigned cb = (l1 - l0) * NB * SUBS; cb < kn; cb += SUBS) {
                 StreamWords<KT, 1> wc;
                 wc.load(wrow + (unsigned long long)(k0 + cb) / SUBS * KT::bytes);
@@ -4759,7 +4870,7 @@ LLMX_WALK_COMBINE_CONV(llmx_q8_0_routed_half8_walk_add_conv, 1, signed char)
 // Each sum keeps the walk's lanes and tree and the block's last wave out forms the GLU and twin as silu_mul does, so the outputs have the bits of the products and silu_mul; an entry without an expert writes nothing.
 constexpr unsigned kGluOut = 32, kGluRows = 4, kGluWaves = kGluOut / kGluRows;
 #if GPU_DOT4 && GPU_WAVE == 64
-template <int H, typename T>
+template <int H, typename T, bool Packed = false>
 __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx, unsigned long long nin, float* act, T* aq, float* ad, void* as, float limit, int form, float up_limit) {
     __shared__ float sv[2][kGluOut];
     __shared__ unsigned done;
@@ -4793,7 +4904,7 @@ __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx,
         HalfWords b[2][H];
         const auto load = [&](HalfWords(&h)[H], unsigned r) {
 #pragma unroll
-            for (int s = 0; s < H; ++s) h[s] = half_words((const unsigned*)row(r), bc[s], hl);
+            for (int s = 0; s < H; ++s) h[s] = Packed ? p80_load_half((const unsigned*)row(r),bc[s],hl) : half_words((const unsigned*)row(r), bc[s], hl);
         };
         load(b[0], 0);
 #pragma unroll
@@ -4802,7 +4913,7 @@ __device__ void q8_0_walk_glu(const RoutedCall& rc, const T* q, const float* dx,
             float acc = 0.0f;
 #pragma unroll
             for (int s = 0; s < H; ++s)
-                if ((lane >> 1) + 32u * s < blocks) acc = half_word_dot(b[r % 2][s], xq[s], xd[s], bc[s], hl, acc);
+                if ((lane >> 1) + 32u * s < blocks) acc = Packed ? p80_half_dot(b[r % 2][s], xq[s], xd[s], acc) : half_word_dot(b[r % 2][s], xq[s], xd[s], bc[s], hl, acc);
             const float sum = wave_sum(acc);
             if (lane == 0) sv[r / kGluRows][kGluWaves * (r % kGluRows) + w] = sum;
         }
@@ -4860,15 +4971,16 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_half8s1(
     q8_0_half_one<1, kNarrowSteps>(c, q + col * (nin / 32) * 32, dx + col * (nin / 32), nin, 0);
 }
 // A grouped build runs a row build of C columns over one expert's entries (EntryCols), a column an entry, so each entry has the bits of its one-column product and the expert's rows are read once a group.
-#define LLMX_GROUPED(name, QT, C, ...)                                                                                                                                                 \
-    extern "C" __global__ void __launch_bounds__(kThreads) name(RoutedCall rc, const unsigned* tab, unsigned long long order0, const QT* q, const float* dx, unsigned long long nin LLMX_SEEN) { \
+#define LLMX_GROUPED_SHAPE(name, QT, C, width, picks, ...)                                                                                                                             \
+    extern "C" __global__ void __launch_bounds__(kThreads) name(RoutedCall rc, const unsigned* tab, unsigned long long order0, const QT* q, const float* dx, [[maybe_unused]] unsigned long long nin LLMX_SEEN) {\
         RowCall c;                                                                                                                                                                     \
         const unsigned* e;                                                                                                                                                             \
         const int n = group_entries(rc, tab, order0, c, e);                                                                                                                            \
         if (!n) return;                                                                                                                                                                \
-        const EntryCols<C> m(e, n, rc.per);                                                                                                                                            \
-        __VA_ARGS__(c, q, dx, nin, n, 0, m);                                                                                                                                           \
+        const EntryCols<C> m(e, n, picks);                                                                                                                                             \
+        __VA_ARGS__(c, q, dx, width, n, 0, m);                                                                                                                                         \
     }
+#define LLMX_GROUPED(name, QT, C, ...) LLMX_GROUPED_SHAPE(name, QT, C, nin, rc.per, __VA_ARGS__)
 LLMX_GROUPED(llmx_q8_0_routed16_g2, short, 2, q8_0_rows<2, short, 2, 2, EntryCols<2>>)
 LLMX_GROUPED(llmx_q8_0_routed16_g4, short, 4, q8_0_rows<4, short, 2, 4, EntryCols<4>>)
 LLMX_GROUPED(llmx_q8_0_routed16_g8, short, 8, q8_0_rows<8, short, 2, 4, EntryCols<8>>)

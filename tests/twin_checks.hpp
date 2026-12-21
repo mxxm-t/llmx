@@ -70,10 +70,10 @@ inline std::string rule_id(gpu_plan::Op op, uint8_t rule) { return std::string(g
 // Every row of the backends' plan tables (src/backends/gpu/backend_core.hpp), in table order; the table and this list change together.
 inline const std::vector<FastPath>& fast_paths() {
     using gpu_plan::Op;
-    constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
+    constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q51 = (int)quant::GGML_TYPE_Q5_1, Q6K = (int)quant::GGML_TYPE_Q6_K;
     constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
     constexpr uint32_t WS = gpu_plan::kWholeSum;
-    constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16, CQ8 = gpu_plan::kCopyQ8T;
+    constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CQ8 = gpu_plan::kCopyQ8T, CB = gpu_plan::kCopyBF16, EX = gpu_plan::kLayoutExp80, DN = gpu_plan::kLayoutExp20, P4 = gpu_plan::kLayoutQ4Pair;
     const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint32_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
     };
@@ -109,9 +109,12 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_route, 0, {c(F32, F32, A, 1, 2048, 256, 1, 0, CB)}, {c(F32, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_route, 1, {c(F32, F32, A, 1, 2048, 256)}, {c(F32, F32, A, 2, 2048, 256), c(F32, F32, A, 1, 2048, 255), c(BF16, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_up, 0, {c(Q8, Q8, Q8, 1, 2048, 512, 1, I8)}, {c(Q8, Q8, Q8, 1, 2048, 512), c(Q8, Q8, Q8, 1, 4096, 512, 1, I8), c(Q8, Q8, Q4K, 1, 2048, 512, 1, I8)}, "", ""},
+        {Op::moe_up, 1, {c(Q8, Q8, Q8, 1, 2560, 640, 10, I8, EX), c(Q8, Q8, Q8, 51, 2560, 640, 10, I8, EX)}, {c(Q8, Q8, Q8, 52, 2560, 640, 10, I8, EX), c(Q8, Q8, Q8, 1, 2560, 640, 10, I8)}, "llmx_exp80_up", "no-spill-gfx906-dot"},
         {Op::moe_down, 0, {c(Q4K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q4K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q4K, A, A, 1, 512, 2048, 8, I8 | TS), c(Q4K, A, A, 1, 256, 2048, 8, I8), c(Q4K, A, A, 1, 256, 2016, 8, I8 | TS)}, "", ""},
         {Op::moe_down, 1, {c(Q6K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q6K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q6K, A, A, 1, 256, 2048, 8, I8), c(Q6K, A, A, 1, 256, 2016, 8, I8 | TS)}, "", ""},
         {Op::moe_down, 2, {c(Q8, A, A, 1, 256, 2048, 8, I8), c(Q8, A, A, 1, 64, 2048, 1, I8)}, {c(Q8, A, A, 1, 256, 2048, 8, I8 | TS), c(Q8, A, A, 1, 256, 2048, 9, I8), c(Q8, A, A, 1, 257, 2048, 8, I8)}, "", ""},
+        {Op::moe_down, 3, {c(Q8, A, A, 1, 640, 2560, 10, I8), c(Q8, A, A, 5, 640, 2560, 10, I8)}, {c(Q8, A, A, 1, 640, 2560, 10), c(Q8, A, A, 1, 640, 2560, 10, I8 | TS), c(Q8, A, A, 1, 640, 2560, 9, I8), c(Q8, A, A, 1, 608, 2560, 10, I8), c(Q8, A, A, 1, 640, 2559, 10, I8), c(Q4K, A, A, 1, 640, 2560, 10, I8)}, "llmx_moe_step_down_q8_0_640", "no-spill-gfx906-dot"},
+        {Op::moe_down, 4, {c(Q8, Q8, A, 4, 640, 2560, 10, I8, DN)}, {c(Q8, Q8, A, 4, 640, 2560, 10, I8), c(Q8, Q8, A, 4, 640, 2560, 9, I8, DN)}, "llmx_exp20_down", "no-spill-gfx906-dot"},
         {Op::moe_grouped, 0, {c(Q8, Q8, F32, 2, 2048, 256, 1, I8), c(Q8, Q8, F32, 65, 2048, 256, 1, I8)}, {c(Q8, Q8, F32, 1, 2048, 256, 1, I8), c(Q8, Q8, F32, 2, 2048, 257, 1, I8), c(Q8, Q8, F32, 2, 2048, 256)}, "", ""},
         // The fused step: a Q8_0 step at one row and at the box's corners, and a Q4_K step with Q6_K downs and a Q4_K shared expert at two rows, at 64 experts.
         {Op::moe_step, 0, {c(Q8, Q8, Q8, 1, 2048, 512, 8, I8), c(Q4K, Q6K, Q4K, 2, 2048, 512, 8, I8), c(Q8, Q8, Q8, 1, 2560, 640, 10, I8), c(Q8, Q8, Q8, 1, 256, 64, 1, I8)},
@@ -261,6 +264,27 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::group_norm, 0, {c(A, A, A, 8, 1024, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 8, 128, 32, 1, FI), c(A, A, A, 8, 2560, 4, 1, FI), c(A, A, A, 8, 1026, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
         {Op::stream_mix, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
         {Op::stream_inject, 0, {c(A, A, A, 8, 256, 4, 1, FI), c(A, A, A, 16, 2048, 4, 1, FI)}, {c(A, A, A, 1, 2048, 4, 1, FI), c(A, A, A, 7, 2048, 4, 1, FI), c(A, A, A, 65536, 2048, 4, 1, FI), c(A, A, A, 8, 258, 4, 1, FI), c(A, A, A, 8, 2048, 4, 1)}, "", ""},
+        {Op::repack, 3, {c(Q8, Q8, A, 512, 2560, 640, 10, I8, EX)},
+         {c(Q8, Q8, A, 511, 2560, 640, 10, I8, EX), c(Q8, Q8, A, 512, 2560, 640, 9, I8, EX), c(Q8, Q4K, A, 512, 2560, 640, 10, I8, EX)}, "", ""},
+        {Op::moe_up, 2, {c(Q4K, Q8, Q8, 1, 2560, 640, 10, I8), c(Q4K, Q8, Q8, 5, 2560, 640, 10, I8)}, {c(Q4K, Q8, Q8, 1, 2560, 640, 9, I8), c(Q4K, Q8, Q8, 1, 2560, 640, 11, I8), c(Q4K, Q8, Q8, 1, 1280, 640, 10, I8), c(Q4K, Q8, Q8, 1, 2560, 320, 10, I8), c(Q4K, Q8, Q8, 1, 2560, 640, 10), c(Q4K, Q8, Q8, 1, 2560, 640, 10, I8 | TS)}, "llmx_moe_step_up_q4_k_640", "no-spill-gfx906-dot"},
+        {Op::routed_rows, 9, {c(Q8, Q8, A, 20, 2560, 1280, 2, I8, EX), c(Q8, Q8, A, 1030, 2560, 1280, 2, I8, EX), c(Q8, Q8, A, 2050, 2560, 1280, 2, I8, EX)},
+         {c(Q8, Q8, A, 20, 2560, 1280, 1, I8, EX), c(Q8, Q8, A, 20, 2560, 1280, 2, 0, EX)}, "", ""},
+        {Op::routed_tile, 1, {c(Q8, Q8, A, 1280, 2560, 1280, 2, I8, EX)},
+         {c(Q8, Q8, A, 1280, 2560, 640, 2, I8, EX), c(Q8, Q8, A, 1280, 2560, 1280, 2, I8)}, "", ""},
+        {Op::repack, 4, {c(Q8, A, A, 512, 640, 2560, 10, I8, DN)}, {c(Q8, A, A, 512, 640, 2560, 9, I8, DN), c(Q8, A, A, 511, 640, 2560, 10, I8, DN)}, "", ""},
+        {Op::moe_up, 3, {c(Q4K, Q8, Q8, 1, 2560, 640, 10, I8, P4), c(Q4K, Q8, Q8, 63, 2560, 640, 10, I8, P4)}, {c(Q4K, Q8, Q8, 64, 2560, 640, 10, I8, P4), c(Q4K, Q8, Q8, 1, 2560, 640, 10, I8), c(Q4K, Q8, Q8, 1, 2560, 640, 10, 0, P4)}, "llmx_q4pair_up", "no-spill-gfx906-dot"},
+        {Op::routed_rows, 10, {c(Q8, A, A, 510, 640, 2560, 1, I8, DN), c(Q8, A, A, 520, 640, 2560, 1, I8, DN), c(Q8, A, A, 1030, 640, 2560, 1, I8, DN), c(Q8, A, A, 2050, 640, 2560, 1, I8, DN)},
+         {c(Q8, A, A, 520, 640, 2560, 2, I8, DN), c(Q8, A, A, 520, 640, 2560, 1, 0, DN)}, "", ""},
+        {Op::routed_tile, 2, {c(Q8, A, A, 1280, 640, 2560, 1, I8, DN)}, {c(Q8, A, A, 1280, 640, 1280, 1, I8, DN)}, "", ""},
+        {Op::routed_glu, 2, {c(Q8, Q8, A, 10, 2560, 1280, 1, I8, EX), c(Q8, Q8, A, 510, 2560, 1280, 1, I8, EX)},
+         {c(Q8, Q8, A, 513, 2560, 1280, 1, I8, EX), c(Q8, Q8, A, 10, 2560, 1280, 1, I8)}, "", ""},
+        {Op::repack, 5, {c(Q4K, Q4K, A, 512, 2560, 640, 10, I8, P4)},
+         {c(Q4K, Q4K, A, 511, 2560, 640, 10, I8, P4), c(Q4K, Q8, A, 512, 2560, 640, 10, I8, P4), c(Q4K, Q4K, A, 512, 2560, 640, 9, I8, P4)}, "", ""},
+        {Op::moe_down, 5, {c(Q51, Q8, A, 1, 640, 2560, 10, I8), c(Q51, Q8, A, 5, 640, 2560, 10, I8)}, {c(Q51, Q8, A, 1, 640, 2560, 9, I8), c(Q51, Q8, A, 1, 320, 2560, 10, I8), c(Q51, Q8, A, 1, 640, 1280, 10, I8), c(Q51, Q8, A, 1, 640, 2560, 10), c(Q51, Q8, A, 1, 640, 2560, 10, I8 | TS), c(Q51, Q8, A, 1, 640, 2560, 11, I8)}, "llmx_moe_step_down_q5_1_640", "no-spill-gfx906-dot"},
+        {Op::routed_rows, 11, {c(Q4K, Q4K, A, 20, 2560, 1280, 2, I8, P4), c(Q4K, Q4K, A, 640, 2560, 1280, 2, I8, P4), c(Q4K, Q4K, A, 1030, 2560, 1280, 2, I8, P4), c(Q4K, Q4K, A, 2050, 2560, 1280, 2, I8, P4)},
+         {c(Q4K, Q4K, A, 20, 2560, 1280, 1, I8, P4), c(Q4K, Q4K, A, 20, 2560, 1280, 2, I8)}, "", ""},
+        {Op::routed_tile, 3, {c(Q4K, Q4K, A, 1280, 2560, 1280, 2, I8, P4)},
+         {c(Q4K, Q4K, A, 1280, 2560, 640, 2, I8, P4), c(Q4K, Q4K, A, 1280, 2560, 1280, 2, I8)}, "", ""},
     };
     return rows;
 }

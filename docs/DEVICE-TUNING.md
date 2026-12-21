@@ -5,6 +5,392 @@ It holds the measured device limits, the rules that turn those limits into kerne
 The study of one kernel source per op family for the GPU core and Vulkan, with its microbenchmarks and migration order, is [KERNEL-SOURCE-STUDY](KERNEL-SOURCE-STUDY.md).
 The backends' own designs stay in [ROCM](ROCM.md), [VULKAN](VULKAN.md), [CUDA](CUDA.md) and [DEVICE-EXECUTION](DEVICE-EXECUTION.md); their dated records stay in [STATUS](STATUS.md) and the monthly files beside it.
 
+## One launch for routed Q4_K and shared Q8_0 (2026-12-18)
+
+On one MI50 the packed Q4_K gate and up reader processes ten expert
+picks per input, at width 2560 with 640 outputs per projection. Each
+lane uses the same half of two consecutive activation blocks. Staging
+those halves next to each other puts both sums and scales in one
+16-byte read and cuts static LDS reads from 27 to 17.
+
+That alone made one input slower. In run 9411 the routed part alone
+went from 35.64 to 34.60 us and the shared part from 35.68 to 35.36 us.
+Together they went from 48.44 to 53.28 us. The two times overlap.
+Changing block order alone did not cover all three sizes. In run 9414
+grouping all 20 slices improved one input by 5% but cost 23% at five.
+
+Run 9416 measured the same layer 1 weight panels and synthetic inputs
+with two rows per wave on the shared side and its 80 blocks known at
+compile time. Medians in us per launch, lower is better.
+
+| Inputs | Packed | Paired metadata only | Shared width fixed only | Paired and two shared rows |
+|---:|---:|---:|---:|---:|
+| 1 | 48.64 | 53.12 | 45.52 | 44.96 |
+| 4 | 109.04 | 105.84 | 104.96 | 97.52 |
+| 5 | 122.52 | 114.36 | 117.52 | 105.16 |
+
+All 83 selections matched the file reader bit for bit. Both orders
+favored the combined form, with 7.39 to 14.42% less time. All 23 host
+monitor samples flagged activity. These are kernel timings only.
+
+The linked reader had four fewer address instructions than the probe.
+Both used 62 vector and 73 scalar registers with no spills. Run 9431
+tested that exact reader against the packed baseline on one MI50.
+All 83 selections matched and all 26 host samples flagged activity.
+
+| Inputs | Packed, us | Linked, us |
+|---:|---:|---:|
+| 1 | 48.40 | 44.64 |
+| 4 | 109.04 | 95.84 |
+| 5 | 122.08 | 103.60 |
+
+Run 9426 passed the MI50 plan and step tests, including the packed
+gate and up twin. Run 9427 compared 5729d6317 with f52e09903 on
+Flash-Next 35B UD-Q4_K_XL. Both used the same packed weights on four
+MI50s, ROCm INT8 layer split, direct reads, host lookup and Q8_0 MTP
+v2 at depth four. Each process loaded the model, read the same 128
+prompt tokens and generated the same 64 greedy IDs. Rates in tok/s.
+
+| Order | Packed prompt | Linked prompt | Packed generation | Linked generation |
+|---|---:|---:|---:|---:|
+| Packed first | 704.71 | 694.66 | 64.14 | 64.53 |
+| Linked first | 702.07 | 704.77 | 63.82 | 66.25 |
+
+All four runs launched the reader 2444 times. The first pair matched
+work, with eight verifies, eight replays and 32 draft steps per run.
+In the reverse pair only the linked run used seven verifies, seven
+replays and 28 draft steps. The extra gain in that pair cannot be
+attributed to the reader alone. Host activity flagged 881 of 889
+samples during the four runs. This is a development comparison.
+
+Run 9439 loaded both compiled readers in one test build. Their machine
+code matched the two development builds above. With the same weights,
+prompt and generation settings as 9427, it alternated which reader ran
+first. Each policy started with two warm pairs. All 48 replies matched
+the original 64 IDs and all prompt logits matched bit for bit.
+
+| Draft decisions | Packed, tok/s | Linked, tok/s | Median paired gain | By order | Wins |
+|---|---:|---:|---:|---:|---:|
+| Without time estimates | 78.74 | 80.74 | 2.53% | 2.53%, 2.67% | 12/12 |
+| Ordinary adaptive | 67.43 | 67.88 | 0.73% | 0.88%, 0.72% | 8/8 |
+
+Without time estimates every pair matched launch counts by kernel
+and device. Each reply used the reader 987 times. Graph counts agreed
+in 11 pairs, which also gained 2.53%. With ordinary drafting only six
+pairs matched draft counts and reader calls. Their gain was 0.98%.
+Graph counts differed in all eight adaptive pairs. The policies ran in
+separate blocks, so compare readers within each row. Host pressure
+flagged all 265 samples.
+
+### Choosing the shared projection
+
+The shared expert always supplies one gate and one up matrix. Run 9453
+used those two addresses directly instead of selecting among three
+possible projections. On one MI50 the compiler reduced scalar selects
+from 35 to 3 and scalar registers from 73 to 41. The vector register
+count held at 62 with no spills. All 83 cases matched the file reader.
+
+| Inputs | Linked, us | Direct, us | Time change by order |
+|---:|---:|---:|---:|
+| 1 | 44.88 | 42.28 | -6.47%, -6.37% |
+| 4 | 96.04 | 93.96 | -2.37%, -2.64% |
+| 5 | 103.80 | 101.12 | -2.54%, -2.58% |
+
+The same source compiled with the two sets of shared results at
+different addresses changed time by at most 0.35% in either order.
+All 28 samples flagged host activity. The direct reader missed the
+3% target at both four and five inputs, so it remains experimental.
+
+Run 9456 kept the two addresses and tried byte permutations in the
+shared Q8_0 reader. All 83 selections matched. With the last word read
+bounded by the row, the times for one, four and five inputs fell from
+44.80, 97.52 and 104.80 us to 41.52, 94.80 and 101.84 us. The larger
+cases saved 2.33% to 2.93% by order. Removing the scheduling barrier
+from that version made every size slower than the linked reader.
+All 26 host samples flagged activity. None of the eight variants met
+the 3% target in both orders at four and five inputs. Keep the linked
+reader.
+
+## Combined expert layouts on Flash-Next 35B (2026-12-18)
+
+Each run loaded the model afresh with direct reads and host lookup.
+ROCm INT8 used layer split, a 128-token prompt, 64 greedy tokens and
+the Q8_0 v2 MTP head with four draft positions. The control was the
+registry parent bacc1461f and the packed build was 5729d6317.
+The two pairs ran in opposite orders. All rates are tokens per second.
+
+| File | MI50s | First build | Prefill control | Packed | Generation control | Packed |
+|---|---:|---|---:|---:|---:|---:|
+| Q8_0 | 5 | Control | 646.02 | 653.37 | 81.45 | 87.19 |
+| Q8_0 | 5 | Packed | 644.41 | 656.23 | 81.01 | 87.44 |
+| UD-Q4_K_XL | 4 | Control | 657.82 | 536.14 | 61.16 | 63.90 |
+| UD-Q4_K_XL | 4 | Packed | 666.80 | 708.16 | 61.67 | 66.33 |
+
+The layer placements and 64 token IDs matched within each file.
+Q8_0 kept the same four single steps, 15 verifications, five replays
+and 59 draft steps. The packed runs each reached 98 gate and up packs,
+49 down packs and 971 calls of each step kernel. Mean generation gained
+7.49%. The 1.49% prefill change is small enough to need a layout control.
+
+On UD-Q4_K_XL the first pair changed from 50 single steps and five
+verifications to 44 and eight. The second pair kept 50 and five, with
+generation up 7.56%. Both packed runs reached 94 Q4_K packs, two Q8_0
+gate and up packs and six Q8_0 down packs. Prefill changed by -18.50%
+and +6.20%. The runs do not isolate the cause.
+
+All 371 Q8_0 and 973 UD-Q4_K_XL monitor samples flagged host pressure
+or activity. A separate GPU timed a Q4_K kernel during part of the second
+Q8_0 pair. Both pairs for each file are included. These are development
+comparisons from issue #1532, runs 9388 and 9333. HF correctness and
+matched mx speed remain open.
+
+### Isolating the Q4_K layout on a warm prompt
+
+The first product on each GPU teaches the backend which activation
+format the next producer should write. In runs 9398 and 9429 the first
+warmup built one extra major activation twin per GPU. Both runs failed
+the requirement that companion kernel counts match across every pass.
+The last 35 passes of 9429 agreed on the counts.
+
+Run 9436 reset only that format hint before every pass in a private
+test build. Both layouts then reproduced the original first-pass counts
+on each GPU in all 36 passes, including 14, 13, 13 and 16 calls to
+`llmx_twin8_major` by rank. Production retains the hint.
+
+One load of Flash-Next 35B UD-Q4_K_XL on four MI50s used direct reads,
+host lookup and ROCm INT8. The test switched the 94 Q4_K stacks between
+file order and packed order outside the timer. The prompt had 128 tokens.
+Every pass matched all 248320 logits bit for bit and ran the expected
+readers in all 47 affected layers. After two warm pairs the packed layout
+won 16 of 16 pairs. Median prompt rates were 665.80 and 703.22 tok/s.
+The median paired gain was 5.55%, with 5.57% and 5.51% by order. All 14
+samples in the measured interval flagged host pressure. The lookup table
+was warm throughout. Use separate fresh processes to measure first prompts.
+
+## Q4_K gate and up on Flash-Next 35B (2026-12-17)
+
+The UD-Q4_K_XL file has 47 layers with Q4_K gate and up weights.
+Across four MI50s the trial packed 22, 24, 24 and 24 more matrices than the control.
+Interleaving four rows in place changes where the reader finds each block. It keeps the file's scales and codes.
+The INT8 device check with Q8_0 down weights matched all 1,169,154 output words against the generic path at 1, 5, 51, 52, 64 and 205 rows on a separate test build.
+
+The timing run compared ca70c0fc7 and ffe7ee4d9 before the kernel table migration.
+Both had the Q8_0 expert layouts and used ROCm INT8, 12 layers per device, host lookup, direct loads and a Q8_0 draft head at depth four.
+Each load ran five warm P128 G64 samples.
+
+| Rate in tok/s | File | Four rows | Four rows | File | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 663.30 | 699.10 | 700.17 | 663.40 | +5.47% |
+| Adaptive generation | 67.57 | 67.62 | 67.63 | 67.66 | +0.01% |
+| Fixed tokens | 66.73 | 66.71 | 66.75 | 67.05 | -0.24% |
+
+Prefill gained 5.40% in one order and 5.54% in the other.
+All four loads printed the same 64 token IDs. Generation used different graphs.
+Including warmup, the file layout took 300 single steps and 30 multi-row verifications per load. The packed layout took 295 and 32.
+This gives no evidence of faster generation.
+The first load overlapped another model read. Across the four timed processes including loading, 141 of 446 samples showed CPU pressure and 411 showed IO pressure.
+All timings are included. The separate profiling pass reached its time limit while loading the control.
+
+## Q8_0 expert gate and up layout on MI50 (2026-12-16)
+
+Layer zero of Qwen3.8-Flash-Next Q8_0, ROCm gfx906, INT8. Four synthetic inputs per group, ten of 512 real experts per input. The 251 captured groups averaged 36.04 distinct picks.
+The reader groups repeated experts and reuses the shared weights across at most five inputs. Adjacent blocks work on the same expert.
+
+| Layout | Median us | Lower saving of two orders |
+| --- | ---: | ---: |
+| Main | 201.68 | - |
+| Main repeat | 202.00 | - |
+| Previous contiguous reader | 194.56 | 3.37% |
+| Previous striped reader | 193.04 | 4.20% |
+| Striped, shared packed | 185.04 | 8.21% |
+| Striped, shared in file order | 185.60 | 8.14% |
+| Contiguous, shared in file order | 187.52 | 7.11% |
+| Contiguous, shared packed | 186.88 | 7.33% |
+
+All 251 groups matched output bytes and guard regions across the eight arms. Each group included eight independent CPU samples.
+The job rotated the order in both directions. IO pressure exceeded 10% in 12 of 55 samples. CPU pressure stayed below that mark. Archive 45294892c6ff.
+This excludes packing. Start with the contiguous layout as a control for the existing experimental prompt readers. The striped layout is the speed target.
+The earlier experiment that also changed router and down projection lost adaptive generation speed. Check each graph and draft result.
+
+### Four-row layouts and the cost of reading expert weights
+
+Two MI50 runs used 251 groups of selections from layer zero and 251 more
+from across 48 layers. Both read real layer-zero weights with synthetic
+INT8 inputs. Each group ran eight variants in 16 orders. The tables below
+use the second set of selections, with 27.94 distinct experts on average.
+
+| Layout run | Median us |
+| --- | ---: |
+| File layout | 174.80 |
+| Contiguous repack | 153.52 |
+| Four rows with the first activation held in registers | 151.84 |
+
+All complete readers matched in 502 cases. Grouping scales across four rows
+cut global loads from 63 to 55 and vector memory waits from 48 to 40 in the
+plain version. The register version saved only 0.91 percent in its weakest
+paired comparison with contiguous rows, below the 3 percent screen.
+
+| Separate read control run | Median us |
+| --- | ---: |
+| File layout | 174.00 |
+| Contiguous repack | 149.28 |
+| Skip the routed activation and output conversion | 147.36 |
+| Read packed weights without routed arithmetic | 138.64 |
+| Linear reads, ten vectors at a time | 141.36 |
+
+The last three controls still compute the shared expert. They omit part of
+the result and cannot run inference. Removing routed arithmetic saved about
+7 percent on this input. Keep the simpler contiguous layout for model tests.
+
+### Five-device INT8 run with packed experts
+
+Qwen3.8-Flash-Next Q8_0 and its Q8_0 MTP head, four drafts, five MI50s
+with equal layer shares, direct loading and file lookup. The baseline was
+2c66173e1 (binary cfb29d0428bb) and the trial was 9fd1dd887 (732e603d79fd).
+Each ran twice in forward and reverse order with five repetitions per
+launch, a 128-token prompt in one slice and 64 generated tokens. These
+are means of the rates printed by the two launches of each build.
+
+| Measure | Before | Contiguous | Change | Forward | Reverse |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill (tok/s) | 635.655 | 637.300 | +0.26% | +0.32% | +0.19% |
+| Fixed replay (tok/s) | 57.450 | 57.795 | +0.60% | -1.32% | +2.53% |
+| Adaptive (tok/s) | 84.200 | 86.410 | +2.62% | +1.82% | +3.43% |
+| Verify four drafts (ms) | 40.941 | 38.907 | -4.97% | -4.19% | -5.75% |
+
+All four runs printed the same 64 final token IDs, five verification
+inputs, draft acceptance counts and graph counts. The trial repacked
+10, 10, 10, 9 and 10 expert pairs, including the MTP pair. A separate
+profile saw the packed stream and tile during prefill and the packed
+gate and up at all five verification widths on each card. Archive
+cd46e0df13e2. These checks cover path selection and the printed output.
+The HF, layout and reference-runtime checks remain open.
+
+Adaptive generation improved in both orders. The fixed replay changed
+direction and the prefill change fell within the baseline spread. File
+read time rose from 95.66 to 108.28 s and upload from 7.89 to 7.92 s.
+CPU pressure exceeded 10% in 53 of 175 samples and IO pressure in 144.
+The read difference needs a separate check before attributing it to the
+repack.
+
+## Q8_0 gate and up dispatch control (2026-12-16)
+
+A host replay with both gfx906 modules advertised saw a pack under generic
+mode on 8c955bb03. A 2560 by 327680 dense matrix also matched that shape.
+The loader now offers the pair together, so generic mode and ordinary
+products leave both weights in file order. The fake device checks this.
+The hardware numbers below describe the earlier experimental readers.
+
+Flash-Next Q8_0 gate and up on gfx906 with INT8 activations used real
+layer-zero weights and synthetic inputs. The 251 four-row selections came
+from the model. Compare median device time excluding conversion on one
+MI50 (renderD132). Every output and guard matched.
+
+| Routed experts | Shared expert | Time (us) |
+| --- | --- | ---: |
+| File, faster control | File | 205.68 |
+| Contiguous repack | File | 193.12 |
+| Striped repack | File | 189.04 |
+| File with reuse, two rows per wave | File | 232.96 |
+| File with reuse, one row per wave | File | 215.68 |
+
+The striped repack saved 8.04% and 7.86% in the two orders. CPU pressure
+exceeded 10% in 58 of 58 samples and IO pressure in 38. Archive 64fc6f005e04.
+On renderD134 all 34 isolated reader cases matched byte for byte, but the
+packed eight-column reader took 156.31 us against 119.29 us for a full
+group. It handles one output row per wave while the original handles two.
+The fused activation also slowed at every tested width. Archive b50ee5d9dbc8.
+On renderD135 omitting unused sums in the prompt stream saved under 0.2%.
+Shrinking its shared storage to scales alone cost 2% to 3.4% on the eight
+captured batches. Archive 357d4743bf16. Keep that code unchanged. These
+checks do not establish end-to-end speed or HF accuracy.
+
+## Q8_0 grouped decode with eight entries per expert (2026-12-16)
+
+The packed reader reaches an eight-entry group when more than four entries
+per expert are routed on average. Its first form saved registers by reading
+one output row per wave. At 2560 inputs, 640 outputs per projection and
+ten picks, two rows per wave reuse the activation loads. Fixing the width
+and picks also lets the compiler simplify the offsets. Keep the two columns
+per load group and the original accumulation order.
+
+| One MI50, group of eight | Time (us) | Vector registers | Scalar spills to vector lanes |
+| --- | ---: | ---: | ---: |
+| File rows | 120.44 | 91 | 20 |
+| First packed reader | 158.44 | 69 | 0 |
+| Two output rows, four columns at a time | 111.15 | 95 | 9 |
+| Two output rows, two columns at a time | 102.37 | 76 | 2 |
+| Same with ten picks fixed | 94.99 | 80 | 2 |
+
+Archive 05263c86ef41, renderD133. Five arms in rotated forward and reverse
+order, 30 samples per arm per group size and six launches per sample. All
+eight sizes gave the same bytes with intact guards on layer-zero weights
+and synthetic inputs. The last arm saved at least 21% against file rows at
+every size in both orders. The two spills stayed in vector lanes with no
+scratch memory. CPU pressure exceeded 10% in all 14 samples. IO pressure
+stayed under 10%. This is isolated kernel time, excluding conversion.
+
+## Q8_0 expert down at width 640, INT8 on MI50 (2026-12-16)
+
+The Flash-Next Q8_0 profile at four draft tokens took 7.053 ms in the down projection out of 48.343 ms of sampled device time across five cards (i82309, 81c5e58bdde3).
+With ten picks and a shared expert, four waves can share four output rows, working through the picks in groups of four.
+For 20 blocks a row the 40 half blocks fold at distances 32 and 16 before the 16-lane sum.
+The file layout beat moving the scales of two rows together at five of six row counts (drow2321, 9f15cdccda76). The packed layout won at one row by 0.68 us, excluding the pack.
+
+The first guarded build used 55 vector registers and lost at two and eight rows (dlinked2325, 78ff3236a519).
+Removing the shared expert ID array alone still lost at eight (dlinked2332, e514e17d15cf). Shorter indices did too (dlinked2337, 1ffe6d0b523a).
+Unrolling the three half-block positions and skipping the absent ones used 32 vector registers in isolation (dlinked2343, db3cea0445d8).
+The linked version normalizes the sign of zero before the wave sum and used 33 vector registers without spills.
+Keeping every explicit zero in the tree used 44. Both keep the runtime stride and offsets.
+
+Median device time in us, 16 balanced rotations after three warmups. The control was run twice per rotation.
+The replay used the full gfx906 dot module on renderD132 (dlinked2345, 3b091280601b), the layer zero file weights and synthetic activations.
+Four rows used 251 captured groups of picks. Other widths used 32 subsets or adjacent groups each.
+
+| Rows | Control | Control repeat | Skip absent halves | Explicit zeros |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 46.76 | 46.96 | 39.16 | 42.40 |
+| 2 | 72.48 | 72.48 | 67.48 | 70.24 |
+| 3 | 100.52 | 100.60 | 94.16 | 95.64 |
+| 4 | 130.48 | 130.48 | 117.28 | 120.40 |
+| 5 | 154.36 | 153.76 | 141.20 | 146.92 |
+| 8 | 220.76 | 220.84 | 213.72 | 220.48 |
+
+The selected build beat both controls by median in every timed case. Both builds matched every output byte, guards and eight independent projections per case, including 18 extra cases with missing picks.
+CPU pressure exceeded 10 percent in 23 of 35 samples and system busy exceeded 80 percent in two. IO pressure stayed below 10 percent.
+
+### Repeated picks across four inputs
+
+Of 40 routed picks in each of 12048 captured groups from 48 layers, the
+mean number of distinct experts was 27.83. Layer zero alone averaged 36.04.
+To measure how much the existing kernels benefit from repeated picks, use
+one layer per group, rotating by 17 layers each time. The control replaces
+each repeated pick with a distinct expert. Both read layer zero weights,
+use the same synthetic activations and include the shared expert. Replacing
+an ID changes the weights read. This measures the effect of the routing
+pattern on time, without measuring cache hits or memory traffic.
+
+| Four inputs on one MI50, median us | Main | Main repeat | Four outputs | Explicit zero |
+| --- | ---: | ---: | ---: | ---: |
+| 251 captured groups | 128.48 | 128.48 | 111.20 | 114.56 |
+| 251 all-distinct controls | 133.92 | 133.92 | 124.80 | 127.36 |
+
+The four-output build saved 12.77% and 12.68% on the recorded routing
+and 6.11% and 5.28% on the controls in the two rotation orders. These are
+medians of paired savings against the faster control in each rotation.
+Each build matched its reference for that routing. The device completed
+all 520 cases including 18 missing-pick checks. The reporting script failed
+after timing because its summary still used the old group boundaries.
+The independent audit verified all 32128 samples and read the interleaved
+pairs from the recorded order (dreuse0856, dcf50d82e881e5, renderD130).
+CPU pressure exceeded 10% in all 42 samples and IO pressure in 29.
+
+On the earlier five-device model run (cb0098bd9c65, 108532d3e and
+2d0362327), Qwen3.8-Flash-Next Q8_0 with INT8, four drafts, P512 and
+G64 moved from 1757.42 to 1760.16 tok/s in prefill and 56.40 to 58.06
+in fixed replay. Adaptive generation changed from 65.97 to 65.05 tok/s.
+Graph counts varied, with -3.02% in one order and +0.21% in the other.
+
 ## Using this page
 
 Read it before any kernel or speed work, and check the failed ledger before building an arm: most ideas worth trying have been tried once.
@@ -3981,3 +4367,303 @@ The change reads 3.3% faster at 1963 tokens and 6.3% faster at 16080 on Qwen3-8B
 The A3B row comes from three further rounds rotated with two experiment builds of an attention tile, in which the Qwen3-8B cells gave the change +2.0% and +6.1% over main.
 The 128 greedy tokens of each cell are equal in every run.
 On main d4bf33183, before f5ee78ce9's Q8_0 tile and the wave32 halves attention tile, two rounds of `--ubatch 2048` read the same prompts 1% slower at 1963 tokens and 1% faster at 16080 than 512 rows; why the gain came with those tiles is not measured.
+
+
+
+## Flash-Next resident experts before the GPU source split (2026-12-20)
+
+One 128-token prompt and 64 greedy output tokens per process on MI50,
+layer split, INT8, direct loading, host lookup, MTP draft limit four.
+After a separate id check on 93a4a11c5, the parent 7421fdf3b, the packed
+readers d24e0ae7f and a layout control 4a0cb0683 ran in that order and
+in reverse. The layout control changed the host code by 464 bytes and
+kept all five GPU bundles identical. Each rate averages two runs.
+
+| File, MI50s | Phase | Parent tok/s | Change tok/s | Layout tok/s | Change vs parent by order | Change vs layout by order |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| UD-Q4_K_XL, 4 | PP | 661.98 | 700.45 | 663.55 | +5.56%, +6.06% | +5.09%, +6.02% |
+| UD-Q4_K_XL, 4 | TG | 82.05 | 89.36 | 82.32 | +8.08%, +9.75% | +8.53%, +8.57% |
+| Q8_0, 5 | PP | 635.57 | 649.56 | 634.09 | +2.71%, +1.71% | +2.85%, +2.04% |
+| Q8_0, 5 | TG | 79.15 | 84.67 | 79.36 | +6.03%, +7.95% | +6.32%, +7.06% |
+
+All 64 ids agreed across runs of each file. The Q4_K_XL runs used
+27 or 28 target passes, both giving 76 target rows. Only the reverse
+pair matched the parent in counted work. In that pair generation rose
+from 82.08 to 90.08 tokens/s. The Q8_0 runs used 19 passes and 78 rows
+throughout. The printed draft tally omits width probes. Count the
+routing, attention and recurrent launches and check lookup totals.
+CPU or IO pressure above 10 percent or CPU use above 80 percent flagged
+all 1170 Q4_K_XL and 945 Q8_0 samples. All runs are included.
+This measures the earlier binaries. It does not qualify the port.
+
+## Flash-Next Q8_0 expert packing coverage (2026-12-16)
+
+The 35B Q8_0 file has 48 gate and up pairs. Its Q8_0 v2 MTP head adds one pair
+with the same 2560 inputs, 640 outputs and 512 experts per stack.
+On a layer split with all pairs resident, check for 98 packed matrices across the
+devices. A nonzero count per device missed the two MTP stacks when the loader
+visited only the target plan. The CPU fixture checks the offers. The five-device run checked the
+actual packs on every rank, draft acceptance and model timing separately.
+
+## Q8_0 gate and down together on MI50 (2026-12-16)
+
+One MI50, INT8. The up kernel handed both routed and shared activations and their scales to the down kernel on the same stream.
+The weights come from the first layer of Flash-Next Q8_0. Inputs, residuals and routing weights are synthetic.
+Each of 251 recorded groups has four rows with ten picks apiece. The single-row case uses its first row and the five-row case appends the first row of the next group.
+The four arms used the code from 2c66173e1, 9fd1dd887 for up and 42a15620a for down.
+Four randomized Williams squares per case balance position and predecessor. The event interval excludes loading and repacking.
+
+| Rows | File, us | Up only, us | Down only, us | Both, us | Saved vs file | Saved vs faster single |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 113.68 | 107.68 | 104.96 | 99.28 | 12.52% | 5.30% |
+| 4 | 288.16 | 266.00 | 276.08 | 255.12 | 11.68% | 4.60% |
+| 5 | 361.28 | 338.00 | 348.80 | 325.60 | 9.85% | 3.46% |
+
+Times are medians of the per-case medians. Savings are medians of the paired comparisons.
+The combined pair was faster than each individual change in all 753 cases.
+All intermediate and final buffers matched the file path bit for bit, with guard checks and scalar spot checks.
+CPU pressure crossed 10% in 84 of 104 samples and IO pressure in 46. No full interval exceeded 80% CPU use.
+All samples are included. This measures the two kernels together.
+
+The shorter up loop in e1ef248c6 removed five instructions from the gfx906 code.
+Repeating the 753 cases with that code gave median paired savings of 12.89%,
+11.41% and 9.55% at one, four and five rows. All outputs were bit-identical.
+The run kept all 48,192 samples (41ba3753a3fc).
+
+### Flash-Next Q8_0 on five MI50s
+
+The same file and Q8_0 MTP head ran on ROCm with INT8 activations, four drafts,
+equal layer shares, direct loading and file lookup. With 128 input tokens and
+64 generated tokens, each arm ran five repeats. Main ran first and last.
+The two middle runs used the packed gate and up with the 640-input down projection.
+
+| Tokens/s | 2c66173e1 | e1ef248c6 | Change | First pair | Reverse pair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 639.530 | 642.320 | +0.44% | +0.305% | +0.567% |
+| Forced replay | 57.575 | 61.195 | +6.29% | +8.04% | +4.56% |
+| Adaptive generation | 83.990 | 87.965 | +4.73% | +4.01% | +5.45% |
+
+The reported 64 generated IDs, five verification inputs, graph counts and
+draft acceptance matched. All 49 pairs packed in 98 launches. No fallback ran.
+A separate profile confirmed the packed kernels and the 640-input projection.
+Verification with four drafts took 37.560 ms, down from 41.005 ms.
+Read waits grew 1.71 s. Upload time fell 0.025 s. IO pressure affected
+149 of 163 samples, so this run does not establish a loading speed difference.
+The run kept all samples (4c4fb3b4ae0e).
+
+## Flash-Next Q8_0 down projection at P128 (2026-12-16)
+
+The four-output down kernel alone ran on five MI50s (renderD128, 129, 132, 134, 136) with ROCm, INT8 and equal layer shares.
+Both builds used the same Qwen3.8-Flash-Next Q8_0 file, direct reads, file lookup, the Q8_0 MTP head and four drafts.
+The run used P128, G64 and a microbatch of 128, with five repetitions per launch in base, trial, trial, base order.
+The profile was a separate launch. The archive hash starts with 3c029b73d85a.
+
+| Measure | 2c66173e1 | 42a15620a | Change | Forward | Reverse | Base spread |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prefill, tok/s | 637.945 | 638.225 | +0.04% | -0.31% | +0.40% | 0.54% |
+| Forced IDs, tok/s | 56.410 | 58.870 | +4.36% | +1.03% | +7.91% | 6.28% |
+| Adaptive MTP, tok/s | 83.875 | 85.340 | +1.75% | +0.37% | +3.14% | 1.32% |
+
+Adaptive generation improved in both orders. Forced replay was inconclusive. Its final baseline was 54.64 +/- 2.69 tok/s, down from 58.18 +/- 0.17.
+All launches are included. CPU and IO pressure exceeded 10% in most samples of every arm.
+Mean read time rose from 99.18 to 111.25 seconds, with 12.00 of the 12.07 extra seconds spent waiting for reads.
+The 64 generated IDs, five verification IDs, graph counts and draft acceptance agreed across the four timing launches.
+The profile showed the new kernel on every device at all five verification widths. There were no fallbacks.
+This comparison does not establish HF accuracy or performance against mx. The earlier up-only run used different devices.
+
+## Flash Q8_0 down with a shared expert in file order (2026-12-16)
+
+The routed stack keeps its byte count. Each panel holds 32 rows of 20 blocks.
+Four adjacent rows interleave four blocks at a time, with the panel's scales after the bytes.
+The initial sweep (f70e600f475d) matched 295 cases. Four tokens took 101.84 us against 117.44 us for file order.
+The 128-token stream took 905.84 us against 1031.84 us. Eight consecutive blocks had slowed that stream.
+
+The first shared reader switched between file and packed loads inside the dot loop.
+It lost the gain on the eight-block layout. A packed copy recovered it but took another 1.66 MiB per layer.
+On the four-block layout, issue the ten picked products first, then let wave two read the shared matrix in file order.
+That wave has only two picked products. The first two waves each have three.
+
+| Tokens | File us | Both packed us | Routed only us |
+| ---: | ---: | ---: | ---: |
+| 1 | 39.80 | 36.96 | 36.28 |
+| 2 | 68.32 | 59.80 | 59.24 |
+| 3 | 93.60 | 81.64 | 81.12 |
+| 4 | 117.68 | 101.44 | 100.96 |
+| 5 | 135.84 | 118.44 | 117.96 |
+| 8 | 209.20 | 176.56 | 176.24 |
+
+These MI50 ROCm INT8 medians use the first layer of Flash-Next Q8_0 with synthetic activations.
+The renderD128 run (8a546cfbce44) checked all 429 cases against the file reader and sampled CPU dots, including 18 cases with missing picks.
+Six shared readers and the two controls ran in 16 balanced rotations on 411 groups, 251 of them at four tokens.
+All 52608 timings are retained. None of the 56 activity samples crossed a pressure threshold.
+The file loads after the routed loop saved 14.41 and 14.38 percent in the two orders at four tokens.
+The earlier model result on 00c30243b used the extra copy. It does not measure this version.
+
+The integrated build (a579a74c8) retained the compiled bodies of the packer and all six row, stream and tile readers.
+The down kernel changed when the shared and routed products used one templated loop.
+Its static gfx906 count fell from 893 to 817 instructions. Vector register use rose from 32 to 38, with no spills or scratch.
+Both forms have 48 dot4 instructions, 64 waits and one barrier. The instruction counts alone do not measure throughput.
+The gate and up stream reader moved one instruction without changing its opcode counts. The other 901 existing symbols matched.
+
+### Isolated Flash-Next Q8_0 down projection on five MI50s
+
+Qwen3.8-Flash-Next 35B Q8_0, ROCm INT8, equal layer shares, direct loading, file lookup, Q8_0 MTP v2 up to four drafts.
+P128 G64, one prompt microbatch, five repetitions per invocation, order A B C C B A. Each row averages two invocations.
+A is the parent PR #1536 alone. B builds the candidate but declines its down offer, with the same device code as C. C packs only the routed down stack and reads the shared expert in file order.
+
+| Build | Prefill tok/s | Fixed tok/s | Adaptive tok/s | Verify 4 ms |
+| --- | ---: | ---: | ---: | ---: |
+| A e5f57acfda | 641.37 | 61.05 | 88.44 | 37.70 |
+| B 3cccc8850 | 639.10 | 60.48 | 88.47 | 37.60 |
+| C a579a74c8 | 649.57 | 60.87 | 89.84 | 37.01 |
+
+Compared with A, C gained 1.28% in prefill and 1.58% in adaptive generation. Fixed replay changed by -0.77% and +0.16% in the two orders, averaging -0.30%.
+Compared with B, C gained 1.64% in prefill, 0.64% in fixed replay and 1.54% in adaptive generation. B itself lost 0.93% in fixed replay against A.
+The direct advance rule required both generation measurements to improve against both controls in both orders. Hold for further work.
+
+The six invocations agreed on 64 generated IDs, five verification inputs, graph counts, placement and draft acceptance. All other launch counts matched.
+Each C invocation packed 49 down stacks and ran the new step 5826 times, with 576 stream and 576 tile calls. No fallback.
+The parent and candidate plan tests passed on renderD128 (a533853d2b0f and f8e272e71ed9). All 1208 GPU core checks passed.
+The timing run used renderD128, 130, 132, 134 and 136. Keep all 194 samples. IO pressure crossed 10% in 159 samples and CPU pressure in 66, concentrated at the end. System CPU exceeded 80% twice.
+Archive 4d254c83eef0, guard 5ab0f2721f8f. This comparison checks the model path and performance. HF and external runtime comparisons remain open.
+
+On a separate MI50 (renderD129, 073a087140e9), the exact integrated code object took 103.76 us at four tokens against 117.60 in file order and 100.56 for the prototype. All 429 cases matched.
+The integrated loop used 38 vector registers against 32 for the prototype despite having 76 fewer instructions. Neither spilled. This motivates testing the compiler output directly.
+
+A second comparison (e2bf4defc8ffbc, renderD128) tested the compiler's register limit, one write per product, scalar expert IDs and the order of the shared product.
+Requiring eight waves per SIMD caused spills in each of the three bounded builds. The five remaining builds passed all 429 cases.
+At four tokens the prototype took 101.20 us against 104.40 for the integrated reader. A scalar ID took 103.04 us.
+No new form met the target of 2% over the integrated reader and within 1% of the prototype at both four and five tokens in both orders.
+All 57 samples flagged CPU pressure and 17 flagged high CPU use.
+
+### Weight each product before the barrier
+
+The compiler produced the prototype's exact code when the routed loop stayed in the kernel.
+On renderD128 the prototype used 32 vector registers and took 100.80 us for four tokens.
+Forcing a scalar expert index took the register count to 27 but raised time to 131.20 us.
+That run (f3f7711e4911) had no pressure flags.
+
+Each wave can multiply its four results by the selected weight before writing them to shared memory.
+That removes the ten shared weights and leaves only ten ordered terms and the shared expert for the final sum.
+Missing picks contribute positive zero at the first position and negative zero at all later positions, as before.
+
+| Tokens | File us | First integration us | Prototype us | Early weight us |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 39.48 | 36.32 | 36.24 | 35.08 |
+| 2 | 66.56 | 59.76 | 58.84 | 58.96 |
+| 3 | 91.76 | 81.52 | 80.44 | 78.88 |
+| 4 | 116.80 | 103.84 | 101.28 | 100.72 |
+| 5 | 135.48 | 120.20 | 118.32 | 117.84 |
+| 8 | 209.20 | 180.52 | 176.80 | 176.68 |
+
+On renderD128 (b3ec6585402e), all 429 cases matched the file reader. All 99462 timings and 67 activity samples were retained, with no pressure flags.
+Against the first integration the four-token reader saved 3.29% and 3.22% in the two orders. The five-token savings were 2.19% and 2.04%.
+
+### Share expert reads across tokens or change the wave count
+
+Of the 44 expert products for four tokens, 37.04 on average used distinct weights.
+This counts the shared expert once in each of 251 groups captured at the first layer.
+Reusing every such read could cut the requested bytes by 15.8% before caching.
+The fastest of eight readers grouping tokens was slower than separate reads at four tokens.
+
+Each pair below ran in the same job. Times are medians on an MI50 for Q8_0 weights and synthetic INT8 activations.
+Each alternative shown had the best four-token time in its sweep. The first row of each pair uses the prototype with the multiplication after the barrier.
+
+| Archive | Reader | One token us | Four tokens us | Five tokens us |
+| --- | --- | ---: | ---: | ---: |
+| b50f4edee88a | Four waves, separate reads | 36.04 | 100.64 | 118.16 |
+| b50f4edee88a | Reuse across tokens | 41.60 | 154.48 | 130.52 |
+| 59f3eed47782 | Four waves, separate reads | 35.52 | 100.80 | 118.16 |
+| 59f3eed47782 | Three waves, early weight | 36.80 | 101.76 | 120.80 |
+
+The second sweep tried 3, 5, 6, 8 and 11 waves with the multiplication before and after the barrier.
+None met the planned 3% gain on one token or on both longer groups while keeping the other cases within 1% in both orders.
+All 429 cases in each sweep matched the file reader. Both sweeps retained all samples.
+The first had no pressure flags. IO pressure exceeded 10% in 76 of 79 samples in the wave sweep.
+
+### Earlier multiplication in Flash-Next Q8_0 (2026-12-16)
+
+The test uses the same five MI50s as the first integration, with equal layer shares, ROCm INT8, direct loading, file lookup and a Q8_0 MTP head with up to four drafts.
+Each run processed a 128-token prompt and generated 64 tokens five times.
+The order was parent, control, candidate, candidate, control, parent.
+The control declines only the offer to pack the down stack. It uses the candidate's GPU code.
+The read and upload times overlap.
+
+| Build | Prompt tok/s | Fixed tok/s | Adaptive tok/s | Verify four ms | Construct s | Read s | Upload s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent #1536 e5f57acfd | 641.46 | 60.49 | 88.71 | 37.83 | 0.08 | 66.31 | 7.69 |
+| Control ea9099962 | 639.58 | 60.13 | 88.68 | 37.75 | 0.08 | 66.31 | 7.81 |
+| Early weight 55286e80f | 650.76 | 60.64 | 90.39 | 37.00 | 0.08 | 66.51 | 7.73 |
+
+Each entry averages the forward and reverse runs. All 64 generated tokens, five verification inputs and the draft counts (13/15 12/15 10/15 9/14) agreed.
+The candidate changed fixed replay by 0.24% against the parent and 0.84% against the control.
+Adaptive generation changed by 1.89% and 1.93%, respectively.
+Archive a9079a7689e4 retains all 194 samples. CPU pressure crossed 10% in 0 and IO pressure in 164. CPU use exceeded 80% in 0.
+
+| Change against | Fixed forward | Fixed reverse | Adaptive forward | Adaptive reverse |
+| --- | ---: | ---: | ---: | ---: |
+| Parent | -0.07% | 0.55% | 1.81% | 1.97% |
+| Control | 0.63% | 1.05% | 1.90% | 1.97% |
+
+The fixed replay requirement was a gain over both comparators in both orders. The first comparison against the parent missed it.
+The gain applies to adaptive generation on this prompt. Repeat the layout control at landing.
+These runs used warm file-backed lookup tables. They do not measure cold lookups or host storage.
+All six invocations agreed on placement and graph counts. No kernel fell back.
+Each candidate packed 49 down stacks and ran the new step 5826 times. The other operations kept their launch counts.
+
+All eight expert down kernel bodies matched the prototypes byte for byte. Compared with a579a74c8, the down step alone changed and 909 other kernel bodies matched.
+The MI50 plan test (1866f9d0e7fb) exercised all eight. All 1208 GPU core checks passed.
+Only the down step count changed in the nine-target record, from 817 to 836 instructions on gfx906.
+This test does not measure error against HF or performance against another runtime.
+
+## Checking the port to the split GPU sources (2026-12-20)
+
+For gfx906 the 28 kernels added to the registry have identical instructions
+and register counts in 37fdd5807 and the measured d24e0ae7f. Compare each
+entry by name in the dot module embedded in the binary. The compiler puts
+two scalar values in vector lanes in llmx_exp80_g8, twelve in llmx_q4pair_g4
+and 31 in llmx_q4pair_g8. The reads are outside the inner dot loops. None
+of those three ran in either of the Q4_K_XL or Q8_0 host lookup runs above.
+The expert kernels that did run had no spills or scratch. This comparison
+covers the device functions only. It cannot establish the speed of the
+loader, dispatch or the whole model on a newer base.
+
+## Flash-Next Q4_K gate and up registers (2026-12-21)
+
+On one MI50 with INT8 activations, the 2560 by 640 expert projections
+can share reads for two picks of the same expert. Combining that with
+direct selection of the shared rows used 69 vector registers. Requesting
+four waves per SIMD for a 256-thread block brought it to 63 without
+scratch or spills. The same device code ran in the two tests below.
+
+The table gives the least favorable paired change in kernel time across
+both orders against both the packed reader and its identical copy.
+Negative means faster. All outputs matched byte for byte. The short
+rows use prefixes of routed expert lists and synthetic activations.
+The fifth row is synthetic. All 27 and 38 monitor samples respectively
+flagged host pressure. All timings are included.
+
+| Cases | One row | Two rows | Three rows | Four rows | Five rows |
+|---|---:|---:|---:|---:|---:|
+| 83 | -10.71% | n/a | n/a | -0.62% | -6.71% |
+| 119 | -10.44% | -5.14% | -2.75% | -0.96% | -6.55% |
+
+The experiment required at least 3% less time at both four and five
+rows and at most 1% more at one row. Four rows fell short. Keep the
+existing packed reader. These are kernel timings only.
+
+## What changed in the Flash-Next dot module (2026-12-21)
+
+The gfx906 build on 14b008f5e has 884 kernels in the INT8 dot module.
+The resident expert build adds 28. Their instructions and register counts
+match the measured d24e0ae7f build. Of the original 884 kernels, 873 kept
+identical code bytes. In the other 11, the linker moved the address of
+`llmx_grid_guard`. Each of the 87 changed literals follows a read of
+the program counter. Adding the literal to that counter still selects
+the first eight bytes of the guard in 58 places and the second eight
+in 29. Accounting for those addresses leaves every instruction byte
+unchanged. Register counts, scratch and shared memory also match.
+
+The host layout control added 240 bytes of host code and kept all five
+GPU bundles identical to the parent. These checks isolate the compiled
+device code. They cannot rule out a change in host dispatch time.

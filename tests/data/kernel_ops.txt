@@ -12,9 +12,9 @@
 op | rows_place | Matrix product of one decode row | nin=input width, nout=output width, weights=matrix values
 op | rows_staged | Matrix product of exact (unquantized) weights, several rows | rows=input rows, nin=input width, nout=output width, outputs=outputs times rows
 op | prompt_tile | Matrix product of prompt rows | rows=input rows, nin=input width, nout=output width, cols=matrices in the call, weights=matrix values, outputs=outputs times rows
-op | repack | Rewriting a matrix when the model loads | rows=matrix rows, nin=matrix width
+op | repack | Rewriting weights when the model loads | rows=matrix rows, nin=matrix width, nout=rows per expert, cols=experts selected per token
 op | moe_route | MoE step: router scores and the shared expert's gate | rows=input rows, nin=input width, nout=experts
-op | moe_up | MoE step: the experts' gate and up products | rows=input rows, nin=input width, nout=feed-forward width
+op | moe_up | MoE step: the experts' gate and up products | rows=input rows, nin=input width, nout=feed-forward width, cols=experts picked per row
 op | moe_down | MoE step: the experts' down product and the weighted sum | rows=input rows, nin=feed-forward width, nout=output width, cols=experts picked a row
 op | moe_grouped | MoE step of several rows, grouped by expert | rows=input rows, nin=input width, nout=feed-forward width
 op | attention_tile | Prompt attention | nin=head width
@@ -62,7 +62,7 @@ op | rows_columns | Q8_0 matrix product of 2 to 16 decode rows, builds by the ro
 op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
 op | routed_tile | Expert product of prompt rows | rows=picked experts of all rows, nin=input width, nout=output width, cols=projections
 op | conv_rows | Q8_0 matrix product of one decode row whose result a ring convolution reads | cols=input rows
-op | routed_glu | Expert gate and up products of generated rows with their activation in one launch | nin=input width
+op | routed_glu | Expert gate and up products of generated rows with their activation in one launch | rows=picked experts, nin=input width, nout=combined output width, cols=projection pairs
 op | route_step | MoE router of generated rows, its norm included | rows=input rows, nout=experts, cols=experts picked a row
 op | route_rows | Expert routing of score rows | rows=score rows, nout=experts, cols=experts picked a row
 op | expert_slots | Experts streamed from the host: a step that looks its picks up in their slots |
@@ -78,11 +78,16 @@ pick | mat_tile | a 16-bit prompt tile on the matrix units with the generic tile
 pick | lt8_repack | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it
 pick | bf16_copy | keeps an exact BF16 copy beside F32 router weights
 pick | q8_tile_copy | keeps a 64-row-interleaved Q8_0 tile copy beside marked Q8_0 weights
+pick | expert_repack | packs resident expert weights in place when all readers are available
+pick | expert_rows | reads packed expert weights
 pick | route_bf16 | reads the router's exact BF16 copies
 pick | moe_route_j4 | one row over 256 experts without a row loop
 pick | moe_up_q8n | reads a row's 64 blocks in one load, two rows a wave
+pick | moe_up_q4_640 | ten Q4_K experts with 640 gate and up outputs
 pick | moe_down_rows1 | one lane group a row
 pick | moe_down_q8p16 | 16 lanes a picked expert
+pick | moe_down_q8_640 | four outputs a block with ten picks
+pick | moe_down_q51_640 | ten Q5_1 experts with 640 values a row
 pick | moe_grouped_q8 | reads each expert's weights once for all rows that picked it
 pick | attention_tile256_gfx906 | handwritten gfx906 assembly for 256-wide heads
 pick | hc_mix_q8 | one launch for the whole mix of one row
@@ -205,7 +210,7 @@ rule | q8_odd_blocks | an odd count of blocks, which the 8-bit builds take at --
 rule | mxfp4_quad_width | at least 16 blocks, a multiple of four, and at most 8192 values |
 rule | q8_tile_whole | whole groups of 128 rows and a width that is a multiple of 32 from 256 |
 flag | kInt8 | at --dtype int8 |
-flag | kTypedShared | a shared expert of the experts' own type |
+flag | kTypedShared | a shared expert using the routed low-bit kernels |
 flag | kInject | the mix has an inject matrix |
 flag | kFp4Keys | keys stored in 4-bit floats |
 flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |

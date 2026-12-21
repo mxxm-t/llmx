@@ -191,7 +191,7 @@ inline void VulkanBackend::dispatch(KernelId id, std::initializer_list<VkDescrip
     if (buffers.size() != k.buffers || extents.size() > buffers.size()) throw std::logic_error("vulkan: kernel binding count");
     const size_t build = size_t(id) * kVariants + size_t(variant);
     ++launched_[build];
-    if (const int at = rule_ ? gpu_plan::launches(*rule_row(rule_ - 1), build) : -1; at >= 0 && at < 8) ++row_launches_[rule_ - 1][at];
+    if (const int at = rule_ ? gpu_plan::launches(*rule_row(rule_ - 1), build) : -1; at >= 0 && at < gpu_plan::kLaunchSlots) ++row_launches_[rule_ - 1][at];
     check_push(id, k, push_bytes);
     for (const auto& b : buffers)
         if (!b.buffer) throw std::runtime_error("vulkan: dispatch over an empty allocation");

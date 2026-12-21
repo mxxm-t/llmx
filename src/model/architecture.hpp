@@ -166,6 +166,11 @@ struct LayerPlan {
     std::optional<Lookup> lookup;
     // An embedded drafter's stages, each a range [first, end) of its role ids, which a split places on any device beside the layers (Footprint::drafter_stages); its other roles run with the head.
     std::vector<std::pair<uint16_t, uint16_t>> stages;
+    // Whole expert stacks for the gate and up pair and the down product. Zero picks leaves their file rows.
+    struct ExpertStacks {
+        uint16_t gate = 0, up = 0, down = 0;
+        size_t experts = 0, picks = 0;
+    } expert_stacks;
 };
 
 // The most rows one verify pass feeds (spec::kVerifyRows), which a ring's headroom holds so a rewind by length can undo a verify (LayerPlan::headroom).

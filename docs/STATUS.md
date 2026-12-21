@@ -140,6 +140,39 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Resident expert layouts for Flash-Next on MI50 INT8 (2026-12-21)
+
+- **Goal.** Reuse the weights of experts selected by several inputs.
+  Keep each layer and MTP head the same size in memory.
+- **Done.** The loader offers each complete expert stack once. The GPU
+  backend packs Q8_0 gate, up and down stacks and Q4_K gate and up pairs
+  in place only when it has every reader. A dense tile copy cannot hide an
+  expert layout. The shared Q8_0 reader handles two rows per wave beside
+  the packed Q4_K reader. Q5_1 down weights stay in file order.
+  On the earlier build before the GPU source split, the MI50 plan exercised every
+  new kernel. The mixed step matched the generic path at 51 rows and
+  the base operations matched at 52. With host lookup, INT8 and a draft
+  limit of four, the two Q4_K_XL runs averaged 89.36 tokens/s against
+  82.05 on the parent. Q8_0 averaged 84.67 against 79.15. All runs
+  matched the 64 generated ids. See [measurements](DEVICE-TUNING.md)
+  for different draft counts, the layout control and host pressure.
+  On the first port to the split sources (12844811a), the MI50 plan
+  exercised all 28 entries and the tile checks passed. The Radeon VII
+  tile test reported 63 path failures and the plan stopped at an expert
+  cache lookup. Neither Windows check passed.
+  On the port to 14b008f5e, the MI50 plan exercised all 28 entries and
+  the tile checks passed. The same plan and all 28 entries passed on a
+  Radeon VII with the Windows HIP submission fix and the tile test that
+  checks which assembly modules the build includes. That Windows build
+  uses generic tiles. The assembly checks ran on Linux.
+- **Left.** Repeat host lookup timing with a layout control. Refresh the
+  speed matrix and run the HF and reference checks on the landing stack.
+- **Gotchas.** The packed Q4_K step stays fused to 63 rows and the packed Q8_0 step to 51, where file-order steps of each type stop too.
+  Generic mode, partial views, dense weights of the same
+  shape and incomplete builds must keep file order. A missing pick
+  must preserve the sign of a partial sum of zero. Only the packed
+  Q4_K rule fixes the shared input width at 2560 elements.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

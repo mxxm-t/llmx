@@ -99,8 +99,10 @@ STEP_ROUTES = ["llmx_moe_step_route" + s for s in ["", "_j4", "_j4_bf16", "_g", 
 KERNELS += STEP_ROUTES
 STOPPED += STEP_ROUTES
 STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
-# The builds a Q8_0 MoE decode runs, which the int16dot module, built for gfx906 alone, must hold.
-STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16", "llmx_moe_step_up_q8_0_g", "llmx_moe_step_up_q8_0_g2", "llmx_moe_step_down_q8_0_g"], "gfx906"
+# The gfx906 dot module must hold the Q8_0, Q4_K and Q5_1 MoE step kernels.
+STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16", "llmx_moe_step_up_q8_0_g", "llmx_moe_step_up_q8_0_g2",
+                          "llmx_moe_step_down_q8_0_g", "llmx_moe_step_down_q8_0_640", "llmx_moe_step_up_q4_k_640", "llmx_moe_step_down_q5_1_640",
+                          "llmx_exp80_up", "llmx_exp20_down", "llmx_q4pair_up"], "gfx906"
 # A step build's prefetch reads at most 448 lines of 64 bytes, so a longer build would leave its tail unread.
 STEP_CAP = 448 * 64
 # The lanes builds, each with the block width the host launches it at: kThreads by default, 512 for the fast paths' _wide builds --numerics relaxed takes.
@@ -1610,13 +1612,13 @@ def main():
                 bad += why is not None
             print("%s %s %s %d routed and %d dense tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), len(dense), bad))
             fails += bad + (not routed)
-            steps = sorted({(f[-1], f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and STEP.match(f[-1])})
+            steps = sorted({(f[-1], f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and (STEP.match(f[-1]) or f[-1] in STEP_GATE)})
             if steps:
                 steps_held[t] = steps_held.get(t, set()) | {k for k, _, _ in steps}
                 dis = subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout
                 bad = [(k, why) for k, why in ((k, step_finding(dis, k, int(a, 16), int(n, 0))) for k, a, n in steps) if why]
                 why = "%d wrong, first %s: %s" % (len(bad), bad[0][0], bad[0][1]) if bad else "code prefetch to the kernel's end"
-                print("%s %s %s %d llmx_moe_step up and down builds: %s" % ("FAIL" if bad else "PASS", name, t, len(steps), why))
+                print("%s %s %s %d MoE step up and down builds: %s" % ("FAIL" if bad else "PASS", name, t, len(steps), why))
                 fails += len(bad) > 0
             if t not in MIX_TARGETS:
                 continue

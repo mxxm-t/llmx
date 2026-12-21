@@ -14,7 +14,7 @@ constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo &&
 // Numbers that rows of several tables and the tests share: the most weights of a matrix Q4_K's in-place rows take, and the step route's box of one row of 256 experts 2048 wide.
 constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048;
 // What a weight's buffer holds beyond the file's rows, 0: lt8 records, or F32 rows with a BF16 copy beside them, which is no layout of its own.
-constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3;
+constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2, kCopyQ8T = 3, kLayoutExp80 = 4, kLayoutExp20 = 5, kLayoutQ4Pair = 6;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
 enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, moe_combine, hyper_entry, gate_mix, query_norm, normed_product, rope_kv, rope_kv_aux, conv_ring, group_sum, tile_mix, rows_pair, bf16_columns, moe_step, rows_push, rel_tile, attention_group, group_norm, stream_mix, stream_inject, route_rows, kOps };
@@ -38,13 +38,18 @@ enum class Pick : uint8_t {
     set_q8_tile,
     mat_tile,
     lt8_repack,
+    expert_repack,
+    expert_rows,
     bf16_copy,
     q8_tile_copy,
     route_bf16,
     moe_route_j4,
     moe_up_q8n,
+    moe_up_q4_640,
     moe_down_rows1,
     moe_down_q8p16,
+    moe_down_q8_640,
+    moe_down_q51_640,
     moe_grouped_q8,
     attention_tile256_gfx906,
     hc_mix_q8,
@@ -195,12 +200,14 @@ struct Call {
     uint32_t flags = 0;
     uint8_t layout = 0;
 };
+// Required kernels a row can launch. The next counter belongs to its optional build.
+constexpr int kLaunchSlots = 8;
 // One row: a pick, the types and flags it takes, the kernels (each id plus one, 0 for none) and backend properties it needs, spans of the call's numbers, tier, further rule, layout read and budget.
 // A row of the repack table holds a matrix a load marked, its rows the matrix's, and its layout is the one the load writes.
 struct Row {
     Pick pick;
     int types[3];
-    uint16_t need_kernels[8];
+    uint16_t need_kernels[9];   // all required kernels, including those launched by other rows
     uint16_t needs;
     uint32_t flags_mask, flags_want;
     Span rows, nin, nout, cols, weights, outputs;
@@ -208,14 +215,15 @@ struct Row {
     bool (*also)(const Call&) = nullptr;
     uint8_t layout = 0;
     Budget budget = Budget::twin;
-    uint8_t own = 8;   // the first `own` kernels are those the row launches under its choice; the rest it needs beside them
+    uint8_t own = kLaunchSlots;   // the first `own` kernels are those the row launches under its choice; the rest it needs beside them
     uint16_t built = 0;   // a kernel id plus one the row launches where the backend has it, which it does not need; 0 none
 };
-// The place of kernel id k among the kernels a row launches, 8 for `built`, or -1.
+static_assert(sizeof(Row::need_kernels) / sizeof(uint16_t) == kLaunchSlots + 1);
+// The place of kernel id k among the kernels a row launches, kLaunchSlots for `built`, or -1.
 constexpr int launches(const Row& r, size_t k) {
-    for (int i = 0; i < r.own && i < 8; ++i)
+    for (int i = 0; i < r.own && i < kLaunchSlots; ++i)
         if (r.need_kernels[i] && r.need_kernels[i] == k + 1) return i;
-    return r.built && r.built == k + 1 ? 8 : -1;
+    return r.built && r.built == k + 1 ? kLaunchSlots : -1;
 }
 // The row that took a call, by its place in the op's table; no row leaves the family, by choice.
 struct Choice {
@@ -270,17 +278,18 @@ constexpr Choice plan(const Row (&rows)[N], uint64_t live, const Call& c) {
 }
 // The first live row of the repack table holding a marked matrix, asked in the row's own layout, which the load then writes; no row keeps the file's rows.
 template <size_t N>
-constexpr Choice repack(const Row (&rows)[N], uint64_t live, Call c) {
+constexpr Choice repack(const Row (&rows)[N], uint64_t live, Call c, bool experts) {
+    // The expert count can also match a dense tile copy. Only a whole expert stack has the paired readers.
     for (size_t i = 0; i < N; ++i)
-        if ((live >> i & 1) && (c.layout = rows[i].layout, holds(rows[i], c))) return {rows[i].pick, (uint8_t)i};
+        if ((live >> i & 1) && (rows[i].pick == Pick::expert_repack) == experts && (c.layout = rows[i].layout, holds(rows[i], c))) return {rows[i].pick, (uint8_t)i};
     return {};
 }
-// A table is sound where its rows fit a rule id (kRuleRows), each row of the family's bits names no budget and each other row names its own.
+// A table is sound where its rows fit a rule id (kRuleRows) and the launch counters, each row of the family's bits names no budget and each other row names its own.
 template <size_t N>
 constexpr bool sound(const Row (&rows)[N]) {
     if (N > kRuleRows) return false;
     for (size_t i = 0; i < N; ++i)
-        if ((rows[i].tier == Tier::bits) != (rows[i].budget == Budget::twin)) return false;
+        if (rows[i].own > kLaunchSlots || (rows[i].tier == Tier::bits) != (rows[i].budget == Budget::twin)) return false;
     return true;
 }
 

@@ -61,10 +61,15 @@ inline ModelPlan plan_model(const ModelWeights& weights, bool drafter = false) {
         if (role.tensor && weights.tensors[*role.tensor].same) role.tensor = weights.tensors[*role.tensor].same;
     };
     for (Role& role : plan.pass) resolve(role);
-    for (LayerPlan& layer : plan.layers)
+    const auto resolve_layer = [&](LayerPlan& layer) {
+        const auto& pair = layer.expert_stacks;
+        if (pair.picks && (pair.gate >= plan.role_ids || pair.up >= plan.role_ids || pair.down >= plan.role_ids ||
+                           pair.gate == pair.up || pair.down == pair.gate || pair.down == pair.up))
+            throw std::logic_error("inference: invalid expert pair in layer plan");
         for (Role& role : layer.roles) resolve(role);
-    if (plan.drafter)
-        for (Role& role : plan.drafter->roles) resolve(role);
+    };
+    for (LayerPlan& layer : plan.layers) resolve_layer(layer);
+    if (plan.drafter) resolve_layer(*plan.drafter);
     return plan;
 }
 
@@ -2323,7 +2328,7 @@ private:
             size_t scale_count = 0;
         };
         std::map<std::pair<size_t, size_t>, std::vector<Kept>> kept;
-        // Each device's matrices marked for a repack, and those of them repacked (Role::repack), for the load's repack line.
+        // Each device's matrices offered for repacking, including expert pairs, and those accepted, for the load's repack line.
         std::map<size_t, std::pair<size_t, size_t>> repacked;
         struct RepackAsk {
             backend::WeightView op;
@@ -2410,11 +2415,29 @@ private:
             }
             return weight;
         };
+        // A resident layer and a single-stage drafter each own their expert stacks on one device.
+        const auto offer_stacks = [&](const LayerPlan::ExpertStacks& pair, const std::vector<Weight>& row, size_t d) {
+            if (!pair.picks || width_ != 1) return;
+            const Weight& gate = row[pair.gate];
+            const Weight& up = row[pair.up];
+            if (!gate.data || !up.data || gate.pitch || up.pitch || gate.first || up.first ||
+                gate.nin != up.nin || gate.nout != up.nout) return;
+            auto& count = repacked[d];
+            count.first += 2;
+            if (devices_[d]->b->repack_experts(gate.operand(), up.operand(), gate.nin, gate.nout, pair.experts, pair.picks))
+                count.second += 2;
+            const Weight& down = row[pair.down];
+            if (down.data && !down.first && !down.pitch && down.nin == gate.nout && down.nout == gate.nin) {
+                ++count.first;
+                count.second += devices_[d]->b->repack_experts(down.operand(), {}, down.nin, down.nout, pair.experts, pair.picks);
+            }
+        };
         pass_.assign(plan_.role_ids, Weight{});
         for (const Role& role : plan_.pass) pass_[role.id] = resolve(role, device_of(role.part, 0));
         if (plan_.drafter) {
             drafter_.assign(plan_.role_ids, Weight{});
             for (const Role& role : plan_.drafter->roles) drafter_[role.id] = resolve(role, drafter_device(role));
+            if (plan_.drafter->stages.empty()) offer_stacks(plan_.drafter->expert_stacks, drafter_, (size_t)place_.output_device);
         }
         const size_t n_layer = plan_.layers.size();
         home_.assign(n_layer, {});
@@ -2424,6 +2447,7 @@ private:
             std::vector<Weight>& row = home_[l];
             row.assign(plan_.role_ids, Weight{});
             for (const Role& role : layer.roles) row[role.id] = resolve(role, device_of(role.part, l));
+            if (stream_device_[l] < 0) offer_stacks(layer.expert_stacks, row, device_of(Part::ffn, l));
             if (stream_device_[l] < 0) continue;
             const size_t a = (size_t)stream_device_[l];
             stream_[l] = row;

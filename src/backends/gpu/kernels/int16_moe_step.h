@@ -90,10 +90,10 @@ __device__ inline void half_block_rows(RowAt row_at, const signed char* q, const
     }
 }
 
-template <int NS, int R>
+template <int NS, int R, unsigned Blocks = 0>
 __device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigned xr) {
     __shared__ float sv[64];
-    const unsigned sb = (unsigned)(a.snin / 32), sff = (unsigned)a.sc.nout[0], c0 = slice * 32;
+    const unsigned sb = Blocks ? Blocks : (unsigned)(a.snin / 32), sff = (unsigned)a.sc.nout[0], c0 = slice * 32;
     if (c0 >= sff) return;
     // Block row xr takes row xr of h; the rows' blocks run first and read the same weight rows, which the cache serves.
     {
@@ -204,8 +204,8 @@ static_assert(offsetof(MfDown, aq) == 184 && offsetof(MfDown, weights) == 208 &&
                   sizeof(MfDown) == 400,
               "host packs MfDown by these offsets");
 
-template <typename KT, int CN, typename QT>
-__device__ inline void down(const MfDown& a) {
+template <typename KT, int CN, typename QT, bool Sums = false>
+__device__ inline void down(const MfDown& a, int* xs = nullptr) {
     // KM and FFM are backend_core.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory, QB bytes a value.
     constexpr unsigned KM = 10, FFM = 640, RB = 8, QB = sizeof(QT);
     constexpr bool Q8 = __is_same(KT, rq::Q8_0);
@@ -230,7 +230,20 @@ __device__ inline void down(const MfDown& a) {
         const int4* gq = (const int4*)(a.aq + first * nin * QB);
         const float* gd = a.ad + first * nb;
         if (threadIdx.x < k) sid[threadIdx.x] = a.rc.ids[first + threadIdx.x], swt[threadIdx.x] = a.weights[first + threadIdx.x];
-        for (unsigned i = threadIdx.x; i < k * nin * QB / 16; i += 256) lq[i] = gq[i];
+        if constexpr (Sums) {
+            // One lane stages a block. All eight rows reuse its sum at the first half's index.
+            const unsigned i = threadIdx.x;
+            if (i < k * nb) {
+                const int4 q[2] = {gq[i * 2], gq[i * 2 + 1]};
+                lq[i * 2] = q[0], lq[i * 2 + 1] = q[1];
+                int sum = 0;
+#pragma unroll
+                for (int j = 0; j < 8; ++j) sum = word_dot(0x01010101, ((const int*)q)[j], sum, QT(0));
+                xs[i * 2] = sum;
+            }
+        } else {
+            for (unsigned i = threadIdx.x; i < k * nin * QB / 16; i += 256) lq[i] = gq[i];
+        }
         for (unsigned i = threadIdx.x; i < k * nb; i += 256) ld[i] = gd[i];
         // A shared act of the routed type after the k entries: the host holds (k + 1) * ff within the staging (fused_step).
         if (!Q8 && a.typed) {
@@ -269,7 +282,23 @@ __device__ inline void down(const MfDown& a) {
             const unsigned id = sid[j];
             if (id >= a.rc.n_expert) continue;
             const unsigned char* w = a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)(o0 + rr) * row_bytes;
-            const float s = lane_row<KT, CN, QT>(w, units, rcl, p, lq + j * (nin * QB / 16), ld + j * nb);
+            float s;
+            if constexpr (Sums) {
+                // The same two chains as lane_row. Each lane loads two blocks, clamping the last address and keeping only the four live terms of the second chain.
+                using Lane = Q51Block<true>;
+                const unsigned tail = p < 4 ? p + 16 : 19;
+                Lane one, two;
+                one.load(w + p * KT::bytes, 0);
+                two.load(w + tail * KT::bytes, 0);
+                const int4* x = lq + j * 40;
+                const float* scale = ld + j * 20;
+                float lo = 0.0f, hi = 0.0f, unused = 0.0f;
+                lane_unit<KT, QT, Lane, true>(one, p, 0, x, scale, lo, unused, xs + j * 40);
+                lane_unit<KT, QT, Lane, true>(two, tail, 0, x, scale, hi, unused, xs + j * 40);
+                s = wave_sum(lo + (p < 4 ? hi : 0.0f), 8);
+            } else {
+                s = lane_row<KT, CN, QT>(w, units, rcl, p, lq + j * (nin * QB / 16), ld + j * nb);
+            }
             if (p == 0) part[rr * KM + j] = s;
         }
     }
@@ -605,6 +634,264 @@ extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(Mf
 }
 GPU_CODE_STOP(llmx_moe_step_down_q8_0_p16_stop)
 
+// Four outputs per block for ten picks and the shared expert.
+// Each wave folds 40 half blocks per row in the original order.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_640(MfDown a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_640_stop);
+    constexpr unsigned K = 10, R = 4, NB = 20;
+    __shared__ float part[K + 1][R], weights[K];
+    const unsigned xr = blockIdx.x, t = threadIdx.x, p = t % 16, rr = t % 64 / 16, start = blockIdx.y * R;
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * K;
+    const float y0 = t < R ? a.y0[xr * a.y0s + start + t] : 0.0f;
+    // A missing first pick starts at +0. Adding -0 for any later miss preserves either sign of an exact zero in the running sum.
+    if (t < K) weights[t] = a.rc.ids[first + t] < a.rc.n_expert ? a.weights[first + t] : (t ? -0.0f : 0.0f);
+#pragma unroll
+    for (unsigned base = 0; base <= K; base += 4) {
+        const unsigned j = t / 64 + base;
+        if (j > K) continue;
+        const bool shared = j == K;
+        const unsigned long long e = shared ? xr : first + j;
+        const unsigned id = shared ? 0u : a.rc.ids[e];
+        if (!shared && id >= a.rc.n_expert) {
+            if (!p) part[j][rr] = 0.0f;
+            continue;
+        }
+        const unsigned char* w = shared ? a.sc.w[0] : a.rc.c.w[0] + id * a.rc.stride[0];
+        const unsigned* row = (const unsigned*)(w + (start + rr) * NB * kQ8);
+        const int4* x = (const int4*)(shared ? a.sq : a.aq) + e * (2 * NB);
+        const float* scale = (shared ? a.sdx : a.ad) + e * NB;
+        float v = 0.0f;
+#pragma unroll
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned h = p + (i == 0 ? 0 : i == 1 ? 32 : 16);
+            if (h >= 40) continue;
+            const unsigned b = h / 2;
+            const float dot = half_word_dot(half_words(row, b, h & 1), x[h], scale[b], b, h & 1);
+            v = i ? v + dot : dot;
+        }
+        const float sum = wave_sum(v + 0.0f, 8);
+        if (!p) part[j][rr] = sum;
+    }
+    __syncthreads();
+    if (t < R) {
+        float s = 0.0f;
+#pragma unroll
+        for (unsigned j = 0; j < K; ++j) {
+            const float product = weights[j] * part[j][t];
+            s = j == 0 ? product : s + product;
+        }
+        a.y[xr * a.sc.nout[0] + start + t] = (y0 + s) + part[K][t];
+    }
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_down_q8_0_640_stop)
+
+// Keep the file reader's half-block order. Weight each routed sum before the barrier.
+extern "C" __global__ void __launch_bounds__(256) llmx_exp20_down(MfDown a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_exp20_down_stop);
+    constexpr unsigned K = 10, R = 4, NB = 20;
+    __shared__ float part[K + 1][R];
+    const unsigned xr = blockIdx.x, t = threadIdx.x, p = t % 16, rr = t % 64 / 16, start = blockIdx.y * R;
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * K;
+    const float y0 = t < R ? a.y0[xr * a.y0s + start + t] : 0.0f;
+#pragma unroll
+    for (unsigned base = 0; base < K; base += 4) {
+        const unsigned j = t / 64 + base;
+        if (j >= K) continue;
+        const unsigned long long e = first + j;
+        const unsigned id = a.rc.ids[e];
+        if (id >= a.rc.n_expert) {
+            // A later missing product must preserve the sign of a zero sum.
+            if (!p) part[j][rr] = j ? -0.0f : 0.0f;
+            continue;
+        }
+        const float weight = a.weights[e];
+        const unsigned char* w = a.rc.c.w[0] + id * a.rc.stride[0];
+        const int4* x = (const int4*)a.aq + e * (2 * NB);
+        const float* scale = a.ad + e * NB;
+        float v = 0.0f;
+#pragma unroll
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned h = p + (i == 0 ? 0 : i == 1 ? 32 : 16);
+            if (h >= 40) continue;
+            const unsigned b = h / 2;
+            const HalfWords z = p20_load_half((const unsigned*)w, start + rr, b, h & 1);
+            const float dot = p80_half_dot(z, x[h], scale[b], 0.0f);
+            v = i ? v + dot : dot;
+        }
+        const float sum = wave_sum(v + 0.0f, 8);
+        if (!p) part[j][rr] = weight * sum;
+    }
+    // Wave two has only two routed products and reads the shared expert in file order.
+    if (t / 64 == 2) {
+        const unsigned char* w = a.sc.w[0];
+        const int4* x = (const int4*)a.sq + xr * (2 * NB);
+        const float* scale = a.sdx + xr * NB;
+        float v = 0.0f;
+#pragma unroll
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned h = p + (i == 0 ? 0 : i == 1 ? 32 : 16);
+            if (h >= 40) continue;
+            const unsigned b = h / 2;
+            const unsigned* row = (const unsigned*)(w + (start + rr) * NB * kQ8);
+            const float dot = half_word_dot(half_words(row, b, h & 1), x[h], scale[b], b, h & 1);
+            v = i ? v + dot : dot;
+        }
+        const float sum = wave_sum(v + 0.0f, 8);
+        if (!p) part[K][rr] = sum;
+    }
+    __syncthreads();
+    if (t < R) {
+        float s = 0.0f;
+#pragma unroll
+        for (unsigned j = 0; j < K; ++j) {
+            const float product = part[j][t];
+            s = j == 0 ? product : s + product;
+        }
+        a.y[xr * a.sc.nout[0] + start + t] = (y0 + s) + part[K][t];
+    }
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_exp20_down_stop)
+
+// The same two chains per lane as llmx_moe_step_down_q5_1_c2 with a Q8_0 shared expert.
+// Fixed bounds let the compiler fold the address arithmetic and unroll the ten picks.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q5_1_640(MfDown a LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_down_q5_1_640_stop);
+    a.k = 10;
+    a.nin = a.snin = 640;
+    a.typed = 0;
+    a.rc.c.cluster = 32;
+    a.rc.first = 0;
+    a.rc.stride[0] = 2560 * (640 / 32) * 24;
+    a.sc.nout[0] = 2560;
+    __shared__ int sums[10 * 640 / 16];
+    down<rq::Q5_1, 2, signed char, true>(a, sums);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_down_q5_1_640_stop)
+
+// Ten Q4_K blocks per row. The same 32 chains as the gfx906 two-chain step, with the input sums staged once and both output rows stored by adjacent lanes.
+template <bool Pair> __device__ __forceinline__ void q4_k_step_up(const MfGateUpS& as, unsigned pf) {
+    const unsigned y = blockIdx.x;
+    if (y < as.s.rows) {
+        if constexpr (Pair) shared_gate_up<2, 2, 2560 / 32>(as.s, blockIdx.y, y);
+        else shared_gate_up<2, 1>(as.s, blockIdx.y, y);
+        return;
+    }
+    const MfGateUp& a = as.g;
+    const unsigned e = y - as.s.rows, id = a.rc.ids[e];
+    if (id >= a.rc.n_expert) return;
+    const unsigned x = e / 10, c0 = blockIdx.y * 32, tid = threadIdx.x, p = Pair ? (tid / 4) % 16 : tid % 32, t = p % 8;
+    __shared__ int4 q[160];
+    __shared__ int4 fields[Pair ? 80 : 40];
+    __shared__ float dx[Pair ? 1 : 80], v[64];
+    int* xs = (int*)fields;
+    if (tid < 160) {
+        const int4 l = ((const int4*)a.q)[x * 160 + tid];
+        // Pair the same half of consecutive 32-value blocks, in the order the lane consumes them.
+        const unsigned slot = Pair ? (tid & ~3u) + 2 * (tid & 1) + ((tid >> 1) & 1) : tid;
+        q[slot] = l;
+        int sum = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) sum = word_dot(0x01010101, ((const int*)&l)[i], sum, (signed char)0);
+        xs[Pair ? 4 * (slot / 2) + slot % 2 : slot] = sum;
+    }
+    if (tid < 80) {
+        if constexpr (Pair) {
+            const float2 scales = ((const float2*)a.dx)[x * 40 + tid / 2];
+            fields[tid].z = __float_as_int(scales.x);
+            fields[tid].w = __float_as_int(scales.y);
+        } else dx[tid] = a.dx[x * 80 + tid];
+    }
+    __syncthreads();
+    const unsigned char* gate = a.rc.c.w[0] + id * a.rc.stride[0];
+    const unsigned char* up = a.rc.c.w[1] + id * a.rc.stride[1];
+#pragma unroll 1
+    for (unsigned first = 0; first < 64; first += Pair ? 16 : 8) {
+        const unsigned lr = first + (Pair ? tid / 64 * 4 + tid % 4 : tid / 32), row = c0 + lr % 32;
+        const unsigned char* w = first < 32 ? gate : up;
+        float sum = 0, unused = 0;
+        if constexpr (Pair) {
+            // Fold the first exchange of the file reader's 32 chains in registers.
+            // Keep at most two units live across an issue group on gfx906.
+            float other = 0;
+#pragma unroll
+            for (unsigned j = 0; j < 5; ++j) {
+                const unsigned u = p + j * 16;
+                K4T8Lane b;
+                b.file_pair<4>(w + 16 * (row / 4 * 360 + u / 8 * 36 + row % 4), t);
+                lane_unit<rq::Q4_K, signed char, K4T8Lane, true, true>(b, u, t, q, nullptr, j % 2 ? other : sum, unused, xs);
+                if (j % 2) schedule_barrier();
+            }
+            sum += other;
+#pragma unroll
+            for (int m = 8; m; m >>= 1) sum += lane_xor(sum, 4 * m);
+        } else {
+#pragma unroll
+            for (unsigned j = 0; j < 3; ++j) {
+                const unsigned u = p + j * 32;
+                if (u >= 80) continue;
+                K4T8Lane b;
+                b.file_pair(w + 144 * (row * 10 + u / 8), t);
+                lane_unit<rq::Q4_K, signed char, K4T8Lane, true>(b, u, t, q, dx, sum, unused, xs);
+            }
+#pragma unroll
+            for (int m = 16; m; m >>= 1) sum += lane_xor(sum, m);
+        }
+        if (!p) v[lr] = sum;
+    }
+    __syncthreads();
+    if (tid < 32) {
+        const unsigned i = e * 640 + c0 + tid;
+        const float g = v[tid], u = v[tid + 32], o = g / (1.0f + expf(-g)) * u;
+        a.rc.c.y[0][i] = g;
+        a.rc.c.y[1][i] = u;
+        a.act[i] = o;
+        (void)twin_value<signed char, TwinMax<signed char>::value>(o, twin_amax(o), a.aq + i, a.ad + i / 32, (int)tid);
+    }
+    if constexpr (!Pair) code_keep(pf);
+}
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q4_k_640(MfGateUpS as LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_moe_step_up_q4_k_640_stop);
+    q4_k_step_up<false>(as, pf);
+}
+GPU_CODE_STOP(llmx_moe_step_up_q4_k_640_stop)
+
+extern "C" __global__ void __launch_bounds__(256) llmx_q4pair_up(MfGateUpS as LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_q4pair_up_stop);
+    q4_k_step_up<true>(as, pf);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_q4pair_up_stop)
+
+// Read four whole rows before overwriting any of their 16-byte words.
+extern "C" __global__ void llmx_q4pair_pack(uint4* w) {
+    const unsigned i = threadIdx.x, j = i + kThreads;
+    uint4* p = w + 360 * blockIdx.x;
+    const uint4 a = p[i], b = j < 360 ? p[j] : uint4{};
+    __syncthreads();
+    p[4 * (i % 90) + i / 90] = a;
+    if (j < 360) p[4 * (j % 90) + j / 90] = b;
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4pair_tile(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    const unsigned pf = LLMX_TILE_FETCH(llmx_q4pair_tile_stop);
+    k_tile<rq::Q4_K, signed char, true, kTileRows, 4, Q4PairRaw>(c, q, dx, g);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_q4pair_tile_stop)
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4pair_mid(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    k_tile<rq::Q4_K, signed char, true, kMidRows, 4, Q4PairRaw>(c, q, dx, g);
+}
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_q4pair_stream(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::Q4_K, 0, kNarrowRows, 0, true>(c, g, q, dx);
+}
+LLMX_ROUTED(llmx_q4pair_row, signed char, k_rows<rq::Q4_K, 1, signed char, 2, 1, Cols, Q4PairLane>)
+LLMX_GROUPED(llmx_q4pair_g2, signed char, 2, k_rows<rq::Q4_K, 2, signed char, 2, 2, EntryCols<2>, Q4PairLane>)
+LLMX_GROUPED(llmx_q4pair_g4, signed char, 4, k_rows<rq::Q4_K, 4, signed char, 2, 4, EntryCols<4>, Q4PairLane>)
+LLMX_GROUPED(llmx_q4pair_g8, signed char, 8, k_rows<rq::Q4_K, 8, signed char, 2, G8Step<rq::Q4_K>::n, EntryCols<8>, Q4PairLane>)
+
+
 // Pack 4 floats of a 32-value block across 8 lanes into int8 codes and scale, exact to twin_value<signed char, 127> (docs/src/backends-gpu.md).
 __device__ __forceinline__ unsigned twin_pack4_i8(const float4 o, float* d_dst, int lane32) {
     float am = fmaxf(fmaxf(fabsf(o.x), fabsf(o.y)), fmaxf(fabsf(o.z), fabsf(o.w)));
@@ -668,6 +955,175 @@ struct MfUpG {
 static_assert(offsetof(MfUpG, g_stride) == 120 && offsetof(MfUpG, u_stride) == 128 && offsetof(MfUpG, ff) == 136 && offsetof(MfUpG, k) == 140 && sizeof(MfUpG) == 144,
               "host packs MfUpG by these offsets");
 
+
+
+extern "C" __global__ void __launch_bounds__(256) llmx_exp20_pack(uint4* weights) {
+    constexpr unsigned V = 32 * 680 / 16;
+    __shared__ uint4 block[V];
+    uint4* out = weights + blockIdx.x * V;
+    const unsigned tid = threadIdx.x;
+    for (unsigned i = tid; i < V; i += 256) block[i] = out[i];
+    __syncthreads();
+    const unsigned short* words = (const unsigned short*)block;
+    for (unsigned i = tid; i < 1280; i += 256) {
+        const unsigned row = (i / 160) * 4 + i % 32 / 8;
+        const unsigned half_id = i % 160 / 32 * 8 + i % 8;
+        const unsigned k = row * 20 + half_id / 2;
+        const unsigned short* q = words + k * 17 + 1 + (half_id & 1) * 8;
+        uint4 v;
+        v.x = q[0] | (unsigned(q[1]) << 16);
+        v.y = q[2] | (unsigned(q[3]) << 16);
+        v.z = q[4] | (unsigned(q[5]) << 16);
+        v.w = q[6] | (unsigned(q[7]) << 16);
+        out[i] = v;
+        if (!(i & 1)) ((unsigned short*)(out + 1280))[i / 2] = words[k * 17];
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_exp20_row(RoutedCall rc, const signed char* q, const float* dx, unsigned long long LLMX_SEEN) {
+    RowCall c;
+    unsigned long long col;
+    if (!routed_entry(rc, c, col, blockIdx.y)) return;
+    q8_0_rows_half<1, 1, 1, Cols, 20>(c, q + col * 640, dx + col * 20, 640, 1, 0);
+}
+LLMX_GROUPED_SHAPE(llmx_exp20_g2, signed char, 2, 640, 1, q8_0_rows_half<2, 2, 2, EntryCols<2>, 20>)
+LLMX_GROUPED_SHAPE(llmx_exp20_g4, signed char, 4, 640, 1, q8_0_rows_half<4, 2, 4, EntryCols<4>, 20>)
+LLMX_GROUPED_SHAPE(llmx_exp20_g8, signed char, 8, 640, 1, q8_0_rows_half<8, 2, 4, EntryCols<8>, 20>)
+
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_exp20_stream(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::Q8_0, 0, kNarrowRows, 20>(c, g, q, dx);
+}
+extern "C" __global__ void LLMX_WAVES_BOUNDS(kThreads, 3) llmx_exp20_tile(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    q8_0_tile<signed char, 4, true, kTileRows, 1, false, 20>(c, q, dx, g);
+}
+
+extern "C" __global__ void __launch_bounds__(256) llmx_exp80_pack(uint4* weights) {
+    // All reads finish before the row is replaced. Eight halfwords per thread.
+    __shared__ uint4 buf[170];
+    uint4* row = weights + 170ull * blockIdx.x;
+    const unsigned v = threadIdx.x;
+    if (v < 170) buf[v] = row[v];
+    __syncthreads();
+    if (v >= 170) return;
+    const unsigned short* data = (const unsigned short*)buf;
+    uint4 out;
+    if (v < 160) {
+        __builtin_memcpy(&out, data + v * 8 + (v >> 1) + 1, 16);
+    } else {
+        unsigned short scales[8];
+#pragma unroll
+        for (unsigned k = 0; k < 8; ++k) scales[k] = data[17 * ((v - 160) * 8 + k)];
+        __builtin_memcpy(&out, scales, 16);
+    }
+    row[v] = out;
+}
+extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_exp80_stream(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    routed_stream<rq::Q8_0, 0, kNarrowRows, 80>(c, g, q, dx);
+}
+extern "C" __global__ void LLMX_WAVES_BOUNDS(kThreads, 3) llmx_exp80_tile(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx LLMX_SEEN) {
+    q8_0_tile<signed char, 4, true, kTileRows, 1, false, 80>(c, q, dx, g);
+}
+extern "C" __global__ void LLMX_WAVES_BOUNDS(64 * kGluWaves, 3) llmx_exp80_glu(RoutedCall rc, const signed char* q, const float* dx, unsigned long long, float* act,
+                                                                                 signed char* aq, float* ad, void* sums, float limit, int form, float up_limit LLMX_SEEN) {
+    q8_0_walk_glu<3, signed char, true>(rc, q, dx, 2560, act, aq, ad, sums, limit, form, up_limit);
+}
+LLMX_GROUPED(llmx_exp80_g2, signed char, 2, q8_0_rows_half<2, 2, 2, EntryCols<2>, 80>)
+LLMX_GROUPED(llmx_exp80_g4, signed char, 4, q8_0_rows_half<4, 2, 4, EntryCols<4>, 80>)
+// The pair requires 2560 inputs and ten picks. Hold two output rows for each group of two input columns.
+LLMX_GROUPED_SHAPE(llmx_exp80_g8, signed char, 8, 2560, 10, q8_0_rows_half<8, 2, 2, EntryCols<8>, 80>)
+// One block computes 32 gate and up outputs. The first occurrence of an expert in a group reads its weights for every input that picked it.
+template <bool shared>
+__device__ __forceinline__ void exp80_gate(MfGateUpS as) {
+    constexpr unsigned picks = 10, group = 5, width = 640, blocks = 80;
+    constexpr unsigned tile = 32, row_bytes = blocks * 34;
+    const unsigned linear = blockIdx.x + gridDim.x * blockIdx.y;
+    const unsigned y = linear / (width / tile), first = (linear % (width / tile)) * tile;
+    const auto& a = as.g;
+    const unsigned rows = as.s.rows, tid = threadIdx.x & 63, lane = tid & 31, half_wave = threadIdx.x >> 5;
+    const unsigned entry = shared ? y : y - rows;
+    const unsigned id = shared ? 0 : a.rc.ids[entry];
+    if (!shared && id >= a.rc.n_expert) return;
+
+    // Five complete top-10 lists fit in a ballot. Each list has distinct picks, so at most five six-bit positions need to be kept.
+    constexpr unsigned span = picks * group;
+    const unsigned start = shared ? (y / group) * group : (entry / span) * span;
+    if (shared && y != start) return;
+    const unsigned size = shared && rows - start < group ? rows - start : group;
+    const unsigned long long matches = shared ? (1ull << size) - 1ull :
+        __ballot(tid < span && start + tid < picks * rows && a.rc.ids[start + tid] == id);
+    if (!shared && (!matches || start + unsigned(__ffsll(matches) - 1) != entry)) return;
+    const unsigned* gate = (const unsigned*)((shared ? as.s.sc.w[0] : a.rc.c.w[0] + id * a.rc.stride[0]) + first * row_bytes);
+    const unsigned* up = (const unsigned*)((shared ? as.s.sc.w[1] : a.rc.c.w[1] + id * a.rc.stride[1]) + first * row_bytes);
+    float* og = shared ? as.s.sc.y[0] : a.rc.c.y[0];
+    float* ou = shared ? as.s.sc.y[1] : a.rc.c.y[1];
+    const signed char* q = shared ? as.s.sq : a.q;
+    const float* d = shared ? as.s.sdx : a.dx;
+    __shared__ float st[group][2 * tile];
+    unsigned slots = 0, n = 0;
+    for (unsigned long long mask = matches; mask; mask &= mask - 1) {
+        const unsigned e = __ffsll(mask) - 1;
+        slots |= e << (6 * n++);
+    }
+    // Each half-wave covers two rows. Its 16 lane pairs read all 80 blocks in five steps.
+    constexpr unsigned R = 2, steps = blocks / 16;
+    const unsigned b = lane >> 1, h = lane & 1;
+#pragma unroll 1
+    for (unsigned it = 0; it < 2 * tile / (8 * R); ++it) {
+        const unsigned rb = (it * 8 + (half_wave & ~1u)) * R + (half_wave & 1u);
+        Q8Half w[R][steps];
+#pragma unroll
+        for (unsigned j = 0; j < R; ++j) {
+            const unsigned* row = (rb < tile ? gate : up) + (rb % tile + 2 * j) * (row_bytes / 4);
+#pragma unroll
+            for (unsigned k = 0; k < steps; ++k) {
+                const unsigned blk = b + 16 * k;
+                if constexpr (shared) w[j][k] = q8_unpack_half(half_words(row, blk, h), blk, h);
+                else {
+                    w[j][k].q = ((const int4*)row)[2 * blk + h];
+                    w[j][k].d = __half2float(((const __half*)(row + blocks * 8))[blk]);
+                }
+            }
+        }
+        for (unsigned ci = 0; ci < n; ++ci) {
+            const unsigned item = start + ((slots >> (6 * ci)) & 63u);
+            const unsigned t = (shared ? item : item / picks) * blocks;
+            float acc[R][2] = {};
+#pragma unroll
+            for (unsigned k = 0; k < steps; ++k) {
+                const unsigned blk = b + k * 16;
+                const int4 x = ((const int4*)q)[2 * (t + blk) + h];
+                const float dx = d[t + blk];
+#pragma unroll
+                for (unsigned j = 0; j < R; ++j) acc[j][k & 1] = q8_half_dot_fma<signed char>(w[j][k], x, dx, acc[j][k & 1]);
+            }
+#pragma unroll
+            for (unsigned j = 0; j < R; ++j) {
+                const float v = wave_sum(acc[j][0] + acc[j][1], 16);
+                if (!lane) {
+                    (rb < tile ? og : ou)[item * width + first + rb % tile + 2 * j] = v;
+                    st[ci][rb + 2 * j] = v;
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (threadIdx.x >= tile * n) return;
+    const unsigned ci = threadIdx.x >> 5, i = threadIdx.x & 31;
+    const float g = st[ci][i], u = st[ci][tile + i];
+    const unsigned e = start + ((slots >> (6 * ci)) & 63u), idx = e * width + first + i;
+    float v = g / (1.0f + expf(-g)) * u;
+    if (shared) v *= 1.0f / (1.0f + expf(-as.s.rg[e]));
+    (shared ? as.s.sact : a.act)[idx] = v;
+    (void)twin_value<signed char, 127>(v, twin_amax(v), (shared ? as.s.stq : a.aq) + idx, (shared ? as.s.std_ : a.ad) + idx / 32, (int)i);
+}
+
+extern "C" __global__ void __launch_bounds__(256) llmx_exp80_up(MfGateUpS as LLMX_SEEN) {
+    LLMX_STEP_CODE(llmx_exp80_up_stop);
+    if (blockIdx.x + gridDim.x * blockIdx.y < 20 * as.s.rows) exp80_gate<true>(as);
+    else exp80_gate<false>(as);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_exp80_up_stop)
 
 // Expert-grouped Q8_0 gate+up+SiLU with R_BLK output channels per block (8 for decode/small batch -> 4x finer CU fill; 32 for prefill -> max input reuse).
 // Twin quantization of act/sact is performed on the fly inside llmx_moe_step_down_q8_0_g, removing 32-channel coupling and epilogue barriers here.

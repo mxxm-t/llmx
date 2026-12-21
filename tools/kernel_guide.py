@@ -54,6 +54,8 @@ class Guide:
         """One row's box in words."""
         _, labels = self.words("op", row["op"])
         labels = dict(re.findall(r"(\w+)=([^,]+)", labels))
+        if row["pick"] == "expert_repack":
+            labels["rows"] = "experts per stack"
         types = [re.sub(r"^.*GGML_TYPE_", "", {"kQ8T": "Q8_0", "kQ4KT": "Q4_K", "kQ6KT": "Q6_K", "kF32T": "F32", "kMXFP4T": "MXFP4"}.get(t, t)) for t in row["types"] if t != "kAnyT"]
         parts = ["%s weights" % " and ".join(sorted(set(types), key=types.index))] if types else []
         want = re.findall(r"k[A-Z]\w*", row["flags"])
@@ -64,7 +66,12 @@ class Guide:
         if row["also"]:
             parts.append(self.words("rule", row["also"])[0])
         if row["op"] != "repack" and row["layout"] != "0":
-            parts.append({"kLayoutLt8": "weights in the lt8 layout", "kCopyBF16": "the weights have a BF16 copy", "kCopyQ8T": "the weights have a Q8_0 tile copy"}[row["layout"]])
+            parts.append({"kLayoutLt8": "weights in the lt8 layout",
+                          "kLayoutExp80": "paired experts in the exp80 layout",
+                          "kLayoutExp20": "expert down weights in the exp20 layout",
+                          "kLayoutQ4Pair": "paired experts in the four-row Q4_K layout",
+                          "kCopyBF16": "the weights have a BF16 copy",
+                          "kCopyQ8T": "the weights have a Q8_0 tile copy"}[row["layout"]])
         return ", ".join(p for p in parts if p)
 
     def cards(self, names):

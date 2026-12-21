@@ -99,13 +99,16 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q4_k_tile16_mma` | a 16-bit prompt tile on the matrix units with the generic tile's bits: Q4_K and Q8_0 on gfx1200 and gfx1201, Q8_0, Q4_K and Q6_K as byte planes on CUDA | Q4_K weights, not at --dtype int8 | exact | NVIDIA from sm_80 |
 | `llmx_q6_k_tile16_mma` | a 16-bit prompt tile on the matrix units with the generic tile's bits: Q4_K and Q8_0 on gfx1200 and gfx1201, Q8_0, Q4_K and Q6_K as byte planes on CUDA | Q6_K weights, not at --dtype int8 | exact | NVIDIA from sm_80 |
 
-### Rewriting a matrix when the model loads (`repack`)
+### Rewriting weights when the model loads (`repack`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q4_k_tile8_pack`<br>`llmx_q4_k_tile8_rows`<br>`llmx_q4_kt_tile8`<br>`llmx_q4_kt_rows8_2`<br>`llmx_q4_kt_rows8_4`<br>`llmx_q4_kt_rows8_8`<br>`llmx_q4_kt_rows8_16`<br>`llmx_q4_kt_rows8_1` | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it | Q4_K weights, at --dtype int8, whole groups of 8 rows and a width that is a multiple of 1024 | exact | gfx906 |
 | `llmx_pack_bf16_exact` | keeps an exact BF16 copy beside F32 router weights | F32 weights, at --dtype int8, matrix width 2048, a router of 256 experts or a one-row gate | exact | gfx906 |
 | `llmx_pack_q8_0_tile8`<br>`llmx_q8_0_tile8_gfx906` | keeps a 64-row-interleaved Q8_0 tile copy beside marked Q8_0 weights | Q8_0 weights, at --dtype int8, matrix rows from 128, matrix width from 256, whole groups of 128 rows and a width that is a multiple of 32 from 256 | exact | gfx906 |
+| `llmx_exp80_pack`<br>`llmx_exp80_stream`<br>`llmx_exp80_tile`<br>`llmx_exp80_glu`<br>`llmx_exp80_g2`<br>`llmx_exp80_g4`<br>`llmx_exp80_g8`<br>`llmx_exp80_up` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
+| `llmx_exp20_pack`<br>`llmx_exp20_row`<br>`llmx_exp20_g2`<br>`llmx_exp20_g4`<br>`llmx_exp20_g8`<br>`llmx_exp20_stream`<br>`llmx_exp20_tile`<br>`llmx_exp20_down` | packs resident expert weights in place when all readers are available | Q8_0 weights, at --dtype int8, experts per stack 512, matrix width 640, rows per expert 2560, experts selected per token 10 | exact | gfx906 |
+| `llmx_q4pair_pack`<br>`llmx_q4pair_stream`<br>`llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_row`<br>`llmx_q4pair_g2`<br>`llmx_q4pair_g4`<br>`llmx_q4pair_g8`<br>`llmx_q4pair_up` | packs resident expert weights in place when all readers are available | Q4_K weights, at --dtype int8, experts per stack 512, matrix width 2560, rows per expert 640, experts selected per token 10 | exact | gfx906 |
 
 ### MoE step: router scores and the shared expert's gate (`moe_route`)
 
@@ -119,14 +122,20 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_moe_step_up_q8_0_n` | reads a row's 64 blocks in one load, two rows a wave | Q8_0 weights, at --dtype int8, input width 2048 | exact | gfx906 |
+| `llmx_exp80_up` | reads packed expert weights | Q8_0 weights, at --dtype int8, input rows 1 to 51, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the exp80 layout | exact | gfx906 |
+| `llmx_moe_step_up_q4_k_640` | ten Q4_K experts with 640 gate and up outputs | Q4_K and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, input width 2560, feed-forward width 640, experts picked per row 10 | exact | gfx906 |
+| `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input rows 1 to 63, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
 
 ### MoE step: the experts' down product and the weighted sum (`moe_down`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_moe_step_down1_q4_k` | one lane group a row | Q4_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
-| `llmx_moe_step_down1_q6_k` | one lane group a row | Q6_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
-| `llmx_moe_step_down_q8_0_p16` | 16 lanes a picked expert | Q8_0 weights, at --dtype int8, not a shared expert of the experts' own type, feed-forward width up to 256, experts picked a row up to 8 | exact | gfx906 |
+| `llmx_moe_step_down1_q4_k` | one lane group a row | Q4_K weights, at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
+| `llmx_moe_step_down1_q6_k` | one lane group a row | Q6_K weights, at --dtype int8, a shared expert using the routed low-bit kernels, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
+| `llmx_moe_step_down_q8_0_p16` | 16 lanes a picked expert | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width up to 256, experts picked a row up to 8 | exact | gfx906 |
+| `llmx_moe_step_down_q8_0_640` | four outputs a block with ten picks | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10 | exact | gfx906 |
+| `llmx_exp20_down` | four outputs a block with ten picks | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10, expert down weights in the exp20 layout | exact | gfx906 |
+| `llmx_moe_step_down_q5_1_640` | ten Q5_1 experts with 640 values a row | Q5_1 and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
 
@@ -217,6 +226,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_routed16_walk2_add_conv`<br>`llmx_q8_0_routed16_walk3_add_conv`<br>`llmx_q8_0_routed16_walk5_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
 | `llmx_q8_0_routed_half8_walk_add_conv` | the adding walk also runs the ring convolution in its store | Q8_0 weights, at --dtype int8, adding the entries' weighted sum in the launch, a sum a ring convolution reads in its store, input width 64 to 1024, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
 | `llmx_q8_0_routed16_pair` | four gate or up rows share a pair of expert entries | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 2048, output width 512, projections 2 | exact | gfx906 |
+| `llmx_exp80_g2`<br>`llmx_exp80_g4`<br>`llmx_exp80_g8` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the exp80 layout | exact | gfx906 |
+| `llmx_exp20_row`<br>`llmx_exp20_g2`<br>`llmx_exp20_g4`<br>`llmx_exp20_g8` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
+| `llmx_q4pair_row`<br>`llmx_q4pair_g2`<br>`llmx_q4pair_g4`<br>`llmx_q4pair_g8` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
 
 ### Scoring key groups for indexed attention's pick (`kv_scores`)
 
@@ -294,6 +306,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q4_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+| `llmx_exp80_tile`<br>`llmx_exp80_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the exp80 layout | exact | gfx906 |
+| `llmx_exp20_tile`<br>`llmx_exp20_stream` | reads packed expert weights | Q8_0 weights, at --dtype int8, input width 640, output width 2560, projections 1, expert down weights in the exp20 layout | exact | gfx906 |
+| `llmx_q4pair_tile`<br>`llmx_q4pair_mid`<br>`llmx_q4pair_stream` | reads packed expert weights | Q4_K weights, at --dtype int8, input width 2560, output width 1280, projections 2, paired experts in the four-row Q4_K layout | exact | gfx906 |
 
 ### Q8_0 matrix product of one decode row whose result a ring convolution reads (`conv_rows`)
 
@@ -307,6 +322,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_q8_0_routed_half8_walk3_glu` | gate and up walked together, the activation in the same launch | Q8_0 weights, at --dtype int8, input width 64 to 3072, an even count of blocks, which the half-block builds take at --dtype int8 | exact | AMD gfx9 |
 | `llmx_q8_0_routed16_walk3_glu`<br>`llmx_q8_0_routed16_walk5_glu` | gate and up walked together, the activation in the same launch | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width 1025 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+| `llmx_exp80_glu` | gate and up walked together, the activation in the same launch | Q8_0 weights, at --dtype int8, picked experts 1 to 512, input width 2560, combined output width 1280, projection pairs 1, paired experts in the exp80 layout | exact | gfx906 |
 
 ### MoE router of generated rows, its norm included (`route_step`)
 

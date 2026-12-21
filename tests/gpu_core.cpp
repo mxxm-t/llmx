@@ -219,6 +219,7 @@ struct FakeApi {
     static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2}, tile_image[1] = {3};
     static constexpr const unsigned char* f32_module = f32_image;
     static constexpr const unsigned char* int16_module = int16_image;
+    static inline bool address_only = false;
     static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
     // A set with the tile's code object alone, so a test can refuse it.
@@ -248,6 +249,8 @@ struct FakeApi {
     }
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
+        // The large, shape-only stack in the pack selection check never runs a payload.
+        if (address_only) bytes = 4;
         *p = std::calloc(1, bytes ? bytes : 1);
         add_range(*p, bytes);
         ++fake.memory;
@@ -459,9 +462,11 @@ struct FakeApi {
         --fake.modules;
         return kSuccess;
     }
+    static inline const char* missing = nullptr;
     // Its modules lack the K-quants' tall tensor-core tiles, as HIP's do (GPU_IMMA8 in kernels/port.h).
     // A function is its name's copy for its module's device, and as under HIP only a thread whose current device is that one may launch it or build a run of it.
     static Error module_function(Function* f, Module m, const char* name) {
+        if (missing && !std::strcmp(missing, name)) return kNoBinary;
         if (std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
         std::lock_guard<std::mutex> lock(fake.functions_m);
         *f = fake.functions[*m].insert(name).first->c_str();
@@ -922,6 +927,7 @@ int main(int argc, char** argv) {
         host_ring_checks(require);
         return failures ? 1 : 0;
     }
+    // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;
         fake.wave = 64;
@@ -929,17 +935,204 @@ int main(int argc, char** argv) {
         auto gpu = make_core();
         Backend& b = *gpu;
         b.set_run_dtype(Dtype::int8, true);
+        constexpr size_t width = 2560, rows = 640 * 512;
+        // Construct the view directly so Backend::alloc does not enqueue a zero fill of the logical size.
+        FakeApi::address_only = true;
+        GpuBuffer<FakeApi> w(quant::row_bytes(quant::GGML_TYPE_Q8_0, width, rows), false, std::make_shared<Graves<FakeApi>>());
+        GpuBuffer<FakeApi> u(w.size(), false, std::make_shared<Graves<FakeApi>>());
+        FakeApi::address_only = false;
+        const WeightView up{quant::GGML_TYPE_Q8_0, {&u, 0}};
+        const WeightView gate{quant::GGML_TYPE_Q8_0, {&w, 0}};
+        for (bool generic : {true, false}) {
+            b.generic_kernels(generic);
+            require(!b.repack_matrix(gate, width, rows), generic ? "generic leaves an expert-shaped matrix in file order" : "a dense matrix cannot take an expert layout");
+        }
+        const auto pack = [&](WeightView second, size_t experts = 512, size_t picks = 10) {
+            return b.repack_experts(gate, second, width, 640, experts, picks);
+        };
+        b.generic_kernels(true);
+        require(!pack(up), "generic leaves an expert pair in file order");
+        b.generic_kernels(false);
         const auto live = b.take_kernel_paths().live;
         for (const char* row : {"repack:3", "moe_up:1", "moe_down:3", "routed_rows:9", "routed_glu:2", "routed_tile:1"})
             require(std::find(live.begin(), live.end(), row) != live.end(), std::string("dot module alone supplies ") + row);
+        b.set_run_dtype(Dtype::f16, true);
+        require(!pack(up), "only int8 may pack this expert pair");
+        b.set_run_dtype(Dtype::int8, false);
+        require(!pack(up), "disabled copies leave both stacks in file order");
+        b.set_run_dtype(Dtype::int8, true);
+        require(!pack(gate) && !pack(up, 511) && !pack(up, 512, 9), "aliases and other expert counts stay in file order");
+        auto other = up;
+        other.type = quant::GGML_TYPE_Q4_K;
+        require(!pack(other), "a mixed pair stays in file order");
+        other = up;
+        other.data.offset = 1;
+        require(!pack(other) && !w.layout && !w.pending && !u.layout && !u.pending, "a partial view leaves both stacks in file order");
+        for (auto name : {"llmx_exp80_pack", "llmx_exp80_stream", "llmx_exp80_tile", "llmx_exp80_glu",
+                          "llmx_exp80_g2", "llmx_exp80_g4", "llmx_exp80_g8", "llmx_exp80_up"}) {
+            FakeApi::missing = name;
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            require(!core->repack_experts(gate, up, width, 640, 512, 10) && !w.layout && !w.pending && !u.layout && !u.pending,
+                    "a missing build prevents both Q8_0 packs");
+        }
+        FakeApi::missing = nullptr;
+        fake.watched.clear();
+        fake.watching = true;
+        require(pack(up), "the whole pair takes the expert layout");
+        b.wait(b.submit());
+        fake.watching = false;
+        const auto packs = [&]() {
+            size_t launches = 0;
+            for (const auto& k : fake.watched) launches += k.name == "llmx_exp80_pack";
+            return launches;
+        };
+        require(packs() == 2 && w.layout && w.layout == u.layout && !pack(up), "both stacks packed once");
+        // On a streamed upload the up stack can finish before the gate.
+        // Leave the first word of each stack for a real write into the fake allocation.
+        FakeApi::address_only = true;
+        GpuBuffer<FakeApi> g2(w.size(), false, std::make_shared<Graves<FakeApi>>());
+        GpuBuffer<FakeApi> u2(w.size(), false, std::make_shared<Graves<FakeApi>>());
+        FakeApi::address_only = false;
+        const unsigned word = 0;
+        for (auto* stack : {&g2, &u2}) {
+            stack->tracks = true;
+            stack->note_write(sizeof(word), stack->size() - sizeof(word));
+        }
+        fake.watched.clear();
+        fake.watching = true;
+        require(b.repack_experts({gate.type, {&g2, 0}}, {up.type, {&u2, 0}}, width, 640, 512, 10) &&
+                packs() == 0 && !g2.layout && !u2.layout && g2.pending && u2.pending, "both packs wait for complete stacks");
+        b.write(u2, 0, &word, sizeof(word));
+        b.wait(b.submit());
+        require(packs() == 1 && !g2.layout && g2.pending && u2.layout == u.layout && !u2.pending, "only the up stack is ready");
+        b.write(g2, 0, &word, sizeof(word));
+        b.wait(b.submit());
+        fake.watching = false;
+        require(packs() == 2 && g2.layout == w.layout && !g2.pending && u2.layout == u.layout, "both stacks finish in the selected layout");
+        FakeApi::address_only = true;
+        GpuBuffer<FakeApi> dw(w.size(), false, std::make_shared<Graves<FakeApi>>());
+        FakeApi::address_only = false;
+        const WeightView down{gate.type, {&dw, 0}};
+        const auto pack_down = [&](Backend& device) { return device.repack_experts(down, {}, 640, 2560, 512, 10); };
+        b.generic_kernels(true);
+        require(!pack_down(b), "generic leaves an expert down stack in file order");
+        b.generic_kernels(false);
+        for (auto name : {"llmx_exp20_tile", "llmx_exp20_g8", "llmx_exp20_row", "llmx_exp20_down"}) {
+            FakeApi::missing = name;
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            require(!pack_down(*core) && !dw.layout && !dw.pending, "a missing reader prevents the down repack");
+        }
+        FakeApi::missing = nullptr;
+        dw.tracks = true;
+        dw.note_write(sizeof(word), dw.size() - sizeof(word));
+        require(pack_down(b) && !pack_down(b) && !dw.layout && dw.pending, "down repack waits for complete bytes and rejects duplicates");
+        b.write(dw, 0, &word, sizeof(word));
+        b.wait(b.submit());
+        require(dw.layout && !dw.pending && !pack_down(b), "the routed down stack packs once");
+
+        FakeApi::address_only = true;
+        constexpr uint32_t q4 = quant::GGML_TYPE_Q4_K;
+        GpuBuffer<FakeApi> g4(quant::row_bytes(q4, width, rows), false, std::make_shared<Graves<FakeApi>>());
+        GpuBuffer<FakeApi> u4(g4.size(), false, std::make_shared<Graves<FakeApi>>());
+        FakeApi::address_only = false;
+        const auto pack_q4 = [&](Backend& device, size_t n = 512, size_t k = 10) {
+            return device.repack_experts({q4, {&g4, 0}}, {q4, {&u4, 0}}, width, 640, n, k);
+        };
+        b.generic_kernels(true);
+        require(!pack_q4(b), "generic leaves Q4_K experts in file order");
+        b.generic_kernels(false);
+        require(!pack_q4(b, 511) && !pack_q4(b, 512, 9), "only whole Q4_K stacks of the selected shape are packed");
+        for (auto name : {"llmx_q4pair_pack", "llmx_q4pair_row", "llmx_q4pair_g2", "llmx_q4pair_g4", "llmx_q4pair_g8",
+                          "llmx_q4pair_stream", "llmx_q4pair_mid", "llmx_q4pair_tile", "llmx_q4pair_up"}) {
+            FakeApi::missing = name;
+            auto core = make_core();
+            core->set_run_dtype(Dtype::int8, true);
+            require(!pack_q4(*core) && !g4.layout && !g4.pending && !u4.layout && !u4.pending, "a missing build prevents both Q4_K packs");
+        }
+        FakeApi::missing = nullptr;
+        fake.watched.clear();
+        fake.watching = true;
+        require(pack_q4(b) && !pack_q4(b), "each Q4_K expert stack is packed just once");
+        b.wait(b.submit());
+        fake.watching = false;
+        size_t stripes = 0;
+        for (const auto& k : fake.watched) stripes += k.name == "llmx_q4pair_pack";
+        require(stripes == 2 && g4.layout && g4.layout == u4.layout && g4.layout != w.layout && g4.layout != dw.layout,
+                "the Q4_K gate and up stacks have a distinct layout from both Q8_0 layouts");
+        // The base operations must still read the resident layouts if the outer step is not selected.
+        const auto mixed = [&](size_t n, bool base) {
+            constexpr size_t ne = 512, k = 10, ff = 640;
+            const size_t routed = n * k * ff, slots = (routed + n * ff) * sizeof(float);
+            const auto dense = [&](size_t in, size_t out) { return b.alloc(quant::row_bytes(gate.type, in, out)); };
+            const auto input = b.alloc(n * width * 4), zero = b.alloc(n * width * 4), y = b.alloc(n * width * 4);
+            const auto rb = b.alloc(ne * width * 4), gb = b.alloc(width * 4), rg = b.alloc(n * 4);
+            const auto sg = dense(width, ff), su = dense(width, ff), sd = dense(ff, width);
+            const auto scores = b.alloc(ne * n * 4), ids = b.alloc(n * k * 4), weights = b.alloc(n * k * 4);
+            const auto go = b.alloc(slots), uo = b.alloc(slots), act = b.alloc(slots);
+            const auto f32 = quant::GGML_TYPE_F32;
+            std::vector<RowRun> runs, scratch;
+            for (size_t r = 0; r < n; ++r) runs.push_back({r + 1, 1});
+            MoeShared sh{Projection{{gate.type, {sg.get(), 0}}, {go.get(), routed}, ff},
+                         Projection{{gate.type, {su.get(), 0}}, {uo.get(), routed}, ff},
+                         {gate.type, {sd.get(), 0}}, {act.get(), routed}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}, {}};
+            const MoeStep m{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                            Projection{{q4, {&g4, 0}}, {go.get(), 0}, ff}, Projection{{q4, {&u4, 0}}, {uo.get(), 0}, ff},
+                            down, {act.get(), 0}, &sh, zero.get(), &scratch, {}};
+            b.sync();
+            (void)b.take_kernel_paths();
+            if (base) b.Backend::moe_step(m, {input.get(), 0}, {y.get(), 0}, width, n, {runs.data(), runs.size()}, Dtype::int8);
+            else b.moe_step(m, {input.get(), 0}, {y.get(), 0}, width, n, {runs.data(), runs.size()}, Dtype::int8);
+            b.sync();
+            const auto seen = b.take_kernel_paths();
+            const bool fused = !base && n <= 63;
+            require(bool(seen.took.count("moe_step:0")) == fused, "the outer rule owns only fused steps");
+            bool pair = false, stripe = false, pair_up = false, stripe_down = false;
+            for (const auto& entry : seen.launches) {
+                pair |= entry.first.find(" llmx_q4pair_") != std::string::npos;
+                stripe |= entry.first.find(" llmx_exp20_") != std::string::npos;
+                pair_up |= entry.first.find(" llmx_q4pair_up") != std::string::npos;
+                stripe_down |= entry.first.find(" llmx_exp20_down") != std::string::npos;
+            }
+            require(pair && stripe && pair_up == fused && stripe_down == fused, "both readers use the resident layout on each step path");
+        };
+        for (size_t n : {1u, 5u, 52u, 63u, 64u}) {
+            mixed(n, false);
+            if (n <= 63) mixed(n, true);
+        }
+        const size_t size = quant::row_bytes(gate.type, 640, 2560);
+        auto shared_down = b.alloc(size, Memory::device);
+        const WeightView shared_view{gate.type, {shared_down.get(), 0}};
+        require(b.resident_bytes(gate.type, 640, 2560, size, true) == b.allocation_bytes(size), "ordinary down matrices have no extra copy");
+        require(!b.repack_matrix(shared_view, 640, 2560) && !as_gpu<FakeApi>(*shared_down).layout, "a dense matrix sharing the down shape stays in file order");
+        fake.watched.clear();
         FakeApi::int16_dot_module = nullptr;
         fake.wave = saved_wave;
     }
     // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
     require(twin_checks::plan_edges(GpuBackend<FakeApi>::row_of, GpuBackend<FakeApi>::row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
+    {
+        // Both Q8_0 repacks can hold 512 by 2560. Resolve the load's use before matching the shape.
+        gpu_plan::Row pair[] = {*GpuBackend<FakeApi>::row_at(gpu_plan::Op::repack, 2), *GpuBackend<FakeApi>::row_at(gpu_plan::Op::repack, 3)};
+        const gpu_plan::Call call{{quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, gpu_plan::kAnyType}, 512, 2560, 640, 10, gpu_plan::kInt8};
+        require(gpu_plan::repack(pair, 3, call, true).pick == gpu_plan::Pick::expert_repack &&
+                gpu_plan::repack(pair, 3, call, false).pick == gpu_plan::Pick::q8_tile_copy &&
+                gpu_plan::repack(pair, 1, call, true).pick == gpu_plan::Pick::family, "a dense copy cannot hide or replace a missing expert reader");
+    }
     // A table of 16 rows fits a rule id and one of 17 does not (gpu_plan::sound, kRuleRows).
     {
         constexpr gpu_plan::Row sixteen[16] = {}, seventeen[17] = {};
+        gpu_plan::Row edge[1] = {};
+        auto& row = edge[0];
+        row.need_kernels[gpu_plan::kLaunchSlots - 1] = 1;
+        row.need_kernels[gpu_plan::kLaunchSlots] = 2;
+        row.built = 3;
+        require(gpu_plan::sound(edge) && gpu_plan::launches(row, 0) == gpu_plan::kLaunchSlots - 1 &&
+                gpu_plan::launches(row, 1) == -1 && gpu_plan::launches(row, 2) == gpu_plan::kLaunchSlots,
+                "a dependency does not share the optional launch counter");
+        ++row.own;
+        require(!gpu_plan::sound(edge) && gpu_plan::launches(row, 1) == -1, "a row cannot claim the optional launch counter");
         require(gpu_plan::sound(sixteen) && !gpu_plan::sound(seventeen), "a plan table holds up to 16 rows, each with a rule id of its own");
     }
     // A held launch's argument bytes are the same whatever memory the Args was made in, the gaps alignment leaves included, since a run's key is those bytes (Runs).

@@ -1919,17 +1919,21 @@ namespace {
 
 // One lane unit u of a row into one chain: its segments' terms (k_unit), the twin of QT (signed char, or short in the f16 class) read from shared memory.
 // XS takes the segment's twin sum from xs, one a 16-value group staged beside lq, in place of its dots.
-template <typename KT, typename QT, typename L, bool XS = false>
+template <typename KT, typename QT, typename L, bool XS = false, bool Paired = false>
 __device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int4* lq, const float* ld, float& a, float& a2, const int* xs = nullptr) {
     constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV, CH = LaneChains<L>::n;
     constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const unsigned kb = u / L::lanes;
+    // The packed Q4_K step gives the lane its two sums and two scales in one read.
+    static_assert(!Paired || (XS && sizeof(QT) == 1 && L::segments == 2 && NW == 4), "paired activation layout");
+    const int4 pair = Paired ? ((const int4*)xs)[u] : int4{};
 #pragma unroll
     for (int s = 0; s < L::segments; ++s) {
         int ww[NW], xw[NW];
         // The twin's words, scale and sum come first: they read shared memory alone, so they run while the unit's weights are still in flight.
         const unsigned xb = kb * (KT::values / 32) + L::xblock(t, s);
-        const int* qc = (const int*)lq + xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4;
+        const int* qc = Paired ? (const int*)(lq + u * 2 + s)
+                               : (const int*)lq + xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4;
         if constexpr (NW % 4 == 0) {
 #pragma unroll
             for (int i = 0; i < NW; i += 4) {
@@ -1942,12 +1946,13 @@ __device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int
             xw[0] = x.x, xw[1] = x.y;
         }
         int xsum = 0;
-        if constexpr (XS) xsum = xs[(xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4) / 4];
+        if constexpr (Paired) xsum = s ? pair.y : pair.x;
+        else if constexpr (XS) xsum = xs[(xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4) / 4];
         else if constexpr (!KNoMin<KT>::value) {
 #pragma unroll
             for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[i], xsum, QT(0));
         }
-        const float xd = ld[xb];
+        const float xd = Paired ? __int_as_float(s ? pair.w : pair.z) : ld[xb];
         float ds, dm;
         unsigned v[NV];
         raw.decode(t, s, v, ds, dm);

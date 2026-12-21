@@ -1309,7 +1309,7 @@ public:
             for (size_t i = 0; i < gpu_plan::kRuleRows; ++i) {
                 if (live_[op] >> i & 1) p.live.push_back(rule(op, i));
                 if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
-                for (size_t at = 0; at < 8; ++at)
+                for (size_t at = 0; at < gpu_plan::kLaunchSlots; ++at)
                     if (size_t& n = row_launches_[op * gpu_plan::kRuleRows + i][at]) {
                         p.launches[rule(op, i) + " " + build_name(rule_row(op * gpu_plan::kRuleRows + i)->need_kernels[at] - 1)] = n;
                         n = 0;
@@ -2798,7 +2798,7 @@ private:
     bool generic_ = false;   // --kernels generic: no row of the family's bits is live, so every op runs its generic kernel; a row of another order stays live under --numerics relaxed
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};   // each op's live rows, a bit a row (plan_rows)
     size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};   // the calls each row took since take_kernel_paths last read them
-    size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][8] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
+    size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][gpu_plan::kLaunchSlots] = {};   // each row's launches by the kernel's place among its own (gpu_plan::launches)
     size_t step_fell_[(size_t)StepFall::kKinds] = {};   // the steps moe_step:0 held and each kind sent to the base's ops since take_kernel_paths last read them
     size_t launched_[K_COUNT * kVariants] = {};   // launches of each build, id times kVariants plus the variant, since take_launches last read them
     gpu_plan::RuleId rule_ = 0;   // the rule the current dispatches launch under (Ruled)

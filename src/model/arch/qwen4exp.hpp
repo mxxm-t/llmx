@@ -1468,6 +1468,7 @@ private:
             {ffn_down_shexp, Part::ffn, RoleKind::matrix, pre + "ffn_down_shexp.weight", "", S, E, 0, Stream::copy}});
         layer.ops.push_back({Part::ffn, backend::Op::sigmoid_mul});
         blocks::routed_ops(layer, tensors, ffn_gate_exps, ffn_up_exps);
+        layer.expert_stacks = {ffn_gate_exps, ffn_up_exps, ffn_down_exps, size_t(X), size_t(cfg_.n_expert_used)};
         blocks::shard_experts(layer.roles, tensors, ffn_gate_exps, ffn_up_exps, ffn_down_exps, F, X);
         blocks::shard_experts(layer.roles, tensors, ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp, S, 1);
     }

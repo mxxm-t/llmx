@@ -62,7 +62,7 @@ The file is one line of JSON (`version`, `routers`, `layers`, `experts`, `picks`
 - its layers and experts a layer are the plan's;
 - each layer's counts sum to its tokens times the picks a token.
 
-A profile named by `--expert-profile` that fails a check stops the load; the model's own `.routes` that fails one is passed over with a line and the placement is whole layers on the CPU.
+A profile named by `--expert-profile` that fails a check stops the load; the model's own `.routes` that fails one is passed over with a line and the model is placed without it.
 A profile never changes a result, only which experts are in device slots from the start; a poor one costs pulls.
 
 ## Expert homes
@@ -129,13 +129,31 @@ A generated token's step of such a layer finds its picks' slots on the device an
 A layer with a slot for every expert, with a profile or without, holds them all from the load and runs as a layer on its device does, at that layer's speed; `--verbose` counts such layers at exit as `expert cache: N layers whole in slots ran as layers on their device`.
 An expert without a slot stays in host memory or the file and is pulled into a slot when a step picks it, so every expert is computed by the device's kernels and the result is the one of the experts all on the devices, bit for bit, whatever the profile.
 This is a change from the same flags without a profile, which compute those layers' experts on the CPU: with one, `--n-cpu-moe 2` gives the tokens of `--n-cpu-moe 0`, not those it gave before, because the experts now run the device's kernels.
-The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the experts then staying whole layers on the CPU.
+The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the model then placed without it.
 A device without an expert cache, such as a Vulkan one whose running shaders see no host write, has no slots for a profile: the named file is refused and the model's own passed over.
 `--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load`, and with a profile the share of its picks, as `, P% of the routing profile's picks`.
 A server without `--kv-tokens` leaves those experts their slots before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
 To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
 A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
 `--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
+
+### Slots by default
+
+Without `--expert-cache`, the experts `--n-cpu-moe` or `--cpu-moe` keeps on the CPU take slots in the room the devices have left, as under `--expert-cache` with no cap, with or without a profile.
+**Owner.** `plan_placement` (`model/place.hpp`) plans with those slots first (`slots_by_default` says where they may go), the request marked `expert_leftover`, and keeps that plan unless the KV budget is short of what a plan without slots holds.
+Where the experts take none, the placement's `experts:` line ends with `, no device slots:` and why: the device that caches no experts, shares the host's memory or lacks a type or an op, the layer whose experts the cache cannot name, the fit's refusal of the slots, the KV tokens they would leave, or a device that takes whole caches only (`default_slots_refusal`, `without_slots`).
+**Whole caches only.** A device whose backend says no to `Backend::partial_expert_caches` takes default slots only where every cached layer holds all its experts (`whole_caches`), and otherwise leaves them on the CPU with `, no device slots: NAME takes whole expert caches only (issue 2129)`.
+ROCm on Windows says no: on the R9700 a partial cache of 1 to 8 GB decoded Qwen3.6-35B-A3B Q4_K_M at 1.57 to 2.63 tok/s against 27.21 with `--expert-cache 0`, and 12 GB hung its prompt (issues 2129 and 2100, measured 2026-12-22, cause unknown).
+A named `--expert-cache` still takes a partial cache there, for diagnosis; the guard goes once a partial cache's misses are measured faster than the CPU's experts on the R9700, and is keyed on the cause once one is found.
+ROCm on Linux keeps partial default caches: one MI50 under `--kv-tokens 786432` decoded at 63.8 tok/s with 6568 slots against 16.6 without them.
+They may go where every device keeps expert slots in memory of its own (`Backend::caches_experts`, not `memory_is_host`), runs every op of those layers' feed-forward steps and holds their types, each layer has three expert stacks without scale companions, and nothing streams them (`--moe-stream-from`).
+**What the slots may take.** Each cached layer holds at least a token's picks (`least_slots`), since below that every step copies all it picks; a device without that room leaves the experts on the CPU.
+The KV budget is fitted first, as without slots: a budget given by number, or the one `generate` sizes for its request, stays whole, and a server's automatic pool keeps a request of the model's whole context beside its 8192 tokens a request (Expert homes, The KV pool beside the homes).
+Where the slots would leave less KV than a plan without them, that plan is taken, and where the host does not hold the experts, the slots read them from the file whatever they leave.
+**A build short of them.** A built model can run a device short of what the fit read, as a runtime takes memory it never states; `build_fitted` then cuts these slots (`cut_slots`, `PlannedModel::expert_leftover`) before any KV: a short device's cached layers give up the slots of what it lacks, or half where no reading names it, never below a token's picks, and the homes are spread anew.
+So a `generate` load that a full set of slots leaves short loads with fewer, where a named `--expert-cache` keeps its size, and only an allocation that fails at the floor ends the load.
+**Why no share of the experts decides it.** The slots give the experts the device's kernels and their bits, the ones of the whole model on the devices, so a run's tokens do not depend on how much room was left; a share rule would make them depend on it.
+`--expert-cache 0` keeps the experts on the CPU, as the flags did before.
 
 ## Streaming experts for long prompts (`--moe-stream-from`)
 

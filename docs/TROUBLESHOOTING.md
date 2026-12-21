@@ -109,7 +109,7 @@ The messages of the conversation cache, such as a kept directory that was not ad
 |---|---|---|
 | The first reply of a process starts slowly | The GPU's kernels are prepared on first use. | Measure with `llmx bench`, which warms up; a server pays this once. |
 | One request replies no faster on two cards than on one | A layer split runs one card at a time for a single request. | Use a tensor group ([Several GPUs](SEVERAL-GPUS.md)). |
-| A mixture-of-experts reply is slow with `--cpu-moe` | Every token's experts run on the CPU. | Use the smallest `--n-cpu-moe`, add `--expert-cache` or a routing profile, or split the model over more cards ([MoE offload](EXPERT-OFFLOAD.md)). |
+| A mixture-of-experts reply is slow with `--cpu-moe` | The experts without a slot on the card run on the CPU, since the card's free memory held few. | Use the smallest `--n-cpu-moe`, add a routing profile, or split the model over more cards ([MoE offload](EXPERT-OFFLOAD.md)). |
 | Slower with a drafter | The drafts are rarely kept: new text the drafter guesses badly. | Check `drafts kept:` with `--verbose`; try `lookup` alone, or no drafter. |
 | The first token takes long on a server | Either the request waits for a place (`requests.now.queued` above 0), or a long prompt is being read. | Check `queued` in the request line; for long chats, see the [conversation cache](CONVERSATION-CACHE.md). |
 | Replies pause while another user sends a long prompt | Prompts are read in slices between reply steps. | A smaller `--ubatch` shortens the pauses and reads prompts slower ([Tuning](TUNING.md)). |

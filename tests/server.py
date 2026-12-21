@@ -2268,8 +2268,8 @@ def check_experts(directory):
     device = os.environ.get("LLMX_DEVICE", "cpu")
     if device == "cpu":
         return ["device"]
-    served("host", ["--cpu-moe"], 2, pulled=0, on_cpu=(2, 2))
-    served("host", ["--n-cpu-moe", "1"], 1, pulled=0, on_cpu=(1, 1))
+    served("host", ["--cpu-moe", "--expert-cache", "0"], 2, pulled=0, on_cpu=(2, 2))
+    served("host", ["--n-cpu-moe", "1", "--expert-cache", "0"], 1, pulled=0, on_cpu=(1, 1))
     modes = ["device", "host"]
     if not all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
         return modes
@@ -2287,6 +2287,8 @@ def check_experts(directory):
     cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
     # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot a layer fewer, one device's last layer goes without its last two experts, or each device's one layer without its last.
     served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=0)
+    # With no size named the free memory gives every expert its slot.
+    served("cache", ["--cpu-moe"], 2, layers * n, pulled=0)
     # The first prompt pulls each of those it picks once, whatever the warm-up pulled.
     assert k * 2 < n - 1, "the two-token prompt may pick more experts than the slots hold"
     missed = sum(counts[l][e] > 0 for l, e in (((0, n - 1), (1, n - 1)) if "," in device else ((1, n - 2), (1, n - 1))))

@@ -386,7 +386,7 @@ def check_expert_homes(directory, devices):
     os.remove(model + ".routes")
     whole = common.run_process(args, cache="f32")
     assert passed.returncode == 0 and whole.returncode == 0 and passed.stdout == whole.stdout, "expert homes: another model's .routes changed the result"
-    assert not lines(passed, "expert homes: ") and any("other routers" in line and "whole layers on the CPU" in line for line in lines(passed, "route profile ")), \
+    assert not any("routing profile's picks" in line for line in lines(passed, "expert homes: ")) and any("other routers" in line and "placed without it" in line for line in lines(passed, "route profile ")), \
         "expert homes: another model's .routes was not passed over with its line"
     refused = common.run_process(args + ["--expert-profile", wrong], cache="f32")
     assert refused.returncode != 0 and b"other routers" in refused.stderr, "expert homes: --expert-profile took another model's profile"

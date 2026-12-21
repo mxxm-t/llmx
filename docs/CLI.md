@@ -78,16 +78,16 @@ Each row gives the long spelling with its value, the short one, the default, wha
 | `--tensor-width N` | `-tw` | 1 | Devices each layer is split across: the listed devices form groups of N, the stages of the layer split | model commands |
 | `--threads N` | `-t` | 0 | CPU workers. 0 takes the fewest of the hardware threads and the CPUs the affinity and the CPU quota allow, at most 64 | model commands |
 | `--threads-batch N` | `-tb` | `--threads` | CPU prefill workers. Default follows --threads | `chat`, `generate`, `perplexity`, `route-profile` |
-| `--ubatch N` | `-ub` | the widest the devices read faster, where memory allows, else 512, 2048 or the widest that fits with --expert-cache | Prompt tokens read in one pass. A longer prompt is read in slices | model commands |
+| `--ubatch N` | `-ub` | the widest the devices read faster, where memory allows, else 512, 2048 or the widest that fits beside expert slots | Prompt tokens read in one pass. A longer prompt is read in slices | model commands |
 | `--kv-tokens N` | `-kv` | the model context; for serve, what the devices' free memory holds, or 8192 a request beside experts in host memory | Tokens of conversation memory (KV cache), in whole blocks, backed at load. A server's requests share them | model commands |
 | `--cache-type-k T` | `-ctk` | f16 | Key cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--cache-type-v T` | `-ctv` | f16 | Value cache: f16 (default) or f32; native, the model's declared format, where one is declared, which is then the default | model commands |
 | `--n-cpu-moe N` | `-ncm` | 0 | Keep the experts of the first N mixture-of-experts layers on the CPU | model commands |
 | `--cpu-moe` | `-cm` | off | Keep the experts of all mixture-of-experts layers on the CPU | model commands |
 | `--moe-stream-from N` | `-msf` | 0 | Copy those experts to the device for a prompt of at least N tokens. Use 0 to disable this. Generated tokens and one-token prompts stay on CPU. | model commands |
-| `--expert-cache SIZE` | `-ec` | 0, none; not with --moe-stream-from | Most device bytes for slots of those experts, 4gb = 4 GiB, as many as each device has room for, which the load fills whole layers first: a step pulls a missing expert from the file or host memory and runs on the device. | model commands |
+| `--expert-cache SIZE` | `-ec` | the room the devices have left beside the KV pool, where each layer holds a token's experts; not with --moe-stream-from | Most device bytes for slots of those experts, 4gb = 4 GiB, as many as each device has room for, which the load fills whole layers first: a step pulls a missing expert from the file or host memory and runs on the device; 0 runs them on the CPU. | model commands |
 | `--expert-profile PATH` | `-ep` | the model's own .routes file beside it, if any | Routing profile (llmx route-profile) whose most picked experts of those layers fill their devices' room from the load. | model commands |
-| `--expert-host SIZE` | `-eh` | what the host may still take, less 4 GiB and a server's --host-cache-bytes | Most host memory for the experts --expert-cache reads from the file, which the host keeps as it reads them, the most pulled first. | model commands |
+| `--expert-host SIZE` | `-eh` | what the host may still take, less 4 GiB and a server's --host-cache-bytes | Most host memory for the experts the slots read from the file, which the host keeps as it reads them, the most pulled first. | model commands |
 | `--lookup-storage S` | `-lks` | auto | Bounded lookup tables: auto, device, file or host. Device keeps the whole table on the devices, giving up KV room if it must. File reads each pass's rows from the model file. Host holds the whole table in host memory and copies each pass's rows from it. Auto tries host memory, then device memory, then the file. If all devices use host memory in place, auto tries device first. Independent of --load-mode. | model commands |
 | `--load-mode M` | `-lm` | auto | How weights are read: auto, mapped or direct | model commands |
 | `--kernels K` | `-k` | default | default or generic: generic runs the generic kernels on every device in place of the kernel plan's faster kernels, the reference; both give the same bits | model commands |
@@ -723,7 +723,8 @@ Paused requests wait apart and are not counted.
 `--ctx-size` (`-c`) is the most tokens one request may hold, prompt and reply together: at most the model's context, which is its default, and a value past it is refused as the server starts, once the file has been read.
 `--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
 Without it the pool is every whole block the devices' free memory holds beside the weights, backed whole at load, so no request grows the cache, and it follows their free memory at each start.
-Beside experts in host memory (`--cpu-moe` with a routing profile or `--expert-cache`) the pool is sized by need instead, 8192 tokens a request and at least 32768 in all, and the expert slots take the rest; a server whose requests are longer than 8192 tokens, or that runs more of them at once than that pool holds, names its pool with `--kv-tokens`.
+Beside experts in host memory with a routing profile or `--expert-cache SIZE` the pool is sized by need instead, 8192 tokens a request and at least 32768 in all, and the expert slots take the rest; a server whose requests are longer than 8192 tokens, or that runs more of them at once than that pool holds, names its pool with `--kv-tokens`.
+Beside the slots `--cpu-moe` and `--n-cpu-moe` take by themselves the pool also keeps a request of the model's whole context, and where the devices do not hold that beside a token's experts a layer, the experts run on the CPU ([MOE-OFFLOAD](MOE-OFFLOAD.md), Slots by default).
 
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.
@@ -953,7 +954,8 @@ What a group runs, how it sums and what it refuses is in [MULTI-DEVICE](MULTI-DE
 With expert offload, a mixture-of-experts model (`qwen3moe`, such as Qwen3-30B-A3B) larger than the device's memory keeps its experts in host memory: `--n-cpu-moe N` runs the routed feed-forward block of the first `N` routed layers on the CPU, `--cpu-moe` that of every routed layer.
 Attention, dense feed-forward blocks, the embedding table and the output head stay on the `--device`, and the residual stream crosses to the CPU and back once per offloaded layer.
 `--threads` then sets the CPU's workers.
-With `--verbose` the placement's lines end with `experts: the feed-forward blocks of N routed layers on the CPU`, and with `--moe-stream-from` the least prompt length streamed to the device.
+With `--verbose` the placement's lines end with `experts: the feed-forward blocks of N routed layers on the CPU`, and with `--moe-stream-from` the least prompt length streamed to the device; where no size is named and the experts take no device slots, the line ends with `, no device slots:` and the reason (MOE-OFFLOAD.md, Slots by default).
+Under ROCm on Windows the default takes only a cache that holds every expert of every such layer; a named `--expert-cache` smaller than that is for diagnosis only there, as a partial cache decodes about ten times slower than `--expert-cache 0` on the R9700 (issue 2129).
 With `--device cpu` alone, where the experts already run, `--cpu-moe` and a nonzero `--n-cpu-moe` are refused, naming the flag (`--n-cpu-moe 0` asks for none and is taken), and a model without routed layers refuses them on every device, the CPU included, naming the flag given.
 
 `generate`, `chat`, `logits`, `perplexity`, `serve` and `bench --model` take them.
@@ -969,18 +971,21 @@ A weight type unsupported by its assigned home backend is refused at load, befor
 A tensor no model role uses is also refused if none of the selected backends supports its type.
 
 The experts the host holds and the expert cache's rings stay in host memory for the model's life, so a host without room for both is refused before any split is tried, naming the flag, as `--cpu-moe: the host holds X of the model's Y expert bytes and R bytes of expert-cache rings, but has Z bytes free; give the CPU fewer layers or add devices`.
-Under `--expert-cache` with any load mode but `direct` the CPU reads its experts from the file, and they do not count against that room.
+Beside expert slots, with any load mode but `direct`, the CPU reads its experts from the file, and they do not count against that room.
 Over a `--device` list the same first `N` routed layers keep their experts on the CPU, whichever device runs their attention, and the fit gives each device its layers by what it holds without those experts, so the device with them takes more layers.
 A prompt then runs through the devices one after another rather than in chunks that overlap, and a server keeps one pass in flight.
 
 ### Expert slots (`--expert-cache SIZE`)
 
-`--expert-cache SIZE` is the most device bytes for slots of the offloaded experts on Vulkan, ROCm or CUDA devices (default 0, none).
+`--expert-cache SIZE` is the most device bytes for slots of the offloaded experts on Vulkan, ROCm or CUDA devices.
 Each device keeps as many slots as the room it has left after the split gives, at most this cap, and the load fills them, making as many of its layers whole as they can ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes on the command line).
 A step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold.
 Without `--ubatch` a prompt pass then takes 2048 tokens where they fit, else 1024 or 512.
 It does not run over tensor groups.
 It is refused with `--moe-stream-from`, since the cache already runs a prompt's experts on the device, with the CPU as a device, for expert stacks with a scale companion, and for a layer of more than 65535 experts.
+
+Without the flag the slots take all that room by themselves, where every device keeps expert slots in memory of its own, each cached layer holds at least a token's experts and the KV budget stays what it is without slots; otherwise the experts run on the CPU ([MOE-OFFLOAD](MOE-OFFLOAD.md), Slots by default).
+`--expert-cache 0` runs them on the CPU.
 
 ### Expert homes (`--expert-profile PATH`)
 

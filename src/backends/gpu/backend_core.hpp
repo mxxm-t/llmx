@@ -5102,6 +5102,7 @@ public:
     }
     // The device expert cache (ExpertSlots): the f32 module's mark, wave, pull and round kernels, and a ring a device whose reader fills the waves' misses (backends/expert_ring.hpp).
     bool caches_experts() override { return kernels_[kExpertWave] != nullptr; }
+    bool partial_expert_caches() const override { return Api::partial_expert_caches; }
     // A cached step: route, mark the picks, then rounds of waves and products, each round's down products kept as parts until one combine in j order (docs/src/backends-gpu.md, expert cache).
     // The waves, pulls, rounds and products run in ExpertRing::run's order, the two ring halves alternating.
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {

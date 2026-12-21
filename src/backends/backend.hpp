@@ -1559,6 +1559,8 @@ public:
     }
     // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built; not const, since a device may run a probe to answer.
     virtual bool caches_experts() { return false; }
+    // Whether a fit may give this device, with no --expert-cache named, a cache that holds only part of a layer's experts: not where misses are measured slower than the CPU's experts (issue 2129).
+    virtual bool partial_expert_caches() const { return true; }
 
     // The GLU of two products of X's rows into act, the dense form of moe_act: gate and up as matmul_group gives them, then silu_mul's GLU; a device may form act in one launch where it gives the same bits, leaving gate.out and up.out unwritten.
     virtual void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {

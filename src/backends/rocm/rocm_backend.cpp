@@ -62,10 +62,12 @@ struct HipApi {
     static constexpr bool seen_args = true;
     static constexpr bool crossing_words = false;   // the Windows runtime's stream word waits do not hold another device's stream, so a handoff orders by events (docs/ROCM.md, Windows)
     static constexpr bool early_stamps = true;   // HIP on Windows may give an event recorded while earlier work runs a time before the work between them (docs/src/backends-gpu.md, Device times)
+    static constexpr bool partial_expert_caches = false;   // a partial cache decodes 10-17x slower than --expert-cache 0 on the R9700, cause unknown (issue 2129); lifted once its misses are measured faster
 #else
     static constexpr bool seen_args = false;
     static constexpr bool crossing_words = true;
     static constexpr bool early_stamps = false;
+    static constexpr bool partial_expert_caches = true;
 #endif
     static constexpr bool dot4_everywhere = false;   // gfx906 alone builds the f32 module's 8-bit dot kernels (GPU_DOT4_TAKEN), which the dot module's load marks
     static inline const std::string prefix = "rocm: ";

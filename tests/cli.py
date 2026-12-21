@@ -74,7 +74,7 @@ def check_threads_note(directory, model):
     if gpu_only and "," not in configured:
         weights = moe.tensors()
         experts = f32.write_model(os.path.join(directory, "threads-moe.gguf"), weights, config=moe.CONFIG, arch="qwen3moe")
-        p = common.run_process(["generate", experts, "a", "-n", "1", "--cpu-moe", "--threads", "2"], text=True, timeout=120)
+        p = common.run_process(["generate", experts, "a", "-n", "1", "--cpu-moe", "--expert-cache", "0", "--threads", "2"], text=True, timeout=120)
         assert p.returncode == 0 and THREADS_NOTE not in p.stderr, (p.returncode, p.stderr)
     return gpu_only
 

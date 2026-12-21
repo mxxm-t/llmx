@@ -3,7 +3,7 @@
 Each fixture of tests/fixture_minimax.py is written from the committed golden's seed, its file held to the reference's SHA-256.
 `llmx logits` reads the golden's sequence through --then-ids, and every position's logits must be HF's within 2e-5 and each target's NLL within 1e-5: whole at lengths either side of the first sparse drop, token by token (--per-token), at ubatch 1, 3 and 16 and at one and three threads.
 Greedy `generate` after the golden's prompt gives HF's ids, and no selection or greedy pick of the golden sits within 2e-5 of a tie.
-On a configured device every check runs with the model whole on the device, then again with --cpu-moe, the attention on the device and the experts on the CPU.
+On a configured device every check runs with the model whole on the device, then again with --cpu-moe --expert-cache 0, the attention on the device and the experts on the CPU.
 On the CPU, llmx-route-probe found beside the executable prints the rows `logits` prints at its settings byte for byte, and each routed layer's picks at every position are the top k of the router scores it wrote.
 """
 import hashlib
@@ -111,7 +111,7 @@ def run(require=False):
                 common.check_drafts("minimax", path)
             if any(d != "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")):
                 # The experts' offload keeps the attention on the device and moves the routed experts to the CPU, held to HF's bounds the same way.
-                gate(name, path, directory, golden, document["margin_floor"], ["--cpu-moe"])
+                gate(name, path, directory, golden, document["margin_floor"], ["--cpu-moe", "--expert-cache", "0"])
                 continue
             tool = probe_path()
             if not os.path.exists(tool):

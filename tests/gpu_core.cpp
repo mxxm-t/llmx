@@ -217,6 +217,7 @@ struct FakeApi {
     static constexpr bool copy_sums = false, registered_coherent = true;
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
+    static constexpr bool partial_expert_caches = true;
     static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
     static inline bool crossing_words = true;   // cleared by the check that plays HIP's Windows handoff
     static inline bool build_runs_first = false;   // set by the check that plays CUDA's group flush

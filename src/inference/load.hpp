@@ -669,12 +669,14 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::move(parts))});
     }
     // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; otherwise they are mapped and warmed, or copied by direct, into memory the fit counts.
-    const bool experts_from_file = mode != LoadMode::direct && request.expert_cache;
+    // Whether there is one is the placement's choice (slots_by_default), so experts on the CPU are placed before any is mapped.
+    const bool experts_from_file = mode != LoadMode::direct && (request.expert_cache || slots_by_default(weights, backends, request));
     std::optional<PlannedModel> placement;
-    if (!lookups.empty()) {
+    if (!lookups.empty() || adds_host_for_experts(backends, request)) {
         if (report) report({"fit"});
         placement = plan_placement(weights, backends, request, options, lookups, experts_from_file);
     }
+    const bool cached_experts = placement && placement->expert_cache;
     // A table read from its file reads through its own reader, so the payload is mapped only for weights a host reads in place; the table never joins the stream or the warming.
     if (mode == LoadMode::mapped || (mode == LoadMode::automatic && host)) gguf::map_payload(file);
     for (size_t i : every)
@@ -757,7 +759,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     // Without the cache they stay mapped and warmed, since a read per step copies every picked expert where a warm mapping copies nothing; direct gives the host its own copy.
     WeightPlan plan;
     plan.files.resize(file.tensors.size());
-    if (mode != LoadMode::direct && request.expert_cache && adds_host_for_experts(backends, request)) {
+    if (mode != LoadMode::direct && cached_experts) {
         std::vector<std::shared_ptr<const format::FileReader>> buffered(paths.size());
         for (size_t l = 0; l < architecture.layers.size(); ++l) {
             if (!ffn_on_host(request, architecture.layers, l)) continue;
@@ -1018,7 +1020,7 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         return;
     }
     const std::string path = named ? placing.expert_profile : model + ".routes";
-    if (!named && !std::filesystem::exists(std::filesystem::u8path(path))) return;
+    if (!named && ((!placing.expert_cache && !placing.expert_auto) || !std::filesystem::exists(std::filesystem::u8path(path)))) return;
     try {
         for (const backend::BackendPtr& b : backends)
             if (b && !b->is_cpu() && !b->caches_experts()) throw std::runtime_error("--expert-profile: the device has no expert cache, whose slots hold the profile's experts");
@@ -1029,10 +1031,11 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         if (!why.empty()) throw std::runtime_error("route profile " + path + ": " + why);
         placing.expert_picks = route_picks(profile, shape, plan.layers.size());
         placing.expert_profile = path;
+        if (!placing.expert_cache && !placing.expert_auto) throw std::runtime_error("--expert-profile: --expert-cache 0 leaves its experts no slots");
         if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
     } catch (const std::exception& e) {
         if (named) throw;
-        core::note("%s; the experts stay whole layers on the CPU", e.what());
+        core::note("%s; the model is placed without it", e.what());
     }
 }
 

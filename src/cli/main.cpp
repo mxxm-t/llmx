@@ -89,7 +89,7 @@ struct ExecOptions {
     int kv_tokens = 0;            // the KV pool's total token budget, --kv-tokens; 0 is the model context, or for serve what the devices hold
     int cpu_moe = 0;              // routed layers whose experts run on the CPU beside a device: the first N, -1 all
     int moe_stream_from = 0;      // prompt length from which those experts are copied to the device for a pass; 0 never
-    uint64_t expert_cache = 0;    // the most device bytes for slots of those experts, which every step reads them through; 0 none
+    std::optional<uint64_t> expert_cache;   // the most device bytes for slots of those experts, which every step reads them through; none for what the devices have left, 0 for no slots
     std::string expert_profile;   // the routing profile whose most picked experts those slots hold from the load; empty takes the model's own `.routes` where it has one
     std::optional<uint64_t> expert_host;  // the most host memory for the tier of those experts read from the file; none takes what the host may still take less a reserve
     infer::RouteHook routes;      // route-profile's counter, which no flag sets
@@ -715,8 +715,8 @@ std::vector<std::string> exec_specs(const ExecOptions& exec) {
     // Only experts on the CPU are streamed, and the flags alone say whether there are any.
     if (exec.moe_stream_from && !exec.cpu_moe) throw UsageError("--moe-stream-from streams the experts on the CPU; give --n-cpu-moe or --cpu-moe");
     if (exec.yarn_original && !exec.yarn) throw UsageError("--yarn-original-ctx is the length --yarn scales from; give --yarn");
-    if (exec.expert_cache && !exec.cpu_moe) throw UsageError("--expert-cache caches the experts on the CPU; give --n-cpu-moe or --cpu-moe");
-    if (exec.expert_host && !exec.expert_cache) throw UsageError("--expert-host sizes the host's tier of the experts --expert-cache reads from the file; give --expert-cache");
+    if (exec.expert_cache.value_or(0) && !exec.cpu_moe) throw UsageError("--expert-cache caches the experts on the CPU; give --n-cpu-moe or --cpu-moe");
+    if (exec.expert_host && (!exec.cpu_moe || exec.expert_cache.value_or(1) == 0)) throw UsageError("--expert-host sizes the host's tier of the experts in device slots; give --n-cpu-moe or --cpu-moe, without --expert-cache 0");
     const auto specs = backend::device_specs(exec.device);
     const std::string refusal = infer::tensor_group_refusal((size_t)exec.tensor_width, specs, layer_shares(exec.layer_shares).size());
     if (!refusal.empty()) throw UsageError(refusal);
@@ -766,7 +766,8 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.width = (size_t)exec.tensor_width;
     request.cpu_moe = exec.cpu_moe;
     request.stream_from = (size_t)exec.moe_stream_from;
-    request.expert_cache = (size_t)exec.expert_cache;
+    request.expert_cache = (size_t)exec.expert_cache.value_or(0);
+    request.expert_auto = !exec.expert_cache;
     request.expert_profile = exec.expert_profile;
     request.expert_host = exec.expert_host;
     request.lookup_storage = exec.lookup_storage;
@@ -2302,7 +2303,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
         if (batch_threads) page
             << "  --threads-batch N       CPU prefill workers. Default follows --threads\n";
         page
-            << "  --ubatch N              Prompt tokens read in one pass. A longer prompt is read in slices (default: the widest the devices read faster, where memory allows, else " << infer::kDefaultUbatch << ", " << infer::kCachedUbatch << " or the widest that fits with --expert-cache)\n"
+            << "  --ubatch N              Prompt tokens read in one pass. A longer prompt is read in slices (default: the widest the devices read faster, where memory allows, else " << infer::kDefaultUbatch << ", " << infer::kCachedUbatch << " or the widest that fits beside expert slots)\n"
             << "  --kv-tokens N           Tokens of conversation memory (KV cache), in whole blocks, backed at load.\n"
             << "                          A server's requests share them (default: the model context; for serve,\n"
             << "                          what the devices' free memory holds)\n"
@@ -2316,12 +2317,14 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --expert-cache SIZE     Most device bytes for slots of those experts, 4gb = 4 GiB,\n"
             << "                          as many as each device has room for, which the load\n"
             << "                          fills whole layers first: a step pulls a missing expert\n"
-            << "                          from the file or host memory and runs on the device\n"
-            << "                          (default: 0, none; not with --moe-stream-from).\n"
+            << "                          from the file or host memory and runs on the device; 0 runs\n"
+            << "                          them on the CPU (default: the room the devices have left\n"
+            << "                          beside the KV pool, where each layer holds a token's experts;\n"
+            << "                          not with --moe-stream-from).\n"
             << "  --expert-profile PATH   Routing profile (llmx route-profile) whose most picked experts\n"
             << "                          of those layers fill their devices' room from the load\n"
             << "                          (default: the model's own .routes file beside it, if any).\n"
-            << "  --expert-host SIZE      Most host memory for the experts --expert-cache reads from\n"
+            << "  --expert-host SIZE      Most host memory for the experts the slots read from\n"
             << "                          the file, which the host keeps as it reads them, the most\n"
             << "                          pulled first (default: what the host may still take, less\n"
             << "                          4 GiB and a server's --host-cache-bytes).\n"

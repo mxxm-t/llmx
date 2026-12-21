@@ -122,7 +122,7 @@ HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile_h"]
 # The 64-lane module's kernels, built for the gfx12 targets alone in place of their f32 module's 32-lane builds (kernels/wave64.gpu).
-WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", ["llmx_attention_tile_h"]
+WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", ["llmx_attention_tile_h", "llmx_attention_tile_mma"]
 
 
 def wave64_target(t):

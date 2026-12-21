@@ -6550,6 +6550,19 @@ std::string tile256_halves(Backend& g) {
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
 }
 
+// Whether the device takes the matrix prompt tile under --numerics relaxed, by the row that names it: a gfx12 card whose profile sets attention_matrix (kernels/wave64.gpu, llmx_attention_tile_mma).
+bool matrix_attention(Backend& g) {
+    const gpu_plan::Row* row = rocm_row_at(gpu_plan::Op::attention_tile, 0);
+    const bool has = rocm_profile(g).attention_matrix && g.identity().find(" gfx120") != std::string::npos;
+    require(row && row->tier == gpu_plan::Tier::order && row->budget == gpu_plan::Budget::by_hand, "attention_tile:0 is of another order, measured by hand against HF");
+    const auto live = [&] { const std::vector<std::string> rows = g.take_kernel_paths().live; return std::count(rows.begin(), rows.end(), "attention_tile:0"); };
+    require(live() == 0, "attention_tile:0 is not live by default");
+    g.relaxed_numerics(true);
+    require(live() == (has ? 1 : 0), "attention_tile:0 is live under --numerics relaxed on a gfx12 card whose profile sets attention_matrix alone");
+    g.relaxed_numerics(false);
+    return has;
+}
+
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
 void plan_twin_rows(Backend& g) { plan_twins::check(g, {rocm_row_at, rocm_kernel_name, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, require); }
 
@@ -6890,8 +6903,8 @@ void tile_twin(Backend& g) {
         const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
         const auto ran = rocm_take_launches(*twin);
-        require(twin->take_kernel_paths().took.count("attention_tile:2") == 1, "a prompt of " + at + " is attention_tile:2's where the tile module is refused");
-        // attention_tile:2's twin, which row 0 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
+        require(twin->take_kernel_paths().took.count("attention_tile:3") == 1, "a prompt of " + at + " is attention_tile:3's where the tile module is refused");
+        // attention_tile:3's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
         twin->generic_kernels(true);
         const std::vector<float> plain = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const auto ran_plain = rocm_take_launches(*twin);
@@ -6899,8 +6912,8 @@ void tile_twin(Backend& g) {
         require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count("llmx_attention_tile256_h"), "the generic switch takes llmx_attention_tile256 at " + at);
         size_t off = 0;
         for (size_t i = 0; i < ref.size(); ++i) off += !(std::isnan(ref[i]) && std::isnan(plain[i])) && std::memcmp(&ref[i], &plain[i], 4) != 0;
-        std::printf("backend-rocm: attention_tile:2 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
-        require(plain.size() == ref.size() && off == 0, "attention_tile:2 has the generic path's bits at " + at);
+        std::printf("backend-rocm: attention_tile:3 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
+        require(plain.size() == ref.size() && off == 0, "attention_tile:3 has the generic path's bits at " + at);
         require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
         size_t differ = 0, nans = 0;
         for (size_t i = 0; i < hand.size(); ++i) {
@@ -12092,6 +12105,7 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
@@ -12121,6 +12135,7 @@ int main(int argc, char** argv) {
             gated_sparse_attention_bits(*g);
             attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
             dspine_checks::window(*g, *c, rocm_take_launches, require);
             dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
@@ -12317,6 +12332,7 @@ int main(int argc, char** argv) {
         sparse_dense_mixed(*g);
         attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
         attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
+            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
         tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);

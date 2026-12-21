@@ -124,7 +124,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_step, 1, {c(MX, MX, Q8, 1, 5120, 1152, 6, I8), c(MX, MX, Q8, 1, 3072, 640, 1, I8)},
          {c(MX, MX, Q8, 2, 5120, 1152, 6, I8), c(MX, MX, Q8, 1, 5120, 1152, 6), c(MX, MX, Q8, 1, 5120, 1152, 7, I8), c(MX, MX, Q8, 1, 5120, 2432, 6, I8), c(MX, MX, Q8, 1, 5248, 1152, 6, I8), c(MX, MX, Q4K, 1, 5120, 1152, 6, I8), c(MX, Q4K, Q8, 1, 5120, 1152, 6, I8)},
          "", ""},
-        {Op::attention_tile, 0, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "llmx_attention_tile256_gfx906", "assembled"},
+        {Op::attention_tile, 0, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
+        {Op::attention_tile, 1, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "llmx_attention_tile256_gfx906", "assembled"},
         {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 1664, 192, 128, IJ | I8), c(Q8, A, A, 4, 2048, 256, 128, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ | I8), c(Q8, A, A, 4, 2048, 256, 129, IJ | I8), c(Q8, A, A, 4, 1696, 192, 16, IJ | I8), c(Q8, A, A, 4, 2048, 240, 16, IJ | I8), c(Q8, A, A, 5, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
         {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 15, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 257, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},
         {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, I8), c(Q8, A, A, 4, 2048, 257, 1, IJ | I8), c(Q8, A, A, 4, 2049, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
@@ -147,8 +148,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1, 1, SR)}, {c(A, A, A, 1, 1, 1)}, "", ""},
         {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048), c(Q8, A, A, 32, 256, 2048), c(Q8, A, A, 72, 256, 2048), c(Q8, A, A, 120, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048), c(Q8, A, A, 8, 256, 2048, 1, I8), c(Q8, A, A, 8, 256, 2048, 1, CM)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
         {Op::kv_scores, 0, {c(A, A, A, 32, 128, 1), c(A, A, A, 32, 64, 1)}, {c(A, A, A, 31, 128, 1), c(A, A, A, 32, 129, 1)}, "", ""},
-        {Op::attention_tile, 1, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
-        {Op::attention_tile, 2, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
+        {Op::attention_tile, 2, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
+        {Op::attention_tile, 3, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
         {Op::sparse_rows, 0, {c(A, A, A, 8, 32, 128), c(A, A, A, 16, 8, 128)}, {c(A, A, A, 7, 32, 128), c(A, A, A, 8, 33, 128)}, "", ""},
         {Op::sparse_rows, 1, {c(A, A, A, 1, 64, 128, 32), c(A, A, A, 7, 64, 128, 32)}, {c(A, A, A, 8, 64, 128, 32), c(A, A, A, 1, 64, 128, 64)}, "", ""},
         {Op::sparse_rows, 2, {c(A, A, A, 2, 64, 128, 16)}, {c(A, A, A, 8, 64, 128, 16), c(A, A, A, 2, 64, 128, 2)}, "", ""},
@@ -306,7 +307,7 @@ inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan
     for (const FastPath& f : paths) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
     for (const FastPath& f : paths) {
         const std::string id = rule_id(f.op, f.rule);
-        // A call inside the box that an earlier row needing a module or wave width takes were every row live is this row's where the backend lacks that need, as attention_tile:2's off gfx906.
+        // A call inside the box that an earlier row needing a module or wave width takes were every row live is this row's where the backend lacks that need, as attention_tile:3's off gfx906.
         const gpu_plan::Row* own = row_at(f.op, f.rule);
         for (const gpu_plan::Call& in : f.inside) {
             const uint8_t rule = row_of(f.op, in).rule;

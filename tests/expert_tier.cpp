@@ -208,7 +208,7 @@ void warm_ranked_takes_profile_top() {
     require(under.warm_ranked(false) == 4 && under.holds(0, 7) && under.holds(1, 2) && under.holds(1, 9) && under.holds(1, 11) && !under.holds(0, 1) && !under.holds(0, 5), "short of the experts without a card, the load warmed other than the profile's picks among them");
 }
 
-// A device whose submissions retire once the test opens them, so a wave's reader starts only after the device has gone on past the wave.
+// A device whose submissions retire once the test opens them: a wave's reader starts after the device has gone on, or its ticket retires only behind the reader's fill, as HIP on Windows gives it.
 struct GateDevice final : backend::CpuBackend {
     std::atomic<bool> open{false};
     void wait(backend::Ticket) noexcept override {
@@ -250,6 +250,33 @@ void empty_wave_leaves_reused_half(const Fixture& f) {
     }
 }
 
+// The reader fills such a device's wave from the wave's tag, before the ticket retires, and leaves a wave alone whose ticket retires with no tag.
+void late_ticket_fills(const Fixture& f) {
+    GateDevice dev;
+    format::FileReader file(f.path.u8string());
+    Ring ring(dev, Ring::kHalf, kStride);
+    Ring::Source s{};
+    for (int i = 0; i < 3; ++i) s.stride[i] = kStride[i], s.file[i] = &file, s.file_at[i] = f.at(0, i);
+    s.by_tag = true;
+    uint32_t* const x = (uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr());
+    const auto ticket = [&](uint64_t seq) { return reinterpret_cast<const std::atomic<uint64_t>*>(x + ring.half_at(seq))->load(std::memory_order_acquire); };
+    const uint64_t seq = ring.next();
+    uint32_t* const w = x + ring.half_at(seq);
+    ring.request(dev.submit(), seq, s);
+    w[Ring::kPairs] = 0u << 16 | 3u, w[Ring::kPulls] = 1;
+    reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (ticket(seq) != seq && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool in_time = ticket(seq) == seq;
+    dev.open = true;
+    ring.drain();
+    require(in_time, "the reader waited for a ticket that retires only behind its own fill");
+    const uint64_t failed = ring.next();
+    ring.request(dev.submit(), failed, s);
+    ring.drain();
+    require(ticket(failed) == 0, "the reader filled a wave whose ticket retired with no tag");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -264,6 +291,7 @@ int main(int argc, char** argv) {
         warm_serves_first_pull(f);
         warm_ranked_takes_profile_top();
         empty_wave_leaves_reused_half(f);
+        late_ticket_fills(f);
         std::cout << "expert tier: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

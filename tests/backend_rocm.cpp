@@ -1,6 +1,7 @@
 // backend-rocm: the ROCm backend's buffers, tickets, refusals and dense F32 ops against the CPU backend, and each op's batch invariance; exits 77 without a runtime or a device.
 #include "backends/cpu/cpu_backend.hpp"
 #include "backends/devices.hpp"
+#include "backends/expert_tier.hpp"
 #include "backends/gpu/backend_core.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
@@ -9,6 +10,7 @@
 #include "backends/rocm/rocm_runtime.hpp"
 #include "core/fp16.hpp"
 #include "core/host_memory.hpp"
+#include "format/file_reader.hpp"
 #include "deepseek4_checks.hpp"
 #include "inkling2_checks.hpp"
 #include "model/kv_cache.hpp"
@@ -33,12 +35,17 @@
 #include <chrono>
 #include <cfloat>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -3515,6 +3522,174 @@ void expert_look_bits(Backend& g, size_t rows) {
         if (looked.empty()) looked = left;
         require(looked == left, at + ": the clock, the hits and the ages the lookup leaves");
     }
+}
+
+// Ends the process, naming what it waited for, where its scope lasts past `seconds`: a device's hung wait returns to no one.
+class TimeLimit {
+public:
+    TimeLimit(std::string what, int seconds) : thread_([this, what = std::move(what), seconds] {
+        std::unique_lock<std::mutex> lock(m_);
+        if (cv_.wait_for(lock, std::chrono::seconds(seconds), [&] { return done_; })) return;
+        std::cout << "FAIL " << what << " did not end in " << seconds << " s\n" << std::flush;
+        std::_Exit(1);
+    }) {}
+    ~TimeLimit() {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            done_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool done_ = false;
+    std::thread thread_;
+};
+
+// A cached step whose experts the host's tier reads from their file, some warm through a view of the whole tier, has the bits of the experts all on the device, as have steps whose experts the tier holds already.
+// Shrinks forced while a step's waves run let frames go and keep the bits, and a step that does not end within its time limit fails.
+void expert_frames(Backend& g, int warm = 20) {
+    if (!g.caches_experts()) return;
+    const size_t nin = 2560, ne = 512, k = 10, ff = 320, few = 24;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const std::vector<float> h = row_classes::values(nin, 181), rgw = row_classes::values(nin, 182, 0.01f), zero(nin, 0.0f);
+    std::vector<float> router(ne * nin);
+    double hh = 0;
+    for (float v : h) hh += double(v) * v;
+    for (size_t e = 0; e < ne; ++e)
+        for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h[i] * (e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0) / hh);
+    auto hb = g.adopt(h.data(), h.size() * 4), rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / ("llmx-expert-frames-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+    // Declared before the file's reader, so the reader has closed it by then.
+    struct Removed {
+        const std::filesystem::path& path;
+        ~Removed() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } const removed{path};
+    std::vector<uint8_t> host[3];
+    BufferPtr whole[3];
+    uint64_t file_at[3] = {0, 0, 0};
+    {
+        std::ofstream out(path, std::ios::binary);
+        for (int i = 0; i < 3; ++i) {
+            const std::vector<uint8_t> m = i < 2 ? q8_matrix(nin, few * ff, 183 + (uint32_t)i) : q8_matrix(ff, few * nin, 185);
+            host[i].assign(ne * stride[i], 0);
+            std::memcpy(host[i].data(), m.data(), m.size());
+            whole[i] = g.alloc(host[i].size());
+            g.write(*whole[i], 0, host[i].data(), host[i].size());
+            // The router picks none past `few`, so the file ends each stack there.
+            if (i < 2) file_at[i + 1] = file_at[i] + m.size();
+            out.write((const char*)m.data(), (std::streamsize)m.size());
+        }
+    }
+    const format::FileReader file(path.u8string());
+    const std::vector<uint8_t> sg = q8_matrix(nin, ff, 186), su = q8_matrix(nin, ff, 187), sd = q8_matrix(ff, nin, 188);
+    auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
+    struct Out {
+        BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
+        std::vector<RowRun> scratch;
+    };
+    const auto outs = [&] {
+        return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
+    };
+    const auto step = [&](Out& o, MoeShared& sh, const BufferPtr w[3]) {
+        sh = MoeShared{Projection{{q8, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{q8, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {o.sact.get(), 0},
+                       Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o.rg.get(), 0}, 1}};
+        return MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o.scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o.ids.get(), 0}, {o.weights.get(), 0},
+                       Projection{{q8, {w[0].get(), 0}}, {o.gate.get(), 0}, ff}, Projection{{q8, {w[1].get(), 0}}, {o.up.get(), 0}, ff}, {q8, {w[2].get(), 0}}, {o.act.get(), 0}, &sh, zb.get(), &o.scratch};
+    };
+    const RowRun decode[1] = {{1, 1}};
+    Out ref = outs();
+    MoeShared ref_sh;
+    g.moe_step(step(ref, ref_sh, whole), {hb.get(), 0}, {ref.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
+    const std::vector<float> want = read(g, *ref.y, nin);
+    // A tier of every expert, five of the router's picks warm from the load, which reads them through a view of the whole tier as Model::home_stacks gives it; the first takes frame 0, where that view starts.
+    const size_t frame_bytes = stride[0] + stride[1] + stride[2];
+    // The room leaves 64 frames past the reserve, so none at all is a shrink that lets every frame go.
+    const size_t frames64 = 64 * backend::ExpertTier::whole_pages(frame_bytes);
+    std::atomic<size_t> room{2 * frames64};
+    const auto make_tier = [&] {
+        auto t = std::make_unique<backend::ExpertTier>(frame_bytes, ne, frames64, [&] { return std::optional<size_t>(room.load()); });
+        t->add_layer(ne, few, stride, {}, {});
+        for (const uint32_t e : {2u, 6u, 10u, 16u, 20u})
+            if (uint8_t* to = t->warm(0, e))
+                for (int i = 0, off = 0; i < 3; off += int(stride[i]), ++i) std::memcpy(to + off, host[i].data() + e * stride[i], stride[i]);
+        const BufferPtr view = g.wrap_host(t->data(), t->size());
+        const BufferPtr sink = g.alloc(stride[0]);
+        // Windows HIP may refuse the registration, as the load allows (runtime.hpp, Model::home_stacks).
+        if (view) g.copy(*sink, 0, *view, size_t(t->holds(0, 2) - t->data()), stride[0]);
+        return t;
+    };
+    struct Arm {
+        std::vector<float> y;
+        uint64_t pulled, kept;
+        backend::ExpertTier::Counts tier;
+    };
+    const auto arm = [&](backend::ExpertTier& tier) {
+        backend::ExpertSlots slots;
+        backend::ExpertSlots::RingCounts counts;
+        slots.slots = few, slots.n_expert = ne, slots.cover = 0.5, slots.counts = &counts, slots.tier = &tier;
+        BufferPtr dst[3];
+        for (int i = 0; i < 3; ++i) {
+            dst[i] = g.alloc(few * stride[i]);
+            slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i], slots.stack[i].file = &file, slots.stack[i].file_at = file_at[i];
+        }
+        const std::vector<uint32_t> words(slots.words(), 0);
+        BufferPtr state = g.alloc(words.size() * 4);
+        g.write(*state, 0, words.data(), words.size() * 4);
+        slots.state = {state.get(), 0};
+        slots.state_owner = state;
+        Out o = outs();
+        MoeShared sh;
+        MoeStep m = step(o, sh, dst);
+        m.slots = &slots;
+        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
+        Arm a{read(g, *o.y, nin), 0, 0, {}};
+        g.sync();
+        a.pulled = counts.pulled, a.kept = counts.kept, a.tier = tier.counts();
+        return a;
+    };
+    const auto bits = [&](const Arm& a) { return a.y.size() == nin && std::memcmp(a.y.data(), want.data(), nin * 4) == 0 && a.pulled == k; };
+    const auto tier = make_tier();
+    const std::string at = "an expert cache step read from its file through the host's tier";
+    const auto timed = [&](const char* what) {
+        const TimeLimit limit(at + ": " + what, 60);
+        return arm(*tier);
+    };
+    const Arm first = timed("the first step");
+    require(bits(first) && first.kept == k / 2, at + ": the bits of the experts all on the device, the load's frames among them");
+    // Steps whose experts the tier holds already, so the reader fills a wave as soon as the device has asked for it.
+    for (int i = 0; i < warm; ++i) {
+        const Arm again = timed("a step on a warm tier");
+        require(bits(again) && again.kept == k, at + ": a step on a warm tier kept the bits and read no file");
+    }
+    // Shrinks to no room and back, forced over and over while the waves run and the reader waits on the next wave's ticket, for up to 20 steps until one has let frames go.
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> shrinks{0};
+    std::thread shrink([&] {
+        for (bool none = true; !stop.load(); none = !none) {
+            room = none ? 0 : 2 * frames64;
+            tier->refresh(true);
+            shrinks.fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+    });
+    while (shrinks.load() < 2) std::this_thread::yield();
+    uint64_t dropped = first.tier.dropped;
+    for (int i = 0; i < 20 && dropped == first.tier.dropped; ++i) {
+        const Arm shrunk = timed("a step under forced shrinks");
+        require(bits(shrunk), at + ": a step under forced shrinks kept the bits");
+        dropped = shrunk.tier.dropped;
+    }
+    stop = true;
+    shrink.join();
+    require(dropped > first.tier.dropped, at + ": 20 steps under forced shrinks let no frame go");
 }
 
 // A decode moe_step of one row of 256 experts 2048 wide whose F32 router and row gate a load marked (repack_matrix) takes llmx_moe_step_route_j4_bf16 once their packs are done, every value BF16-exact.
@@ -10293,10 +10468,17 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm pair: FAIL\n" : "backend-rocm pair: PASS\n");
             return failures ? 1 : 0;
         }
+        // `expert-frames [STEPS]` runs only a cached step from the host's tier, with STEPS steps, of two waves each, on a warm tier.
+        if (argc > 1 && std::string(argv[1]) == "expert-frames") {
+            expert_frames(*g, argc > 2 ? std::atoi(argv[2]) : 20);
+            std::cout << (failures ? "backend-rocm expert-frames: FAIL\n" : "backend-rocm expert-frames: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `step` runs only the fused moe_step's bit checks against the base's ops.
         if (argc > 1 && std::string(argv[1]) == "step") {
             moe_step_bits(*g);
             for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
+            expert_frames(*g);
             moe_route_bf16(*g);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
@@ -10376,6 +10558,7 @@ int main(int argc, char** argv) {
             hc_grids();
             moe_step_bits(*g);
             for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
+            expert_frames(*g);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
             std::cout << (failures ? "backend-rocm twins: FAIL\n" : "backend-rocm twins: PASS\n");
@@ -10502,6 +10685,7 @@ int main(int argc, char** argv) {
         hc_grids();
         moe_step_bits(*g);
         for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
+        expert_frames(*g);
         moe_route_bf16(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
         moe_rows_bits(*g);

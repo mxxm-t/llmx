@@ -150,8 +150,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 ### The R9700's f16 prompt attention tile in 64-lane waves on ROCm (2026-12-21, branch perf/r9700-attention-tile-wave64 on perf/r9700-attention-tile-h 718160c5b)
 
 - **Goal:** the R9700's prompt attention at depth nearer Vulkan's, whose tile the AMD driver builds in 64-lane waves: `llmx_attention_tile_h` built in 64-lane waves on gfx12 with the same bits.
-- **Done:** microbenchmark on card 0300 (attnx, Qwen3-8B's shape, 2048 rows after 14336, exact bits): the 64-row tile of the base 34790 us a call, the same source in 64-lane waves 31347 (-9.9%); at 512 rows after 7530, 4775 to 4387 (-8.1%).
-- **Left:** the module, its test and the gates; then the Vulkan lanes tile's paired keys inside it (30362 us in the same run).
+- **Done:** microbenchmark on card 0300 (attnx, Qwen3-8B's shape, 2048 rows after 14336, exact bits): the 64-row tile of the base 34790 us a call, the same source in 64-lane waves 31347 (-9.9%); at 512 rows after 7530, 4775 to 4387 (-8.1%); nulls on 32-lane waves recorded ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  The 64-lane module `wave64.hipfb` (`kernels/wave64.gpu`, gfx12 targets alone, home `wave64` falling back to the f32 module), the tile's source moved to `kernels/f32_attention_tile.h`, and `rocm-isa`'s wave64 checks, which fail on the base.
+  - **Compiled code (a Linux build of every default target on the build host):** against the base only `llmx_attention_tile_h` on gfx1200 and gfx1201 changes, out of the f32 module and into the 64-lane one, 3457 instructions at 239 VGPRs to 3270 at 247 with no scratch or spill; the other 27 module and target pairs change no kernel. `gpu-core`, `rocm-isa` and `rocm-isa-loops` pass at the change; the test commit's `rocm-isa` fails on the base only because the base builds no `wave64.hipfb`; `tests/data/rocm_rows.tsv` takes the tile's gfx1201 size from the change's build.
+  - **Model (card 0300, 3 rotated rounds, 128 greedy tokens, f16):** Qwen3-8B Q8_0 at 16080 tokens 1669.5 tok/s against the base's 1596.5 (+4.6%), the layout control's 1591.5 (+4.9%) and main 86fa2a738's 1536.5 (+8.7%); 1963 tokens +0.6% and Qwen3.6-35B-A3B Q4_K_M at 16323 tokens level; greedy ids equal in all 36 runs ([DEVICE-TUNING](DEVICE-TUNING.md)).
+  - **Device tests (card 0700, the change's build):** backend-rocm's tiles and the whole backend-rocm pass.
+- **Left:** the landing gates at the stacked head; then the Vulkan lanes tile's paired keys inside the 64-lane tile (30362 us against 31347 in the kernel run).
 - **Gotchas:** gfx11 and gfx10 keep the 32-lane build, unmeasured in 64-lane waves.
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)

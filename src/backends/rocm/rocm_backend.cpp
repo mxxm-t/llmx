@@ -14,6 +14,9 @@ extern "C" const unsigned char llmx_rocm_int16dot_module[];
 #if defined(LLMX_ROCM_SET_MODULE)
 extern "C" const unsigned char llmx_rocm_tile256_module[], llmx_rocm_gfx906set_module[];
 #endif
+#if defined(LLMX_ROCM_WAVE64_MODULE)
+extern "C" const unsigned char llmx_rocm_wave64_module[];
+#endif
 
 namespace backend {
 namespace {
@@ -27,6 +30,12 @@ constexpr const unsigned char* kInt16Module = llmx_rocm_int16_module;
 constexpr const unsigned char* kInt16DotModule = llmx_rocm_int16dot_module;
 #else
 constexpr const unsigned char* kInt16DotModule = nullptr;
+#endif
+// The kernels gfx12 runs in 64-lane waves, compiled for gfx12 alone and only where the build lists it; a device it holds no code object for takes them from the f32 module (gpu/kernels/wave64.gpu).
+#if defined(LLMX_ROCM_WAVE64_MODULE)
+constexpr const unsigned char* kWave64Module = llmx_rocm_wave64_module;
+#else
+constexpr const unsigned char* kWave64Module = nullptr;
 #endif
 // The gfx906 kernel set (rocm/sets/gfx906/set.hpp), run by default where it loads.
 struct Gfx906Set;
@@ -64,6 +73,7 @@ struct HipApi {
     static constexpr const unsigned char* f32_module = kF32Module;
     static constexpr const unsigned char* int16_module = kInt16Module;
     static constexpr const unsigned char* int16_dot_module = kInt16DotModule;
+    static constexpr const unsigned char* wave64_module = kWave64Module;
     using KernelSet = Gfx906Set;
 
     static Device device(int index) { return rocm_device(index); }

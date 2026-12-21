@@ -18,11 +18,17 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 
-// The lanes of a wave the code is compiled for: 64 on gfx9, 32 on the targets compiled for wave32.
+// The lanes of a wave as the host counts the device's (caps.subgroup_size), which the kernels' shapes take: 64 on gfx9, 32 elsewhere, wave64.gpu's 64-lane build for gfx12 included.
 #if defined(__GFX9__)
 #define GPU_WAVE 64
 #else
 #define GPU_WAVE 32
+#endif
+// 1 on gfx12, where wave64.gpu builds the 128-wide halves prompt tile in 64-lane waves in place of f32.gpu's 32-lane build, with the same shape and bits.
+#if defined(__GFX12__)
+#define GPU_WAVE64_TILE 1
+#else
+#define GPU_WAVE64_TILE 0
 #endif
 // 1 where dot4_i8 is the one instruction the code is compiled with: gfx9 and CUDA; the plain module's other targets leave out the kernels that need it.
 #if defined(__GFX9__)
@@ -369,6 +375,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 
 // Under CUDA a wave is a warp of 32 lanes; an exchange of a width names that width's lanes alone, since a kernel may run a loop whose trip count differs between the segments of one warp.
 #define GPU_WAVE 32
+#define GPU_WAVE64_TILE 0
 #define GPU_DOT4 1
 #define GPU_DOT4_TAKEN 1
 #define GPU_SUDOT4 0

@@ -50,6 +50,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts about 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
+- ROCm on an R9700 reads 16k-token Qwen3-8B prompts a further 5% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes about 2% faster with ROCm on an R9700, with the same results ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes a further 3% faster after 2k-token prompts and 11% after 16k with ROCm on an R9700 ([device tuning](docs/DEVICE-TUNING.md)).

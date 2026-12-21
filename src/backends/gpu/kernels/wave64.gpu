@@ -1,0 +1,12 @@
+// The kernels gfx12 runs in 64-lane waves although the host counts its waves at 32 lanes, compiled with -mwavefrontsize64 for the gfx12 targets alone (CMakeLists.txt, wave64).
+// Each keeps the 32-lane shape the host launches (GPU_WAVE stays 32), so its threads, rows and bits are f32.gpu's build's (docs/src/backends-gpu.md).
+#include "backends/gpu/kernels/port.h"
+#include "backends/gpu/kernels/rows.h"
+#include "backends/gpu/kernels/shapes.h"
+#include "backends/gpu/kernels/f32_attention_tile.h"
+
+#if !GPU_WAVE64_TILE || GPU_WAVE != 32
+#error "wave64.gpu is built for the GPU_WAVE64_TILE targets alone (kernels/port.h)"
+#endif
+// The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave.
+LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false)

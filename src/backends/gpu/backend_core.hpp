@@ -779,6 +779,8 @@ public:
         // The dot module loads only where the build compiled it for this device: that is the capability flag, read from the code object rather than from the device's name.
         dev_.caps.integer_dot = Api::module_load(&dot_module_, Api::int16_dot_module) == Api::kSuccess;
         if (!dev_.caps.integer_dot) dot_module_ = nullptr;
+        // The 64-lane module loads only where the build compiled it for this device (gfx12); elsewhere its kernels come from the f32 module.
+        if (Api::module_load(&wave64_module_, Api::wave64_module) != Api::kSuccess) wave64_module_ = nullptr;
         // The 256-wide tile's assembly loads on gfx906 without xnack alone; every other device runs its twin, llmx_attention_tile256_h.
         if (Api::module_load(&tile_module_, Api::KernelSet::tile_module) != Api::kSuccess) tile_module_ = nullptr;
         // The gfx906 kernel set, which runs by default where it loads (--kernels generic keeps to the generic kernels), loads on gfx906 without xnack alone.
@@ -786,7 +788,8 @@ public:
         grid_guards();
         dev_.profile = profile_for(dev_.caps);
         const auto module_of = [this](Home h) {
-            return h == Home::f32 ? module_ : h == Home::int16 ? int16_module_ : h == Home::either ? (dot_module_ ? dot_module_ : int16_module_) : h == Home::dot ? dot_module_ : h == Home::tile ? tile_module_ : set_module_;
+            return h == Home::f32 ? module_ : h == Home::int16 ? int16_module_ : h == Home::either ? (dot_module_ ? dot_module_ : int16_module_) : h == Home::dot ? dot_module_ :
+                   h == Home::wave64 ? (wave64_module_ ? wave64_module_ : module_) : h == Home::tile ? tile_module_ : set_module_;
         };
         for (const KernelRow& r : kKernelRows) {
             const typename Api::Module m = module_of(r.home);
@@ -876,6 +879,7 @@ public:
         if (module_) (void)Api::module_unload(module_);
         if (int16_module_) (void)Api::module_unload(int16_module_);
         if (dot_module_) (void)Api::module_unload(dot_module_);
+        if (wave64_module_) (void)Api::module_unload(wave64_module_);
         if (tile_module_) (void)Api::module_unload(tile_module_);
         if (set_module_) (void)Api::module_unload(set_module_);
         for (auto e : events_) if (e) (void)Api::event_destroy(e);
@@ -8134,8 +8138,8 @@ private:
     // A launch under a plan's choice, which the record of the paths counts under its row where that row launches k (rule_of).
     void launch(const Ruled& rule, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         raise_failed();
-        // Any kernel of the F32 and tile modules may write a kept twin's input; the int16 modules' and the gfx906 set's are products, and the Q8_0 tile pack writes weights alone.
-        if ((kKernelRows[k].home == Home::f32 || kKernelRows[k].home == Home::tile) && k != kPackQ8Tile8) forget_twins();
+        // Any kernel of the F32, 64-lane and tile modules may write a kept twin's input; the int16 modules' and the gfx906 set's are products, and the Q8_0 tile pack writes weights alone.
+        if ((kKernelRows[k].home == Home::f32 || kKernelRows[k].home == Home::wave64 || kKernelRows[k].home == Home::tile) && k != kPackQ8Tile8) forget_twins();
         issue(kernels_[k], gx, gy, gz, threads, args, kKernelRows[k].name, shared, alone || positional(k), rule_of(k, rule));
         ++launched_[k];
         grids_[k] = std::max(grids_[k], gx);
@@ -8395,7 +8399,7 @@ private:
     typename Api::Stream stream_ = nullptr;
     typename Api::Stream beside_stream_ = nullptr, copy_stream_ = nullptr;   // sum_stream's, null until a collective asks
     double launch_ms_ = 0;   // the host's time in flush's launches (host_times)
-    typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr;
+    typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, wave64_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr;
     bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its type family on the file's rows
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};  // each op's live rows, a bit a row (plan_rows)
     mutable size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};  // the calls each row took since take_kernel_paths last read them

@@ -3652,6 +3652,42 @@ At 16080 tokens Qwen3-8B reads 3.4% faster, each round of the change above every
 The 128 greedy tokens of each cell are equal in all 27 runs.
 An earlier run of the same shape (experiment dd49bbab0 on the same main) gave 1595.5 against 1543.0 at 16080 tokens, with its control at 1541.6.
 
+## R9700 prompt attention in 64-lane waves (2026-12-21, perf/r9700-attention-tile-wave64)
+
+The 64-row halves tile of the section above is VALU issue bound on gfx1201: its tile loop takes about 3000 instructions for 16 keys, 2048 of them `v_fma_mix_f32`, at about 14.6 T FLOP/s at depth, and Vulkan's tile on the same card, which the AMD driver compiles for 64-lane waves, reaches 18.2 at 512 rows after 16384.
+gfx12 now builds the same source in 64-lane waves (`-mwavefrontsize64`, `kernels/wave64.gpu`) with the 32-lane shape the host launches, 64 rows a block of 128 threads, so its threads, rows and bits are those of the 32-lane build.
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `attnx` bench on main 86fa2a738 with the arms beside its kernels, at Qwen3-8B's shape, 32 heads over 8, f16 cache, two runs of three rounds, warm us a call at the median; every arm gives the product's bits in every cell).
+The arms are PR 1981's tile (`r64`, 64 rows, 128 threads, 32-lane waves), its build in 64-lane waves (`w64`, this change), and in 64-lane waves `w64p`, the keys of the QK products in pairs t ^ lane and (t + 4) ^ lane with constant indices, `w64pw`, `w64p` with the weights in registers broadcast by DPP8 in place of shared memory, and `w64f14`, the values staged as floats; the second run's figures.
+
+| rows / history | r64 | w64 | w64p | w64pw | w64f14 |
+|---|---|---|---|---|---|
+| 512 / 0 | 189.5 | 156.4 (-17.5%) | 148.1 (-21.8%) | 162.6 (-14.2%) | 173.1 (-8.7%) |
+| 2048 / 0 | 2433.0 | 2125.7 (-12.6%) | 2060.2 (-15.3%) | 2067.1 (-15.0%) | 2274.2 (-6.5%) |
+| 512 / 7530 | 4775.1 | 4386.8 (-8.1%) | 4240.8 (-11.2%) | 4113.1 (-13.9%) | 4782.7 (+0.2%) |
+| 2048 / 14336 | 34789.7 | 31347.4 (-9.9%) | 30361.6 (-12.7%) | 30310.9 (-12.9%) | 33630.5 (-3.3%) |
+
+The 64-lane build alone takes 8 to 18% off; the pairs take a further 3.1% at 2048 rows after 14336 and are the next change, and the float values, which help on 32-lane waves, lose 7 to 11% against `w64`.
+
+**Null results on 32-lane waves** (the same bench, both runs, us at 2048 / 14336 and 512 / 7530 against `r64`): the key pairs -0.8% and -2.3 to -3.3%; the weights in registers by DPP8 +2.2% and -0.4 to +0.9%, alone +2.7% and +0.5 to +1.5%, with the pairs and the xor-4 sum by DPP +3.4% and +0.5 to +1.0%; the kv heads outermost -0.1 to +0.3% and -0.3 to -1.4%, +2.6% with the pairs and register weights; two keys at once through a runtime index, which the compiler builds with `v_movreld_b32`, +0.7% and level; the values staged as floats -1.4% and -2.5%.
+None reaches the 64-lane build's 9.9%, and on 32-lane waves the pairs, the best of them, give under 1% at depth.
+
+**Compiled code** (ROCm 7.2.1 on Linux, every default target, read): against PR 1981's head only `llmx_attention_tile_h` moves, on gfx1200 and gfx1201 alone, from the f32 module to the 64-lane module: 3457 instructions at 239 VGPRs in 32-lane waves to 3270 at 247 VGPRs in 64-lane waves, with the same 576 `v_fma_mix_f32`, 366 `s_delay_alu` against 491 and the same 14336 bytes of shared memory, and no scratch or spill.
+Every other kernel of every module and target keeps the base's code.
+
+**Model.** Qwen3-8B Q8_0 and Qwen3.6-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 128 --ignore-eos --verbose`, three rotated rounds, prompt tok/s at the median (each round) and decode tok/s at the median: main 86fa2a738, the base (PR 1981, 718160c5b), this change, and a layout control, this change with the tile back in the f32 module on gfx12, so the device takes the base's 32-lane build from this change's code.
+All four were built the same way on the box from source archives; in the first two rounds another stream's run on the box's other card took up to 23% of the machine's CPU in 8 of 24 runs, the third round's monitor saw at most 0.1%, and the driver gives no GPU counters.
+
+| cell | main | base | change | layout control |
+|---|---|---|---|---|
+| Qwen3-8B Q8_0, 1963 tokens | 3235.4 (3284.9, 3234.8, 3235.4) / 65.79 | 3245.6 (3321.5, 3234.6, 3245.6) / 65.75 | 3265.0 (3336.4, 3265.0, 3248.1) / 65.55 | 3253.6 (3300.8, 3253.6, 3236.9) / 65.81 |
+| Qwen3-8B Q8_0, 16080 tokens | 1536.5 (1565.4, 1535.1, 1536.5) / 52.84 | 1596.5 (1605.3, 1596.5, 1586.7) / 52.87 | 1669.5 (1669.8, 1660.1, 1669.5) / 52.88 | 1591.5 (1593.1, 1585.5, 1591.5) / 52.87 |
+| A3B Q4_K_M, 16323 tokens | 1802.2 (1802.2, 1802.3, 1802.0) / 129.96 | 1799.7 (1800.8, 1794.1, 1799.7) / 129.66 | 1800.4 (1803.0, 1800.4, 1799.3) / 129.77 | 1801.0 (1801.9, 1801.0, 1800.3) / 129.87 |
+
+At 16080 tokens Qwen3-8B reads 4.6% faster than the base, 4.9% faster than the control and 8.7% faster than main, each round of the change above every round of the base and the control, and the control is 0.3% below the base; the third round alone, with no other process, gives 1669.5 against 1586.7 and 1591.5.
+At 1963 tokens the change is 0.6% above the base, inside the rounds' spread, and the A3B model, whose 256-wide heads keep `llmx_attention_tile256`, and decode are level.
+The 128 greedy tokens of each cell are equal in all 36 runs; `attention_tile:1` launches `llmx_attention_tile_h` in every arm, which the change's gfx1201 build holds in the 64-lane module alone (`rocm-isa`), and backend-rocm's tiles and the whole test pass on card 0700.
+
 ## gfx11 and gfx12 byte planes: the 16-bit twin's decode rows on the mixed-sign four-way dot (2026-12-20, perf/r9700-a3b-decode)
 
 gfx11 and gfx12 have no 16-bit pair dot, so the block-int16 twin's `word_dot` compiled to sign extensions, two `v_mul_i32_i24` and a `v_add3_u32` a word on the R9700, where gfx9 takes one `v_dot2_i32_i16`.

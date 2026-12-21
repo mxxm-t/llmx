@@ -94,8 +94,8 @@ endif()
 
 # The shared GPU kernels (docs/src/backends-gpu.md), compiled by each GPU backend's own compiler.
 set(LLMX_GPU_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/gpu/kernels)
-# The headers every kernel source includes, int16.gpu's fragments among them, on which each module's build depends.
-set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+# The headers every kernel source includes, the fragments of int16.gpu and f32.gpu among them, on which each module's build depends.
+set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${LLMX_GPU_KERNEL_DIR}/f32_attention_tile.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
     ${LLMX_GPU_KERNEL_DIR}/int16_hc.h ${LLMX_GPU_KERNEL_DIR}/int16_moe_step.h ${LLMX_GPU_KERNEL_DIR}/int16_q4k_tiles.h)
 include(cmake/embed_modules.cmake)
 # The memory the build may take, in GiB: the machine's, or a container's lower limit, which sets how many GPU targets compile at once (docs/BUILD.md, GPU architectures).
@@ -223,6 +223,22 @@ if(LLMX_HAS_BACKEND_ROCM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
         list(APPEND LLMX_ROCM_MODULES llmx_rocm_int16dot_module ${bundle})
     endif()
+    # The kernels of wave64.gpu in 64-lane waves for the gfx12 targets alone, in place of their f32 module's 32-lane builds; a build without gfx12 has no such module (docs/src/backends-gpu.md).
+    set(LLMX_ROCM_WAVE64_ARCHS ${LLMX_ROCM_ARCHS})
+    list(FILTER LLMX_ROCM_WAVE64_ARCHS INCLUDE REGEX "^gfx12")
+    if(LLMX_ROCM_WAVE64_ARCHS)
+        list(TRANSFORM LLMX_ROCM_WAVE64_ARCHS PREPEND --offload-arch= OUTPUT_VARIABLE wave64_flags)
+        set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/wave64.hipfb)
+        add_custom_command(OUTPUT ${bundle}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
+            COMMAND ${LLMX_HIP_CLANG} ${LLMX_HIP_FLAGS} ${wave64_flags} -mwavefrontsize64
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/src -c ${LLMX_GPU_KERNEL_DIR}/wave64.gpu -o ${bundle}
+            DEPENDS ${LLMX_GPU_KERNEL_DIR}/wave64.gpu ${LLMX_GPU_KERNEL_HEADERS}
+            COMMENT "hip wave64"
+            VERBATIM)
+        list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+        list(APPEND LLMX_ROCM_MODULES llmx_rocm_wave64_module ${bundle})
+    endif()
     # The gfx906 kernel set (docs/src/backends-rocm.md), assembled for xnack- alone since its fetches are not replay safe; the Windows driver's runtime takes no code object of its version.
     # Its prompt tile and its Q4_K tiles are a bundle each, so that the tile's placement stays as it is.
     set(LLMX_ROCM_SET OFF)
@@ -256,6 +272,9 @@ if(LLMX_HAS_BACKEND_ROCM)
     endif()
     if(LLMX_ROCM_SET)
         target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_SET_MODULE)
+    endif()
+    if(LLMX_ROCM_WAVE64_ARCHS)
+        target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_WAVE64_MODULE)
     endif()
     # The generated directory comes first, so the backend reads the build's config.hpp and its embedded kernels.
     target_include_directories(llmx-rocm

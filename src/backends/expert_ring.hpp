@@ -17,6 +17,7 @@
 #include "backends/backend.hpp"
 #include "backends/expert_tier.hpp"
 #include "core/job_threads.hpp"
+#include "core/nap.hpp"
 #include "format/file_reader.hpp"
 
 namespace backend {
@@ -68,6 +69,7 @@ public:
         ExpertTier* tier;
         uint32_t tier_layer;
         bool one_row;
+        bool by_tag;  // the reader takes a wave by its half's tag, where the ticket may retire only behind the pull that waits for the reader (Api::batched_events)
     };
     // The source of a cached step over layer `c`, with the layer's counts, in which a one-row step is counted.
     static Source source(const ExpertSlots& c, size_t rows) {
@@ -305,13 +307,19 @@ private:
             idle_.notify_all();
         }
     }
-    // The reader's only backend call is the wait; a failed submission retires without its work, so a half neither tagged with the seq nor ticketed by its wave is left alone (backend.hpp, Backend::wait).
+    // Until the device has written the wave's tag, its last word, or the wave's own ticket, or the ticket retires without either, as a failed submission's does.
+    // Asking the ticket also sends off the batch its event is in, which a runtime that gathers work may not have done yet.
+    void await_tag(const uint32_t* w, const Request& r) {
+        core::poll([&] { return load(w + kTag) == (uint32_t)r.seq || self_ticketed(w, r.seq) || b_.done(r.t); });
+    }
+    // The reader calls the backend only to learn that the wave ran; a failed submission retires without its work, so a half neither tagged with the seq nor ticketed by its wave is left alone (backend.hpp, Backend::wait).
     // A wave that took nothing writes its own ticket, and the device may then fill the half with the wave two after it, so pulls read before that ticket shows are dropped.
     void fill(const Request& r) {
         const auto t0 = std::chrono::steady_clock::now();
-        b_.wait(r.t);
-        const auto t1 = std::chrono::steady_clock::now();
         uint32_t* w = exchange_ + half_at(r.seq);
+        if (r.s.by_tag) await_tag(w, r);
+        else b_.wait(r.t);
+        const auto t1 = std::chrono::steady_clock::now();
         const bool tagged = load(w + kTag) == (uint32_t)r.seq;
         size_t n = tagged ? load(w + kPulls) : 0;
         if (self_ticketed(w, r.seq)) n = 0;

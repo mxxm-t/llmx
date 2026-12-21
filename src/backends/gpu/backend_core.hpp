@@ -5129,7 +5129,8 @@ public:
             st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
             st.stride[i] = s.stride / 16;
         });
-        const ExpertRing::Source src = ExpertRing::source(c, rows);
+        ExpertRing::Source src = ExpertRing::source(c, rows);
+        src.by_tag = Api::batched_events;
         if (m.zero) repeat_row(y, *m.zero, rows, nin);
         moe_router(m, h, nin, rows, runs);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);

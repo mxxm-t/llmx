@@ -10295,7 +10295,8 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
         state[counts + 1] += taken;
         state[counts + 2 + (seq & 1)] = taken;
         atomic_store_relaxed_system(xchg + 2, taken);
-        atomic_store_relaxed_system(xchg + 3, (unsigned)seq);
+        // The tag goes last: a reader that sees it reads the pulls the host has by then (ExpertRing, Source::by_tag).
+        atomic_store_release_system(xchg + 3, (unsigned)seq);
         if (!taken) {
             fence_acquire_system();
             atomic_store_release_system((unsigned long long*)xchg, seq);

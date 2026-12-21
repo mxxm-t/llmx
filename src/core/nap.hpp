@@ -44,4 +44,14 @@ inline void nap(std::chrono::microseconds d) {
 #endif
 }
 
+// Asks `done` until it holds: for 200 us giving up the time slice between two asks, then napping 50 us between them.
+template <class Done>
+void poll(Done&& done) {
+    const auto start = std::chrono::steady_clock::now();
+    while (!done()) {
+        if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
+        else nap(std::chrono::microseconds(50));
+    }
+}
+
 } // namespace core

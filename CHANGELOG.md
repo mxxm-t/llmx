@@ -366,6 +366,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
 - CPU, ROCm, CUDA, and Vulkan `clamped_relu_sq` share `tanh_exact` for bit-identical host/ROCm/CUDA outputs ([core-tanh](docs/src/core-tanh.md)).
+- The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Inkling-2-Mini on ROCm gives its earlier tokens again, 9% slower at 16k; `--numerics relaxed` keeps the speed ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).

@@ -221,6 +221,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** CTest and the suite on an MI50, byte identity of Qwen4-35B-A3B and DS-1214 with the expert cache against main, the wave counts of two runs of one command equal, one timing round, the hosted run; PR 2077's `await_tag` takes the same ticket once it rebases on this.
 - **Gotchas:** pulls stay bit-safe on main, since the later wave's own fill rewrites the entries before its ticket; the cost was copies and counts of pulls that were not the wave's.
 
+### The expert ring's reader goes by the wave's tag on Windows ROCm (2026-12-21, branch fix/expert-wave-tag on fix/expert-ring-empty-wave, which lands first)
+
+- **Goal:** a cached step ends on Windows ROCm however fast the host recorded it: the reader waited for the wave's event, which read not ready behind the pull that waits for the reader.
+- **Done:** expert-tier's `late_ticket_fills`, failing on main, then `Api::batched_events` (ROCm on Windows alone), `ExpertRing::Source::by_tag` and `await_tag`; `llmx_expert_wave` stores its tag last, with release.
+  Traced on an R9700: wave 6's tag was written and its event read not ready until the run was ended.
+- **Left:** `llmx-backend-rocm-test step` on the R9700, CTest and the suite on an MI50, `rocm-isa`, Qwen3-0.6B ids and one timing round against main, the hosted run.
+- **Gotchas:** the hang needs the Windows runtime, so no hosted runner shows it on a device; `llmx-backend-rocm-test expert-frames 9000` shows it there.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

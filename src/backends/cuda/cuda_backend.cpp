@@ -67,6 +67,7 @@ struct CudaApi {
     static constexpr bool shared_block_cap = true;    // caps.shared_bytes is a block's 48 KiB static cap, and every target's SM holds two such blocks
     static constexpr bool dot4_everywhere = true;     // every CUDA target compiles GPU_DOT4 (kernels/port.h), so the f32 module has the integer index tile
     static constexpr bool seen_args = false;   // kernels/port.h, LLMX_SEEN
+    static constexpr bool batched_events = false;
     static constexpr bool early_stamps = false;
     static constexpr bool partial_expert_caches = true;
 #if defined(_WIN32)

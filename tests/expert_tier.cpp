@@ -1,5 +1,7 @@
 // backend::ExpertTier through ExpertRing::copy_wave: a later pull of a kept expert reads no file bytes, and a hot expert outranks a newer cold one.
 // A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and the load warms the routing profile's most picked, the cards' own only with room past every other.
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -8,8 +10,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "backends/cpu/cpu_backend.hpp"
 #include "backends/expert_ring.hpp"
 #include "backends/expert_tier.hpp"
 #include "core/job_threads.hpp"
@@ -204,6 +208,48 @@ void warm_ranked_takes_profile_top() {
     require(under.warm_ranked(false) == 4 && under.holds(0, 7) && under.holds(1, 2) && under.holds(1, 9) && under.holds(1, 11) && !under.holds(0, 1) && !under.holds(0, 5), "short of the experts without a card, the load warmed other than the profile's picks among them");
 }
 
+// A device whose submissions retire once the test opens them, so a wave's reader starts only after the device has gone on past the wave.
+struct GateDevice final : backend::CpuBackend {
+    std::atomic<bool> open{false};
+    void wait(backend::Ticket) noexcept override {
+        while (!open) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bool done(backend::Ticket) noexcept override { return open; }
+};
+
+// A wave that takes nothing writes its own ticket, so the device may fill the same half with the wave two after it before the reader comes to the empty one.
+// Its reader counts the empty wave and leaves the later wave's pulls and ticket alone, whether that wave has written its tag yet or not (issues 2089 and 2048).
+void empty_wave_leaves_reused_half(const Fixture& f) {
+    for (const bool later_tagged : {false, true}) {
+        GateDevice dev;
+        format::FileReader file(f.path.u8string());
+        Ring ring(dev, Ring::kHalf, kStride);
+        backend::ExpertSlots::RingCounts counts;
+        Ring::Source s{};
+        for (int i = 0; i < 3; ++i) s.stride[i] = kStride[i], s.file[i] = &file, s.file_at[i] = f.at(0, i);
+        s.counts = &counts;
+        uint32_t* const x = (uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr());
+        const uint64_t seq = ring.next();
+        ring.next();
+        uint32_t* const w = x + ring.half_at(seq);
+        auto* const tag = reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag);
+        auto* const ticket = reinterpret_cast<std::atomic<uint64_t>*>(w + Ring::kTicket);
+        ring.request(dev.submit(), seq, s);
+        // What the device wrote by then: the empty wave with its tag and its own ticket, then the pull and count of the wave two after it, whose tag comes last.
+        w[Ring::kPulls] = 0;
+        tag->store(uint32_t(seq), std::memory_order_release);
+        ticket->store(seq, std::memory_order_release);
+        w[Ring::kPairs] = 0u << 16 | 3u, w[Ring::kPairs + 1] = 0xffffffffu;
+        reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kPulls)->store(1, std::memory_order_release);
+        if (later_tagged) tag->store(uint32_t(seq + 2), std::memory_order_release);
+        dev.open = true;
+        ring.drain();
+        const std::string at = later_tagged ? "with the later wave's tag written" : "before the later wave's tag";
+        require(counts.pulled == 0 && w[Ring::kPairs + 1] == 0xffffffffu && ticket->load() == seq, "the reader of an empty wave read the pulls of the wave two after it, " + at);
+        require(counts.waves == 1, "the reader of an empty wave did not count it, " + at);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -217,6 +263,7 @@ int main(int argc, char** argv) {
         shrink_frees_idle(f);
         warm_serves_first_pull(f);
         warm_ranked_takes_profile_top();
+        empty_wave_leaves_reused_half(f);
         std::cout << "expert tier: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

@@ -227,6 +227,8 @@ inline const TunedDevice* tuned_devices(size_t& count) {
          }},
         {"R9700", "HIP", [](DeviceProfile& p) {
              p.gated_shared_from = 257;
+             p.prompt_rows = 2048;   // docs/DEVICE-TUNING.md, The R9700's ROCm prompt pass
+             p.prompt_rows_staged = 512;   // a stage of a split keeps the model's pass, not measured wider on ROCm
          }},
         {"MI60 / MI50", "radv", [](DeviceProfile& p) {
              p.tile_from_8bit = 16;

@@ -2158,7 +2158,7 @@ A 584-token prompt reads the same with either chunk, since a pass takes the prom
 Not taken: more than 8192 rows; 6144 already has the gain, and a wider pass adds memory for none.
 A layer split keeps its own slices (`prompt_rows_staged`, the pipelined split's cuts), and `serve` keeps its chunk until wide passes are measured under it.
 The wider pass takes only memory nothing else asks for: the fit keeps it where the KV budget, the checkpoints, the marks and a drafter still fit whole, a request with an expert cache does not take it, since the cache's slots fill what the split leaves a card, and a lookup table that would leave its card for the file steps the pass down first (`docs/src/model-place.md`, the prompt chunk).
-An R9700 keeps its chunk on both backends: its Vulkan row names 2048 rows and no wider pass, and it has no ROCm row, so the 2048 rows measured 6% over 512 there under ROCm are a `prompt_rows` of a row of its own, which this rule would then serve as it serves the MI50's.
+An R9700 keeps its chunk on both backends: its Vulkan row and its ROCm row name 2048 rows and no wider pass (The R9700's ROCm prompt pass, below).
 On a timing lane, Qwen4-35B-A3B Q8_0 at int8 on two MI50s, tensor width 2, `generate` with no `--ubatch`, base a78edf3e4 (B, 2048 rows a pass) against the branch's code at b8cf11c84 on it (S), both built the same way, 3 rounds rotated, greedy ids equal per prompt in every run; median tok/s:
 
 | Prompt tokens | prompt B | prompt S | change | decode B | decode S |
@@ -3908,3 +3908,19 @@ Against main the change decodes 6.8% faster after 2005 tokens and 15.6% after 16
 One slow round of the change, 139.89 tok/s at 16323 tokens, is kept in the median.
 Three earlier rounds of the same binaries ran while card 0700 ran the gap runs and main's full `backend-rocm`, which slowed main alone to 140.43 and 124.61; there the change decoded 160.82 and 146.64 against the parent's 158.58 and 143.43 (+1.4% and +2.2%) and the control's 158.24 and 143.55.
 The greedy ids of all 48 runs are equal within each prompt.
+
+## The R9700's ROCm prompt pass: 2048 rows (2026-12-21, perf/r9700-hip-prompt-rows on 86fa2a738)
+The R9700 had no HIP row, so a prompt under ROCm read in the model's passes of 512 rows, while its Vulkan row names 2048.
+The row `{"R9700", "HIP"}` (`src/backends/device_profile.hpp`) sets `prompt_rows` to 2048 and `prompt_rows_staged` to 512, so a card that is one stage of a split keeps the model's pass, which is not measured wider under ROCm.
+A pass's width does not change a row's bits, so the greedy ids are main's.
+**Model.** Qwen3-8B Q8_0 at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 128 --ignore-eos --kv-tokens 8192` (20480 at 16080 tokens) on 1963- and 16080-token prompts, three rotated rounds, prompt tok/s (each round) and decode tok/s at the median: main 86fa2a738 (512 rows a pass), main's binary with `--ubatch 2048`, and this change, which names no `--ubatch`.
+Both builds were made the same way on the box from source archives; another backend-rocm test ran on the box's other card during the rounds, and the monitor saw other processes take up to 10.9% of the machine's CPU, 41.6% in one sample of the third round's 16080-token `--ubatch` run.
+| cell | main | main `--ubatch 2048` | change |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 1963 tokens | 3226.0 (3309.4, 3226.0, 3207.9) / 65.56 | 3318.5 (3382.3, 3318.5, 3317.3) / 65.89 | 3331.5 (3391.7, 3331.5, 3277.3) / 65.87 |
+| Qwen3-8B Q8_0, 16080 tokens | 1537.2 (1575.0, 1537.2, 1534.2) / 52.74 | 1635.7 (1649.3, 1635.7, 1628.5) / 52.81 | 1634.0 (1639.9, 1628.6, 1634.0) / 52.75 |
+| Qwen3.6-35B-A3B Q4_K_M, 16323 tokens | 1808.7 (1800.1, 1834.2, 1808.7) / 129.77 | | 1919.5 (1913.5, 1952.9, 1919.5) / 130.20 |
+The change reads 3.3% faster at 1963 tokens and 6.3% faster at 16080 on Qwen3-8B, as main's own binary does with `--ubatch 2048` (2.9% and 6.4%), so the gain is the pass's width and not the code's layout, and Qwen3.6-35B-A3B Q4_K_M reads 6.1% faster at 16323 tokens; decode is level.
+The A3B row comes from three further rounds rotated with two experiment builds of an attention tile, in which the Qwen3-8B cells gave the change +2.0% and +6.1% over main.
+The 128 greedy tokens of each cell are equal in every run.
+On main d4bf33183, before f5ee78ce9's Q8_0 tile and the wave32 halves attention tile, two rounds of `--ubatch 2048` read the same prompts 1% slower at 1963 tokens and 1% faster at 16080 than 512 rows; why the gain came with those tiles is not measured.

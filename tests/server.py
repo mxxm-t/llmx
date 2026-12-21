@@ -82,6 +82,10 @@ class Server:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
+            if e.code == 500:
+                # The reply to a failure of the server names no cause; its log does.
+                self.log.seek(0)
+                print("server: %s got 500; the server's log ends:\n%s" % (path, self.log.read()[-4000:]), flush=True)
             return e.code, json.loads(e.read().decode("utf-8"))
 
     def stream(self, path, body):

@@ -79,6 +79,13 @@ struct FakeState {
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
     std::mutex ranges_m;
     std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
+    // The execs a launch is taken for. A destroy frees its exec and takes the address off after that, as HIP 7 does, so an exec built in between at the freed address goes off with it.
+    std::mutex execs_m;
+    std::set<void*> execs;
+    void* freed_exec = nullptr;                  // the address a held destroy has freed and not yet taken off, which the next build is given
+    std::atomic<bool> hold_destroy{false};       // the next destroy stops between its two steps until this is cleared, 10 s at most
+    std::atomic<bool> destroy_held{false};       // whether one is stopped there
+    bool refuse_upload = false;                  // the next build makes its exec and then fails, as a CUDA upload may
     // While set, a stream of one device is refused a word of a pinned block another device made, as an NVIDIA driver from 615 may refuse it (docs/CUDA.md, Stream words); registered memory is taken.
     std::atomic<bool> blocks_bound{false};
     std::map<uintptr_t, std::pair<size_t, int>> pinned;   // host_malloc's blocks by start, their bytes and the device that was current
@@ -527,19 +534,44 @@ struct FakeApi {
     static Error run_build(void** exec, const RunNode* nodes, size_t n) {
         for (size_t i = 0; i < n; ++i)
             if (elsewhere(nodes[i].f)) return kRefused;
-        auto* run = new std::vector<std::string>;
-        for (size_t i = 0; i < n; ++i) run->push_back(issued(nodes[i].f, nodes[i].args, nodes[i].size));
-        *exec = run;
+        std::vector<std::string> kernels;
+        for (size_t i = 0; i < n; ++i) kernels.push_back(issued(nodes[i].f, nodes[i].args, nodes[i].size));
+        {
+            std::lock_guard<std::mutex> lock(fake.execs_m);
+            auto* run = fake.freed_exec ? (std::vector<std::string>*)std::exchange(fake.freed_exec, nullptr) : new std::vector<std::string>;
+            *run = std::move(kernels);
+            fake.execs.insert(run);
+            *exec = run;
+        }
         ++fake.runs;
         if (fake.sum_width && fake.sum_parts % (long)fake.sum_width) ++fake.built_open;
-        return kSuccess;
+        return std::exchange(fake.refuse_upload, false) ? kRefused : kSuccess;
     }
     static Error run_launch(void* exec, Stream) {
+        {
+            std::lock_guard<std::mutex> lock(fake.execs_m);
+            if (!fake.execs.count(exec)) return kRefused;
+        }
         for (const std::string& k : *(std::vector<std::string>*)exec) fake.issued.push_back(k);
         return kSuccess;
     }
     static Error run_destroy(void* exec) {
-        delete (std::vector<std::string>*)exec;
+        if (fake.hold_destroy) {
+            {
+                std::lock_guard<std::mutex> lock(fake.execs_m);
+                fake.freed_exec = exec;
+            }
+            fake.destroy_held = true;
+            for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10); fake.hold_destroy && std::chrono::steady_clock::now() < end;) std::this_thread::yield();
+            std::lock_guard<std::mutex> lock(fake.execs_m);
+            fake.execs.erase(exec);
+            if (fake.freed_exec) delete (std::vector<std::string>*)std::exchange(fake.freed_exec, nullptr);
+            fake.destroy_held = false;
+        } else {
+            std::lock_guard<std::mutex> lock(fake.execs_m);
+            fake.execs.erase(exec);
+            delete (std::vector<std::string>*)exec;
+        }
         --fake.runs;
         return kSuccess;
     }
@@ -1702,6 +1734,91 @@ int main(int argc, char** argv) {
                     "an overlapping D2D self-copy stays on copy_async and moves the exact bytes");
         }
     }
+    {
+        // Execs the runtime refuses, and builds beside a destroy (docs/src/backends-gpu.md, Runs), on a cache of their own, since a full one builds nothing while it destroys what it evicts.
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        auto pass = [&](size_t n) {
+            fake.issued.clear();
+            for (int k = 0; k < 31; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, n);
+            b.wait(b.submit());
+            return fake.issued;
+        };
+        const long before = fake.runs;
+        const std::vector<std::string> first = pass(64);
+        pass(64);
+        // Submits, and waits until the graves thread has destroyed the execs dropped before.
+        const auto settle = [&] {
+            b.wait(b.submit());
+            (void)b.memory_available();
+        };
+        // An exec the runtime refuses to launch fails its pass alone: it leaves the cache, so the run builds again.
+        {
+            {
+                std::lock_guard<std::mutex> lock(fake.execs_m);
+                fake.execs.clear();
+            }
+            const auto runs = [&](size_t n) {
+                try {
+                    pass(n);
+                    return true;
+                } catch (const std::runtime_error&) {
+                    return false;
+                }
+            };
+            const bool refused = !runs(64);
+            (void)core.take_runs();
+            const bool again = runs(64);
+            const auto built = core.take_runs();
+            require(refused && again && built.second == 1, "a run whose exec was refused builds a new one at its next pass, " + std::to_string(built.second) + " built");
+            require(fake.issued == first, "the run issues the same kernels from its new exec");
+            // A build that fails once it has its exec, as where a CUDA upload is refused, leaves the exec to the graves and its run to build again.
+            runs(192);
+            settle();
+            const long kept = fake.runs;
+            fake.refuse_upload = true;
+            const bool failed = !runs(192);
+            settle();
+            const long left = fake.runs;
+            (void)core.take_runs();
+            const bool later = runs(192);
+            require(failed && left == kept && later && core.take_runs().second == 1,
+                    "a failed build's exec is destroyed and its run builds at the next pass: " + std::to_string(left - kept) + " execs left behind");
+        }
+        // HIP takes a destroyed exec's address off its list after freeing it, so no build runs beside a destroy: the run launches one kernel at a time without waiting, and builds at a later pass.
+        {
+            settle();
+            fake.hold_destroy = true;
+            for (size_t n = 200; fake.runs <= before + 64 && n < 400; ++n)
+                for (int k = 0; k < 2; ++k) pass(n);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!fake.destroy_held && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+            require(fake.destroy_held, "an exec past the kRuns kept is destroyed");
+            (void)core.take_runs();
+            (void)core.take_kernel_paths();
+            const auto from = std::chrono::steady_clock::now();
+            const std::vector<std::string> one = pass(500), two = pass(500);
+            const auto beside = core.take_runs();
+            const auto fell = core.take_kernel_paths().fallbacks;
+            const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+            fake.hold_destroy = false;
+            settle();   // the execs evicted behind it are destroyed too
+            bool same = one == two;
+            try {
+                for (int k = 0; k < 2; ++k) same &= pass(500) == one;
+            } catch (const std::runtime_error&) {
+                same = false;
+            }
+            const auto after = core.take_runs();
+            require(same, "a run seen during a destroy issues the same kernels during and after it");
+            require(beside.second == 0 && took < 5, "no exec is built beside a destroy and the pass does not wait for it: " + std::to_string(beside.second) + " built");
+            require(fell == std::map<std::string, size_t>{{"run_build", 1}}, "the run left unbuilt beside the destroy is counted as a fallback");
+            require(after.first == 2 && after.second == 1, "the run builds once the destroy is over: " + std::to_string(after.first) + " runs, " + std::to_string(after.second) + " built");
+        }
+    }
     // A group's flush of a held sum issues each member's work in turn, building a member's runs between its launches, as HIP does.
     // Where runs build first (Api::build_runs_first, CUDA, whose build waits for its stream), it builds every member's runs before any member launches.
     for (const bool first : {false, true}) {
@@ -1821,6 +1938,7 @@ int main(int argc, char** argv) {
             b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 4, ids, 2);
             for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, n);
             b.wait(b.submit());
+            (void)b.memory_available();   // waits out the destroys of the execs evicted before, so no build is left out beside one
         };
         // Each pass of a cycle is one run of its own, told apart by its adds' size; shift gives a second cycle of other runs.
         auto cycle = [&](size_t shift) {

@@ -118,6 +118,7 @@ struct CudaApi {
     static Error zero_async(void* dst, size_t bytes, Stream s) { return cu().cuMemsetD8Async(dptr(dst), 0, bytes, s); }
     static Error stream_create(Stream* s) { return cu().cuStreamCreate(s, CU_STREAM_NON_BLOCKING); }
     static Error stream_destroy(Stream s) { return cu().cuStreamDestroy(s); }
+    static void before_host_poll(Stream) {}   // Launches need no further call to progress.
     static Error stream_sync(Stream s) { return cu().cuStreamSynchronize(s); }
     static Error stream_wait_event(Stream s, Event e) { return cu().cuStreamWaitEvent(s, e, 0); }
     // The stream waits until the word is at least `value`, or writes `value` there once the work before it is done.

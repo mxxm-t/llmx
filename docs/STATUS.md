@@ -140,6 +140,21 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Windows HIP expert cache lookup (2026-12-21, branch fix/rocm-look-progress on main 14b008f5e)
+
+- **Goal.** Let the host see the result of the expert lookup on Windows.
+- **Done.** The ROCm plan test timed out on Radeon VII on 86fa2a738 and
+  12844811a. Running the lookup alone, polling saw zero of 16 answers in
+  250 ms. With one nonblocking stream query it saw 16 of 16. The query
+  returned not ready every time. All hit and miss outputs matched after
+  synchronization in the probe.
+  The full plan test on Radeon VII exercised the lookup and passed
+  (187 kernels over 318 calls). On the same base with the original host
+  code it timed out. Both builds had identical lookup instructions.
+- **Left.** Review and check the other GPU builds on the landing stack.
+- **Gotchas.** The query gives the driver a submission point. Only the
+  sequence number in coherent memory identifies the answer.
+
 ### MTP draft policy schedule stability at wide draft-max (2026-12-19, branch fix/mtp-draft-policy-m23 on main 0a1779fb4)
 
 - **Goal:** eliminate `DraftPolicy` schedule instability and `k=7` / `k=0` lock-ins on Qwen4-35B-A3B Q8_0 `tw2 --draft-max 23` (issue 1817) while keeping `draft-max 3` and bit-exact output unchanged.

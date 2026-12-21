@@ -166,6 +166,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.
 - Vulkan keeps small stream gate values that could turn into zero on an MI50 ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - `llmx pull` takes the model, not its MTP or other drafter file, when both match the quant ([CLI](docs/CLI.md#llmx-pull)).
 - `--expert-cache` with room for every expert in host memory keeps the cards' experts there too ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).

@@ -299,6 +299,13 @@ resource limits still apply when other users occupy the GPUs or CPU cores.
 
 ## Windows
 
+An expert cache lookup publishes its sequence number and miss count in a
+coherent host word. On a Radeon VII with the Windows HIP 5.7 runtime,
+polling that word alone could time out after 30 seconds. After issuing
+the lookup, the backend calls `hipStreamQuery` once to give the driver
+a submission point. It accepts both success and not ready and still
+checks the sequence number. It does not wait for stream completion.
+
 A Windows build opens the HIP runtime with `LoadLibraryExW` from the executable's directory and System32 only, so no DLL is taken from the working directory: `amdhip64_<major>.dll` of the headers it was built against, then `amdhip64_7.dll`, `amdhip64_6.dll` and the display driver's `amdhip64.dll` (docs/BUILD.md, The ROCm backend on Windows).
 AMD's Windows runtimes from HIP 6 on support RDNA2 to RDNA4 and no Instinct target, and have no gfx906 device; the display driver's own `amdhip64.dll` is a HIP 5.7 runtime that still enumerates a Radeon VII.
 That runtime lacks `hipGetDevicePropertiesR0600`, so the backend reads a device's properties through `hipGetDeviceProperties` into the HIP 5 layout (`hipDeviceProp_tR0000`) when the newer entry is missing.

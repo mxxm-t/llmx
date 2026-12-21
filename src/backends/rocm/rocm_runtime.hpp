@@ -85,6 +85,9 @@ struct RocmUnavailable : std::runtime_error {
 struct HipFn {
 #define LLMX_HIP_MEMBER(name, ...) std::add_pointer_t<__VA_ARGS__> name = nullptr;
     LLMX_HIP_FUNCTIONS(LLMX_HIP_MEMBER)
+#if defined(_WIN32)
+    LLMX_HIP_MEMBER(hipStreamQuery, hipError_t(hipStream_t))
+#endif
 #undef LLMX_HIP_MEMBER
     // Device properties in the HIP 6 layout, or, where a HIP 5 runtime lacks that entry (the Windows display driver's amdhip64.dll), in the HIP 5 layout.
     hipError_t (*hipGetDevicePropertiesR0600)(hipDeviceProp_t*, int) = nullptr;
@@ -134,6 +137,9 @@ inline HipFn& hip() {
         f.name = reinterpret_cast<std::add_pointer_t<__VA_ARGS__>>(hip_symbol(#name)); \
         if (!f.name) throw RocmUnavailable("rocm: the HIP runtime has no " #name);
         LLMX_HIP_FUNCTIONS(LLMX_HIP_LOAD)
+#if defined(_WIN32)
+        LLMX_HIP_LOAD(hipStreamQuery, hipError_t(hipStream_t))
+#endif
 #undef LLMX_HIP_LOAD
         f.hipGetDevicePropertiesR0600 = reinterpret_cast<decltype(f.hipGetDevicePropertiesR0600)>(hip_symbol("hipGetDevicePropertiesR0600"));
         if (!f.hipGetDevicePropertiesR0600) f.hipGetDevicePropertiesR0000 = reinterpret_cast<decltype(f.hipGetDevicePropertiesR0000)>(hip_symbol("hipGetDeviceProperties"));

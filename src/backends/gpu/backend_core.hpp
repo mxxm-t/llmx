@@ -5134,6 +5134,7 @@ public:
     bool look_hit(const MoeStep& m, size_t entries, bool one_row) {
         raise_failed();
         flush();
+        Api::before_host_poll(stream_);
         const volatile uint64_t* hand = (const volatile uint64_t*)as_gpu<Api>(*look_hand_).data();
         const auto t0 = std::chrono::steady_clock::now();
         uint64_t word = *hand;

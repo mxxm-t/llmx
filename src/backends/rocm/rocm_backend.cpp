@@ -96,6 +96,16 @@ struct HipApi {
     static Error zero_async(void* dst, size_t bytes, Stream s) { return hip().hipMemsetAsync(dst, 0, bytes, s); }
     static Error stream_create(Stream* s) { return hip().hipStreamCreateWithFlags(s, hipStreamNonBlocking); }
     static Error stream_destroy(Stream s) { return hip().hipStreamDestroy(s); }
+    // A Windows driver can keep the launch queued while the host polls a mapped word.
+    // One query submits it without waiting for the rest of the stream (docs/ROCM.md).
+    static void before_host_poll(Stream s) {
+#if defined(_WIN32)
+        const Error e = hip().hipStreamQuery(s);
+        if (e != kNotReady) check(e, "hipStreamQuery");
+#else
+        (void)s;
+#endif
+    }
     static Error stream_sync(Stream s) { return hip().hipStreamSynchronize(s); }
     static Error stream_wait_event(Stream s, Event e) { return hip().hipStreamWaitEvent(s, e, 0); }
     // The stream waits until the word is at least `value`, or writes `value` there once the work before it is done.

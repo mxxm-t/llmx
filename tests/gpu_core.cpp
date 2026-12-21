@@ -366,6 +366,7 @@ struct FakeApi {
         --fake.streams;
         return kSuccess;
     }
+    static void before_host_poll(Stream) {}   // Launches need no further call to progress.
     static Error stream_sync(Stream s) {
         if (fake.deferred && !pump_until([&] { return queue_empty(s); })) return kRefused;
         return kSuccess;

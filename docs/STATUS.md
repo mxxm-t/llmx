@@ -213,6 +213,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** lands as a tests-only change once its reviews and checks are in.
 - **Gotchas:** at a ubatch of 16 the 43-token prompts take three passes each, so once the first reply decodes the others' prompts read only as the service rule's prices allow, which a loaded CPU can push past the first replies' end; that wait is the service rule as written (docs/SERVER.md, The service rule), a prompt that is not quick taking a chunk beside replies that miss the objective only once the wait bound makes it due. The prompt-beside-replies path stays held where its prices are given rather than measured: `short_newcomer` in `server-passes-cpu` sets each stage's time through `Scheduler::stage_ms`, and `replay_unmet` in `server-passes` bounds a prompt's wait beside replies that miss the objective by `kPromptWaitMs`.
 
+### The expert ring's reader leaves a reused half alone (2026-12-21, branch fix/expert-ring-empty-wave on main b203829fc, issues 2089 and 2048)
+
+- **Goal:** the reader of a wave that took nothing counts it once and reads none of the wave two after it, which the device may write into the same half once the empty wave's own ticket is there.
+- **Done:** expert-tier's `empty_wave_leaves_reused_half`, failing on main (the reader copied the later wave's pull), then `ExpertRing::fill` reading the half's ticket after the pulls (`self_ticketed`): the device writes a later wave's words after the empty wave's ticket, so pulls seen without it are the wave's own.
+  No kernel changes: ROCm, CUDA and Vulkan write the empty wave's ticket after its tag as before.
+- **Left:** CTest and the suite on an MI50, byte identity of Qwen4-35B-A3B and DS-1214 with the expert cache against main, the wave counts of two runs of one command equal, one timing round, the hosted run; PR 2077's `await_tag` takes the same ticket once it rebases on this.
+- **Gotchas:** pulls stay bit-safe on main, since the later wave's own fill rewrites the entries before its ticket; the cost was copies and counts of pulls that were not the wave's.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

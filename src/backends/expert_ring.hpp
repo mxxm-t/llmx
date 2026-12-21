@@ -283,6 +283,8 @@ private:
     };
     static uint64_t ns(std::chrono::steady_clock::duration d) { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(); }
     static uint32_t load(const uint32_t* w) { return reinterpret_cast<const std::atomic<uint32_t>*>(w)->load(std::memory_order_acquire); }
+    // Whether the wave's own ticket is in its half: the ticket's low word, as only a wave that took nothing writes it before the reader, and the device writes a later wave's words after it.
+    static bool self_ticketed(const uint32_t* w, uint64_t seq) { return load(w + kTicket) >= (uint32_t)seq; }
 
     void read() {
         for (;;) {
@@ -303,14 +305,18 @@ private:
             idle_.notify_all();
         }
     }
-    // The reader's only backend call is the wait; a failed submission retires without its work, so a half not tagged with the seq is left alone (backend.hpp, Backend::wait).
+    // The reader's only backend call is the wait; a failed submission retires without its work, so a half neither tagged with the seq nor ticketed by its wave is left alone (backend.hpp, Backend::wait).
+    // A wave that took nothing writes its own ticket, and the device may then fill the half with the wave two after it, so pulls read before that ticket shows are dropped.
     void fill(const Request& r) {
         const auto t0 = std::chrono::steady_clock::now();
         b_.wait(r.t);
         const auto t1 = std::chrono::steady_clock::now();
         uint32_t* w = exchange_ + half_at(r.seq);
-        if (load(w + kTag) != (uint32_t)r.seq) return;
-        const size_t n = load(w + kPulls), base = (r.seq & 1) * half_;
+        const bool tagged = load(w + kTag) == (uint32_t)r.seq;
+        size_t n = tagged ? load(w + kPulls) : 0;
+        if (self_ticketed(w, r.seq)) n = 0;
+        else if (!tagged) return;
+        const size_t base = (r.seq & 1) * half_;
         if (ExpertSlots::RingCounts* c = r.s.counts) {
             c->waves.fetch_add(1, std::memory_order_relaxed);
             c->wait_ns.fetch_add(ns(t1 - t0), std::memory_order_relaxed);

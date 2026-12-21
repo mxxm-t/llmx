@@ -160,7 +160,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const uint32_t mc[5] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl};
     dispatch(K_EXPERT_MARK, {bind(m.ids), state}, mc, sizeof(mc), 1, 1, 0, {0, c.words()});
     const uint32_t ticks = (uint32_t)std::min<double>(4.0e9, kRingWaitMs * 1.0e6 / std::max(dev_->timestamp_ns, 1e-3));
-    const auto wave = [&] {
+    const auto wave = [&](bool) {
         const uint64_t seq = ring.next();
         const uint32_t wc[9] = {ne, sl, hw, uint32_t(seq), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, u32(ring.half_at(seq))};
         dispatch(K_EXPERT_WAVE, {state, xchg}, wc, sizeof(wc), 1, 1, 0, {c.words(), xwords});

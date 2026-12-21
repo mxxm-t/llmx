@@ -5064,7 +5064,7 @@ public:
         const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.slots), hw = u32(ring.half()), ch = u32(chunks), fl = u32(c.flags_at());
         const unsigned long long units = ExpertRing::kChunk / 16;
         launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl));
-        const auto wave = [&] {
+        const auto wave = [&](bool) {
             const uint64_t seq = ring.next();
             launch_writing({{state, c.words()}}, kExpertWave, 1, 1,
                            Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl), 1, 64);

@@ -195,20 +195,20 @@ public:
     }
     Plan plan(size_t entries, const ExpertSlots& c) const { return plan(entries, c.n_expert, c.slots, half_, c.full && !emptied_); }
     // A cached step's order, the one every backend records: wave g + 1 before pull g, and round r + 1's first wave after round r's ids and before its products, so the reader's copies overlap device work.
-    // wave() records a wave and hands it to request, returning its seq; pull(seq) waits on the ticket and copies; round(r, last) runs llmx_expert_round's ids; products() the round's experts.
+    // wave(land) records a wave and hands it to request, returning its seq, land false where products recorded after it still read its slots; pull(seq) waits and copies; round(r, last) runs the ids; products() the round's experts.
     template <class Wave, class Pull, class Round, class Products>
     static void run(const Plan& p, Wave&& wave, Pull&& pull, Round&& round, Products&& products) {
         if (p.held) round(size_t(0), false);
-        uint64_t cur = wave();
+        uint64_t cur = wave(!p.held);
         if (p.held) products();
         for (size_t r = 0; r < p.rounds; ++r) {
             for (size_t w = 0; w < p.waves; ++w) {
-                const uint64_t next = w + 1 < p.waves ? wave() : 0;
+                const uint64_t next = w + 1 < p.waves ? wave(true) : 0;
                 pull(cur);
                 cur = next;
             }
             round(r, r + 1 == p.rounds);
-            if (r + 1 < p.rounds) cur = wave();
+            if (r + 1 < p.rounds) cur = wave(false);
             products();
         }
     }

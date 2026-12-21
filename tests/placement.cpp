@@ -5235,8 +5235,7 @@ void shared_tensors_fit() {
 }
 
 // An expert cache's schedule (ExpertRing::plan and run) over random picks and slots: every picked expert runs in one round from a slot, a wave brings at most its experts and evicts none a round still needs.
-// Slots full from the load give a step of several rounds their own picks first, before any pull, in as many rounds as without and in waves for the experts outside them alone.
-// A wave run gives land, whose copies may reach its slots as soon as it retires, takes no slot a round's products still read: only the plan's waves recorded before such products, a round's first wave after the first and the first after a held round, are given none.
+// Slots full from the load run their own picks before any pull, in no more rounds or waves, and a wave given land, whose copies may reach its slots at its retire, takes no slot a round's products still read.
 void expert_schedule() {
     using Ring = backend::ExpertRing;
     const size_t half = Ring::kHalf;

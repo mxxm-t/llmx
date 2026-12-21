@@ -140,6 +140,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Expert waves that may land at their retire (2026-12-21, branch fix/expert-wave-land on main c5994ac26)
+
+- **Goal:** the rule Part A's DMA pulls need before any copy leaves the compute stream: a wave recorded before a round's products takes slots of experts those products still read, so its copies must not reach the slots at its retire, a finding of the design review.
+- **Done:** `ExpertRing::run` gives each wave `land`, false only for a round's first wave after the first and the first wave after a held round; the GPU core and Vulkan read none yet, their pulls stay on the compute stream. placement's `expert_schedule` holds the rule over its 4000 random steps (failing first on the base).
+- **Left:** CPU CTest `placement` and the build on every compiler; Part A reads `land` when its `Backend::land` design passes the design review and the cross review.
+- **Gotchas:** the products read the slots on the compute stream behind the wave kernel, so only a copy beside that stream is at risk; decode's one-row steps have one round and are not affected.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

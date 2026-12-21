@@ -181,6 +181,9 @@ void store_checks(const std::filesystem::path& dir) {
 
 // A whole table held in plain host memory (--lookup-storage host): read once over several chunks from an unaligned offset, counted as host bytes, then every row copied from memory.
 
+// The longest a test waits for a prefetch to finish; a wait that reaches it is a failure, not a pause.
+constexpr std::chrono::milliseconds kPrefetchWait(10000);
+
 // Background prefetch warms the hot-row store, yields to foreground start() reads, handles cancel/supersede/errors and drains cleanly on hold/destruction.
 void prefetch_checks(const std::filesystem::path& dir) {
     const size_t rows = 4096, row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160);
@@ -201,8 +204,8 @@ void prefetch_checks(const std::filesystem::path& dir) {
     for (uint32_t r = 0; r < 200; ++r) pref.push_back(r * 3 + 1);
     table.prefetch(pref.data(), pref.size());
 #if !defined(_WIN32)
-    // Wait until background prefetch populates the store (36 KiB in page cache), then overwrite the file and verify every row hits memory.
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Wait until background prefetch populates the store, then overwrite the file and verify every row hits memory.
+    require(table.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
     save(path, v2);
     require(rows_of(read_now(table, pref), v1, pref, row_bytes) == pref.size(),
             "prefetched rows were not served from the hot-row store");
@@ -241,7 +244,7 @@ void prefetch_checks(const std::filesystem::path& dir) {
     std::vector<uint32_t> hot;
     for (uint32_t r = 0; r < 16; ++r) hot.push_back(r * 7 + 3);
     table.prefetch(hot.data(), hot.size());
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    require(table.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
     save(path, v2);
     for (int iter = 0; iter < 4; ++iter)
         require(rows_of(read_now(table, hot), v1, hot, row_bytes) == hot.size(),
@@ -267,7 +270,7 @@ void prefetch_checks(const std::filesystem::path& dir) {
     std::filesystem::resize_file(short_path, v1.size() - 1);
     std::vector<uint32_t> bad_ids{uint32_t(rows - 1)};
     short_table.prefetch(bad_ids.data(), bad_ids.size());
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    require(short_table.wait_prefetch(kPrefetchWait), "background prefetch did not finish");
     bool threw = false;
     try { read_now(short_table, bad_ids); }
     catch (const std::runtime_error&) { threw = true; }

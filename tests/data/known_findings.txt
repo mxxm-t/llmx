@@ -44,6 +44,7 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_kernel_writes | 1 | 
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_may_flush_float32 | 1 | says a device lacks guaranteed 32-bit denormal preservation, where the Vulkan range checks accept a flushed subnormal result (testq::flushed); goes only with those checks
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_row_reads_float | 1 | the row plan rule for a row reading F32 activations, which backend-vulkan feeds its reference by (fed); goes only with that check
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | has a test's gated collective abort its next batch of tagged sums as a receiver's timeout does, which backend-vulkan's collective check needs to reach the abort and its fallback to fences; goes only with that check
+test-only | src/model/weight_rows.hpp | WeightRows::wait_prefetch | 1 | waits for the background prefetch without cancelling it, which weight-rows reads to know the hot-row store is warm before it rewrites the file; nothing else can see the worker go idle, and it goes only if that check does
 
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
@@ -62,6 +63,3 @@ linked-unreached | src/backends/vulkan/vulkan_backend.cpp | backend::kv_build(ba
 linked-test-only | src/server/cache.hpp | server::PairMemo::size() const | 1 | the memo's pair count, which server-resume reads to hold the memo to its bound as dead pairs come and go; no product reader needs the count
 linked-test-only | src/backends/device_profile.hpp | backend::DeviceProfile::exact_on_columns(unsigned long) const | 1 | whether the profile puts an exact F16 or BF16 product's rows on the column build, which the GPU core of the ROCm and CUDA products calls and twin_checks.hpp reads; a linked build without either sees only the tests
 linked-test-only | src/core/notes.hpp | core::note_detail(char const*, ...) | 1 | the note written only under --verbose, which the tensor groups of the GPU core in the ROCm and CUDA products write and cli-output reads; a linked build without either sees only the tests
-
-# Docs findings that a run in progress clears.
-matrix | docs/DEVICE-TUNING.md | older than 14 days | 1 | the speed coverage matrix rerun is in progress (tools/speed_matrix.py run); the refresh that regenerates the table removes this line

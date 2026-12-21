@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -223,6 +224,12 @@ public:
         { std::lock_guard<std::mutex> lk(readers_->wait_m); }
         readers_->io_cv.notify_all();
         readers_->prefetch_cv.notify_one();
+    }
+    // Waits until the queued and in-flight background prefetch has finished, up to `timeout`; false if it has not.
+    bool wait_prefetch(std::chrono::milliseconds timeout) const {
+        if (!readers_->prefetch_started.load(std::memory_order_acquire)) return true;
+        std::unique_lock<std::mutex> lk(readers_->prefetch_m);
+        return readers_->prefetch_cv.wait_for(lk, timeout, [&] { return !readers_->prefetch_busy && !readers_->prefetch_pending; });
     }
     // Stops any queued or in-flight background prefetch at its next batch boundary.
     void cancel_prefetch() const {

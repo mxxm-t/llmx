@@ -8,5 +8,5 @@
 #if !GPU_WAVE64_TILE || GPU_WAVE != 32
 #error "wave64.gpu is built for the GPU_WAVE64_TILE targets alone (kernels/port.h)"
 #endif
-// The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave.
-LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false)
+// The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave and its dots' keys in pairs.
+LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false, true)

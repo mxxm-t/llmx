@@ -25,7 +25,7 @@ __device__ __forceinline__ float4 tile_values(const uint2& w) {
 
 // Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt, a block a tile of TQ rows of a view and a head on NT threads, DIM 64, 128 or 256 (docs/src/backends-gpu.md).
 // A row's softmax runs online over the tiles from token 0, so its result depends on its own history alone; a lane group holds RPG rows LG = NT / 8 apart and reads each staged key and value once for all of them.
-template <int DIM, bool HALVES, bool FULL, int NT, int TQ>
+template <int DIM, bool HALVES, bool FULL, int NT, int TQ, bool PAIRS>
 __device__ inline void attention_tile(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head,
                                       int heads_kv, int bt, int k_half, int v_half, float scale) {
     // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
@@ -42,6 +42,8 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     // A weight row is padded to TK + 8 floats, so the row groups of a wave read and write their weights in distinct banks.
     constexpr int PS = TK + 8;
     constexpr bool XK = RPG > 1;   // wherever a lane group holds several rows; measured faster on the 64-row build (docs/DEVICE-TUNING.md, Vision attention tile of 64 rows)
+    // PAIRS takes the XK dots' keys in pairs, in the 64-lane build alone, where it was measured faster (docs/DEVICE-TUNING.md, R9700 prompt attention in 64-lane waves).
+    static_assert(!PAIRS || (XK && !IN_OUT), "the pairs are of the XK dots");
     __shared__ float ps[TQ * PS];
     const int wg = blockIdx.x;
     int v = 0;
@@ -192,6 +194,38 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 }
                 // The first half of the values is read here, under the butterfly and the weights, which the barrier before the dots allows.
                 read_half(vq, vs, 0);
+            } else if constexpr (PAIRS) {
+                // Keys t ^ lane and (t + 4) ^ lane at once, each pair's xor-4 step as soon as it is summed, then the xor-2 and xor-1 steps: the butterfly's sums in its order, with two partial sums a row live in place of eight.
+                float p0[RPG], p1[RPG];
+                LLMX_UNROLL
+                for (int t = 0; t < 4; ++t) {
+                    float s0[RPG], s1[RPG];
+                    LLMX_UNROLL
+                    for (int s = 0; s < RPG; ++s) s0[s] = 0.0f, s1[s] = 0.0f;
+                    LLMX_UNROLL
+                    for (int k = 0; k < RUNS; ++k) {
+                        const float4 k0 = tile_values(ks[word(8 * g + (t ^ lane), k)]);
+                        const float4 k1 = tile_values(ks[word(8 * g + ((t + 4) ^ lane), k)]);
+                        LLMX_UNROLL
+                        for (int s = 0; s < RPG; ++s) s0[s] = fmaf(qv[s][k].x, k0.x, s0[s]), s1[s] = fmaf(qv[s][k].x, k1.x, s1[s]);
+                        LLMX_UNROLL
+                        for (int s = 0; s < RPG; ++s) s0[s] = fmaf(qv[s][k].y, k0.y, s0[s]), s1[s] = fmaf(qv[s][k].y, k1.y, s1[s]);
+                        LLMX_UNROLL
+                        for (int s = 0; s < RPG; ++s) s0[s] = fmaf(qv[s][k].z, k0.z, s0[s]), s1[s] = fmaf(qv[s][k].z, k1.z, s1[s]);
+                        LLMX_UNROLL
+                        for (int s = 0; s < RPG; ++s) s0[s] = fmaf(qv[s][k].w, k0.w, s0[s]), s1[s] = fmaf(qv[s][k].w, k1.w, s1[s]);
+                    }
+                    LLMX_UNROLL
+                    for (int s = 0; s < RPG; ++s) {
+                        const float r4 = s0[s] + lane_xor(s1[s], 4);
+                        if (t == 0) p0[s] = r4;
+                        else if (t == 1) p1[s] = r4;
+                        else if (t == 2) p0[s] = p0[s] + lane_xor(r4, 2);
+                        else p1[s] = p1[s] + lane_xor(r4, 2);
+                    }
+                }
+                LLMX_UNROLL
+                for (int s = 0; s < RPG; ++s) part[s][0] = p0[s] + lane_xor(p1[s], 1);
             } else {
                 LLMX_UNROLL
                 for (int j = 0; j < 8; ++j) {
@@ -214,7 +248,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 }
             }
             LLMX_UNROLL
-            for (int s = 0; s < RPG; ++s)
+            for (int s = 0; s < (PAIRS ? 0 : RPG); ++s)
                 LLMX_UNROLL
                 for (int half = 4; half >= 1; half /= 2) {
                     const bool upper = (lane & half) != 0;
@@ -328,8 +362,8 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 O[qbase[s] + d + 3] = o.w / den;
             }
 }
-#define LLMX_ATTENTION_TILE(name, DIM, B, HALVES, FULL)                                                                                                    \
+#define LLMX_ATTENTION_TILE(name, DIM, B, HALVES, FULL, PAIRS)                                                                                              \
     extern "C" __global__ void B name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale) {                                                         \
-        attention_tile<DIM, HALVES, FULL, (int)gpu_shape::attention_tile_threads(HALVES, GPU_WAVE), (int)gpu_shape::attention_tile_queries(DIM, HALVES, GPU_WAVE)>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale); \
+        attention_tile<DIM, HALVES, FULL, (int)gpu_shape::attention_tile_threads(HALVES, GPU_WAVE), (int)gpu_shape::attention_tile_queries(DIM, HALVES, GPU_WAVE), PAIRS>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale); \
     }

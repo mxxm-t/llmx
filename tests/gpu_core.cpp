@@ -60,6 +60,7 @@ struct FakeState {
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
     int units = 4;   // the compute units of a device made now
     unsigned wave = 32;   // the lanes of a wave of a device made now
+    std::string device = "fake", driver = "fake 1";   // the name and driver of a device made now
     std::atomic<int*> copy_stream{nullptr};   // the stream of the last copy
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
@@ -231,8 +232,8 @@ struct FakeApi {
         d.caps.subgroup_size = fake.wave;
         d.caps.compute_units = fake.units;
         d.caps.shared_bytes = 48 << 10;
-        d.caps.device = "fake";
-        d.caps.driver = "fake 1";
+        d.caps.device = fake.device;
+        d.caps.driver = fake.driver;
         return d;
     }
     static void check(Error e, const char* what) {
@@ -958,6 +959,19 @@ int main(int argc, char** argv) {
     {
         const float* x = nullptr;
         require(!Args(1u, x, 2.0f).named && !Args(SeenPlain{{}, 3}, x).named && Args(x, SeenPtrs{x, 4}).named && Args(SeenPlain{{}, 3}, SeenPtrs{x, 4}).named, "the seen slots go only to calls passing a struct of device pointers");
+    }
+    {
+        // An R9700 under HIP reads a prompt in passes of 2048 rows alone, and a stage of a split keeps the model's pass; a device without a row keeps the model's pass (docs/DEVICE-TUNING.md, The R9700's ROCm prompt pass).
+        const size_t plain = make_core()->prompt_rows(1, 1);
+        fake.device = "AMD Radeon AI PRO R9700 gfx1201", fake.driver = "HIP 70253021";
+        auto core_p = make_core();
+        fake.device = "fake", fake.driver = "fake 1";
+        const Backend& b = *core_p;
+        require(plain == 0 && b.prompt_rows(1, 1) == 2048 && b.prompt_rows(2, 1) == 2048 && b.prompt_rows(1, 2) <= 512,
+                "an R9700 under HIP takes 2048 prompt rows a pass alone and the model's pass as a stage of a split");
+        DeviceCaps r9700;
+        r9700.device = "AMD Radeon AI PRO R9700 gfx1201", r9700.driver = "HIP 70253021";
+        require(profile_for(r9700).gated_shared_from == 257, "the R9700's HIP row keeps gated shared attention from 257 positions beside its prompt rows");
     }
     {
         auto core_p = make_core();

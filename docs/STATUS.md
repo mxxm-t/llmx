@@ -147,6 +147,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** CPU CTest `placement` and the build on every compiler; Part A reads `land` when its `Backend::land` design passes the design review and the cross review.
 - **Gotchas:** the products read the slots on the compute stream behind the wave kernel, so only a copy beside that stream is at risk; decode's one-row steps have one round and are not affected.
 
+### The R9700's f16 prompt attention tile in 64-lane waves on ROCm (2026-12-21, branch perf/r9700-attention-tile-wave64 on perf/r9700-attention-tile-h 718160c5b)
+
+- **Goal:** the R9700's prompt attention at depth nearer Vulkan's, whose tile the AMD driver builds in 64-lane waves: `llmx_attention_tile_h` built in 64-lane waves on gfx12 with the same bits.
+- **Done:** microbenchmark on card 0300 (attnx, Qwen3-8B's shape, 2048 rows after 14336, exact bits): the 64-row tile of the base 34790 us a call, the same source in 64-lane waves 31347 (-9.9%); at 512 rows after 7530, 4775 to 4387 (-8.1%).
+- **Left:** the module, its test and the gates; then the Vulkan lanes tile's paired keys inside it (30362 us in the same run).
+- **Gotchas:** gfx11 and gfx10 keep the 32-lane build, unmeasured in 64-lane waves.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

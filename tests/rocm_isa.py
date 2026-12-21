@@ -116,6 +116,15 @@ HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_r
 HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile_h"]
+# The 64-lane module's kernels, built for the gfx12 targets alone in place of their f32 module's 32-lane builds (kernels/wave64.gpu).
+WAVE64_MODULE, WAVE64_KERNELS = "wave64.hipfb", ["llmx_attention_tile_h"]
+
+
+def wave64_target(t):
+    """Whether CMake builds the 64-lane module for target t, a gfx12 one (CMakeLists.txt, wave64)."""
+    return t.startswith("gfx12")
+
+
 # On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The relative prompt tiles, held on gfx906, where their folded totals fit two waves a SIMD.
@@ -1201,8 +1210,8 @@ def seen_findings(text):
 ROWS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "rocm_rows.tsv")
 # How far a row kernel's instruction count may move from the recorded one before the record is written again.
 BAND = 0.25
-# The bundle each home of kKernelRows names (backend_gpu/kernel_ids.hpp); either is the dot module where the target has it, else the int16 module.
-HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "tile": "tile256.hipfb", "set": "gfx906set.hipfb"}
+# The bundle each home of kKernelRows names (backend_gpu/kernel_ids.hpp); either and wave64 fall back where the target lacks their module (home_bundle).
+HOMES = {"f32": "f32.hipfb", "int16": "int16.hipfb", "dot": "int16dot.hipfb", "wave64": WAVE64_MODULE, "tile": "tile256.hipfb", "set": "gfx906set.hipfb"}
 MODULES = set(HOMES.values())
 RECORD_KINDS = ("row", "dot", "plain")
 
@@ -1213,9 +1222,13 @@ def loader_rule(tables):
     return {"home": homes} if all(h in HOMES or h == "either" for h in homes.values()) else None
 
 
-def module_of(rule, k, dot_targets, t):
-    h = rule["home"][k]
-    return HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
+def home_bundle(h, t, funcs):
+    """The bundle the loader reads a kernel of home h from on target t: either is the dot module where the target has it, else the int16 module, and wave64 the 64-lane module where the target has it, else the f32 module."""
+    if h == "either":
+        return HOMES["dot" if (HOMES["dot"], t) in funcs else "int16"]
+    if h == "wave64":
+        return HOMES["wave64" if (HOMES["wave64"], t) in funcs else "f32"]
+    return HOMES[h]
 
 
 def rows_record(tables, rule, funcs, present, targets, count):
@@ -1227,7 +1240,7 @@ def rows_record(tables, rule, funcs, present, targets, count):
         where = {}
         for r in tables.rows:
             for k in r["needs"] + r["built"]:
-                where[k] = module_of(rule, k, dot_targets, t)
+                where[k] = home_bundle(rule["home"][k], t, funcs)
         defined = {k for k, b in where.items() if tables.name[k] in funcs.get((b, t), ())}
         unseen[t] |= {tables.name[k] for k, b in where.items() if b not in present}
         for b in sorted(set(where.values())):
@@ -1282,7 +1295,7 @@ def load_findings(tables, funcs, present, targets):
     for t in targets:
         for k, h in tables.home.items():
             f = tables.flags[k]
-            b = HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
+            b = home_bundle(h, t, funcs)
             skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets)
             if b in present and (b, t) in funcs and "kOptional" not in f and not skipped and tables.name[k] not in funcs[(b, t)]:
                 out.append("%s %s: kKernelRows reads it from %s, which lacks it, and the row is not kOptional, so the backend fails to load" % (t, tables.name[k], b))
@@ -1296,7 +1309,7 @@ def dead_findings(tables, funcs, present, targets):
     for t in targets:
         for k, h in tables.home.items():
             f = tables.flags[k]
-            b = HOMES["dot" if t in dot_targets else "int16"] if h == "either" else HOMES[h]
+            b = home_bundle(h, t, funcs)
             skipped = ("kWave64" in f and not t.startswith("gfx9")) or ("kDot4" in f and t not in dot_targets)
             if skipped and b in present and tables.name[k] in funcs.get((b, t), ()):
                 out.append("%s %s: %s builds it, and the loader never takes it there (%s), so the kernel's guard should leave it out" % (t, tables.name[k], b, " ".join(sorted(f & {"kWave64", "kDot4"}))))
@@ -1368,6 +1381,8 @@ def rows_planted():
         "a dot4 kernel a target without the dot module builds": (dead_findings(type("F", (Fake,), {"flags": dict(Fake.flags, kA={"kDot4"})}), funcs, every, targets), True),
         "the table read back": (parse_rows(render_rows(good, "clang A", targets, ["rows_place:0", "repack:1"]))[0] != good, False),
     }
+    cases["a wave64 kernel in the 64-lane module of its target"] = (load_findings(type("F", (Fake,), {"home": dict(Fake.home, kA="wave64")}), {**funcs, ("f32.hipfb", "gfx942"): set(), ("wave64.hipfb", "gfx942"): {"llmx_a"}}, every | {"wave64.hipfb"}, targets), False)
+    cases["a wave64 kernel neither module of its target holds"] = (load_findings(type("F", (Fake,), {"home": dict(Fake.home, kA="wave64")}), {**funcs, ("f32.hipfb", "gfx942"): set(), ("wave64.hipfb", "gfx942"): set()}, every | {"wave64.hipfb"}, targets), True)
     cases["a home the test does not know"] = (loader_rule(type("T", (), {"home": {"kA": "planted"}})) is not None, False)
     return [name for name, (got, want) in cases.items() if bool(got) != want]
 
@@ -1552,11 +1567,12 @@ def main():
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
-        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] + REL_TILES if t == "gfx906" else [])) if t in HELD_TARGETS else (WAVE32_HELD if t in WAVE32 else [])
+        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] + REL_TILES if t == "gfx906" else [])) if t in HELD_TARGETS else ([k for k in WAVE32_HELD if not (wave64_target(t) and k in WAVE64_KERNELS)] if t in WAVE32 else [])
         for kernel in held_kernels:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
+        fails += wave64_check(gen, bin_dir, tool, tmp.name, t, sym)
         for kernel in HELD_LANES if t in HELD_TARGETS else []:
             why = spill_finding(notes, kernel, True)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no vector spill"))
@@ -1638,6 +1654,29 @@ def main():
         fails += 1
     fails += rows_check(gen, bin_dir, tmp.name, built, False)
     return 1 if fails else 0
+
+
+def wave64_check(gen, bin_dir, tool, tmp, t, f32_sym):
+    """The faults of target t's 64-lane module: on a gfx12 target its kernels in 64-lane waves with no scratch or spill and on pages of their own, and none in the f32 module; elsewhere no code object."""
+    path = os.path.join(gen, WAVE64_MODULE)
+    co = os.path.join(tmp, t + "-" + WAVE64_MODULE + ".co")
+    held = os.path.exists(path) and unbundle(bin_dir, path, t, co)
+    if held != wave64_target(t):
+        print("FAIL %s %s: %s" % (t, WAVE64_MODULE, "holds a code object for a target of 32-lane builds" if held else "holds no code object for it"))
+        return 1
+    if not held:
+        return 0
+    sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
+    notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+    fails = read_entries(sym, t + " " + WAVE64_MODULE)
+    f32_funcs = {f[-1] for f in (l.split() for l in f32_sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
+    for k in WAVE64_KERNELS:
+        keys = metadata(notes, k)
+        lanes = "no metadata" if keys is None else None if keys.get(".wavefront_size") == "64" else "built for %s-lane waves" % keys.get(".wavefront_size", "absent")
+        why = lanes or spill_finding(notes, k) or ("f32.hipfb builds it too, where the loader reads the 64-lane module's" if k in f32_funcs else None)
+        print("%s %s %s %s %s" % ("FAIL" if why else "PASS", t, WAVE64_MODULE, k, why or "in 64-lane waves with no scratch and no spill, and not in f32.hipfb"))
+        fails += why is not None
+    return fails
 
 
 def read_kernel(tool, co, sym, where, kernel, check, good):

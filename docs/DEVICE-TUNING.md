@@ -3696,7 +3696,7 @@ In both runs every round of the planes decodes A3B faster than every round of th
 The 128 greedy tokens of every cell are equal in every build.
 The one-column change runs the same one-column kernels as the every-column build, which is all a single sequence's decode launches on these models.
 
-**What is left of the gap to Vulkan** (R97GAP16's profile of this change at every column count, the experiment's run-time arms on Qwen3.6-35B-A3B Q4_K_M after a 2005-token prompt; ROCm 6.38 ms a token against Vulkan's 5.69 on the same card).
+**What is left of the gap to Vulkan** (a profile of this change at every column count, the experiment's run-time arms on Qwen3.6-35B-A3B Q4_K_M after a 2005-token prompt; ROCm 6.38 ms a token against Vulkan's 5.69 on the same card).
 A token launches 695 kernels (Q4_K rows 162, Q6_K rows 40, routed 80, `llmx_matmul_f32` 80, `llmx_rms_norm` 81, `llmx_silu_mul` 80, `llmx_sigmoid_mul` 40, `llmx_moe_route` 40, `llmx_moe_combine` 40, `llmx_delta_step` 30, gated attention 10 and its merge 10, the head 1) against Vulkan's 780.
 An empty launch after every kernel adds 0.98 ms a token (1.4 us a launch), a second one 0.55; the host's own work with every launch skipped is 0.38 ms a token and runs ahead of the device.
 Launching one kind twice (greedy ids equal) adds 0.55 to 0.78 ms a token for the gated attention and its merge, against 0.03 for Vulkan's attention, 0.70 to 0.96 for the head (Vulkan 0.74), 0.74 for the routed rows, 0.25 for `llmx_moe_route` (6 us a call against Vulkan's 1.9), 0.12 for `llmx_matmul_f32` and 0.12 to 0.37 for `llmx_silu_mul`.

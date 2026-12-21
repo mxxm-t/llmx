@@ -36,10 +36,10 @@ constexpr unsigned rel_lane_keys(unsigned n, unsigned T) {
     return k < kRelLaneKeys ? kRelLaneKeys : k;
 }
 constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_lane_keys(n, T) - 1) / rel_lane_keys(n, T) : 1; }
-// The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, else 32.
-constexpr unsigned attention_tile_queries(unsigned dim) { return dim == 64 ? 64 : 32; }
-// Its threads a block: kThreads, or 64 for the HALVES tile on a 32-lane wave, whose lane groups then hold four rows each (docs/DEVICE-TUNING.md, R9700 prompt attention).
-constexpr unsigned attention_tile_threads(bool halves, unsigned wave) { return halves && wave == 32 ? 64 : 256; }
+// The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, and for the 128-wide HALVES tile on a 32-lane wave, else 32.
+constexpr unsigned attention_tile_queries(unsigned dim, bool halves, unsigned wave) { return dim == 64 || (halves && wave == 32 && dim == 128) ? 64 : 32; }
+// Its threads a block: kThreads, or 128 for the HALVES tile on a 32-lane wave, whose 16 lane groups then hold four rows each (docs/DEVICE-TUNING.md, R9700 prompt attention).
+constexpr unsigned attention_tile_threads(bool halves, unsigned wave) { return halves && wave == 32 ? 128 : 256; }
 // attention_rel_sink's prompt tile (kernels/f32.gpu, attention_rel_tile_group): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
 // Its threads are four waves so every SIMD holds one, and 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.
 constexpr unsigned kRelTileGroup = 3, kRelGroupThreads = 256, kRelTileRows = kRelGroupThreads / 16 * 2, kRelGroupRows = kRelTileRows / kRelTileGroup;

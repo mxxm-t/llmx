@@ -3246,13 +3246,13 @@ __device__ inline float2 fold_total(float& tm, float& tl, float& tll, float m, f
     return make_float2(fa, fb);
 }
 
-// Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt, a block a tile of attention_tile_queries(DIM) rows of a view and a head, DIM 64, 128 or 256 (docs/src/backends-gpu.md).
+// Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt, a block a tile of TQ rows of a view and a head on NT threads, DIM 64, 128 or 256 (docs/src/backends-gpu.md).
 // A row's softmax runs online over the tiles from token 0, so its result depends on its own history alone; a lane group holds RPG rows LG = NT / 8 apart and reads each staged key and value once for all of them.
-template <int DIM, bool HALVES = false, bool FULL = false, int NT = kThreads>
+template <int DIM, bool HALVES, bool FULL, int NT, int TQ>
 __device__ inline void attention_tile(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head,
                                       int heads_kv, int bt, int k_half, int v_half, float scale) {
     // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
-    constexpr int TQ = (int)gpu_shape::attention_tile_queries(DIM), LG = NT / 8, RPG = TQ / LG, TK = 2048 / DIM, OWN = TK / 8, RUNS = DIM / 32, CH = TK * DIM / 8 / NT;
+    constexpr int LG = NT / 8, RPG = TQ / LG, TK = 2048 / DIM, OWN = TK / 8, RUNS = DIM / 32, CH = TK * DIM / 8 / NT;
     static_assert(TQ % LG == 0 && CH * NT == TK * DIM / 8 && (CH == 1 || (HALVES && DIM == 128)), "a tile is whole lane groups, and only the 128-wide HALVES tile stages several chunks a thread");
     constexpr bool FOLDED = DIM == 256 || FULL;
     constexpr int FOLD = 256 / TK;
@@ -3561,7 +3561,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
 #define LLMX_ATTENTION_TILE(name, DIM, B, HALVES, FULL)                                                                                                    \
     extern "C" __global__ void B name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale) {                                                         \
-        attention_tile<DIM, HALVES, FULL, (int)gpu_shape::attention_tile_threads(HALVES, GPU_WAVE)>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale); \
+        attention_tile<DIM, HALVES, FULL, (int)gpu_shape::attention_tile_threads(HALVES, GPU_WAVE), (int)gpu_shape::attention_tile_queries(DIM, HALVES, GPU_WAVE)>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale); \
     }
 LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3), false, false)
 LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2), false, false)
@@ -3580,7 +3580,7 @@ LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, LLMX_TILE_BOUNDS(3), true, false
 // loop: fma 555, load128 10, scratch 0, barrier 2, vgpr<=128
 LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true, false)
 #elif !defined(__CUDACC__)
-// Wave32 HIP's 128-wide HALVES tile: blocks of attention_tile_threads, four rows a lane group, widening in v_fma_mix_f32 (docs/src/backends-gpu.md).
+// Wave32 HIP's 128-wide HALVES tile: 64 rows a block of 128 threads, four rows a lane group, widening in v_fma_mix_f32 (docs/src/backends-gpu.md).
 LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false)
 #endif
 // The relative tiles are held to two waves a SIMD on wave64, which the folded total would otherwise cost them (docs/src/backends-gpu.md).

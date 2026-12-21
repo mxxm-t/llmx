@@ -3623,6 +3623,35 @@ The 64 greedy tokens of each cell are equal in all three builds.
 In the change's profile of the same 16080-token pass `attention_tile:1` launches `llmx_attention_tile_h` 4608 times, and over the first 5683 tokens it takes 921 ms against the base's 2000 for `llmx_attention_tile`, with the Q8_0 matrix tile at 1878 ms (65% of the timed time); Vulkan still reads that prompt faster (1863 tok/s in `bench --p 16080` with main 020d2ccf2 on the same card).
 Every wave32 HIP target but gfx1201 takes the same tile unmeasured (gfx1030 to gfx1032, gfx1100 to gfx1103, gfx1150 to gfx1153 and gfx1200 in the default lists); its code was read on gfx1030, gfx1100, gfx1151 and gfx1201, and a gfx11 card's measurement is issue 1933.
 
+## R9700 prompt attention: 64 rows a block (2026-12-21, perf/r9700-attention-tile-h)
+
+The halves tile of the section above keeps 32 rows a block on a 32-lane wave because the host counted 32-row tiles; the host now asks the tile's rule before it counts (`attention_tile_shape`), so wave32 HIP's `llmx_attention_tile_h` takes 64 rows a block of 128 threads (`gpu_shape::attention_tile_queries`, `attention_tile_threads`): 16 lane groups of four rows 16 apart, each thread staging two chunks a tile, with the 32-row tile's bits.
+At 16k tokens attention is most of the R9700's ROCm prompt gap to Vulkan: in main 86fa2a738's profile of the 2048-row pass at depth 14336 `llmx_attention_tile_h` takes 1570 ms (77% of the pass) against Vulkan's attention at 1019 ms.
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `attnx` bench at Qwen3-8B's shape, 32 heads over 8, f16 cache, one run of three rounds, warm us a call at the median; both arms give the product's bits in every cell).
+
+| rows / history | main (32 rows, 64 threads) | 64 rows, 128 threads |
+|---|---|---|
+| 512 / 0 | 189.8 | 183.1 (-3.5%) |
+| 2048 / 0 | 2471.0 | 2430.7 (-1.6%) |
+| 512 / 7530 | 5042.6 | 4753.6 (-5.7%) |
+| 2048 / 14336 | 36875.6 | 34829.5 (-5.5%) |
+
+**Compiled code** (ROCm 7.2.1 on Linux, every default target, read): against main only `llmx_attention_tile_h` changes, and only in the wave32 targets' f32 modules: on gfx1201 and gfx1200 it goes from 256 VGPRs and 4372 instructions to 239 and 3457, on gfx1151 and gfx1150 from 256 to 239 and 247, and on gfx1030, gfx1100, gfx1101 and gfx1102 from 256 VGPRs with one spilled VGPR (8 bytes of scratch) to 247 or 248 with no spill or scratch. Every other kernel of every module and target, the wave64 tiles included, keeps main's code.
+
+**Model.** Qwen3-8B Q8_0 and Qwen3.6-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2`), `generate --temp 0 -n 128 --ignore-eos --verbose`, three rotated rounds, prompt tok/s at the median (each round) and decode tok/s at the median: main 86fa2a738, this change, and a layout control, this change with main's tile shape, so the device takes main's tile from this change's code.
+All three were built the same way on the box from source archives, and each run's monitor recorded the machine's other processes; the driver gives no GPU counters, and the first round's cells ran beside another stream's timing runs on the box's other card.
+
+| cell | main | change | layout control |
+|---|---|---|---|
+| Qwen3-8B Q8_0, 1963 tokens | 3227.3 (3285.3, 3209.9, 3227.3) / 65.92 | 3240.5 (3301.1, 3236.9, 3240.5) / 65.90 | 3225.8 (3273.3, 3212.4, 3225.8) / 65.93 |
+| Qwen3-8B Q8_0, 16080 tokens | 1543.3 (1567.6, 1536.2, 1543.3) / 52.84 | 1596.4 (1606.6, 1596.4, 1589.1) / 52.95 | 1547.7 (1547.7, 1539.3, 1548.7) / 52.93 |
+| A3B Q4_K_M, 16323 tokens | 1801.7 (1802.9, 1801.7, 1800.5) / 129.75 | 1798.4 (1805.7, 1798.3, 1798.4) / 130.14 | 1799.4 (1802.9, 1799.4, 1798.7) / 130.08 |
+
+At 16080 tokens Qwen3-8B reads 3.4% faster, each round of the change above every round of main and the control, and the control is within 0.3% of main; at 1963 tokens the change is 0.4% above main, inside the rounds' spread, and the A3B model, whose 256-wide heads keep `llmx_attention_tile256`, and decode are level.
+The 128 greedy tokens of each cell are equal in all 27 runs.
+An earlier run of the same shape (experiment dd49bbab0 on the same main) gave 1595.5 against 1543.0 at 16080 tokens, with its control at 1541.6.
+
 ## gfx11 and gfx12 byte planes: the 16-bit twin's decode rows on the mixed-sign four-way dot (2026-12-20, perf/r9700-a3b-decode)
 
 gfx11 and gfx12 have no 16-bit pair dot, so the block-int16 twin's `word_dot` compiled to sign extensions, two `v_mul_i32_i24` and a `v_add3_u32` a word on the R9700, where gfx9 takes one `v_dot2_i32_i16`.

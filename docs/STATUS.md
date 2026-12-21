@@ -140,6 +140,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The R9700's f16 prompt attention tile at 64 rows on ROCm (2026-12-21, branch perf/r9700-attention-tile-h on main 86fa2a738)
+
+- **Goal:** close the R9700's ROCm prompt gap to Vulkan where attention holds it: at depth 14336 of a 2048-row pass `llmx_attention_tile_h` takes 1570 ms against Vulkan's attention at 1019 ms.
+- **Done:** wave32 HIP's `llmx_attention_tile_h` takes 64 rows a block of 128 threads, a lane group holding 4 rows 16 apart (`gpu_shape::attention_tile_queries`, `attention_tile_threads`); `attention` and `sparse_attention` ask the tile's rule before they count tiles and launch at its shape (`attention_tile_shape`), with the 32-row tile's bits ([backends-gpu](src/backends-gpu.md), [DEVICE-TUNING](DEVICE-TUNING.md)).
+  - **Gates on the R9700 (hand check, no hosted runner has the card):** `backend-rocm`'s `tiles` run and the whole test pass at the change on card 0700 (a first whole run failed one `device_ms` timing check of copies, which reads no attention, while a box build ran, and passed when rerun); `gpu-core` passes at the change and fails at the test commit its 2 launch shapes, the 32-lane checks of 4 blocks of 128 threads; greedy ids equal main's in all 27 timing runs on card 0300.
+  - **Compiled code (a Linux build of every default target at the tested code, rerun after the review's renames, whose compare of the renamed change with the reviewed one finds 0 kernels changed on every module and target):** against main only `llmx_attention_tile_h` changes, on the 8 wave32 targets of the default list: 239 to 248 VGPRs with no scratch or spill (gfx1201 256 VGPRs and 4372 instructions to 239 and 3457; gfx1030 and gfx1100 lose main's spilled VGPR, so the test commit's `rocm-isa` fails there); every other kernel of every module and target, the wave64 tiles included, is main's code; `rocm-isa` and `rocm-isa-loops` pass, and `tests/data/rocm_rows.tsv` takes the tile's new sizes.
+  - **Timing (card 0300, 3 rotated rounds with a layout control):** Qwen3-8B Q8_0 reads 16080 tokens at 1596.4 tok/s against main's 1543.3 (+3.4%, control 1547.7) and 1963 at 3240.5 against 3227.3 (+0.4%, control -0.05%); Qwen3.6-35B-A3B Q4_K_M at 16323 tokens and decode are level, and greedy ids are equal in all 27 runs.
+- **Left:** the landing gates at the stacked head; this change touches no device profile row (PR 1987 adds one), and the two conflict only in CHANGELOG.md and STATUS.md; attention at depth is still about 1.5x Vulkan's ([DEVICE-TUNING](DEVICE-TUNING.md)).
+- **Gotchas:** the 72- and 109-row cases of `attention_tiles::check` hold a full 64-row tile beside a part one.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

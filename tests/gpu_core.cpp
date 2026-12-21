@@ -40,6 +40,7 @@ struct GroupLaunch {
     unsigned blocks = 0;
     int* stream = nullptr;
     std::vector<uint8_t> args;
+    unsigned threads = 0;
 };
 
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
@@ -479,7 +480,7 @@ struct FakeApi {
         *blocks = 4;
         return kSuccess;
     }
-    static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned, unsigned, Stream s, void* args, size_t size) {
+    static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned threads, unsigned, Stream s, void* args, size_t size) {
         if (fake.refuse_launch || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
@@ -501,7 +502,7 @@ struct FakeApi {
         const std::string name = f;
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
             fake.groups.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
-        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
+        if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads});
         if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
     }
@@ -1810,48 +1811,56 @@ int main(int argc, char** argv) {
     require(duel_keeps(GpuSumForm::pulls, 0.6, 1.0) && duel_keeps(GpuSumForm::copies, 0.7, 1.0), "pulls and copies that win a duel by more than the host margin are kept");
     require(duel_keeps(GpuSumForm::wrap, 0.85, 1.0) && !duel_keeps(GpuSumForm::wrap, 0.95, 1.0), "the wrap keeps its own margin");
     require(dueled(GpuSumForm::pulls) && dueled(GpuSumForm::copies) && dueled(GpuSumForm::wrap) && !dueled(GpuSumForm::shares) && !dueled(GpuSumForm::one_shot) && !dueled(GpuSumForm::chain), "only the wrap, pulls and copies are dueled");
-    // The prompt tile by width, cache types and the module of llmx_attention_tile256_gfx906, which a device of another target or xnack mode refuses; invalid heads launch nothing.
-    for (const bool refused : {false, true}) {
-        fake.no_tile = refused;
-        {
-            auto core_p = make_core();
-            GpuBackend<FakeApi>& core = *core_p;
-            Backend& b = core;
-            auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv) {
-                const size_t rows = 40;
-                const int n_head = 4;
-                const int32_t block[1] = {0};
-                std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, kBlockTokens, kt, vt, {}, {}, {});
-                BufferPtr q = b.alloc(rows * n_head * dim * sizeof(float), Memory::device), o = b.alloc(rows * n_head * dim * sizeof(float), Memory::device);
-                const KVView view = {kv.get(), block, 1, 0, rows, rows};
-                b.kv_write(0, &view, 1, {q.get(), 0}, {q.get(), 0}, {});
-                b.wait(b.submit());
-                fake.watched.clear();
-                fake.watching = true;
-                std::string threw;
-                try {
-                    b.attention({q.get(), 0}, 0, &view, 1, {o.get(), 0}, n_head, heads_kv, dim);
-                } catch (const std::exception& e) {
-                    threw = e.what();
-                }
-                b.wait(b.submit());
-                fake.watching = false;
-                std::string names = threw.empty() ? "" : "threw";
-                for (const GroupLaunch& l : fake.watched) names += l.name + " ";
-                return names;
-            };
-            const std::string at = refused ? " where its module does not load" : " where its module loads";
-            auto takes = [&](const std::string& got, const std::string& want) { require(got == want, "a prompt takes " + want + at + ": " + got); };
-            takes(tile(256, KVType::f16, KVType::f16, 2), refused ? "llmx_attention_tile256_h " : "llmx_attention_tile256_gfx906 ");
-            takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
-            takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
-            takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
-            takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");
-            takes(tile(256, KVType::f16, KVType::f16, 0), "threw");
-            takes(tile(256, KVType::f16, KVType::f16, 3), "threw");
-            takes(tile(256, KVType::f16, KVType::f16, 8), "threw");
+    // The prompt tile by width, cache types and the module of llmx_attention_tile256_gfx906, which a device of another target or xnack mode refuses, on 32- and 64-lane waves; invalid heads launch nothing.
+    for (const unsigned wave : {32u, 64u}) {
+        for (const bool refused : {false, true}) {
+            fake.no_tile = refused;
+            fake.wave = wave;
+            {
+                auto core_p = make_core();
+                GpuBackend<FakeApi>& core = *core_p;
+                Backend& b = core;
+                auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv) {
+                    const size_t rows = 40;
+                    const int n_head = 4;
+                    const int32_t block[1] = {0};
+                    std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, kBlockTokens, kt, vt, {}, {}, {});
+                    BufferPtr q = b.alloc(rows * n_head * dim * sizeof(float), Memory::device), o = b.alloc(rows * n_head * dim * sizeof(float), Memory::device);
+                    const KVView view = {kv.get(), block, 1, 0, rows, rows};
+                    b.kv_write(0, &view, 1, {q.get(), 0}, {q.get(), 0}, {});
+                    b.wait(b.submit());
+                    fake.watched.clear();
+                    fake.watching = true;
+                    std::string threw;
+                    try {
+                        b.attention({q.get(), 0}, 0, &view, 1, {o.get(), 0}, n_head, heads_kv, dim);
+                    } catch (const std::exception& e) {
+                        threw = e.what();
+                    }
+                    b.wait(b.submit());
+                    fake.watching = false;
+                    std::string names = threw.empty() ? "" : "threw";
+                    for (const GroupLaunch& l : fake.watched) names += l.name + " ";
+                    return names;
+                };
+                const std::string at = (refused ? " where its module does not load" : " where its module loads") + std::string(wave == 32 ? " on 32-lane waves" : " on 64-lane waves");
+                auto takes = [&](const std::string& got, const std::string& want) { require(got == want, "a prompt takes " + want + at + ": " + got); };
+                takes(tile(256, KVType::f16, KVType::f16, 2), refused ? "llmx_attention_tile256_h " : "llmx_attention_tile256_gfx906 ");
+                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
+                // A 32-lane wave's halves tile holds 64 rows a block of 128 threads and a 64-lane wave's 32 of 256, so 40 rows of 4 heads are 4 blocks or 8.
+                const unsigned want_blocks = wave == 32 ? 4 : 8, want_threads = wave == 32 ? 128 : 256;
+                require(fake.watched.size() == 1 && fake.watched[0].blocks == want_blocks && fake.watched[0].threads == want_threads,
+                        "a 128-wide f16 prompt of 40 rows and 4 heads launches " + std::to_string(want_blocks) + " blocks of " + std::to_string(want_threads) + " threads" + at);
+                takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
+                takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
+                takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");
+                takes(tile(256, KVType::f16, KVType::f16, 0), "threw");
+                takes(tile(256, KVType::f16, KVType::f16, 3), "threw");
+                takes(tile(256, KVType::f16, KVType::f16, 8), "threw");
+            }
+            fake.no_tile = false;
+            fake.wave = 32;
         }
-        fake.no_tile = false;
     }
     {
         // The norm's, the clip's and the query mixes' faster builds are rows of the kernel plan: a launch records its row, and --kernels generic launches the generic kernel and no row (docs/src/backends-gpu.md, Kernel selection).

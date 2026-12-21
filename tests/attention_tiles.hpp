@@ -123,12 +123,12 @@ inline std::vector<float> run_views(Backend& g, const std::vector<float>& q, con
     return read(g, *ob, rows * qw);
 }
 
-// Heads 128 and 256 wide, 40, 45 and 63 rows, whose part tile ends in a lane group's first, second or fourth row on a 64-thread tile, after histories across the tile's key steps and the cache's blocks.
+// Heads 128 and 256 wide, 40, 45, 63, 72 and 109 rows, whose 32-row part tile ends in a lane group's first, second or fourth row, 72 and 109 a full 64-row tile and part of another, after histories over the key steps and the cache's blocks.
 // Four heads over two KV heads, so two query heads read each KV head; heads 128 wide also after 4133 tokens.
 inline void check(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h") {
     const int n_head = 4;
     for (const int dim : {128, 256})
-        for (const size_t rows : {size_t(40), size_t(45), size_t(63)})
+        for (const size_t rows : {size_t(40), size_t(45), size_t(63), size_t(72), size_t(109)})
             for (const size_t hist : {size_t(0), size_t(37), size_t(300), size_t(4133)}) {
                 if (hist == 4133 && dim != 128) continue;
                 const size_t n = hist + rows, kvw = 2 * (size_t)dim;

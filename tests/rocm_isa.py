@@ -115,9 +115,7 @@ HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_r
 # On those targets the delta product builds park the state write-back's scalar address in VGPR lanes across the stage loop, so only they may spill SGPRs there.
 HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
-WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look"]
-# The 64-thread halves prompt tile, held where it fits 256 VGPRs; gfx1030 and gfx1100 spill one VGPR outside its tile loop, so they are left out.
-WAVE32_TILE_HELD = {"gfx1151": ["llmx_attention_tile_h"], "gfx1201": ["llmx_attention_tile_h"]}
+WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_expert_look", "llmx_attention_tile_h"]
 # On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The relative prompt tiles, held on gfx906, where their folded totals fit two waves a SIMD.
@@ -1554,7 +1552,7 @@ def main():
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
-        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] + REL_TILES if t == "gfx906" else [])) if t in HELD_TARGETS else (WAVE32_HELD + WAVE32_TILE_HELD.get(t, []) if t in WAVE32 else [])
+        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] + REL_TILES if t == "gfx906" else [])) if t in HELD_TARGETS else (WAVE32_HELD if t in WAVE32 else [])
         for kernel in held_kernels:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))

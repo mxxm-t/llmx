@@ -5236,6 +5236,7 @@ void shared_tensors_fit() {
 
 // An expert cache's schedule (ExpertRing::plan and run) over random picks and slots: every picked expert runs in one round from a slot, a wave brings at most its experts and evicts none a round still needs.
 // Slots full from the load give a step of several rounds their own picks first, before any pull, in as many rounds as without and in waves for the experts outside them alone.
+// A wave run gives land, whose copies may reach its slots as soon as it retires, takes no slot a round's products still read: only the plan's waves recorded before such products, a round's first wave after the first and the first after a held round, are given none.
 void expert_schedule() {
     using Ring = backend::ExpertRing;
     const size_t half = Ring::kHalf;
@@ -5243,7 +5244,7 @@ void expert_schedule() {
     for (int trial = 0; trial < 4000; ++trial) {
         const size_t experts = 2 + rng() % 300, slots = 1 + rng() % (experts - 1), entries = 1 + rng() % (3 * experts);
         const bool full = trial % 2 == 0;
-        std::vector<char> picked(experts, 0), done(experts, 0);
+        std::vector<char> picked(experts, 0), done(experts, 0), unread(experts, 0);
         for (size_t i = 0; i < entries; ++i) picked[rng() % experts] = 1;
         std::vector<size_t> order(experts), slot(slots, experts);
         std::iota(order.begin(), order.end(), size_t(0));
@@ -5252,17 +5253,19 @@ void expert_schedule() {
         const auto in_slot = [&](size_t e) { return std::find(slot.begin(), slot.end(), e) != slot.end(); };
         const auto wanted = [&](size_t e) { return picked[e] && !done[e]; };
         const Ring::Plan p = Ring::plan(entries, experts, slots, half, full), other = Ring::plan(entries, experts, slots, half, false);
-        size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0;
+        size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0, unlanded = 0;
         std::vector<size_t> bring;
         Ring::run(
             p,
-            [&] {
+            [&](bool land) {
                 // llmx_expert_wave's choice: the wanted experts outside the slots in id order, each over a slot whose expert no round still needs.
                 size_t brought = 0;
+                unlanded += !land;
                 for (size_t e = 0; e < experts && brought < half; ++e) {
                     if (!wanted(e) || in_slot(e)) continue;
                     const auto s = std::find_if(slot.begin(), slot.end(), [&](size_t held) { return held == experts || !wanted(held); });
                     if (s == slot.end()) break;
+                    require(!land || *s == experts || !unread[*s], "expert schedule: a wave given land took a slot whose expert a round's products still read");
                     *s = e, ++brought;
                 }
                 bring.push_back(brought);
@@ -5274,11 +5277,13 @@ void expert_schedule() {
             [&](size_t, bool) {
                 ++rounds;
                 for (size_t e = 0; e < experts; ++e)
-                    if (wanted(e) && in_slot(e)) done[e] = 1, ++ran;
+                    if (wanted(e) && in_slot(e)) done[e] = 1, unread[e] = 1, ++ran;
             },
             [&] {
                 if (first_products == SIZE_MAX) first_products = pulls;
+                std::fill(unread.begin(), unread.end(), char(0));
             });
+        require(unlanded == p.rounds - 1 + p.held, "expert schedule: a wave the plan does not fix before a round's products was given no land, or one it fixes was given land");
         require(pulls == waves && ran == (size_t)std::count(picked.begin(), picked.end(), char(1)), "expert schedule: a picked expert outside every round, or a wave without its pull");
         require(rounds == p.rounds + p.held && rounds <= other.rounds && waves == p.rounds * p.waves && waves <= other.rounds * other.waves, "expert schedule: more rounds or waves than without full slots");
         require(p.held == (first_products == 0), "expert schedule: the held picks' products wait for a pull");

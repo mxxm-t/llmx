@@ -690,7 +690,9 @@ The one-column Q8_0 rows run their calls as one int8 product of one input row (`
 The exact column rows (`exact_columns`, a row a type) run their calls as one exact product of 2, 4 and 33 rows at f32, and the column group's rows (`dense_group:1` to `:3`) one group of two projections of those rows, F8_E4M3's under a scale grid; each call states `kColumnsUpto`, and the run raises the profile's `exact_cols_upto` to the call's rows, as `exact_rows` does, so the many-row build runs on an MI50, whose profile stops at 4.
 For block-int16 Q8_0, the column tests also exercise every width from two to eight just below, at and just above the four-row threshold.
 They check the recorded rule, the actual kernel, output guards and exact agreement with a separate product per column and with the generic build.
-The `rows_columns:3` case also names all three four-row kernels in the gfx906 dot module. The ISA test rejects register spills or private scratch in any of them.
+The `rows_columns:1` case checks five INT8 columns with 2560 inputs and with 6144 inputs and 2560 outputs.
+The latter also tests one fewer and one more output, checking all columns against single calls and the sentinel after them.
+The `rows_columns:4` case also names all three four-row kernels in the gfx906 dot module. The ISA test rejects register spills or private scratch in any of them.
 Compile-time checks cover the last aligned input width that fits a 32-bit offset and the first that overflows for each group.
 
 The wide Q8_0 block-int16 test compares 9 through 16 columns with the generic two-row product at the four-row threshold.

@@ -174,12 +174,13 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::routed_rows, 1, {c(MX, A, A, 8, 512, 512, 1, I8), c(MX, A, A, 8, 2048, 512, 1, I8)}, {c(MX, A, A, 8, 576, 512, 1, I8), c(MX, A, A, 8, 8320, 512, 1, I8), c(MX, A, A, 8, 2048, 512)}, "", ""},
         {Op::rows_columns, 0, {c(Q8, A, A, 1, 1024, 256, 9, I8), c(Q8, A, A, 1, 1024, 256, 12, I8), c(Q8, A, A, 1, 1024, 256, 13, I8), c(Q8, A, A, 1, 1024, 256, 14, I8), c(Q8, A, A, 1, 1024, 16384, 15, I8 | FR)},
          {c(Q8, A, A, 1, 1024, 256, 8, I8), c(Q8, A, A, 1, 1024, 256, 16, I8), c(Q8, A, A, 1, 1056, 256, 9, I8), c(Q8, A, A, 1, 1024, 256, 9)}, "", ""},
-        {Op::rows_columns, 1, {c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 8, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 16, I8 | FR)},
+        {Op::rows_columns, 1, {c(Q8, A, A, 1, 2560, 16384, 5, I8 | FR), c(Q8, A, A, 1, 6144, 2560, 5, I8 | FR)}, {c(Q8, A, A, 1, 2560, 16384, 3, I8 | FR), c(Q8, A, A, 1, 2560, 16384, 4, I8 | FR), c(Q8, A, A, 1, 2560, 16384, 6, I8 | FR), c(Q8, A, A, 1, 2496, 16384, 5, I8 | FR), c(Q8, A, A, 1, 2624, 16384, 5, I8 | FR), c(Q8, A, A, 1, 2560, 16384, 5, FR), c(Q8, A, A, 1, 2560, 16384, 5, I8), c(Q8, A, A, 1, 6080, 2560, 5, I8 | FR), c(Q8, A, A, 1, 6208, 2560, 5, I8 | FR), c(Q8, A, A, 1, 6144, 2559, 5, I8 | FR), c(Q8, A, A, 1, 6144, 2561, 5, I8 | FR)}, "llmx_q8_0_half8_5_r4", "no-spill-gfx906-dot"},
+        {Op::rows_columns, 2, {c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 8, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 16, I8 | FR)},
          {c(Q8, A, A, 1, 1024, 16384, 1, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 4, I8), c(Q8, A, A, 1, 1056, 16384, 16, I8 | FR)}, "", ""},
-        {Op::rows_columns, 2, {c(Q8, A, A, 1, 1056, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 8, I8 | FR)},
+        {Op::rows_columns, 3, {c(Q8, A, A, 1, 1056, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 8, I8 | FR)},
          {c(Q8, A, A, 1, 1056, 16384, 9, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8), c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR)}, "", ""},
-        {Op::rows_columns, 3, {c(Q8, A, A, 1, 1024, 16384, 2, FR), c(Q8, A, A, 1, 1024, 16384, 4, FR), c(Q8, A, A, 1, 1056, 16384, 8, FR)}, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 4), c(Q4K, A, A, 1, 1024, 16384, 4, FR)}, "llmx_q8_0_rows16_2_r4 llmx_q8_0_rows16_4_r4 llmx_q8_0_rows16_8_r4", "no-spill-gfx906-dot"},
-        {Op::rows_columns, 4, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 16, FR)},
+        {Op::rows_columns, 4, {c(Q8, A, A, 1, 1024, 16384, 2, FR), c(Q8, A, A, 1, 1024, 16384, 4, FR), c(Q8, A, A, 1, 1056, 16384, 8, FR)}, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 4), c(Q4K, A, A, 1, 1024, 16384, 4, FR)}, "llmx_q8_0_rows16_2_r4 llmx_q8_0_rows16_4_r4 llmx_q8_0_rows16_8_r4", "no-spill-gfx906-dot"},
+        {Op::rows_columns, 5, {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 16, FR)},
          {c(Q8, A, A, 1, 1024, 16384, 8, FR), c(Q8, A, A, 1, 1024, 16384, 17, FR), c(Q8, A, A, 1, 1024, 16384, 9), c(Q8, A, A, 1, 1024, 16384, 9, FR | I8)}, "", ""},
         {Op::exact_columns, 0, {c(F32, A, A, 2, 2560, 512, 1, CU), c(F32, A, A, 4, 2560, 512, 1, CU), c(F32, A, A, 33, 2560, 512, 1, CU)},
          {c(F32, A, A, 1, 2560, 512, 1, CU), c(F32, A, A, 2, 2560, 512), c(F32, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
@@ -1907,6 +1908,8 @@ struct Bits {
     // A Q8_0 decode call of 2 to 128 columns at int8 or 2 to 8 at block-int16 against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
     // The build each column count and output count takes is listed in docs/TESTS.md (backend-rocm).
     void q8_columns_bits_at(Backend& g, size_t nin) {
+        const auto live = g.take_kernel_paths().live;
+        const bool exact = std::find(live.begin(), live.end(), "rows_columns:1") != live.end();
         const uint32_t waves = profile_of(g).row_four_waves_per_cu, waves_narrow = profile_of(g).row_four_waves_narrow;
         const size_t edge = size_t(4) * waves * caps.compute_units, edge_narrow = size_t(4) * waves_narrow * caps.compute_units;
         // The rule is rows_a_cluster at a whole subgroup and a cap of four.
@@ -1914,7 +1917,8 @@ struct Bits {
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's edge on and fewer one row below it");
         require(rows_a_cluster(caps, edge_narrow - 1, caps.subgroup_size, 4, waves_narrow) < 4 && rows_a_cluster(caps, edge_narrow, caps.subgroup_size, 4, waves_narrow) == 4,
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's narrow edge on and fewer one row below it");
-        const size_t big = std::max<size_t>({edge + 1, edge_narrow, 4097}), most = 128;
+        const size_t big = nin == 6144 ? 2561 : std::max<size_t>({edge + 1, edge_narrow, 4097});
+        const size_t most = nin == 6144 ? 8 : 128;
         const std::vector<uint8_t> w = q8_matrix(nin, big, 27);
         auto wb = g.adopt(w.data(), w.size());
         const std::vector<float> x = row_classes::values(nin * most, 28);
@@ -1938,7 +1942,7 @@ struct Bits {
                 const bool four = n >= edge;
                 const std::string name = "llmx_q8_0_rows16_" + std::to_string(cols <= 2 ? 2 : cols <= 4 ? 4 : 8) + (four ? "_r4" : "");
                 require(ran.size() == 1 && ran.count(name) && ran.at(name) == 1, what + ": runs " + name);
-                require(four ? record.launches == std::map<std::string, size_t>{{"rows_columns:3 " + name, 1}} : record.launches.empty(),
+                require(four ? record.launches == std::map<std::string, size_t>{{"rows_columns:4 " + name, 1}} : record.launches.empty(),
                         what + ": four-row rule at the output threshold");
             }
             const std::vector<float> y = read(g, *yb, n * most);
@@ -1965,6 +1969,15 @@ struct Bits {
             require(ok, what + ": every column the one-column call's bits");
             return ran;
         };
+        if (nin == 6144) {
+            for (size_t n : {2559, 2560, 2561}) {
+                const auto ran = call(n, 5, "Q8_0 five columns with 6144 inputs and " + std::to_string(n) + " outputs");
+                const bool five = exact && n == 2560 && n >= edge;
+                const std::string name = five ? "llmx_q8_0_half8_5_r4" : n >= edge ? "llmx_q8_0_half8_8_r4" : "llmx_q8_0_half8_8";
+                require(ran.size() == 1 && ran.count(name) && ran.at(name) == 1, "Q8_0 output projection runs " + name);
+            }
+            return;
+        }
         for (size_t n : {edge - 1, edge, edge + 1})
             for (size_t cols = 2; cols <= 8; ++cols)
                 call(n, cols, "Q8_0 block-int16 at " + std::to_string(cols) + " columns and " + std::to_string(n) + " outputs", Dtype::f16);
@@ -1984,7 +1997,7 @@ struct Bits {
                     const auto ran = launches(g);
                     const auto record = g.take_kernel_paths();
                     require(ran.count(name) && ran.at(name) == 1, "Q8_0 wide decode runs " + name);
-                    require(split ? record.launches == std::map<std::string, size_t>{{"rows_columns:4 " + name, 1}} : record.launches.empty(), "Q8_0 wide plan row");
+                    require(split ? record.launches == std::map<std::string, size_t>{{"rows_columns:5 " + name, 1}} : record.launches.empty(), "Q8_0 wide plan row");
                     auto y = read(g, *yb, n * cols + 1);
                     require(y.back() == fill.front(), "Q8_0 wide output guard");
                     return y;
@@ -2010,7 +2023,8 @@ struct Bits {
                 // 9 and 10 columns take the 11-column build (docs/STATUS-2026-11.md, ROCm wide decode columns).
                 const size_t build = cols <= 2 ? 2 : cols <= 4 ? 4 : cols <= 8 ? 8 : std::max<size_t>(cols, 11);
                 const bool four = build == 2 || build == 4 || build == 8 || build == 16;
-                const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four ? (build <= 4 ? r4_narrow : r4) : "");
+                const bool short_four = exact && nin == 2560 && cols == 5 && n >= edge;
+                const std::string want = "llmx_q8_0_half8_" + std::to_string(short_four ? cols : build) + (four ? (build <= 4 ? r4_narrow : r4) : "");
                 require(ran == want, what + " runs " + want + " (ran " + ran + ")");
             }
             // Past 16 columns one launch takes every 16-column chunk, a last chunk of 9 to 15 columns inside it, and 1 to 8 columns left over their own build.
@@ -2032,6 +2046,7 @@ struct Bits {
     void q8_columns_bits(Backend& g) {
         q8_columns_bits_at(g, 1024);
         q8_columns_bits_at(g, 2560);
+        q8_columns_bits_at(g, 6144);
     }
 
     // Every MXFP4 decode build against the host's row bit for bit in both twins: dense rows of 1 to 16 columns, routed entries and the grouped builds of 2, 4 and 8.

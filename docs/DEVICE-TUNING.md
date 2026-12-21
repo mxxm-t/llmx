@@ -391,6 +391,102 @@ G64 moved from 1757.42 to 1760.16 tok/s in prefill and 56.40 to 58.06
 in fixed replay. Adaptive generation changed from 65.97 to 65.05 tok/s.
 Graph counts varied, with -3.02% in one order and +0.21% in the other.
 
+## Q8_0 output rows at odd verification widths (MI50, 2026-12-16)
+
+A four-row wave with five INT8 inputs used to compute eight columns.
+Five columns reduce the dot instructions in the inner loop from 128 to 80.
+Putting successive outputs in adjacent lanes left that loop unchanged
+but took the static store count from four to one and scalar spills from
+eight to zero. The first reader with eight columns had twelve spills.
+
+One MI50, real Q8_0 output weights from the Qwen Flash MTP head,
+248320 outputs of 2560 inputs, synthetic activations. Median microseconds
+over 60 balanced rounds. The stock column uses the faster control and
+the packed column the slower copy. All output bytes matched the controls.
+
+| Columns | Stock | Exact width | Exact width and adjacent writers | Packed pairs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 774.16 | unchanged | unchanged | 830.00 |
+| 3 | 983.44 | 960.48 | 942.24 | 935.60 |
+| 5 | 1309.20 | 1153.52 | 1101.92 | 1068.00 |
+
+The adjacent writers won all 60 rounds against both stock controls
+at each changed width. The file layout keeps one-column draft reads fast.
+IO pressure exceeded 10 percent in all 17 samples. Archive 6d040deb236e
+measures the isolated kernels. Full-model throughput remains open.
+
+A repeat on another MI50 included smaller output spans from the same
+weights (fd2d115f3489). The four-row reader needs at least 7680 outputs
+at three columns or 1920 at five on a 60-unit MI50. With five columns,
+nine spans from 2560 to 248320 outputs saved 17.2 to 19.8 percent.
+Three columns saved 2.92 to 3.91 percent on five spans from 8192 to
+248320 outputs. The largest missed the 3 percent screen on this repeat
+despite winning all 60 rounds. IO pressure was high in all 18 samples.
+These are single matrix times with no communication.
+Only the five-column reader advances. At three inputs the largest
+matrix missed the predeclared threshold. The five-input product keeps
+the file layout, the reduction tree and the order of sums unchanged.
+The earlier two-width model run stopped on an incorrect dispatch
+expectation. Its report at the end of generation preceded the width
+sweep. It showed 4200 five-column launches but no three-column
+launches. The separate verification profile below confirms the live width.
+
+## Q8_0 output projections at five columns (MI50, 2026-12-16)
+
+One gfx906 ran the two Q8_0 matrices from the Flash-Next MTP head with
+synthetic INT8 inputs, 2560 outputs and five columns. Times in microseconds
+are the faster of two padded medians and the slower of two exact medians.
+There were 12 warmups and 60 balanced rounds. Receipt e19703cc1167.
+
+| Inputs | Padded to eight | Five | Time saved | Wins out of 60, worst pairing |
+| ---: | ---: | ---: | ---: | ---: |
+| 6144 | 37.84 | 34.16 | 9.73% | 59 |
+| 640 | 17.92 | 16.00 | 10.71% | 60 |
+
+All output bytes agreed, with sampled scalar checks and guards intact.
+The 640-input shared expert normally runs inside the fused MoE step.
+Only the 6144-input shape joins the 2560-input reader in the model comparison below.
+
+### Four-draft verification on five MI50s
+
+Qwen3.8-Flash-Next Q8_0, ROCm, INT8 activations, MTP4, equal layer shares, direct loading, file lookup and a 128-token microbatch, 2026-12-16.
+Both arms include the INT8 expert and short projection changes.
+The baseline is b732298ba.
+The candidate b6f9a8b34 uses the five-column reader on 2560 inputs and on 6144 inputs with 2560 outputs.
+Each invocation used 128 prompt tokens, 64 generated tokens and five timed repeats.
+The order was baseline, candidate, candidate, baseline, with a separate profile.
+
+| Metric | Baseline | Candidate | Change | First pair | Reverse pair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill, tokens/s | 631.580 | 633.020 | +0.23% | +0.37% | +0.08% |
+| Forced IDs, tokens/s | 58.680 | 58.845 | +0.28% | +0.48% | +0.09% |
+| Adaptive generation, tokens/s | 89.360 | 90.995 | +1.83% | +1.85% | +1.81% |
+| Verify four drafts, ms | 36.108 | 34.733 | -3.81% | -4.80% | -2.80% |
+
+The 64 generated IDs, five verification IDs, graph counts, slices and draft acceptance matched.
+The five devices recorded 1764, 1680, 1680, 1512 and 1596 five-column launches.
+Of the prefill and verification phases, only verification at four drafts used that build.
+Forced replay stayed within 0.31% baseline spread.
+Adaptive generation exceeded its 0.09% spread.
+CPU and IO pressure exceeded 10 percent in 28 and 127 of 145 samples respectively.
+The mean direct read took 73.500 s on the baseline and 82.185 s on the candidate, including 8.490 s more waiting for reads.
+No arm was excluded.
+
+In the earlier comparison against the same baseline, the 2560-input change alone on 3ab613147 reduced four-draft verification time from 36.027 to 35.644 ms.
+Adaptive generation went from 90.875 to 91.935 tokens/s, inside the 1.45% baseline spread.
+IO pressure exceeded 10 percent in 124 of 142 samples.
+These are development comparisons, without a layout control or a reference runtime.
+
+| Revision | Binary SHA256 |
+| --- | --- |
+| b732298ba4e6 | 9c099af77978dda822d01136989cf91f45cbaf884d61fe90a63a37739032a6b8 |
+| 3ab613147781 | c1accbb511b97fa418ef346796c2ec7401e14974d9c6745b9df9da9eeaa77a04 |
+| b6f9a8b34677 | a1635a9db3905506fdb009df4d75fd1e3e44fb93d5043459be195d19df80e219 |
+
+First comparison archive SHA256 is ea36c983fc7963e89c9699e7014f0b763dc1136b51a6cbba322171b18b0d8ac2.
+
+Both widths archive SHA256 is a488bc66808d913d9ea6886e71c730aee5bdac3145c06b7ef11db405a2058ec5.
+
 ## Using this page
 
 Read it before any kernel or speed work, and check the failed ledger before building an arm: most ideas worth trying have been tried once.

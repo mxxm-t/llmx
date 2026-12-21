@@ -173,6 +173,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   must preserve the sign of a partial sum of zero. Only the packed
   Q4_K rule fixes the shared input width at 2560 elements.
 
+### Five-column Q8_0 verification on MI50 (2026-12-14)
+
+- **Goal.** Avoid three redundant columns when checking four drafts with INT8 activations on gfx906.
+- **Done.** The earlier five-card model comparison kept all 64 generated tokens and improved adaptive generation by 1.83 percent.
+- **Left.** Recheck the port against current dispatch and measure it with the resident expert layouts.
+- **Gotchas.** Only the last reduction needs power-of-two widths. The earlier speedup applies to that build and workload alone.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

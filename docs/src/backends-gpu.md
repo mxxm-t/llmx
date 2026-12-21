@@ -150,7 +150,9 @@ Each half of a wave reduces one output, starting at distance 16 because the firs
 The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`. Grouped calls use the corresponding two-, four- or eight-entry build.
 On the same device, two equal Q8_0 projections from 2048 inputs to 256 outputs each can share the input of a two-entry group across four output rows (`routed_rows:8`).
 Without grouping or with wider groups the ordinary product runs and records `pair_group`.
-On wave64, `rows_columns:4` assigns four output rows to a wave for a block-int16 product of 9 to 16 columns with enough outputs.
+On gfx906 the Q8_0 INT8 row `rows_columns:1` computes five columns at the four-output threshold for 2560 inputs or for 6144 inputs and 2560 outputs.
+It pads the reduction to eight columns so the live sums keep their order.
+On wave64, `rows_columns:5` assigns four output rows to a wave for a block-int16 product of 9 to 16 columns with enough outputs.
 Two sets of eight columns share the same weights. The two-row kernel stays available below the threshold and under `--kernels generic`.
 Four ops hold the faster builds of a norm and two mixes, each with the same bits as its generic kernel: `norm_rows` the 64-thread build of a held norm that writes a twin, `clip_rows` the clip's lanes build, `query_mix_rows` the row form asked once an item, and `query_mix_few` the build of at most `kQueryMixFew` rows an item for the items the row form leaves, asked once a call with the most rows an item holds, so no item is counted twice.
 `delta_rule` holds the gated delta rule's short build for views of at most 8 rows, its call's outputs the most rows a view holds, and `delta_step` the fused step's row build and V split (`delta_call`).

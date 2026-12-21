@@ -169,6 +169,7 @@ pick | q8_two_step4 | two output rows a wave, four blocks ahead
 pick | q8_two_rows | two output rows a wave
 pick | q8_step1 | one output row a wave, a block at a time
 pick | q8_half_wide | the narrowest build of 11 to 15 rows that holds the call
+pick | q8_five_columns | four output rows a wave, computing only the live columns with adjacent lanes writing adjacent output rows
 pick | q8_four_rows | four output rows a wave, each twin load serving all four
 pick | mxfp4_quad | four lanes an output row, the input staged in shared memory
 pick | column_builds | each weight read once for every row, the few-row or the many-row build by the rows
@@ -205,6 +206,7 @@ rule | expert_groups | experts in whole groups of 64 |
 rule | key_quads | keys in whole groups of 4 values |
 rule | step_blocks32 | input and feed-forward widths of whole 32-value blocks |
 rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |
+rule | q8_five_shape | 2560 inputs, or 6144 inputs and 2560 outputs |
 rule | q8_half_blocks | an even count of blocks, which the half-block builds take at --dtype int8 |
 rule | q8_odd_blocks | an odd count of blocks, which the 8-bit builds take at --dtype int8 |
 rule | mxfp4_quad_width | at least 16 blocks, a multiple of four, and at most 8192 values |

@@ -627,8 +627,8 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
                 }
             }
         }
-        // A build of 9 to 15 columns sums its columns as 16, the padded ones summed and not stored.
-        constexpr int CP = C > 8 ? 16 : C;
+        // Pad the reduction alone to the next power of two. No padded column is stored.
+        constexpr int CP = C > 8 ? 16 : C == 5 ? 8 : C;
         if constexpr (CP == C) {
             store_sums<R, C>(acc, r, lane, o, rc, ncols, add, m);
         } else {
@@ -637,7 +637,7 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
             for (int j = 0; j < R; ++j)
 #pragma unroll
                 for (int c = 0; c < CP; ++c) sums[j][c] = c < C ? acc[j][c] : 0.0f;
-            store_sums<R, CP>(sums, r, lane, o, rc, ncols, add, m);
+            store_sums<R, CP, C == 5>(sums, r, lane, o, rc, ncols, add, m);
         }
     }
 }
@@ -4512,6 +4512,9 @@ LLMX_HELD_WALK(llmx_q8_0_half8_1h9w, 9)
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1r2s4(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add LLMX_SEEN) {
     q8_0_half_one<2, kSteps>(c, q, dx, nin, add);
 }
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+LLMX_HALF(llmx_q8_0_half8_5_r4, 5, 4, 4)
+#endif
 LLMX_HALF(llmx_q8_0_half8_2, 2, 2, 2)
 LLMX_HALF(llmx_q8_0_half8_2_r4, 2, 4, 2)
 LLMX_HALF(llmx_q8_0_half8_4, 4, 2, 4)

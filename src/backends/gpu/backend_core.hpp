@@ -7325,6 +7325,7 @@ private:
             const uint16_t flags = (form ? gpu_plan::kInt8 : 0) | (rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4 ? gpu_plan::kFourRowOutputs : 0);
             const Ruled r = ask(gpu_plan::Op::rows_columns, kColumnBuildRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, rows, flags});
             if (r.pick == gpu_plan::Pick::q8_half_wide) rb = {kHalfWide[std::max<size_t>(rows, 11) - 11], kQ8Twins.two_rows[2][4], r};
+            if (r.pick == gpu_plan::Pick::q8_five_columns) rb = {kHalf8x5r4, 4, r};
             if (r.pick == gpu_plan::Pick::q8_four_rows) {
                 // In the dot module the four-row build addresses up to 2^build columns of 16-bit values with 32-bit offsets.
                 constexpr auto fits = [](size_t width, int b) { return width <= 0xffffffffu / (2u << b); };
@@ -7813,6 +7814,8 @@ private:
     // A half build of 9 or 10 columns would issue its last group's twin loads one at a time, so those take the 11-column build (docs/src/backends-gpu.md).
     static constexpr gpu_plan::Row kColumnBuildRows[] = {
         {gpu_plan::Pick::q8_half_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x11 + 1, kHalf8x12 + 1, kHalf8x13 + 1, kHalf8x14 + 1, kHalf8x15 + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {9, 15}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_five_columns, {kQ8T, kAnyT, kAnyT}, {kHalf8x5r4 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule,
+         gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {5, 5}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_five_shape},
         {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kHalf8x2r4 + 1, kHalf8x4r4 + 1, kHalf8x8r4 + 1, kHalf8x16r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {2, ~0ull}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
         {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows8x2r4 + 1, kRows8x4r4 + 1, kRows8x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_odd_blocks},
         {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x2r4 + 1, kRows16x4r4 + 1, kRows16x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}},

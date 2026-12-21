@@ -123,6 +123,7 @@ enum class Pick : uint8_t {
     q8_two_rows,
     q8_step1,
     q8_half_wide,
+    q8_five_columns,
     q8_four_rows,
     mxfp4_quad,
     column_builds,
@@ -255,6 +256,8 @@ constexpr bool key_quads(const Call& c) { return c.nin % 4 == 0; }
 constexpr bool step_blocks32(const Call& c) { return c.nin % 32 == 0 && c.nout % 32 == 0; }
 // A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).
 constexpr bool q8_walk_width(const Call& c) { return gpu_shape::walk_passes(64, c.nin) != 0; }
+// Five-column verification uses the half-block reader on the measured even block counts.
+constexpr bool q8_five_shape(const Call& c) { return c.nin == 2560 || (c.nin == 6144 && c.nout == 2560); }
 // An int8 Q8_0 row of an even count of blocks takes the half-block builds, one of an odd count the 8-bit ones.
 constexpr bool q8_half_blocks(const Call& c) { return c.nin % 64 == 0; }
 constexpr bool q8_odd_blocks(const Call& c) { return c.nin % 64 == 32; }

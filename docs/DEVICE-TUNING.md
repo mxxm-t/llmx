@@ -4914,3 +4914,33 @@ The paired gain was 0.53% with a 95% interval of 0.48% to 0.60% by the same meth
 IO pressure exceeded 10% in 47 of 57 observations and CPU pressure in none.
 All samples are included.
 These intervals measure variation within one load per model.
+
+## Mistral 5 Nano GPU decode optimizations, part 1 and part 2 null (2026-12-20, perf/mistral5-decode-opt on b203829fc, issue 1838)
+
+Three bit-exact GPU core changes (`src/backends/gpu/kernels/f32.gpu`, `kernel_ids.hpp`, `backend_core.hpp`):
+1. `llmx_matmul_group_bf16` (`dense_group:0`) expands `GroupBF16Call` (`w`, `y`, `nout`, `start`) from 3 to 6 projections, fusing single-row BF16 Gated DeltaProduct (6 projections) and sparse-attention (4 projections) groups into one launch per layer with `llmx_matmul_bf16`'s exact bits (`llmx_matmul_bf16` itself is untouched).
+2. `llmx_clamped_relu_sq_twin16` and `llmx_clamped_relu_sq_twin8` emit flat block-int16/int8 twins whenever a twin class is wanted, `n` is a multiple of 32, and `dst` is device memory (`twin_out(dst, n, twin_map({}, 1, n))`). On Mistral 5 Nano 95B-A7B MXFP4, the routed experts' `matmul_experts_add` in `src/model/arch/nemochonk/model.hpp` (`latent_moe`, `ffn_down_exps` MXFP4) consumes the kept flat twin directly, while the dense FFN (`ffn_down` BF16) and shared expert (`ffn_down_shexp` BF16) take exact BF16 products that do not read a twin (a fully quantized file consumes the twin at all three sites). On prompts, the flat twin is written, occupies a twin slot, and a tiled product cannot read it (`bench pp` `-0.16%` at `d512` and `-0.82%` at `d16k`, inside the layout band).
+3. `llmx_gated_delta_product` and `llmx_gated_delta_product_short` skip the unused output dot product on intermediate Householder steps, preserving exact bits.
+
+Compiled code across all 13 default AMD targets (`rocm-isa`, `rocm-isa-loops`) and 8 NVIDIA targets (`cuda-driver`, `cuda-sass`): `llmx_gated_delta_product` grows from `94` to `121` VGPRs on `gfx906` (`92` to `119` short) and from ~`100` to `123` on `gfx10+` (+11% instructions, zero scratch, zero new spills; R9700 wave32 kernel timing tracked in issue 2044); `llmx_clamped_relu_sq_twin16` and `llmx_clamped_relu_sq_twin8` use `22` VGPRs with zero scratch and zero spills.
+
+Measured 4x MI50 layer-split gate on Mistral 5 Nano 95B-A7B MXFP4 (warm, default clocks, pinned timing lane, 3 rotated rounds on matched non-dirty gfx906 builds on `481290681`: `M=4812906818f7` sha `31f1dc7f6e511744`, `f32.gpu` device-layout control `C=502b32b44042` sha `99b609fc3430b930`, Part 1 candidate `O1=817d9eb9699a` sha `9f7c596ce4678d7f`, and Part 2 candidate `O2=d4ed0764354e` sha `36b1db9380136113` with zero-LDS single-wave biased routing, 4-wide mHC expand, and 4- to 6-projection multi-row BF16 `exact_columns` fusion; host monitor 738 samples, load min/med/max `16.82/31.87/45.54`, CPU PSI avg10 `0.17/5.76/29.69`; `64/64` greedy IDs and `48/48` serve reply MD5s identical across all 4 arms; `--matrix-paths` confirms `dense_group:0 llmx_matmul_group_bf16` = `504` launches/card on all 4 cards at both `auto` and `int8`):
+
+| cell | M (tok/s) | C (`f32.gpu` ctrl) | O1 (part 1) | O1 vs M / vs C | O2 (part 2, null) | O2 vs M / vs C |
+|---|---:|---:|---:|---:|---:|---:|
+| serve `auto` `prose_c1` (`sum_dec / wall`) | 39.95 / 38.84 | 40.03 / 38.91 | 41.57 / 40.36 | +4.06% / +3.85% | 39.81 / 38.70 | -0.35% / -0.55% |
+| serve `auto` `code_c1` (`sum_dec / wall`) | 40.09 / 39.00 | 40.00 / 38.91 | 41.46 / 40.29 | +3.42% / +3.65% | 39.84 / 38.75 | -0.62% / -0.40% |
+| serve `auto` `prose_c2` (`sum_dec / wall`) | 79.29 / 73.96 | 80.50 / 74.88 | 82.67 / 76.88 | +4.26% / +2.70% | 80.08 / 74.85 | +1.00% / -0.52% |
+| serve `auto` `prose_c4` (`sum_dec / wall`) | 133.18 / 122.02 | 135.11 / 120.96 | 136.77 / 122.68 | +2.70% / +1.23% | 133.84 / 120.26 | +0.50% / -0.94% |
+| serve `int8` `prose_c1` (`sum_dec / wall`) | 43.38 / 42.08 | 43.47 / 42.19 | 42.98 / 41.71 | -0.92% / -1.13% | 42.46 / 41.23 | -2.12% / -2.32% |
+| serve `int8` `code_c1` (`sum_dec / wall`) | 43.34 / 42.08 | 43.23 / 41.97 | 43.51 / 42.23 | +0.39% / +0.65% | 42.25 / 41.05 | -2.51% / -2.27% |
+| serve `int8` `prose_c2` (`sum_dec / wall`) | 85.67 / 77.55 | 84.90 / 76.98 | 86.23 / 79.24 | +0.65% / +1.57% | 85.59 / 78.17 | -0.09% / +0.81% |
+| serve `int8` `prose_c4` (`sum_dec / wall`) | 140.49 / 126.74 | 137.52 / 122.91 | 144.50 / 128.20 | +2.85% / +5.08% | 139.35 / 125.14 | -0.81% / +1.33% |
+| bench `d512` `pp` | 861.04 | 861.36 | 859.66 | -0.16% / -0.20% | 859.78 | -0.15% / -0.18% |
+| bench `d512` `tg32` | 40.96 | 40.79 | 41.27 | +0.76% / +1.18% | 40.87 | -0.22% / +0.20% |
+| bench `d512` `tg-forced32` | 40.39 | 40.00 | 41.49 | +2.72% / +3.73% | 40.00 | -0.97% / 0.00% |
+| bench `d16k` `pp` | 1265.34 | 1265.77 | 1254.95 | -0.82% / -0.85% | 1261.26 | -0.32% / -0.36% |
+| bench `d16k` `tg32` | 37.93 | 37.62 | 38.22 | +0.76% / +1.59% | 37.58 | -0.92% / -0.11% |
+| bench `d16k` `tg-forced32` | 40.00 | 39.72 | 40.82 | +2.05% / +2.77% | 40.00 | 0.00% / +0.70% |
+
+Part 1 (`O1`) clears `C`'s layout band on `serve auto` `prose_c1`/`code_c1` (`+3.85%`/`+3.65%` `sum_dec` vs `C`, `+3.73%`/`+3.55%` wall; every `O1` round `41.44-41.63` beats every `M`/`C` round `36.07-40.72`) and `bench` `tg-forced32` (`+3.73%` at `d512`, `+2.77%` at `d16k` vs `C`); `serve auto` `prose_c2` (`+2.70%` vs `C`, all 3 `O1` rounds above `M`/`C`) and `serve int8` `prose_c4` (`+2.85%` vs `M`, `+5.08%` vs `C`, all 3 `O1` rounds above `M`/`C`) are marginal beside `C`'s `-2.1%` to `+1.5%` move on `c2`/`c4`, and `auto c4` and `int8` outside `c4` sit inside the layout band. Part 2 (`O2`) measured null across every `auto`/`int8` serve and bench cell with a slight `int8 c1` loss (`-2.12%`/`-2.51%` vs `M`) and was dropped without opening a PR.

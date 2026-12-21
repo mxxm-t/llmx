@@ -1497,13 +1497,14 @@ public:
             }
             return;
         }
-        // Up to three exact projections of one type into disjoint device memory take one launch: every row on dense_group's column builds, or, at bf16, every row a decode row on the BF16 columns, each output with the bits of its own call.
+        // Up to three exact projections of one type (up to six for single-row BF16 under group_bf16) into disjoint device memory take one launch, each output with the bits of its own call.
         // The launch counts the dense_group row that takes it (took), so a group that leaves the row counts none.
         const TypeKernels* kinds = projections.size() ? type_kernels(projections.begin()->weight.type) : nullptr;
-        const bool group = kinds && projections.size() > 1 && projections.size() <= 3 && nin && nbatch && X.buffer;
-        bool brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16TileBF16];
+        const bool group = kinds && projections.size() > 1 && projections.size() <= 6 && nin && nbatch && X.buffer;
+        const bool up3 = projections.size() <= 3;
+        bool brain = group && up3 && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16TileBF16];
         const Ruled grouped = group ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call((int)kinds->type, nbatch, nin)) : Ruled{};
-        bool columns = grouped.pick == gpu_plan::Pick::column_builds, group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
+        bool columns = up3 && grouped.pick == gpu_plan::Pick::column_builds, group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
         for (auto p = projections.begin(); (columns || brain || group_bf16) && p != projections.end(); ++p) {
             const bool fits = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
                               !as_gpu<Api>(*p->out.buffer).host_ptr() && !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
@@ -1514,7 +1515,7 @@ public:
                 if (overlaps(CSlice(p->out), size_mul(p->rows, nbatch), CSlice(q->out), size_mul(q->rows, nbatch))) columns = brain = group_bf16 = false;
         }
         if (columns || brain || group_bf16) {
-            Proj proj[3];
+            Proj proj[6];
             size_t n = 0;
             span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
             for (const Projection& p : projections) {
@@ -1528,18 +1529,23 @@ public:
             else if (brain) brain_columns(proj, n, f32(X), true, nin, nbatch, 0);
             else {
                 const size_t per = kThreads / dev_.caps.subgroup_size;
-                ColsCall call{};
+                GroupBF16Call call{};
                 for (size_t m = 0; m < n; ++m) {
                     call.w[m] = proj[m].w, call.y[m] = proj[m].y, call.nout[m] = proj[m].nout;
                     call.start[m + 1] = call.start[m] + (unsigned)((proj[m].nout + per - 1) / per);
                 }
-                for (size_t m = n; m < 3; ++m) call.start[m + 1] = call.start[n];
+                for (size_t m = n; m < 6; ++m) call.start[m + 1] = call.start[n];
                 unsigned long long ni = nin;
                 const int add = 0;
                 const Args args(call, f32(X), ni, add);
                 const Proj& p1 = proj[n > 1 ? 1 : 0];
                 const Proj& p2 = proj[n > 2 ? 2 : 0];
-                launch_writing(took(grouped), {{proj[0].y, proj[0].nout}, {p1.y, p1.nout}, {p2.y, p2.nout}}, kMatmulGroupBF16, call.start[3], 1, args);
+                const Proj& p3 = proj[n > 3 ? 3 : 0];
+                const Proj& p4 = proj[n > 4 ? 4 : 0];
+                const Proj& p5 = proj[n > 5 ? 5 : 0];
+                launch_writing(took(grouped),
+                               {{proj[0].y, proj[0].nout}, {p1.y, p1.nout}, {p2.y, p2.nout}, {p3.y, p3.nout}, {p4.y, p4.nout}, {p5.y, p5.nout}},
+                               kMatmulGroupBF16, call.start[6], 1, args);
             }
             record_matrix_path((columns || group_bf16) ? MatrixPath::f32 : MatrixPath::bf16_mma);
             return;
@@ -1818,8 +1824,15 @@ public:
         float* d = f32(dst);
         const float* sp = f32(src);
         unsigned long long nn = n;
-        const Args args(d, sp, nn, cap);
-        launch_writing({{d, n}}, kClampedReluSq, u32((n + kThreads - 1) / kThreads), 1, args);
+        const TwinOut t = twin_out(dst, n, twin_map({}, 1, n));
+        if (t.q) {
+            const Args args(d, sp, nn, cap, t.q, t.d, t.s);
+            launch_writing({{d, n}}, t.int8 ? kClampedReluSqTwin8 : kClampedReluSqTwin16, u32((n + kThreads - 1) / kThreads), 1, args);
+            keep(t, d, n);
+        } else {
+            const Args args(d, sp, nn, cap);
+            launch_writing({{d, n}}, kClampedReluSq, u32((n + kThreads - 1) / kThreads), 1, args);
+        }
     }
     void softcap(Slice x, size_t n, float cap) override {
         if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a softcap that is not positive and finite");
@@ -6610,6 +6623,14 @@ private:
         unsigned start[4];
     };
     static_assert(sizeof(ColsCall) == 88 && offsetof(ColsCall, nout) == 48 && offsetof(ColsCall, start) == 72, "ColsCall is the kernel's layout");
+    struct GroupBF16Call {
+        const uint8_t* w[6];
+        float* y[6];
+        unsigned long long nout[6];
+        unsigned start[7];
+        unsigned pad;
+    };
+    static_assert(sizeof(GroupBF16Call) == 176 && offsetof(GroupBF16Call, nout) == 96 && offsetof(GroupBF16Call, start) == 144, "GroupBF16Call is the kernel's layout");
     // The column builds' shapes (kernels/f32.gpu, LLMX_COLS), the few-row build's then the many-row build's: outputs and rows a wave, waves a block, and the most powers of two of waves that split a block's rows; wave32's, then wave64's.
     struct ColsShape {
         unsigned outputs, rows, waves, split;

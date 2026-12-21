@@ -1258,12 +1258,32 @@ extern "C" __global__ void llmx_softcap(float* x, unsigned long long n, float ca
     if (i < n) x[i] = gpu_tanhf(x[i] / cap) * cap;
 }
 
-// dst[i] = max(cap tanh(src[i] / cap), 0)^2, the clamped squared ReLU, the max as the CPU's std::max so a NaN passes; dst may be src.
-extern "C" __global__ void llmx_clamped_relu_sq(float* dst, const float* src, unsigned long long n, float cap) {
+// dst[i] = max(cap * tanh(src[i] / cap), 0)^2 (the max preserving NaN as std::max does; dst may be src), with its flat L-level twin beside it when L is non-zero and n is a multiple of 32.
+template <typename QT, int L>
+__device__ void clamped_relu_sq(float* dst, const float* src, unsigned long long n, float cap, QT* q, float* d, void* s) {
     const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
-    if (i >= n) return;
-    const float t = cap * gpu_tanhf(src[i] / cap), c = t < 0.0f ? 0.0f : t;
-    dst[i] = c * c;
+    float o = 0.0f;
+    if (i < n) {
+        const float t = cap * gpu_tanhf(src[i] / cap), c = t < 0.0f ? 0.0f : t;
+        o = c * c;
+        dst[i] = o;
+    }
+    if (L) {
+        const float amax = block_amax(o);
+        if (i < n) {
+            const unsigned long long b = i / 32;
+            twin_sums<QT, 32>(twin_value<QT, L>(o, amax, q + b * 32 + i % 32, d + b, (int)(i % 32)), (int)(i % 32), s, b);
+        }
+    }
+}
+extern "C" __global__ void llmx_clamped_relu_sq(float* dst, const float* src, unsigned long long n, float cap) {
+    clamped_relu_sq<short, 0>(dst, src, n, cap, nullptr, nullptr, nullptr);
+}
+extern "C" __global__ void llmx_clamped_relu_sq_twin16(float* dst, const float* src, unsigned long long n, float cap, short* q, float* d, void* s) {
+    clamped_relu_sq<short, 32767>(dst, src, n, cap, q, d, s);
+}
+extern "C" __global__ void llmx_clamped_relu_sq_twin8(float* dst, const float* src, unsigned long long n, float cap, signed char* q, float* d, void* s) {
+    clamped_relu_sq<signed char, 127>(dst, src, n, cap, q, d, s);
 }
 
 // llmx_l2_clip's items, field for field with the host's ClipArgs; the count is backend::kClipItems.
@@ -2738,13 +2758,22 @@ LLMX_DECODED(q5_1, Q5_1)
 LLMX_DECODED(bf16, BF16)
 LLMX_DECODED(f16, F16)
 LLMX_COLS(bf16, ExactDecoded<rq::BF16>, LLMX_COLS16_BLOCKS)
-// Up to three one-row BF16 exact projections of one input in a single launch, each output calling exact_row verbatim for bit identity with llmx_matmul_bf16.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_bf16(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, int add LLMX_SEEN) {
-    const unsigned m1 = blockIdx.x >= c.start[1], m2 = blockIdx.x >= c.start[2];
-    const unsigned bx = blockIdx.x - (m2 ? c.start[2] : m1 ? c.start[1] : 0u);
-    const unsigned char* W = m2 ? c.w[2] : m1 ? c.w[1] : c.w[0];
-    float* Y = m2 ? c.y[2] : m1 ? c.y[1] : c.y[0];
-    const unsigned long long nout = m2 ? c.nout[2] : m1 ? c.nout[1] : c.nout[0];
+// Up to six one-row BF16 exact projections of one input in a single launch, bit-identical to llmx_matmul_bf16.
+// Nested selects keep the call fields in scalar registers with zero scratch.
+struct GroupBF16Call {
+    const unsigned char* w[6];
+    float* y[6];
+    unsigned long long nout[6];
+    unsigned start[7];
+    unsigned pad;
+};
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_bf16(LLMX_GRID_CONST GroupBF16Call c, const float* X, unsigned long long nin, int add LLMX_SEEN) {
+    const unsigned g = blockIdx.x;
+    const unsigned m5 = g >= c.start[5], m4 = g >= c.start[4], m3 = g >= c.start[3], m2 = g >= c.start[2], m1 = g >= c.start[1];
+    const unsigned bx = g - (m5 ? c.start[5] : m4 ? c.start[4] : m3 ? c.start[3] : m2 ? c.start[2] : m1 ? c.start[1] : 0u);
+    const unsigned char* W = m5 ? c.w[5] : m4 ? c.w[4] : m3 ? c.w[3] : m2 ? c.w[2] : m1 ? c.w[1] : c.w[0];
+    float* Y = m5 ? c.y[5] : m4 ? c.y[4] : m3 ? c.y[3] : m2 ? c.y[2] : m1 ? c.y[1] : c.y[0];
+    const unsigned long long nout = m5 ? c.nout[5] : m4 ? c.nout[4] : m3 ? c.nout[3] : m2 ? c.nout[2] : m1 ? c.nout[1] : c.nout[0];
     const unsigned long long o = (unsigned long long)bx * (kThreads / kWave) + threadIdx.x / kWave;
     if (o < nout) exact_row<ExactDecoded<rq::BF16>>(W, X, Y, nin, o, add, {});
 }
@@ -4982,6 +5011,30 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                 const float d = betas[t] * (vs[t][lid >> 3u] + -m);
                 float op = 0.0f, np = 0.0f;
                 const bool next = t + 1u < n;
+                if (kProduct && sub + 1u < steps) {
+                    // Intermediate Householder sub-steps do not read q or emit output, and the next sub-step of the same token has decay 1.
+                    if (next) {
+#pragma unroll
+                        for (unsigned q = 0; q < 4u; ++q) {
+                            const float4 kv = kn[t + 1u][q][part];
+                            s[4u * q + 0u] = fmaf(kc[4u * q + 0u], d, s[4u * q + 0u]); kc[4u * q + 0u] = kv.x; np = fmaf(s[4u * q + 0u], kv.x, np);
+                            s[4u * q + 1u] = fmaf(kc[4u * q + 1u], d, s[4u * q + 1u]); kc[4u * q + 1u] = kv.y; np = fmaf(s[4u * q + 1u], kv.y, np);
+                            s[4u * q + 2u] = fmaf(kc[4u * q + 2u], d, s[4u * q + 2u]); kc[4u * q + 2u] = kv.z; np = fmaf(s[4u * q + 2u], kv.z, np);
+                            s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]); kc[4u * q + 3u] = kv.w; np = fmaf(s[4u * q + 3u], kv.w, np);
+                        }
+                        m = lanes8(np);
+                    } else {
+#pragma unroll
+                        for (unsigned q = 0; q < 4u; ++q) {
+                            s[4u * q + 0u] = fmaf(kc[4u * q + 0u], d, s[4u * q + 0u]);
+                            s[4u * q + 1u] = fmaf(kc[4u * q + 1u], d, s[4u * q + 1u]);
+                            s[4u * q + 2u] = fmaf(kc[4u * q + 2u], d, s[4u * q + 2u]);
+                            s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]);
+                        }
+                    }
+                    ++sub;
+                    continue;
+                }
                 if (next) {
                     const float decay = decays[t + 1u];
 #pragma unroll
@@ -5001,7 +5054,7 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                     const float ob = oa + group_xor<8>(oa, 2), nb = na + group_xor<8>(na, 2);
                     const float res = ob + group_xor<8>(ob, 4);
                     m = nb + group_xor<8>(nb, 4);
-                    if (part == 0u && (!kProduct || sub + 1u == steps)) *op_ptr = res;
+                    if (part == 0u) *op_ptr = res;
                 } else {
 #pragma unroll
                     for (unsigned q = 0; q < 4u; ++q) {
@@ -5012,10 +5065,10 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                         s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]); op = fmaf(s[4u * q + 3u], qv.w, op);
                     }
                     const float res = lanes8(op);
-                    if (part == 0u && (!kProduct || sub + 1u == steps)) *op_ptr = res;
+                    if (part == 0u) *op_ptr = res;
                 }
-                if (!kProduct || sub + 1u == steps) op_ptr += o_stride;
-                if (kProduct) sub = sub + 1u == steps ? 0u : sub + 1u;
+                op_ptr += o_stride;
+                if (kProduct) sub = 0u;
             }
             have_m = false;
         }

@@ -2431,7 +2431,12 @@ void kv_auto_pool_by_need() {
     require(capped.slots == 4 * layers && plain.slots == 4 * layers && capped.tokens > full.tokens,
             ("an automatic budget did not leave the slots --expert-cache names: " + text(capped) + " and " + text(plain)).c_str());
     require(place(20 * MiB, 1, false, SIZE_MAX, true, 4).tokens == 4096, "a budget asked for by number changed beside a routing profile");
-    checked += 13;
+    // Slots nobody asked for take only what a request of the whole context leaves, and where the devices do not hold that the pool takes all of it, as without slots.
+    std::future<Took> beside_on = later(24 * MiB, size_t(1), true, size_t(0), false, size_t(4)), crowded_on = later(8 * MiB, size_t(1), true, size_t(0), false, size_t(4));
+    const Took beside = beside_on.get(), crowded = crowded_on.get();
+    require(beside.tokens >= context && beside.slots > 0 && beside.slots < layers * experts, ("slots nobody asked for cut the pool below the context: " + text(beside)).c_str());
+    require(!crowded.slots && crowded.tokens > 32768 + 8192 && crowded.tokens < context, ("slots nobody asked for took the pool's room: " + text(crowded)).c_str());
+    checked += 15;
 }
 
 // One host budget for the lookup tables' hot rows and a server's evicted prefixes (infer::host_shares): the rows first, at most half the budget and at most their cap, the prefixes the rest;
@@ -4892,6 +4897,132 @@ void whole_layers_first() {
     checked += 9;
 }
 
+// Experts kept on the CPU take the devices' free room as slots with no --expert-cache named, on an even split beside a drafter; they stay on the CPU where a device caches none, has room for few, or shares the host's memory.
+void slots_without_a_size() {
+    constexpr size_t L = 16, E = 12;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 2 * 128, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    size_t expert = 0;
+    for (const infer::TensorView& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / E;
+    struct CacheDevice : SizedDevice {
+        bool caches = true, shared = false;
+        bool caches_experts() override { return caches; }
+        bool memory_is_host() const override { return shared; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    const auto place = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache) {
+        std::vector<backend::BackendPtr> on;
+        infer::PlacementRequest request;
+        for (size_t d = 0; d < devices; ++d) {
+            auto device = std::make_shared<CacheDevice>();
+            device->room = room, device->copying = true, device->caches = caches, device->shared = shared;
+            device->set_threads(1);
+            on.push_back(device);
+            request.names.push_back("d" + std::to_string(d));
+        }
+        request.ubatch = 2;
+        request.cpu_moe = cpu_moe;
+        request.expert_cache = cache;
+        return infer::plan_placement(weights, on, request, {}, {}, true, size_t(1) << 40).placement;
+    };
+    const auto held = [](const infer::Placement& p) { return std::accumulate(p.expert_slots.begin(), p.expert_slots.end(), size_t(0)); };
+    const size_t roomy = size_t(1) << 28;
+    for (const size_t devices : {size_t(1), size_t(4)})
+        for (const int cpu_moe : {-1, 4}) {
+            const infer::Placement p = place(devices, roomy, true, false, cpu_moe, 0);
+            const size_t cached = cpu_moe < 0 ? L : 4;
+            require(held(p) == cached * E, ("experts on the CPU took no slots from free device memory: " + std::to_string(held(p)) + " of " + std::to_string(cached * E)).c_str());
+            std::vector<size_t> layers(devices, 0);
+            for (int d : p.mixer_device) ++layers[(size_t)d - 1];
+            for (size_t n : layers) require(n == L / devices, "slots taken by default left the split uneven");
+            require(place(devices, roomy, false, false, cpu_moe, 0).expert_slots.empty(), "a device without an expert cache was given slots");
+            require(place(devices, roomy, true, true, cpu_moe, 0).expert_slots.empty(), "a device in the host's memory was given slots");
+        }
+    // The room a named size of one expert a layer takes, and up to every expert's beside it: few slots leave the experts on the CPU, and most of them do not.
+    size_t least = 0;
+    for (size_t lo = 1, hi = roomy; lo < hi;) {
+        const size_t mid = lo + (hi - lo) / 2;
+        try {
+            place(1, mid, true, false, -1, L * expert);
+            hi = mid;
+        } catch (const std::runtime_error&) {
+            lo = mid + 1;
+        }
+        least = hi;
+    }
+    require(place(1, least + L * expert / 2, true, false, -1, 0).expert_slots.empty(), "room for one expert a layer took the experts from the CPU");
+    const infer::Placement most = place(1, least + L * E * expert / 2, true, false, -1, 0);
+    require(held(most) >= L * E / 3 && held(most) < L * E, ("room for half of the experts gave them " + std::to_string(held(most)) + " slots").c_str());
+    ++checked;
+}
+
+// A build that a runtime runs short beside slots nobody asked for cuts them and builds again, rather than failing or leaving the device below its reserve, for a generate request and an automatic budget alike.
+// The cut keeps a token's picks a layer and the KV budget the fit gave, whether the runtime takes 3 or 5 slots a layer, which fails an allocation.
+void slots_cut_when_short() {
+    constexpr size_t L = 8, E = 12;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 256, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    size_t expert = 0;
+    for (const infer::TensorView& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / E;
+    struct ShortDevice : PagedDevice {
+        bool caches_experts() override { return true; }
+    };
+    const auto held = [](const infer::Placement& p) { return std::accumulate(p.expert_slots.begin(), p.expert_slots.end(), size_t(0)); };
+    const auto make = [](size_t room) {
+        auto device = std::make_shared<ShortDevice>();
+        device->room = room, device->copying = true;
+        device->set_threads(1);
+        return device;
+    };
+    for (const auto& [automatic, unstated] : std::vector<std::pair<bool, size_t>>{{false, 3}, {false, 5}, {true, 3}, {true, 5}}) {
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = 2;
+        request.cpu_moe = -1;
+        request.kv_auto = automatic;
+        const auto plan = [&](size_t room) { return infer::plan_placement(weights, {make(room)}, request, {}, {}, true, size_t(1) << 40); };
+        // The least room whose slots hold half of the experts.
+        size_t room = size_t(1) << 28;
+        for (size_t lo = 1, hi = room; lo < hi;) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (held(plan(mid).placement) >= L * E / 2) hi = mid;
+            else lo = mid + 1;
+            room = hi;
+        }
+        auto device = make(room);
+        infer::PlannedModel planned = infer::plan_placement(weights, {device}, request, {}, {}, true, size_t(1) << 40);
+        const size_t planned_slots = held(planned.placement), tokens = planned.options.kv_tokens;
+        // From here the runtime holds slots that no reading showed the fit.
+        device->hidden = unstated * L * expert, device->started = true;
+        std::vector<backend::BufferPtr> uploads;
+        const infer::AdoptWeight adopt = [&](size_t tensor, backend::Backend& b, const infer::shard::Held*) { return uploads.emplace_back(b.alloc(weights.tensors[tensor].bytes)); };
+        std::string failed;
+        size_t kv = 0, slots = 0, left = 0;
+        try {
+            infer::PlacedModel placed = infer::build_fitted(weights, std::move(planned), request, adopt, [&] { uploads.clear(); });
+            // Every slot holds a home from the load, as the plan's line counts them.
+            const size_t at = placed.plan.find("expert homes: ");
+            slots = at == std::string::npos ? 0 : std::stoul(placed.plan.substr(at + 14));
+            kv = placed.model->kv_tokens_total();
+            left = device->memory_available().value_or(0);
+        } catch (const std::bad_alloc&) {
+            failed = "out of memory";
+        } catch (const std::runtime_error& e) {
+            failed = e.what();
+        }
+        const std::string what = std::string(automatic ? "an automatic budget" : "a generate request") + " beside " + std::to_string(unstated) + " unstated slots a layer";
+        require(failed.empty(), ("slots nobody asked for failed the build of " + what + " on a device short of them: " + failed).c_str());
+        require(slots < planned_slots && slots >= L && kv == tokens && left >= device->memory_kept(0),
+                ("a short build of " + what + " kept " + std::to_string(slots) + " of " + std::to_string(planned_slots) + " slots and " + std::to_string(kv) + " of " +
+                 std::to_string(tokens) + " KV tokens, " + std::to_string(left) + " bytes free").c_str());
+        checked += 2;
+    }
+}
+
 // A split pipelines through offloaded routed layers whose experts the load puts in device slots, every one or part of them, and not through the other offloaded ones, with the bits of one CPU either way.
 void cached_experts_pipeline() {
     struct CachedDevice final : SizedDevice {
@@ -5337,6 +5468,8 @@ int main() {
         passes_match_alone();
         cached_slots_beside_lookup();
         whole_layers_first();
+        slots_without_a_size();
+        slots_cut_when_short();
         cached_experts_pipeline();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";

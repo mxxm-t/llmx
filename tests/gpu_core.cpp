@@ -219,7 +219,7 @@ struct FakeApi {
     static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2}, tile_image[1] = {3};
     static constexpr const unsigned char* f32_module = f32_image;
     static constexpr const unsigned char* int16_module = int16_image;
-    static constexpr const unsigned char* int16_dot_module = nullptr;
+    static inline const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* wave64_module = nullptr;
     // A set with the tile's code object alone, so a test can refuse it.
     struct KernelSet : NoKernelSet {
@@ -231,6 +231,7 @@ struct FakeApi {
         d.index = index;
         d.pci_bus = "0000:0" + std::to_string(index) + ":00.0";
         d.caps.subgroup_size = fake.wave;
+        d.caps.integer_dot = int16_dot_module != nullptr;
         d.caps.compute_units = fake.units;
         d.caps.shared_bytes = 48 << 10;
         d.caps.device = fake.device;
@@ -920,6 +921,19 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "host-ring") {
         host_ring_checks(require);
         return failures ? 1 : 0;
+    }
+    {
+        const unsigned saved_wave = fake.wave;
+        fake.wave = 64;
+        FakeApi::int16_dot_module = FakeApi::int16_image;
+        auto gpu = make_core();
+        Backend& b = *gpu;
+        b.set_run_dtype(Dtype::int8, true);
+        const auto live = b.take_kernel_paths().live;
+        for (const char* row : {"repack:3", "moe_up:1", "moe_down:3", "routed_rows:9", "routed_glu:2", "routed_tile:1"})
+            require(std::find(live.begin(), live.end(), row) != live.end(), std::string("dot module alone supplies ") + row);
+        FakeApi::int16_dot_module = nullptr;
+        fake.wave = saved_wave;
     }
     // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
     require(twin_checks::plan_edges(GpuBackend<FakeApi>::row_of, GpuBackend<FakeApi>::row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");

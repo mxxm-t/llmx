@@ -848,6 +848,7 @@ The correctness tools use the first two to select their precision bound; the sta
 Numerical stdout is unchanged.
 
 A device's kernel plan record holds `live`, the faster kernels the device has for the model, each as `op:rule` (`prompt_tile:4`); `took`, the calls each of them took; `launches`, each one's launches with its kernel's name; and `fallbacks`, the calls one of them would have taken and could not, counted by reason.
+Among them, `run_build` counts the graph runs launched one kernel at a time because another exec was being destroyed.
 A fallback runs the generic kernel with the same bits, so it costs speed and never changes the output; the counts cover the work since the model loaded, a draft model's on the same device included.
 Every device names its live rows by default and none under `--kernels generic`; the CPU's rows are its fast paths.
 `generate --verbose --dtype int8` of 32 tokens on Qwen3.5-0.8B Q4_K_M on one MI50 gives this line, its 34 live rows cut here to the first two:

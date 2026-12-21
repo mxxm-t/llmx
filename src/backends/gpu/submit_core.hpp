@@ -657,7 +657,13 @@ inline void GpuBackend<Api>::launch_own() {
                 if (run_at(ops, bytes, i, next_run, r)) {
                     packets_ += r.to - r.from;
                     if (r.exec) {
-                        launch_check(Api::run_launch(r.exec, stream_), op.name);
+                        const typename Api::Error e = Api::run_launch(r.exec, stream_);
+                        // An exec the runtime refused is not kept, so its run builds again instead of failing every later pass.
+                        if (e != Api::kSuccess) {
+                            const auto run = std::find_if(runs_.begin(), runs_.end(), [&](const Run& x) { return x.exec == r.exec; });
+                            if (run != runs_.end()) retire_run(run);
+                        }
+                        launch_check(e, op.name);
                         ++run_launches_;
                     } else {
                         for (size_t k = r.from; k < r.to; ++k) launch_one(ops[k], bytes);
@@ -776,6 +782,18 @@ inline void GpuBackend<Api>::launch_one(const Held& op, std::vector<uint8_t>& by
 }
 
 template <class Api>
+inline void GpuBackend<Api>::retire_run(typename std::list<Run>::iterator run) {
+    for (auto [a, b] = run_index_.equal_range(run->hash); a != b; ++a)
+        if (a->second == run) {
+            run_index_.erase(a);
+            break;
+        }
+    // To the graves at the next ticket: a flush may run under the graves' lock (~GpuBuffer).
+    retired_runs_.push_back(run->exec);
+    runs_.erase(run);
+}
+
+template <class Api>
 inline void* GpuBackend<Api>::find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes) {
     ++run_calls_;
     run_key_.clear();
@@ -823,6 +841,11 @@ inline void* GpuBackend<Api>::find_run(const std::vector<Held>& ops, size_t from
         if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) return nullptr;
     }
     if (it == runs_.end()) {
+        const std::shared_lock<std::shared_mutex> no_destroy(exec_destroy<Api>(), std::try_to_lock);
+        if (!no_destroy) {
+            fell_back(Fallback::run_build, [&] { return "a run of " + std::to_string(to - from) + " kernels launches them one at a time: another graph exec is being destroyed"; });
+            return nullptr;
+        }
         std::vector<typename Api::RunNode> nodes;
         for (size_t i = from; i < to; ++i) {
             const Held& op = ops[i];
@@ -831,22 +854,13 @@ inline void* GpuBackend<Api>::find_run(const std::vector<Held>& ops, size_t from
         void* exec = nullptr;
         // A node's function is found through the calling thread's device, which in a group's flush that readies every member first is another member's until this one launches.
         if (Api::build_runs_first) Api::check(Api::set_device(dev_.index), "set_device");
-        launch_check(Api::run_build(&exec, nodes.data(), nodes.size()), ops[from].name);
+        const typename Api::Error e = Api::run_build(&exec, nodes.data(), nodes.size());
+        if (e != Api::kSuccess && exec) retired_runs_.push_back(exec);
+        launch_check(e, ops[from].name);
         runs_.push_front({run_key_, h, exec});
         run_index_.emplace(h, runs_.begin());
         ++run_builds_;
-        if (runs_.size() > kRuns) {
-            // The least recently launched exec goes once the work recorded before it is done.
-            const Run& old = runs_.back();
-            for (auto [a, b] = run_index_.equal_range(old.hash); a != b; ++a)
-                if (a->second == std::prev(runs_.end())) {
-                    run_index_.erase(a);
-                    break;
-                }
-            // To the graves at the next ticket: a flush may run under the graves' lock (~GpuBuffer).
-            retired_runs_.push_back(old.exec);
-            runs_.pop_back();
-        }
+        if (runs_.size() > kRuns) retire_run(std::prev(runs_.end()));   // the least recently launched
         it = runs_.begin();
     } else if (it != runs_.begin()) {
         runs_.splice(runs_.begin(), runs_, it);

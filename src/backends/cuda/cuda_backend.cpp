@@ -179,9 +179,8 @@ struct CudaApi {
         CUgraphExec x = nullptr;
         if (e == CUDA_SUCCESS) e = cu().cuGraphInstantiate(&x, g, 0);
         if (e == CUDA_SUCCESS) e = cu().cuGraphUpload(x, nullptr);
-        if (e != CUDA_SUCCESS && x) (void)cu().cuGraphExecDestroy(x), x = nullptr;
         (void)cu().cuGraphDestroy(g);
-        *exec = x;
+        *exec = x;   // also where its upload failed, for the core to destroy
         return e;
     }
     static Error run_launch(void* exec, Stream s) { return cu().cuGraphLaunch((CUgraphExec)exec, s); }

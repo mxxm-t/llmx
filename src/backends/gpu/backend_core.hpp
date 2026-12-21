@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -212,15 +213,34 @@ struct Fenced {
 // What a grave holds: device memory, pinned host memory, or a graph exec of a kernel run (runs).
 enum class Grave : uint8_t { device, host, run };
 
-// A free that fails has nothing left to act on.
+// Held by an exec's destroy and shared by the builds, neither waiting for the other: a build that meets a destroy launches its run one kernel at a time, and a destroy that meets a build waits in the graves for the next ticket.
+// HIP frees a destroyed exec before it takes the address off its list of valid ones, so an exec built in between at that address would be refused at every launch (docs/src/backends-gpu.md, Runs).
 template <class Api>
-void free_memory(void* p, Grave g) {
+std::shared_mutex& exec_destroy() {
+    static std::shared_mutex m;
+    return m;
+}
+
+// False where `wait` is not set and a build holds the lock, the exec left as it was.
+template <class Api>
+bool destroy_run(void* exec, bool wait = true) {
+    std::unique_lock<std::shared_mutex> lock(exec_destroy<Api>(), std::defer_lock);
+    if (wait) lock.lock();
+    else if (!lock.try_lock()) return false;
+    (void)Api::run_destroy(exec);
+    return true;
+}
+
+// A free that fails has nothing left to act on; false only for an exec's destroy that `wait` lets give way to a build.
+template <class Api>
+bool free_memory(void* p, Grave g, bool wait = true) {
     const Fenced fenced;
     if (g == Grave::run) {
-        if constexpr (Api::kRunGraphs) (void)Api::run_destroy(p);
-        return;
+        if constexpr (Api::kRunGraphs) return destroy_run<Api>(p, wait);
+        else return (void)wait, true;
     }
     (void)(g == Grave::host ? Api::host_free(p) : Api::free(p));
+    return true;
 }
 template <class Api>
 void sync_stream(typename Api::Stream s) {
@@ -368,6 +388,7 @@ struct Graves {
             freeing = ready.size();
             const std::function<void(Ticket)> w = stream ? await : nullptr;
             const typename Api::Stream b = beside;
+            const bool defer = tickets && !stop;   // a drained or ending backend waits for the builds instead
             lock.unlock();
             if (w) {
                 const Fenced fenced(false);
@@ -375,11 +396,20 @@ struct Graves {
             }
             if (b) sync_stream<Api>(b);
             size_t freed = 0;
+            std::vector<Drop> later;
             for (const Drop& r : ready) {
-                free_memory<Api>(r.ptr, r.kind);
+                if (!free_memory<Api>(r.ptr, r.kind, !defer)) {
+                    later.push_back(r);
+                    continue;
+                }
                 freed += r.bytes;
             }
             lock.lock();
+            // An exec whose destroy met a build goes at the next ticket, so this thread never waits for a build.
+            for (Drop& r : later) {
+                r.ticket = tickets ? tickets->last() + 1 : 0;
+                held.push_back(r);
+            }
             live_device = live_device > freed ? live_device - freed : 0;
             freeing = 0;
             wake.notify_all();
@@ -874,8 +904,8 @@ public:
         uploads_ = {};
         const Fenced fenced;
         if constexpr (Api::kRunGraphs) {
-            for (const Run& r : runs_) (void)Api::run_destroy(r.exec);
-            for (void* x : retired_runs_) (void)Api::run_destroy(x);
+            for (const Run& r : runs_) destroy_run<Api>(r.exec);
+            for (void* x : retired_runs_) destroy_run<Api>(x);
         }
         if (module_) (void)Api::module_unload(module_);
         if (int16_module_) (void)Api::module_unload(int16_module_);
@@ -7889,10 +7919,10 @@ private:
         return r;
     }
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
-    // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
+    // The kinds of fallback no plan row chose, where a set, fused op or graph run that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, run_build, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "run_build"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>
@@ -8503,6 +8533,8 @@ private:
     std::unordered_map<uint64_t, size_t> run_seen_, run_seen_before_;
     size_t run_calls_ = 0;   // every run issued, as an exec or one kernel at a time
     std::vector<void*> retired_runs_;   // execs evicted since the last ticket
+    // Takes an exec out of the cache, for the graves to destroy once the work recorded before the next ticket is done.
+    void retire_run(typename std::list<Run>::iterator run);
     size_t run_launches_ = 0, run_builds_ = 0;   // since take_runs last read them
     // A run's held operations and exec, null where its kernels launch one at a time; ready_runs_ holds those ready_own readied for the flush, in order.
     struct ReadyRun {

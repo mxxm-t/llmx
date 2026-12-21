@@ -1818,6 +1818,31 @@ int main(int argc, char** argv) {
             require(fell == std::map<std::string, size_t>{{"run_build", 1}}, "the run left unbuilt beside the destroy is counted as a fallback");
             require(after.first == 2 && after.second == 1, "the run builds once the destroy is over: " + std::to_string(after.first) + " runs, " + std::to_string(after.second) + " built");
         }
+        // A destroy that meets a build waits in the graves for the next ticket, so the graves thread never waits for a build.
+        {
+            settle();
+            const long live = fake.runs;
+            long held = 0;
+            std::atomic<bool> settled{false};
+            {
+                std::shared_lock<std::shared_mutex> build(exec_destroy<FakeApi>());   // a build in flight on another thread
+                for (size_t n = 600; fake.runs <= live + 64 && n < 800; ++n)
+                    for (int k = 0; k < 2; ++k) pass(n);
+                held = fake.runs;
+                std::thread t([&] {
+                    settle();
+                    settled = true;
+                });
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!settled && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+                const bool waited = !settled;
+                build.unlock();
+                t.join();
+                require(!waited, "the graves thread does not wait for a build: a destroy that meets one gives way");
+            }
+            settle();
+            require(held > live + 64 && fake.runs < held, "execs whose destroys met a build are destroyed at the next ticket: " + std::to_string(held) + " live during the build, " + std::to_string(fake.runs) + " after");
+        }
     }
     // A group's flush of a held sum issues each member's work in turn, building a member's runs between its launches, as HIP does.
     // Where runs build first (Api::build_runs_first, CUDA, whose build waits for its stream), it builds every member's runs before any member launches.

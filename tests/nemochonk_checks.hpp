@@ -4,6 +4,8 @@
 #include "qwen35_checks.hpp"
 
 #include <cmath>
+#include <functional>
+#include <map>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -314,6 +316,109 @@ size_t check_sparse_first(Pair& p) {
         values += fnq * ftot;
     }
     return values;
+}
+
+// GPU-core clamped_relu_sq twin check: emitting a flat block-int16 or int8 twin beside clamped_relu_sq must serve a consumer decode Q8_0 product with zero llmx_twin16 or llmx_twin8 launches and the exact bits of an untwinned copy.
+size_t check_clamped_relu_sq_twin(Pair& p, const std::function<std::map<std::string, size_t>()>& take_launches) {
+    const float cap = 20.0f;
+    const size_t rows = 5, nin = 128, nout = 32, nn = rows * nin;
+    const backend::RowRun decode_run[1] = {{rows, 1}};
+    const backend::RowRuns runs{decode_run, 1};
+    const std::vector<float> tx = uniform(nn, 96, -24.0f, 24.0f);
+    std::vector<uint8_t> qw(nout * (nin / 32) * 34);
+    uint32_t st = 97;
+    for (size_t b = 0; b < nout * (nin / 32); ++b) {
+        const uint16_t d16 = 0x3800u;  // 0.5f in IEEE fp16
+        qw[b * 34 + 0] = (uint8_t)(d16 & 0xffu);
+        qw[b * 34 + 1] = (uint8_t)(d16 >> 8);
+        for (size_t k = 0; k < 32; ++k) {
+            st = st * 1664525u + 1013904223u;
+            qw[b * 34 + 2 + k] = (uint8_t)(int8_t)((int)(st >> 24) % 127 - 63);
+        }
+    }
+    auto wb = p.dev.alloc_weight(qw.size());
+    p.dev.write(*wb, 0, qw.data(), qw.size());
+    const backend::WeightView wv{quant::GGML_TYPE_Q8_0, {wb.get(), 0}};
+    auto xin = p.dev.alloc(nn * sizeof(float)), act = p.dev.alloc(nn * sizeof(float)), fresh = p.dev.alloc(nn * sizeof(float));
+    auto y_twin = p.dev.alloc(rows * nout * sizeof(float)), y_ref = p.dev.alloc(rows * nout * sizeof(float));
+    p.dev.write(*xin, 0, tx.data(), nn * sizeof(float));
+    for (backend::Dtype dt : {backend::Dtype::f16, backend::Dtype::int8}) {
+        const char* want_k = dt == backend::Dtype::int8 ? "llmx_clamped_relu_sq_twin8" : "llmx_clamped_relu_sq_twin16";
+        const char* sep_twin = dt == backend::Dtype::int8 ? "llmx_twin8" : "llmx_twin16";
+        // Warm one decode product in `dt` (proving sep_twin fires when no twin is kept), then verify the kept twin serves the product with zero separate twin launches.
+        (void)take_launches();
+        p.dev.matmul(wv, {xin.get(), 0}, {y_ref.get(), 0}, nin, nout, rows, runs, dt);
+        const auto warm_ran = take_launches();
+        require(warm_ran.count(sep_twin) && warm_ran.at(sep_twin) == 1, (std::string("warm Q8_0 product did not launch ") + sep_twin + " once").c_str());
+        p.dev.clamped_relu_sq({act.get(), 0}, {xin.get(), 0}, nn, cap);
+        p.dev.matmul(wv, {act.get(), 0}, {y_twin.get(), 0}, nin, nout, rows, runs, dt);
+        const auto ran = take_launches();
+        require(ran.count(want_k) && ran.at(want_k) == 1, (std::string("clamped_relu_sq did not launch ") + want_k + " once").c_str());
+        require(!ran.count("llmx_twin16") && !ran.count("llmx_twin8") && !ran.count("llmx_twin16_major") && !ran.count("llmx_twin8_major"),
+                "consumer Q8_0 product relaunched llmx_twin16/llmx_twin8 instead of reading clamped_relu_sq's kept twin");
+        const std::vector<float> act_host = q35::read_floats(p.dev, *act, nn);
+        p.dev.write(*fresh, 0, act_host.data(), nn * sizeof(float));
+        p.dev.matmul(wv, {fresh.get(), 0}, {y_ref.get(), 0}, nin, nout, rows, runs, dt);
+        require(q35::same_bits(q35::read_floats(p.dev, *y_twin, rows * nout), q35::read_floats(p.dev, *y_ref, rows * nout)),
+                "clamped ReLU twin product differs from untwinned copy");
+    }
+    return 2 * rows * nout;
+}
+
+// Two, four, five and six single-row BF16 projections of one input (including sparse attention's 4 and GDP's 6) must each fuse into one dense_group:0 launch with zero llmx_matmul_bf16 launches and match separate products bit for bit.
+size_t check_bf16_group6(Pair& p, const std::function<std::map<std::string, size_t>()>& take_launches) {
+    const size_t nin = 256;
+    const size_t nouts[6] = {64, 192, 96, 32, 24, 72};
+    const std::vector<float> x = uniform(nin, 98, -1.0f, 1.0f);
+    auto xb = p.dev.alloc(nin * sizeof(float));
+    p.dev.write(*xb, 0, x.data(), nin * sizeof(float));
+    std::vector<backend::BufferPtr> ws, yg, ys;
+    std::vector<backend::Projection> projs;
+    uint32_t seed = 100;
+    size_t total = 0;
+    for (int i = 0; i < 6; ++i) {
+        const std::vector<float> wf = uniform(nouts[i] * nin, seed++, -0.5f, 0.5f);
+        std::vector<uint16_t> wb(wf.size());
+        for (size_t j = 0; j < wf.size(); ++j) {
+            uint32_t u;
+            std::memcpy(&u, &wf[j], 4);
+            wb[j] = (uint16_t)(u >> 16);
+        }
+        auto wbuf = p.dev.alloc_weight(wb.size() * sizeof(uint16_t));
+        p.dev.write(*wbuf, 0, wb.data(), wb.size() * sizeof(uint16_t));
+        auto og = p.dev.alloc(nouts[i] * sizeof(float)), os = p.dev.alloc(nouts[i] * sizeof(float));
+        projs.push_back({{quant::GGML_TYPE_BF16, {wbuf.get(), 0}}, {og.get(), 0}, nouts[i]});
+        ws.push_back(std::move(wbuf));
+        yg.push_back(std::move(og));
+        ys.push_back(std::move(os));
+    }
+    for (size_t count : {size_t(2), size_t(4), size_t(5), size_t(6)}) {
+        (void)p.dev.take_kernel_paths();
+        (void)take_launches();
+        if (count == 2) p.dev.matmul_group({projs[0], projs[1]}, {xb.get(), 0}, nin, 1, {}, backend::Dtype::f16);
+        else if (count == 4) p.dev.matmul_group({projs[0], projs[1], projs[2], projs[3]}, {xb.get(), 0}, nin, 1, {}, backend::Dtype::f16);
+        else if (count == 5) p.dev.matmul_group({projs[0], projs[1], projs[2], projs[3], projs[4]}, {xb.get(), 0}, nin, 1, {}, backend::Dtype::f16);
+        else p.dev.matmul_group({projs[0], projs[1], projs[2], projs[3], projs[4], projs[5]}, {xb.get(), 0}, nin, 1, {}, backend::Dtype::f16);
+        const auto kp = p.dev.take_kernel_paths();
+        const auto ran = take_launches();
+        require(kp.took.count("dense_group:0") && kp.took.at("dense_group:0") == 1,
+                "single-row BF16 matmul_group did not take dense_group:0 once");
+        require(kp.launches.count("dense_group:0 llmx_matmul_group_bf16") && kp.launches.at("dense_group:0 llmx_matmul_group_bf16") == 1,
+                "single-row BF16 matmul_group did not launch llmx_matmul_group_bf16 once");
+        require(!ran.count("llmx_matmul_bf16"),
+                "single-row BF16 matmul_group fell back to llmx_matmul_bf16");
+        (void)take_launches();
+        for (size_t i = 0; i < count; ++i) {
+            p.dev.matmul(projs[i].weight, {xb.get(), 0}, {ys[i].get(), 0}, nin, nouts[i], 1, {}, backend::Dtype::f16);
+            require(q35::same_bits(q35::read_floats(p.dev, *yg[i], nouts[i]), q35::read_floats(p.dev, *ys[i], nouts[i])),
+                    "multi-projection BF16 matmul_group differs from separate products");
+            total += nouts[i];
+        }
+        const auto sep_ran = take_launches();
+        require(sep_ran.count("llmx_matmul_bf16") && sep_ran.at("llmx_matmul_bf16") == count,
+                "separate single-row BF16 products did not launch llmx_matmul_bf16 once per projection");
+    }
+    return total;
 }
 
 // Every nemochonk op a device takes (docs/TESTS.md); `runs` counts the device runs held bit for bit.

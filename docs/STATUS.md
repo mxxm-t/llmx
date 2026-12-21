@@ -140,6 +140,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### ROCm Q4_K repack checks without a tile reader
+
+- **Goal.** Check file-order reads when the build lacks a reader for the packed layout.
+- **Done.** Reproduced 217 identical failures in the Windows types test with and without the five-column reader.
+- **Left.** Verify the raw and packed paths on Windows and Linux.
+- **Gotchas.** Builds on the same GPU family can carry different modules. This extends the assembly set test fix.
+
 ### ROCm tile checks without the assembly set (2026-12-21, branch test/rocm-set-build on main 14b008f5e)
 
 - **Goal.** Check the default and generic Q4_K and Q8_0 tiles on a gfx906

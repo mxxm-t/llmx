@@ -246,6 +246,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A long reply that fills the cache waits for a running disk read instead of ending every request with an error ([server](docs/SERVER.md)).
 - A reply whose experts are all in host memory no longer pays for a forecast of disk reads ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - On several AMD GPUs, a reading of free memory or an allocation no longer misses memory just freed ([backends-gpu](docs/src/backends-gpu.md)).
+- `--cpu-moe` without expert slots spreads the layers evenly over the cards ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - On ROCm and CUDA only a server with a host cache takes 256 MiB of host memory a GPU for it ([backends-gpu](docs/src/backends-gpu.md)).
 - On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A direct file read the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).

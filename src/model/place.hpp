@@ -472,11 +472,17 @@ struct PlacementRequest {
 // Whether the request puts routed layer l's feed-forward block on the CPU beside its devices: the first `cpu_moe` routed layers, or every one, whichever device runs their mixers.
 inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l);
 
-// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding and the layers whose feed-forward blocks run on the host, none where device slots hold their experts (PlacementRequest::expert_cache).
+// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding and the layers without on-card experts, none marked where device slots hold them (PlacementRequest::expert_cache).
 inline Footprint fit_footprint(const ModelWeights& weights, const ModelPlan& plan, const ModelOptions& options, const PlacementRequest& request) {
     Footprint fp = footprint(weights, plan, options, request.width);
     fp.encoder = request.encoder;
-    for (size_t l = 0; request.cpu_moe && !request.expert_cache && l < plan.layers.size(); ++l) fp.host_ffn.push_back(ffn_on_host(request, plan.layers, l));
+    bool any = false;
+    for (size_t l = 0; request.cpu_moe && !request.expert_cache && l < plan.layers.size(); ++l) {
+        const bool host = ffn_on_host(request, plan.layers, l);
+        any = any || host;
+        fp.off_card.push_back(host || !plan.layers[l].routed);
+    }
+    if (!any) fp.off_card.clear();
     return fp;
 }
 

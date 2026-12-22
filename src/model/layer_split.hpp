@@ -81,7 +81,7 @@ struct Footprint {
     std::vector<size_t> drafter_pairs;   // a paired drafter's target layer a stage (ModelPlan::draft_pairs), each stage on the device running its layer
     size_t drafter_stage_cache = 0;
     size_t host_state = 0;                     // model-owned host state, counted once rather than per device
-    std::vector<char> host_ffn;                // each layer whose feed-forward block runs on the host beside its device (--n-cpu-moe), its rows crossing through the host inside the layer; empty where none does
+    std::vector<char> off_card;                // where some layer's experts run on the host (--n-cpu-moe), each layer without on-card experts: those layers, whose rows cross through the host, and the dense ones; else empty
     size_t context_rows = 0;                   // the model's own context beside a server's passes, which a mark's rerun and a drafter's chain take (Model::reserve_drafting)
     size_t again_rows = 0;                     // the second run's context, a row where passes may take one (Model::plan_again)
     size_t host_scratch_per_row = 0;           // host lookup indices for each used stage's execution arena
@@ -210,7 +210,7 @@ inline std::string runs_text(const std::vector<std::pair<int, int>>& runs) {
 struct LayerSplit {
     struct Stage {
         int count = 0;   // its share of the layers as fitted, in device order
-        int on_card = 0;   // layers of this stage whose feed-forward block stays on the device (count when none runs on the host)
+        int on_card = 0;   // layers of this stage with their experts on the device (count where no layer has its experts on the host)
         std::vector<std::pair<int, int>> runs;   // the layers it runs, a (first, count) a round (round_runs)
         size_t weights = 0, cache = 0, other = 0;
         std::vector<size_t> lookup_rows;   // each of its lookup layers' staging on the device, bytes a pass row (held_lookups)
@@ -473,6 +473,9 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
 
     std::vector<int> count(N, 0);
     std::vector<int> drafts(N, 0);
+    // The on-card expert layers before each layer, all layers where none has its experts on the host.
+    std::vector<size_t> on_card_before(L + 1, 0);
+    for (size_t l = 0; l < L; ++l) on_card_before[l + 1] = on_card_before[l] + (l < fp.off_card.size() && fp.off_card[l] ? 0 : 1);
     // What a split point before layer i would put on two devices: a tensor layers on both sides take, or none.
     const auto joined = [&](size_t i) -> const std::string* { return i < L && i < fp.joined.size() && !fp.joined[i].empty() ? &fp.joined[i] : nullptr; };
     const auto refuse_cut = [&](size_t i, const char* what) {
@@ -495,10 +498,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         for (size_t d = 0, at = 0; d < N; ++d) refuse_cut(at += (size_t)count[d], "the layer shares");
     }
     {
-        // Prefix count of layers whose feed-forward block runs on the host (fp.host_ffn), so the busiest-device criterion counts on-card expert layers rather than host-offloaded ones.
-        std::vector<size_t> host_ffn_prefix(L + 1, 0);
-        for (size_t l = 0; l < L; ++l) host_ffn_prefix[l + 1] = host_ffn_prefix[l] + (l < fp.host_ffn.size() && fp.host_ffn[l] ? 1 : 0);
-        // A plan ranks by its layers on devices that read in place, its busiest device's on-card layers (a pipeline's pace), its devices holding drafter stages apart from the head, then the busiest device's bytes (docs/src/model-layer_split.md).
+        // A plan ranks by its layers on devices that read in place, the most on-card expert layers and the most layers of a device, the devices with drafter stages apart from the head, then busiest bytes (docs/src/model-layer_split.md).
         // The devices apart are a dimension of the program, each count keeping its best, and the stages go to the devices in order, any number on one, shares fixing the layers alone.
         using Load = std::pair<size_t, size_t>;
         using Score = std::pair<size_t, Load>;
@@ -507,73 +507,84 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         bool found = false;
         Rank best{};
         std::vector<int> fixed = count;
-        for (size_t mask = 1; mask < ((size_t)1 << N); ++mask) {
-            std::vector<size_t> used;
-            bool ok = true;
-            for (size_t d = 0; d < N; ++d) {
-                if (mask >> d & 1) used.push_back(d);
-                if (!shares.empty() && (fixed[d] > 0) != bool(mask >> d & 1)) ok = false;
-            }
-            const size_t J = used.size();
-            if (!ok || J > L) continue;
-            // The search charges one round; the rounds are chosen and checked on the plan it picks.
-            const Host h = host_for(used, 1);
-            if (!host_fits(h)) continue;
-            // score at (j, i, t, c): the set's first j devices running layers [0, i), one at least each, and stages [0, t), c of those devices holding stages but not the head; from: the layers and stages the last of them took.
-            const size_t C = S + 1, per = (L + 1) * (S + 1) * C;
-            const auto cell = [&](size_t j, size_t i, size_t t, size_t c) { return j * per + (i * (S + 1) + t) * C + c; };
-            std::vector<Score> score((J + 1) * per, none);
-            std::vector<std::pair<size_t, size_t>> from((J + 1) * per);
-            score[cell(0, 0, 0, 0)] = Score{0, Load{0, 0}};
-            for (size_t j = 0; j < J; ++j) {
-                const size_t d = used[j];
-                const bool first = j == 0, last = j + 1 == J;
-                for (size_t i = 0; i < L; ++i)
-                    for (size_t t = 0; t <= S; ++t)
-                        for (size_t c = 0; c <= t; ++c) {
-                            const Score now = score[cell(j, i, t, c)];
-                            if (now == none) continue;
-                            // The last device runs the rest of the layers and the stages.
-                            const size_t k0 = !shares.empty() ? (size_t)fixed[d] : last ? L - i : 1, k1 = !shares.empty() ? (size_t)fixed[d] : L - i;
-                            for (size_t k = k0; k >= 1 && k <= k1 && i + k <= L; ++k) {
-                                if (last && i + k != L) break;
-                                if (joined(i + k)) continue;
-                                const size_t base = need(d, i, k, first, last, h);
-                                if (!fits(d, base)) break;
-                                for (size_t n = last ? S - t : 0; t + n <= S; ++n) {
-                                    const size_t bytes = backend::size_add(base, stage_bytes(d, t, n, first, last));
-                                    if (!fits(d, bytes)) break;
-                                    Score next = now;
-                                    const size_t on_card = k - (host_ffn_prefix[i + k] - host_ffn_prefix[i]);
-                                    if (devices[d].host) next.first += k;
-                                    else next.second = std::max(next.second, Load{on_card, bytes});
-                                    const size_t to = cell(j + 1, i + k, t + n, c + (n && !last ? 1 : 0));
-                                    if (next < score[to]) {
-                                        score[to] = next;
-                                        from[to] = {k, n};
+        // One search cannot keep both maxima, so where the host runs experts a first one finds the least expert maximum and the second stays within it.
+        size_t most_experts = L;
+        const auto search = [&](bool experts) {
+            found = false;
+            for (size_t mask = 1; mask < ((size_t)1 << N); ++mask) {
+                std::vector<size_t> used;
+                bool ok = true;
+                for (size_t d = 0; d < N; ++d) {
+                    if (mask >> d & 1) used.push_back(d);
+                    if (!shares.empty() && (fixed[d] > 0) != bool(mask >> d & 1)) ok = false;
+                }
+                const size_t J = used.size();
+                if (!ok || J > L) continue;
+                // The search charges one round; the rounds are chosen and checked on the plan it picks.
+                const Host h = host_for(used, 1);
+                if (!host_fits(h)) continue;
+                // score at (j, i, t, c): the set's first j devices running layers [0, i), one at least each, and stages [0, t), c of those devices holding stages but not the head; from: the layers and stages the last of them took.
+                const size_t C = S + 1, per = (L + 1) * (S + 1) * C;
+                const auto cell = [&](size_t j, size_t i, size_t t, size_t c) { return j * per + (i * (S + 1) + t) * C + c; };
+                std::vector<Score> score((J + 1) * per, none);
+                std::vector<std::pair<size_t, size_t>> from((J + 1) * per);
+                score[cell(0, 0, 0, 0)] = Score{0, Load{0, 0}};
+                for (size_t j = 0; j < J; ++j) {
+                    const size_t d = used[j];
+                    const bool first = j == 0, last = j + 1 == J;
+                    for (size_t i = 0; i < L; ++i)
+                        for (size_t t = 0; t <= S; ++t)
+                            for (size_t c = 0; c <= t; ++c) {
+                                const Score now = score[cell(j, i, t, c)];
+                                if (now == none) continue;
+                                // The last device runs the rest of the layers and the stages.
+                                const size_t k0 = !shares.empty() ? (size_t)fixed[d] : last ? L - i : 1, k1 = !shares.empty() ? (size_t)fixed[d] : L - i;
+                                for (size_t k = k0; k >= 1 && k <= k1 && i + k <= L; ++k) {
+                                    if (last && i + k != L) break;
+                                    if (joined(i + k)) continue;
+                                    const size_t on_card = on_card_before[i + k] - on_card_before[i];
+                                    if (!devices[d].host && on_card > most_experts) break;
+                                    const size_t base = need(d, i, k, first, last, h);
+                                    if (!fits(d, base)) break;
+                                    for (size_t n = last ? S - t : 0; t + n <= S; ++n) {
+                                        const size_t bytes = backend::size_add(base, stage_bytes(d, t, n, first, last));
+                                        if (!fits(d, bytes)) break;
+                                        Score next = now;
+                                        if (devices[d].host) next.first += k;
+                                        else next.second = std::max(next.second, experts ? Load{on_card, 0} : Load{k, bytes});
+                                        const size_t to = cell(j + 1, i + k, t + n, c + (n && !last ? 1 : 0));
+                                        if (next < score[to]) {
+                                            score[to] = next;
+                                            from[to] = {k, n};
+                                        }
                                     }
                                 }
                             }
-                        }
-            }
-            for (size_t c = 0; c <= S; ++c) {
-                const Score& s = score[cell(J, L, S, c)];
-                if (s == none) continue;
-                const Rank rank{{s.first, s.second.first}, {c, s.second.second}};
-                if (found && !(rank < best)) continue;
-                found = true;
-                best = rank;
-                std::fill(count.begin(), count.end(), 0);
-                std::fill(drafts.begin(), drafts.end(), 0);
-                for (size_t j = J, i = L, t = S, e = c; j > 0; --j) {
-                    const auto [k, n] = from[cell(j, i, t, e)];
-                    count[used[j - 1]] = (int)k;
-                    drafts[used[j - 1]] = (int)n;
-                    i -= k;
-                    t -= n;
-                    if (n && j != J) --e;
+                }
+                for (size_t c = 0; c <= S; ++c) {
+                    const Score& s = score[cell(J, L, S, c)];
+                    if (s == none) continue;
+                    const Rank rank{{s.first, s.second.first}, {c, s.second.second}};
+                    if (found && !(rank < best)) continue;
+                    found = true;
+                    best = rank;
+                    std::fill(count.begin(), count.end(), 0);
+                    std::fill(drafts.begin(), drafts.end(), 0);
+                    for (size_t j = J, i = L, t = S, e = c; j > 0; --j) {
+                        const auto [k, n] = from[cell(j, i, t, e)];
+                        count[used[j - 1]] = (int)k;
+                        drafts[used[j - 1]] = (int)n;
+                        i -= k;
+                        t -= n;
+                        if (n && j != J) --e;
+                    }
                 }
             }
+            return found;
+        };
+        if (fp.off_card.empty() || search(true)) {
+            if (!fp.off_card.empty()) most_experts = best.first.second;
+            search(false);
         }
         if (!found && !shares.empty()) {
             // Shares the devices do not hold are refused below, by the device that is short, with the stages on the last device.
@@ -589,14 +600,12 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         }
     }
 
-    std::vector<size_t> host_ffn_prefix(L + 1, 0);
-    for (size_t l = 0; l < L; ++l) host_ffn_prefix[l + 1] = host_ffn_prefix[l] + (l < fp.host_ffn.size() && fp.host_ffn[l] ? 1 : 0);
     LayerSplit out;
     out.stages.resize(N);
     std::vector<size_t> used;
     for (size_t d = 0, at = 0; d < N; ++d) {
         out.stages[d].count = count[d];
-        out.stages[d].on_card = (int)((size_t)count[d] - (host_ffn_prefix[at + (size_t)count[d]] - host_ffn_prefix[at]));
+        out.stages[d].on_card = (int)(on_card_before[at + (size_t)count[d]] - on_card_before[at]);
         at += (size_t)count[d];
         if (count[d]) used.push_back(d);
     }
@@ -607,7 +616,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     // The rule takes rounds only where every crossing is served on the devices by counters, none by events or through the host inside a layer, and the split runs one sequence with no passes in flight (`alone`: bench, generate, perplexity).
     int least = INT32_MAX;
     for (size_t d : used) least = std::min(least, count[d]);
-    bool served = std::none_of(fp.host_ffn.begin(), fp.host_ffn.end(), [](char h) { return h != 0; });
+    bool served = fp.off_card.empty();
     for (size_t a : used) {
         served = served && !devices[a].events;
         for (size_t b : used)

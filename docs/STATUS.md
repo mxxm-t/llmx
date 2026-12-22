@@ -348,6 +348,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the same tool call and the server component on MI50s.
 - **Gotchas:** on `/v1/chat` a client's text has lost its tokens, so a tag it spells is read as the tag; mistral_common asks for call ids of nine letters or digits, which the template does not render, so llmx keeps its own ids.
 
+### Even layer split with all experts on the CPU (2026-12-25, branch fix/split-host-experts-even, issue 2072)
+
+- **Goal:** `--cpu-moe` without expert slots gives every card its share of the layers, as it does with slots.
+- **Done:** `split_layers` ranks a split by the most on-card expert layers of any device and then by the most layers of any device, before drafters and bytes, in two searches where the host runs experts, and a dense layer no longer counts as an on-card expert layer (`Footprint::off_card`).
+  Before, a drafter beside the head or a few dense layers in front let one card take most of the layers.
+  `placement` (`host_ffn_balances_on_card`) holds both cases and fails on main.
+- **Left:** one timing round on four MI50s with `--cpu-moe --expert-cache 0` against the base. No gain is expected on equal cards, whose stages run in turn; it shows that nothing got slower.
+- **Gotchas:** cards with expert slots, the default where they fit, were even before and do not change.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

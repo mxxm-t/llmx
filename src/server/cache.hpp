@@ -639,7 +639,11 @@ public:
         if (!t.enough) return false;
         // A request whose room takes a donor the host tier cannot keep waits for that donor's files to be whole on disk, its write then whole pieces (question 5 of docs/CACHE-PLAN.md).
         // Past the wait's bound it takes the room, and the rows are said as lost.
-        if (const size_t g = r->job_ ? donors_.size() : awaited_write(t, keep ? d : npos); g < donors_.size()) {
+        std::vector<size_t> whole;
+        const size_t g = r->job_ ? donors_.size() : awaited_write(t, keep ? d : npos, &whole);
+        // This request takes their room, so they stay settled: two histories the disk cannot both hold would otherwise put each other's files out in turn.
+        for (size_t w : whole) donors_[w].settled = true;
+        if (g < donors_.size()) {
             const Donor& v = donors_[g];
             const size_t n = copy_length(v);
             // While the donor's own write is in flight: what is not yet on disk, its files' bytes less what that file has written, and the rate, the write's own once measured, else the store's.
@@ -648,8 +652,11 @@ public:
             const double remaining = std::max(0.0, (double)disk_->unwritten(dv, model_.kv_block_tokens(), n, model_.keeps_state(), true) - (double)wrote);
             const double own = in_flight_rate(wrote, seconds), rate = seconds <= 0 ? 0 : own > 0 ? own : disk_->write_rate();
             if (waits_for_room(*r, n, "a donor's write to disk", remaining, rate)) {
-                // The disk round makes the awaited donor's write whole pieces once, not every round.
-                if (awaited_ != v.id) disk_wake_ = true;
+                // The disk round makes the awaited donor's write whole pieces once, not every round, and asks once more for a donor it had done with, whose file may have left the disk since (turn_tried_).
+                if (awaited_ != v.id) {
+                    disk_wake_ = true;
+                    turn_tried_.erase(std::remove(turn_tried_.begin(), turn_tried_.end(), v.id), turn_tried_.end());
+                }
                 awaited_ = v.id;
                 return false;
             }
@@ -1253,6 +1260,7 @@ private:
         const Request* promoted_for = nullptr;   // the request its promotion was for, the one that may take or fork it while its copies land
         bool own = false;             // a paused request's own (Cache::park with `least`), or promoted from its own copy inside a block (HostDonor::own)
         size_t keep = std::numeric_limits<size_t>::max();   // what its next turn's ids share with it, past which nothing is copied or written (trim)
+        bool settled = false;         // a request that needs its room found it whole on disk, or the disk refused it then, so none waits for it any more (awaited_write)
         std::vector<ImageTail> tails;               // its images' last rows (Request::CacheState::tails)
     };
     // Defined below, out of the class.
@@ -1339,6 +1347,7 @@ private:
     bool owe(bool boundary, uint64_t id, DiskTier::Wrote w);
     bool write_owed();
     void landed_write(bool wait = false);
+    void stop_waiting(uint64_t id);
     bool flush_one(std::vector<uint64_t>& tried, bool beyond = false);
     void restore_later(const std::vector<uint32_t>& tokens, size_t n);
     // Whether request r waits this round for `what`, a restore or a save of `n` tokens its admission needs, said once and counted; under the lock.
@@ -1544,14 +1553,16 @@ private:
         return {npos, npos};
     }
     // The donor of plan `t` whose write to disk a request would wait for (enter): the first it takes, but `skip`, the one it forks, whose rows the host tier cannot keep and whose files are not yet whole on disk; donors_.size() where none.
-    // Under the lock.
-    size_t awaited_write(const Taken& t, size_t skip) {
+    // `whole` gets the ones before it that are; it changes nothing, since waits_for_write asks for a plan nobody carries out; under the lock.
+    size_t awaited_write(const Taken& t, size_t skip, std::vector<size_t>* whole = nullptr) const {
         if (!disk_ || !disk_->writing()) return donors_.size();
         for (size_t g : t.donors) {
             if (g == skip) continue;
             const Donor& v = donors_[g];
             const size_t n = copy_length(v);
-            if (n && !v.superseded && beyond_host(n) && !disk_->on_disk(digests(v), model_.kv_block_tokens(), n, model_.keeps_state())) return g;
+            if (!n || v.superseded || v.settled || !beyond_host(n)) continue;
+            if (!disk_->on_disk(digests(v), model_.kv_block_tokens(), n, model_.keeps_state())) return g;
+            if (whole) whole->push_back(g);
         }
         return donors_.size();
     }
@@ -2687,6 +2698,13 @@ inline bool Cache::started(DiskTier::Wrote w) {
     return w == DiskTier::Wrote::started || (w == DiskTier::Wrote::copying && disk_->copying());
 }
 
+// A donor whose write was refused holds no request back: the one that waits for it looks again at once (enter).
+inline void Cache::stop_waiting(uint64_t id) {
+    if (!id || awaited_ != id) return;
+    for (Donor& d : donors_)
+        if (d.id == id) d.settled = disk_wake_ = true;
+}
+
 // The staged write goes to the store once its copy has landed; with `wait`, at a stop, it waits for the copy.
 inline void Cache::landed_write(bool wait) {
     const size_t rows = disk_->pending_rows();
@@ -2699,7 +2717,10 @@ inline void Cache::landed_write(bool wait) {
         moved(Move::write_started);
         if (copy_beyond_ && rows) copy_block_ms_ = forget(copy_block_ms_, disk_->last_copy_ms() * (double)model_.kv_block_tokens() / (double)rows);
     }
-    if (w == DiskTier::Wrote::refused) idle_tried_.push_back(copy_donor_), turn_tried_.push_back(copy_donor_);
+    if (w == DiskTier::Wrote::refused) {
+        idle_tried_.push_back(copy_donor_), turn_tried_.push_back(copy_donor_);
+        stop_waiting(copy_donor_);
+    }
     sync_disk();
 }
 
@@ -2738,6 +2759,7 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
             if (beyond && w == DiskTier::Wrote::refused)
                 std::fprintf(stderr, "server: cache: a history of %zu tokens the host tier cannot keep was not written as its turn ended (refused room on disk or host memory)\n", n);
             if (w == DiskTier::Wrote::refused || (beyond && w == DiskTier::Wrote::nothing)) tried.push_back(d.id);
+            if (w == DiskTier::Wrote::refused) stop_waiting(d.id);
         }
         // With `beyond`, only the device donors the host tier cannot keep (beyond_host), each asked until it is whole on disk or refused, then left in `tried` while it lives.
         if (beyond || first) continue;

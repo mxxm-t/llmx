@@ -182,6 +182,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the gates of the head that lands.
 - **Gotchas:** PR 1298 carries another form of this fix in a larger change and takes this one when it is rebased.
 
+### No wait for a disk write that will not come (issues 2201 and 2131, 2026-12-22, branch fix/refused-write-wait on main 6833d2f0f)
+
+- **Goal:** a request waits for another conversation's write to disk only while that write can come.
+- **Done:** before, a request that needed the room of a history the disk had refused, or whose file had left the disk since, waited its whole bound (15 s) for a write nobody would start. Now the history is written again if the disk takes it, and otherwise the request goes on at once.
+  `cache-scenario-production` gives its waits three minutes in place of 15 s, which a loaded disk passed once (issue 2131).
+- **Covered by:** `cache-scenario` (`unwritten_donor`), which the hosted run runs. On one Windows CPU the refused case took 120 s without the fix, two waits of 60 s at the test's bound, and 0.3 s with it.
+- **Left:** CTest and the suite on Linux, and the landing gates for server code.
+- **Gotchas:** a donor found whole is not waited for again if its file goes (`Donor::settled`), since two histories the cap cannot both hold would write each other off the disk in turn.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

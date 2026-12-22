@@ -241,6 +241,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** the DFly2 drafters of DeepSeek-V4.1 and Qwen4 write their fusion, their correction's steps around the attention and their sidecar checks once (structure review issue 1353, UPPER-8), its last open finding.
 - **Done:** `infer::dfly2` in `src/model/arch/dfly2.hpp` ([dfly2](src/model-arch-dfly2.md)) holds the shared roles, `check_sidecar`, `plan_roles`, `fuse`, `previous_rows`, `block_gates` and `pick`; `deepseek4/dspark.hpp` and `qwen4exp.hpp` keep their stages, their correction's attention and their slots.
+  `tests/arch_boundary.py` lists it in `DRAFTER_PARTS`, a shared header that may append its sidecar's tensor names to a prefix a module gives, and still fails a whole tensor name, a `blk.` literal, an architecture's name, a part of fewer than two modules and an include outside `src/model/arch/`.
   Every backend call and its order are main's, so no output byte changes.
 - **Checked:** the code before the squash, be343d605, whose source, tests and build inputs this commit has: CTest `deepseek|qwen4` 6 of 6, `qwen4exp-dfly2`'s drafts against its reference among them, and the suite's `deepseek4`, whose DFly2 drafts are held to their golden, `docs` and `dead-code` on the CPU.
   Qwen3-0.6B Q8_0 on the CPU gives main's text, 96 greedy tokens, at `--dtype f16`; `int8` falls back to f16 there, so its equal text is no second check, and Qwen3 reaches none of the changed drafter code.

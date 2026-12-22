@@ -225,6 +225,7 @@ What is not implemented is refused, never approximated. That covers an architect
 | the kernels | the backends |
 
 When a second module needs a generic graph piece that another already has, the piece moves to a header of shared graph pieces under `src/model/arch/`, which that second module creates. It takes weights and slots as arguments and names no tensor and no key.
+The exception is a drafter's sidecar format that several modules pair: one header under `src/model/arch/` owns its keys, tensor names, roles and shapes, as `dfly2.hpp` does for DFly2, and each module gives it the prefix its blocks have in the joined file (`DRAFTER_PARTS` in `tests/arch_boundary.py`).
 
 ### Files as they are stored
 

@@ -140,6 +140,7 @@ Inside `model/` the dependencies run one way:
 - The registry includes every module, and only the loader (`inference/load.hpp`), the tests and tools that build a model without the loader, and the CLI, for `bench`'s synthetic model, include the registry.
 
 `tests/arch_boundary.py` holds the runtime, the loader, the passes, the server, the CLI and the headers the modules share to naming no registered architecture and no tensor.
+The exceptions are the sidecar drafters' own headers, which modules alone include: the drafter graph `arch/dflash.hpp`, and `arch/dfly2.hpp`, which appends its format's tensor names to the prefix a module gives and names nothing else.
 A new architecture is added as [ADDING-AN-ARCHITECTURE](ADDING-AN-ARCHITECTURE.md) describes.
 
 ## The repository

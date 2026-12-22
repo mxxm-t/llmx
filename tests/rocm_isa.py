@@ -145,7 +145,7 @@ def wave64_target(t):
 
 # On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
-# The relative prompt tiles, held on gfx906, where their folded totals fit two waves a SIMD.
+# The relative prompt tiles, held on every 64-lane target, where their folded totals fit two waves a SIMD.
 REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 # Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
@@ -1684,7 +1684,7 @@ def main():
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
-        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] + REL_TILES if t == "gfx906" else [])) if t in HELD_TARGETS else ([k for k in WAVE32_HELD if not (wave64_target(t) and k in WAVE64_KERNELS)] if t in WAVE32 else [])
+        held_kernels = (HELD + REL_TILES + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else [])) if t in HELD_TARGETS else ([k for k in WAVE32_HELD if not (wave64_target(t) and k in WAVE64_KERNELS)] if t in WAVE32 else [])
         for kernel in held_kernels:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))

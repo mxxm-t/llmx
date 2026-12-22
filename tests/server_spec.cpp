@@ -1139,10 +1139,13 @@ void chain_cases(ChainCase which) {
     try {
         std::vector<std::shared_ptr<server::Request>> handles;
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+        // A test thread that wakes late, as on a busy machine.
+        if (which != ChainCase::paused) std::this_thread::sleep_for(std::chrono::seconds(2));
         if (which == ChainCase::failed) armed->store(true);
         if (which == ChainCase::cancelled) {
             server::Request::Token t;
             for (size_t n = 0; n < 20; ++n) require(handles[0]->next(t, server::Request::Clock::now() + std::chrono::seconds(120)) == server::Request::Next::id, what + ": the first request gave no token");
+            std::this_thread::sleep_for(std::chrono::seconds(2));
             handles[0]->cancel();
         }
         for (size_t i = 0; i < handles.size(); ++i) {

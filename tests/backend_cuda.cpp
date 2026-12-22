@@ -392,7 +392,7 @@ void nemochonk(Backend& g) {
         q35::Pair p(g);
         size_t runs = 0;
         (void)cuda_take_launches(g);
-        size_t values = nchk::check_ops(p, runs);
+        size_t values = nchk::check_ops(p, runs, true);
         const auto ran = cuda_take_launches(g);
         for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
         const auto take = [&] { return cuda_take_launches(g); };

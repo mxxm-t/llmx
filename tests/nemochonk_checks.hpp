@@ -78,8 +78,8 @@ size_t check_norm_first(Pair& p, size_t heads, size_t dim) {
     return values;
 }
 
-// The clamped squared ReLU against the CPU: tanh within 4 units of 2^-24 on each backend, doubled by the square, and two roundings give 12 units of 2^-24 of the CPU's value; a NaN passes on both.
-size_t check_clamped_relu_sq(Pair& p) {
+// The clamped squared ReLU against the CPU: exact bits on GPU-core backends sharing core/tanh.hpp, or within 12 units of 2^-24 on Vulkan; a NaN passes on both.
+size_t check_clamped_relu_sq(Pair& p, bool exact_bits = false) {
     const float cap = 16.0f;
     std::vector<float> x = uniform(70001, 93, -80.0f, 80.0f);
     const float edges[] = {0.0f, -0.0f, 1e-30f, -1e-30f, 1e-3f, 16.0f, 160.0f, -160.0f, std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
@@ -96,7 +96,12 @@ size_t check_clamped_relu_sq(Pair& p) {
             require(std::isnan(a) && std::isnan(b), "a NaN of the clamped ReLU on one backend alone");
             continue;
         }
-        if (!(std::fabs((double)a - b) <= 12.0 * std::ldexp(std::fabs((double)a), -24) + std::numeric_limits<float>::denorm_min())) {
+        if (exact_bits) {
+            if (std::memcmp(&a, &b, sizeof(float)) != 0) {
+                std::fprintf(stderr, "  [%zu] x %.9g cpu %.9g device %.9g\n", i, x[i], a, b);
+                require(false, "the clamped ReLU differs from the CPU's bits");
+            }
+        } else if (!(std::fabs((double)a - b) <= 12.0 * std::ldexp(std::fabs((double)a), -24) + std::numeric_limits<float>::denorm_min())) {
             std::fprintf(stderr, "  [%zu] x %.9g cpu %.9g device %.9g\n", i, x[i], a, b);
             require(false, "the clamped ReLU differs from the CPU beyond 12 units of 2^-24");
         }
@@ -422,10 +427,10 @@ size_t check_bf16_group6(Pair& p, const std::function<std::map<std::string, size
 }
 
 // Every nemochonk op a device takes (docs/TESTS.md); `runs` counts the device runs held bit for bit.
-size_t check_ops(Pair& p, size_t& runs) {
+size_t check_ops(Pair& p, size_t& runs, bool exact_tanh = false) {
     size_t values = check_delta_product(p, runs);
     values += check_norm_first(p, 2, 10) + check_norm_first(p, 24, 64);
-    values += check_clamped_relu_sq(p);
+    values += check_clamped_relu_sq(p, exact_tanh);
     values += check_logit_routing(p);
     values += check_sparse_first(p);
     return values;

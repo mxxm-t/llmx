@@ -153,7 +153,7 @@ void take_back(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const size_t pool = 13 * kBlock;
     const Req a{prompt_of(1, 40, vocab)}, c{prompt_of(3, 20, vocab), 360};
     const Req b = stopping(make, tok, pool, {}, Req{prompt_of(2, 60, vocab)}, 420);
-    const auto s = alone_then_together(make, tok, pool, 0, 3, {}, {a, b, c}, "a paused request taking its donor back");
+    const auto s = alone_then_together(make, tok, pool, 0, 3, {}, {a, b, c}, "a paused request taking its donor back", true);
     require(s.pauses == 1 && s.taken_back == 1 && s.recomputed == 0,
             "a paused request whose donor stayed: " + std::to_string(s.pauses) + " pauses, " + std::to_string(s.taken_back) + " taken back, " +
             std::to_string(s.recomputed) + " rows recomputed, against 1, 1 and 0");
@@ -170,7 +170,7 @@ void take_back_follow_up(const Make& make, const bpe::Tokenizer& tok, uint32_t v
     again.insert(again.end(), more.begin(), more.end());
     const Req a{prompt_of(1, 40, vocab)}, c{prompt_of(3, 20, vocab), 360};
     const Req b = stopping(make, tok, pool, {first}, Req{again}, 420);
-    const auto s = alone_then_together(make, tok, pool, 0, 3, {first}, {a, b, c}, "a follow-up turn taking its donor back");
+    const auto s = alone_then_together(make, tok, pool, 0, 3, {first}, {a, b, c}, "a follow-up turn taking its donor back", true);
     require(s.pauses == 1 && s.taken_back == 1 && s.recomputed == 0,
             "a follow-up turn whose donor stayed: " + std::to_string(s.pauses) + " pauses, " + std::to_string(s.taken_back) + " taken back, " +
             std::to_string(s.recomputed) + " rows recomputed, against 1, 1 and 0");
@@ -189,7 +189,7 @@ void partial_eviction(const Make& make, const bpe::Tokenizer& tok, uint32_t voca
     };
     const Req a{prompt_of(1, 40, vocab)}, c{after_shared(3, 12), 380};
     const Req b = stopping(make, tok, pool, {setup}, Req{after_shared(2, 60)}, 420);
-    const auto s = alone_then_together(make, tok, pool, 0, 3, {setup}, {a, b, c}, "a paused request whose donor went, part of its history kept");
+    const auto s = alone_then_together(make, tok, pool, 0, 3, {setup}, {a, b, c}, "a paused request whose donor went, part of its history kept", true);
     require(s.pauses == 1 && s.taken_back == 0 && s.recomputed > 512 - kBlock && s.recomputed < 640 - kBlock,
             "a paused request with part of its history kept: " + std::to_string(s.pauses) + " pauses, " + std::to_string(s.taken_back) + " taken back, " +
             std::to_string(s.recomputed) + " rows recomputed, against 1, 0 and between 384 and 512");
@@ -210,7 +210,7 @@ void fork_within_class(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     std::vector<uint32_t> longer = prompt;
     longer.insert(longer.end(), reply.begin(), reply.begin() + 80);
     const Req a{prompt_of(1, 40, vocab)}, c{longer, 370};
-    const auto s = alone_then_together(make, tok, pool, 0, 3, {setup}, {a, b, c}, "a paused request beside a donor holding its reply as prompt rows");
+    const auto s = alone_then_together(make, tok, pool, 0, 3, {setup}, {a, b, c}, "a paused request beside a donor holding its reply as prompt rows", true);
     require(s.pauses == 1 && s.taken_back == 0 && s.recomputed > 512 - kBlock && s.recomputed < 640 - kBlock,
             "a paused request beside a donor holding its reply as prompt rows: " + std::to_string(s.pauses) + " pauses, " + std::to_string(s.taken_back) +
             " taken back, " + std::to_string(s.recomputed) + " rows recomputed, against 1, 0 and between 384 and 512");

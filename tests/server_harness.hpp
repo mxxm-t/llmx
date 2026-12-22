@@ -326,12 +326,13 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
         if (settle) {
             ++retired;
             const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-            for (;;) {
+            for (int polls = 0;; ++polls) {
                 const auto stages = sched.stats().service.stages;
                 if (std::all_of(stages.begin(), stages.end(), [&](const server::StageRecord& s) { return s.passes >= retired; })) break;
                 require(std::chrono::steady_clock::now() < until, "the service record has not measured the " + std::to_string(retired) + " passes retired within a minute");
-                // A sleep, not a spin: each poll copies the scheduler's stats, which on a runner of few cores starves the record's thread and the pool it waits for.
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                // A few yields, since the record is mostly a wake-up behind and Windows sleeps 1 ms at least; then sleeps, since each poll copies the scheduler's stats, which on a runner of few cores starves the record's thread and the pool it waits for.
+                if (polls < 20) std::this_thread::yield();
+                else std::this_thread::sleep_for(std::chrono::microseconds(200));
             }
         }
         std::lock_guard<std::mutex> lock(submitting);

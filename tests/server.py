@@ -2739,9 +2739,9 @@ def check_uncapped(model):
 def check_paused_prefill(model):
     """A long uncapped prompt read one token a pass is still prefilling when an earlier uncapped request has to grow and the pool has no room, so it is paused part-way; resumed, its greedy text is the CLI's for the whole prompt and its values those it gives alone."""
     flags = ("--ubatch", "1")
-    # 464-token prompt in a pool of 1280: with 64- or 128-token blocks, both initial prompt+256 reservations fit; the short request's next 256-token growth does not.
+    # A 551-token prompt in a pool of 1280: with 64- or 128-token blocks, both initial prompt+256 reservations fit; the short request's next 256-token growth does not.
     with open(os.path.join(os.path.dirname(__file__), "data", "wiki.test.raw"), encoding="utf-8") as f:
-        long_prompt = f.read()[:1800]
+        long_prompt = f.read()[:2170]
     # A stop string ends the long request a few tokens in, enough to tell which prompt it resumed from.
     body = {"prompt": long_prompt, "temperature": 0, "stop": [" ."], "logprobs": TOP}
     # Alone on a server of its own, so no donor of this run's is there for the paused request to fork.
@@ -2769,7 +2769,7 @@ def paused_prefill_attempt(model, flags, body, long_prompt, alone):
     drainer = None
     later = None
     try:
-        # Tokenize both prompts before streaming, then witness enough short output to overlap the long prefill with the first growth.
+        # Tokenize both prompts before streaming; the long request then has the whole of the short one's first reservation, over 300 tokens, to arrive in, and more prompt than that to read.
         short_prompt = "Once upon a time"
         short_tokens = len(cli_tokenize(model, short_prompt))
         long_tokens = len(cli_tokenize(model, long_prompt))
@@ -2782,15 +2782,14 @@ def paused_prefill_attempt(model, flags, body, long_prompt, alone):
                 pass
         drainer = threading.Thread(target=drain_stream)
         drainer.start()
-        growth_witness = 256
         deadline = time.time() + 900
         while True:
             health = srv.get("/v1/health")
             short = next((item for item in health["requests"]["live"]["items"]
                           if item["prompt_tokens"] == short_tokens), None)
-            if short and short["phase"] == "generate" and short["published_tokens"] >= growth_witness:
+            if short and short["phase"] == "generate" and short["published_tokens"]:
                 break
-            assert time.time() < deadline, ("short request did not reach the 256-token generation witness", health)
+            assert time.time() < deadline, ("short request did not start its reply", health)
             time.sleep(0.05)
 
         result = []

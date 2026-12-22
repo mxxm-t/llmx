@@ -980,23 +980,30 @@ inline bool level_first(const std::vector<backend::BackendPtr>& backends, const 
 
 // An ended process gives a device its memory back over seconds, so a fit `settled` refuses is retried while reported device memory rises (reports_device_memory), until kSettleQuiet reads find it no higher or kSettleReads have passed.
 // With `level` (level_first) the reads go on until that memory has risen no further, and `settled` is asked of that reading alone; `budgets` holds the last read.
+// `quiet` is the reading an earlier wait of the same load ended quiet at: where no device now has more, the memory has settled and nothing waits again.
 template <class Settled>
 inline void settle(std::vector<DeviceBudget>& budgets, const std::vector<backend::BackendPtr>& backends, const std::vector<std::string>& names, Settled settled,
-                   bool level = false) {
+                   bool level = false, std::vector<DeviceBudget>* quiet = nullptr) {
     if (!level && settled()) return;
     if (!reports_device_memory(backends)) {
         if (level) settled();
         return;
     }
-    for (int read = 0, steady = 0; read < kSettleReads && steady < kSettleQuiet; ++read) {
+    const auto risen = [](const std::vector<DeviceBudget>& now, const std::vector<DeviceBudget>& before) {
+        for (size_t d = 0; d < now.size(); ++d)
+            if (now[d].bytes.value_or(0) > before[d].bytes.value_or(0)) return true;
+        return false;
+    };
+    int steady = quiet && quiet->size() == budgets.size() && !risen(budgets, *quiet) ? kSettleQuiet : 0;
+    for (int read = 0; read < kSettleReads && steady < kSettleQuiet; ++read) {
         std::this_thread::sleep_for(kSettleWait);
         std::vector<DeviceBudget> again = budgets_for(backends, names);
-        bool rose = false;
-        for (size_t d = 0; d < again.size(); ++d) rose = rose || again[d].bytes.value_or(0) > budgets[d].bytes.value_or(0);
+        const bool rose = risen(again, budgets);
         budgets = std::move(again);
         steady = rose ? 0 : steady + 1;
         if (!level && rose && settled()) return;
     }
+    if (quiet && steady >= kSettleQuiet) *quiet = budgets;
     if (level) settled();
 }
 
@@ -1014,7 +1021,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                               const PlacementRequest& request, ModelOptions options, size_t* given_up = nullptr,
                               std::vector<DeviceBudget>* read = nullptr, std::string* kept_context = nullptr,
                               size_t host_bytes = 0, const ModelWeights* resident = nullptr, std::optional<size_t> host_room = core::host_memory_available(), int* chunk = nullptr,
-                              bool* deferred = nullptr, const std::vector<int>& narrower = {}) {
+                              bool* deferred = nullptr, const std::vector<int>& narrower = {}, std::vector<DeviceBudget>* quiet = nullptr) {
     size_t block = 1;
     for (const auto& b : backends) {
         if (!b) throw std::runtime_error("inference: missing backend");
@@ -1130,7 +1137,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     // With `deferred` the caller checks its split against unbounded memory (place_model), so a reading that holds the whole request at the preferred chunk is taken without the level wait: more memory leaves that budget as it is.
     const bool level = level_first(backends, request), defer = deferred && level && !fills && whole_at(chunk_rows);
     if (deferred) *deferred = defer;
-    if (!defer) settle(budgets, backends, names, whole, level);
+    if (!defer) settle(budgets, backends, names, whole, level, quiet);
     // Under an expert cache an automatic budget keeps the widest chunk its least pool fits beside, since each pass copies the picked experts once.
     const bool floor = request.expert_cache != 0;
     if (default_rows < chunk_rows && !whole_at(chunk_rows, floor)) {
@@ -1321,11 +1328,15 @@ inline PlannedModel without_slots(PlannedModel planned, const std::string& why) 
 // The CPU is device 0 of an experts placement, so the thread count the model reports is the host's; the mixers, the dense blocks, the embedding and the head stay on the devices.
 inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<backend::BackendPtr> backends, PlacementRequest request,
                                    ModelOptions options, const std::vector<LookupCandidate>& candidates = {}, bool experts_mapped = false,
-                                   std::optional<size_t> host_room = core::host_memory_available(), std::optional<size_t> commit_room = core::commit_room()) {
+                                   std::optional<size_t> host_room = core::host_memory_available(), std::optional<size_t> commit_room = core::commit_room(),
+                                   std::vector<DeviceBudget>* quiet = nullptr) {
+    // Every plan of one load, this one's own fits and those with and without slots, hands on the reading its wait for free memory ended at (settle).
+    std::vector<DeviceBudget> first_quiet;
+    if (!quiet) quiet = &first_quiet;
     const std::optional<std::string> no_slots = default_slots_refusal(weights, backends, request);
     if (no_slots && !no_slots->empty()) {
         request.expert_auto = false;
-        return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room), *no_slots);
+        return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), *no_slots);
     }
     if (no_slots) {
         PlacementRequest slots = request, whole = request;
@@ -1337,7 +1348,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         std::exception_ptr refused;
         std::string why;
         try {
-            cached = plan_placement(weights, backends, slots, options, candidates, experts_mapped, host_room, commit_room);
+            cached = plan_placement(weights, backends, slots, options, candidates, experts_mapped, host_room, commit_room, quiet);
         } catch (const std::runtime_error& e) {
             refused = std::current_exception();
             why = std::string("the slots do not fit: ") + e.what();
@@ -1351,13 +1362,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
         if (cached && !cached->kv_cut && (!request.kv_auto || pool(*cached) >= cached->architecture.context_length)) return std::move(*cached);
         try {
-            PlannedModel on_host = plan_placement(weights, backends, whole, options, candidates, false, host_room, commit_room);
+            PlannedModel on_host = plan_placement(weights, backends, whole, options, candidates, false, host_room, commit_room, quiet);
             if (cached) why = "the slots leave " + std::to_string(pool(*cached)) + " KV tokens, fewer than the " + std::to_string(pool(on_host)) + " without them";
             if (!cached || pool(on_host) > pool(*cached)) return without_slots(std::move(on_host), why);
         } catch (const std::runtime_error&) {
             if (!cached) std::rethrow_exception(refused);
         }
-        return plan_placement(weights, std::move(backends), slots, options, candidates, experts_mapped, host_room, commit_room);
+        return plan_placement(weights, std::move(backends), slots, options, candidates, experts_mapped, host_room, commit_room, quiet);
     }
     if (backends.empty()) throw std::runtime_error("placement: no device");
     if (!request.width || backends.size() % request.width)
@@ -1581,7 +1592,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     const ModelOptions unfitted = options;
     const auto fit_kv = [&](const PlacementRequest& r, const ModelOptions& o) {
         return fitted_kv(bounded ? *bounded : weights, plan, backends, r, o, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
-                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower);
+                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower, quiet);
     };
     // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
     bool tables_first = false;
@@ -1879,7 +1890,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             std::string short_commit;
             try {
                 options = fitted_kv(chosen, plan, backends, request, unfitted, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
-                                    nullptr, host_room, preferred ? &preferred : nullptr, nullptr, narrower);
+                                    nullptr, host_room, preferred ? &preferred : nullptr, nullptr, narrower, quiet);
                 // The fit reads the options as given before the fallback, so the resolved dtypes and the copies choice carry over.
                 options.dtype = floored.dtype;
                 options.device_dtypes = floored.device_dtypes;
@@ -1968,7 +1979,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             } catch (const std::runtime_error&) {
             }
             if (!split || !open || !(*split == *open)) {
-                settle(budgets, backends, names, [] { return true; }, true);
+                settle(budgets, backends, names, [] { return true; }, true, quiet);
                 fit();
             }
         }

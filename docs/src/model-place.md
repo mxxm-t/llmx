@@ -61,7 +61,7 @@ backends its caller made. It reads the plan
   with the model), and the placed model with its split's description and the
   KV tokens its fitted checkpoint slots took from the budget.
 - `one_sequence(request)`: whether a split runs one sequence with no passes in flight (`slots` 0 and `decode_rows` below 2), the one case `split_layers` takes the stage rounds rule for and the one whose crossings a handoff ordered by events serves (`Placement::event_crossings`, set beside `placement_for`); every call of it passes this (docs/MULTI-DEVICE.md, Placement and balance).
-- `settle(budgets, backends, names, settled, level = false)`: a fit the devices' free
+- `settle(budgets, backends, names, settled, level = false, quiet = nullptr)`: a fit the devices' free
   memory falls short of, a split's placement or a KV budget, tried
   again every `kSettleWait` (250 ms), up to `kSettleReads` (120) reads, each
   time that memory rises, until `kSettleQuiet` (20) reads in a row, five
@@ -74,6 +74,7 @@ backends its caller made. It reads the plan
   fit says, and asks the fit of that reading alone,
   since there a fit that holds does not show a card has given its memory
   back: the other devices would take the layers it would hold.
+  `quiet` holds the reading a wait of the same load ended quiet at, handed on by every fit of `plan_placement` and by the plans with and without default expert slots; a later wait whose first reading finds no device with more free memory than that is skipped, and memory given back since then is waited for anew.
   A fit with no device that reports its free memory (`reports_device_memory`), the host alone, takes its first reading, since host memory comes back at once.
   A plain split, with no table read from its file and no experts on the host, defers that wait (`fitted_kv`'s `deferred`): where the first reading holds the whole request and no automatic budget is asked, `place_model` takes it at once if its split equals the split of devices with unbounded memory, and otherwise waits for level memory and fits the split again.
   That is lossless: `split_layers` keeps the first best plan that fits, memory coming back only adds plans that fit, so a plan both the first reading and unbounded memory give is the plan of every reading between them, and a budget the first reading holds whole stays whole.

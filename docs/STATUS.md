@@ -350,6 +350,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
 
+### One wait for settled memory a load (2026-12-22, branch fix/settle-once on wip/backlog8-next fc5480644, issue 2187)
+
+- **Goal:** a load that plans with default expert slots, then without them, waits once for the devices' free memory to settle instead of once a plan.
+- **Done:** `settle` takes the reading an earlier wait of the load ended quiet at (`quiet`), and `plan_placement` hands it to every fit and to its own later plans ([model-place](src/model-place.md)). `placement` holds it: on the base a load over two fake devices of whole caches only reads a device's free memory 46 times, two waits; with the change fewer than 40.
+- **Left:** the load time of `--cpu-moe` on two cards too small for the slots, against main; the landing gates of a placement change.
+- **Gotchas:** a wait that ends at `kSettleReads`, or early because the fit holds, hands on nothing, as that memory has not been seen quiet.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

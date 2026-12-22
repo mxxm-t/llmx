@@ -1527,6 +1527,29 @@ size_t least_room(size_t most, Fits fits) {
     return hi;
 }
 
+// A second wait of one load is skipped where no device has more free memory than the first ended at, and waits anew where one has.
+void settles_once() {
+    auto device = std::make_shared<SizedDevice>();
+    device->room = 1000;
+    const std::vector<backend::BackendPtr> on{device};
+    const std::vector<std::string> names{"d0"};
+    std::vector<infer::DeviceBudget> quiet;
+    const auto reads = [&] {
+        std::vector<infer::DeviceBudget> budgets = infer::budgets_for(on, names);
+        device->reads = 0;
+        bool asked = false;
+        infer::settle(budgets, on, names, [&] { return asked = true; }, true, &quiet);
+        require(asked && budgets[0].bytes == quiet[0].bytes, "a wait did not ask its fit of the reading it handed on");
+        return device->reads;
+    };
+    require(reads() >= infer::kSettleQuiet, "the first fit did not wait for the memory to settle");
+    device->room = 900;
+    require(reads() < infer::kSettleQuiet, "a second fit waited again for settled memory");
+    device->room = 1100;
+    require(reads() >= infer::kSettleQuiet, "memory given back between two fits was read without a wait");
+    ++checked;
+}
+
 // A normal tiny architecture with an additional declared table, used to exercise storage planning without recording a graph.
 struct LookupArchitecture : infer::Architecture {
     std::shared_ptr<const infer::Architecture> base;
@@ -5479,7 +5502,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, settles_once, slots_without_a_size, slots_cut_when_short})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         expert_schedule();

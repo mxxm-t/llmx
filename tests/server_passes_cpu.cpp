@@ -1601,7 +1601,8 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
             for (size_t i = 0; i < stages; ++i) v.push_back(std::make_shared<WideSlow>(&seen, 2));
             return v;
         }, 8, 0, 2, 4);
-        auto model = make(pool, kUbatch);
+        // A ubatch that holds the four prompts, so they are read before any reply decodes, as no prompt then waits for the service rule's measured prices to let it beside a reply.
+        auto model = make(pool, (int)(reqs.size() * reqs.front().prompt.size()));
         Replies right;
         right.reqs = &reqs, right.replies = &ref, right.vocab = vocab, right.miss = false;
         server::Scheduler sched(*model, tok, kSeqs, 64, stages, false, 0, &right, 3, false, {});
@@ -1616,7 +1617,7 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
             ++retired;
             for (size_t e = 0; e < t.requests.size(); ++e) {
                 if (!ended && t.from[e] + t.rows[e] + 4 >= t.requests[e]->prompt_tokens() + 160) ended = true, first_end = retired;
-                // Counted while all four decode, since the first prompt read has the pass to itself for a while.
+                // Counted while all four decode and none is within a verify of its end.
                 if (t.from[e] >= t.requests[e]->prompt_tokens() && decoding.insert(t.requests[e]).second) first_decode[t.requests[e]] = retired;
                 if (!ended && decoding.size() == reqs.size() && t.every[e] && t.rows[e] > 1) ++verifies[t.requests[e]];
             }

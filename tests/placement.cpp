@@ -3835,6 +3835,31 @@ void host_ffn_balances_on_card() {
     const infer::LayerSplit sp_all = infer::split_layers(fp_all, budgets, 4);
     const std::string sam = "host_ffn_balances_on_card: split_layers --cpu-moe expected 4/4/4/4 busiest 4, got " + sp_all.counts() + " busiest " + std::to_string(sp_all.busiest());
     require(sp_all.counts() == "4/4/4/4" && sp_all.busiest() == 4, sam.c_str());
+    // The most on-card expert layers of a device come first and then the most layers, each its own maximum, with a drafter of four layers' bytes beside the head and with dense layers in front, whose blocks are no experts.
+    struct Uneven {
+        int layers, dense, cpu_moe;
+        bool drafter;
+        int experts, most;   // the most on-card expert layers and the most layers of one device
+    };
+    std::string uneven_splits;
+    for (const Uneven& u : {Uneven{16, 0, -1, false, 0, 4}, Uneven{16, 0, -1, true, 0, 4}, Uneven{16, 3, -1, false, 0, 4}, Uneven{16, 3, -1, true, 0, 4}, Uneven{16, 3, 10, false, 1, 7}, Uneven{7, 0, 2, false, 2, 2}}) {
+        const auto file = tiny_qwen_moe(u.layers, 2 * 128, true);
+        const infer::ModelWeights weights = infer::gguf_weights(file);
+        infer::ModelPlan lead = infer::plan_model(weights, false);
+        for (int l = 0; l < u.dense; ++l) lead.layers[(size_t)l].routed = false;
+        infer::PlacementRequest request;
+        request.cpu_moe = u.cpu_moe;
+        infer::Footprint fp = infer::fit_footprint(weights, lead, infer::ModelOptions{}, request);
+        size_t layer = 0;
+        for (const infer::Matrix& m : fp.layers.back()) layer += m.bytes;
+        if (u.drafter) fp.drafter = {infer::Matrix{0, 1, 1, 4 * layer, true}};
+        const infer::LayerSplit split = infer::split_layers(fp, budgets, 4);
+        int experts = 0, most = 0;
+        for (const infer::LayerSplit::Stage& st : split.stages) experts = std::max(experts, st.on_card), most = std::max(most, st.count);
+        if (experts != u.experts || most != u.most)
+            uneven_splits += "; " + std::to_string(u.layers) + " layers, " + std::to_string(u.dense) + " dense, --n-cpu-moe " + std::to_string(u.cpu_moe) + (u.drafter ? ", a drafter" : "") + " got " + split.counts() + ", not at most " + std::to_string(u.most) + " layers and " + std::to_string(u.experts) + " expert layers a device";
+    }
+    require(uneven_splits.empty(), ("host_ffn_balances_on_card: uneven splits" + uneven_splits).c_str());
     // Experts in device slots (--expert-cache, a routing profile) run on their layer's device, so every layer counts, however many bytes the last device holds beside its layers: less memory, or a drafter of four layers' bytes beside the head.
     for (const int cpu_moe : {-1, 4})
         for (const bool drafter : {false, true}) {

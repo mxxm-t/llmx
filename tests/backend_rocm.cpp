@@ -10287,6 +10287,8 @@ int main(int argc, char** argv) {
     // `queues` takes eight hardware queues a device, two to each of the four pipes, as a user may set and the rig's runs do, so streams past four share a pipe.
     const bool queues_only = argc > 1 && std::string(argv[1]) == "queues";
     if (queues_only) set_env("GPU_MAX_HW_QUEUES", "8");
+    // Both run nothing but the sums of groups.
+    if ((sixteen || queues_only) && groups_refused(argv[1])) return 77;
     // Every HIP device the backend opens, in HIP's order; one this build has no kernels for, which the backend refuses by name (GpuBackend), is skipped and named.
     // `timing K` runs the timing checks on HIP device K and opens no other.
     const int only = argc > 2 && std::string(argv[1]) == "timing" ? std::stoi(argv[2]) : -1;

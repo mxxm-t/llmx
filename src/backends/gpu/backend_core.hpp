@@ -1825,11 +1825,8 @@ public:
     }
     // The vision encoder's ops (docs/VISION.md, section 3): a block a row for the norm and the bias, a thread an element for gelu.
     void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override {
-        if (!n || stride < n || n > INT32_MAX || !std::isfinite(eps) || eps < 0.0f) throw std::runtime_error(Api::prefix + "invalid layer norm dimensions");
-        if (!rows) return;
-        const size_t last = size_add(size_mul(rows - 1, stride), n);
-        for (const CSlice& x : {CSlice(dst), src}) span(*x.buffer, x.offset * sizeof(float), size_mul(last, sizeof(float)));
-        for (const CSlice& x : {w, b}) span(*x.buffer, x.offset * sizeof(float), size_mul(n, sizeof(float)));
+        if (n > INT32_MAX) throw std::runtime_error(Api::prefix + "invalid layer norm dimensions");
+        if (!op_checks::layer_norm_rows(refusals(), dst, src, w, b, rows, n, stride, eps)) return;
         int nn = (int)n;
         unsigned long long st = stride;
         const Args args(f32(dst), f32(src), f32(w), f32(b), nn, st, eps);
@@ -2284,9 +2281,7 @@ public:
         return a;
     }
     void gather_rows(Slice dst, CSlice src, size_t width, const uint32_t* rows, size_t count) override {
-        if (count && !rows) throw std::runtime_error(Api::prefix + "gather without rows");
-        if (!count) return;
-        span(*src.buffer, src.offset * sizeof(float), size_mul(size_mul(size_add(*std::max_element(rows, rows + count), 1), width), sizeof(float)));
+        if (!op_checks::gather_rows(refusals(), dst, src, width, rows, count)) return;
         gather(kGather, dst, f32(src), width, (const unsigned*)pass_arg(rows, count * sizeof(uint32_t)), count, UINT32_MAX);
     }
     void rms_norm_rows(Slice dst, CSlice src, CSlice w, size_t rows, size_t n, size_t stride, float eps, RowRuns runs) override {
@@ -3817,11 +3812,7 @@ public:
     }
     // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
     void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format) {
-        if (format == ModelFormat::f32) throw std::runtime_error(Api::prefix + "f32 is no model format");
         const size_t block = format_block_values(format);
-        if (count % block || dim % block) throw std::runtime_error(Api::prefix + "a model format's values are not whole blocks");
-        if (!count) return;
-        floats(x, count);
         float* p = const_cast<float*>(f32(x));
         unsigned long long blocks = count / block;
         unsigned fm = unsigned(format), row_blocks = u32(dim / block), st = u32(stride), words = u32(format_words(format, dim));
@@ -3830,20 +3821,15 @@ public:
         // A pack writes its rows at the decode position's ring slot, so it launches alone (positional); in place the arguments are the same every token.
         launch(kModelFormatQdq, u32((count + kThreads - 1) / kThreads), 1, args, 1, kThreads, 0, out != nullptr);
     }
-    void model_format_qdq(Slice x, size_t count, ModelFormat format) override { model_format(nullptr, 0, x, count, format_block_values(format), format); }
+    void model_format_qdq(Slice x, size_t count, ModelFormat format) override {
+        if (op_checks::model_format_qdq(refusals(), x, count, format)) model_format(nullptr, 0, x, count, format_block_values(format), format);
+    }
     void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override {
-        const size_t words = format_words(format, dim);
-        if (stride < words) throw std::runtime_error(Api::prefix + "packed rows closer than a row's words");
-        if (!rows) return;
-        const size_t on = size_add(size_mul(rows - 1, stride), words), xn = size_mul(rows, dim);
-        floats(out, on);
-        if (overlaps(out, on, x, xn)) throw std::runtime_error(Api::prefix + "packed model format output must be disjoint from its input");
-        model_format(f32(out), stride, x, xn, dim, format);
+        if (op_checks::model_format_pack(refusals(), out, stride, x, rows, dim, format)) model_format(f32(out), stride, x, rows * dim, dim, format);
     }
     // topk_rows and candidate_blocks are one kernel, a row a block (kernels/f32.gpu, llmx_topk_rows).
     void topk_rows(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) override {
-        if (k > n || n >= UINT32_MAX || size_t(offset) + n >= UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid top-k rows dimensions");
-        if (!rows || !k) return;
+        if (!op_checks::topk_rows(refusals(), ids, scores, lens, rows, n, k, offset)) return;
         topk_select(ids, scores, lens, rows, n, k, k, offset, 0, 1, n);
     }
     // A DSpine drafter's ops, each a kernel of kernels/f32.gpu doing the CPU's arithmetic (Backend::unit_rows and the three after it).
@@ -3856,23 +3842,8 @@ public:
         launch(kUnitRows, (unsigned)rows, 1, args);
     }
     void sigmoid_gate_rows(Slice msg, CSlice q, CSlice s, CSlice v, CSlice bias, CSlice scale, size_t rows, size_t width, const uint32_t* q_rows, const uint32_t* from) override {
-        if (!width || width > UINT32_MAX) throw std::runtime_error(Api::prefix + "code messages of no width");
-        if (!rows) return;
-        if (!q_rows || !from) throw std::runtime_error(Api::prefix + "code messages without their rows");
-        size_t qn = 0, fn = 0;
-        for (size_t r = 0; r < rows; ++r) {
-            if (from[r] == UINT32_MAX) continue;
-            qn = std::max(qn, size_t(q_rows[r]) + 1);
-            fn = std::max(fn, size_t(from[r]) + 1);
-        }
-        floats(msg, size_mul(rows, width));
-        floats(bias, width);
-        if (qn) {
-            floats(q, size_mul(qn, width));
-            floats(scale, qn);
-            floats(s, size_mul(fn, width));
-            floats(v, size_mul(fn, width));
-        }
+        if (width > UINT32_MAX) throw std::runtime_error(Api::prefix + "code messages wider than 32 bits name");
+        if (!op_checks::sigmoid_gate_rows(refusals(), msg, q, s, v, bias, scale, rows, width, q_rows, from)) return;
         unsigned wd = (unsigned)width;
         const Args args(f32(msg), f32(q), f32(s), f32(v), f32(bias), f32(scale), wd, (const unsigned*)pass_arg(q_rows, rows * sizeof(uint32_t)),
                         (const unsigned*)pass_arg(from, rows * sizeof(uint32_t)));
@@ -3881,15 +3852,9 @@ public:
     // The head rows gathered by the embedding's kernel into scratch, then a block a (candidate, group) sums each of the group's rows against its candidate.
     void matmul_at_ids(Slice out, CSlice x, CSlice w, size_t w_stride, WeightView head, size_t width, size_t nrows, CSlice ids, size_t groups, size_t k, size_t per,
                        CSlice add, size_t add_stride) override {
-        if (!width || !k || !per || per > k || k > UINT32_MAX || nrows > UINT32_MAX || (w_stride && w_stride < width))
-            throw std::runtime_error(Api::prefix + "invalid grouped row dot dimensions");
-        if (!groups) return;
-        const size_t picks = size_mul(groups, k);
-        floats(out, size_mul(picks, k));
-        floats(x, size_mul(size_mul(groups, per), width));
-        floats(w, size_add(size_mul(groups - 1, w_stride), width));
-        floats(ids, picks);
-        if (add.buffer) floats(add, size_add(size_mul(groups - 1, add_stride), nrows));
+        if (k > UINT32_MAX || nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid grouped row dot dimensions");
+        if (!op_checks::matmul_at_ids(refusals(), out, x, w, w_stride, width, nrows, ids, groups, k, per, add, add_stride)) return;
+        const size_t picks = groups * k;
         const size_t need = size_mul(size_mul(picks, width), sizeof(float));
         if (!dot_rows_ || dot_rows_->size() < need) dot_rows_ = alloc(need, Memory::device);
         embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, ids, picks);
@@ -3913,29 +3878,19 @@ public:
         launch(kTapWeightedRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
     }
     void chain_pick(Slice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) override {
-        if (!k || k > UINT32_MAX) throw std::runtime_error(Api::prefix + "a chain over no candidates");
-        if (!seqs || !steps) return;
-        if (seqs > UINT32_MAX || steps > UINT32_MAX) throw std::runtime_error(Api::prefix + "a chain of more sequences or steps than 32 bits name");
-        floats(next, size_mul(steps, seqs));
-        floats(score, size_mul(size_mul(steps, seqs), size_mul(k, k)));
-        floats(cand, size_mul(size_mul(steps, seqs), k));
+        if (seqs > UINT32_MAX || steps > UINT32_MAX || k > UINT32_MAX) throw std::runtime_error(Api::prefix + "a chain of more sequences, steps or candidates than 32 bits name");
+        if (!op_checks::chain_pick(refusals(), next, score, cand, seqs, steps, k)) return;
         unsigned sq = (unsigned)seqs, st = (unsigned)steps, kk = (unsigned)k;
         const Args args((unsigned*)f32(next), f32(score), (const unsigned*)f32(cand), sq, st, kk);
         launch(kChainPick, (unsigned)((seqs + kThreads - 1) / kThreads), 1, args);
     }
     void candidate_blocks(Slice blocks, CSlice scores, CSlice lens, size_t rows, size_t n, size_t block_size, size_t k) override {
-        if (!block_size || !n || n >= UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid candidate block dimensions");
-        if (!rows || !k) return;
+        if (!op_checks::candidate_blocks(refusals(), blocks, scores, lens, rows, n, block_size, k)) return;
         const size_t items = (n + block_size - 1) / block_size;
         topk_select(blocks, scores, lens, rows, n, k, std::min(k, items), 0, 1, block_size, items);
     }
     void compress_pool(Slice out, CSlice kv, CSlice score, CSlice w, size_t groups, size_t ratio, size_t dim, float eps) override {
-        if (!ratio || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error(Api::prefix + "invalid compressor pooling dimensions or epsilon");
-        if (!groups) return;
-        const size_t on = size_mul(groups, dim), in = size_mul(size_mul(groups, ratio), dim);
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, on}, {kv, in}, {score, in}, {w, dim}}) floats(s, count);
-        if (overlaps(out, on, kv, in) || overlaps(out, on, score, in) || overlaps(out, on, w, dim))
-            throw std::runtime_error(Api::prefix + "compressor pooling output must be disjoint from its inputs");
+        if (!op_checks::compress_pool(refusals(), out, kv, score, w, groups, ratio, dim, eps)) return;
         float* o = f32(out);
         const float *k = f32(kv), *s = f32(score), *wp = f32(w);
         unsigned r = u32(ratio), d = u32(dim);
@@ -6361,9 +6316,6 @@ private:
         span(*s.buffer, s.offset * sizeof(float), size_mul(count, sizeof(float)));
     }
     void topk_select(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t stride, size_t picks, uint32_t offset, unsigned mode, size_t block_size, size_t items) {
-        const size_t sn = size_mul(rows, n), idn = size_mul(rows, stride);
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{ids, idn}, {scores, sn}, {lens, rows}}) floats(s, count);
-        if (overlaps(ids, idn, scores, sn) || overlaps(ids, idn, lens, rows)) throw std::runtime_error(Api::prefix + "selection output must be disjoint from its inputs");
         unsigned* o = (unsigned*)f32(ids);
         const float* s = f32(scores);
         const unsigned* l = (const unsigned*)f32(lens);

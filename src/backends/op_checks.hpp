@@ -231,4 +231,101 @@ inline size_t tap_weighted_rows(const Refusals& r, CSlice dst, CSlice src, size_
     return n;
 }
 
+// The rows are checked here, since a kernel cannot refuse them.
+inline size_t gather_rows(const Refusals& r, CSlice dst, CSlice src, size_t width, const uint32_t* rows, size_t count) {
+    if (count && !rows) throw refusal(r.prefix, "gather without rows");
+    if (!count || !width) return 0;
+    const size_t n = size_mul(count, width);
+    held(r, "gather", {{dst, n}});
+    held(r, "gather", {{src, size_mul(size_add(*std::max_element(rows, rows + count), 1), width)}});
+    return n;
+}
+
+inline size_t layer_norm_rows(const Refusals& r, CSlice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) {
+    if (!n || stride < n || !std::isfinite(eps) || eps < 0.0f) throw refusal(r.prefix, "invalid layer norm dimensions");
+    if (!rows) return 0;
+    const size_t last = reach(rows, stride, n);
+    held(r, "layer norm", {{dst, last}, {src, last}, {w, n}, {b, n}});
+    return last;
+}
+
+inline size_t model_format_qdq(const Refusals& r, CSlice x, size_t count, ModelFormat format) {
+    if (format == ModelFormat::f32) throw refusal(r.prefix, "f32 is no model format");
+    if (count % format_block_values(format)) throw refusal(r.prefix, "a model format's values are not whole blocks");
+    if (count) held(r, "model format", {{x, count}});
+    return count;
+}
+
+inline size_t model_format_pack(const Refusals& r, CSlice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) {
+    if (format == ModelFormat::f32) throw refusal(r.prefix, "f32 is no packed model format");
+    const size_t words = format_words(format, dim);
+    if (stride < words) throw refusal(r.prefix, "packed rows closer than a row's words");
+    if (!rows || !dim) return 0;
+    const size_t n = reach(rows, stride, words), xn = size_mul(rows, dim);
+    held(r, "packed model format", {{out, n}, {x, xn}});
+    if (overlaps(out, n, x, xn)) throw refusal(r.prefix, "packed model format output must be disjoint from its input");
+    return n;
+}
+
+// The operands of topk_rows and candidate_blocks: `picks` ids a row from its n scores and its length.
+inline size_t selection(const Refusals& r, CSlice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t picks) {
+    if (!rows || !picks) return 0;
+    const size_t written = size_mul(rows, picks), sn = size_mul(rows, n);
+    held(r, "selection", {{ids, written}, {scores, sn}, {lens, rows}});
+    if (overlaps(ids, written, scores, sn) || overlaps(ids, written, lens, rows)) throw refusal(r.prefix, "selection output must be disjoint from its inputs");
+    return written;
+}
+
+inline size_t topk_rows(const Refusals& r, CSlice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) {
+    if (k > n || n >= UINT32_MAX || size_t(offset) + n >= UINT32_MAX) throw refusal(r.prefix, "invalid top-k rows dimensions");
+    return selection(r, ids, scores, lens, rows, n, k);
+}
+
+inline size_t candidate_blocks(const Refusals& r, CSlice blocks, CSlice scores, CSlice lens, size_t rows, size_t n, size_t block_size, size_t k) {
+    if (!block_size || !n || n >= UINT32_MAX) throw refusal(r.prefix, "invalid candidate block dimensions");
+    return selection(r, blocks, scores, lens, rows, n, k);
+}
+
+inline size_t compress_pool(const Refusals& r, CSlice out, CSlice kv, CSlice score, CSlice w, size_t groups, size_t ratio, size_t dim, float eps) {
+    if (!ratio || !dim || !std::isfinite(eps) || eps <= 0.0f) throw refusal(r.prefix, "invalid compressor pooling dimensions or epsilon");
+    if (!groups) return 0;
+    const size_t n = size_mul(groups, dim), in = size_mul(size_mul(groups, ratio), dim);
+    held(r, "compressor pooling", {{out, n}, {kv, in}, {score, in}, {w, dim}});
+    if (overlaps(out, n, kv, in) || overlaps(out, n, score, in) || overlaps(out, n, w, dim)) throw refusal(r.prefix, "compressor pooling output must be disjoint from its inputs");
+    return n;
+}
+
+inline size_t sigmoid_gate_rows(const Refusals& r, CSlice msg, CSlice q, CSlice s, CSlice v, CSlice bias, CSlice scale, size_t rows, size_t width, const uint32_t* q_rows, const uint32_t* from) {
+    if (!width) throw refusal(r.prefix, "code messages of no width");
+    if (!rows) return 0;
+    if (!q_rows || !from) throw refusal(r.prefix, "code messages without their rows");
+    size_t qn = 0, fn = 0;
+    for (size_t i = 0; i < rows; ++i) {
+        if (from[i] == UINT32_MAX) continue;
+        qn = std::max(qn, size_t(q_rows[i]) + 1);
+        fn = std::max(fn, size_t(from[i]) + 1);
+    }
+    const size_t n = size_mul(rows, width), read = size_mul(fn, width);
+    held(r, "code messages", {{msg, n}, {bias, width}, {q, size_mul(qn, width)}, {scale, qn}, {s, read}, {v, read}});
+    return n;
+}
+
+inline size_t matmul_at_ids(const Refusals& r, CSlice out, CSlice x, CSlice w, size_t w_stride, size_t width, size_t nrows, CSlice ids, size_t groups, size_t k, size_t per, CSlice add,
+                            size_t add_stride) {
+    if (!width || !k || !per || per > k || (w_stride && w_stride < width)) throw refusal(r.prefix, "invalid grouped row dot dimensions");
+    if (!groups) return 0;
+    const size_t picks = size_mul(groups, k), n = size_mul(picks, k);
+    held(r, "grouped row dot", {{out, n}, {x, size_mul(size_mul(groups, per), width)}, {w, reach(groups, w_stride, width)}, {ids, picks}});
+    if (add.buffer) held(r, "grouped row dot", {{add, reach(groups, add_stride, nrows)}});
+    return n;
+}
+
+inline size_t chain_pick(const Refusals& r, CSlice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) {
+    if (!k) throw refusal(r.prefix, "a chain over no candidates");
+    if (!seqs || !steps) return 0;
+    const size_t n = size_mul(steps, seqs);
+    held(r, "chain pick", {{next, n}, {score, size_mul(n, size_mul(k, k))}, {cand, size_mul(n, k)}});
+    return n;
+}
+
 } // namespace backend::op_checks

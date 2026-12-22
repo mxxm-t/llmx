@@ -1732,29 +1732,14 @@ public:
 
     void gather_rows(Slice dst_s, CSlice src_s, size_t width,
                      const uint32_t* rows, size_t count) override {
-        if (count && !rows) throw std::runtime_error("backend: gather without rows");
-        if (width && count > (size_t)-1 / width / sizeof(float))
-            throw std::runtime_error("backend: gather size overflows");
+        if (!op_checks::gather_rows(kRefusals, dst_s, src_s, width, rows, count)) return;
         float* dst = at(dst_s);
         const float* src = at(src_s);
-        span(*dst_s.buffer, dst_s.offset * sizeof(float), count * width * sizeof(float));
-        for (size_t i = 0; i < count; ++i) {
-            const size_t r = rows[i];
-            if (width && r > (size_t)-1 / width / sizeof(float) - src_s.offset)
-                throw std::runtime_error("backend: gather row outside the allocation");
-            span(*src_s.buffer, (src_s.offset + r * width) * sizeof(float), width * sizeof(float));
-            std::memcpy(dst + i * width, src + r * width, width * sizeof(float));
-        }
+        for (size_t i = 0; i < count; ++i) std::memcpy(dst + i * width, src + size_t(rows[i]) * width, width * sizeof(float));
     }
 
     void layer_norm_rows(Slice dst_s, CSlice src_s, CSlice w_s, CSlice b_s, size_t rows, size_t n, size_t stride, float eps) override {
-        if (!n || stride < n) throw std::runtime_error("backend: invalid layer norm dimensions");
-        if (!rows) return;
-        const size_t extent = size_mul(size_add(size_mul(rows - 1, stride), n), sizeof(float));
-        span(*dst_s.buffer, dst_s.offset * sizeof(float), extent);
-        span(*src_s.buffer, src_s.offset * sizeof(float), extent);
-        span(*w_s.buffer, w_s.offset * sizeof(float), n * sizeof(float));
-        span(*b_s.buffer, b_s.offset * sizeof(float), n * sizeof(float));
+        if (!op_checks::layer_norm_rows(kRefusals, dst_s, src_s, w_s, b_s, rows, n, stride, eps)) return;
         float* dst = at(dst_s);
         const float* src = at(src_s);
         const float* w = at(w_s);
@@ -2086,11 +2071,8 @@ public:
     }
 
     void model_format_qdq(Slice x_s, size_t count, ModelFormat format) override {
-        if (format == ModelFormat::f32) throw std::runtime_error("backend: f32 is no model format to round to");
+        if (!op_checks::model_format_qdq(kRefusals, x_s, count, format)) return;
         const size_t block = format_block_values(format);
-        if (count % block) throw std::runtime_error("backend: a model format's values are not whole blocks");
-        if (!count) return;
-        validate_float_slice(x_s, count);
         float* x = at(x_s);
         spread(count / block, [&](size_t i) {
             namespace mf = quant::model_formats;
@@ -2102,14 +2084,8 @@ public:
     }
 
     void model_format_pack(Slice out_s, size_t stride, CSlice x_s, size_t rows, size_t dim, ModelFormat format) override {
-        if (format == ModelFormat::f32) throw std::runtime_error("backend: f32 is no packed model format");
+        if (!op_checks::model_format_pack(kRefusals, out_s, stride, x_s, rows, dim, format)) return;
         const size_t block = format_block_values(format), bytes = format_block_bytes(format), words = format_words(format, dim);
-        if (stride < words) throw std::runtime_error("backend: packed rows closer than a row's words");
-        if (!rows) return;
-        const size_t on = size_add(size_mul(rows - 1, stride), words), xn = size_mul(rows, dim);
-        validate_float_slice(x_s, xn);
-        validate_float_slice(out_s, on);
-        if (overlaps(CSlice(out_s), on, x_s, xn)) throw std::runtime_error("backend: packed model format output must be disjoint from its input");
         const float* x = at(x_s);
         auto* out = reinterpret_cast<uint8_t*>(at(out_s));
         spread(rows, [&](size_t r) {
@@ -2300,11 +2276,7 @@ public:
 
     void sigmoid_gate_rows(Slice msg_s, CSlice q_s, CSlice s_s, CSlice v_s, CSlice bias_s, CSlice scale_s, size_t rows, size_t width, const uint32_t* q_rows,
                        const uint32_t* from) override {
-        if (!width) throw std::runtime_error("backend: code messages of no width");
-        if (!rows) return;
-        if (!q_rows || !from) throw std::runtime_error("backend: code messages without their rows");
-        validate_float_slice(msg_s, size_mul(rows, width));
-        validate_float_slice(bias_s, width);
+        if (!op_checks::sigmoid_gate_rows(kRefusals, msg_s, q_s, s_s, v_s, bias_s, scale_s, rows, width, q_rows, from)) return;
         float* msg = at(msg_s);
         const float *q = at(q_s), *sv = at(s_s), *v = at(v_s), *bias = at(bias_s), *scale = at(scale_s);
         for (size_t r = 0; r < rows; ++r) {
@@ -2313,10 +2285,6 @@ public:
                 std::fill(y, y + width, 0.0f);
                 continue;
             }
-            span(*q_s.buffer, (q_s.offset + size_mul(q_rows[r], width)) * sizeof(float), width * sizeof(float));
-            span(*scale_s.buffer, (scale_s.offset + q_rows[r]) * sizeof(float), sizeof(float));
-            span(*s_s.buffer, (s_s.offset + size_mul(from[r], width)) * sizeof(float), width * sizeof(float));
-            span(*v_s.buffer, (v_s.offset + size_mul(from[r], width)) * sizeof(float), width * sizeof(float));
             const float *qr = q + size_t(q_rows[r]) * width, *sr = sv + size_t(from[r]) * width, *vr = v + size_t(from[r]) * width, g = scale[q_rows[r]];
             for (size_t i = 0; i < width; ++i) y[i] = vr[i] / (1.0f + std::exp(-(qr[i] + sr[i] + bias[i]))) * g;
         }
@@ -2324,13 +2292,7 @@ public:
 
     void matmul_at_ids(Slice out_s, CSlice x_s, CSlice w_s, size_t w_stride, WeightView head, size_t width, size_t nrows, CSlice ids_s, size_t groups, size_t k,
                        size_t per, CSlice add_s, size_t add_stride) override {
-        if (!width || !k || !per || per > k || (w_stride && w_stride < width)) throw std::runtime_error("backend: invalid grouped row dot dimensions");
-        if (!groups) return;
-        validate_float_slice(out_s, size_mul(size_mul(groups, k), k));
-        validate_float_slice(x_s, size_mul(size_mul(groups, per), width));
-        validate_float_slice(w_s, size_mul(groups - 1, w_stride) + width);
-        validate_float_slice(ids_s, size_mul(groups, k));
-        if (add_s.buffer) validate_float_slice(add_s, size_mul(groups - 1, add_stride) + nrows);
+        if (!op_checks::matmul_at_ids(kRefusals, out_s, x_s, w_s, w_stride, width, nrows, ids_s, groups, k, per, add_s, add_stride)) return;
         float* out = at(out_s);
         const float *x = at(x_s), *w0 = at(w_s), *ids = at(ids_s), *add = add_s.buffer ? at(add_s) : nullptr;
         std::vector<float> rows(size_mul(size_mul(groups, k), width));
@@ -2374,11 +2336,7 @@ public:
     }
 
     void chain_pick(Slice next_s, CSlice score_s, CSlice cand_s, size_t seqs, size_t steps, size_t k) override {
-        if (!k) throw std::runtime_error("backend: a chain over no candidates");
-        if (!seqs || !steps) return;
-        validate_float_slice(next_s, size_mul(steps, seqs));
-        validate_float_slice(score_s, size_mul(size_mul(steps, seqs), size_mul(k, k)));
-        validate_float_slice(cand_s, size_mul(size_mul(steps, seqs), k));
+        if (!op_checks::chain_pick(kRefusals, next_s, score_s, cand_s, seqs, steps, k)) return;
         float* next = at(next_s);
         const float *score = at(score_s), *cand = at(cand_s);
         // Only the rows the walk reads are refused over a NaN; a step's other rows may never have been scored.
@@ -2399,17 +2357,10 @@ public:
     }
 
     void topk_rows(Slice ids_s, CSlice scores_s, CSlice lens_s, size_t rows, size_t n, size_t k, uint32_t offset) override {
-        if (k > n || n >= UINT32_MAX || size_t(offset) + n >= UINT32_MAX) throw std::runtime_error("backend: invalid top-k rows dimensions");
-        if (!rows) return;
-        const size_t sn = size_mul(rows, n), idn = size_mul(rows, k);
-        validate_float_slice(ids_s, idn);
-        validate_float_slice(scores_s, sn);
-        validate_float_slice(lens_s, rows);
-        const CSlice ids_c = ids_s;
-        if (overlaps(ids_c, idn, scores_s, sn) || overlaps(ids_c, idn, lens_s, rows)) throw std::runtime_error("backend: top-k rows output must be disjoint from its inputs");
+        if (!op_checks::topk_rows(kRefusals, ids_s, scores_s, lens_s, rows, n, k, offset)) return;
         const float* scores = at(scores_s);
         const float* lens = at(lens_s);
-        refuse_nan(scores, sn, "top-k rows");
+        refuse_nan(scores, rows * n, "top-k rows");
         float* ids = at(ids_s);
         spread(rows, [&](size_t r) {
             thread_local std::vector<std::pair<float, uint32_t>> heap;
@@ -2420,17 +2371,11 @@ public:
     }
 
     void candidate_blocks(Slice blocks_s, CSlice scores_s, CSlice lens_s, size_t rows, size_t n, size_t block_size, size_t k) override {
-        if (!block_size || !n || n >= UINT32_MAX) throw std::runtime_error("backend: invalid candidate block dimensions");
-        if (!rows) return;
-        const size_t sn = size_mul(rows, n), bn = size_mul(rows, k), blocks_n = (n + block_size - 1) / block_size, picks = std::min(k, blocks_n);
-        validate_float_slice(blocks_s, bn);
-        validate_float_slice(scores_s, sn);
-        validate_float_slice(lens_s, rows);
-        const CSlice blocks_c = blocks_s;
-        if (overlaps(blocks_c, bn, scores_s, sn) || overlaps(blocks_c, bn, lens_s, rows)) throw std::runtime_error("backend: candidate blocks output must be disjoint from its inputs");
+        if (!op_checks::candidate_blocks(kRefusals, blocks_s, scores_s, lens_s, rows, n, block_size, k)) return;
+        const size_t blocks_n = (n + block_size - 1) / block_size, picks = std::min(k, blocks_n);
         const float* scores = at(scores_s);
         const float* lens = at(lens_s);
-        refuse_nan(scores, sn, "candidate blocks");
+        refuse_nan(scores, rows * n, "candidate blocks");
         float* blocks = at(blocks_s);
         spread(rows, [&](size_t r) {
             thread_local std::vector<float> best;
@@ -2449,16 +2394,7 @@ public:
     }
 
     void compress_pool(Slice out_s, CSlice kv_s, CSlice score_s, CSlice w_s, size_t groups, size_t ratio, size_t dim, float eps) override {
-        if (!ratio || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error("backend: invalid compressor pooling dimensions or epsilon");
-        if (!groups) return;
-        const size_t on = size_mul(groups, dim), in = size_mul(size_mul(groups, ratio), dim);
-        validate_float_slice(out_s, on);
-        validate_float_slice(kv_s, in);
-        validate_float_slice(score_s, in);
-        validate_float_slice(w_s, dim);
-        const CSlice out_c = out_s;
-        if (overlaps(out_c, on, kv_s, in) || overlaps(out_c, on, score_s, in) || overlaps(out_c, on, w_s, dim))
-            throw std::runtime_error("backend: compressor pooling output must be disjoint from its inputs");
+        if (!op_checks::compress_pool(kRefusals, out_s, kv_s, score_s, w_s, groups, ratio, dim, eps)) return;
         float* out = at(out_s);
         const float* kv = at(kv_s);
         const float* score = at(score_s);

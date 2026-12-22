@@ -1470,11 +1470,7 @@ public:
     uint32_t striding_groups(size_t n) const { return u32(std::min<size_t>((n + 255) / 256, dev_->props.limits.maxComputeWorkGroupCount[0])); }
 
     void layer_norm_rows(Slice dst, CSlice src, CSlice w, CSlice b, size_t rows, size_t n, size_t stride, float eps) override {
-        if (!n || stride < n || !std::isfinite(eps) || eps < 0.0f) throw std::runtime_error("vulkan: invalid layer norm dimensions");
-        if (!rows) return;
-        const size_t last = size_add(size_mul(rows - 1, stride), n);
-        if (floats_from(dst) < last || floats_from(src) < last || floats_from(w) < n || floats_from(b) < n)
-            throw std::runtime_error("vulkan: layer norm operand outside its allocation");
+        if (!op_checks::layer_norm_rows(kRefusals, dst, src, w, b, rows, n, stride, eps)) return;
         struct { uint32_t n, stride; float eps; } pc{u32(n), u32(stride), eps};
         dispatch(K_LAYER_NORM_ROWS, {bind(dst), bind(src), bind(w), bind(b)}, &pc, sizeof(pc), groups(rows, 1));
     }
@@ -1663,34 +1659,23 @@ public:
 
     // qdq and pack are one kernel (shaders/model_format_qdq.comp), a lane a value rounding values in place or writing its code into a row's packed words in `out`.
     void model_format_qdq(Slice x, size_t count, ModelFormat format) override {
-        if (format == ModelFormat::f32) throw std::runtime_error("vulkan: f32 is no model format");
-        const size_t block = format_block_values(format);
-        if (count % block) throw std::runtime_error("vulkan: a model format's values are not whole blocks");
-        if (!count) return;
-        if (floats_from(x) < count) throw std::runtime_error("vulkan: model format operand outside its allocation");
-        const size_t blocks = count / block;
+        if (!op_checks::model_format_qdq(kRefusals, x, count, format)) return;
+        const size_t blocks = count / format_block_values(format);
         const struct { uint32_t blocks, format; float inv_fp8, inv_fp4, fp8_floor; uint32_t packed, dim, stride, row_words; }
             pc{u32(blocks), uint32_t(format), 1.0f / quant::model_formats::FP8_MAX, 1.0f / quant::model_formats::FP4_MAX, 1e-4f, 0, 0, 0, 0};
         dispatch(K_MODEL_FORMAT_QDQ, {bind(x), bind(x)}, &pc, sizeof(pc), groups(count, 256));
     }
     void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override {
-        if (format == ModelFormat::f32) throw std::runtime_error("vulkan: f32 is no packed model format");
-        const size_t words = format_words(format, dim);
-        if (stride < words) throw std::runtime_error("vulkan: packed rows closer than a row's words");
-        if (!rows) return;
-        const size_t on = size_add(size_mul(rows - 1, stride), words), xn = size_mul(rows, dim);
-        if (floats_from(out) < on || floats_from(x) < xn) throw std::runtime_error("vulkan: packed model format operand outside its allocation");
-        if (overlaps(CSlice(out), on, x, xn)) throw std::runtime_error("vulkan: packed model format output must be disjoint from its input");
+        if (!op_checks::model_format_pack(kRefusals, out, stride, x, rows, dim, format)) return;
         const struct { uint32_t rows, format; float inv_fp8, inv_fp4, fp8_floor; uint32_t packed, dim, stride, row_words; }
-            pc{u32(rows), uint32_t(format), 1.0f / quant::model_formats::FP8_MAX, 1.0f / quant::model_formats::FP4_MAX, 1e-4f, 1, u32(dim), u32(stride), u32(words)};
+            pc{u32(rows), uint32_t(format), 1.0f / quant::model_formats::FP8_MAX, 1.0f / quant::model_formats::FP4_MAX, 1e-4f, 1, u32(dim), u32(stride), u32(format_words(format, dim))};
         const size_t run = 4 * format_block_values(format), runs = (dim / format_block_values(format) + 3) / 4;
         dispatch(K_MODEL_FORMAT_QDQ, {bind(x), bind(out)}, &pc, sizeof(pc), groups(size_mul(size_mul(rows, runs), run), 256));
     }
 
     // topk_rows and candidate_blocks are one kernel, a row a workgroup (shaders/topk_rows.comp).
     void topk_rows(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t k, uint32_t offset) override {
-        if (k > n || n >= UINT32_MAX || size_t(offset) + n >= UINT32_MAX) throw std::runtime_error("vulkan: invalid top-k rows dimensions");
-        if (!rows || !k) return;
+        if (!op_checks::topk_rows(kRefusals, ids, scores, lens, rows, n, k, offset)) return;
         select_rows_of(ids, scores, lens, rows, n, k, k, offset, 0, 1, n);
     }
 
@@ -1703,21 +1688,10 @@ public:
         dispatch(K_UNIT_ROWS, {bind(dst), norms.buffer ? bind(norms) : bind(dst), bind(src)}, &pc, sizeof(pc), u32(rows));
     }
     void sigmoid_gate_rows(Slice msg, CSlice q, CSlice s, CSlice v, CSlice bias, CSlice scale, size_t rows, size_t width, const uint32_t* q_rows, const uint32_t* from) override {
-        if (!width) throw std::runtime_error("vulkan: code messages of no width");
-        if (!rows) return;
-        if (!q_rows || !from) throw std::runtime_error("vulkan: code messages without their rows");
+        if (!op_checks::sigmoid_gate_rows(kRefusals, msg, q, s, v, bias, scale, rows, width, q_rows, from)) return;
         if (!dev_->float64) lacks(Op::sigmoid_gate_rows);
-        size_t qn = 0, fn = 0;
         std::vector<uint32_t> idx(q_rows, q_rows + rows);
         idx.insert(idx.end(), from, from + rows);
-        for (size_t r = 0; r < rows; ++r) {
-            if (from[r] == UINT32_MAX) continue;
-            qn = std::max(qn, size_t(q_rows[r]) + 1);
-            fn = std::max(fn, size_t(from[r]) + 1);
-        }
-        if (floats_from(msg) < size_mul(rows, width) || floats_from(bias) < width || floats_from(q) < size_mul(qn, width) || floats_from(scale) < qn ||
-            floats_from(s) < size_mul(fn, width) || floats_from(v) < size_mul(fn, width))
-            throw std::runtime_error("vulkan: code messages operand outside its allocation");
         const uint32_t pc[2] = {u32(width), u32(rows)};
         dispatch(K_CODE_MESSAGES, {bind(msg), bind(q), bind(s), bind(v), bind(bias), bind(scale), args(idx.data(), idx.size() * sizeof(uint32_t))}, pc, sizeof(pc),
                  u32((width + 255) / 256), u32(rows));
@@ -1725,13 +1699,10 @@ public:
     // The head rows gathered by the embedding's kernel into dot_rows_, then a workgroup a (candidate, group) sums each of the group's rows against its candidate.
     void matmul_at_ids(Slice out, CSlice x, CSlice w, size_t w_stride, WeightView head, size_t width, size_t nrows, CSlice ids, size_t groups, size_t k, size_t per,
                        CSlice add, size_t add_stride) override {
-        if (!width || !k || !per || per > k || nrows >= UINT32_MAX || (w_stride && w_stride < width)) throw std::runtime_error("vulkan: invalid grouped row dot dimensions");
-        if (!groups) return;
+        if (nrows >= UINT32_MAX) throw std::runtime_error("vulkan: invalid grouped row dot dimensions");
+        if (!op_checks::matmul_at_ids(kRefusals, out, x, w, w_stride, width, nrows, ids, groups, k, per, add, add_stride)) return;
         if (!dev_->float64) lacks(Op::matmul_at_ids);
-        const size_t picks = size_mul(groups, k);
-        if (floats_from(out) < size_mul(picks, k) || floats_from(x) < size_mul(size_mul(groups, per), width) || floats_from(w) < size_add(size_mul(groups - 1, w_stride), width) ||
-            floats_from(ids) < picks || (add.buffer && floats_from(add) < size_add(size_mul(groups - 1, add_stride), nrows)))
-            throw std::runtime_error("vulkan: grouped row dot operand outside its allocation");
+        const size_t picks = groups * k;
         const size_t need = size_mul(size_mul(picks, width), sizeof(float));
         if (!dot_rows_ || dot_rows_->size() < need) grow(dot_rows_, need);
         embed_ids(Slice{dot_rows_.get(), 0}, head, width, nrows, ids, picks);
@@ -1748,40 +1719,26 @@ public:
                  u32((width + 255) / 256), u32(rows));
     }
     void chain_pick(Slice next, CSlice score, CSlice cand, size_t seqs, size_t steps, size_t k) override {
-        if (!k) throw std::runtime_error("vulkan: a chain over no candidates");
-        if (!seqs || !steps) return;
-        if (floats_from(next) < size_mul(steps, seqs) || floats_from(score) < size_mul(size_mul(steps, seqs), size_mul(k, k)) ||
-            floats_from(cand) < size_mul(size_mul(steps, seqs), k))
-            throw std::runtime_error("vulkan: chain pick operand outside its allocation");
+        if (!op_checks::chain_pick(kRefusals, next, score, cand, seqs, steps, k)) return;
         const uint32_t pc[3] = {u32(seqs), u32(steps), u32(k)};
         dispatch(K_CHAIN_PICK, {bind(next), bind(score), bind(cand)}, pc, sizeof(pc), u32((seqs + 63) / 64));
     }
 
     void candidate_blocks(Slice blocks, CSlice scores, CSlice lens, size_t rows, size_t n, size_t block_size, size_t k) override {
-        if (!block_size || !n || n >= UINT32_MAX) throw std::runtime_error("vulkan: invalid candidate block dimensions");
-        if (!rows || !k) return;
+        if (!op_checks::candidate_blocks(kRefusals, blocks, scores, lens, rows, n, block_size, k)) return;
         const size_t items = (n + block_size - 1) / block_size;
         select_rows_of(blocks, scores, lens, rows, n, k, std::min(k, items), 0, 1, block_size, items);
     }
 
     void select_rows_of(Slice ids, CSlice scores, CSlice lens, size_t rows, size_t n, size_t stride, size_t picks, uint32_t offset, uint32_t mode,
                         size_t block_size, size_t items) {
-        const size_t sn = size_mul(rows, n), idn = size_mul(rows, stride);
-        if (floats_from(ids) < idn || floats_from(scores) < sn || floats_from(lens) < rows) throw std::runtime_error("vulkan: selection operand outside its allocation");
-        if (overlaps(CSlice(ids), idn, scores, sn) || overlaps(CSlice(ids), idn, lens, rows)) throw std::runtime_error("vulkan: selection output must be disjoint from its inputs");
         const struct { uint32_t rows, n, stride, picks, offset, mode, block_size, items; }
             pc{u32(rows), u32(n), u32(stride), u32(picks), offset, mode, u32(block_size), u32(items)};
         dispatch(K_TOPK_ROWS, {bind(ids), bind(scores), bind(lens)}, &pc, sizeof(pc), u32(rows));
     }
 
     void compress_pool(Slice out, CSlice kv, CSlice score, CSlice w, size_t groups_count, size_t ratio, size_t dim, float eps) override {
-        if (!ratio || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error("vulkan: invalid compressor pooling dimensions or epsilon");
-        if (!groups_count) return;
-        const size_t on = size_mul(groups_count, dim), in = size_mul(size_mul(groups_count, ratio), dim);
-        if (floats_from(out) < on || floats_from(kv) < in || floats_from(score) < in || floats_from(w) < dim)
-            throw std::runtime_error("vulkan: compressor pooling operand outside its allocation");
-        if (overlaps(CSlice(out), on, kv, in) || overlaps(CSlice(out), on, score, in) || overlaps(CSlice(out), on, w, dim))
-            throw std::runtime_error("vulkan: compressor pooling output must be disjoint from its inputs");
+        if (!op_checks::compress_pool(kRefusals, out, kv, score, w, groups_count, ratio, dim, eps)) return;
         const struct { uint32_t groups, ratio, dim; float eps; } pc{u32(groups_count), u32(ratio), u32(dim), eps};
         dispatch(K_COMPRESS_POOL, {bind(out), bind(kv), bind(score), bind(w)}, &pc, sizeof(pc), u32(groups_count));
     }
@@ -2108,13 +2065,7 @@ public:
 
     void gather_rows(Slice dst, CSlice src, size_t width, const uint32_t* rows,
                      size_t count) override {
-        if (count && !rows) throw std::runtime_error("vulkan: gather without rows");
-        if (!count || !width) return;
-        // Rows are checked here, since a shader cannot refuse them.
-        const size_t avail = floats_from(src);
-        for (size_t i = 0; i < count; ++i)
-            if (rows[i] >= avail / width)
-                throw std::runtime_error("vulkan: gather row outside the allocation");
+        if (!op_checks::gather_rows(kRefusals, dst, src, width, rows, count)) return;
         const uint32_t pc[2] = {u32(width), u32(count)};
         dispatch(K_GATHER_ROWS, {bind(dst), bind(src), args(rows, count * sizeof(uint32_t))},
                  pc, sizeof(pc), groups(width * count, 256));

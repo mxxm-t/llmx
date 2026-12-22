@@ -2232,6 +2232,19 @@ int main(int argc, char** argv) {
         try { op_refusals::check(*make_core(), {"fake: "}); } catch (const std::exception& e) { why = e.what(); }
         require(why.empty(), "the bad calls every backend checks are refused by the core in its own words" + (why.empty() ? why : ": " + why));
     }
+    // Packing rows of no values launches nothing, whatever stride keeps the empty rows apart.
+    {
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        const BufferPtr mem = b.alloc(64 * sizeof(float));
+        b.wait(b.submit());
+        fake.watched.clear();
+        fake.watching = true;
+        b.model_format_pack({mem.get(), 0}, 1, {mem.get(), 32}, 2, 0, ModelFormat::fp8_power);
+        b.wait(b.submit());
+        fake.watching = false;
+        require(fake.watched.empty(), "packing rows of no values launches nothing");
+    }
     // The fused mHC launch reads its norm weight beside the coefficients' writes, so a weight over their last float is refused and one right after it runs.
     {
         auto core_p = make_core();

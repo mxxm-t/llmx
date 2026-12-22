@@ -85,6 +85,37 @@ inline size_t check(backend::Backend& b, const backend::op_checks::Refusals& wor
     refused([&] { b.tap_weighted_rows(o, past, 4, rows, 1, 2, q, r, 2, 4, false); }, outside("tap weighted rows"));
     refused([&] { b.tap_weighted_rows(o, o, 4, rows, 1, 2, q, r, 2, 4, false); }, prefix + "tap weighted rows into their own source");
 
+    refused([&] { b.gather_rows(o, p, 4, nullptr, 1); }, prefix + "gather without rows");
+    refused([&] { b.gather_rows(o, past, 4, rows, 2); }, outside("gather"));
+    refused([&] { b.gather_rows(past, p, 4, rows, 2); }, outside("gather"));
+    refused([&] { b.layer_norm_rows(o, p, q, r, 1, 4, 3, 1e-6f); }, prefix + "invalid layer norm dimensions");
+    for (float eps : {-1.0f, NAN, INFINITY}) refused([&] { b.layer_norm_rows(o, p, q, r, 1, 4, 4, eps); }, prefix + "invalid layer norm dimensions");
+    refused([&] { b.layer_norm_rows(o, past, q, r, 2, 4, 4, 1e-6f); }, outside("layer norm"));
+    refused([&] { b.model_format_qdq(o, 128, backend::ModelFormat::f32); }, prefix + "f32 is no model format");
+    refused([&] { b.model_format_qdq(o, 1, backend::ModelFormat::fp4_power); }, prefix + "a model format's values are not whole blocks");
+    refused([&] { b.model_format_qdq(past, 128, backend::ModelFormat::fp8_power); }, outside("model format"));
+    refused([&] { b.model_format_pack(o, 128, p, 1, 128, backend::ModelFormat::f32); }, prefix + "f32 is no packed model format");
+    refused([&] { b.model_format_pack(o, 1, p, 1, 128, backend::ModelFormat::fp8_power); }, prefix + "packed rows closer than a row's words");
+    refused([&] { b.model_format_pack(o, 128, past, 1, 128, backend::ModelFormat::fp8_power); }, outside("packed model format"));
+    refused([&] { b.model_format_pack(o, 128, o, 1, 128, backend::ModelFormat::fp8_power); }, prefix + "packed model format output must be disjoint from its input");
+    refused([&] { b.topk_rows(o, p, q, 1, 4, 5, 0); }, prefix + "invalid top-k rows dimensions");
+    refused([&] { b.topk_rows(o, past, q, 1, 8, 2, 0); }, outside("selection"));
+    refused([&] { b.topk_rows(o, o, q, 1, 4, 2, 0); }, prefix + "selection output must be disjoint from its inputs");
+    refused([&] { b.candidate_blocks(o, p, q, 1, 4, 0, 1); }, prefix + "invalid candidate block dimensions");
+    refused([&] { b.candidate_blocks(o, p, past, 5, 4, 2, 1); }, outside("selection"));
+    refused([&] { b.candidate_blocks(o, p, o, 1, 4, 2, 1); }, prefix + "selection output must be disjoint from its inputs");
+    refused([&] { b.compress_pool(o, p, q, r, 1, 2, 4, 0.0f); }, prefix + "invalid compressor pooling dimensions or epsilon");
+    refused([&] { b.compress_pool(o, past, q, r, 1, 2, 4, 1e-6f); }, outside("compressor pooling"));
+    refused([&] { b.compress_pool(o, p, o, r, 1, 2, 4, 1e-6f); }, prefix + "compressor pooling output must be disjoint from its inputs");
+    refused([&] { b.sigmoid_gate_rows(o, p, q, r, p, q, 1, 0, rows, rows); }, prefix + "code messages of no width");
+    refused([&] { b.sigmoid_gate_rows(o, p, q, r, p, q, 1, 4, rows, nullptr); }, prefix + "code messages without their rows");
+    refused([&] { b.sigmoid_gate_rows(o, past, q, r, p, q, 2, 4, rows, rows); }, outside("code messages"));
+    refused([&] { b.matmul_at_ids(o, p, q, 4, {}, 4, 8, r, 1, 2, 3, {}, 0); }, prefix + "invalid grouped row dot dimensions");
+    refused([&] { b.matmul_at_ids(o, past, q, 4, {}, 4, 8, r, 1, 2, 2, {}, 0); }, outside("grouped row dot"));
+    refused([&] { b.matmul_at_ids(o, p, q, 4, {}, 4, 8, r, 1, 2, 2, past, 8); }, outside("grouped row dot"));
+    refused([&] { b.chain_pick(o, p, q, 1, 2, 0); }, prefix + "a chain over no candidates");
+    refused([&] { b.chain_pick(o, past, q, 1, 2, 2); }, outside("chain pick"));
+
     // Runs that end before the call's rows are refused by the runs' own check on every backend.
     const auto runs_refused = [&](const std::function<void()>& call, const char* op) {
         try { call(); } catch (const std::runtime_error&) { ++calls; return; }

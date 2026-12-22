@@ -163,7 +163,9 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** `SinkTerms::host_ids` on the CPU, the GPU core and Vulkan, its use on generated rows, one row's group ids read from their table, `check_rows_alone` with both sources and the count of id writes in `arch-deepseek4`.
   With them a reply step's one small write inside a kernel run is the index lengths' after the embedding, so the branch leaves out the general path that sent small writes with the pass values.
 - **Measured:** `llmx-backend-vulkan-test --deepseek4` passes on an MI50 under RADV at 2514540f1, the same change on the offload tree.
-- **Left:** `arch-deepseek4` and `backend-rocm` on this head, and prompt and reply tok/s against the base.
+  `arch-deepseek4` passes on this head, and `backend-rocm` on one MI50.
+  On one MI50, DeepSeek-V4.1-Flash cut to 20 layers at int8, 744 prompt and 128 reply tokens, medians of 4 rounds on the offload tree: reply 33.07 to 33.22 tok/s (+0.5%), prompt 493.4 to 492.6 (-0.15%), same text; an earlier run gave the reply +0.9%.
+- **Left:** the landing gates.
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 

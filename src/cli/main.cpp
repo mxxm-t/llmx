@@ -1986,13 +1986,16 @@ server::Auth serve_auth(const server::Config& cfg) {
 
 // llmx serve: the multi-user server of docs/SERVER.md over one model.
 int cmd_serve(const std::string& model_path, const server::Config& cfg, const ExecOptions& exec, Drafts& drafts, const Images& images) {
-    const size_t listed = backend::device_specs(exec.device).size();
     // The flags' own refusals and a model path with nothing there, as the load would refuse it, come before the server listens, so a mistyped line fails at once.
-    exec_specs(exec);
+    const auto specs = exec_specs(exec);
     const server::Auth auth = serve_auth(cfg);
     if (!std::filesystem::exists(std::filesystem::u8path(model_path))) throw std::runtime_error("cannot open file: " + model_path);
     // The server listens before it loads, so /v1/health tells how its start goes (docs/SERVER.md, Startup).
     http::Listener listener(cfg.host, cfg.port);
+    server::Startup startup(std::filesystem::u8path(model_path).filename().u8string());
+    startup.begin("devices");
+    // Before the front's threads; a client that connects meanwhile waits in the listener's queue.
+    backend::open_runtimes(specs);
     cli::Console status(std::cerr, cli::terminal_columns(stderr));
     if (status) {
         status.title("serve");
@@ -2000,10 +2003,9 @@ int cmd_serve(const std::string& model_path, const server::Config& cfg, const Ex
         if (auth.open()) status.field("Warning", "No authentication. Any connected client may use the server.");
         else status.field("Authentication", "API key required");
     } else if (auth.open()) std::cerr << "server: no authentication: every client that reaches " << cfg.host << ":" << listener.port() << " may use it\n";
-    server::Startup startup(std::filesystem::u8path(model_path).filename().u8string());
     server::Front front(listener, startup, server::connection_limit(cfg), auth);
     try {
-        serve_loaded(model_path, cfg, exec, drafts, images, listed, front);
+        serve_loaded(model_path, cfg, exec, drafts, images, specs.size(), front);
     } catch (const std::exception& e) {
         startup.fail(e.what());
         throw;

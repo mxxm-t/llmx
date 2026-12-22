@@ -81,8 +81,19 @@ inline BackendPtr make_backend(const std::string& spec, bool diagnostics = false
 #endif
 }
 
+// Opens the runtimes of a device list whose first call must come before another thread maps memory; a caller that starts threads ahead of its backends calls it first (docs/ROCM.md, First call).
+inline void open_runtimes(const std::vector<std::string>& specs) {
+#if LLMX_HAS_BACKEND_ROCM
+    for (const auto& spec : specs)
+        if (canonical_device(spec).compare(0, 5, "rocm:") == 0) return open_rocm_runtime();
+#else
+    (void)specs;
+#endif
+}
+
 // The backends of a device list, in its order.
 inline std::vector<BackendPtr> make_backends(const std::vector<std::string>& specs, bool diagnostics = false) {
+    open_runtimes(specs);
     std::vector<BackendPtr> backends;
     for (const auto& spec : specs) backends.push_back(make_backend(spec, diagnostics));
     return backends;

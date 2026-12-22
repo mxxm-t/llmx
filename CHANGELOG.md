@@ -172,6 +172,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - A direct file read that the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
+- `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.
 - Vulkan keeps small stream gate values that could turn into zero on an MI50 ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - `--cpu-moe` loads with too little card memory for slots wait for it once, not up to three times ([MoE offload](docs/MOE-OFFLOAD.md#slots-by-default)).

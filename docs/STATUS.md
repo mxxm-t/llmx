@@ -167,6 +167,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   On one MI50, DeepSeek-V4.1-Flash cut to 20 layers at int8, 744 prompt and 128 reply tokens, medians of 4 rounds on the offload tree: reply 33.07 to 33.22 tok/s (+0.5%), prompt 493.4 to 492.6 (-0.15%), same text; an earlier run gave the reply +0.9%.
 - **Left:** the landing gates.
 
+### The first HIP call before the server's threads (2026-12-22, branch fix/hip-init-before-threads on main 6833d2f0f, issue 1603)
+
+- **Goal:** `serve` on a ROCm device never loses a mapping to the HSA library's double unmap during `hipInit` (docs/ROCM.md, First call).
+- **Done:** `backend::open_runtimes`, called by `make_backends` and by `serve` before its front starts a thread; the CTest `hip-first-call`, run by the hosted ROCm build.
+- **Measured:** with the two unmaps held 200 ms apart, two MI50s, 8 starts each: main ends with a segmentation fault in 8, this change serves in 8; without the held gap main serves in 8, so the held gap shows a mechanism that fits the crash of issue 1603, which was not reproduced on its own.
+- **Left:** the gates of the head that lands.
+- **Gotchas:** the library's own unmaps stay as they are; another program in the process that maps memory during `hipInit` would still be exposed.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

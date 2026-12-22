@@ -19,6 +19,9 @@ namespace backend {
 // With `diagnostics`, its kernels, copies and fills are timed for `Backend::kernel_times`.
 BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 
+// Opens the HIP runtime, once a process, without a device; RocmUnavailable where there is none.
+void open_rocm_runtime();
+
 // The kernels a ROCm backend launched since the last reading, by name, and how often: the witness of which build, tile or exact kernel ran.
 std::map<std::string, size_t> rocm_take_launches(Backend& backend);
 // The widest grid, in workgroups along x, of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on.

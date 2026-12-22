@@ -187,6 +187,7 @@ namespace backend {
 using RocmBackend = GpuBackend<HipApi>;
 
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
+void open_rocm_runtime() { (void)hip(); }
 
 std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
 std::map<std::string, unsigned> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }

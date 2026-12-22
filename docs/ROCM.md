@@ -320,6 +320,17 @@ The trait `Api::crossing_words`, false for HIP on Windows, holds that fact: on a
 A ROCm handoff on Windows orders its crossings by events instead (docs/src/backends-gpu.md, handoffs): a reader's stream waits for the sender's event after each send, and the sender's for each reader's event after each take; on the R9700 pair a stream wait for another device's event kept the reader's copy behind 256 MiB of the sender's work in 40 of 40 rounds and returned to the host in 0.005 ms at the median, where Linux's runtime held the calling thread until the event completed.
 One sequence over the R9700 pair, against host crossings in the same code layout, reads 512-token prompts 15% faster and decodes 1.9 to 4.1% faster after 512 and 4096 tokens, while 4096- and 16384-token prompts read 1.7 to 1.9% slower and decode after 16384 tokens is 0.6% slower, inside the run's noise (issue 1643); a server and a batched bench keep the host crossings.
 
+## First call
+
+The first HIP call of a process (`hipInit`, which `hip()` in `src/backends/rocm/rocm_runtime.hpp` makes as it opens the runtime) runs while the process has one thread.
+ROCm 7.2.1's HSA library unmaps each card's 4 KiB register page twice in that call: `hsaKmtReleaseSystemProperties` calls `munmap` on the page and then releases the same address again, which unmaps it a second time.
+A mapping another thread makes between the two, such as a new thread's stack, can get that address and lose a page, and the process then fails wherever it next touches it.
+With the two unmaps held 200 ms apart and a health client connecting between them, `serve` over two MI50s without the order below lost a page of a new thread's stack and ended with a segmentation fault in 8 of 8 starts, and with it served in 8 of 8 (2026-12-22, main 6833d2f0f and this change, Qwen3-0.6B IQ3_S).
+Without the held gap main served in 8 of 8 starts, which does not say how often the fault comes; it needs 8 MiB of free addresses around the page, which 6 of those 8 starts had at the second card.
+`backend::open_runtimes` (`src/backends/devices.hpp`) therefore opens the runtime for a device list that names a ROCm device: `make_backends` calls it before any backend starts a thread, and `serve` before the threads that answer health while it loads.
+A client that connects in that time waits in the listener's queue.
+The `hip-first-call` test holds the order for `serve`.
+
 ## Process exit
 
 A process that opened the HIP runtime ends from an `on_exit` hook that `hip()` in `src/backends/rocm/rocm_runtime.hpp` registers once `hipInit` succeeds: it flushes C stdio and calls `_exit` with the exit status, so HIP's own teardown never runs and the kernel reclaims the device.

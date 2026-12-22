@@ -7,6 +7,7 @@
 #include <atomic>
 #include <numeric>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <thread>
 
@@ -578,6 +579,7 @@ struct FlashDrafts final : infer::spec::Proposer {
     infer::spec::Embedded embedded;
     bool batched = false;
     size_t begun = 0;   // chains begun for the head stage's thread
+    std::function<void(const Ask*, size_t)> queued;   // called on the scheduler's thread with the asks of a chain just begun
     explicit FlashDrafts(infer::Model& model) : embedded(model) {}
     void draft(infer::Sequence* seq, const std::vector<uint32_t>& history, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
         embedded.draft(seq, history, k, out);
@@ -589,7 +591,9 @@ struct FlashDrafts final : infer::spec::Proposer {
     std::unique_ptr<infer::Model::Chain> begin_all(Ask* asks, size_t n) override {
         batched = batched || n > 1;
         ++begun;
-        return embedded.begin_all(asks, n);
+        auto chain = embedded.begin_all(asks, n);
+        if (chain && queued) queued(asks, n);
+        return chain;
     }
     bool on_head() const override { return embedded.on_head(); }
 };
@@ -1132,22 +1136,23 @@ void chain_cases(ChainCase which) {
     auto loaded = load(true);
     FlashDrafts proposer(*loaded->model);
     server::Scheduler sched(*loaded->model, *loaded->tok, reqs.size(), 64, 3, false, 0, &proposer, kDraftMax, false, {});
+    if (which == ChainCase::failed) armed->store(true);
+    std::vector<std::shared_ptr<server::Request>> handles;
+    for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
+    // The third chain that drafts for the first request cancels it, on the scheduler's thread with that chain queued, so its reply cannot end first.
+    size_t chained = 0;
+    if (which == ChainCase::cancelled)
+        proposer.queued = [&](const FlashDrafts::Ask* asks, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                const auto& h = asks[i].history;
+                if (h.size() > reqs[0].prompt.size() && std::equal(reqs[0].prompt.begin(), reqs[0].prompt.end(), h.begin()) && ++chained == 3) handles[0]->cancel();
+            }
+        };
     std::thread runner([&] { sched.run(); });
     std::vector<Reply> got(reqs.size());
     std::vector<std::string> ends(reqs.size());
     server::Scheduler::Stats stats;
     try {
-        std::vector<std::shared_ptr<server::Request>> handles;
-        for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
-        // A test thread that wakes late, as on a busy machine.
-        if (which != ChainCase::paused) std::this_thread::sleep_for(std::chrono::seconds(2));
-        if (which == ChainCase::failed) armed->store(true);
-        if (which == ChainCase::cancelled) {
-            server::Request::Token t;
-            for (size_t n = 0; n < 20; ++n) require(handles[0]->next(t, server::Request::Clock::now() + std::chrono::seconds(120)) == server::Request::Next::id, what + ": the first request gave no token");
-            std::this_thread::sleep_for(std::chrono::seconds(2));
-            handles[0]->cancel();
-        }
         for (size_t i = 0; i < handles.size(); ++i) {
             got[i] = collect(*handles[i]);
             ends[i] = handles[i]->finish();
@@ -1164,6 +1169,7 @@ void chain_cases(ChainCase which) {
     for (size_t i = 0; i < reqs.size(); ++i) {
         if (which == ChainCase::cancelled && i == 0) {
             require(ends[i] == "cancel", what + ": the cancelled request ended " + ends[i]);
+            require(chained >= 3, what + ": fewer than 3 chains drafted for it");
             continue;
         }
         require(ends[i] == "length", what + ": request " + std::to_string(i) + " ended " + ends[i]);

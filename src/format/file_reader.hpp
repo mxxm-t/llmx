@@ -163,6 +163,8 @@ public:
 
     // Waits, of 1, 2, 4 and so on to 512 ms, for resources a read of one granule still lacks before it fails.
     static constexpr int kResourceWaits = 10;
+    // Direct reads in a row that end inside their first granule, before the end of the file, that a read takes before it gives what it has.
+    static constexpr int kShortReads = 4;
     // Test hook: called before each system read with its offset and length; a nonzero return is taken as that read's system error and nothing is read.
     std::function<unsigned long(uint64_t offset, size_t bytes)> fault;
     // Test hook: the most bytes a system read of `bytes` at `offset` gives, as one the system cut short.
@@ -174,13 +176,16 @@ public:
         if (direct_ && (offset % granule_ || bytes % granule_ || (uintptr_t)dst % core::page_size()))
             throw std::logic_error("direct read of " + path_ + " not on its alignment");
         size_t done = 0;
-        while (done < bytes) {
+        for (int stuck = 0; done < bytes;) {
             size_t n = read_some(offset + done, (uint8_t*)dst + done, bytes - done);
             if (gives) n = std::min(n, gives(offset + done, bytes - done));
             if (!n) break;
             done += n;
-            // A direct read comes back short only at the end of the file, and the next would not be aligned.
-            if (direct_ && done % granule_) break;
+            stuck = n < granule_ ? stuck + 1 : 0;
+            if (!direct_ || done % granule_ == 0) continue;
+            // A direct read can be cut short inside a granule before the end of the file too (docs/src/format-file_reader.md), so the next starts again on that granule; a file that lost its end since it was opened stops there.
+            if (offset + done >= size_ || stuck == kShortReads) break;
+            done = done / granule_ * granule_;
         }
         return done;
     }

@@ -365,6 +365,7 @@ These exist only with `LLMX_HAS_BACKEND_ROCM=ON`:
 
 - `llmx-rocm`, the backend library, and `llmx-rocm-kernels`, the step that compiles the HIP kernels.
 - `llmx-rocm-runtime-test`, the CTest `rocm-runtime`, and `llmx-backend-rocm-test`, the CTests `backend-rocm`, `backend-rocm-sixteen`, `backend-rocm-queues`, `backend-rocm-ring`, `backend-rocm-scratch` and `backend-rocm-order`, each reported as skipped without a HIP runtime or a device.
+- `llmx-fake-hip`, on Linux, the runtime library without a device that the CTest `hip-first-call` gives `llmx serve`.
 - A `-rocm` CTest beside several CPU tests, which runs that test on the first ROCm device.
 - The CTests `rocm-isa` and, when the list has gfx906, `rocm-isa-loops`, which read the built code objects without a device.
 

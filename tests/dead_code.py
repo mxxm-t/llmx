@@ -335,7 +335,8 @@ class Declarations:
                 bare = texts[skip_template(texts, 0):]
                 while bare and bare[0] == "typedef":
                     bare = bare[1:]
-                if "namespace" in texts or (texts and texts[0] == "extern"):
+                # A linkage block opens a scope; a function defined under `extern "C"` on its own line has a parameter list and does not.
+                if "namespace" in texts or (texts and texts[0] == "extern" and "(" not in texts):
                     stack.append(("namespace", name))
                     head = []
                 elif bare[:1] and bare[0] in ("class", "struct", "union") and "(" not in bare and "=" not in texts:

@@ -1,0 +1,19 @@
+{
+ "cand": "fresh-tool.llmx",
+ "ref": "s0.fresh-tool.logits.npy",
+ "positions": 512,
+ "nll_targets": 511,
+ "top1_classes": {
+  "exact": 484,
+  "accepted-tie": 4,
+  "miss": 24
+ },
+ "top1_misses": 24,
+ "top5_short": 175,
+ "nll_diff_rms": 0.46664130152968497,
+ "nll_diff_abs_mean": 0.011473340723372668,
+ "nll_diff_mean": 0.011473340723372668,
+ "max_abs_err_on_cand_top20": 44.33155059814453,
+ "max_abs_cand_logit": 208.04750061035156,
+ "cand_finite": true
+}

@@ -1,0 +1,19 @@
+{
+ "cand": "llmx 0.3.0 top-20 logits, fresh-tool",
+ "ref": "reference seed 0 logits, fresh-tool",
+ "positions": 512,
+ "nll_targets": 511,
+ "top1_classes": {
+  "exact": 470,
+  "miss": 38,
+  "accepted-tie": 4
+ },
+ "top1_misses": 38,
+ "top5_short": 197,
+ "nll_diff_rms": 0.5141551029320233,
+ "nll_diff_abs_mean": 0.0415995871451425,
+ "nll_diff_mean": 0.0415995871451425,
+ "max_abs_err_on_cand_top20": 38.92645263671875,
+ "max_abs_cand_logit": 207.80821228027344,
+ "cand_finite": true
+}

@@ -368,6 +368,60 @@ The rounded arm's spread differs by a factor of ten between inputs, from RMS 0.0
 The largest values, 9 misses on `hubble`, RMS(e) 0.7400 and absolute mean(e) 0.0872 on `retina`, leave 50%, 48% and 42% of the limits as headroom.
 The same build at `--dtype f32` with F32 caches, matrix paths `f32` on both devices, keeps every top-1 of the canonical arm on 13 inputs with NLL errors of at most 3.2e-4, and leaves it on three: `text` (7 of 121 top-1, RMS(e) 0.488, largest error 2.06 from the first scored row), `coffee` (1 of 112, RMS(e) 0.182, from row 184) and `table` (none, RMS(e) 0.024); the HF arms make no indexer cut on any input; the three differ from HF at F32 router near-ties, and with llmx's picks followed there (docs/ASSETS.md, File-exact Qwen4Exp HF companion) the f32 build keeps every top-1 on them with NLL errors of at most 6.4e-4.
 
+### Released files whose reference parts from itself (decided 2026-12-15)
+
+A released file leaves the exact rule (top-1 exact or an accepted tie within 0.1, top-5 5 of 5) for a budget taken from its reference's own noise only when both of these are recorded first:
+1. The reference fails the exact rule against itself when every embedding value moves by one F32 ulp.
+2. The candidate passes the layered check of its architecture (for DeepSeek-V4.1, docs/DEEPSEEK4.md section 5 item 3, Part A), so the gap is shown to be the model's and not the engine's.
+
+Dense files and MoE files whose reference is stable keep the exact rule, and a failing candidate is never the reason to leave it.
+
+**Method.** One reference is named before the run, and the candidate is scored against it alone, never against the nearest of several.
+Its calibration is the same reference with every embedding value moved by one F32 ulp in a seeded random direction, 8 seeds, on every prompt of the gate.
+Five statistics are taken per prompt: top-1 misses under `hf_depth_top1` at its 0.1 margin, positions short of top-5 5 of 5 under `top5_overlap` at its 0.1 margin, the RMS and the absolute mean of e, the candidate's NLL less the reference's over every target, and the largest logit error over the candidate's top 20.
+Each limit is 2 x the largest value over the 8 seeds, per prompt and statistic, with no floor, frozen with the hashes of its inputs before the candidate reads a fresh prompt; a later run needs a named code change.
+Finite values and the record of every position, both reference ids and its gap stay as they are, and the |logit| check takes the per-prompt form below.
+
+**Scope.** The limits hold for one file SHA-256 and one reference revision, F32 on the CPU.
+A device path or another dtype takes a calibration of its own under the rules above (operation-matched reference, path witness), and `FILE_EXACT_BOUNDS`, the tiny bounds and the 0.1 margins do not change.
+
+**DeepSeek-V4.1-Flash-1214.** The reference fails the exact rule against itself: with one-ulp embedding changes it misses 10 and 8 tool positions above 0.1 (largest margin 2.02), and that failure of the 0.1 rule stays on record.
+Its six prompts are in [the record](benchmarks/deepseek41-1214-gate-20261215/prompts.json), and the limits were frozen on 2026-12-16 before llmx read a fresh prompt, in [limits.json](benchmarks/deepseek41-1214-gate-20261215/limits.json) (SHA-256 3e80e930...) with every seed's values and the 54 logit files' hashes:
+
+| Prompt | Positions | Top-1 misses | Short of top-5 | NLL diff RMS | NLL diff abs mean | Largest error |
+|---|---:|---:|---:|---:|---:|---:|
+| fresh-raw (gate) | 512 | 22 | 128 | 0.2568 | 0.01773 | 7.59 |
+| fresh-tool (gate) | 512 | 70 | 380 | 1.1554 | 0.07693 | 71.50 |
+| tool | 344 | 20 | 162 | 0.6842 | 0.08731 | 9.78 |
+| control-text | 27 | 2 | 6 | 0.4413 | 0.09780 | 3.88 |
+| chat | 14 | 0 | 2 | 0.0722 | 0.00874 | 3.22 |
+| raw | 6 | 0 | 0 | 0.00058 | 0.00015 | 0.017 |
+
+The reference's own logits reach 208.3 on fresh-tool (6 rows above 100, the first at row 377) and stay below 67 on the other prompts, so it fails the plausibility check |logit| <= 100 there itself: on fresh-tool llmx's largest |logit| is reported beside the reference's and that check does not decide; on the other prompts it holds as written, and finite values decide everywhere.
+That reading was confirmed for this run on 2026-12-16; the check was not dropped, and the condition that switches it off uses the reference's logits alone.
+
+**Scored 2026-12-16, llmx 0.3.0 on the CPU in F32, once on the two fresh prompts:**
+
+| Prompt | Top-1 misses | Short of top-5 | NLL diff RMS | NLL diff abs mean | Largest error | Largest headroom used |
+|---|---:|---:|---:|---:|---:|---:|
+| fresh-raw | 12 of 22 | 53 of 128 | 0.1290 of 0.2568 | 0.00173 of 0.01773 | 2.24 of 7.59 | 0.55 |
+| fresh-tool | 38 of 70 | 197 of 380 | 0.5142 of 1.1554 | 0.0416 of 0.0769 | 38.93 of 71.50 | 0.54 |
+
+All values are finite; the largest |logit| is 45.9 on fresh-raw and 207.8 on fresh-tool, where llmx is above 100 on the same 6 rows as the reference and on no other ([the rows](benchmarks/deepseek41-1214-gate-20261215/fresh-tool-logits-above-100.json), each with both values).
+Part B passes; the file is still not qualified, because Part A fails (docs/DEEPSEEK4.md section 5.1).
+
+**The |logit| check from 2026-12-16 on.** Per prompt, the limit on the candidate's largest |logit| is 100 where the reference's own largest |logit| is at most 100, and 2 x the reference's own largest |logit| where it is above 100, frozen with the other limits from the reference alone before the candidate is scored.
+The run above was scored under the earlier wording; under the new form fresh-tool would read 207.8 against 416.7, which is information only and not a passed limit.
+
+**Scored 2026-12-22, llmx main 56dedb985 on the CPU in F32**, after the fixes of issues 1495, 1518 and 1572, under the same frozen limits ([fresh-raw](benchmarks/deepseek41-1214-gate-20261222/partB-fresh-raw.score.json), [fresh-tool](benchmarks/deepseek41-1214-gate-20261222/partB-fresh-tool.score.json)):
+
+| Prompt | Top-1 misses | Short of top-5 | NLL diff RMS | NLL diff abs mean | Largest error | Largest logit |
+|---|---:|---:|---:|---:|---:|---:|
+| fresh-raw | 12 of 22 | 63 of 128 | 0.1421 of 0.2568 | 0.00321 of 0.01773 | 1.75 of 7.59 | 44.8 of 100 |
+| fresh-tool | 24 of 70 | 175 of 380 | 0.4666 of 1.1554 | 0.01147 of 0.07693 | 44.33 of 71.50 | 208.1 of 416.7 |
+
+All values are finite and Part B passes, using at most 0.62 of a limit; the file is still not qualified, for four rows of Part A (docs/DEEPSEEK4.md section 5.1).
+
 ## 5. The dtype flag
 
 `--dtype auto|f16|bf16|f32|int8` on every model command and `serve`, `auto` by default. Synthetic `bench` without a model refuses the flag.

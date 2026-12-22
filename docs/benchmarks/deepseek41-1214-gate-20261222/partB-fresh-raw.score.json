@@ -1,0 +1,19 @@
+{
+ "cand": "fresh-raw.llmx",
+ "ref": "s0.fresh-raw.logits.npy",
+ "positions": 512,
+ "nll_targets": 511,
+ "top1_classes": {
+  "exact": 492,
+  "miss": 12,
+  "accepted-tie": 8
+ },
+ "top1_misses": 12,
+ "top5_short": 63,
+ "nll_diff_rms": 0.14213669962837605,
+ "nll_diff_abs_mean": 0.0032080603056595896,
+ "nll_diff_mean": -0.0032080603056595896,
+ "max_abs_err_on_cand_top20": 1.7519569396972656,
+ "max_abs_cand_logit": 44.83554458618164,
+ "cand_finite": true
+}

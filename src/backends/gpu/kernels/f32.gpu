@@ -3499,6 +3499,7 @@ __device__ inline void attention_rel_tile_group(const float* Q, float* O, const 
                 row_scatter<7, 2 * RQ>(p, b2);
 #pragma unroll
                 for (int r = 0; r < RQ; ++r) bat[bt][r] = p[r];
+                sums_apart();
             }
         };
         if (bias) qk(std::true_type{});

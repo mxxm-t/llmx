@@ -880,7 +880,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).
 - **Done:** F1 to F12 landed; their blocks are the records headed Kernel plan in [STATUS-2026-12](STATUS-2026-12.md), F10 step 4 was decided as no row (issue 1343), and F11 is the plan's description in that page.
-- **Left:** issue 1329, the spill of the relative prompt tiles on gfx942 (PR 2194); issue 1148, an exact `llmx_attention_gated_shared256`, whose line in `tests/data/known_findings.txt` goes with it.
+- **Left:** issue 1148, an exact `llmx_attention_gated_shared256`, whose line in `tests/data/known_findings.txt` goes with it. The relative prompt tiles no longer spill on gfx90a, gfx942 and gfx950 (issue 1329), read in the compiled code; their speed there is not timed, since the test pool has no such card.
 - **Gotchas:** a build of the generic body at another block count is the op's own blocking and no row; a row is chosen from what is constant for the loaded model on the device, never from what ran before.
 
 ### Scoped correctness coverage and remaining HF work

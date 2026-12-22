@@ -209,6 +209,12 @@ __device__ __forceinline__ float dot2_f16(unsigned a, unsigned b, float s) {
 
 // No instruction is scheduled across this point.
 __device__ __forceinline__ void schedule_barrier() { __builtin_amdgcn_sched_barrier(0); }
+// The end of a group of f32 sums on gfx90a and later gfx9, where the compiler otherwise pairs sums of different groups in packed instructions and holds both groups' values; no instruction, and nothing elsewhere.
+__device__ __forceinline__ void sums_apart() {
+#if defined(__GFX9__) && !defined(__gfx906__) && !defined(__gfx908__)
+    asm volatile("" ::: "memory");
+#endif
+}
 // A pause of the wave in a spin wait, about 64 clocks.
 __device__ __forceinline__ void spin_pause() { __builtin_amdgcn_s_sleep(1); }
 // Two values the compiler keeps in scalar registers from here on, by an empty asm that ties them to the s constraint.
@@ -644,6 +650,7 @@ LLMX_PTX_STORE(atomic_store_relaxed_system, "st.relaxed.sys")
 LLMX_PTX_STORE(atomic_store_release_system, "st.release.sys")
 #undef LLMX_PTX_LOAD
 #undef LLMX_PTX_STORE
+__device__ __forceinline__ void sums_apart() {}
 __device__ __forceinline__ void fence_acquire_device() { asm volatile("fence.acq_rel.gpu;" ::: "memory"); }
 __device__ __forceinline__ void fence_acquire_system() { asm volatile("fence.acq_rel.sys;" ::: "memory"); }
 __device__ __forceinline__ void fence_release_system() { fence_acquire_system(); }

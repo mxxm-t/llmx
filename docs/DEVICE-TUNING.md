@@ -4065,6 +4065,43 @@ Reading and writing the output in 16-byte words at each fold and at the final di
 The inexact arms bound the rest: not reading the output saves 5% at 16384 and folding once at the end 9.2%, so most of what remains is the fold itself and the rescales after each block restarts at -inf, which the order of operations fixes and the frozen bound forbids changing (the pre-988 order fails `backend-rocm` inkling2 at 374.76 ulps, bound 256).
 Rebased on PR 1317 (e48719a8b), where both tiles build this body, the change reads Inkling-2-Mini's 16384-token prompt 0.83% faster on two MI50s at tensor width 2 (1716.6 against 1702.4 tok/s, control -0.05%, 6 rotated rounds) and its 512-token prompt 0.34% faster (1664.2 against 1658.6, control +0.04%), every round of the change above every round of the base and the control; an earlier round on main 72669f0f1 gave +0.65% and +0.24% (docs/STATUS-2026-12.md, Exact recovery of PR 988's rel-tile fold cost).
 
+## The relative prompt tiles' spills on gfx90a and later (2026-12-22, fix/rel-tile-spills on main 6833d2f0f, issue 1329)
+
+On the 64-lane targets after gfx908 both builds of `attention_rel_tile_group` filled 256 VGPRs and most of them spilled, where gfx906 holds them at 128 without a spill.
+These targets have packed f32 instructions, which add or multiply two pairs of values at once.
+The compiler paired sums of different key batches for them, so it held more than one batch's values and moved them into adjacent registers.
+`sums_apart` (`kernels/port.h`), an empty barrier the compiler moves no memory access across, ends each batch of four keys.
+On gfx942 the one-head build's 16-key step then has 155 fewer instructions, mostly register moves, with the same LDS and global loads (125 and 36 in the whole kernel) and more packed products (464 against 398).
+The order of every sum stays, so the bits do.
+
+Read from the compiled code (ROCm 7.2.1): VGPRs / spilled VGPRs / scratch bytes / instructions.
+
+| target | kernel | main | change |
+|---|---|---:|---:|
+| gfx906 | `llmx_attention_rel_tile` | 128 / 0 / 0 / 2827 | 128 / 0 / 0 / 2827 |
+| gfx906 | `llmx_attention_rel_tile_g3` | 127 / 0 / 0 / 2889 | 127 / 0 / 0 / 2889 |
+| gfx908 | `llmx_attention_rel_tile` | 127 / 0 / 0 / 2831 | 127 / 0 / 0 / 2831 |
+| gfx908 | `llmx_attention_rel_tile_g3` | 127 / 0 / 0 / 2889 | 127 / 0 / 0 / 2889 |
+| gfx90a | `llmx_attention_rel_tile` | 256 / 2 / 12 / 2751 | 218 / 0 / 0 / 2433 |
+| gfx90a | `llmx_attention_rel_tile_g3` | 256 / 1 / 8 / 2812 | 216 / 0 / 0 / 2497 |
+| gfx942 | `llmx_attention_rel_tile` | 256 / 4 / 20 / 2682 | 218 / 0 / 0 / 2359 |
+| gfx942 | `llmx_attention_rel_tile_g3` | 256 / 2 / 12 / 2736 | 216 / 0 / 0 / 2416 |
+| gfx950 | `llmx_attention_rel_tile` | 256 / 2 / 12 / 2673 | 218 / 0 / 0 / 2359 |
+| gfx950 | `llmx_attention_rel_tile_g3` | 256 / 0 / 0 / 2727 | 216 / 0 / 0 / 2416 |
+
+A bound of 64 to 240 registers in place of two waves did not help on gfx90a, gfx942 or gfx950: from 128 up nothing changed, since the compiler doubles the number there, and 64 to 124 gave 7 to 163 spilled registers on gfx90a and gfx942.
+A barrier halfway through the value loop, or after every four keys there, left the spills on gfx942 and gfx90a.
+Nothing here is timed: the test pool has no card of these targets, so the gain in tokens a second is unknown.
+gfx906 and gfx908 keep their code.
+
+Read again on 3341f79bf4 (2026-12-27), the same four figures, main to change; every other kernel keeps its instructions on all 13 targets.
+
+| target | `llmx_attention_rel_tile` | `llmx_attention_rel_tile_g3` |
+|---|---|---|
+| gfx90a | 256 / 2 / 12 / 2783 to 210 / 0 / 0 / 2449 | 256 / 1 / 8 / 2848 to 206 / 0 / 0 / 2518 |
+| gfx942 | 256 / 4 / 20 / 2716 to 210 / 0 / 0 / 2390 | 256 / 2 / 12 / 2775 to 206 / 0 / 0 / 2452 |
+| gfx950 | 256 / 2 / 12 / 2708 to 210 / 0 / 0 / 2390 | 256 / 0 / 0 / 2767 to 206 / 0 / 0 / 2452 |
+
 ## Vulkan's fused routed step against its unfused twin (2026-12-16, kplan/vulkan-step at 12529f0b7 on 441af4713)
 
 Qwen3.6-35B-A3B Q4_K_M on one MI50 under RADV, 3 rounds rotated over main, the change and the change under `--kernels generic`, medians in tok/s, measured.

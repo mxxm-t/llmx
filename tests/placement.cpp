@@ -4940,12 +4940,13 @@ void slots_without_a_size() {
         size_t memory_kept(size_t) const override { return 0; }
     };
     bool whole_only = false;
-    const auto planned = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache) {
+    const auto planned = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache, std::shared_ptr<CacheDevice>* first = nullptr) {
         std::vector<backend::BackendPtr> on;
         infer::PlacementRequest request;
         for (size_t d = 0; d < devices; ++d) {
             auto device = std::make_shared<CacheDevice>();
             device->room = room, device->copying = true, device->caches = caches, device->shared = shared, device->whole = whole_only;
+            if (first && !d) *first = device;
             device->set_threads(1);
             on.push_back(device);
             request.names.push_back("d" + std::to_string(d));
@@ -5000,6 +5001,11 @@ void slots_without_a_size() {
     require(place(1, half, true, false, -1, 0).expert_slots.empty(), "a device of whole caches only took a partial cache by default");
     const std::string part = why(1, half, true, false, -1, 0);
     require(part.find(", no device slots: d0 takes whole expert caches only") != std::string::npos, ("a partial fit passed over did not say why: " + part).c_str());
+    // The plan with slots and the one that takes its place wait once between them for two devices' memory to settle (issue 2187).
+    std::shared_ptr<CacheDevice> read;
+    const infer::Placement passed = planned(2, least / 2 + L * E * expert / 8, true, false, -1, 0, &read).placement;
+    require(passed.expert_slots.empty(), "a partial fit over two devices of whole caches only was taken by default");
+    require(read->reads >= infer::kSettleQuiet && read->reads < 2 * infer::kSettleQuiet, ("a load that planned twice read a device's free memory " + std::to_string(read->reads) + " times").c_str());
     require(held(place(1, roomy, true, false, -1, 0)) == L * E, "a device of whole caches only took no whole cache by default");
     require(held(place(1, half, true, false, -1, L * E * expert / 2)) > 0, "a named partial cache was refused on a device of whole caches only");
     ++checked;

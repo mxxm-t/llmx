@@ -3875,18 +3875,19 @@ public:
         if (terms.tail_rows && !terms.tail.buffer) throw std::runtime_error(Api::prefix + "sparse attention tail rows without their buffer");
         if (terms.gate_form != GateForm::identity && !terms.gate.buffer) throw std::runtime_error(Api::prefix + "sparse attention gate form without its gate");
         if (size_add(kv_rows, tail_rows) >= UINT32_MAX) throw std::runtime_error(Api::prefix + "sparse attention names more rows than U32 ids hold");
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, qn}, {q, qn}, {kv, kvn}, {ids, idn}, {sink, heads}}) floats(s, count);
+        for (const auto& [s, count] : {std::pair<CSlice, size_t>{out, qn}, {q, qn}, {kv, kvn}, {sink, heads}}) floats(s, count);
+        if (!terms.host_ids) floats(ids, idn);
         if (en) floats(entry_ids, en);
         if (bn) floats(terms.place_bias, bn);
         if (gn) floats(terms.gate, gn);
         if (tn) floats(terms.tail, tn);
-        if (overlaps(out, qn, q, qn) || overlaps(out, qn, kv, kvn) || overlaps(out, qn, ids, idn) || overlaps(out, qn, sink, heads) || (en && overlaps(out, qn, entry_ids, en)) ||
+        if (overlaps(out, qn, q, qn) || overlaps(out, qn, kv, kvn) || (!terms.host_ids && overlaps(out, qn, ids, idn)) || overlaps(out, qn, sink, heads) || (en && overlaps(out, qn, entry_ids, en)) ||
             (bn && overlaps(out, qn, terms.place_bias, bn)) || (gn && overlaps(out, qn, terms.gate, gn)) || (tn && overlaps(out, qn, terms.tail, tn)))
             throw std::runtime_error(Api::prefix + "sparse attention output must be disjoint from its inputs");
         const PooledTable t = n_views ? pooled_table(layer, views, n_views, rows, ew, "sparse attention", false) : PooledTable{};
         float* o = f32(out);
         const float *qp = f32(q), *kp = f32(kv), *sk = f32(sink);
-        const unsigned* ip = (const unsigned*)f32(ids);
+        const unsigned* ip = terms.host_ids ? (const unsigned*)pass_arg(terms.host_ids, idn * sizeof(uint32_t)) : (const unsigned*)f32(ids);
         const unsigned* ep = en ? (const unsigned*)f32(entry_ids) : nullptr;
         const float* aux = t.aux;
         const unsigned* tab = t.rows;

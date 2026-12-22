@@ -933,9 +933,12 @@ size_t check_rows_alone(Pair& p) {
                  [&](size_t n, size_t r, bool dev) {
                      backend::Backend& b = dev ? p.dev : static_cast<backend::Backend&>(p.cpu);
                      const backend::KVView v = view(dev, length + r, n);
+                     // A row alone and every other odd count give their ids from the host, so both sources are held to the same bits at several rows.
+                     backend::Backend::SinkTerms terms{};
+                     if (n % 2) terms.host_ids = ids.data() + r * c.k;
                      b.sparse_attention_sink(at(dev ? o.vs() : o.cs(), r * q), at(dev ? qi.vs() : qi.cs(), r * q), dev ? kv.vs() : kv.cs(), at(dev ? ii.vs() : ii.cs(), r * c.k),
                                              dev ? si.vs() : si.cs(), n, c.heads, c.dim, kv_rows, c.k, scale, 0, with_views ? &v : nullptr, with_views ? 1 : 0,
-                                             with_views ? at(dev ? ei.vs() : ei.cs(), r * c.entry_k) : backend::CSlice{}, with_views ? c.entry_k : 0, c.kv_format, c.entry_format);
+                                             with_views ? at(dev ? ei.vs() : ei.cs(), r * c.entry_k) : backend::CSlice{}, with_views ? c.entry_k : 0, c.kv_format, c.entry_format, terms);
                  });
     }
     return values;

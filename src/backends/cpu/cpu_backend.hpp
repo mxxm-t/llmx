@@ -2252,21 +2252,21 @@ public:
         validate_float_slice(out_s, qn);
         validate_float_slice(q_s, qn);
         validate_float_slice(kv_s, kvn);
-        validate_float_slice(ids_s, idn);
+        if (!terms.host_ids) validate_float_slice(ids_s, idn);
         validate_float_slice(sink_s, heads);
         if (en) validate_float_slice(entry_ids_s, en);
         if (bn) validate_float_slice(terms.place_bias, bn);
         if (gn) validate_float_slice(terms.gate, gn);
         if (tn) validate_float_slice(terms.tail, tn);
         const CSlice out_c = out_s;
-        if (overlaps(out_c, qn, q_s, qn) || overlaps(out_c, qn, kv_s, kvn) || overlaps(out_c, qn, ids_s, idn) || overlaps(out_c, qn, sink_s, heads) ||
+        if (overlaps(out_c, qn, q_s, qn) || overlaps(out_c, qn, kv_s, kvn) || (!terms.host_ids && overlaps(out_c, qn, ids_s, idn)) || overlaps(out_c, qn, sink_s, heads) ||
             (en && overlaps(out_c, qn, entry_ids_s, en)) || (bn && overlaps(out_c, qn, terms.place_bias, bn)) || (gn && overlaps(out_c, qn, terms.gate, gn)) ||
             (tn && overlaps(out_c, qn, terms.tail, tn)))
             throw std::runtime_error("backend: sparse attention output must be disjoint from its inputs");
         const float* place_bias = bn ? at(terms.place_bias) : nullptr;
         const float* gate = gn ? at(terms.gate) : nullptr;
         const float* tail = tn ? at(terms.tail) : nullptr;
-        const float* ids = at(ids_s);
+        const float* ids = terms.host_ids ? reinterpret_cast<const float*>(terms.host_ids) : at(ids_s);
         for (size_t i = 0; i < idn; ++i) {
             const uint32_t id = u32_at(ids, i);
             if (id != UINT32_MAX && id >= kv_rows + tail_rows) throw std::runtime_error("backend: sparse attention id past its kv rows");

@@ -556,21 +556,20 @@ inline void VulkanBackend::sparse_attention_sink(Slice out, CSlice q, CSlice kv,
     const size_t tail_rows = terms.tail.buffer ? terms.tail_rows : 0, tn = size_mul(tail_rows, dim);
     // A kept tail row's first word carries the top bit (shaders/sparse_softmax.comp), so with a tail both sources stay below 2^31 words.
     if (tn && (kvn >> 31 || tn >> 31 || kv_rows + tail_rows > UINT32_MAX)) throw std::runtime_error("vulkan: sparse attention tail past 31-bit word offsets");
-    if (floats_from(out) < qn || floats_from(q) < qn || floats_from(kv) < kvn || floats_from(ids) < idn || floats_from(sink) < heads || (en && floats_from(entry_ids) < en) ||
+    if (floats_from(out) < qn || floats_from(q) < qn || floats_from(kv) < kvn || (!terms.host_ids && floats_from(ids) < idn) || floats_from(sink) < heads || (en && floats_from(entry_ids) < en) ||
         (bn && floats_from(terms.place_bias) < bn) || (gn && floats_from(terms.gate) < gn) || (tn && floats_from(terms.tail) < tn))
         throw std::runtime_error("vulkan: sparse attention operand outside its allocation");
-    if (overlaps(CSlice(out), qn, q, qn) || overlaps(CSlice(out), qn, kv, kvn) || overlaps(CSlice(out), qn, ids, idn) || overlaps(CSlice(out), qn, sink, heads) ||
+    if (overlaps(CSlice(out), qn, q, qn) || overlaps(CSlice(out), qn, kv, kvn) || (!terms.host_ids && overlaps(CSlice(out), qn, ids, idn)) || overlaps(CSlice(out), qn, sink, heads) ||
         (en && overlaps(CSlice(out), qn, entry_ids, en)) || (bn && overlaps(CSlice(out), qn, terms.place_bias, bn)) || (gn && overlaps(CSlice(out), qn, terms.gate, gn)) ||
         (tn && overlaps(CSlice(out), qn, terms.tail, tn)))
         throw std::runtime_error("vulkan: sparse attention output must be disjoint from its inputs");
     PooledPlane pooled;
     const uint32_t none = 0;
-    VkDescriptorBufferInfo aux = bind(kv), tab = args(&none, sizeof(none));
+    VkDescriptorBufferInfo aux = bind(kv);
     if (n_views) {
         pooled = pooled_plane(layer, views, n_views, ew, false, "sparse attention");
         if (pooled.table.rows != rows) throw std::runtime_error("vulkan: sparse attention views do not cover its rows");
         aux = pooled.aux;
-        tab = args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t));
     }
     // The scratch holds a chunk of rows of at most 32 MiB: p by kept row and head, the denominators, the kept rows' first words and their two counts (shaders/sparse_softmax.comp).
     const size_t named = size_add(k, entry_k), row_words = size_add(size_add(size_mul(named, heads), heads), size_add(named, 2));
@@ -587,7 +586,10 @@ inline void VulkanBackend::sparse_attention_sink(Slice out, CSlice q, CSlice kv,
                        first_row, den_at, kept_at, counts_at, tail_rows, biased; }
             pc{u32(rows), u32(heads), u32(dim), u32(k), u32(entry_k), scale, n_views ? en ? 1u : 2u : 0u, pooled.tokens, pooled.plane.bt, pooled.plane.block_floats,
                pooled.plane.rows_floats, pooled.width, u32(kv_rows), uint32_t(kv_format), uint32_t(entry_format), u32(kw), u32(first), u32(den_at), u32(kept_at), u32(counts_at), u32(tail_rows), bn ? 1u : 0u};
-        dispatch(K_SPARSE_SOFTMAX, {sc, bind(q), bind(kv), bind(ids), bind(sink), aux, tab, en ? bind(entry_ids) : bind(ids), tn ? bind(terms.tail) : bind(kv),
+        // Each chunk's dispatch takes its own copy of the host's words, as args asks.
+        const VkDescriptorBufferInfo tab = n_views ? args(pooled.table.words.data(), pooled.table.words.size() * sizeof(uint32_t)) : args(&none, sizeof(none)),
+                                     named_ids = terms.host_ids ? args(terms.host_ids, idn * sizeof(uint32_t)) : bind(ids);
+        dispatch(K_SPARSE_SOFTMAX, {sc, bind(q), bind(kv), named_ids, bind(sink), aux, tab, en ? bind(entry_ids) : named_ids, tn ? bind(terms.tail) : bind(kv),
                                     bn ? bind(terms.place_bias) : bind(sink)}, &pc, sizeof(pc), u32(size_mul(n, heads)));
         const struct { uint32_t heads, dim, named, kv_format, entry_format, first_row, den_at, kept_at, counts_at, gated, tailed; }
             cc{u32(heads), u32(dim), u32(named), uint32_t(kv_format), uint32_t(entry_format), u32(first), u32(den_at), u32(kept_at), u32(counts_at), gn ? terms.gate_form == GateForm::tanh ? 2u : 1u : 0u, tn ? 1u : 0u};

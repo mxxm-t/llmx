@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
 - Mistral 5 runs on tensor groups and stages of groups, its MTP drafter included ([NEMOCHONK](docs/NEMOCHONK.md#10-tensor-split)).

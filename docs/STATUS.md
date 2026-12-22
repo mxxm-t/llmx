@@ -157,6 +157,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** its CTest, `docs` and `dead-code` on Linux, then the wave's gates.
 - **Gotchas:** the tree with shared pools has the same rule in fix/fault-empties-pool.
 
+### A DeepSeek reply's window ids from the host (2026-12-22, branch steptime10/host-ids on main 6833d2f0f)
+
+- **Goal:** a reply step writes no window ids into the arena, 40 small uploads a token that each split a run of kernels, and copies no output group ids.
+- **Done:** `SinkTerms::host_ids` on the CPU, the GPU core and Vulkan, its use on generated rows, one row's group ids read from their table, `check_rows_alone` with both sources and the count of id writes in `arch-deepseek4`.
+  With them a reply step's one small write inside a kernel run is the index lengths' after the embedding, so the branch leaves out the general path that sent small writes with the pass values.
+- **Measured:** `llmx-backend-vulkan-test --deepseek4` passes on an MI50 under RADV at 2514540f1, the same change on the offload tree.
+- **Left:** `arch-deepseek4` and `backend-rocm` on this head, and prompt and reply tok/s against the base.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

@@ -1869,6 +1869,7 @@ public:
         CSlice place_bias, gate, tail;
         size_t tail_rows;
         GateForm gate_form;
+        const uint32_t* host_ids;   // the ids in host memory, read during the call in place of the `ids` slice, for the few rows of a reply step
     };
     virtual void sparse_attention_sink(Slice /*out*/, CSlice /*q*/, CSlice /*kv*/, CSlice /*ids*/, CSlice /*sink*/, size_t /*rows*/, size_t /*heads*/,
                                        size_t /*dim*/, size_t /*kv_rows*/, size_t /*k*/, float /*scale*/, size_t /*layer*/, const KVView* /*views*/,

@@ -1570,6 +1570,14 @@ void slices(const std::string& path) {
 
 // The reference's prefill-then-decode runs at 128 and 129 on the writer's file: the prefix read as one prompt pass, then every later id as a decode step, all 200 rows held to the golden's logits within 2e-5.
 void prefill_then_decode(const std::string& path) {
+    // Counts the host writes of one row's window ids.
+    struct Writes : backend::CpuBackend {
+        size_t row = 0, ids = 0;
+        void write(backend::Buffer& dst, size_t off, const void* src, size_t bytes) override {
+            ids += bytes == row;
+            CpuBackend::write(dst, off, src, bytes);
+        }
+    };
     gguf::GGUFModel file = gguf::read_gguf(path);
     gguf::map_payload(file);
     const infer::ModelWeights w = infer::gguf_weights(file);
@@ -1579,7 +1587,9 @@ void prefill_then_decode(const std::string& path) {
     const auto& want = field(golden.root, "logits").asArray();
     require(want.size() == sequence.size(), "the golden's logits hold a row a position");
     for (size_t length : {size_t(128), size_t(129)}) {
-        auto cpu = backend::make_cpu_backend();
+        auto cpu = std::make_shared<Writes>();
+        const auto counted = cpu;
+        counted->row = size_t(config_of(file).window) * sizeof(uint32_t);
         cpu->set_threads(1);
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
@@ -1587,11 +1597,13 @@ void prefill_then_decode(const std::string& path) {
         model.set_ubatch(int(length));
         std::vector<float> got;
         model.score(std::vector<uint32_t>(sequence.begin(), sequence.begin() + std::ptrdiff_t(length)), [&](size_t, const float* row) { got.insert(got.end(), row, row + V); });
+        counted->ids = 0;
         for (size_t p = length; p < sequence.size(); ++p) {
             const float* row = model.step(&sequence[p], 1);
             got.insert(got.end(), row, row + V);
         }
         require(got.size() == sequence.size() * V, "a row a position");
+        require(!counted->ids, "a reply step's window ids go with the attention call, not as " + std::to_string(counted->ids) + " writes into the arena");
         double most = 0;
         for (size_t p = 0; p < sequence.size(); ++p) {
             const auto& row = want[p].asArray();

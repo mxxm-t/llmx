@@ -615,7 +615,8 @@ private:
             }
         }
         if (!at.paired) move_rings(s, r, at.ring, at.alone);
-        s.b.write(*s.arena, s.offsets[window_ids], s.indices, backend::size_mul(rows, reads) * sizeof(uint32_t));
+        // Where every row is a generated row the ids go with the call, so no layer waits for a write of its own; a prompt's go to the arena.
+        if (!generated) s.b.write(*s.arena, s.offsets[window_ids], s.indices, backend::size_mul(rows, reads) * sizeof(uint32_t));
         const Picked picked = at.paired ? Picked{at.k, at.k > 0} : squeezed ? compressed(s, cos, sin) : Picked{};
         const bool entries = at.paired ? picked.listed : squeezed;
         backend::Backend::SinkTerms terms{};
@@ -625,6 +626,7 @@ private:
         const auto attend_rows = [&](size_t first, size_t end) {
             if (first == end) return;
             const backend::Slice out = s.slot(attn), qs = s.slot(query), ids = s.slot(window_ids);
+            if (generated) terms.host_ids = s.indices + first * reads;
             const backend::CSlice listed = at.paired ? at.picks : backend::CSlice(s.slot(index_picks));
             s.b.sparse_attention_sink({out.buffer, out.offset + first * HD}, {qs.buffer, qs.offset + first * HD}, {r.kv, 0}, {ids.buffer, ids.offset + first * reads},
                                       w[attn_sinks].slice(), end - first, H, D, kv_rows, reads, scale, s.kv_layer, entries ? run.data() : nullptr,
@@ -657,9 +659,13 @@ private:
         }
         if (at.apart) block_read(s, *at.apart, rows * reads, H, D, scale);
         s.b.norm_rope_partial(s.slot(attn), s.slot(attn), rows, HD, D, H, D, rd, {}, c.rms_eps, cos, sin, s.pos, back);
-        std::fill(s.indices, s.indices + rows, 0u);
-        s.b.gather_rows(s.slot(group_ids), {s.tables[groups].get(), 0}, G, s.indices, rows);
-        s.b.matmul_grouped(backend::Projection(w[attn_output_a].operand(), s.slot(grouped), size_t(c.out_rank)), s.slot(attn), HD / G, rows, G, s.slot(group_ids),
+        // One row reads the table's ids 0 to G - 1 where they stand; more rows read a copy each.
+        const backend::CSlice first_ids{s.tables[groups].get(), 0};
+        if (rows > 1) {
+            std::fill(s.indices, s.indices + rows, 0u);
+            s.b.gather_rows(s.slot(group_ids), first_ids, G, s.indices, rows);
+        }
+        s.b.matmul_grouped(backend::Projection(w[attn_output_a].operand(), s.slot(grouped), size_t(c.out_rank)), s.slot(attn), HD / G, rows, G, rows > 1 ? backend::CSlice(s.slot(group_ids)) : first_ids,
                            s.runs, s.dtype, *s.scratch);
         s.b.matmul(w[attn_output_b].operand(), s.slot(grouped), s.width > 1 ? s.partial : s.slot(block_out), w[attn_output_b].nin, w[attn_output_b].nout, rows, s.runs,
                    s.dtype);

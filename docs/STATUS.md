@@ -140,34 +140,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### Expert waves that may land at their retire (2026-12-21, branch fix/expert-wave-land on main c5994ac26)
-
-- **Goal:** the rule Part A's DMA pulls need before any copy leaves the compute stream: a wave recorded before a round's products takes slots of experts those products still read, so its copies must not reach the slots at its retire, a finding of the design review.
-- **Done:** `ExpertRing::run` gives each wave `land`, false only for a round's first wave after the first and the first wave after a held round; the GPU core and Vulkan read none yet, their pulls stay on the compute stream. placement's `expert_schedule` holds the rule over its 4000 random steps (failing first on the base).
-- **Left:** CPU CTest `placement` and the build on every compiler; Part A reads `land` when its `Backend::land` design passes the design review and the cross review.
-- **Gotchas:** the products read the slots on the compute stream behind the wave kernel, so only a copy beside that stream is at risk; decode's one-row steps have one round and are not affected.
-
-### The R9700's f16 prompt attention tile in 64-lane waves on ROCm (2026-12-21, branch perf/r9700-attention-tile-wave64 on perf/r9700-attention-tile-h 718160c5b)
-
-- **Goal:** the R9700's prompt attention at depth nearer Vulkan's, whose tile the AMD driver builds in 64-lane waves: `llmx_attention_tile_h` built in 64-lane waves on gfx12 with the same bits.
-- **Done:** microbenchmark on card 0300 (attnx, Qwen3-8B's shape, 2048 rows after 14336, exact bits): the 64-row tile of the base 34790 us a call, the same source in 64-lane waves 31347 (-9.9%); at 512 rows after 7530, 4775 to 4387 (-8.1%); nulls on 32-lane waves recorded ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  The 64-lane module `wave64.hipfb` (`kernels/wave64.gpu`, gfx12 targets alone, home `wave64` falling back to the f32 module), the tile's source moved to `kernels/f32_attention_tile.h`, and `rocm-isa`'s wave64 checks, which fail on the base.
-  - **Compiled code (a Linux build of every default target on the build host):** against the base only `llmx_attention_tile_h` on gfx1200 and gfx1201 changes, out of the f32 module and into the 64-lane one, 3457 instructions at 239 VGPRs to 3270 at 247 with no scratch or spill; the other 27 module and target pairs change no kernel. `gpu-core`, `rocm-isa` and `rocm-isa-loops` pass at the change; the test commit's `rocm-isa` fails on the base only because the base builds no `wave64.hipfb`; `tests/data/rocm_rows.tsv` takes the tile's gfx1201 size from the change's build.
-  - **Model (card 0300, 3 rotated rounds, 128 greedy tokens, f16):** Qwen3-8B Q8_0 at 16080 tokens 1669.5 tok/s against the base's 1596.5 (+4.6%), the layout control's 1591.5 (+4.9%) and main 86fa2a738's 1536.5 (+8.7%); 1963 tokens +0.6% and Qwen3.6-35B-A3B Q4_K_M at 16323 tokens level; greedy ids equal in all 36 runs ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  - **Device tests (card 0700, the change's build):** backend-rocm's tiles and the whole backend-rocm pass.
-- **Left:** the landing gates at the stacked head; the paired keys follow in the next block.
-- **Gotchas:** gfx11 and gfx10 keep the 32-lane build, unmeasured in 64-lane waves.
-
-### The R9700's 64-lane prompt attention tile takes its keys in pairs (2026-12-21, branch perf/r9700-attention-tile-pairs on perf/r9700-attention-tile-wave64 96a4feed6)
-
-- **Goal:** the 64-lane `llmx_attention_tile_h` on gfx12 faster with the same bits: the dots of keys t ^ lane and (t + 4) ^ lane summed together, the butterfly's sums in its order.
-- **Done:** `PAIRS` in `attention_tile`, true in `kernels/wave64.gpu` alone; kernel run on card 0300 30362 us against 31347 at 2048 rows after 14336 (-3.1%) ([DEVICE-TUNING](DEVICE-TUNING.md)).
-  - **Compiled code (a Linux build of every default target on the build host):** against the base only `llmx_attention_tile_h` in `wave64.hipfb` on gfx1200 and gfx1201 changes, 3270 instructions at 247 VGPRs to 3265 at 239, the same 576 `v_fma_mix_f32`, no scratch or spill; `rocm-isa` and `rocm-isa-loops` pass and `tests/data/rocm_rows.tsv` takes the tile's gfx1201 size. No failing test: the bits are the base's, which backend-rocm's tiles hold.
-  - **Model (card 0300, 3 rotated rounds, 128 greedy tokens, f16):** Qwen3-8B Q8_0 at 16080 tokens 1713.9 tok/s against the base's 1670.4 (+2.6%), the layout control's 1662.0 (+3.1%; control -0.5% against the base) and main 86fa2a738's 1538.2 (+11.4%); 1963 tokens +0.5% and Qwen3.6-35B-A3B Q4_K_M at 16323 tokens level; greedy ids equal in all 36 runs.
-  - **Device tests (card 0700, the change's build):** backend-rocm's tiles and the whole backend-rocm pass.
-- **Left:** the landing gates at the stacked head, after PR 2049.
-- **Gotchas:** on 32-lane waves the pairs gave under 1% at depth, so the f32 module keeps the butterfly over eight dots.
-
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

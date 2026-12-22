@@ -79,6 +79,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- DeepSeek-V4.1's DSpark drafter runs the output head only for the drafts asked for, so short drafts take less time ([DeepSeek-V4.1](docs/DEEPSEEK4.md)).
 - DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).

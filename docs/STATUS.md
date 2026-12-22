@@ -541,6 +541,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
 
+### DSpark's head over the drafts asked for (2026-12-25, branch draftahead6/head-rows on perf/draft-price-fastest)
+
+- **Goal:** a DSpark draft of DeepSeek-V4.1-Flash costs what the drafts asked for cost: the output head ran over all 5 rows of the block at every `--draft-max`.
+- **Done:** the head, its gather and the Markov picks run over the longest chain's rows a sequence; the block's stages run whole as before, and the other drafters' code is unchanged.
+  `dspark_head` (`llmx-arch-deepseek4-test --dspark`, run by the suite's `deepseek4` component; CTest alone does not reach it) drafts at every pair of chain lengths, one sequence and two together, and holds the head's rows and the drafts to the whole block's.
+  It fails on the old code (`chains of 1 and 0 drafts run the head over 5 rows`) and passes on the new one, 16782 checks.
+- **Left:** the time of a draft (12.5 ms measured before, about 7 ms calculated), the text and tok/s of generate and of 1 and 4 served requests on MI50s, one DFlash or MTP drafter for no slowdown, review and landing.
+- **Gotchas:** a batch runs the head over its longest chain for every sequence.
+  A chain now takes longer the deeper it is: one request's price holds a chain's time for each depth, while several requests' holds one time for a block at the depths taken lately (`PassCost::block`).
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

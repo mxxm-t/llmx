@@ -184,7 +184,7 @@ inline void DeepSeek41::draft_rows(const DraftRowsStep& s) const {
 inline void DeepSeek41::draft(const DraftStep& s) const {
     const Config& c = cfg_;
     if (c.dfly2) return dfly2_draft(s);
-    const size_t E = size_t(c.n_embd), H = size_t(c.hc_count), R = s.rows, B = s.ids, n = backend::size_mul(R, B), sums = 2 * size_t(c.n_nextn);
+    const size_t E = size_t(c.n_embd), H = size_t(c.hc_count), R = s.rows, B = s.ids, U = s.drafts ? std::min(s.drafts, B) : B, n = backend::size_mul(R, B), sums = 2 * size_t(c.n_nextn);
     if (s.stride != R || (s.phase >= 0 && size_t(s.phase) >= sums + B)) throw std::logic_error("inference: a DSpark draft is one call over its sequences");
     if (!s.indices || s.indices_size < backend::size_mul(n, H)) throw std::runtime_error("inference: the DSpark draft's index scratch is too small");
     const auto runs = [&](size_t part) { return s.phase < 0 || size_t(s.phase) == part; };
@@ -218,11 +218,12 @@ inline void DeepSeek41::draft(const DraftStep& s) const {
     const size_t V = out.nout;
     if (runs(sums)) {
         s.b.hc_collapse_norm(rows, x.x, s.slot(pre_ffn), s.w[draft_role(c, draft_norm)].slice(), n, H, E, c.rms_eps);
-        for (size_t i = 0; i < n; ++i) s.indices[i] = uint32_t(i % R * B + i / R);
-        s.b.gather_rows(s.slot(block_out), rows, E, s.indices, n);
-        s.b.matmul_logits(out.operand(), s.slot(block_out), s.logits, E, V, n, x.runs, s.dtype);
+        const backend::RowRun head{R * U, 1};
+        for (size_t i = 0; i < head.end; ++i) s.indices[i] = uint32_t(i % R * B + i / R);
+        s.b.gather_rows(s.slot(block_out), rows, E, s.indices, head.end);
+        s.b.matmul_logits(out.operand(), s.slot(block_out), s.logits, E, V, head.end, {&head, 1}, s.dtype);
     }
-    for (size_t j = 0; j < (s.drafts ? std::min(s.drafts, B) : B); ++j) {
+    for (size_t j = 0; j < U; ++j) {
         if (!runs(sums + j)) continue;
         const backend::CSlice ids = j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id;
         const backend::Slice logits{s.logits.buffer, s.logits.offset + j * R * V};

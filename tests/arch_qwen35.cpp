@@ -2936,7 +2936,7 @@ void token_history_overlapping_passes() {
     for (infer::Sequence* s : {&lone, &lx, &ly, &lz}) t.alone->reset(*s);
 }
 
-// A rerun split over two devices whose parts run in the call that hands them over, the first one failing: the retract throws its error, and the history's end waits for no part that was never handed over (issue 1312).
+// A rerun split over two devices whose first part fails, in the call that hands it over or, `refused`, before it runs: the retract throws its error, and the history's end waits for no part that never ran (issues 1312 and 2227).
 struct FailingConv : backend::CpuBackend {
     bool fail = false;
     void causal_conv_silu(backend::Slice y, backend::CSlice x, backend::CSlice w, size_t layer, const backend::StateView* views, size_t n_views) override {
@@ -2945,7 +2945,16 @@ struct FailingConv : backend::CpuBackend {
     }
 };
 
-void failed_split_rerun() {
+// A wait for a part that never ran would never end, so the wait itself is the failure.
+void no_part_waits(infer::Model& m) {
+    m.on_stage_wait([](bool begins) {
+        if (!begins) return;
+        std::fprintf(stderr, "FAIL: a failed hand-over: the history waits for a part that never ran\n");
+        std::_Exit(1);
+    });
+}
+
+void failed_split_rerun(bool refused) {
     const gguf::GGUFModel g = tiny();
     const infer::ModelWeights w = infer::gguf_weights(g);
     infer::ModelOptions o;
@@ -2969,23 +2978,82 @@ void failed_split_rerun() {
     ve.extent = 1;
     m.forward(ctx, &ve, 1);
     first->fail = true;
+    no_part_waits(m);
+    const std::string want = refused ? "the hand-over fails" : "the convolution fails";
     size_t parts = 0;
     std::string error;
     try {
-        m.retract(s, 5, [&](infer::Model::StageItem it) { ++parts; it.run(); });
+        m.retract(s, 5, [&](infer::Model::StageItem it) {
+            ++parts;
+            if (refused) throw std::runtime_error(want);
+            it.run();
+        });
     } catch (const std::exception& e) {
         error = e.what();
     }
-    require(parts == 1 && error == "the convolution fails", "a split rerun that fails: " + std::to_string(parts) + " parts were handed over and it threw \"" + error + "\"");
-    // A wait for the second part would never end, so the wait itself is the failure.
-    m.on_stage_wait([](bool begins) {
-        if (!begins) return;
-        std::fprintf(stderr, "FAIL: a split rerun that fails: the history's end waits for a part that was never handed over\n");
-        std::_Exit(1);
-    });
+    require(parts == 1 && error == want, "a split rerun that fails: " + std::to_string(parts) + " parts were handed over and it threw \"" + error + "\"");
     m.reset(s);
     first->fail = false;
     m.forward(ctx, &pe, 1);
+}
+
+// A copy to host memory, its allocation alone and its restore, each with a part refused before it runs: each throws and waits for no part, the refused copy gives back every slab it counted, and the same call then works.
+void refused_host_parts() {
+    const gguf::GGUFModel g = tiny();
+    const infer::ModelWeights w = infer::gguf_weights(g);
+    infer::ModelOptions o;
+    o.state_slots = 4;
+    o.checkpoint_slots = 2;
+    o.kv_tokens = 256;
+    infer::Placement place;
+    place.mixer_device = place.ffn_device = {0, 1, 1, 1};
+    place.embed_device = 0;
+    place.output_device = 1;
+    infer::Model m(w, {backend::make_cpu_backend(), backend::make_cpu_backend()}, place, o);
+    infer::ExecContext ctx;
+    infer::Sequence s = m.make_sequence();
+    const uint32_t prompt[3] = {1, 2, 3};
+    const infer::BatchEntry pe{&s, prompt, 3, true};
+    m.forward(ctx, &pe, 1);
+    require(m.keep(s), "a refused restore: the live state was not kept");
+    no_part_waits(m);
+    const infer::Model::Defer refuse = [](infer::Model::StageItem) { throw std::runtime_error("the hand-over fails"); };
+    const infer::Model::Defer run = [](infer::Model::StageItem it) { it.run(); };
+    const auto refused = [&](const char* what, const std::function<void()>& call) {
+        std::string error;
+        try {
+            call();
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        require(error == "the hand-over fails", std::string("a refused ") + what + " threw \"" + error + "\"");
+    };
+    infer::HostHistory h;
+    refused("copy", [&] { m.save_host(s, 3, h, std::numeric_limits<size_t>::max(), true, refuse); });
+    require(m.host_allocated() == 0, "a refused copy left " + std::to_string(m.host_allocated()) + " bytes of host memory counted");
+    refused("allocation", [&] { m.take_host(3, h, std::numeric_limits<size_t>::max(), true, 0, true, refuse); });
+    require(m.host_allocated() == 0, "a refused allocation left " + std::to_string(m.host_allocated()) + " bytes of host memory counted");
+    // The server's idle growth keeps its parts and runs them later on this thread, so a refused one leaves the wait to the caller.
+    std::vector<infer::Model::StageItem> later;
+    std::vector<size_t> fresh;
+    m.alloc_host(3, h, std::numeric_limits<size_t>::max(), true, 0, true, &fresh, &run);
+    refused("growth", [&] {
+        m.grow_slabs(h, fresh, [&](infer::Model::StageItem it) {
+            if (!later.empty()) refuse(it);
+            later.push_back(std::move(it));
+        });
+    });
+    require(!m.host_settle(h, false), "a growth whose first part has yet to run is settled");
+    later[0].run();
+    require(m.host_settle(h, false), "a growth whose first part has run waits for the refused one");
+    m.release_host(h);
+    require(m.host_allocated() == fresh[0] * infer::Model::host_slab_bytes(), "a refused growth left " + std::to_string(m.host_allocated()) + " bytes of host memory counted");
+    m.save_host(s, 3, h, std::numeric_limits<size_t>::max(), true, run);
+    refused("restore", [&] { m.restore_host(h, refuse); });
+    infer::Sequence again = m.restore_host(h, run);
+    require(again.length() == 3, "a host copy whose restore was refused did not restore again");
+    m.reset(again);
+    m.reset(s);
 }
 
 // Both history layers read the kept history's last IDs after a checkpoint restored, by a fork and by a retract to it, and after a partial accept of a verify.
@@ -3070,7 +3138,9 @@ int main(int argc, char** argv) {
             host_restore_submit_failure();
             fork_submit_failure();
             split_restore_into();
-            failed_split_rerun();
+            failed_split_rerun(false);
+            failed_split_rerun(true);
+            refused_host_parts();
             host_state_fork();
             per_layer_tail_history(false);
             per_layer_tail_history(true);

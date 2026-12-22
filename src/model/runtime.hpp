@@ -1974,7 +1974,12 @@ public:
         if (!defer) return alloc_host(length, out, limit, blocks, first, state);
         std::vector<size_t> fresh;
         alloc_host(length, out, limit, blocks, first, state, &fresh, &defer);
-        grow_slabs(out, fresh, defer);
+        try {
+            grow_slabs(out, fresh, defer);
+        } catch (...) {
+            release_host(out);
+            throw;
+        }
         wait_host(out);
         if (!out.error.empty()) {
             const std::string error = out.error;

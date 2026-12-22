@@ -466,7 +466,10 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
     }
     p->left = items.size();
     h.pending = p;
-    for (StageItem& it : items) defer(std::move(it));
+    hand_over(std::move(items), defer, [&](size_t unsent) {
+        std::lock_guard<std::mutex> lk(p->m);
+        p->left -= unsent;
+    });
 }
 
 // A copy whose parts are pending made whole once they have run: their fresh slabs joined to its own and their tickets and error taken, true; false where `wait` is not given and a part has yet to run.
@@ -531,7 +534,12 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
                 ids[i].assign(b, b + backend::blocks_for(length, st->block_tokens()));
             }
         }
-        copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside);
+        try {
+            copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside);
+        } catch (...) {
+            release_host(h);
+            throw;
+        }
         for (const Sequence::Media& m : carried(s, length)) h.media.push_back(m.run);
         out = std::move(h);
         return;
@@ -584,7 +592,12 @@ inline void Model::save_host_blocks(Sequence& s, size_t first, size_t length, Ho
                 ids[i].assign(b + first / st->block_tokens(), b + length / st->block_tokens());
             }
         }
-        copy_out(h, fresh, std::move(ids), {}, 0, 0, false, defer);
+        try {
+            copy_out(h, fresh, std::move(ids), {}, 0, 0, false, defer);
+        } catch (...) {
+            release_host(h);
+            throw;
+        }
         out = std::move(h);
         return;
     }
@@ -687,14 +700,20 @@ inline void Model::read_tail(const HostHistory& h, size_t slot) {
     }
 }
 
-// Hands each part to `defer`, which runs it at once where its stage has no thread; a part that throws there has reported itself, and `drop` takes how many come after it, never handed over, so nothing waits for them.
+// Hands each part to `defer`, which runs it at once where its stage has no thread; a part that began has reported itself, and `drop` takes how many never began once a hand-over throws, so nothing waits for them.
 template <class Drop>
 void Model::hand_over(std::vector<StageItem> parts, const Defer& defer, const Drop& drop) {
     size_t sent = 0;
+    std::shared_ptr<std::atomic<bool>> began;
     try {
-        for (; sent < parts.size(); ++sent) defer(std::move(parts[sent]));
+        for (; sent < parts.size(); ++sent) {
+            began.reset();
+            began = std::make_shared<std::atomic<bool>>(false);
+            parts[sent].run = [began, run = std::move(parts[sent].run)] { *began = true; run(); };
+            defer(std::move(parts[sent]));
+        }
     } catch (...) {
-        drop(parts.size() - sent - 1);
+        drop(parts.size() - sent - (began && *began ? 1 : 0));
         throw;
     }
 }

@@ -428,6 +428,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
 
+### gfx12 matrix tiles store sixteen bytes at a time (2026-12-22, branch perf/r9700-mat-tile-stores on main 4d7289166)
+
+- **Goal:** faster prompts on the R9700 from whole-line output stores in the three matrix tiles, with the same bits and no slower reply.
+- **Done:** `mat_store` in `kernels/int16_q4k_tiles.h` writes a thread's eight outputs of a row through `quad_store`; `backend-rocm mat` passes on one R9700 under Windows, bits equal to `--kernels generic`; Qwen3-8B Q8_0 prompts read 1.1 to 3.2% faster and Q4_K_M ones 0.5 to 1.2%, replies level (docs/DEVICE-TUNING.md, gfx12 matrix tiles: sixteen-byte stores); `rocm-isa` holds the stores.
+- **Checks:** at 22603fd60, whose code this commit keeps, gpu-core, `rocm-isa` on every ROCm target, `docs` and `dead-code` pass; against main only the three tiles' instructions differ, on gfx1200 and gfx1201, with no spill or scratch.
+- **Left:** the landing stack's gates.
+- **Gotchas:** no hosted runner has a gfx12 card, so `mat` is run by hand.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

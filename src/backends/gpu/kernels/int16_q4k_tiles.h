@@ -96,6 +96,40 @@ LLMX_KROWS(llmx_q4_kt_rows8_8, rq::Q4_K, 8, signed char, 4, K4T8Lane)
 LLMX_KROWS(llmx_q4_kt_rows8_16, rq::Q4_K, 16, signed char, 4, K4T8Lane)
 #endif
 #if defined(__gfx1200__) || defined(__gfx1201__)
+// A matrix tile thread's sums val(i, j, v) out, eight adjacent outputs v from oo + 16 * i at each row row(j): four at a time where quad_store takes them, else one by one.
+// quad_store decides from the call alone, so a thread stores all its sums one way.
+template <bool ROUTED, int NI, int NJ, typename Row, typename Val>
+__device__ __forceinline__ void mat_store(const TileCall& c, unsigned pi, unsigned long long nout, unsigned long long nrows, unsigned long long oo, const unsigned* ent, Row row, Val val) {
+    bool quads = true;
+#pragma unroll
+    for (int i = 0; i < NI; ++i)
+#pragma unroll
+        for (int v = 0; v < 8; v += 4)
+            quads = quads && quad_store<ROUTED, NJ>(c, pi, nout, nrows, oo + 16 * i + v, ent, row, [&](int j) { return make_float4(val(i, j, v), val(i, j, v + 1), val(i, j, v + 2), val(i, j, v + 3)); });
+    if (quads) return;
+    unsigned long long before = 0;
+    for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
+#pragma unroll
+    for (int j = 0; j < NJ; ++j) {
+        const unsigned long long b = row(j);
+        if (b >= nrows) continue;
+#pragma unroll
+        for (int i = 0; i < NI; ++i)
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const unsigned long long o = oo + 16 * i + v;
+                if (o >= nout) continue;
+                if constexpr (ROUTED) {
+                    c.y[pi][ent[b] * nout + o] = val(i, j, v);
+                } else if (c.parts > 1) {
+                    c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + b * nout + o] = val(i, j, v);
+                } else {
+                    float* y = c.y[pi] + b * nout + o;
+                    *y = c.add ? *y + val(i, j, v) : val(i, j, v);
+                }
+            }
+    }
+}
 // Q4_K's 16-bit prompt tile on the matrix unit, llmx_q4_k_tile16's grid and bits: a wave takes 16 outputs by 32 rows, the twin's values as a signed high and an unsigned low byte plane, so each sub-block's integer sum is exact.
 // A lane is a row and a register half an output, so the twin's scale and sum are a lane's own and the weights' scale and min come from the wave's shared memory, which its first 16 lanes write.
 template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
@@ -179,26 +213,8 @@ template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const Tile
             }
         }
     }
-    unsigned long long before = 0;
-    for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
-#pragma unroll
-    for (int g = 0; g < G; ++g) {
-        const unsigned long long bb = b0 + 32 * (wave / 4) + 16 * g + col;
-#pragma unroll
-        for (int v = 0; v < 8; ++v) {
-            const unsigned long long oo = o0 + v + 8 * half;
-            if (oo >= nout || bb >= nrows) continue;
-            const float sum = __int_as_float(acc[g][v]);
-            if constexpr (ROUTED) {
-                c.y[pi][ent[bb] * nout + oo] = k_out<rq::Q4_K>(sum, c.f[pi]);
-            } else if (c.parts > 1) {
-                c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = sum;
-            } else {
-                float* y = c.y[pi] + bb * nout + oo;
-                *y = c.add ? *y + sum : sum;
-            }
-        }
-    }
+    mat_store<ROUTED, 1, G>(c, pi, nout, nrows, o0 + 8 * half, ent, [&](int g) { return b0 + 32 * (wave / 4) + 16 * g + col; },
+        [&](int, int g, int v) { return ROUTED ? k_out<rq::Q4_K>(__int_as_float(acc[g][v]), c.f[pi]) : __int_as_float(acc[g][v]); });
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q4k_mat<false, 2>(c, q, dx, TileGroups{}); }
 // The routed build: a block row is a group of up to 64 entries of one expert, a lane's row its entry's twin row, and a wave with no entry past its first 16 runs one row group.
@@ -325,25 +341,7 @@ __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const 
             }
         }
     }
-    unsigned long long before = 0;
-    for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
-#pragma unroll
-    for (int i = 0; i < 2; ++i)
-#pragma unroll
-        for (int j = 0; j < 2; ++j) {
-            const unsigned long long bb = b0 + rn + 16 * j + col;
-#pragma unroll
-            for (int v = 0; v < 8; ++v) {
-                const unsigned long long oo = ob + om + 16 * i + v + 8 * half;
-                if (oo >= nout || bb >= nrows) continue;
-                if (c.parts > 1) {
-                    c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = acc[i][j][v];
-                } else {
-                    float* y = c.y[pi] + bb * nout + oo;
-                    *y = c.add ? *y + acc[i][j][v] : acc[i][j][v];
-                }
-            }
-        }
+    mat_store<false, 2, 2>(c, pi, nout, nrows, ob + om + 8 * half, nullptr, [&](int j) { return b0 + rn + 16 * j + col; }, [&](int i, int j, int v) { return acc[i][j][v]; });
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_mat(c, q, dx); }
 #endif

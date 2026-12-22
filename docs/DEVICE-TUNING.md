@@ -3638,6 +3638,28 @@ The 64 greedy tokens of each cell are equal in all three builds.
 **What is left of a pass** (`bench --p 16080 --n 4 --profile` and `--p 2048`, this change in a diagnostic build that times every op of a reading in place of the first 4096, so all 11555 dispatches of the 16080-token pass are timed; one run each, read): at 16080 tokens `llmx_attention_tile_h` takes 6624 ms (63%) of 10461 ms of device time and `llmx_q8_0_tile16_mat` 3592 ms (34%), against a wall time of 10.54 s; at 2048 tokens the tile takes 478 ms (76%) of 627 and attention 116 ms (19%).
 Vulkan's matrix tile and its reduction took about 3.99 s of the 16080-token pass and its attention about 4.18 s (scaled from a profile of the first 5683 tokens), so on this card ROCm's deficit at depth is now attention, and at 2048 tokens the matrix tile.
 
+## gfx12 matrix tiles: sixteen-byte stores (2026-12-22, perf/r9700-mat-tile-stores)
+
+`llmx_q8_0_tile16_mat`, `llmx_q4_k_tile16_mat` and `llmx_q4_k_routed_tile16_mat` wrote a thread's eight adjacent outputs of a row as eight 4-byte stores.
+They now share `mat_store`, which writes them as two 16-byte stores through `quad_store`, the helper of the routed tiles and of gfx906's dense ones, and keeps the scalar stores for calls whose outputs are no multiple of four or not 16-byte aligned.
+The values and their order are unchanged, so the bits are the generic tiles'.
+
+**Model** (one R9700 under Windows, card 0300 as `rocm:2`, f16 cache, `generate --temp 0 --ignore-eos --ubatch 2048`, a 128-token reply, 5 alternating rounds against main 4d7289166; the box's connection lost some runs, so a cell holds 3 to 5 rounds an arm; median tok/s, prompt / reply).
+
+| Model | Prompt tokens | main | 16-byte stores | prompt change |
+|---|---|---|---|---|
+| Qwen3-8B Q8_0 | 506 | 3711.8 / 68.0 | 3830.0 / 67.9 | +3.2% |
+| Qwen3-8B Q8_0 | 1963 | 3425.5 / 64.5 | 3483.6 / 63.6 | +1.7% |
+| Qwen3-8B Q8_0 | 16080 | 1828.1 / 52.3 | 1848.7 / 52.1 | +1.1% |
+| Qwen3-8B Q4_K_M | 506 | 1985.8 / 107.3 | 2001.8 / 106.9 | +0.8% |
+| Qwen3-8B Q4_K_M | 1963 | 1826.9 / 99.8 | 1848.3 / 99.4 | +1.2% |
+| Qwen3-8B Q4_K_M | 16080 | 1239.4 / 71.9 | 1245.4 / 72.0 | +0.5% |
+
+The reply runs no tile, and its medians on Q8_0 read 0.1 to 1.4% lower than main's in that run, so a second run took 512-token replies over 8 alternating rounds with main in each round twice.
+Replies are level there: 67.3 tok/s against main's 66.9 and 67.2 after 506 tokens, and 64.5 against 64.2 and 64.5 after 1963, and in pairs against either main the median change is -0.19 to +0.68%, where main against itself gives -0.32 to +0.06%.
+Prompts read 3525.0 against 3487.5 and 3471.1 tok/s and 3323.7 against 3281.1 and 3269.1, +1.3 to +1.8% in pairs.
+The greedy ids of every cell equal main's.
+
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 
 Every figure here is measured on one MI50 with the kernel of the stream split above at Qwen4-35B-A3B's shape (Q8_0, low rank 256), in a harness that launches the mix alone, 30 rounds of 40 launches, with the outputs' bits equal to the base over 40 sets in every arm.

@@ -152,6 +152,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - ROCm on an R9700 reads Q4_K mixture-of-experts prompts 53 to 60% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Q8_0 prompts 55 to 144% faster, on the card's matrix unit ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Qwen3-8B Q8_0 prompts a further 3 to 8% faster ([device tuning](docs/DEVICE-TUNING.md)).
+- ROCm on an R9700 reads Qwen3-8B Q8_0 prompts another 1 to 3% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads long prompts faster: Qwen3-8B Q8_0 63% at 16k tokens and 15% at 2k ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 reads Q8_0 prompts a further 9 to 32% faster: Qwen3-8B 32% at 2k tokens and 16% at 16k ([device tuning](docs/DEVICE-TUNING.md)).
 - ROCm on an R9700 decodes Qwen3.6-35B-A3B Q4_K_M 2.4% faster, with the same output ([device tuning](docs/DEVICE-TUNING.md)).

@@ -148,6 +148,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
 
+### A failed recovery write keeps the expert ring faulted (2026-12-22, branch fix/fault-recovery-write on main 6833d2f0f, issue 2192)
+
+- **Goal:** no step runs over an expert cache that a fault left half emptied.
+- **Done:** `ExpertRing::raise` keeps the ring faulted until every state is zeroed. It takes a failed expert read and then a failed device write to reach; found by reading, never seen in a run.
+- **Covered by:** CTest `expert-tier` (`fault_during_reset`).
+- **Left:** its CTest, `docs` and `dead-code` on Linux, then the wave's gates.
+- **Gotchas:** the tree with shared pools has the same rule in fix/fault-empties-pool.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

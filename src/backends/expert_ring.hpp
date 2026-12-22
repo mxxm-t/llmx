@@ -134,7 +134,7 @@ public:
         if (!ring || !ring->faulted()) return;
         b.sync();
         ring->reset();
-        ring->emptied_ = true;
+        ring->emptied_ = ring->emptying_ = true;
         for (const auto& [owner, n] : ring->states_) {
             const BufferPtr s = owner.lock();
             if (!s) continue;
@@ -142,6 +142,7 @@ public:
             b.write(*s, 0, zero.data(), n * sizeof(uint32_t));
         }
         b.sync();
+        ring->emptying_ = false;
         throw std::runtime_error(prefix + "an expert cache pull found its experts unread, or a step's experts outnumbered what its slots took; the cache starts empty");
     }
     // The device's ring for `c`'s step, made at its first cached step and again for a wider expert, the layers it served kept.
@@ -264,8 +265,8 @@ public:
         }
         cv_.notify_one();
     }
-    // Whether a wave failed, a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header.
-    bool faulted() const { return load(exchange_ + kFault) || load(exchange_ + kUnplaced); }
+    // Whether a wave failed, a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header, or a write of raise() failed before every state was zeroed.
+    bool faulted() const { return emptying_ || load(exchange_ + kFault) || load(exchange_ + kUnplaced); }
     // Once the device has retired every requested wave: the reader idle, so it touches no layer's counts or host stacks after their model goes.
     void drain() {
         std::unique_lock<std::mutex> lock(m_);
@@ -377,6 +378,7 @@ private:
     uint8_t* ring_[3];
     std::vector<std::pair<std::weak_ptr<Buffer>, size_t>> states_;  // the layers' states the ring served and their words, zeroed on a fault while they live
     uint64_t seq_ = 0;
+    bool emptying_ = false;  // a fault's writes have not all ended, set with the reader idle: a layer may still name slots whose bytes never came
     bool emptied_ = false;  // a fault has emptied the slots of the layers served, so none counts as full from the load again
     core::JobThreads pool_;
     std::mutex m_;

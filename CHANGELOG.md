@@ -174,7 +174,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A direct file read that the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
 - [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.
 - Vulkan keeps small stream gate values that could turn into zero on an MI50 ([Vulkan](docs/VULKAN.md#kernel-notes)).
-- `--cpu-moe` loads whose experts do not fit in card memory wait once, not two or three times, for that memory to settle ([MoE offload](docs/MOE-OFFLOAD.md#slots-by-default)).
+- `--cpu-moe` loads with too little card memory for slots wait for it once, not up to three times ([MoE offload](docs/MOE-OFFLOAD.md#slots-by-default)).
 - The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - `llmx pull` takes the model, not its MTP or other drafter file, when both match the quant ([CLI](docs/CLI.md#llmx-pull)).
 - `--expert-cache` empties its slots again if clearing them after a failed read fails too ([expert ring](docs/src/backends-expert_ring.md)).

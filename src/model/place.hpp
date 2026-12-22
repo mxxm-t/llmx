@@ -979,8 +979,7 @@ inline bool level_first(const std::vector<backend::BackendPtr>& backends, const 
 }
 
 // An ended process gives a device its memory back over seconds, so a fit `settled` refuses is retried while reported device memory rises (reports_device_memory), until kSettleQuiet reads find it no higher or kSettleReads have passed.
-// With `level` (level_first) the reads go on until that memory has risen no further, and `settled` is asked of that reading alone; `budgets` holds the last read.
-// `quiet` is the reading an earlier wait of the same load ended quiet at: where no device now has more, the memory has settled and nothing waits again.
+// `level` (level_first) asks `settled` of the last reading alone, `budgets` holds that reading, and nothing waits again where no device has more than at `quiet`, the reading an earlier wait of the load ended at.
 template <class Settled>
 inline void settle(std::vector<DeviceBudget>& budgets, const std::vector<backend::BackendPtr>& backends, const std::vector<std::string>& names, Settled settled,
                    bool level = false, std::vector<DeviceBudget>* quiet = nullptr) {

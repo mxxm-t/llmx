@@ -92,6 +92,8 @@ QUAD, QUAD_ROWS = re.compile(r"llmx_\w+_routed_(tile|mid)(?:8|16)$"), {"tile": 4
 QUAD_HELD = ["llmx_q8_0_routed_tile8", "llmx_q8_0_routed_tile16", "llmx_q8_0_routed_mid16", "llmx_q4_k_routed_tile8", "llmx_q4_k_routed_mid8", "llmx_q6_k_routed_tile8", "llmx_q6_k_routed_mid8"]
 # The dense prompt tiles that take the same stores on gfx906 alone (kDenseQuads), a store for each of a thread's 4 rows, which the int16 modules must hold there.
 QUAD_DENSE, QUAD_DENSE_TARGET = ["llmx_q8_0_tile8", "llmx_q8_0_tile16", "llmx_q4_k_tile16"], "gfx906"
+# The matrix tiles store a thread's eight outputs of a row as two such stores on both their targets (mat_store): the stores of a dense thread's rows, and of the routed build's two bodies of two rows and one.
+QUAD_MAT = {"llmx_q4_k_tile16_mat": 4, "llmx_q4_k_routed_tile16_mat": 6, "llmx_q8_0_tile16_mat": 8}
 # The global stores of 16 bytes and of 4 as gfx9 and gfx11 spell them.
 QUAD_WIDE, QUAD_SCALAR = ("global_store_dwordx4 ", "global_store_b128 "), ("global_store_dword ", "global_store_b32 ")
 # The fused MoE step's route builds, and its expert product builds in the int16 modules, read their code to a stop function after each build.
@@ -1623,14 +1625,14 @@ def main():
             notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
             funcs = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
             routed = sorted(k for k in funcs if QUAD.match(k))
-            dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else []
+            dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else [k for k in QUAD_MAT if k in funcs]
             # One disassembly of the module, split at each symbol's label.
             parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout, flags=re.M)
             bodies = dict(zip(parts[1::2], parts[2::2]))
             bad = 0
             for kernel in routed + dense:
                 quads[(kernel, t)] = quads.get((kernel, t), 0) + 1
-                why = quad_finding(bodies.get(kernel, ""), QUAD_ROWS[QUAD.match(kernel).group(1)] if QUAD.match(kernel) else 4)
+                why = quad_finding(bodies.get(kernel, ""), QUAD_ROWS[QUAD.match(kernel).group(1)] if QUAD.match(kernel) else QUAD_MAT.get(kernel, 4))
                 if why:
                     print("FAIL %s %s %s %s" % (name, t, kernel, why))
                 bad += why is not None

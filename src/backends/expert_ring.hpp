@@ -32,6 +32,8 @@ public:
     static constexpr size_t kMaxHalf = 64;           // llmx_expert_wave's want list
     static constexpr size_t kThreads = 4;
     static constexpr uint64_t kSeqLimit = uint64_t(1) << 31;
+    // Added to a failed wave's ticket: above every seq, and not the top bit, since a stream's wait may compare as signed and would never pass it.
+    static constexpr uint64_t kFailed = uint64_t(1) << 62;
     static constexpr size_t kAlign = 16;  // words a header or half is rounded up to
     static constexpr size_t kChunk = 65536;  // bytes of a stack's entry one pull workgroup copies
     static size_t half_words(size_t half) { return (kPairs + 2 * half + kAlign - 1) / kAlign * kAlign; }
@@ -262,7 +264,7 @@ public:
         }
         cv_.notify_one();
     }
-    // Whether a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header.
+    // Whether a wave failed, a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header.
     bool faulted() const { return load(exchange_ + kFault) || load(exchange_ + kUnplaced); }
     // Once the device has retired every requested wave: the reader idle, so it touches no layer's counts or host stacks after their model goes.
     void drain() {
@@ -312,7 +314,7 @@ private:
     void await_tag(const uint32_t* w, const Request& r) {
         core::poll([&] { return load(w + kTag) == (uint32_t)r.seq || self_ticketed(w, r.seq) || b_.done(r.t); });
     }
-    // The reader calls the backend only to learn that the wave ran; a failed submission retires without its work, so a half neither tagged with the seq nor ticketed by its wave is left alone (backend.hpp, Backend::wait).
+    // The reader calls the backend only to learn that the wave ran; a failed submission retires without its work, so a half neither tagged with the seq nor ticketed by its wave has failed (backend.hpp, Backend::wait).
     // A wave that took nothing writes its own ticket, and the device may then fill the half with the wave two after it, so pulls read before that ticket shows are dropped.
     void fill(const Request& r) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -320,17 +322,24 @@ private:
         if (r.s.by_tag) await_tag(w, r);
         else b_.wait(r.t);
         const auto t1 = std::chrono::steady_clock::now();
+        const auto ticket = [&](uint64_t v) { reinterpret_cast<std::atomic<uint64_t>*>(w + kTicket)->store(v, std::memory_order_release); };
+        // A failed wave still gets a ticket, or the pull that waits for it would never return; the fault goes first, since a pull of nothing sets none.
+        const auto fail = [&] {
+            reinterpret_cast<std::atomic<uint32_t>*>(exchange_ + kFault)->store(1, std::memory_order_release);
+            ticket(r.seq | kFailed);
+        };
         const bool tagged = load(w + kTag) == (uint32_t)r.seq;
         size_t n = tagged ? load(w + kPulls) : 0;
         if (self_ticketed(w, r.seq)) n = 0;
-        else if (!tagged) return;
+        else if (!tagged) return fail();
         const size_t base = (r.seq & 1) * half_;
         if (ExpertSlots::RingCounts* c = r.s.counts) {
             c->waves.fetch_add(1, std::memory_order_relaxed);
             c->wait_ns.fetch_add(ns(t1 - t0), std::memory_order_relaxed);
         }
         if (!n) return;
-        bool failed = n > half_;
+        // A pull may pass its wait on the failed ticket of its half's last wave, and a slot may lack its expert's bytes, so a faulted ring takes no wave until the cache starts over (raise).
+        bool failed = n > half_ || faulted();
         size_t host = 0;
         if (!failed) {
             try {
@@ -355,7 +364,8 @@ private:
             }
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        reinterpret_cast<std::atomic<uint64_t>*>(w + kTicket)->store(r.seq | (failed ? uint64_t(1) << 63 : 0), std::memory_order_release);
+        if (failed) fail();
+        else ticket(r.seq);
         if (r.s.tier) r.s.tier->refresh();
     }
 

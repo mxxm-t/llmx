@@ -211,6 +211,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A ROCm or CUDA build with tests configures without Python ([build](docs/BUILD.md#requirements-on-every-platform)).
 - On Windows `--lookup-storage auto` counts the commit that device memory takes too ([CLI](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - `--cpu-moe` with a profile gives every card layers: 18% faster long prompts on four MI50s ([split](docs/src/model-layer_split.md)).
+- With `--expert-cache`, a failed submission or expert read ends its request instead of hanging ([expert ring](docs/src/backends-expert_ring.md)).
 - A Vulkan device that cannot keep an expert cache refuses `--expert-cache` at load instead of at each request ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A model with a routing profile loads about 5 times faster from a cold disk ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `/v1/models` gives as `context_length` what a request can hold on this server, not the model file's context ([usage](docs/CLI.md#llmx-serve)).

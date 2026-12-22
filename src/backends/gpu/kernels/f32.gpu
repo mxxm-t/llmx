@@ -10312,7 +10312,7 @@ struct ExpertStacks {
 };
 
 // A wave's copies from the ring into slots once the reader has filled them: block (x, y) copies chunk x % chunks of stack y for pull x / chunks.
-// The ticket is read here: one below `seq` (a wait whose bound ended) or with its top bit (a failed read) copies nothing and sets the fault word the host reads.
+// The ticket is read here: one below `seq` (a wait whose bound ended) or marked failed (ExpertRing::kFailed) copies nothing and sets the fault word the host reads.
 extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls LLMX_SEEN) {
     __shared__ unsigned word_s, entry_s, go_s;
     const unsigned p = blockIdx.x / chunks;
@@ -10322,7 +10322,7 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
         go_s = 0;
         if (p < atomic_load_acquire_system(xchg + 2)) {
             const unsigned long long ticket = atomic_load_acquire_system((const unsigned long long*)xchg);
-            if (ticket < seq || (ticket >> 63)) {
+            if (ticket < seq || (ticket >> 62)) {
                 if (p == 0 && blockIdx.x % chunks == 0 && blockIdx.y == 0) atomic_store_relaxed_system(fault, 1u);
             } else {
                 word_s = atomic_load_acquire_system(xchg + 4 + 2 * p);

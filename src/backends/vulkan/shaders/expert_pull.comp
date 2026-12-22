@@ -1,6 +1,6 @@
 #version 450
 // A wave's copies from the ring into slots once its hold has ended (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_pull): workgroup (x, y) copies chunk x % chunks of stack y for pull x / chunks.
-// A ticket other than `seq` (a hold its bound ended, which marks the high word, or the reader's failure bit) copies nothing and sets the fault word the host reads.
+// A ticket other than `seq` (a hold its bound ended, which marks the high word, or the reader's kFailed) copies nothing and sets the fault word the host reads.
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint chunks; uint chunk; uint stride0; uint stride1; uint stride2; uint half_at; uint seq; uint fault; uint pulls; } p;
 layout(set = 0, binding = 0) coherent buffer X { uint xchg[]; };

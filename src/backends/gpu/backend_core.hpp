@@ -6835,7 +6835,7 @@ private:
     };
     static_assert(sizeof(ExpertStacks) == 72 && offsetof(ExpertStacks, dst) == 24 && offsetof(ExpertStacks, stride) == 48, "kernels/f32.gpu's ExpertStacks");
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
-    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3,
+    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && ExpertRing::kFailed == uint64_t(1) << 62,
                   "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");
     // The host's copies of the fused moe_step's calls (kernels/f32.gpu, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
     // The host's copy of llmx_delta_step's argument (kernels/f32.gpu, DeltaStepArgs), field for field.

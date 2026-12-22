@@ -448,6 +448,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
 
+### A failed expert wave ends its request (2026-12-22, branch fix/expert-ring-failed-wave on wip/backlog8-next 1cbd36919)
+
+- **Goal:** a wave of the expert cache that fails ends its request with an error; on ROCm and CUDA it left the pull's stream waiting for a ticket for ever, which hung the process.
+- **Done:** the ring's reader gives a wave that never ran a failed ticket, and a failed ticket is marked by bit 62 (`ExpertRing::kFailed`), since CUDA documents its stream wait as a signed comparison, which the top bit used before never passes.
+  A failed wave faults the ring itself, and a faulted ring takes no wave until the cache starts over. `gpu-core` holds all of it over the fake Api, whose word wait now compares as CUDA documents.
+  Measured on one MI50 under ROCm 7.2.1, a stream wait passes a word with bit 63 or bit 62 set, so the top bit held up CUDA alone, by its documentation.
+- **Left:** the applicable landing gates. No machine here has an NVIDIA card, so nothing runs this on CUDA: `gpu-core` covers the comparison, the ticket and the reader, which the backends share, and the pull kernel is the ROCm one's source, which the `moe` component runs on an MI50.
+- **Gotchas:** a half tagged with a later wave is normal, since a wave that took nothing writes its own ticket, and must not get one.
+
 ### Kernel plan: follow-ups
 
 - **Goal:** every backend chooses each faster kernel by a row of the kernel plan, with the generic path as its twin (`docs/src/backends-kernel_plan.md`).

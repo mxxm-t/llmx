@@ -1304,7 +1304,7 @@ inline bool whole_caches(const PlannedModel& planned, const ModelWeights& weight
         if (!ffn_on_host(request, plan.layers, l)) continue;
         size_t experts = 0;
         for (const Role& role : plan.layers[l].roles)
-            if (role.kind == RoleKind::experts) experts = std::max(experts, role.experts);
+            if (role.kind == RoleKind::experts) experts = std::max(experts, size_t(role.experts));
         if (l >= slots.size() || slots[l] < experts) return false;
     }
     return true;

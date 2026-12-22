@@ -9871,6 +9871,51 @@ void held_push() {
     std::cout << "backend-rocm: a sum after a held 8-bit product is its walking build alone under rows_push:0, with llmx_group_sum's bits, at both halves\n";
 }
 
+// What a walk sends while its total lands on the rows it sends from (rocm_walk_alone): the peers' rows wait in its slots before it starts, so only its own hold the sum back.
+// Each of eight members in turn walks on one device, whose other members are buffers, and every slot it sends to must hold its rows and no total, in the product's tile and in one of the whole launch (docs/TESTS.md).
+void walk_sends_rows() {
+    BackendPtr g = rocm_backend(0);
+    const size_t W = 8, nin = 1536, n = 16384;
+    if (rocm_profile(*g).held_push_members == 0 || rocm_profile(*g).held_push_members > W) {
+        std::cout << "backend-rocm: the held builds do not push on this device, so no walk alone\n";
+        return;
+    }
+    const std::vector<uint8_t> w = q8_matrix(nin, n, 171);
+    const std::vector<float> x = row_classes::values(nin, 181);
+    const BufferPtr wb = g->adopt(w.data(), w.size()), xb = g->adopt(x.data(), x.size() * 4), rows = g->alloc(n * 4);
+    const auto product = [&] { g->matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {rows.get(), 0}, nin, n, 1, {}, Dtype::int8); };
+    product();
+    const std::vector<float> own = read(*g, *rows, n);
+    const uint32_t armed = 0x7f800001u;   // kernels/group.h, kGroupArmed
+    std::vector<BufferPtr> stages;
+    for (size_t m = 0; m < W; ++m) stages.push_back(g->alloc(W * n * 4));
+    for (const unsigned tile : {16u, 4096u})
+        for (size_t rank = 0; rank < W; ++rank) {
+            std::vector<uint32_t> slots(W * n, armed);
+            for (size_t m = 0; m < W; ++m) g->write(*stages[m], 0, slots.data(), slots.size() * 4);
+            std::vector<float> peers(W * n), want(n);
+            for (size_t m = 0; m < W; ++m)
+                for (size_t i = 0; i < n; ++i) {
+                    const float v = m == rank ? own[i] : float(m + 1) * 0.25f + float(i % 97);
+                    peers[m * n + i] = v;
+                    want[i] = m ? want[i] + v : v;
+                }
+            for (size_t m = 0; m < W; ++m)
+                if (m != rank) g->write(*stages[rank], m * n * 4, peers.data() + m * n, n * 4);
+            const std::string at = ", member " + std::to_string(rank) + " at " + std::to_string(tile) + " blocks a tile";
+            require(rocm_walk_alone(*g, product, {rows.get(), 0}, n, stages, rank, tile), "a held row launch has its walk" + at);
+            require(same(read(*g, *rows, n), want), "a walk alone gives the members' sum" + at);
+            size_t wrong = 0;
+            for (size_t m = 0; m < W; ++m) {
+                if (m == rank) continue;
+                const std::vector<float> sent = read(*g, *stages[m], W * n);
+                for (size_t i = 0; i < n; ++i) wrong += std::memcmp(&sent[rank * n + i], &own[i], 4) != 0;
+            }
+            require(wrong == 0, "a walk sends its rows, not the total written over them" + at + ": " + std::to_string(wrong) + " of " + std::to_string((W - 1) * n) + " floats wrong");
+        }
+    std::cout << "backend-rocm: a walk alone sends its rows to seven peers while its total lands on them\n";
+}
+
 // The collective over 2 up to kMaxTensorWidth devices where they open, fast and conservative, a sum that gives up and the epochs' wrap (docs/TESTS.md, backend-rocm).
 // A sum a ring convolution reads runs, on a collective joined for them, as llmx_conv_ring_sum or llmx_conv_ring_mix4 from its first call, else as llmx_group_sum and llmx_conv_ring, with the same bits (docs/TESTS.md).
 struct ConvSumCase {
@@ -11958,11 +12003,24 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm held_sums: FAIL\n" : "backend-rocm held_sums: PASS\n");
             return failures ? 1 : 0;
         }
+        // `held_push` runs only the walking held builds' checks: one member's walk alone, then sums on three devices or more.
+        if (argc > 1 && std::string(argv[1]) == "held_push") {
+            real_launch = hip().hipModuleLaunchKernel;
+            real_copy = hip().hipMemcpyAsync;
+            walk_sends_rows();
+            // rocm_collective is never probed, so the devices' own join enables the peer access its forced form needs.
+            std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
+            const std::unique_ptr<Collective> joined = d.size() > 1 ? d[0]->join(raw(d, d.size()), 1, 64) : nullptr;
+            held_push();
+            std::cout << (failures ? "backend-rocm held_push: FAIL\n" : "backend-rocm held_push: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "collective") {
             records_behind_sums();
             collective();
             held_sums();
             held_push();
+            walk_sends_rows();
             wide_whole_sum_retry();
             sentinel_sums();
             {
@@ -12354,6 +12412,7 @@ int main(int argc, char** argv) {
         collective();
         held_sums();
         held_push();
+        walk_sends_rows();
         wide_whole_sum_retry();
         hc_entry();
         hc_join_q8();

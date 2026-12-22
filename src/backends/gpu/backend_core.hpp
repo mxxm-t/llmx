@@ -5968,6 +5968,11 @@ public:
         Api::check(Api::stream_sync(stream_), "stream_sync");
         return got;
     }
+    // The last held row launch as its walk of a group of `members`, whose slots, signals and tile counters are the caller's (rocm_walk_alone); false where no walk serves it.
+    bool walk_alone(const Buffer& peers, const Buffer& tiles, Slice rows, size_t n, int members, int rank, unsigned tile) {
+        constexpr unsigned long long kTick = 100000, kTimeout = 1000 * kTick;   // wall-clock ticks, about 1 ms and 1 s at 100 MHz
+        return push_rows(f32(rows), n, GroupTail{as_gpu<Api>(peers).data(), (unsigned*)as_gpu<Api>(tiles).data(), 0, n, members, rank, tile, 1u, f32(rows), kTimeout, kTick, kWalkTakers, 1});
+    }
     // Marks the kept twin of the `values` floats at x as their only whole copy, which a striped norm leaves (forget_twins).
     void sole_twin(CSlice X, size_t values) {
         const float* x = f32(X);

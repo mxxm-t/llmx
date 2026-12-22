@@ -343,6 +343,28 @@ void rocm_wait_word(Backend& backend, Buffer& words, size_t word_off, uint64_t v
 void rocm_wait_landed(Backend& backend, Buffer& words, size_t word_off, uint64_t value) { dynamic_cast<RocmBackend&>(backend).wait_landed(words, word_off, value); }
 uint64_t rocm_landed_fences(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).landed_fences(); }
 
+bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Slice rows, size_t n, const std::vector<BufferPtr>& stages, size_t rank, unsigned tile) {
+    RocmBackend& b = dynamic_cast<RocmBackend&>(backend);
+    // One zero signal block stands for every member's, with the status, fault, cancel and flush words after it.
+    const std::vector<uint8_t> zeros(std::max(kGroupSignalBytes + 256, n / 64 * sizeof(unsigned)));
+    const BufferPtr words = b.alloc(kGroupSignalBytes + 256, Memory::device), tiles = b.alloc(n / 64 * sizeof(unsigned), Memory::device), peers = b.alloc(sizeof(GroupPeers), Memory::device);
+    b.write(*words, 0, zeros.data(), kGroupSignalBytes + 256);
+    b.write(*tiles, 0, zeros.data(), n / 64 * sizeof(unsigned));
+    unsigned* const signal = (unsigned*)as_gpu<HipApi>(*words).data();
+    unsigned* const word = signal + kGroupSignalBytes / sizeof(unsigned);
+    GroupPeers p{};
+    for (size_t m = 0; m < stages.size(); ++m) {
+        p.stage[m] = (float*)as_gpu<HipApi>(*stages[m]).data();
+        p.signal[m] = signal;
+    }
+    p.status = word, p.fault = word + 32, p.cancel = word + 40, p.flush = word + 48;
+    b.write(*peers, 0, &p, sizeof p);
+    product();
+    const bool walked = b.walk_alone(*peers, *tiles, rows, n, (int)stages.size(), (int)rank, tile);
+    b.sync();
+    return walked;
+}
+
 DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }
 DeviceCaps& rocm_caps(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).caps(); }
 std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads) { return dynamic_cast<RocmBackend&>(backend).gated_shared_scratch(heads); }

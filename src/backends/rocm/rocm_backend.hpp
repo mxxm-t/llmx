@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -63,6 +64,10 @@ void rocm_pull_experts(Backend& backend, const GpuExpertPull& pull);
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport = GroupTransport::peer_writes);
 // The same with each fast sum's transport and form by its size, `forms` from each size up as the join's timing keeps them, staging every transport they name: the tests' witness of the picks following one another.
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, const std::map<size_t, GpuSumPick>& forms);
+
+// One member's walk alone, false where the launch has none: `product` runs a held row product into the n floats at rows, n a multiple of 64, and its walk sends them in tiles of `tile` blocks to slot `rank` of every stage and sums its own.
+// The stages are buffers of this device: the tests' witness of what a member sends while its total lands on the rows it sends from.
+bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Slice rows, size_t n, const std::vector<BufferPtr>& stages, size_t rank, unsigned tile);
 
 // The profile a ROCm backend shapes its kernels by, which kv-selection reads for the crossovers it checks and changes to run each selection form at one size.
 DeviceProfile& rocm_profile(Backend& backend);

@@ -481,6 +481,8 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
     options.idle = std::chrono::hours(1);
     // A read is waited for whatever this runner computes a row in, so a slow runner computes no row a read gives; the bound itself is disk_read_bound's case in server-resume.
     options.read_wait = std::chrono::seconds(60);
+    // So is a write, for a time only one that never ends reaches: a loaded disk held one past the constant's 15 s (issue 2131), and the constant's bound is slow_write_wait's case.
+    options.wait = std::chrono::minutes(3);
     auto model = make(kPool, 64);
     const bool state = model->keeps_state();
     // A host tier a byte short of the copy of any history, which host memory takes in whole slabs: the disk is every donor's only save, as it is a long chat's on production.
@@ -621,7 +623,7 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
         table.push_back({"a restart over kept files of this build costs the next turn a read, not a recompute", "P4", true, read && restarted.reused >= restarted.expected});
         table.push_back({"every turn computes only the rows its history did not hold", "P1", true, !short_turns});
         table.push_back({"every row a turn falls short by is a loss the server reported with its history", "P8", true, !unexplained});
-        // On this runner's disk a donor's files are whole in milliseconds, so a turn that waits for them never waits out kWaitBound.
+        // The wait's bound here is one no disk's pace reaches, so a wait that reaches it waited for a write that never came.
         table.push_back({"a turn that waits for a donor's write to disk has it before the wait's bound", "P2", true, !write_waits_past});
     } catch (...) {
         sched->stop();
@@ -850,6 +852,49 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
                 " at their bound, the next turn reusing " + std::to_string(reused) + ", against some, none and 1024");
     auto fresh = plain(kPool, 64);
     same(serve(*fresh, tok, 4, {{Req{next, (int)kReply}}})[0], got, "first write, the next turn's reply");
+}
+
+// A request that needs a donor's room waits only for a write that comes (issue 2201), its bound here a minute, which no slow disk reaches with files this small.
+// `refused`: the disk's cap takes no file; otherwise it holds one history, and the second's file put the first's out (docs/TESTS.md).
+void unwritten_donor(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, bool refused) {
+    const std::string what = refused ? "a donor the disk refused" : "a donor whose file left the disk";
+    const Make make = on(weights, [] { return cpus(1); });
+    DiskRoot disk(refused ? "refused-donor" : "gone-donor");
+    auto model = make(kPool, 64);
+    const Req first{prompt_of(5, 600, v), 4}, second{prompt_of(7, 600, v), 4}, third{prompt_of(9, 1500, v), 4};
+    // The third takes both others' room. A history this small takes a file of 2 MiB, one of header and one of blocks (DiskStore::file_bytes).
+    server::DiskOptions options = disk.options(uint64_t(refused ? 1 : 3) << 20);
+    options.idle = std::chrono::hours(1);
+    options.wait = std::chrono::seconds(60);
+    server::Scheduler sched(*model, tok, 4, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
+    std::thread runner([&] { sched.run(); });
+    const auto written = [](const Stats& s) { return s.moves[(size_t)server::Move::write_whole]; };
+    const auto whole = [&](size_t n) {
+        within(std::chrono::minutes(2), [&] { const Stats s = sched.stats(); return written(s) >= n && !s.disk_in_flight; }, what + ": " + std::to_string(n) + " files whole", "within two minutes");
+    };
+    Stats before, after;
+    try {
+        within(std::chrono::minutes(2), [&] { return sched.stats().disk_ready; }, what + ": the disk tier made", "within two minutes");
+        drain(*sched.submit(first.prompt, params_of(first)));
+        if (!refused) whole(1);
+        drain(*sched.submit(second.prompt, params_of(second)));
+        if (!refused) whole(2);
+        before = sched.stats();
+        drain(*sched.submit(third.prompt, params_of(third)));
+        after = sched.stats();
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(written(before) == (refused ? 0u : 2u) && before.disk_entries == (refused ? 0u : 1u),
+            what + ": " + std::to_string(written(before)) + " files written and " + std::to_string(before.disk_entries) + " kept before the third request, against " + (refused ? "none" : "2 and 1"));
+    require(refused || written(after) >= 3, what + ": " + std::to_string(written(after)) + " files written by the third request's admission, against the first's twice and the second's");
+    require(!after.room_wait_timeouts && after.lost_before_written == (refused ? 2u : 1u),
+            what + ": " + std::to_string(after.room_waits) + " waits of " + std::to_string((long long)after.room_wait_ms) + " ms, " + std::to_string(after.room_wait_timeouts) + " at their bound, " +
+                std::to_string(after.lost_before_written) + " histories lost before they were written, against none at its bound and " + (refused ? "2" : "1") + " lost");
 }
 
 // A pool sized apart from a request's limit (docs/CACHE-PLAN.md, section 7): a limit below the context beside a larger pool holds requests to it with unchanged replies, and a pool below the limit holds them to the pool.
@@ -1580,6 +1625,7 @@ int main(int argc, char** argv) {
             restore_beside_donor(one, tok, (uint32_t)kCpu.vocab);
             for (const bool capped : {false, true}) slow_write_wait(weights, tok, (uint32_t)kCpu.vocab, capped);
             first_write_wait(weights, tok, (uint32_t)kCpu.vocab);
+            for (const bool refused : {false, true}) unwritten_donor(weights, tok, (uint32_t)kCpu.vocab, refused);
             pool_past_context(one, tok, (uint32_t)kCpu.vocab);
             for (const bool leave : {false, true}) restart(one, tok, (uint32_t)kCpu.vocab, leave);
             jobs_passed_over(weights, one, tok, (uint32_t)kCpu.vocab);

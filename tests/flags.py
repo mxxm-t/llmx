@@ -379,7 +379,7 @@ def run_serve(model, args, files, name):
             p.kill()
             p.wait()
         log.close()
-    return (rc if not up else 0), text + "\n" + "\n".join(lines), " ".join(argv)
+    return (rc if not up else 0), common.strip_share_notes(text) + "\n" + "\n".join(lines), " ".join(argv)
 
 
 def run_case(command, model, args, files, name):

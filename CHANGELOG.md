@@ -50,8 +50,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
-- Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
-- Callers of `Model::forward` set `BatchEntry::reply` on generated tokens, or they count as a prompt's ([runtime](docs/src/model-runtime.md)).
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
 - Mistral 5 Nano decodes 3.4 to 4.1% faster on one request at default precision on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - GPU F16 prompt matmuls use a pipelined 64x64 tile and a 128x64 tall tile with identical bits ([GPU backends](docs/src/backends-gpu.md)).
@@ -368,7 +366,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
-- CPU, ROCm, CUDA, and Vulkan `clamped_relu_sq` share `tanh_exact` for bit-identical host/ROCm/CUDA outputs ([core-tanh](docs/src/core-tanh.md)).
+- Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).
 - The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Inkling-2-Mini on ROCm gives its earlier tokens again, 9% slower at 16k; `--numerics relaxed` keeps the speed ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).

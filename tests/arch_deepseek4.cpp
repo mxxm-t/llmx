@@ -4409,6 +4409,50 @@ void dspark_window(const gguf::GGUFModel& joined, size_t taps, size_t B) {
     require(kept.second == kept_one.second && same(got, want), "a retract to the kept state gives the drafts and draft logits of its prefix in one pass");
 }
 
+// A CPU backend counting the rows of the head's products.
+struct HeadRows : ThreadedCpu {
+    size_t rows = 0;
+    void matmul_logits(backend::WeightView w, backend::CSlice x, backend::Slice y, size_t in, size_t out, size_t n, backend::RowRuns runs = {}, backend::Dtype dtype = backend::Dtype::f16, float cap = 0.0f) override {
+        rows += n;
+        ThreadedCpu::matmul_logits(w, x, y, in, out, n, runs, dtype, cap);
+    }
+};
+
+// Chains of k drafts run DSpark's head over k rows a sequence (DraftStep::drafts), and their drafts are the first k of each sequence's whole block, of one sequence or two together.
+void dspark_head(const infer::ModelWeights& jw, size_t B) {
+    const std::vector<uint64_t> wide = wholes(field(golden.root, "sequence"));
+    const std::vector<uint32_t> text(wide.begin(), wide.end());
+    auto cpu = std::make_shared<HeadRows>();
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    options.kv_k = options.kv_v = backend::KVType::f32;
+    options.kv_tokens = 4 * text.size();
+    options.state_slots = 2;
+    infer::Model model(jw, infer::plan_model(jw, true), std::vector<backend::BackendPtr>{cpu}, infer::Placement{}, options);
+    const size_t ends[2] = {text.size() - 1, text.size() / 2};
+    infer::Sequence seqs[2] = {model.make_sequence(), model.make_sequence()};
+    std::vector<uint32_t> whole[2], out[2];
+    infer::Model::DraftAsk asks[2];
+    for (size_t i = 0; i < 2; ++i) {
+        model.prefill(seqs[i], std::vector<uint32_t>(text.begin(), text.begin() + ends[i]));
+        model.draft(seqs[i], text[ends[i]], B, whole[i]);
+        require(whole[i].size() == B, "a whole block of drafts");
+        asks[i] = {&seqs[i], text[ends[i]], 0, &out[i]};
+    }
+    require(whole[0] != whole[1], "two sequences whose drafts tell them apart");
+    // The chains' lengths: one sequence at every one, both at each pair, so the longer's rows are the head's whichever ask is the longer.
+    for (size_t first = 1; first <= B; ++first)
+        for (size_t second = 0; second <= B; ++second) {
+            const size_t k[2] = {first, second}, R = second ? 2 : 1, longest = std::max(first, second);
+            const std::string what = "chains of " + std::to_string(first) + " and " + std::to_string(second) + " drafts";
+            cpu->rows = 0;
+            for (size_t i = 0; i < R; ++i) out[i].clear(), asks[i].k = k[i];
+            model.draft(asks, R);
+            require(cpu->rows == R * longest, what + " run the head over " + std::to_string(cpu->rows) + " rows");
+            for (size_t i = 0; i < R; ++i) require(out[i].size() == k[i] && std::equal(out[i].begin(), out[i].end(), whole[i].begin()), what + " give other drafts than the whole block's first");
+        }
+}
+
 // A group of two CPUs with the drafter cuts a prompt pass as a device group does: the cut parts write the whole pass's taps, so the context rows and the drafter's window rings are the same state bytes (tests/cut_passes.hpp).
 void dspark_cut(const gguf::GGUFModel& joined) {
     gguf::GGUFModel longer = joined;
@@ -4617,6 +4661,7 @@ void dspark(const std::string& trunk, const std::string& sidecar) {
     require(most <= 2e-5, "the DSpark draft logits within 2e-5 of the reference's, " + std::to_string(most) + " at " + where + coded);
     require(group_most <= 2e-5, "a group's DSpark draft logits within 2e-5 of the reference's, " + std::to_string(group_most) + " at " + group_where + coded);
     dspark_served(trunk, joined, jw);
+    dspark_head(jw, B);
     dspark_window(joined, field(field(d, "args"), "dspark_target_layer_ids").asArray().size(), B);
     dspark_cut(joined);
 }

@@ -1173,7 +1173,12 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             const std::string op_rows = id.substr(0, id.find(':') + 1), picked_id = p == 0xff ? std::string() : twin_checks::rule_id(f.op, p);
             Call product = c;
             product.flags &= ~uint32_t(gpu_plan::kCombine | gpu_plan::kConvStore);
-            const uint8_t q = f.op == Op::routed_rows && p == 0xff && (c.flags & gpu_plan::kCombine) ? pick(h, f.op, live, product) : 0xff;
+            // An 8-bit routed call of fewer blocks than a wave has lanes asks as a short row, which a listed call does not say, since it hangs on the device.
+            const bool short_row = (c.flags & gpu_plan::kInt8) && (c.nin + 31) / 32 < h.caps.subgroup_size;
+            if (short_row) product.flags |= gpu_plan::kShortRow;
+            // Where the listed row is not live its matrix holds the file's rows, whatever layout the listed call names.
+            product.layout = 0;
+            const uint8_t q = f.op == Op::routed_rows && p == 0xff && (short_row || (c.flags & gpu_plan::kCombine)) ? pick(h, f.op, live, product) : 0xff;
             const std::string product_id = q == 0xff ? std::string() : twin_checks::rule_id(f.op, q);
             for (const auto& [r, n] : record[0].took) require(r == picked_id || r == product_id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row the plan picks");
             if (!is_live) {

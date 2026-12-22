@@ -4695,9 +4695,10 @@ int main(int argc, char** argv) {
                 w.push_back({x.back().weights(type), x.back().weights(quant::GGML_TYPE_Q8_0)});
             }
             // A layer whose mix is of type `t`, its sum in place first.
-            const auto layer = [&](uint32_t t, size_t set) {
+            const auto layer = [&](uint32_t t, size_t set, bool told = true) {
                 return launched(g.members, [&] {
-                    c.sum_in_place(1, dim);
+                    const MixShape next{t, t, quant::GGML_TYPE_F32, streams, dim, low, 1e-6f, Dtype::int8};
+                    c.sum_in_place(1, dim, told ? &next : nullptr);
                     for (size_t m = 0; m < 2; ++m) x[m].round(t, w[m][set], CSlice(c.partial(m)), 1, {{1, 1}});
                 });
             };
@@ -4708,6 +4709,11 @@ int main(int argc, char** argv) {
             if (fast) require(first == next, what + " takes one path in the first round and the next: " + first + "| " + next);
             if (fast) require(has(next, fast) && has(next, "llmx_group_push") && !has(next, "llmx_group_sum") && !has(next, "llmx_group_take") && !has(next, "llmx_inject_streams"), what + " runs in " + fast + ": " + next);
             else require(has(next, "llmx_group_sum") && !has(next, "llmx_group_push") && !has(next, "llmx_group_take"), what + ", which takes no sum, is one llmx_group_sum: " + next);
+            // A sum no mix is named for is whole, and so is one under --kernels generic, whose mix never takes it.
+            const std::string untold = layer(type, 0, false);
+            for (Backend* m : std::vector<Backend*>(g.members.begin(), g.members.end())) m->generic_kernels(true);
+            const std::string generic = layer(type, 0);
+            for (const std::string& got : {untold, generic}) require(has(got, "llmx_group_sum") && !has(got, "llmx_group_push") && !has(got, "llmx_group_take"), what + " not told of it or under --kernels generic is one llmx_group_sum: " + got);
         }
         fake.wave = 32, fake.units = 4;
     }

@@ -9577,6 +9577,7 @@ struct HcRow {
           p0(row_classes::values(E, 166)), p1(row_classes::values(E, 167)), gin(row_classes::values(H, 168)), blk(E) {
         for (size_t i = 0; i < E; ++i) blk[i] = p0[i] + p1[i];
     }
+    MixShape shape() const { return {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_F32, H, E, L, eps, Dtype::int8}; }
     Ops prepare(Backend& g) const {
         auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), wb = g.adopt(nw.data(), nw.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
         auto xb = g.alloc(R * 4), gb = g.alloc(H * 4), out = g.alloc(E * 4), normed = g.alloc(R * 4), low = g.alloc(L * 4), gates = g.alloc(R * 4), injg = g.alloc(H * 4);
@@ -9618,7 +9619,7 @@ struct HcRow {
 
 // A fused take-and-mix kernel over a pair: a sum in place pushes and each member's `kernel` launch takes its peer's partial, with the bytes width 1 gives the summed block.
 // Plain sums of odd counts before a join, a refused push (its peer's take opens on the abort: NaN streams, which the collective tells) and a refused mix (its peer exact) leave later sums conservative and exact.
-void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel, const char* learns) {
+void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel) {
     const std::string k = kernel;
     if (d.size() < 2) {
         std::cout << "backend-rocm: one device, so no " << k << " at width 2\n";
@@ -9637,27 +9638,25 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     const auto partials = [&](Collective& cc) {
         for (size_t m = 0; m < 2; ++m) d[m]->write(*cc.partial(m).buffer, cc.partial(m).offset * 4, (m ? w.p1 : w.p0).data(), E * 4);
     };
-    // Member 1 has run no mix, so the group's sum is main's one launch; member 1's first mix then takes the summed block at width 1.
+    // A sum no mix is named for is one launch, and member 1's first mix after it takes the summed block at width 1.
+    const MixShape next = w.shape();
     partials(*c);
     (void)gpu_take_launches(*d[0]);
     (void)gpu_take_launches(*d[1]);
     c->sum_in_place(1, E);
     for (size_t m = 0; m < 2; ++m) {
         const std::map<std::string, size_t> n = gpu_take_launches(*d[m]);
-        require(n.count("llmx_group_sum") && n.at("llmx_group_sum") == 1 && !n.count("llmx_group_push"), "a sum on members no fused mix reached is one llmx_group_sum launch on member " + std::to_string(m));
+        require(n.count("llmx_group_sum") && n.at("llmx_group_sum") == 1 && !n.count("llmx_group_push"), "a sum no mix is named for is one llmx_group_sum launch on member " + std::to_string(m));
     }
     const Run first = w.run(*d[1], CSlice(c->partial(1)), nullptr, false);
-    // `learns`, where the kernel's width is held only once a mix of it could join (join_dim_), is the mix member 1's first call runs after its inject.
-    if (learns)
-        require(!launched(first, kernel) && launched(first, "llmx_inject_streams") == 1 && launched(first, learns) == 1 && same(first.out, one.out),
-                "member 1's first mix issues its inject and is one " + std::string(learns) + " launch with width 1's bytes; ran" + HcRow::names(first));
-    else
-        require(launched(first, kernel) == 1 && same(first.out, one.out), "member 1's first mix is a width-1 " + k + " with width 1's bytes; ran" + HcRow::names(first));
+    require(launched(first, kernel) == 1 && same(first.out, one.out), "member 1's first mix is a width-1 " + k + " with width 1's bytes; ran" + HcRow::names(first));
+    std::map<std::string, size_t> pre[2];   // each member's launches of the sum itself, taken where no launch is refused
     // fail: 0 none, 1 member 0's push refused, 2 member 0's fused launch refused (its flush issues the push, held under graph runs, then the mix).
     const auto summed = [&](Collective& cc, const std::function<void(Backend&)>& between, int fail) {
         partials(cc);
         HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
-        cc.sum_in_place(1, E);
+        cc.sum_in_place(1, E, &next);
+        for (size_t m = 0; m < 2 && !fail; ++m) pre[m] = gpu_take_launches(*d[m]);
         std::vector<Run> rs;
         for (size_t m = 0; m < 2; ++m) {
             HipFn& f = hip();
@@ -9705,14 +9704,14 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     for (size_t m = 0; m < 2; ++m)
         require(launched(took[m], "llmx_group_take") == 1 && launched(took[m], kernel) == 0 && same(took[m].x, one.x) && same(took[m].out, one.out),
                 "a read between the sum and the mix takes the sum alone and gives the fused bytes on member " + std::to_string(m) + ", " + k);
-    // Under --kernels generic the fused take is left: each member takes the sum alone and its mix gives the fused bytes.
+    // Under --kernels generic no mix takes the sum, so it is one whole launch and the mix gives the fused bytes.
     for (size_t m = 0; m < 2; ++m) d[m]->generic_kernels(true);
     const std::vector<Run> generic = summed(*c, nullptr, 0);
     for (size_t m = 0; m < 2; ++m) d[m]->generic_kernels(false);
     for (size_t m = 0; m < 2; ++m)
-        require(launched(generic[m], "llmx_group_take") == 1 && launched(generic[m], kernel) == 0 && same(generic[m].x, one.x) && same(generic[m].out, one.out) && same(generic[m].low, one.low),
-                "under --kernels generic the sum's take runs alone and the mix gives the fused bytes on member " + std::to_string(m) + ", " + k);
-    std::cout << "backend-rocm: " << k << " at width 2 takes the peer's partial and gives width 1's bytes; a read before the mix, or --kernels generic, takes the sum alone, the same bytes\n";
+        require(pre[m].count("llmx_group_sum") && !pre[m].count("llmx_group_push") && launched(generic[m], "llmx_group_take") == 0 && launched(generic[m], kernel) == 0 && same(generic[m].x, one.x) && same(generic[m].out, one.out) && same(generic[m].low, one.low),
+                "under --kernels generic the sum is one llmx_group_sum and the mix gives the fused bytes on member " + std::to_string(m) + ", " + k);
+    std::cout << "backend-rocm: " << k << " at width 2 takes the peer's partial and gives width 1's bytes; a read before the mix takes the sum alone and --kernels generic sums whole, the same bytes\n";
     // Plain sums whose take a read issues, 1, 3 and 81 of them, then a joined sum, twice each, so a join follows an odd count on either slot.
     for (const size_t n : {size_t(1), size_t(3), size_t(81)})
         for (int token = 0; token < 2; ++token) {
@@ -9720,7 +9719,7 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
             for (size_t m = 0; m < 2; ++m) (void)gpu_take_launches(*d[m]);
             for (size_t i = 0; i < n; ++i) {
                 partials(*c);
-                c->sum_in_place(1, E);
+                c->sum_in_place(1, E, &next);
                 for (size_t m = 0; m < 2; ++m) require(same(read(*d[m], *c->partial(m).buffer, E), w.blk), "a plain sum between joins gives the summed block, " + at);
             }
             for (size_t m = 0; m < 2; ++m) {
@@ -9761,7 +9760,7 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
 }
 
 // llmx_hc_entry, a generated row's inject and mix as one launch, at widths 1 and 2 against the host golden of the entry rule, with the flush paths between them giving the entry's bytes.
-// A refused entry launch throws and turns its group conservative, and a sum on members no entry mix reached stays one llmx_group_sum launch.
+// A refused entry launch throws and turns its group conservative, and a sum no mix is named for is one llmx_group_sum launch.
 void hc_entry() {
     inject_at_chunk();
     real_launch = hip().hipModuleLaunchKernel;
@@ -9818,11 +9817,11 @@ void hc_entry() {
         require(same(r.x, one.x) && same(r.out, one.out) && same(r.low, one.low) && same(r.injg, one.injg), std::string("with ") + what + " between the inject and the mix, the entry's bytes");
     }
     std::cout << "backend-rocm: a launch, a read, a copy or a second inject between the inject and the mix gives llmx_hc_entry_row with the entry's bytes\n";
-    hc_take_pair(d, w, "llmx_hc_entry", nullptr);
+    hc_take_pair(d, w, "llmx_hc_entry");
 }
 
 // llmx_hc_join_q8, a Q8_0 row's pending join, the inject and a pair's take, run in llmx_hc_mix_q8's stream blocks, at 4 x 2048 low 256 as Qwen4's Q8_0 decode mixes.
-// Width 1 gives the chain's bits; width 2 is hc_take_pair's checks with this kernel.
+// Width 1 gives the chain's bits from the first call; at width 2 this join takes no sum, so one llmx_group_sum goes before it.
 void hc_join_q8() {
     real_launch = hip().hipModuleLaunchKernel;
     std::vector<BackendPtr> d = rocm_devices(2);
@@ -9833,29 +9832,23 @@ void hc_join_q8() {
     const HcRow w(2048, 256);
     Backend& g = *d[0];
     auto bb = g.adopt(w.blk.data(), w.E * 4);
-    const HcRow::Run chain = w.run(g, {bb.get(), 0}, nullptr, true), first = w.run(g, {bb.get(), 0}, nullptr, false), one = w.run(g, {bb.get(), 0}, nullptr, false);
-    // A device holds an inject of a width not a multiple of 1280 only once a mix of that width could join (join_dim_), so its first Q8_0 mix issues the inject.
-    require(HcRow::launched(first, "llmx_inject_streams") == 1 && HcRow::launched(first, "llmx_hc_mix_q8") == 1 && !HcRow::launched(first, "llmx_hc_join_q8"),
-            "a device's first Q8_0 mix of 4 x 2048 low 256 issues its inject and is one llmx_hc_mix_q8 launch; ran" + HcRow::names(first));
-    require(same(first.x, chain.x) && same(first.out, chain.out) && same(first.low, chain.low) && same(first.injg, chain.injg),
-            "a device's first Q8_0 mix gives the chain's streams, output, low rows and inject gates");
+    const HcRow::Run chain = w.run(g, {bb.get(), 0}, nullptr, true), one = w.run(g, {bb.get(), 0}, nullptr, false);
     require(HcRow::launched(one, "llmx_hc_join_q8") == 1 && !HcRow::launched(one, "llmx_hc_mix_q8") && !HcRow::launched(one, "llmx_inject_streams"),
-            "a held inject and a Q8_0 mix of 4 x 2048 low 256 are one llmx_hc_join_q8 launch at width 1; ran" + HcRow::names(one));
+            "a device's first inject and Q8_0 mix of 4 x 2048 low 256 are one llmx_hc_join_q8 launch at width 1; ran" + HcRow::names(one));
     require(same(one.x, chain.x) && same(one.out, chain.out) && same(one.low, chain.low) && same(one.injg, chain.injg), "llmx_hc_join_q8 at width 1 gives the chain's streams, output, low rows and inject gates");
     std::cout << "backend-rocm: llmx_hc_join_q8 at width 1 is one launch with the chain's bits\n";
     if (d.size() < 2) {
         std::cout << "backend-rocm: one device, so no width-2 llmx_hc_join_q8 check\n";
         return;
     }
-    auto bb1 = d[1]->adopt(w.blk.data(), w.E * 4);
-    (void)w.run(*d[1], {bb1.get(), 0}, nullptr, false);   // warm member 1's join_dim_
     std::unique_ptr<Collective> c = d[0]->join(raw(d, 2), 1, w.E);
     require(c != nullptr, "two ROCm devices joined no collective for llmx_hc_join_q8");
     if (!c) return;
     for (size_t m = 0; m < 2; ++m) d[m]->write(*c->partial(m).buffer, c->partial(m).offset * 4, (m ? w.p1 : w.p0).data(), w.E * 4);
     HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
     for (size_t m = 0; m < 2; ++m) (void)gpu_take_launches(*d[m]);
-    c->sum_in_place(1, w.E);
+    const MixShape next = w.shape();
+    c->sum_in_place(1, w.E, &next);
     std::map<std::string, size_t> pre[2];
     for (size_t m = 0; m < 2; ++m) {
         pre[m] = gpu_take_launches(*d[m]);
@@ -12113,9 +12106,9 @@ struct Settled final : Collective {
         settle(members);
         c->sum_into(residual, rows, width);
     }
-    void sum_in_place(size_t rows, size_t width) override {
+    void sum_in_place(size_t rows, size_t width, const MixShape* next) override {
         settle(members);
-        c->sum_in_place(rows, width);
+        c->sum_in_place(rows, width, next);
     }
     std::vector<Backend*> members;
     std::unique_ptr<Collective> c;

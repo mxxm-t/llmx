@@ -717,6 +717,9 @@ public:
     // On a tensor group whose partial rows are narrower than the residual (LayerPlan::partial), each member's part after the group's sum: Step::partial holds the summed rows, which it joins into Step::x as one device's part ends.
     // Step::joins names the part the sum closes.
     virtual void join(const Step&) const {}
+    // The hyper-connection mix a layer's part, mixer or ffn, opens with, from its weights and kind; none where another op comes first.
+    // A tensor group's sum before the part is told it (Collective::sum_in_place).
+    virtual std::optional<backend::MixShape> entry_mix(const Weight*, uint8_t, Part, backend::Dtype) const { return std::nullopt; }
     virtual void head(const HeadStep& s) const = 0;
     // An embedded drafter (docs/SPECULATIVE.md, section 7), which a file may carry: its plan, added to `plan` when a caller asks for one, refused where the architecture or the file has none.
     virtual void plan_drafter(const TensorIndex&, ModelPlan&) const { throw std::runtime_error("inference: this architecture has no embedded drafter"); }

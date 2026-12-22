@@ -752,6 +752,14 @@ public:
         s.b.inject_streams(s.x, s.partial, s.slot(hc_inject), s.rows, size_t(cfg_.hc_count), size_t(cfg_.n_embd));
     }
 
+    std::optional<backend::MixShape> entry_mix(const Weight* w, uint8_t kind, Part part, backend::Dtype dtype) const override {
+        // The per-layer embedding comes before its layer's mix.
+        if (kind == ple_kind && part == Part::mixer) return std::nullopt;
+        const auto [down, up, injection] = part == Part::mixer ? std::array<uint16_t, 3>{hc_attn_down, hc_attn_up, hc_attn_inject} : std::array<uint16_t, 3>{hc_ffn_down, hc_ffn_up, hc_ffn_inject};
+        if (!w[down].data) return std::nullopt;   // a drafter's block without streams
+        return backend::MixShape{w[down].type, w[up].type, w[injection].type, size_t(cfg_.hc_count), size_t(cfg_.n_embd), size_t(cfg_.hc_low_rank), cfg_.rms_eps, dtype};
+    }
+
     void head(const HeadStep& s) const override {
         Step compact = s;
         compact.x = s.slot(conv);

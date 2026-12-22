@@ -1080,6 +1080,15 @@ struct EntryNorm {
     Dtype dtype = Dtype::f16;
 };
 
+// A hyper-connection mix's shape (Backend::hyper_mix), fixed for a loaded model: its weights' types, the inject's kNoInject where it makes no inject gates, and its sizes.
+struct MixShape {
+    static constexpr uint32_t kNoInject = ~uint32_t(0);
+    uint32_t down = 0, up = 0, inject = kNoInject;
+    size_t streams = 0, dim = 0, low_rank = 0;
+    float eps = 0.0f;
+    Dtype dtype = Dtype::f16;
+};
+
 // A tensor group's sum over backends of one kind, made once at load (docs/TENSOR-SPLIT.md, section 4.3): sum_into adds the members' partial rows (partial() says where) into every member's residual in member order.
 class Collective {
 public:
@@ -1090,8 +1099,9 @@ public:
     virtual std::string report() const { return {}; }
     // Each member's residual rows, `rows` rows of `width` floats at residual[m], gain ((p0 + p1) + ...) + p(W-1) of the members' partial rows, enqueued on every member.
     virtual void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) = 0;
-    // Each member's partial rows, `rows` rows of `width` floats, replaced by ((p0 + p1) + ...) + p(W-1), the sum sum_into adds, for any width the reserved rows hold.
-    virtual void sum_in_place(size_t rows, size_t width) = 0;
+    // Each member's partial rows, `rows` rows of `width` floats, replaced by the sum sum_into adds, for any width the reserved rows hold.
+    // `next`: the mix every member runs next, after the inject of the summed rows (Backend::inject_streams), so a backend may hold the sum for that launch; null where another op reads them.
+    virtual void sum_in_place(size_t rows, size_t width, const MixShape* next = nullptr) = 0;
     // sum_into's sum fused with the next sublayer's entry norm into dst[m] against w[m] with its twin, or with `gather` the stage's last sum making every residual whole again (docs/TENSOR-SPLIT.md, section 4.3).
     // A member's residual and dst hold only its stripe after it, its twin the whole rows; false, with nothing enqueued, where the collective does not take these rows, and the caller sums and norms apart.
     virtual bool sum_norm(const std::vector<Slice>& residual, size_t rows, size_t width, const EntryNorm& e) {

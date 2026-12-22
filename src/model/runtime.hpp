@@ -3511,7 +3511,9 @@ private:
     void group_record(ExecContext& ctx, Pass& p, size_t s, size_t layers);
     template <class Weights>
     void group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, size_t set = 0, const Pass* p = nullptr,
-                   int layer = -1, Part joins = Part::ffn);
+                   int layer = -1, Part joins = Part::ffn, const backend::MixShape* next = nullptr);
+    // The mix part `part` of a layer of these weights opens with on group g's members, none where their dtypes differ (Architecture::entry_mix).
+    std::optional<backend::MixShape> entry_mix(size_t g, const Weight* w, uint8_t kind, Part part) const;
     // The fewest rows of a prompt pass a tensor group cuts in two parts (cut_row), measured on a 2x2 group (docs/STATUS.md, perf/ts-copy-queue).
     static constexpr size_t kCutRows = 128;
     // The most rows the smaller part of a routed model's cut may hold where the pass is recorded whole, since each part reads every expert it hits again (docs/TENSOR-SPLIT.md, section 4.3).
@@ -3523,8 +3525,8 @@ private:
     void cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, int end);
     template <class Weights>
     void group_sum(ExecContext& ctx, const Pass& p, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, int layer = -1,
-                   Part joins = Part::ffn) {
-        group_sum(ctx, g, x, rows, runs, of, w, p.scratch, &p, layer, joins);
+                   Part joins = Part::ffn, const backend::MixShape* next = nullptr) {
+        group_sum(ctx, g, x, rows, runs, of, w, p.scratch, &p, layer, joins, next);
     }
     void stage_submit(ExecContext& ctx, Pass& p, size_t s, size_t cur);
     void stage_commit(Pass& p, size_t s);

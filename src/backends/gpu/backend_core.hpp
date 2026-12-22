@@ -2897,9 +2897,8 @@ public:
         const bool generated = rows && generated_rows(rows, runs);
         // Q8_0 and Q4_K rows mix at int8 alone; the f16 class keeps the chain (docs/src/backends-gpu.md).
         const bool q8 = m.down.type == quant::GGML_TYPE_Q8_0;
-        bool fits = dtype == Dtype::int8 && dev_.caps.subgroup_size == 64 && streams && dim % 32 == 0 && low_rank && low_rank % 32 == 0 &&
-                    low_rank <= 512 && size_mul(width, gpu_shape::kHcQ8Rows) <= INT32_MAX && std::isfinite(eps) && eps > 0.0f && hc_rows(m.down.type, m.up.type, width, low_rank) &&
-                    (!inj || m.inject.type == quant::GGML_TYPE_F32) && m.down.data.buffer && m.up.data.buffer && file_rows({m.down.data, m.up.data});
+        const MixShape shape{m.down.type, m.up.type, inj ? m.inject.type : MixShape::kNoInject, streams, dim, low_rank, eps, dtype};
+        bool fits = hc_fits(shape) && m.down.data.buffer && m.up.data.buffer && file_rows({m.down.data, m.up.data});
         if (fits)
             for (const CSlice& v : {CSlice(out), x, m.norm, CSlice(m.normed), CSlice(m.low), CSlice(m.gates), inj ? CSlice(m.inject_gates) : x})
                 if (!v.buffer || as_gpu<Api>(*v.buffer).host_ptr()) fits = false;
@@ -2960,9 +2959,9 @@ public:
             span(*m.inject_gates.buffer, m.inject_gates.offset * sizeof(float), size_mul(rows, streams * sizeof(float)));
         }
         if (entry_rule) {
-            entry_mixes_ = true;
             const gpu_plan::Call ec{{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags};
-            const bool held = rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && (!pending_->take || pending_->take->members == 2);
+            const bool held = rows == 1 && pending_ && pending_->inject && pending_->rows == 1 && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim &&
+                              (!pending_->take || pending_->take->members == 2);
             const Ruled er = held ? ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, ec) : Ruled{};
             if (er.pick == gpu_plan::Pick::hc_entry) entry(out, x, m, streams, dim, low_rank, eps, runs, er);
             else entry_rows(out, x, m, rows, streams, dim, low_rank, eps, runs, ec);
@@ -2977,19 +2976,16 @@ public:
         // The shape llmx_hc_join takes (kernels/int16_hc.h, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
         // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
         const Kernel jk = q8 ? kHcJoinQ8 : kHcJoinQ4K;
-        const Ruled join_rule = ask(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags});
-        const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1))
-                              : join_rule.pick == gpu_plan::Pick::hc_join_q4k && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
-                                    grid(1) >= 4 && hc_resident(jk, grid(1));
-        if (joins) { if (!q8) entry_mixes_ = true; join_dim_ = dim; }
+        const Ruled join_rule = hc_join(shape);
+        const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1)) : hc_joins_q4k(shape);
         std::optional<Pending> jp;
-        if (joins && rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || (!q8 && pending_->take->members == 2))) {
+        if (joins && rows == 1 && pending_ && pending_->inject && pending_->rows == 1 && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || (!q8 && pending_->take->members == 2))) {
             // The pending join leaves before the allocation, whose held fill would issue it first and leave the launch nothing to take.
             jp = pending_;
             pending_.reset();
         }
         // Generated rows' pending inject (inject_streams), which one llmx_hc_mix_q8c launch of all the rows takes into its stream blocks.
-        if (hc_q8_fits && rows >= 2 && rows <= per_launch && pending_ && pending_->inject && !pending_->take && pending_->rows == rows && pending_->dst == f32(x) &&
+        if (joins && hc_q8_fits && rows >= 2 && rows <= per_launch && pending_ && pending_->inject && !pending_->take && pending_->rows == rows && pending_->dst == f32(x) &&
             pending_->streams == streams && pending_->dim == dim) {
             jp = pending_;
             pending_.reset();
@@ -3080,6 +3076,31 @@ public:
         float* xw;
     };
     static_assert(offsetof(HcRows, blk) == sizeof(HcMix) && sizeof(HcRows) == sizeof(HcMix) + 3 * sizeof(void*), "HcRows mirrors the kernel's argument");
+    // The part of hyper_mix's fit a loaded model fixes: 8-bit activations on a 64-lane wave, whole blocks and types the fused mixes read.
+    bool hc_fits(const MixShape& s) const {
+        const size_t width = s.streams * s.dim;
+        return s.dtype == Dtype::int8 && dev_.caps.subgroup_size == 64 && s.streams && s.dim % 32 == 0 && s.low_rank && s.low_rank % 32 == 0 && s.low_rank <= 512 &&
+               size_mul(width, gpu_shape::kHcQ8Rows) <= INT32_MAX && std::isfinite(s.eps) && s.eps > 0.0f && hc_rows(s.down, s.up, width, s.low_rank) &&
+               (s.inject == MixShape::kNoInject || s.inject == quant::GGML_TYPE_F32);
+    }
+    // The plan's calls for a generated row's mix of this shape: its pending join (hyper_join) and, on the entry's shapes, the entry (hyper_entry).
+    static gpu_plan::Call hc_call(const MixShape& s) {
+        return {{(int)s.down, kAnyT, kAnyT}, s.streams, s.dim, s.low_rank, 1, (uint16_t)((s.inject != MixShape::kNoInject ? gpu_plan::kInject : 0) | (s.dtype == Dtype::int8 ? gpu_plan::kInt8 : 0))};
+    }
+    Ruled hc_join(const MixShape& s) const { return ask(gpu_plan::Op::hyper_join, kHcJoinRows, hc_call(s)); }
+    // Whether a generated row's Q4_K mix that hc_fits holds runs its pending join: the row's clusters llmx_hc_join_q4_k reads and a resident grid.
+    bool hc_joins_q4k(const MixShape& s, bool say = true) {
+        if (s.down != quant::GGML_TYPE_Q4_K || hc_join(s).pick != gpu_plan::Pick::hc_join_q4k) return false;
+        const TwinKernels& tk = *type_kernels(s.down)->twin;
+        const unsigned blocks = (unsigned)((s.low_rank + 3) / 4 + (s.inject != MixShape::kNoInject ? s.streams : 0));
+        return row_cluster(tk, s.streams * s.dim) == 32 && row_cluster(tk, s.low_rank) == 8 && s.low_rank / tk.block_values * tk.row_lanes <= 8 && blocks >= 4 && hc_resident(kHcJoinQ4K, blocks, say);
+    }
+    // Whether a generated row's mix of this shape takes a pair's pending take with the inject between them, so the collective holds that take (GpuCollective::sum_in_place).
+    bool hc_takes_sum(const MixShape& s) {
+        if (!hc_fits(s)) return false;
+        if (s.down != quant::GGML_TYPE_Q8_0) return hc_joins_q4k(s, false) && hc_resident(kHcMixQ4K, (unsigned)((s.low_rank + 3) / 4 + (s.inject != MixShape::kNoInject ? s.streams : 0)), false);
+        return ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, hc_call(s)).pick == gpu_plan::Pick::hc_entry && entry_fits(s.streams, s.dim, s.low_rank, s.inject != MixShape::kNoInject, false);
+    }
     // Whether the fused mix takes down and up rows of these types: both Q8_0, or both Q4_K in whole blocks with the up row's cluster on 16 lanes (kernels/int16_hc.h, hc_mix's lane_row).
     bool hc_rows(uint32_t down, uint32_t up, size_t width, size_t low) const {
         if (down != up) return false;
@@ -3099,10 +3120,11 @@ public:
         return size_t(per_cu) * dev_.caps.compute_units;
     }
     // Whether a grid of the build is resident at once, which its barriers need; a grid past it is said once and runs the chain.
-    bool hc_resident(int k, unsigned grid) {
+    // `say` counts and names a refusal, which a sum that only asks for the mix after it leaves to the mix.
+    bool hc_resident(int k, unsigned grid, bool say = true) {
         const size_t i = k == kHcMix ? 0 : k == kHcMix8 ? 1 : k == kHcEntry ? 2 : k == kHcEntryRows ? 3 : k == kHcMixQ4K ? 4 : k == kHcMix8Q4K ? 5 : k == kHcJoinQ4K ? 6 : k == kHcMixQ8 ? 8 : k == kHcJoinQ8 ? 9 : k == kHcMixQ8C ? 10 : k == kHcEntryRow ? 11 : k == kHcStep ? 12 : 7;
         const bool ok = size_t(grid) <= resident(hc_per_cu_[i], k);
-        if (!ok)
+        if (!ok && say)
             fell_back(Fallback::hc_resident, [&] {
                 return "the hyper-connections' " + std::to_string(grid) + " workgroups exceed the " + std::to_string(hc_per_cu_[i]) + " a compute unit times " + std::to_string(dev_.caps.compute_units) +
                        " units resident on " + identity() + "; it runs as separate launches";
@@ -3112,10 +3134,10 @@ public:
     // The pending inject and the mix after it as one launch (kernels/int16_hc.h, llmx_hc_entry), on a shape whose grid of streams * dim / 1280 * low / 32 blocks is resident.
     // The scratch holds the two barrier counters first, zero between launches, then the down, square and inject partials.
     static constexpr size_t kEntryGroup = 1280;   // kernels/int16_hc.h, kEntGroup
-    bool entry_fits(size_t streams, size_t dim, size_t low, bool inj) {
+    bool entry_fits(size_t streams, size_t dim, size_t low, bool inj, bool say = true) {
         if (streams > 8 || dim % kEntryGroup || low % 64 || low > 512 || (inj && streams > low / 32 - 1)) return false;
         const size_t nb = streams * (dim / 1280) * (low / 32);
-        return nb <= UINT32_MAX && (dim / 32 + nb - 1) / nb * streams * 32 <= 512 && hc_resident(kHcEntry, (unsigned)nb) && hc_resident(kHcEntryRows, (unsigned)nb) && hc_resident(kHcEntryRow, (unsigned)nb);
+        return nb <= UINT32_MAX && (dim / 32 + nb - 1) / nb * streams * 32 <= 512 && hc_resident(kHcEntry, (unsigned)nb, say) && hc_resident(kHcEntryRows, (unsigned)nb, say) && hc_resident(kHcEntryRow, (unsigned)nb, say);
     }
     // A call of generated rows beside prompt runs, on a shape the entry fits: each stretch of one class mixes alone, the generated rows under the entry rule and the prompt runs by the chain.
     void mix_by_class(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, Dtype dtype) {
@@ -3343,10 +3365,6 @@ public:
     }
     BufferPtr hc_scratch_, hc_entry_scratch_, hc_part_, topk_work_;
     int hc_per_cu_[13] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-    // The dim whose generated row's pending join the fused K mix takes (hyper_mix), 0 for none: the collective holds such a row's take and inject_streams its inject.
-    size_t join_dim_ = 0;
-    // Whether a generated row's mix here fits the entry, so a row's sum in place holds its take for one (GpuCollective::sum_in_place); a backend no mix reaches keeps one launch a sum.
-    bool entry_mixes_ = false;
     bool flush_held_ = false;   // the operation just held is a whole sum, flushed by hold at once
     int conv_sum_per_cu_ = -1, conv_mix_per_cu_ = -1, select_coop_per_cu_ = -1;
     void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override {
@@ -3359,8 +3377,9 @@ public:
         const float* b = f32(block);
         const float* g = f32(gate);
         unsigned st = (unsigned)streams, dm = (unsigned)dim;
-        // A generated row's inject waits for the mix after it, which may take it into one launch (entry); any other operation issues it first.
-        if (rows == 1 && streams <= 8 && (dim % 1280 == 0 || dim == join_dim_) && !as_gpu<Api>(*dst.buffer).host_ptr() && !as_gpu<Api>(*block.buffer).host_ptr() && !as_gpu<Api>(*gate.buffer).host_ptr()) {
+        // The inject of one row, or of the rows and streams llmx_hc_mix_q8c takes, waits for the mix after it, which may run it in its launch (hyper_mix); any other operation issues it first.
+        // The call alone decides, so the first inject takes the path of every later one.
+        if ((rows == 1 ? streams <= 8 : rows <= gpu_shape::kHcQ8Rows && streams == 4) && !as_gpu<Api>(*dst.buffer).host_ptr() && !as_gpu<Api>(*block.buffer).host_ptr() && !as_gpu<Api>(*gate.buffer).host_ptr()) {
             // The take of the sum this inject reads joins it, so the mix after may take both.
             std::optional<TakeDesc> take;
             if (pending_ && pending_->take && !pending_->take->whole && !pending_->inject && pending_->take->out == b && pending_->take->n == dm) {
@@ -3369,16 +3388,7 @@ public:
             }
             materialize();
             forget_twins();
-            pending_ = Pending{take, true, d, b, g, st, dm};
-            opened_ = true;
-            return;
-        }
-        // Generated rows at the width llmx_hc_mix_q8c joins wait the same way, for the multi-column mix to inject in its stream blocks (hyper_mix).
-        if (rows >= 2 && rows <= gpu_shape::kHcQ8Rows && streams == 4 && dim == join_dim_ && !as_gpu<Api>(*dst.buffer).host_ptr() && !as_gpu<Api>(*block.buffer).host_ptr() &&
-            !as_gpu<Api>(*gate.buffer).host_ptr()) {
-            materialize();
-            forget_twins();
-            pending_ = Pending{std::nullopt, true, d, b, g, st, dm, (unsigned)rows};
+            pending_ = Pending{take, true, d, b, g, st, dm, (unsigned)rows};
             opened_ = true;
             return;
         }

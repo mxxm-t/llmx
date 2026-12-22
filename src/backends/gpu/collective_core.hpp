@@ -283,23 +283,21 @@ public:
         summed(residual, size_mul(rows, width), false);
     }
 
-    // Each member's own partial rows are its residual, which the sum replaces; a generated row's sum folds its take into the next mix only on members whose mixes take the entry.
-    void sum_in_place(size_t rows, size_t width) override {
+    // Each member's own partial rows are its residual, which the sum replaces; a generated row's take on a pair is held for the inject and mix after it where every member's mix of that shape runs the three in one launch.
+    void sum_in_place(size_t rows, size_t width, const MixShape* next = nullptr) override {
         const size_t n = size_mul(rows, width);
         if (n > size_mul(rows_, width_)) throw std::logic_error("backend: a sum past the rows its collective was made for");
         one_call();
         std::vector<Slice> own;
         for (size_t m = 0; m < members_.size(); ++m) own.push_back(partial(m));
-        const bool mixes = std::all_of(members_.begin(), members_.end(), [](const GpuBackend<Api>* b) { return b->entry_mixes_; });
+        const bool mixes = next && rows == 1 && members_.size() == 2 && next->dim == width && std::all_of(members_.begin(), members_.end(), [&](GpuBackend<Api>* b) { return b->hc_takes_sum(*next); });
         // A sum is held whole for a ring convolution where the collective was joined for them and every member's plan takes conv_ring:0, so the first sum takes the path every later one does.
         // A convolution's grid is resident on its member's device alone, so members that share a device do not hold sums for it.
         const gpu_plan::Call whole{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, width, 0, 1, gpu_plan::kWholeSum};
         bool convs = conv_reads_ && std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum; });
         for (size_t i = 0; convs && i < members_.size(); ++i)
             for (size_t j = 0; convs && j < i; ++j) convs = members_[i]->dev_.index != members_[j]->dev_.index;
-        // A width the entry's groups divide, or the one every member's fused K mix joins (GpuBackend::join_dim_).
-        const bool joins = std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->join_dim_ == width; });
-        summed(own, n, true, rows == 1 && (width % GpuBackend<Api>::kEntryGroup == 0 || joins) && mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
+        summed(own, n, true, mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
     }
 
     // The striped sum (kernels/f32.gpu, group_sum_norm) under group_sum:0 over peer writes into device staging, from the device's crossover rows at two or four members, on rows of whole kThreads blocks a held norm takes.
@@ -800,7 +798,7 @@ private:
         // A one-shot's rows over peer writes that a member's held row launch still holds, on the member's own stream from the first partial row, go out from that launch, which walks them and takes the sum too (GpuBackend::push_rows).
         // The take on the member's stream keeps its re-arm ordered before the next push into those slots; a lane's sum or one from a later row launches its own sum.
         std::vector<char> walked(W, 0);
-        if (n && lane < 0 && from == 0 && p.form == GpuSumForm::one_shot && tiles_.size() == W && !areas(p.transport).host() && !(replace && ((fold == Fold::entry && W == 2) || fold == Fold::whole))) {
+        if (n && lane < 0 && from == 0 && p.form == GpuSumForm::one_shot && tiles_.size() == W && !areas(p.transport).host() && fold == Fold::none) {
             const Areas& s = areas(p.transport);
             for (size_t m = 0; m < W; ++m) {
                 const typename GpuBackend<Api>::GroupTail t{s.table[m], tiles_[m], (unsigned long long)s.half * W * cap_, cap_, (int)W, (int)m, kPushTile, 1u,
@@ -828,7 +826,7 @@ private:
                 const GroupFlush<Api> fence(members_, !held && n && fast_ && members_.size() > 1 && kernel_form(p.form));
                 if (n) {
                     if (p.form == GpuSumForm::copies) copied(residual, n, replace, areas(p.transport), p, from);
-                    else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, replace && ((fold == Fold::entry && members_.size() == 2) || fold == Fold::whole) ? &takes : nullptr, walked, from, lane, fold == Fold::whole);
+                    else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, fold != Fold::none ? &takes : nullptr, walked, from, lane, fold == Fold::whole);
                     else pulled(residual, n, replace, fast_ ? areas(p.transport) : sets_[0], from);
                 }
                 if (!held)

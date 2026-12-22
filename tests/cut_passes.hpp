@@ -79,7 +79,7 @@ struct BesideCpu : backend::CpuBackend {
             }
             backend::Slice partial(size_t member) override { return inner->partial(member); }
             void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override { inner->sum_into(residual, rows, width); }
-            void sum_in_place(size_t rows, size_t width) override { inner->sum_in_place(rows, width); }
+            void sum_in_place(size_t rows, size_t width, const backend::MixShape* next) override { inner->sum_in_place(rows, width, next); }
             void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<backend::Slice>* residual) override {
                 ++*sends;
                 inner->send(lane, base, rows, width, residual);

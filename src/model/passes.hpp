@@ -1675,7 +1675,8 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
                 striped = false;
                 return;
             }
-            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return home_row(m, (size_t)l); }, l, joins);
+            const std::optional<backend::MixShape> next = nl < end ? entry_mix(g, home_row(0, (size_t)nl), plan_.layers[(size_t)nl].kind, part ? Part::ffn : Part::mixer) : std::nullopt;
+            group_sum(ctx, p, g, x, p.rows, all, plan_.layers[(size_t)l], [&](size_t m) { return home_row(m, (size_t)l); }, l, joins, next ? &*next : nullptr);
         });
         return fused;
     };
@@ -1977,15 +1978,22 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
     finish(1);
 }
 
+inline std::optional<backend::MixShape> Model::entry_mix(size_t g, const Weight* w, uint8_t kind, Part part) const {
+    const std::vector<backend::Dtype>& own = options_.device_dtypes;
+    for (size_t m = 1; !own.empty() && m < width_; ++m)
+        if (own[g + m] != own[g]) return std::nullopt;
+    return arch_->entry_mix(w, kind, part, own.empty() ? options_.dtype : own[g]);
+}
+
 // Group g's sum after a part: added to each member's residual x[m], or summed in place and joined into x[m] by each member (Architecture::join) where LayerPlan::partial says so.
 // A pass's layer gives the join its layer and, where the layer keeps a slot, its state views; `joins` is the part whose rows the sum closes (Step::joins).
 template <class Weights>
 inline void Model::group_sum(ExecContext& ctx, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, const LayerPlan& of, const Weights& w, size_t set, const Pass* p,
-                             int layer, Part joins) {
+                             int layer, Part joins, const backend::MixShape* next) {
     backend::Collective& sum = *ctx.collectives[g];
     const size_t wide = part_width(plan_, of, joins);
     if (!of.partial(joins)) return sum.sum_into(x, rows, wide);
-    sum.sum_in_place(rows, wide);
+    sum.sum_in_place(rows, wide, next);
     for (size_t m = 0; m < width_; ++m) {
         Step step = part(ctx, g + m, w(m), of.kind, 0, rows, runs, layer, set);
         if (p && layer >= 0 && keeps_slot(plan_.layers[(size_t)layer])) state_views(step, *p, g + m, layer);

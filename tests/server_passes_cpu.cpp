@@ -1272,9 +1272,9 @@ struct GivingUpSums final : backend::Collective {
         meet();
         c->sum_into(residual, rows, width);
     }
-    void sum_in_place(size_t rows, size_t width) override {
+    void sum_in_place(size_t rows, size_t width, const backend::MixShape* next) override {
         meet();
-        c->sum_in_place(rows, width);
+        c->sum_in_place(rows, width, next);
     }
     bool gave_up() noexcept override {
         ++plan.asked;
@@ -1912,9 +1912,9 @@ struct LateSums final : backend::Collective {
         c->sum_into(residual, rows, width);
         if (gives) give(residual[plan.member], rows * width);
     }
-    void sum_in_place(size_t rows, size_t width) override {
+    void sum_in_place(size_t rows, size_t width, const backend::MixShape* next) override {
         const bool gives = late();
-        c->sum_in_place(rows, width);
+        c->sum_in_place(rows, width, next);
         if (gives) give(partial(plan.member), rows * width);
     }
 };

@@ -417,6 +417,7 @@ size	llmx_sparse_values_tile32	gfx906=4153 gfx908=4148 gfx90a=4161 gfx942=4023 g
 size	llmx_sparse_values_tile32_terms	gfx906=6163 gfx908=6167 gfx90a=6183 gfx942=6047 gfx950=6034 gfx1030=5992 gfx1100=7297 gfx1151=7233 gfx1201=8068
 dot	llmx_bf16_tile_wide	gfx906
 dot	llmx_f16_tile	gfx906
+dot	llmx_f16_tile_tall	gfx906
 dot	llmx_f32_tile	gfx906
 dot	llmx_f32_tile_mix	gfx906
 dot	llmx_f8_e4m3_tile	gfx906

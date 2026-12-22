@@ -1463,6 +1463,59 @@ struct Bits {
                     require(std::memcmp(read(g, *y1, nout * rows).data(), mixed.data() + 3 * nout, nout * rows * 4) == 0, "a " + at + " call's prompt rows have the half tile's bits");
                 }
             }
+        // F16 prompt tile crossover (llmx_f16_tile against llmx_f16_tile_tall): same rows across the tall threshold give equal bits for plain and added products, and nout <= 64 stays on the 64-output tile.
+        {
+            const size_t cu = std::max<size_t>(1, caps.compute_units);
+            const size_t nin = 64, nout = 641;   // 6 tall output tiles (641 % 128 == 1)
+            const size_t tall_ox = (nout + 127) / 128;
+            const size_t rt_above = (cu + tall_ox - 1) / tall_ox;
+            const size_t rows_above = rt_above * 64;
+            const size_t rows_below = rt_above > 1 ? (rt_above - 1) * 64 : 2;
+            const bool split_boundary = rt_above > 1;
+            std::vector<uint8_t> w(nin * nout * 2);
+            std::vector<float> wf(nin * nout);
+            const std::vector<float> wv = row_classes::values(nin * nout, 311u, 0.05f);
+            for (size_t i = 0; i < wf.size(); ++i) {
+                uint16_t h = f32_to_f16(wv[i]);
+                if (i % 97 == 3) h = uint16_t(1 + i % 1023);
+                if (i % 89 == 5) h = i % 2 ? 0x8000 : 0x0000;
+                w[2 * i] = uint8_t(h), w[2 * i + 1] = uint8_t(h >> 8);
+                wf[i] = f16_to_f32(h);
+            }
+            const std::vector<float> x = row_classes::values(nin * rows_above, 313u);
+            std::vector<float> xh(x.size());
+            for (size_t i = 0; i < x.size(); ++i) xh[i] = f16_to_f32(f32_to_f16(x[i]));
+            const DoubleSums want = double_sums(wf, xh, nin, nout);
+            auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4);
+            auto yb = g.alloc(nout * rows_above * 4), yt = g.alloc(nout * rows_above * 4);
+            const WeightView wt{quant::GGML_TYPE_F16, {wb.get(), 0}};
+            launches(g);
+            g.matmul(wt, {xb.get(), 0}, {yt.get(), 0}, nin, nout, rows_above, {}, Dtype::f16);
+            const auto ran_above = launches(g);
+            require(ran_above.count("llmx_f16_tile_tall") == 1 && !ran_above.count("llmx_f16_tile"), "an F16 prompt at or above the tall grid threshold takes llmx_f16_tile_tall");
+            const std::vector<float> tall_out = read(g, *yt, nout * rows_above);
+            exact_close(tall_out, want, "F16 tall prompt tile against the double sum on binary16 inputs");
+            if (split_boundary) {
+                launches(g);
+                g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows_below, {}, Dtype::f16);
+                const auto ran_below = launches(g);
+                require(ran_below.count("llmx_f16_tile") == 1 && !ran_below.count("llmx_f16_tile_tall"), "an F16 prompt below the tall grid threshold takes llmx_f16_tile");
+                const std::vector<float> short_out = read(g, *yb, nout * rows_below);
+                require(std::memcmp(short_out.data(), tall_out.data(), nout * rows_below * 4) == 0, "F16 tall prompt tile matches llmx_f16_tile bit for bit across the crossover");
+                const std::vector<float> y0 = row_classes::values(nout * rows_above, 317u);
+                g.write(*yb, 0, y0.data(), nout * rows_below * 4);
+                g.write(*yt, 0, y0.data(), nout * rows_above * 4);
+                g.matmul_add(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows_below, {}, Dtype::f16);
+                g.matmul_add(wt, {xb.get(), 0}, {yt.get(), 0}, nin, nout, rows_above, {}, Dtype::f16);
+                require(std::memcmp(read(g, *yb, nout * rows_below).data(), read(g, *yt, nout * rows_below).data(), nout * rows_below * 4) == 0,
+                        "F16 tall added prompt tile matches llmx_f16_tile bit for bit across the crossover");
+            }
+            // nout <= 64 stays on llmx_f16_tile even when row_tiles >= compute_units.
+            launches(g);
+            g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, 64, rows_above, {}, Dtype::f16);
+            const auto ran_narrow = launches(g);
+            require(ran_narrow.count("llmx_f16_tile") == 1 && !ran_narrow.count("llmx_f16_tile_tall"), "an F16 prompt with nout <= 64 keeps llmx_f16_tile");
+        }
     }
 
     // F32 and BF16 weights' prompt tile (half_product, the wide kind, BF16's without a tensor-core tile): outputs within the F32 bound of the unrounded double sum, past every tile edge and on split inner widths.

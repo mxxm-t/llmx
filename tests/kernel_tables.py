@@ -191,7 +191,7 @@ class Tables:
         at = 0
         while "{" in types[at:]:
             fields, at = call_args(types, types.index("{", at))
-            for part, f in zip(("type", "name", "exact", "rows", "embed", "routed", "twin", "cols", "half", "scaled", "outputs", "wide", "brain", "step_route"), fields):
+            for part, f in zip(("type", "name", "exact", "rows", "embed", "routed", "twin", "cols", "half", "scaled", "outputs", "wide", "brain", "step_route", "half_tall"), fields):
                 for k in self.kernel_ids(f):
                     add(k, (fields[1].strip('"'), part))
                     if part == "cols":

@@ -238,6 +238,7 @@ family | Matrix product, exact | one input row, the weights decoded exactly and 
 family | Matrix product, exact | several input rows, the same sums | llmx_matmul_rows_<t>
 family | Matrix product, exact | a few or many input rows of unquantized weights, a column a row | llmx_matmul_cols_{few,many}_<t>
 family | Matrix product, exact | prompt rows of unquantized weights | llmx_<t>_tile
+family | Matrix product, exact | the same with 128 outputs a block, on large F16 matrices | llmx_<t>_tile_tall
 family | Matrix product, exact | BF16 prompt rows on an F32 tile, where the plan's stand-in row allows it | llmx_<t>_tile_wide
 family | Matrix product, exact | BF16 prompt rows at --dtype bf16 | llmx_<t>_tile_bf16
 family | Token embedding | a token's row of an F32 table | llmx_gather

@@ -874,7 +874,7 @@ __device__ void q8_0_half_pair(const RowCall& rc, const signed char* q, const fl
     }
 }
 
-constexpr int kTileOut = 64, kTileRows = 64, kNarrowRows = 16, kMidRows = 32;   // a narrow routed tile's rows, a group of up to 16 entries, and a K-type's mid tile's, up to 32
+constexpr int kTileOut = 64, kTileOutTall = 128, kTileRows = 64, kNarrowRows = 16, kMidRows = 32;   // a narrow routed tile's rows, a group of up to 16 entries, and a K-type's mid tile's, up to 32
 constexpr unsigned kStreamRows = 8;   // the most entries of a group the 8-bit twin's routed stream takes but Q8_0's, which takes kNarrowRows (routed_stream)
 constexpr unsigned kThinRows = 8;   // the most entries of a group MXFP4's 16-bit thin build takes (k_thin)
 
@@ -1471,32 +1471,57 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
     }
 }
 
-// The F16 class's prompt tile for F16 weights, q8_0_tile's 64 outputs by 64 rows: activations rounded to binary16 as they are staged, each output summed in F32 by half dots in k order.
-// A row's sums depend on nin alone, so a row gives the same bits wherever the tile falls; the host takes it for whole steps of 32 values on 16-byte aligned rows (backend_core.hpp, half_product).
+// The F16 class's prompt tile for F16 weights, 64 or 128 outputs by 64 rows: activations rounded to binary16 as they are staged, summed in F32 by half dots in k order through a peeled two-stage loop (docs/src/backends-gpu.md).
+// A row's sums depend on nin alone, so a row keeps its bits wherever the tile falls and at either height (backend_core.hpp, half_product).
+template <int OUTS = kTileOut>
 __device__ void f16_tile(const TileCall& c, const float* X) {
-    constexpr int OUTS = kTileOut, ROWS = kTileRows, WORDS = 16;   // a step's 32 values as 16 words of two halves
+    static_assert(OUTS == kTileOut || OUTS == kTileOutTall, "f16_tile takes 64 or 128 outputs");
+    constexpr bool TALL = OUTS == kTileOutTall;
+    constexpr int ROWS = kTileRows, WORDS = 16, MO = TALL ? 8 : 4;   // a step's 32 values as 16 words of two halves
     const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = nin / 32;
     __shared__ __attribute__((aligned(16))) unsigned wq[2][WORDS][OUTS];
     __shared__ __attribute__((aligned(16))) unsigned xw[2][WORDS][ROWS];
-    const int t = threadIdx.x, tr = t / 16, tc = t % 16, r = t / 4, seg = t % 4;   // outputs tr * 4.., rows tc * 4..; weight row and twin row r staged, values 8 * seg..
-    const unsigned long long o = (unsigned long long)blockIdx.x * OUTS + r, b = (unsigned long long)blockIdx.y * ROWS + r;
-    const bool wok = o < nout, xok = b < nrows;
-    const unsigned char* wrow = c.w[0] + (wok ? o : 0) * nin * 2 + seg * 16;
-    const float* xrow = X + (xok ? b : 0) * nin + seg * 8;
-    float acc[4][4];
-    for (int i = 0; i < 4; ++i)
+    const int t = threadIdx.x, tr = t / 16, tc = t % 16;   // outputs tr * MO.., rows tc * 4..
+    const int rw = TALL ? t / 2 : t / 4, segw = TALL ? t % 2 : t % 4;
+    const int rx = t / 4, segx = t % 4;
+    const unsigned long long ow = (unsigned long long)blockIdx.x * OUTS + rw, bx = (unsigned long long)blockIdx.y * ROWS + rx;
+    const bool wok = ow < nout, xok = bx < nrows;
+    const unsigned wmask = wok ? ~0u : 0u, xmask = xok ? ~0u : 0u;
+    const unsigned char* wrow = c.w[0] + (wok ? ow : 0) * nin * 2 + segw * (TALL ? 32 : 16);
+    const float* xrow = X + (xok ? bx : 0) * nin + segx * 8;
+    float acc[MO][4];
+    for (int i = 0; i < MO; ++i)
         for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
-    uint4 wv;
+    uint4 wv0, wv1;
     float4 x0, x1;
     const auto load = [&](unsigned long long k) {
-        wv = *(const uint4*)(wrow + k * 64);
+        wv0 = *(const uint4*)(wrow + k * 64);
+        if constexpr (TALL) wv1 = *(const uint4*)(wrow + k * 64 + 16);
         x0 = *(const float4*)(xrow + k * 32), x1 = *(const float4*)(xrow + k * 32 + 4);
     };
     const auto pack = [](float lo, float hi) { return (unsigned)__half_as_ushort(__float2half_rn(lo)) | ((unsigned)__half_as_ushort(__float2half_rn(hi)) << 16); };
     const auto store = [&](int s) {
-        wq[s][4 * seg][r] = wok ? wv.x : 0, wq[s][4 * seg + 1][r] = wok ? wv.y : 0, wq[s][4 * seg + 2][r] = wok ? wv.z : 0, wq[s][4 * seg + 3][r] = wok ? wv.w : 0;
-        xw[s][4 * seg][r] = xok ? pack(x0.x, x0.y) : 0, xw[s][4 * seg + 1][r] = xok ? pack(x0.z, x0.w) : 0;
-        xw[s][4 * seg + 2][r] = xok ? pack(x1.x, x1.y) : 0, xw[s][4 * seg + 3][r] = xok ? pack(x1.z, x1.w) : 0;
+        const int wb = (TALL ? 8 : 4) * segw;
+        wq[s][wb + 0][rw] = wv0.x & wmask, wq[s][wb + 1][rw] = wv0.y & wmask, wq[s][wb + 2][rw] = wv0.z & wmask, wq[s][wb + 3][rw] = wv0.w & wmask;
+        if constexpr (TALL) {
+            wq[s][wb + 4][rw] = wv1.x & wmask, wq[s][wb + 5][rw] = wv1.y & wmask, wq[s][wb + 6][rw] = wv1.z & wmask, wq[s][wb + 7][rw] = wv1.w & wmask;
+        }
+        const int xb = 4 * segx;
+        xw[s][xb + 0][rx] = pack(x0.x, x0.y) & xmask, xw[s][xb + 1][rx] = pack(x0.z, x0.w) & xmask;
+        xw[s][xb + 2][rx] = pack(x1.x, x1.y) & xmask, xw[s][xb + 3][rx] = pack(x1.z, x1.w) & xmask;
+    };
+    const auto mma = [&](uint4 a0, uint4 a1, uint4 xv) {
+        const unsigned a[4] = {a0.x, a0.y, a0.z, a0.w}, b[4] = {a1.x, a1.y, a1.z, a1.w}, x[4] = {xv.x, xv.y, xv.z, xv.w};
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int j = 0; j < 4; ++j) acc[i][j] = dot2_f16(a[i], x[j], acc[i][j]);
+        if constexpr (TALL) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) acc[4 + i][j] = dot2_f16(b[i], x[j], acc[4 + i][j]);
+        }
     };
     // Step k computes from stage k % 2 while step k + 1's values, loaded before it, are stored to the other stage.
     load(0);
@@ -1505,21 +1530,31 @@ __device__ void f16_tile(const TileCall& c, const float* X) {
     for (unsigned long long k = 0; k < steps; ++k) {
         const int s = (int)(k & 1);
         if (k + 1 < steps) load(k + 1);
-#pragma unroll
-        for (int w = 0; w < WORDS; ++w) {
-            const uint4 a = *(const uint4*)&wq[s][w][tr * 4], x = *(const uint4*)&xw[s][w][tc * 4];
-            const unsigned av[4] = {a.x, a.y, a.z, a.w}, xv[4] = {x.x, x.y, x.z, x.w};
-#pragma unroll
-            for (int i = 0; i < 4; ++i)
-#pragma unroll
-                for (int j = 0; j < 4; ++j) acc[i][j] = dot2_f16(av[i], xv[j], acc[i][j]);
+        const unsigned* wp = &wq[s][0][tr * MO];
+        const unsigned* xp = &xw[s][0][tc * 4];
+        uint4 a0 = *(const uint4*)(wp), a1 = TALL ? *(const uint4*)(wp + 4) : make_uint4(0, 0, 0, 0), xv = *(const uint4*)(xp);
+#pragma unroll 1
+        for (int w = 0; w < WORDS - 2; w += 2) {
+            const uint4 b0 = *(const uint4*)(wp + (w + 1) * OUTS);
+            const uint4 b1 = TALL ? *(const uint4*)(wp + (w + 1) * OUTS + 4) : make_uint4(0, 0, 0, 0);
+            const uint4 yv = *(const uint4*)(xp + (w + 1) * ROWS);
+            mma(a0, a1, xv);
+            a0 = *(const uint4*)(wp + (w + 2) * OUTS);
+            if constexpr (TALL) a1 = *(const uint4*)(wp + (w + 2) * OUTS + 4);
+            xv = *(const uint4*)(xp + (w + 2) * ROWS);
+            mma(b0, b1, yv);
         }
+        const uint4 b0 = *(const uint4*)(wp + (WORDS - 1) * OUTS);
+        const uint4 b1 = TALL ? *(const uint4*)(wp + (WORDS - 1) * OUTS + 4) : make_uint4(0, 0, 0, 0);
+        const uint4 yv = *(const uint4*)(xp + (WORDS - 1) * ROWS);
+        mma(a0, a1, xv);
+        mma(b0, b1, yv);
         if (k + 1 < steps) store(s ^ 1);
         __syncthreads();
     }
     for (int j = 0; j < 4; ++j)
-        for (int i = 0; i < 4; ++i) {
-            const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * 4 + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
+        for (int i = 0; i < MO; ++i) {
+            const unsigned long long oo = (unsigned long long)blockIdx.x * OUTS + tr * MO + i, bb = (unsigned long long)blockIdx.y * ROWS + tc * 4 + j;
             if (oo >= nout || bb >= nrows) continue;
             float* y = c.y[0] + bb * nout + oo;
             *y = c.add ? *y + acc[i][j] : acc[i][j];
@@ -4558,7 +4593,8 @@ LLMX_HALF_CHUNKS(llmx_q8_0_half8_16y, 2)
 LLMX_HALF_CHUNKS(llmx_q8_0_half8_16y_r4, 4)
 
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_tile16(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q8_0_tile<short, 4>(c, q, dx); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_f16_tile(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f16_tile(c, X); }
+extern "C" __global__ void __launch_bounds__(kThreads, 3) llmx_f16_tile(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f16_tile<kTileOut>(c, X); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_f16_tile_tall(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f16_tile<kTileOutTall>(c, X); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f32_tile(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f32_tile(c, X); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f32_tile_mix(LLMX_GRID_CONST TileCall c, const float* X, TileMix mx LLMX_SEEN) { f32_tile<true>(c, X, mx); }
 #if GPU_FLOAT_MMA

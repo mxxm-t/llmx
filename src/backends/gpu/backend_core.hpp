@@ -5761,13 +5761,14 @@ private:
         Kernel wide = kKernels;   // the prompt tile on F32 inputs and sums outside the F32 class, split by the run's extent (half_product); kKernels where the type has none
         Kernel brain = kKernels;   // the BF16 class's prompt tile, which reads the activations rounded to BF16 (half_product at --dtype bf16); kKernels where the type has none
         int step_route = -1;   // the fused step route's index of this type's exact decoder, the builds' order in kernels/f32.gpu (step_route_kernel); -1 where the route has none
+        Kernel half_tall = kKernels;   // the F16 class's tall prompt tile (128 outputs by 64 rows, tile_launch); kKernels where the type has none
     };
     static constexpr TypeKernels kTypes[] = {
         {quant::GGML_TYPE_F32, "F32", kMatmul, kRowsExactF32, kGather, kRoutedExactF32, nullptr, kColsF32, kKernels, Scaled::no, 1, kF32Tile, kKernels, 0},          {quant::GGML_TYPE_Q8_0, "Q8_0", kMatmulQ8, kRowsExactQ8, kGatherQ8, kRoutedExactQ8, &kQ8Twins, kKernels},
         {quant::GGML_TYPE_Q4_K, "Q4_K", kMatmulQ4K, kRowsExactQ4K, kGatherQ4K, kRoutedExactQ4K, &kQ4KTwins, kKernels}, {quant::GGML_TYPE_Q5_K, "Q5_K", kMatmulQ5K, kRowsExactQ5K, kGatherQ5K, kRoutedExactQ5K, &kQ5KTwins, kKernels},
         {quant::GGML_TYPE_Q6_K, "Q6_K", kMatmulQ6K, kRowsExactQ6K, kGatherQ6K, kRoutedExactQ6K, &kQ6KTwins, kKernels}, {quant::GGML_TYPE_Q5_0, "Q5_0", kMatmulQ50, kRowsExactQ50, kGatherQ50, kRoutedExactQ50, &kQ50Twins, kKernels},
         {quant::GGML_TYPE_Q5_1, "Q5_1", kMatmulQ51, kRowsExactQ51, kGatherQ51, kRoutedExactQ51, &kQ51Twins, kKernels},    {quant::GGML_TYPE_BF16, "BF16", kMatmulBF16, kRowsExactBF16, kGatherBF16, kRoutedExactBF16, nullptr, kColsBF16, kBF16Tile, Scaled::no, 1, kBF16Wide, kBF16TileBF16, 2},
-        {quant::GGML_TYPE_F16, "F16", kMatmulF16, kRowsExactF16, kGatherF16, kRoutedExactF16, nullptr, kColsF16, kF16Tile, Scaled::no, 1, kKernels, kKernels, 1},
+        {quant::GGML_TYPE_F16, "F16", kMatmulF16, kRowsExactF16, kGatherF16, kRoutedExactF16, nullptr, kColsF16, kF16Tile, Scaled::no, 1, kKernels, kKernels, 1, kF16TileTall},
         {quant::GGML_TYPE_Q4_0, "Q4_0", kMatmulQ40, kRowsExactQ40, kGatherQ40, kRoutedExactQ40, &kQ40Twins, kKernels},     {quant::GGML_TYPE_Q4_1, "Q4_1", kMatmulQ41, kRowsExactQ41, kGatherQ41, kRoutedExactQ41, &kQ41Twins, kKernels},
         {quant::GGML_TYPE_IQ4_NL, "IQ4_NL", kMatmulIQ4NL, kRowsExactIQ4NL, kGatherIQ4NL, kRoutedExactIQ4NL, &kIQ4NLTwins, kKernels},
         {quant::GGML_TYPE_MXFP4, "MXFP4", kMatmulMXFP4, kRowsExactMXFP4, kGatherMXFP4, kRoutedExactMXFP4, &kMXFP4Twins, kKernels},
@@ -6472,10 +6473,15 @@ private:
         c.w[0] = w, c.y[0] = y, c.nout[0] = nout, c.nproj = 1, c.nin = nin, c.nrows = rows, c.add = add, c.kper = (unsigned)(nin / 32), c.parts = 1;
         // The BF16 tile reads X's BF16 twin over whole blocks of kTileRows rows on kBF16TileThreads threads (kernels/int16.gpu, bf16_tile_twin).
         const bool brain = tile == kBF16TileBF16;
-        if (brain) c.xs = brain_twin(x, nin, rows, (unsigned)((rows + kTileRows - 1) / kTileRows * (kTileRows / 8)), keep);
+        const unsigned row_tiles = (unsigned)((rows + kTileRows - 1) / kTileRows);
+        const bool tall = tile == kinds.half && kinds.half_tall != kKernels && kernels_[kinds.half_tall] && nout > kTileOut &&
+                          tile_rows_for(dev_.caps, dev_.profile, kTileOut, kTileOut, kTileOutTall, nout, row_tiles, nin, 0, false, 1) == kTileOutTall;
+        const size_t tile_out = tall ? kTileOutTall : kTileOut;
+        if (tall) tile = kinds.half_tall;
+        if (brain) c.xs = brain_twin(x, nin, rows, (unsigned)(row_tiles * (kTileRows / 8)), keep);
         Args args(c, x);
         put_scales(args, kinds, weight);
-        launch_writing({{y, size_mul(nout, rows)}}, tile, (unsigned)((nout + kTileOut - 1) / kTileOut), (unsigned)((rows + kTileRows - 1) / kTileRows), args, 1, brain ? kBF16TileThreads : kThreads);
+        launch_writing({{y, size_mul(nout, rows)}}, tile, (unsigned)((nout + tile_out - 1) / tile_out), row_tiles, args, 1, brain ? kBF16TileThreads : kThreads);
     }
     // X's `rows` rows as the BF16 twin over `tiles` 8-row tiles (llmx_twin_bf16), made once and, where `keep`, kept for the next product of the same activations at the same tiles.
     const void* brain_twin(const float* x, size_t nin, size_t rows, unsigned tiles, bool keep) {

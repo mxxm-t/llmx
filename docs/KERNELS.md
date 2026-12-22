@@ -517,6 +517,7 @@ The integer types are those with 16-bit and 8-bit activation kernels: Q8_0, Q4_K
 | `llmx_matmul_rows_<t>` | several input rows, the same sums | every type | all |
 | `llmx_matmul_cols_{few,many}_<t>` | a few or many input rows of unquantized weights, a column a row | F32, BF16, F16, F8_E4M3 | all; NVIDIA |
 | `llmx_<t>_tile` | prompt rows of unquantized weights | F32, BF16, F16, F8_E4M3 | all; NVIDIA from sm_80 |
+| `llmx_<t>_tile_tall` | the same with 128 outputs a block, on large F16 matrices | F16 | all |
 | `llmx_<t>_tile_wide` | BF16 prompt rows on an F32 tile, where the plan's stand-in row allows it | BF16 | all |
 | `llmx_<t>_tile_bf16` | BF16 prompt rows at --dtype bf16 | BF16 | NVIDIA from sm_80 |
 

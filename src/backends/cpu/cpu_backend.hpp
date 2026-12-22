@@ -1864,7 +1864,7 @@ public:
         const float* src = at(src_s);
         chunk(n, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; i++) {
-                const float c = std::max(cap * std::tanh(src[i] / cap), 0.0f);
+                const float t = cap * tanh_exact(src[i] / cap), c = t < 0.0f ? 0.0f : t;
                 dst[i] = c * c;
             }
         });

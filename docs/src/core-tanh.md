@@ -8,4 +8,4 @@ It is `constexpr`, which makes it a host and device function under HIP and under
 - tanh |x| is then -(e^y - 1) / (2 + (e^y - 1)), which keeps its relative precision near 0, where (1 - e) / (1 + e) would lose it.
 - Against correctly rounded tanh it is within 2 units of the last place over 320000 values in [-10, 10], near 0 and across 40 decades (an emulation in numpy float32).
 
-Callers: `CpuBackend::tanh_gate_add` (`docs/src/backends-cpu.md`) and `llmx_tanh_gate_add` in `kernels/f32.gpu`, DFly2's correction, which `tests/dspine_checks.hpp` holds bit for bit.
+Callers: `CpuBackend::tanh_gate_add` (`docs/src/backends-cpu.md`) and `llmx_tanh_gate_add` in `kernels/f32.gpu` (DFly2's correction, held bit for bit by `tests/dspine_checks.hpp`), and `CpuBackend::clamped_relu_sq`, `llmx_clamped_relu_sq`, and Vulkan's `clamped_relu_sq.comp` via `tanh.glsl::tanh_exact` (Mistral 5's activation, held bit for bit on ROCm and CUDA and within 12 units of 2^-24 on Vulkan by `tests/nemochonk_checks.hpp`).

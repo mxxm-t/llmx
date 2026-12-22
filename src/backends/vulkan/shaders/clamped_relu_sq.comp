@@ -12,10 +12,10 @@ layout(set = 0, binding = 2) writeonly buffer Q { uint xq[]; };
 #include "xquant.glsl"
 void main() {
     for (uint i = gl_GlobalInvocationID.x; i < p.n; i += gl_NumWorkGroups.x * 256u) {
-        float y = p.cap * tanh_of(src[i] / p.cap);
+        precise float y = p.cap * tanh_exact(src[i] / p.cap);
         // Preserve NaN as std::max(y, 0.0f) does on the CPU.
-        float c = y < 0.0 ? 0.0 : y;
-        float v = c * c;
+        precise float c = y < 0.0 ? 0.0 : y;
+        precise float v = c * c;
         dst[i] = v;
         if (p.quant != 0u) xquant_block(i, v, p.n);
     }

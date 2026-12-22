@@ -2453,35 +2453,35 @@ def check_stream_reuse(directory):
 
 
 def check_limits(model):
-    """The serving limits: a KV budget below the context bounds a request, and a full queue refuses with 503 rather than waiting, while the tokenize routes, which pass no queue, still answer and count a text past the context."""
-    srv = Server(model, "--max-seqs", "1", "--max-queue", "1", "--kv-tokens", "512")
+    """The serving limits: a KV budget below the context bounds a request, and a full queue refuses with 503 rather than waiting, while the tokenize routes, which pass no queue, still answer and count a text past the budget."""
+    srv = Server(model, "--max-seqs", "1", "--max-queue", "1", "--kv-tokens", "4096")
+    held = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
+    queued = {}
+    prompt = {"prompt": "The capital of France is", "temperature": 0}
+    waiter = threading.Thread(target=lambda: queued.update(reply=srv.post("/v1/generate", dict(prompt, max_tokens=4))))
     try:
-        assert srv.post("/v1/generate", {"prompt": "a", "max_tokens": 600})[0] == 413
-        long_text = " ".join(["the"] * 600)
+        assert srv.post("/v1/generate", {"prompt": "a", "max_tokens": 5000})[0] == 413
+        long_text = " ".join(["the"] * 4200)
         long_ids = cli_tokenize(model, long_text)
-        assert len(long_ids) > 512, len(long_ids)
-        results = {}
-        def worker(i):
-            results[i] = srv.post("/v1/generate", {"prompt": "The capital of France is", "max_tokens": 300,
-                                                   "temperature": 0})
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
-        for t in threads:
-            t.start()
-            time.sleep(0.2)
-        # The one slot and the one queue place are held from before the tokenize requests to after them.
-        full = srv.get("/v1/health")
+        assert len(long_ids) > 4096, len(long_ids)
+        # The one slot is held by a stream thousands of tokens long, which this check ends by leaving it, and the one queue place by the request after it.
+        held.request("POST", "/v1/generate", json.dumps(dict(prompt, max_tokens=4000, ignore_eos=True, stream=True)), {"Content-Type": "application/json"})
+        srv.wait(lambda h: h["requests"]["now"]["active"] == 1, "the held stream did not start", 60)
+        waiter.start()
+        full = srv.wait(lambda h: h["requests"]["now"]["queued"] == 1, "the second request did not queue", 60)
+        status, refused = srv.post("/v1/generate", dict(prompt, max_tokens=4))
+        assert status == 503 and refused["error"], (status, refused)
         tokenized = srv.post("/v1/tokenize", {"text": long_text})
         detokenized = srv.post("/v1/detokenize", {"tokens": long_ids})
         after = srv.get("/v1/health")
-        for t in threads:
-            t.join()
-        codes = sorted(status for status, _ in results.values())
-        assert codes == [200, 200, 503], codes
-        assert [r for s, r in results.values() if s == 503][0]["error"], results
-        assert full["requests"]["now"]["active"] == 1 and full["requests"]["now"]["queued"] == 1 and after["requests"]["now"]["active"] == 1 and after["requests"]["now"]["queued"] == 1, (full, after)
+        assert full["requests"]["now"]["active"] == 1 and after["requests"]["now"]["active"] == 1 and after["requests"]["now"]["queued"] == 1, (full, after)
         assert tokenized == (200, {"tokens": long_ids, "count": len(long_ids)}), tokenized
         assert detokenized == (200, {"text": long_text}), detokenized
+        held.close()
+        waiter.join()
+        assert queued["reply"][0] == 200, queued
     finally:
+        held.close()
         srv.close()
 
 

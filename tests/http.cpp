@@ -179,6 +179,16 @@ int main() {
                 ++served;
             }
         });
+        // A failed check throws before the join below; closing and joining here lets it print its message instead of std::terminate.
+        struct Joined {
+            http::Listener& listener;
+            std::thread& thread;
+            ~Joined() {
+                if (!thread.joinable()) return;
+                listener.close();
+                thread.join();
+            }
+        } joined{listener, server};
 
         std::string out;
         require(http::fetch("127.0.0.1", port, "GET", "/ping?x=1", "", out) == 200 && out == "pong x=1",

@@ -237,6 +237,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** `llmx-backend-rocm-test step` on the R9700, CTest and the suite on an MI50, `rocm-isa`, Qwen3-0.6B ids and one timing round against main, the hosted run.
 - **Gotchas:** the hang needs the Windows runtime, so no hosted runner shows it on a device; `llmx-backend-rocm-test expert-frames 9000` shows it there.
 
+### What both DFly2 drafters share, from one owner (2026-12-22, branch refactor/shared-load-steps on main 56dedb985, issue 1353)
+
+- **Goal:** the DFly2 drafters of DeepSeek-V4.1 and Qwen4 write their fusion, their correction's steps around the attention and their sidecar checks once (structure review issue 1353, UPPER-8), its last open finding.
+- **Done:** `infer::dfly2` in `src/model/arch/dfly2.hpp` ([dfly2](src/model-arch-dfly2.md)) holds the shared roles, `check_sidecar`, `plan_roles`, `fuse`, `previous_rows`, `block_gates` and `pick`; `deepseek4/dspark.hpp` and `qwen4exp.hpp` keep their stages, their correction's attention and their slots.
+  Every backend call and its order are main's, so no output byte changes.
+- **Checked:** the code before the squash, be343d605, whose source, tests and build inputs this commit has: CTest `deepseek|qwen4` 6 of 6, `qwen4exp-dfly2`'s drafts against its reference among them, and the suite's `deepseek4`, whose DFly2 drafts are held to their golden, `docs` and `dead-code` on the CPU.
+  Qwen3-0.6B Q8_0 on the CPU gives main's text, 96 greedy tokens, at `--dtype f16`; `int8` falls back to f16 there, so its equal text is no second check, and Qwen3 reaches none of the changed drafter code.
+- **Left:** the gates of the head that lands (AGENTS.md, Merge gates).
+- **Gotchas:** none.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

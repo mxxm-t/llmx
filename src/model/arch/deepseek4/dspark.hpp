@@ -11,6 +11,7 @@
 #include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "model/arch/dflash.hpp"
+#include "model/arch/dfly2.hpp"
 
 // DeepSeek-V4.1's DSpark drafter (docs/DEEPSEEK4.md, section 4.7): a `dflash` sidecar paired into the target's blocks, its plan, its context rows from the taps and its block of drafts.
 // model.hpp includes it after the class, whose members it defines.
@@ -24,12 +25,8 @@ inline uint16_t draft_role(const Config& c, DraftRole r) { return uint16_t(role_
 // The drafter's arena slots after slot_widths': the taps, one plane of a pass's rows each, and the Markov head's rows.
 enum : size_t { tap_slot = route_bias + 1, markov_slot = route_bias + 2 };
 
-// DFly2's roles past its stages and its correction's attention, which takes a stage's role ids after the last stage (docs/SPECULATIVE.md, section 12).
-enum Dfly2Role : uint16_t {
-    fusion_proj, fusion_enorm, fusion_hnorm, fusion_gate, dfly2_norm, corr_hidden_norm, corr_embed_norm, corr_ffn_gate, corr_ffn_up, corr_ffn_down, corr_block_gate,
-    corr_gate_bias, corr_rel_bias, corr_block_sinks, dfly2_roles
-};
-inline uint16_t dfly2_role(const Config& c, Dfly2Role r) { return uint16_t(role_count * (2 + size_t(c.n_nextn)) + r); }
+// DFly2's shared roles (dfly2::Role) past its stages and its correction's attention, which takes a stage's role ids after the last stage (docs/SPECULATIVE.md, section 12).
+inline uint16_t dfly2_role(const Config& c, dfly2::Role r) { return uint16_t(role_count * (2 + size_t(c.n_nextn)) + r); }
 
 // DFly2's slots after slot_widths': each target layer's picks of the rows, a plane a stage, the carried normed rows and picks (ModelPlan::draft_h), the block's final-normed rows,
 // each correction row's previous token, and the correction's gates with their bias after them.
@@ -262,24 +259,12 @@ inline void DeepSeek41::plan_dfly2(const TensorIndex& tensors, ModelPlan& p, Lay
         d.roles.push_back({id, Part::draft, kind, name, "", in, out, 0});
         tensors.at(name);
     };
-    const auto width = [&](const std::string& name, size_t axis) {
-        const TensorView& v = tensors.view(tensors.at(name));
-        if (v.shape.size() <= axis || !v.shape[axis]) throw std::runtime_error("inference: the DFly2 tensor " + name + " has no such axis");
-        return v.shape[axis];
-    };
     if (A < 2 || !T) throw std::runtime_error("inference: a DFly2 block holds the anchor and at least one draft, read beside the target's picks");
     const std::string first = "blk." + std::to_string(c.n_layer) + ".nextn.", last = "blk." + std::to_string(size_t(c.n_layer) + stages - 1) + ".nextn.";
-    const uint64_t CF = width(last + "corr.ffn_gate.weight", 1), S = width(last + "corr.block_rel_bias.weight", 0);
-    if (S < A) throw std::runtime_error("inference: the DFly2 block is wider than its correction's place bias");
-    if (width(last + "corr.block_gate_bias.weight", 0) != S) throw std::runtime_error("inference: the DFly2 correction's gate bias and place bias differ in places");
     d.cache = Cache::none;
     d.kind = reads_compressed;
     add(output_norm, RoleKind::norm, "output_norm.weight", E);
-    add(dfly2_role(c, fusion_proj), RoleKind::matrix, first + "fusion.eh_proj.weight", 2 * E, E);
-    add(dfly2_role(c, fusion_enorm), RoleKind::norm, first + "fusion.enorm.weight", E);
-    add(dfly2_role(c, fusion_hnorm), RoleKind::norm, first + "fusion.hnorm.weight", E);
-    add(dfly2_role(c, fusion_gate), RoleKind::norm, first + "fusion.gate.weight", E);
-    add(dfly2_role(c, dfly2_norm), RoleKind::norm, last + "output_norm.weight", E);
+    const dfly2::Widths corrects = dfly2::plan_roles(tensors, dfly2_role(c, dfly2::fusion_proj), first, last, E, heads, A, add);
     const auto corr = [&](uint16_t role, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) { add(stage_role(stages, role), kind, last + "corr." + name, in, out); };
     corr(attn_q_a, RoleKind::matrix, "attn_q_a.weight", 2 * E, Q);
     corr(attn_q_a_norm, RoleKind::norm, "attn_q_a_norm.weight", Q);
@@ -289,29 +274,19 @@ inline void DeepSeek41::plan_dfly2(const TensorIndex& tensors, ModelPlan& p, Lay
     corr(attn_sinks, RoleKind::norm, "attn_sinks.weight", heads);
     corr(attn_output_a, RoleKind::matrix, "attn_output_a.weight", HD / G, GR);
     corr(attn_output_b, RoleKind::matrix, "attn_output_b.weight", GR, E);
-    const auto own = [&](Dfly2Role role, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) { add(dfly2_role(c, role), kind, last + "corr." + name, in, out); };
-    own(corr_hidden_norm, RoleKind::norm, "hidden_norm.weight", E);
-    own(corr_embed_norm, RoleKind::norm, "embed_norm.weight", E);
-    own(corr_ffn_gate, RoleKind::matrix, "ffn_gate.weight", 2 * E, CF);
-    own(corr_ffn_up, RoleKind::matrix, "ffn_up.weight", 2 * E, CF);
-    own(corr_ffn_down, RoleKind::matrix, "ffn_down.weight", CF, E);
-    own(corr_block_gate, RoleKind::matrix, "block_gate.weight", 2 * E, heads);
-    own(corr_gate_bias, RoleKind::table, "block_gate_bias.weight", S, heads);
-    own(corr_rel_bias, RoleKind::table, "block_rel_bias.weight", S, heads);
-    own(corr_block_sinks, RoleKind::norm, "block_sinks.weight", heads);
     for (backend::Op op : {backend::Op::add_bias, backend::Op::tap_weighted_rows}) d.ops.push_back({Part::draft, op});
     // Each target layer leaves its rows' picks for the drafter after its attention (DeepSeek41::mixer).
     for (int t : c.taps) p.layers[size_t(t)].kind |= writes_tap;
     if (p.slots.size() != pair_planes) throw std::logic_error("inference: DeepSeek-V4.1's slots are not as the DFly2 plan expects");
     p.slots.insert(p.slots.end(), {stages * T, p.residual, stages * T, size_t(E), 1, 2 * size_t(heads)});
     // A block's rows each read the window, then their block apart; the correction's rows are the normed hidden and token rows side by side.
-    p.slots[window_ids] = W + A + size_t(S);
+    p.slots[window_ids] = W + A + size_t(corrects.places);
     for (size_t slot : {size_t(head_x), size_t(collapsed)}) p.slots[slot] = std::max(p.slots[slot], size_t(2 * E));
     p.slots[scores] = std::max(p.slots[scores], size_t(X));
     for (size_t slot : {size_t(picks), size_t(pick_weights)}) p.slots[slot] = std::max(p.slots[slot], used);
-    for (size_t slot : {size_t(gates), size_t(ups), size_t(acts)}) p.slots[slot] = std::max({p.slots[slot], (used + 1) * size_t(F), size_t(CF)});
-    p.index_width = std::max({p.index_width, W + A, size_t(S), H, stages, size_t(heads), size_t(2)});
-    p.role_ids = dfly2_role(c, dfly2_roles);
+    for (size_t slot : {size_t(gates), size_t(ups), size_t(acts)}) p.slots[slot] = std::max({p.slots[slot], (used + 1) * size_t(F), size_t(corrects.ff)});
+    p.index_width = std::max({p.index_width, W + A, size_t(corrects.places), H, stages, size_t(heads), size_t(2)});
+    p.role_ids = dfly2_role(c, dfly2::role_count);
     p.draft_block = A - 1;
     p.draft_anchor = 1;
     p.draft_causal = false;
@@ -362,36 +337,21 @@ inline void DeepSeek41::dfly2_draft(const DraftStep& s) const {
     for (size_t e = 0; s.states && e < s.n_views; ++e)
         if (s.states[e].nq != A) throw std::logic_error("inference: a DFly2 block's views hold its anchor and drafts");
     const auto runs = [&](size_t part) { return s.phase < 0 || size_t(s.phase) == part; };
-    const backend::RowRun run{n, 1}, lead{R, 1};
+    const backend::RowRun run{n, 1};
     Step x = s;
     x.rows = n;
     x.runs = {&run, 1};
     const Weight& table = s.w[token_embd];
     const size_t V = table.nout;
     const backend::Slice staged = s.slot(head_x), cat = s.slot(collapsed), rows = s.slot(block_out);
-    const auto w = [&](Dfly2Role r) -> const Weight& { return s.w[dfly2_role(c, r)]; };
+    const Weight* w = s.w + dfly2_role(c, dfly2::fusion_proj);
     if (runs(0) && fuses) {
-        // The anchors' rows, then each sequence's carried normed row, side by side and normed, through eh_proj; the gated sum joins the anchor's row (dfly2_reference.py, draft).
-        s.b.embed_ids(staged, table.operand(), E, V, s.id, R);
-        for (size_t i = 0; i < R; ++i) {
-            const size_t from = s.prev.offset + size_t(s.prev_rows[i]) * carried;
-            s.b.copy(*staged.buffer, (staged.offset + (R + i) * E) * sizeof(float), *s.prev.buffer, from * sizeof(float), E * sizeof(float));
-            for (size_t st = 0; st < stages; ++st) {
-                const backend::Slice plane = x.plane(pair_planes, st, T);
-                for (size_t j = 0; j < A; ++j)
-                    s.b.copy(*plane.buffer, (plane.offset + (i * A + j) * T) * sizeof(float), *s.prev.buffer, (from + residual + st * T) * sizeof(float), T * sizeof(float));
-            }
-        }
-        for (size_t i = 0; i < R; ++i) s.indices[2 * i] = uint32_t(i), s.indices[2 * i + 1] = uint32_t(R + i);
-        s.b.gather_rows(cat, staged, E, s.indices, 2 * R);
-        s.b.rms_norm_rows(cat, cat, w(fusion_enorm).slice(), R, E, 2 * E, c.rms_eps);
-        s.b.rms_norm_rows(at(cat, E), at(cat, E), w(fusion_hnorm).slice(), R, E, 2 * E, c.rms_eps);
-        const Weight& proj = w(fusion_proj);
-        s.b.matmul(proj.operand(), cat, staged, proj.nin, proj.nout, R, {&lead, 1}, s.dtype);
+        // The gated sum joins the anchor's row (dfly2_reference.py, draft).
+        dfly2::fuse(s, x, w, table, pair_planes, stages, T, A, residual, carried, staged, cat, staged, c.rms_eps);
         s.b.embed_ids(rows, table.operand(), E, V, s.id, R);
         s.b.embed(at(rows, R * E), table.operand(), E, V, &c.noise_id, 1);
         for (size_t i = 0; i < R; ++i) s.indices[i] = uint32_t(i);
-        s.b.tap_weighted_rows(rows, staged, E, s.indices, R, 1, w(fusion_gate).slice(), {s.tables[zeros].get(), 0}, 1, E, true);
+        s.b.tap_weighted_rows(rows, staged, E, s.indices, R, 1, w[dfly2::fusion_gate].slice(), {s.tables[zeros].get(), 0}, 1, E, true);
         // Every stream of a row starts as its block row, and its first pre is the one-hot the trunk's first block reads.
         for (size_t q = 0; q < n * H; ++q) s.indices[q] = (q / H) % A ? uint32_t(R) : uint32_t(q / H / A);
         s.b.gather_rows(x.x, rows, E, s.indices, n * H);
@@ -407,43 +367,30 @@ inline void DeepSeek41::dfly2_draft(const DraftStep& s) const {
     }
     const Weight* wc = s.w + stage_role(stages, 0);
     const Weight& head = s.w[output];
-    const size_t S = w(corr_rel_bias).nin;
-    const backend::Slice read_gates = s.slot(block_gates), bias = at(read_gates, n * heads);
-    const BlockRead block{w(corr_block_sinks).slice(), w(corr_rel_bias).slice(), read_gates, S};
+    const size_t S = w[dfly2::rel_bias].nin;
+    const backend::Slice read_gates = s.slot(block_gates);
+    const BlockRead block{w[dfly2::block_sinks].slice(), w[dfly2::rel_bias].slice(), read_gates, S};
     // A correction pass gives one draft, so only the drafts a sequence reads are corrected and picked.
     const size_t U = s.drafts ? std::min(s.drafts, B) : B;
     for (size_t j = 0; j < U; ++j) {
         if (!runs(sums + j)) continue;
-        // The final-normed rows h and their correction norm, once; row k's previous token is the anchor for k of 0 or 1, else draft k - 2, which pass k - 2 picked.
+        // The final-normed rows h and their correction norm, once.
         if (!j) {
-            s.b.hc_collapse_norm(s.slot(block_h), x.x, s.slot(pre_ffn), w(dfly2_norm).slice(), n, H, E, c.rms_eps);
-            s.b.rms_norm_rows(staged, s.slot(block_h), w(corr_hidden_norm).slice(), n, E, E, c.rms_eps);
+            s.b.hc_collapse_norm(s.slot(block_h), x.x, s.slot(pre_ffn), w[dfly2::final_norm].slice(), n, H, E, c.rms_eps);
+            s.b.rms_norm_rows(staged, s.slot(block_h), w[dfly2::hidden_norm].slice(), n, E, E, c.rms_eps);
         }
-        for (size_t i = 0; i < R; ++i)
-            for (size_t k = 0; k < A; ++k) s.indices[i * A + k] = k < 2 || k > j + 1 ? uint32_t(i) : uint32_t((k - 1) * R + i);
-        s.b.gather_rows(s.slot(prev_ids), s.id, 1, s.indices, n);
-        s.b.embed_ids(at(staged, n * E), table.operand(), E, V, s.slot(prev_ids), n);
-        s.b.rms_norm_rows(at(staged, n * E), at(staged, n * E), w(corr_embed_norm).slice(), n, E, E, c.rms_eps);
+        dfly2::previous_rows(s, table, j, A, s.slot(prev_ids), at(staged, n * E));
+        s.b.rms_norm_rows(at(staged, n * E), at(staged, n * E), w[dfly2::embed_norm].slice(), n, E, E, c.rms_eps);
         for (size_t r = 0; r < n; ++r) s.indices[2 * r] = uint32_t(r), s.indices[2 * r + 1] = uint32_t(n + r);
         s.b.gather_rows(cat, staged, E, s.indices, 2 * n);
-        // The block read's gate, tanh of its projection plus the bias of the row's place in the block, the bias moved to places x heads first.
-        const Weight& gate = w(corr_block_gate);
-        s.b.matmul(gate.operand(), cat, read_gates, gate.nin, gate.nout, n, x.runs, s.dtype);
-        for (size_t k = 0; k < A; ++k)
-            for (size_t h = 0; h < heads; ++h) s.indices[k * heads + h] = uint32_t(h * S + k);
-        s.b.gather_rows(bias, w(corr_gate_bias).slice(), 1, s.indices, A * heads);
-        s.b.add_bias(read_gates, bias, R, A * heads);
+        dfly2::block_gates(s, x, w, cat, read_gates, A);
         window_attention(x, wc, {0, A, false, true, x.plane(pair_planes, stages - 1, T), T, &block});
         // h + the SwiGLU delta + the attention's output, then the target's head over row j + 1 alone.
         Step y = x;
         y.x = rows;
-        blocks::swiglu(y, w(corr_ffn_gate), w(corr_ffn_up), w(corr_ffn_down), cat, s.slot(gates), s.slot(ups), s.slot(acts));
+        blocks::swiglu(y, w[dfly2::ffn_gate], w[dfly2::ffn_up], w[dfly2::ffn_down], cat, s.slot(gates), s.slot(ups), s.slot(acts));
         s.b.add(rows, s.slot(block_h), n * E);
-        for (size_t i = 0; i < R; ++i) s.indices[i] = uint32_t(i * A + j + 1);
-        s.b.gather_rows(s.slot(query), rows, E, s.indices, R);
-        const backend::Slice logits = at(s.logits, j * R * V);
-        s.b.matmul_logits(head.operand(), s.slot(query), logits, E, V, R, {&lead, 1}, s.dtype);
-        s.b.argmax_rows(at(s.next, j * R), logits, R, V, j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id);
+        dfly2::pick(s, head, j, A, rows, s.slot(query));
     }
 }
 
@@ -466,9 +413,7 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
     if (dfly2) own.insert({"feed_forward_length", "rope.freq_base", "hyper_connection.single_pass", "sample_from_anchor", "has_confidence_head"});
     const gguf::MetaValue noise = dflash::check_sidecar(target, side, p, own, name);
     if (dfly2) {
-        if (metadata::boolean(side, q + "attention.causal", true)) throw refuse("must attend over its block non-causally");
-        if (metadata::counts(side, q + "target_kv_layers") != metadata::counts(side, q + "target_index_layers"))
-            throw refuse("must read each stage's latents and picks from one target layer");
+        dfly2::check_sidecar(side, "latents");
         // The converter writes the stages' expert width again, and the base of the compressed rope that the picked target KV and the drafter's own attention share.
         const std::pair<const char*, const char*> restated[] = {{"feed_forward_length", "expert_feed_forward_length"}, {"rope.freq_base", "attention.compress_rope_freq_base"}};
         for (const auto& [key, of] : restated) {
@@ -476,7 +421,6 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
             if (v && (!t || !gguf::detail::equal_value(*t, *v))) throw refuse("metadata " + q + key + " differs from the target's " + p + of);
         }
         if (!metadata::boolean(side, q + "hyper_connection.single_pass", false)) throw refuse("must mix its hyper-connections in one pass, as DeepSeek-V4.1's stages do");
-        if (metadata::boolean(side, q + "sample_from_anchor", true)) throw refuse("must draft past its anchor, the block's first row");
         if (metadata::boolean(side, q + "has_confidence_head", false)) throw refuse("carries a confidence head the drafter does not run");
     } else if (side.find(q + "target_kv_layers") || side.find(q + "target_index_layers") || side.find(q + "attention.causal")) {
         throw refuse("carries DFly2 keys without dflash.kind dfly2");

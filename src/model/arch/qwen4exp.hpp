@@ -18,6 +18,7 @@
 #include "model/rope.hpp"
 #include "model/arch/blocks.hpp"
 #include "model/arch/dflash.hpp"
+#include "model/arch/dfly2.hpp"
 #include "model/arch/hf_config.hpp"
 
 // Qwen4Exp text configuration, integer n-gram selection and layer graph pieces.
@@ -434,10 +435,7 @@ inline void normalize_dfly2(const gguf::GGUFModel& target, gguf::GGUFModel& side
     const std::set<std::string> own{"block_count", "block_size", "feed_forward_length", "kind", "attention.causal", "target_kv_layers", "target_index_layers",
                                     "sample_from_anchor", "rope.freq_base"};
     const gguf::MetaValue mask = dflash::check_sidecar(target, side, p, own, "DFly2");
-    if (metadata::boolean(side, q + "attention.causal", true)) throw refuse("must attend over its block non-causally");
-    if (metadata::boolean(side, q + "sample_from_anchor", true)) throw refuse("must draft past its anchor, the block's first row");
-    if (metadata::counts(side, q + "target_kv_layers") != metadata::counts(side, q + "target_index_layers"))
-        throw refuse("must read each stage's K/V and picks from one target layer");
+    dfly2::check_sidecar(side, "K/V");
     if (side.find(q + "rope.freq_base") && metadata::real(side, q + "rope.freq_base", 0) != metadata::real(target, p + "rope.freq_base", 10000000.0f))
         throw refuse("rope base differs from the target's");
 
@@ -589,13 +587,8 @@ enum Role : uint16_t {
     role_count
 };
 
-// A DFly2 drafter's own roles, after its stages' (Qwen4Exp::dfly2_role): the fusion of the anchor with the target's row, the mask row, the final norm and the correction.
-enum Dfly2Role : uint16_t {
-    fusion_proj, fusion_enorm, fusion_hnorm, fusion_gate, mask_embd, dfly2_norm,
-    corr_hidden_norm, corr_embed_norm, corr_ffn_gate, corr_ffn_up, corr_ffn_down,
-    corr_q, corr_q_norm, corr_k_blk, corr_k_blk_norm, corr_v_blk, corr_output,
-    corr_block_gate, corr_gate_bias, corr_rel_bias, corr_block_sinks, dfly2_roles
-};
+// A DFly2 drafter's roles after its stages' and the shared ones (Qwen4Exp::dfly2_role, dfly2::Role): the mask row and the correction's attention.
+enum Dfly2Role : uint16_t { mask_embd = dfly2::role_count, corr_q, corr_q_norm, corr_k_blk, corr_k_blk_norm, corr_v_blk, corr_output, dfly2_roles };
 
 // Saved recurrent inputs have dedicated slots: neither hyper-connection nor expert execution overwrites them before the runtime saves a marked pass.
 enum Slot : size_t {
@@ -930,7 +923,7 @@ private:
 
     // A DFly2 stage's roles follow the target's, stage after stage, and the drafter's own roles follow the last stage's.
     static uint16_t stage_role(size_t st, uint16_t role) { return uint16_t((st + 1) * size_t(role_count) + role); }
-    uint16_t dfly2_role(Dfly2Role role) const { return stage_role(size_t(cfg_.n_nextn), role); }
+    uint16_t dfly2_role(uint16_t role) const { return stage_role(size_t(cfg_.n_nextn), role); }
     // The ids a target QSA layer's row picks, its selection's stride (sparse_attention).
     size_t pick_width() const { return size_t(cfg_.indexer_budget) + size_t(cfg_.indexer_compress_ratio) - 1; }
 
@@ -941,11 +934,6 @@ private:
         const Config::Dfly2& f = *c.dfly2;
         const uint64_t E = uint64_t(c.n_embd), D = uint64_t(c.head_dim), heads = uint64_t(c.n_head), Q = heads * D, KV = uint64_t(c.n_head_kv) * D, F = uint64_t(f.ff);
         const size_t stages = f.layers.size(), A = size_t(f.block), T = pick_width();
-        const auto width = [&](const std::string& name, size_t axis) {
-            const TensorView& v = tensors.view(tensors.at(name));
-            if (v.shape.size() <= axis || !v.shape[axis]) throw std::runtime_error("inference: the DFly2 tensor " + name + " has no such axis");
-            return v.shape[axis];
-        };
         LayerPlan d;
         d.kind = dfly2_kind;
         d.cache = Cache::none;
@@ -978,31 +966,15 @@ private:
             d.stages.push_back({stage_role(st, 0), stage_role(st + 1, 0)});
         }
         const std::string first = "blk." + std::to_string(c.n_layer) + ".nextn.", last = "blk." + std::to_string(size_t(c.n_layer) + stages - 1) + ".nextn.";
-        const uint64_t CF = width(last + "corr.ffn_gate.weight", 1), S = width(last + "corr.block_rel_bias.weight", 0);
-        if (S < A) throw std::runtime_error("inference: the DFly2 block is wider than its correction's place bias");
-        if (width(last + "corr.block_gate_bias.weight", 0) != S) throw std::runtime_error("inference: the DFly2 correction's gate bias and place bias differ in places");
-        add(dfly2_role(fusion_proj), RoleKind::matrix, first + "fusion.eh_proj.weight", 2 * E, E);
-        add(dfly2_role(fusion_enorm), RoleKind::norm, first + "fusion.enorm.weight", E);
-        add(dfly2_role(fusion_hnorm), RoleKind::norm, first + "fusion.hnorm.weight", E);
-        add(dfly2_role(fusion_gate), RoleKind::norm, first + "fusion.gate.weight", E);
+        const dfly2::Widths corrects = dfly2::plan_roles(tensors, dfly2_role(dfly2::fusion_proj), first, last, E, heads, A, add);
         add(dfly2_role(mask_embd), RoleKind::norm, first + "mask_embd.weight", E);
-        add(dfly2_role(dfly2_norm), RoleKind::norm, last + "output_norm.weight", E);
         const auto corr = [&](Dfly2Role role, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) { add(dfly2_role(role), kind, last + "corr." + name, in, out); };
-        corr(corr_hidden_norm, RoleKind::norm, "hidden_norm.weight", E);
-        corr(corr_embed_norm, RoleKind::norm, "embed_norm.weight", E);
-        corr(corr_ffn_gate, RoleKind::matrix, "ffn_gate.weight", 2 * E, CF);
-        corr(corr_ffn_up, RoleKind::matrix, "ffn_up.weight", 2 * E, CF);
-        corr(corr_ffn_down, RoleKind::matrix, "ffn_down.weight", CF, E);
         corr(corr_q, RoleKind::matrix, "attn_q.weight", 2 * E, Q);
         corr(corr_q_norm, RoleKind::norm, "attn_q_norm.weight", D);
         corr(corr_k_blk, RoleKind::matrix, "attn_k_blk.weight", 2 * E, KV);
         corr(corr_k_blk_norm, RoleKind::norm, "attn_k_blk_norm.weight", D);
         corr(corr_v_blk, RoleKind::matrix, "attn_v_blk.weight", 2 * E, KV);
         corr(corr_output, RoleKind::matrix, "attn_output.weight", Q, E);
-        corr(corr_block_gate, RoleKind::matrix, "block_gate.weight", 2 * E, heads);
-        corr(corr_gate_bias, RoleKind::table, "block_gate_bias.weight", S, heads);
-        corr(corr_rel_bias, RoleKind::table, "block_rel_bias.weight", S, heads);
-        corr(corr_block_sinks, RoleKind::norm, "block_sinks.weight", heads);
         blocks::shard_vocab(d.roles, output, p.vocab);
         for (backend::Op op : {backend::Op::argmax_rows, backend::Op::embed_ids, backend::Op::norm_rope_partial, backend::Op::sigmoid_mul, backend::Op::sparse_attention,
                                backend::Op::add_bias, backend::Op::group_rms_norm, backend::Op::silu_scaled, backend::Op::mix_streams, backend::Op::tanh_gate_add,
@@ -1013,8 +985,8 @@ private:
         if (p.slots.size() != pair_planes) throw std::logic_error("inference: Qwen4Exp's slots are not as the DFly2 plan expects");
         p.slots.insert(p.slots.end(), {stages * T, p.residual, stages * T, size_t(E), 1, size_t(heads) * (2 + size_t(heads)), T + A});
         p.slots[raw] = std::max(p.slots[raw], 2 * size_t(E));
-        for (size_t slot : {size_t(expert_gate), size_t(expert_up), size_t(expert_act)}) p.slots[slot] = std::max({p.slots[slot], size_t(F), size_t(CF)});
-        p.index_width = std::max({p.index_width, T + A, size_t(S), size_t(heads), stages, size_t(c.hc_count), size_t(2)});
+        for (size_t slot : {size_t(expert_gate), size_t(expert_up), size_t(expert_act)}) p.slots[slot] = std::max({p.slots[slot], size_t(F), size_t(corrects.ff)});
+        p.index_width = std::max({p.index_width, T + A, size_t(corrects.places), size_t(heads), stages, size_t(c.hc_count), size_t(2)});
         p.role_ids = dfly2_role(dfly2_roles);
         p.draft_block = A - 1;
         p.draft_anchor = 1;
@@ -1089,31 +1061,22 @@ private:
         const size_t RD = size_t(cfg_.rope_dim), I = size_t(cfg_.indexer_head_dim);
         if (j >= (s.drafts ? std::min(s.drafts, s.ids) : s.ids)) return;
         const auto w = [&](Dfly2Role r) -> const Weight& { return s.w[dfly2_role(r)]; };
-        const size_t H = w(corr_q).nout / D, HK = w(corr_k_blk).nout / D, S = w(corr_rel_bias).nin;
+        const Weight* shared = s.w + dfly2_role(dfly2::fusion_proj);
+        const size_t H = w(corr_q).nout / D, HK = w(corr_k_blk).nout / D, S = shared[dfly2::rel_bias].nin;
         if ((s.next.buffer != s.id.buffer || s.next.offset != s.id.offset + R)) throw std::logic_error("inference: DFly2's drafts must follow their anchors' ids");
         if (!s.indices || s.indices_size < std::max(n, A * H)) throw std::runtime_error("inference: the DFly2 draft's index scratch is too small");
         const Weight& table = s.w[token_embd];
-        const size_t V = table.nout;
         const backend::Slice h = s.slot(block_h), e = s.slot(block_output), cat = s.slot(raw), sum = s.slot(mixed), gates = s.slot(block_gates);
         const backend::Slice sinks{gates.buffer, gates.offset + n * H}, rel{gates.buffer, gates.offset + 2 * n * H}, cat_e{cat.buffer, cat.offset + E};
-        if (!j) s.b.rms_norm_rows(h, x.x, w(dfly2_norm).slice(), n, E, E, cfg_.rms_eps, x.runs);
-        for (size_t i = 0; i < R; ++i)
-            for (size_t k = 0; k < A; ++k) s.indices[i * A + k] = k < 2 || k > j + 1 ? uint32_t(i) : uint32_t((k - 1) * R + i);
-        s.b.gather_rows(s.slot(prev_ids), s.id, 1, s.indices, n);
-        s.b.embed_ids(e, table.operand(), E, V, s.slot(prev_ids), n);
+        if (!j) s.b.rms_norm_rows(h, x.x, shared[dfly2::final_norm].slice(), n, E, E, cfg_.rms_eps, x.runs);
+        dfly2::previous_rows(s, table, j, A, s.slot(prev_ids), e);
         s.b.copy_rows(cat, 2 * E, h, E, n, E, false);
         s.b.copy_rows(cat_e, 2 * E, e, E, n, E, false);
-        s.b.rms_norm_rows(cat, cat, w(corr_hidden_norm).slice(), n, E, 2 * E, cfg_.rms_eps);
-        s.b.rms_norm_rows(cat_e, cat_e, w(corr_embed_norm).slice(), n, E, 2 * E, cfg_.rms_eps);
-        // The block read's gate before its tanh: the projection plus the bias of the row's place, the bias moved to places x heads first.
-        const Weight& gate = w(corr_block_gate);
-        s.b.matmul(gate.operand(), cat, gates, gate.nin, gate.nout, n, x.runs, s.dtype);
-        for (size_t k = 0; k < A; ++k)
-            for (size_t q = 0; q < H; ++q) s.indices[k * H + q] = uint32_t(q * S + k);
-        s.b.gather_rows(sinks, w(corr_gate_bias).slice(), 1, s.indices, A * H);
-        s.b.add_bias(gates, sinks, R, A * H);
+        s.b.rms_norm_rows(cat, cat, shared[dfly2::hidden_norm].slice(), n, E, 2 * E, cfg_.rms_eps);
+        s.b.rms_norm_rows(cat_e, cat_e, shared[dfly2::embed_norm].slice(), n, E, 2 * E, cfg_.rms_eps);
+        dfly2::block_gates(s, x, shared, cat, gates, A);
         std::fill(s.indices, s.indices + n, 0u);
-        s.b.gather_rows(sinks, w(corr_block_sinks).slice(), H, s.indices, n);
+        s.b.gather_rows(sinks, shared[dfly2::block_sinks].slice(), H, s.indices, n);
         // The place bias as AttentionTerms: rank H, each head's one-hot row picking its own row of block_rel_bias.
         static thread_local std::vector<float> onehot;
         onehot.assign(backend::size_mul(n, H * H), 0.0f);
@@ -1135,7 +1098,7 @@ private:
         Step y = x;
         y.x = sum;
         s.b.copy(*sum.buffer, sum.offset * sizeof(float), *h.buffer, h.offset * sizeof(float), n * E * sizeof(float));
-        blocks::swiglu(y, w(corr_ffn_gate), w(corr_ffn_up), w(corr_ffn_down), cat, s.slot(conv), s.slot(hc_normed), s.slot(hc_gates));
+        blocks::swiglu(y, shared[dfly2::ffn_gate], shared[dfly2::ffn_up], shared[dfly2::ffn_down], cat, s.slot(conv), s.slot(hc_normed), s.slot(hc_gates));
         // The target read over the last stage's picks, then each row's window over the block's rows up to its own.
         static thread_local std::vector<backend::KVView> picks, windows;
         picks.clear();
@@ -1155,18 +1118,11 @@ private:
         }
         const backend::Slice target = s.slot(conv), block = cat;
         s.b.sparse_attention(s.slot(ple_normed), x.kv_layer, picks.data(), picks.size(), x.plane(pair_planes, stages - 1, T), T, target, int(H), int(HK), int(D));
-        const backend::AttentionTerms terms{rel, w(corr_rel_bias).slice(), H, S, sinks};
+        const backend::AttentionTerms terms{rel, shared[dfly2::rel_bias].slice(), H, S, sinks};
         s.b.attention(s.slot(ple_normed), x.kv_layer, windows.data(), windows.size(), block, int(H), int(HK), int(D), &terms);
         s.b.tanh_gate_add(target, target, block, gates, n, H, D, H);
         blocks::join(y, w(corr_output), target);
-        // The target's head over row j + 1 of each sequence.
-        for (size_t i = 0; i < R; ++i) s.indices[i] = uint32_t(i * A + j + 1);
-        s.b.gather_rows(s.slot(hc_normed), sum, E, s.indices, R);
-        const backend::RowRun lead{R, 1};
-        const Weight& head = s.w[output];
-        const backend::Slice logits{s.logits.buffer, s.logits.offset + j * R * V};
-        s.b.matmul_logits(head.operand(), s.slot(hc_normed), logits, E, V, R, {&lead, 1}, s.dtype);
-        s.b.argmax_rows({s.next.buffer, s.next.offset + j * R}, logits, R, V, j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id);
+        dfly2::pick(s, s.w[output], j, A, sum, s.slot(hc_normed));
     }
 
     // The block's rows (tools/qwen4exp_dfly2_reference.py): the anchor's is E(anchor) + gate * eh_proj([enorm(E(anchor)); hnorm(h)]), h the target's normed row before it, the others mask_embd.
@@ -1177,31 +1133,13 @@ private:
         if (!s.prev_rows || !s.prev.buffer) throw std::logic_error("inference: DFly2's fusion reads its sequences' carried rows");
         if (!s.indices || s.indices_size < std::max(n, 2 * R)) throw std::runtime_error("inference: the DFly2 draft's index scratch is too small");
         const Weight& table = s.w[token_embd];
-        const size_t V = table.nout;
-        const auto w = [&](Dfly2Role r) -> const Weight& { return s.w[dfly2_role(r)]; };
+        const Weight* w = s.w + dfly2_role(dfly2::fusion_proj);
         const backend::Slice staged = s.slot(raw), cat = s.slot(mixed), fused = s.slot(block_output);
-        s.b.embed_ids(staged, table.operand(), E, V, s.id, R);
-        for (size_t i = 0; i < R; ++i) {
-            const size_t from = s.prev.offset + size_t(s.prev_rows[i]) * carried;
-            s.b.copy(*staged.buffer, (staged.offset + (R + i) * E) * sizeof(float), *s.prev.buffer, from * sizeof(float), E * sizeof(float));
-            for (size_t st = 0; st < stages; ++st) {
-                const backend::Slice plane = x.plane(pair_planes, st, T);
-                for (size_t k = 0; k < A; ++k)
-                    s.b.copy(*plane.buffer, (plane.offset + (i * A + k) * T) * sizeof(float), *s.prev.buffer, (from + residual + st * T) * sizeof(float), T * sizeof(float));
-            }
-        }
-        for (size_t i = 0; i < R; ++i) s.indices[2 * i] = uint32_t(i), s.indices[2 * i + 1] = uint32_t(R + i);
-        s.b.gather_rows(cat, staged, E, s.indices, 2 * R);
-        const backend::Slice side{cat.buffer, cat.offset + E};
-        s.b.rms_norm_rows(cat, cat, w(fusion_enorm).slice(), R, E, 2 * E, cfg_.rms_eps);
-        s.b.rms_norm_rows(side, side, w(fusion_hnorm).slice(), R, E, 2 * E, cfg_.rms_eps);
-        const backend::RowRun lead{R, 1};
-        const Weight& proj = w(fusion_proj);
-        s.b.matmul(proj.operand(), cat, fused, proj.nin, proj.nout, R, {&lead, 1}, s.dtype);
+        dfly2::fuse(s, x, w, table, pair_planes, stages, T, A, residual, carried, staged, cat, fused, cfg_.rms_eps);
         // The gate scales the projection over the zero table, and the anchor's embedding gains it.
-        s.b.add_bias(fused, {s.tables[2].get(), 0}, R, E, w(fusion_gate).slice());
+        s.b.add_bias(fused, {s.tables[2].get(), 0}, R, E, w[dfly2::fusion_gate].slice());
         s.b.add(staged, fused, R * E);
-        const backend::CSlice mask = w(mask_embd).slice();
+        const backend::CSlice mask = w[mask_embd].slice();
         s.b.copy(*staged.buffer, (staged.offset + R * E) * sizeof(float), *mask.buffer, mask.offset * sizeof(float), E * sizeof(float));
         for (size_t q = 0; q < n; ++q) s.indices[q] = q % A ? uint32_t(R) : uint32_t(q / A);
         s.b.gather_rows(x.x, staged, E, s.indices, n);

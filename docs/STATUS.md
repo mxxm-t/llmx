@@ -200,6 +200,40 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
 
+### The R9700's prompt attention on the matrix unit on ROCm under relaxed numerics (2026-12-21, branch perf/r9700-rocm-attention-mma, PR 2066)
+
+- **Goal:** `--numerics relaxed` on ROCm reads long prompts at the Vulkan matrix tile's speed or better on the R9700; the default and `--kernels generic` keep their tiles and bits.
+- **Done:** `llmx_attention_tile_mma` in `kernels/wave64.gpu`, the plan's row `attention_tile:0` (`Tier::order`, `Budget::by_hand`), an R9700 HIP profile that sets `attention_matrix`, `attention_tiles::check_matrix` and a `gpu-core` case. PRECISION has the error by input and DEVICE-TUNING the kernel's times and the exact tile's null results.
+  - Baselines before the change (Qwen3-8B Q8_0, f16, one R9700, `--ubatch 2048`, prompt tok/s at 16080 and 1963 tokens): Vulkan relaxed 2465 and 3264 (1 round), Vulkan default 1882 and 3110, ROCm default 1829 and 3401 (2 rounds each).
+  - **7c6344b98, the change before its rebase (hand check on the R9700, no hosted runner has the card):** backend-rocm's `tiles` and the whole test pass on card 0700 at the frozen bounds; the product's outputs equal the shuffle build's and the permlane experiment's bit for bit on all 29 bench cases, the 65472-token tails included (33341440 outputs each, 0 differ).
+  - Compiled code: `llmx_attention_tile_mma` on gfx1200 and gfx1201 has 191 VGPRs with no spill or scratch, 1671 instructions on gfx1201 (`tests/data/rocm_rows.tsv`), float instructions of the shuffle build's kind and count, and no `s_nop` waits of the shuffles; `llmx_attention_tile_h` is unchanged.
+  - Its 24 one-signed means at the same run, relaxed / default:
+
+    | keys | queries | seed 0 | seed 1 | seed 2 |
+    |---|---|---|---|---|
+    | 16384 | 40 | 8.53e-9 / 4.31e-8 | 1.39e-8 / -9.09e-8 | -9.45e-8 / -8.83e-8 |
+    | 16384 | one repeated | 8.71e-7 / 1.33e-6 | 4.48e-7 / 6.28e-7 | 5.14e-8 / 2.65e-8 |
+    | 65536 | 40 | -2.32e-7 / -3.19e-7 | 7.56e-8 / 7.48e-8 | -9.48e-8 / -1.08e-7 |
+    | 65536 | one repeated | -8.93e-7 / -1.9e-6 | 9.29e-7 / 6.12e-7 | -5.61e-7 / -1.05e-6 |
+
+    The largest relaxed mean is 0.34 of the limit after 16384 tokens and 0.18 after 65536.
+  - **HF under relaxed (hand check, card 0700, build of 7c6344b98, 2026-12-22):** `tests/baseline.py` on Qwen3-0.6B and `tests/baseline_8b.py` pass at the F32 class's bounds, and the 16k raw and chat sequences of both models have 0 misses, the tile witnessed in each; PRECISION has the table, the headroom and the teacher-forced differences against `--kernels generic`.
+  - **Default path timing (card 0300, 3 rotated rounds, 2026-12-22):** Qwen3-8B Q8_0 at f16, prompt tok/s at the median, the change's default against its base 54c827e99: 1839.8 against 1838.5 at 16080 tokens (+0.07%) and 3420.6 against 3429.8 at 1963 (-0.27%); a layout control (the base with an unused member) gave +0.56% and +0.09%, so -0.27% at 1963 is beside the control's spread, not inside it; greedy ids equal in all 24 runs; other processes on the box took over 20 CPU seconds in 8 of the 24 runs, all kept.
+  - **Timing round (card 0300, 4 rotated rounds, 2026-12-22, 480aade74 against main 6833d2f0f):** relaxed reads 506, 1963 and 16080 tokens at 3796.9, 3579.6 and 2697.1 tok/s against main's 3559.5, 3345.3 and 1767.3, replies are level, and greedy ids are equal in all arms. DEVICE-TUNING has the table with the default and `--kernels generic`.
+- **Left:** the landing gates.
+- **Gotchas:** the unit cuts below the value it adds to, so an output chained through it loses more with every key step; the outputs therefore join by IEEE adds, and `check_matrix` fails if they are chained again.
+  - The first one-signed check, that the mean error must not grow from 16384 to 65536 tokens, failed on both tiles, -2.38e-7 for the relaxed tile and -3.19e-7 for the exact one, so it was ill-posed rather than a fault of the unit; a limit that took the 40 rows as independent replaced it, and on review the rows of a case now count as one sample over three seeds and a repeated query (TESTS.md, backend-rocm).
+  - The one-signed limit is frozen at 2.547e-6 after 16384 tokens and 5.088e-6 after 65536 before the leaner loop runs the check; its 24 means at 0ad84091f's code (`backend-rocm tiles` on card 0700, tree 2fe4a6876, which differs from 0ad84091f in TESTS and STATUS only), mean away from zero, relaxed / default:
+
+    | keys | queries | seed 0 | seed 1 | seed 2 |
+    |---|---|---|---|---|
+    | 16384 | 40 | 2.4e-9 / 4.31e-8 | 1.02e-8 / -9.09e-8 | -8.98e-8 / -8.83e-8 |
+    | 16384 | one repeated | 8.04e-7 / 1.33e-6 | 4.52e-7 / 6.28e-7 | 5.87e-8 / 2.65e-8 |
+    | 65536 | 40 | -2.38e-7 / -3.19e-7 | 6.48e-8 / 7.48e-8 | -9.42e-8 / -1.08e-7 |
+    | 65536 | one repeated | -8.87e-7 / -1.9e-6 | 7.73e-7 / 6.12e-7 | -5.58e-7 / -1.05e-6 |
+
+    The largest is 0.32 / 0.52 of the limit after 16384 tokens and 0.17 / 0.37 after 65536, so the default tile at its worst has 1.9x headroom.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

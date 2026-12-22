@@ -268,20 +268,29 @@ def built_sources(texts):
     return [DEVICE_DIR + s + ".gpu" for s in stems] + [where + n + ".s" for n in re.findall(r"llmx_rocm_assemble\(\w+ (\w+)\)", cmake)]
 
 
+def wave64_sources(texts):
+    """The device sources CMake compiles again in 64-lane waves for the gfx12 targets alone (CMakeLists.txt, wave64)."""
+    return [DEVICE_DIR + s for s in re.findall(r"\$\{wave64_flags\}[^)]*?-c \$\{LLMX_GPU_KERNEL_DIR\}/(\w+\.gpu)", texts["CMakeLists.txt"])]
+
+
 def all_defined(texts):
-    """{kernel: (file, the conditions it is compiled under)} over every device source, an assembled kernel's being its one target."""
+    """{kernel: (file, the conditions it is compiled under)} over every device source, an assembled kernel's being its one target; a kernel the 64-lane sources alone define is theirs."""
     out = {}
     for p in built_sources(texts):
         if p.endswith(".s"):
             out.update((k, (p, ("assembled",))) for k in ASSEMBLED.findall(source(texts, p)))
         else:
             out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(with_fragments(p, texts.__getitem__))).items())
+    for p in wave64_sources(texts):
+        for k in defined_kernels(common.cpp_code(texts[p])):
+            out.setdefault(k, (p, ("wave64",)))
     return out
 
 
 # The cards a kernel is built for, by the condition its definition stands under; a kernel under any of them is built for fewer than all targets, and a new condition needs its words here.
 CARDS = {
     "assembled": "gfx906",
+    "wave64": "gfx1200, gfx1201",
     "defined(__gfx906__)": "gfx906",
     "defined LLMX_DOT16": "gfx906",
     "defined(__gfx906__) && defined(LLMX_DOT16)": "gfx906",

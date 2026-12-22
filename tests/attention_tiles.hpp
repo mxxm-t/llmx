@@ -305,7 +305,7 @@ inline void check_matrix(Backend& g, const Launches& launches, const Require& re
             for (size_t i = 0; i < r.lost.size(); ++i) shown += r.lost[i] > r.bound[i];
             require(shown == r.lost.size(), c.name + ": a floor of 2^-28 of the maximum would miss the bound at every output");
         }
-        return e;
+        return std::pair<MatrixError, MatrixError>(e, d);
     };
     // A flat tail of 64k keys below one maximum whose values are 0, so every output is the tail's; then one straddling the floor of 2^-40.
     for (const float under : {22.5f, 28.5f})
@@ -315,16 +315,22 @@ inline void check_matrix(Backend& g, const Launches& launches, const Require& re
     held(matrix_case("two keys near 50 from cancelling sums", 1000, 40, [&](size_t t, size_t, size_t e) { return t == 3 || t == 900 ? (e / 16 & 1 ? -24.25f : 25.0f) * (1.0f + 0.001f * (float)(e % 5)) + (t == 900 && !e ? 0.0625f : 0.0f) : 0.1f * noise(3, t * 128 + e); },
                      [](size_t t, size_t, size_t e) { return t == 3 ? 1.0f : t == 900 ? -2.0f : e & 1 ? 0.25f : -0.25f; }, [=](size_t, size_t) { return unit; }));
     // One-signed values under one high key: the unit cuts toward zero, and the joins keep that cut from growing with the history.
-    double away[2], rel[4];
+    // The mean is held at 4 standard deviations of what rounds the weights' sum, ulp / sqrt(12) for each of a growing sum's steps, with the rows of a case counted as one sample (docs/TESTS.md, backend-rocm).
+    for (const size_t seed : {size_t(0), size_t(1), size_t(2)})
+        for (const bool repeated : {false, true})
+            for (const size_t hist : {size_t(16384), size_t(65536)}) {
+                const std::string name = "one-signed values after " + std::to_string(hist) + ", seed " + std::to_string(seed) + (repeated ? ", one query" : "");
+                const auto e = held(matrix_case(name, hist, 40, [&](size_t t, size_t, size_t e) { return e ? 0.05f * noise(4 + 10 * seed, t * 128 + e) : t == 7 ? 8.0f : 0.0f; },
+                                                [&](size_t t, size_t, size_t e) { return 1.0f + 0.25f * std::fabs(noise(5 + 10 * seed, t * 128 + e)); },
+                                                [&](size_t b, size_t e) { return e ? 2.0f * noise(6 + 10 * seed, (repeated ? 0 : b) * 128 + e) : unit; }));
+                const double left = 4.0 * std::ldexp(1.0, -23) / std::sqrt(12.0) * std::sqrt((double)(hist / 16 + 3) / 3.0);
+                require(std::fabs(e.first.away) <= left && std::fabs(e.second.away) <= left, name + ": the mean error is no more than the weights' sum's own rounding leaves, " + std::to_string(left * 1e7) + "e-7");
+            }
+    double rel[4];
     int at = 0;
-    for (const size_t hist : {size_t(16384), size_t(65536)})
-        away[at++] = held(matrix_case("one-signed values after " + std::to_string(hist), hist, 40, [&](size_t t, size_t, size_t e) { return e ? 0.05f * noise(4, t * 128 + e) : t == 7 ? 8.0f : 0.0f; },
-                                      [&](size_t t, size_t, size_t e) { return 1.0f + 0.25f * std::fabs(noise(5, t * 128 + e)); }, [&](size_t b, size_t e) { return e ? 2.0f * noise(6, b * 128 + e) : unit; })).away;
-    require(std::fabs(away[0]) <= std::ldexp(1.0, -22) && std::fabs(away[1]) <= std::max(2.0 * std::fabs(away[0]), std::ldexp(1.0, -25)), "one-signed values: the mean error stays small and does not grow from 16384 to 65536 tokens");
-    at = 0;
     for (const size_t hist : {size_t(0), size_t(4096), size_t(14336), size_t(65536)})
         rel[at++] = held(matrix_case("random values after " + std::to_string(hist), hist, 40, [&](size_t t, size_t, size_t e) { return noise(7, t * 128 + e); }, [&](size_t t, size_t, size_t e) { return 2.0f * noise(8, t * 128 + e); },
-                                     [&](size_t b, size_t e) { return 4.0f * noise(9, b * 128 + e); })).rel;
+                                     [&](size_t b, size_t e) { return 4.0f * noise(9, b * 128 + e); })).first.rel;
     require(rel[3] <= 2.0 * rel[1] && rel[2] <= 2.0 * rel[1], "random values: the error after 14336 and 65536 tokens is within twice that after 4096");
     // Histories across the 16-key steps with NaN past the view, two query heads a KV head; the rising case rescales the sums at every step. A row alone is its row in the prompt.
     for (const size_t hist : {size_t(15), size_t(16), size_t(17), size_t(31), size_t(32), size_t(33), size_t(300)})

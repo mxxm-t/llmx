@@ -12332,7 +12332,7 @@ int main(int argc, char** argv) {
         sparse_dense_mixed(*g);
         attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
         attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
-            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
+        attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
         tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);

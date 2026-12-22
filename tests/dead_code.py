@@ -46,10 +46,11 @@ def cpp_files(texts, tops=("src", "tests", "tools")):
 
 
 def rocm_kernels(texts):
-    """The ROCm kernel sources CMake compiles, named by their stems in LLMX_ROCM_KERNELS."""
-    m = re.search(r"set\(LLMX_ROCM_KERNELS ([^)]*)\)", cmake_text(texts))
-    paths = ["src/backends/gpu/kernels/%s.gpu" % k for k in (m.group(1).split() if m else [])]
-    return sorted(p for p in paths if p in texts)
+    """The ROCm kernel sources CMake compiles: the stems in LLMX_ROCM_KERNELS and the modules the root file's ROCm blocks name by path, such as wave64.gpu."""
+    cmake = "\n".join(re.findall(r"^if\(LLMX_HAS_BACKEND_ROCM\)\n(.*?)^(?:endif|else|elseif)\(", re.sub(r"#[^\n]*", "", texts["CMakeLists.txt"]), re.M | re.S))
+    m = re.search(r"set\(LLMX_ROCM_KERNELS ([^)]*)\)", cmake)
+    stems = set(m.group(1).split() if m else []) | set(re.findall(r"\$\{LLMX_GPU_KERNEL_DIR\}/(\w+)\.gpu", cmake))
+    return sorted(p for p in ("src/backends/gpu/kernels/%s.gpu" % k for k in stems) if p in texts)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -1667,6 +1668,28 @@ def self_test(texts, found, listed):
                  'extern "C" __global__ void llmx_planted(float* x) { x[0] = 1; }\n#endif\n')
     if ("kernel", kernel_tables.OPS, "llmx_planted") in kernel_findings(both):
         print("  self-test: a kernel every arm of a condition defines was taken for one some cards lack")
+        ok = False
+    # A helper of port.h that only a module a ROCm block names by path calls is used, a nested if() included; one only a source named in a CMake comment, another block or the block's else() calls is not.
+    count += 1
+    gpu = kernel_tables.DEVICE_DIR
+    helpers = plant(plant(plant(plant(plant(plant(plant(texts, gpu + "port.h", None, "\n__device__ inline float planted_wave64_helper(float x) { return x; }\n"
+                                                  "__device__ inline float planted_comment_helper(float x) { return x; }\n"
+                                                  "__device__ inline float planted_other_helper(float x) { return x; }\n"
+                                                  "__device__ inline float planted_nested_helper(float x) { return x; }\n"),
+                                            gpu + "wave64.gpu", None, "\n__device__ float planted_wave64_use(float x) { return planted_wave64_helper(x); }\n"),
+                                      gpu + "planted.gpu", None, "__device__ float planted_comment_use(float x) { return planted_comment_helper(x); }\n"),
+                                gpu + "planted_other.gpu", None, "__device__ float planted_other_use(float x) { return planted_other_helper(x); }\n"),
+                          gpu + "planted_nested.gpu", None, "__device__ float planted_nested_use(float x) { return planted_nested_helper(x); }\n"),
+                          "CMakeLists.txt", "    set(LLMX_ROCM_KERNELS ", "    # ${LLMX_GPU_KERNEL_DIR}/planted.gpu\n"),
+                    "CMakeLists.txt", "if(LLMX_HAS_BACKEND_CUDA)\n", "if(LLMX_HAS_BACKEND_ROCM)\n    if(WIN32)\n        set(planted ${LLMX_GPU_KERNEL_DIR}/planted_nested.gpu)\n    endif()\n"
+                    "else()\n    set(planted ${LLMX_GPU_KERNEL_DIR}/planted_other.gpu)\nendif()\n")
+    modules, got = rocm_kernels(helpers), name_findings(helpers)
+    if (len(set(modules)) != len(modules) or modules.count(gpu + "int16.gpu") != 1 or modules.count(gpu + "wave64.gpu") != 1
+            or gpu + "planted.gpu" in modules or gpu + "planted_other.gpu" in modules
+            or ("unused", gpu + "port.h", "planted_wave64_helper") in got or ("unused", gpu + "port.h", "planted_comment_helper") not in got
+            or ("unused", gpu + "port.h", "planted_other_helper") not in got
+            or gpu + "planted_nested.gpu" not in modules or ("unused", gpu + "port.h", "planted_nested_helper") in got):
+        print("  self-test: the ROCm modules, from the set and named by path in a ROCm block, once each and outside comments, did not count as the uses of port.h's helpers")
         ok = False
     # A kernel only a wave of 64 builds may stand in a shape line naming an op whose rows all need a wave of 64.
     count += 1

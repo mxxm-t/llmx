@@ -83,6 +83,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - With ROCm on Linux the expert cache reads experts the host keeps in place, with no copy through its ring ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts a further 7.6% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Flash-Next Q8_0 with MTP checks four drafts about 2% faster at `--dtype int8` on MI50s ([GPU kernels](docs/src/backends-gpu.md)).
+- An R9700 on ROCm reads 16k tokens 1.5x as fast under [`--numerics relaxed`](docs/PRECISION.md#split-f16-prompt-attention-on-the-rocm-matrix-unit).
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes about 2% faster with ROCm on an R9700, with the same results ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.6-35B-A3B decodes a further 3% faster after 2k-token prompts and 11% after 16k with ROCm on an R9700 ([device tuning](docs/DEVICE-TUNING.md)).

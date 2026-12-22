@@ -225,6 +225,21 @@ template <int N> __device__ __forceinline__ float row_ror(float v) { return __in
 typedef int mat_i2 __attribute__((ext_vector_type(2)));
 typedef int mat_i8 __attribute__((ext_vector_type(8)));
 template <bool A_SIGNED, bool B_SIGNED> __device__ __forceinline__ mat_i8 mat_iu8(mat_i2 a, mat_i2 b, mat_i8 c) { return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(A_SIGNED, a, B_SIGNED, b, c, false); }
+// The f16 product of a 64-lane wave, 16 by 16 over 16 values added to c in F32 (v_wmma_f32_16x16x16_f16, wave64.gpu alone): lane l holds a's row or b's and c's column l % 16, at the four inner indices (c's rows) from 4 * mat_group(l).
+typedef _Float16 mat_h4 __attribute__((ext_vector_type(4)));
+typedef float mat_f4 __attribute__((ext_vector_type(4)));
+__device__ __forceinline__ mat_f4 mat_f16(mat_h4 a, mat_h4 b, mat_f4 c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w64_gfx12(a, b, c); }
+__device__ __forceinline__ int mat_group(int lane) { return ((lane >> 4) & 1) * 2 + (lane >> 5); }
+// Four halves by the transposed load of 8 by 8 blocks of halves (global_load_tr_b128), each lane giving the address of its share of a block; wave64.gpu says how its tile lays them out.
+__device__ __forceinline__ mat_h4 load_transposed_h4(const _Float16* p) {
+    typedef __fp16 halves4 __attribute__((vector_size(8)));
+    return (mat_h4)__builtin_amdgcn_global_load_tr_b128_v4f16((halves4 __attribute__((address_space(1)))*)const_cast<_Float16*>(p));
+}
+// x of lane l ^ 16 (v_permlanex16) and of lane l ^ 32 (v_permlane64) in a 64-lane wave.
+__device__ __forceinline__ float lane_x16(float x) { return __uint_as_float(__builtin_amdgcn_permlanex16(0u, __float_as_uint(x), 0x76543210u, 0xfedcba98u, false, false)); }
+__device__ __forceinline__ float lane_x32(float x) { return __uint_as_float(__builtin_amdgcn_permlane64(__float_as_uint(x))); }
+// 2^x by the unit's v_exp_f32 alone, without the library's scaling of its range.
+__device__ __forceinline__ float exp2_unit(float x) { return __builtin_amdgcn_exp2f(x); }
 #endif
 // A clock at a constant rate whatever the shader clock, for deadlines.
 __device__ __forceinline__ auto wall_clock() { return wall_clock64(); }

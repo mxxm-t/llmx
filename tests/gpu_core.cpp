@@ -2381,6 +2381,16 @@ int main(int argc, char** argv) {
         require(profile_for(r9700).gated_shared_from == 257, "the R9700's HIP row keeps gated shared attention from 257 positions beside its prompt rows");
     }
     {
+        // profile_for takes the first row that matches, so an earlier row whose device and driver a later row's contain leaves the later row unreachable.
+        size_t n = 0;
+        const TunedDevice* t = tuned_devices(n);
+        bool shadowed = false;
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = i + 1; j < n; ++j)
+                shadowed = shadowed || (std::string(t[j].device).find(t[i].device) != std::string::npos && std::string(t[j].driver).find(t[i].driver) != std::string::npos);
+        require(n > 0 && !shadowed, "no row of tuned_devices is shadowed by an earlier row whose device and driver it contains");
+    }
+    {
         auto core_p = make_core();
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
@@ -3463,6 +3473,17 @@ int main(int argc, char** argv) {
                 const unsigned want_blocks = wave == 32 ? 4 : 8, want_threads = wave == 32 ? 128 : 256;
                 require(fake.watched.size() == 1 && fake.watched[0].blocks == want_blocks && fake.watched[0].threads == want_threads,
                         "a 128-wide f16 prompt of 40 rows and 4 heads launches " + std::to_string(want_blocks) + " blocks of " + std::to_string(want_threads) + " threads" + at);
+                // The matrix tile needs the profile's switch and --numerics relaxed together, and holds 64 rows a block of 256 threads.
+                b.relaxed_numerics(true);
+                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
+                b.relaxed_numerics(false);
+                core.profile().attention_matrix = true;
+                b.relaxed_numerics(true);
+                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_mma ");
+                require(fake.watched.size() == 1 && fake.watched[0].blocks == 4 && fake.watched[0].threads == 256, "the matrix tile takes 40 rows of 4 heads in 4 blocks of 256 threads" + at);
+                takes(tile(128, KVType::f32, KVType::f16, 2), "llmx_attention_tile ");
+                b.relaxed_numerics(false);
+                takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
                 takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
                 takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");

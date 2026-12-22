@@ -150,7 +150,7 @@ struct DeviceProfile {
     bool prefer_matrix = false;
     // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
     bool exact_forms = false;
-    bool attention_matrix = false;   // under --numerics relaxed the prompt attention of 128-wide heads over f16 K and V takes the cooperative-matrix build (shaders/attention_tile_mma.comp) where the device has the matrix product
+    bool attention_matrix = false;   // under --numerics relaxed prompt attention of 128-wide heads over f16 K and V takes the matrix tile (Vulkan shaders/attention_tile_mma.comp, HIP kernels/wave64.gpu)
     // Whether the Vulkan prompt attention tile runs shaders/attention_tile_lanes.comp in place of attention_tile.comp, where measured faster (docs/DEVICE-TUNING.md).
     bool attention_tile_lanes = false;
     // Query rows a lane of the lanes tile holds in a 64-row workgroup of 128-wide heads (2 at 256 threads a workgroup, or 4 at 128 threads where higher per-lane reuse and 4 workgroups a unit win).
@@ -226,6 +226,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.striped_norm_from[1] = 32;
          }},
         {"R9700", "HIP", [](DeviceProfile& p) {
+             p.attention_matrix = true;
              p.gated_shared_from = 257;
              p.prompt_rows = 2048;   // docs/DEVICE-TUNING.md, The R9700's ROCm prompt pass
              p.prompt_rows_staged = 512;   // a stage of a split keeps the model's pass, not measured wider on ROCm

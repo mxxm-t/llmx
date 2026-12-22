@@ -44,6 +44,8 @@ constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_
 constexpr unsigned attention_tile_queries(unsigned dim, bool halves, unsigned wave) { return dim == 64 || (halves && wave == 32 && dim == 128) ? 64 : 32; }
 // Its threads a block: kThreads, or 128 for the HALVES tile on a 32-lane wave, whose 16 lane groups then hold four rows each (docs/DEVICE-TUNING.md, R9700 prompt attention).
 constexpr unsigned attention_tile_threads(bool halves, unsigned wave) { return halves && wave == 32 ? 128 : 256; }
+// The matrix prompt tile's query rows and threads a block (kernels/wave64.gpu, llmx_attention_tile_mma), 16 rows to a 64-lane wave.
+constexpr unsigned kAttentionMmaRows = 64, kAttentionMmaThreads = kAttentionMmaRows * 4;
 // attention_rel_sink's prompt tile (kernels/f32.gpu, attention_rel_tile_group): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
 // Its threads are four waves so every SIMD holds one, and 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.
 constexpr unsigned kRelTileGroup = 3, kRelGroupThreads = 256, kRelTileRows = kRelGroupThreads / 16 * 2, kRelGroupRows = kRelTileRows / kRelTileGroup;

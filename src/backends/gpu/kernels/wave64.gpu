@@ -10,3 +10,118 @@
 #endif
 // The 128-wide HALVES tile of f32.gpu's wave32 HIP build, 64 rows a block of 128 threads, its 8-lane groups inside a 64-lane wave and its dots' keys in pairs.
 LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, __launch_bounds__(gpu_shape::attention_tile_threads(true, GPU_WAVE)), true, false, true)
+
+// Prompt attention of 128-wide heads over f16 K and V on the matrix unit, a wave a tile of 16 query rows by 16 keys: S^T = K Q^T and O^T = V^T P^T, so the weights stay in the lanes that made them (docs/src/backends-gpu.md).
+// The unit takes f16 operands and sums in F32: Q and the weights go in as a high f16 part and the f16 of 2^12 times the rest, each part on sums of its own, and K and V are exact.
+
+// The largest x over the four lanes that hold one row's keys, and their sum.
+__device__ __forceinline__ float row_max(float x) { x = fmaxf(x, lane_x16(x)); return fmaxf(x, lane_x32(x)); }
+__device__ __forceinline__ float row_sum(float x) { x += lane_x16(x); return x + lane_x32(x); }
+constexpr float kLowUp = 4096.0f, kLowDown = 1.0f / kLowUp;   // the low part's scale, 2^12
+template <bool P> struct Past { static constexpr bool value = P; };
+
+extern "C" __global__ void __launch_bounds__(gpu_shape::kAttentionMmaThreads) llmx_attention_tile_mma(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, int heads_kv, int bt, int, int, float scale) {
+    constexpr int DIM = 128, NC = DIM / 16, TQ = gpu_shape::kAttentionMmaRows;
+    const mat_f4 zero = {0.0f, 0.0f, 0.0f, 0.0f};
+    int vw = 0;
+    for (int i = 1; i < nviews; ++i)
+        if ((int)blockIdx.x >= views[5 * i + 4] * n_head) vw = i;
+    const int row0 = views[5 * vw], nq = views[5 * vw + 1], hist = views[5 * vw + 2];
+    const int* blocks = table + views[5 * vw + 3];
+    const int local = blockIdx.x - views[5 * vw + 4] * n_head;
+    // The longest tiles first, as attention_tile takes them.
+    const int tile = (nq + TQ - 1) / TQ - 1 - local / n_head, h = local % n_head, kvh = h / (n_head / heads_kv);
+    const int lane = threadIdx.x & 63, n = lane & 15, first = 4 * mat_group(lane);
+    const int r0 = tile * TQ + (threadIdx.x >> 6) * 16, b = r0 + n;
+    if (r0 >= nq) return;
+    const unsigned long long qbase = ((unsigned long long)(row0 + min(b, nq - 1)) * n_head + h) * DIM;
+    // Every loop over the head's chunks is unrolled, so its state stays in registers of fixed number.
+    float qv[NC][4], top = 0.0f;
+    LLMX_UNROLL
+    for (int c = 0; c < NC; ++c) {
+        const float4 x = *(const float4*)(Q + qbase + c * 16 + first);
+        qv[c][0] = x.x * scale, qv[c][1] = x.y * scale, qv[c][2] = x.z * scale, qv[c][3] = x.w * scale;
+        for (int v = 0; v < 4; ++v) top = fmaxf(top, fabsf(qv[c][v]));
+    }
+    top = row_max(top);
+    // The row's power of two that takes its largest value to f16's last binade; its scores stay in that scale.
+    const int ex = top > 0.0f ? min(max(14 + 127 - (int)(__float_as_uint(top) >> 23 & 255), -126), 126) : 0;
+    const float up = ldexpf(1.0f, ex), down = ldexpf(1.0f, -ex);
+    // Two scores of a row differ by 0 or by 2^-60 to 2^40 in its scale, so past 2^76 every weight but the maximum's is 0 either way and the exponent stays finite.
+    const float fine = fminf(down, 0x1p76f), e_hi = 1.44269502162933349609375f * fine, e_lo = 1.925963033500011079013347625732421875e-08f * fine;
+    mat_h4 qh[NC], ql[NC];
+    mat_f4 oh[NC], ol[NC];
+    LLMX_UNROLL
+    for (int c = 0; c < NC; ++c) {
+        for (int v = 0; v < 4; ++v) {
+            const float x = qv[c][v] * up;
+            qh[c][v] = (_Float16)x;
+            ql[c][v] = (_Float16)((x - (float)qh[c][v]) * kLowUp);
+        }
+        oh[c] = ol[c] = zero;
+    }
+    float m = -INFINITY, l = 0.0f;
+    const int view_end = hist + nq, tile_end = min(hist + r0 + 16, view_end), row_end = min(hist + b + 1, view_end), bshift = __ffs(bt) - 1;
+    for (int t0 = 0; t0 < tile_end; t0 += 16) {
+        const unsigned long long base = (((unsigned long long)blocks[t0 >> bshift] * heads_kv + kvh) * bt + (t0 & (bt - 1))) * DIM;
+        const _Float16* kr = (const _Float16*)kc + base + n * DIM + first;
+        mat_f4 sh = zero, sl = zero;
+        LLMX_UNROLL
+        for (int c = 0; c < NC; ++c) {
+            const mat_h4 k = *(const mat_h4*)(kr + c * 16);
+            sh = mat_f16(k, qh[c], sh);
+            sl = mat_f16(k, ql[c], sl);
+        }
+        // Only the last steps end a row's history, so only they mask keys.
+        const bool ends = t0 + 16 > hist + r0 + 1;
+        float s[4], mn = -INFINITY;
+        for (int v = 0; v < 4; ++v) {
+            s[v] = fmaf(sl[v], kLowDown, sh[v]);
+            if (ends && t0 + first + v >= row_end) s[v] = -INFINITY;
+            mn = fmaxf(mn, s[v]);
+        }
+        mn = fmaxf(m, row_max(mn));
+        // A weight is e^((s - mn) / up) times 2^14, so its high part is a normal f16 down to 2^-28 of the row's maximum and f16's subnormals carry the smaller ones.
+        mat_h4 ph, pl;
+        float sum = 0.0f;
+        for (int v = 0; v < 4; ++v) {
+            const float d = s[v] - mn, p = d * e_hi, rest = fmaf(d, e_lo, fmaf(d, e_hi, -p));
+            float w = exp2_unit(p) * fmaf(rest, 0.693147180559945f * 16384.0f, 16384.0f);
+            if (ends && t0 + first + v >= row_end) w = 0.0f;
+            ph[v] = (_Float16)w;
+            pl[v] = (_Float16)((w - (float)ph[v]) * kLowUp);
+            sum += fmaf((float)pl[v], kLowDown, (float)ph[v]);
+        }
+        sum = row_sum(sum);
+        if (!__all(mn == m)) {
+            const float corr = expf((m - mn) * down);
+            l *= corr;
+            LLMX_UNROLL
+            for (int c = 0; c < NC; ++c) oh[c] *= corr, ol[c] *= corr;
+            m = mn;
+        }
+        l += sum;
+        // The transposed load gives lane 8 j + q of a half row q of an 8 by 8 block, so V^T needs no exchange; past the view V is unwritten and reads as 0.
+        const _Float16* vr = (const _Float16*)vc + base + (8 * (lane >> 4 & 1) + (lane & 7)) * DIM + 8 * (lane >> 3 & 1);
+        const auto values = [&](auto past) {
+            LLMX_UNROLL
+            for (int c = 0; c < NC; ++c) {
+                mat_h4 a = load_transposed_h4(vr + c * 16);
+                if constexpr (decltype(past)::value)
+                    for (int v = 0; v < 4; ++v)
+                        if (t0 + first + v >= view_end) a[v] = (_Float16)0.0f;
+                // Each 16-key sum starts from zero and joins the output by an IEEE add: the unit cuts what lies below the value it adds to, so a chained output would lose more with every step of a long history (docs/PRECISION.md).
+                oh[c] += mat_f16(a, ph, zero);
+                ol[c] += mat_f16(a, pl, zero);
+            }
+        };
+        if (t0 + 16 > view_end) values(Past<true>{});
+        else values(Past<false>{});
+    }
+    if (b >= nq) return;
+    LLMX_UNROLL
+    for (int c = 0; c < NC; ++c) {
+        const mat_f4 o = oh[c] + ol[c] * kLowDown;
+        *(float4*)(O + qbase + c * 16 + first) = make_float4(o[0] / l, o[1] / l, o[2] / l, o[3] / l);
+    }
+}

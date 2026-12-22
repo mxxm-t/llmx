@@ -1035,7 +1035,7 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | held_push_members | 0 (3 / -) | sums: push pays only when the hop overlaps enough product | push lost at two members; agrees |
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
 | prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
-| attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
+| attention_matrix | false (R9700 AMD true) | the matrix unit under `--numerics relaxed`: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`, and `llmx_attention_tile_mma` under ROCm) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
 | attention_tile_lanes, attention_tile_per_thread, attention_tile_packed_lds | false, 2, false (R9700 AMD true, 4, true) | exact 128-wide prompt tile in `shaders/attention_tile_lanes.comp` (subgroup probabilities, `vec4` Q and O, KV-head-outer order) in place of `attention_tile.comp`: 4 query rows a lane at 128 threads a workgroup and packed `uvec2` f16 shared staging (8 KiB, taken under exact forms alone, `packed_tile_staging`) for `v_fma_mix_f32` and 192 VGPRs (4 workgroups a CU), with the split tile's exact bits | R9700 exact pp512 d16384 0.6B 1754 to 3824 tok/s (2.18x), 8B 601 to 1291 tok/s (2.15x, tile 729.6 to 276.5 ms); MI50 RADV (2, false) 0.6B 1464 to 1568 tok/s (+7.1%), 8B 369 to 385 tok/s (+4.4%), 3 rotated rounds; all figures of PR 1551 at f1b822c4d, before its explicit fma forms were limited to exact-forms profiles; on one MI50 the lanes module without fma read 1336.7 against `attention_tile.comp`'s 1451.6 tok/s (0.6B pp512 d16384, -7.9%, one round), so the MI50 and Radeon VII keep `attention_tile.comp` |
 
 ### Numbers DeviceCaps lacks
@@ -4239,6 +4239,61 @@ All four were built the same way on the box from source archives; another stream
 At 16080 tokens Qwen3-8B reads 2.6% faster than the 64-lane build, 3.1% faster than the control and 11.4% faster than main, each round of the change above every round of the 64-lane build and the control, and the control is 0.5% below the 64-lane build; round 1, the quietest, gives 1713.9 against 1679.3 and 1662.0.
 At 1963 tokens the change is 0.5% above the 64-lane build, inside the rounds' spread, and the A3B model, whose 256-wide heads keep `llmx_attention_tile256`, and decode are level.
 The 128 greedy tokens of each cell are equal in all 36 runs, and backend-rocm's tiles and the whole test pass on card 0700 with the change's build.
+
+## R9700 prompt attention on the matrix unit under ROCm (2026-12-21, perf/r9700-rocm-attention-mma)
+
+Under `--numerics relaxed` the R9700's ROCm prompts of 128-wide heads over an f16 cache take `llmx_attention_tile_mma` (`kernels/wave64.gpu`): a 64-lane wave multiplies 16 query rows by 16 keys on the matrix unit, Q and the weights as two f16 parts each, and each 16-key value sum joins the output by an IEEE add (docs/PRECISION.md, Split-f16 prompt attention on the ROCm matrix unit).
+The default and `--kernels generic` keep `llmx_attention_tile_h`.
+
+**Kernel** (one R9700 under Windows, card 0300 as HIP device 2, the experiment's `attnx` bench on 54c827e99 at Qwen3-8B's shape, 32 heads over 8, f16 cache, three passes, warm us a call at the median).
+
+| rows / history | exact tile | two parts, chained | two parts, joined (this change) |
+|---|---|---|---|
+| 2048 / 0 | 2100.7 | 815.9 | 905.5 |
+| 2048 / 4096 | 10034.7 | 3979.9 | 4388.3 |
+| 2048 / 14336 | 30051.3 | 11817.2 | 13123.8 |
+
+The join costs 11% of the chained form's time and takes the error on one-signed values after 65472 tokens from 9.9e-5 to 6.6e-6.
+Dropping the low parts altogether, which is not a candidate, takes the chained form's 32 matrix products a key step to 16 and its time only to 8964 us, so the matrix products are not the whole limit.
+
+**The row's scale** (the same bench and card on 54c827e99 with the row-scale arms beside its kernels, one run of three passes, warm us a call at the median; the chained and joined columns are the forms above, and the lane exchanges are LDS shuffles or permlanes, with the same sums).
+
+| rows / history | exact tile | chained | joined | row scale, shuffles | row scale, permlanes (this change) |
+|---|---|---|---|---|---|
+| 2048 / 0 | 2110.5 | 815.1 | 901.4 | 769.5 | 756.1 |
+| 2048 / 4096 | 10058.8 | 3999.4 | 4407.0 | 3553.6 | 3499.3 |
+| 2048 / 14336 | 30102.0 | 11819.0 | 13120.6 | 10576.6 | 10351.6 |
+
+Keeping the scores in the row's scale and the exponent on `v_exp_f32` takes the joined form's time down 19.4% at 2048 rows after 14336, and the permlanes a further 2.1% there and 6.1% on 64 rows after 65472 (1803.2 to 1690.0 us), where the shuffle build's 734 `s_nop` waits go.
+The product has 191 VGPRs on gfx1200 and gfx1201 with no spill or scratch, and its float instructions are the shuffle build's in kind and count.
+
+**Qwen3-8B Q8_0 at f16 on one R9700 under Windows** (card 0300, 2026-12-22, `generate -n 128 --ubatch 2048`, prompt / reply tok/s at the median of 4 rotated rounds, the prompt's range in brackets; one build of 480aade74 for the first three arms, main 6833d2f0f built the same way).
+
+| prompt tokens | main | default | `--numerics relaxed` | `--kernels generic` |
+|---|---|---|---|---|
+| 506 | 3559.5 / 68.25 (3529 to 3727) | 3540.1 / 68.23 (3488 to 3739) | 3796.9 / 68.11 (3576 to 3829) | 815.7 / 67.88 (804 to 829) |
+| 1963 | 3345.3 / 64.92 (3297 to 3427) | 3287.0 / 64.83 (3258 to 3419) | 3579.6 / 65.03 (3475 to 3723) | 775.8 / 64.66 (770 to 787) |
+| 16080 | 1767.3 / 52.01 (1739 to 1808) | 1780.5 / 52.00 (1745 to 1831) | 2697.1 / 52.18 (2695 to 2802) | 503.4 / 52.03 (496 to 512) |
+
+Relaxed reads the prompt 6.7%, 7.0% and 52.6% faster than main and replies at main's speed; every arm gives the same greedy tokens at each length, and no length loses, so the row has no length rule.
+The default ran again at the two shorter lengths beside main taken twice, the same two builds in 9 rotated rounds, since it had read 1963 tokens 1.7% below main with overlapping ranges.
+At the median it reads 1963 tokens at 3291.2 tok/s, between main's 3304.6 and 3292.5, and 506 tokens at 3508.2 against main's 3536.1 and 3547.7.
+Paired round by round against the mean of both main arms the default is 0.12% (standard error 0.29) faster at 1963 tokens and 0.07% (0.46) slower at 506, where the two main arms differ by 0.11% (0.62) and 0.35% (1.00), so the default is level with main.
+Replies are level too, 65.17 tok/s against 65.16 and 65.01, and 68.33 against 68.29 and 68.34.
+
+**Null results on the exact tile** (its gfx1201 build with the key pairs, 54c827e99; every arm keeps the tile's bits, and all 15 runs of each cell gave the same 128 greedy tokens).
+The kernel column is the experiment's `attnx` bench at 2048 rows after 14336; the model columns are Qwen3-8B Q8_0 at f16 on one R9700 under Windows, three rotated rounds, prompt tok/s at the median against a layout control with the base's bits (1842.7 at 16080 tokens, 3404.9 at 1963; the base itself 1825.5 and 3398.2).
+
+| arm | kernel | 16080 tokens | 1963 tokens |
+|---|---|---|---|
+| a row skips the rescale of its sums where its maximum did not rise | -4.8 to -5.0% time | 1875.3 against its control's 1868.6 (+0.4%) | not run |
+| the cache's block size a compile-time constant | -3.2 to -4.2% time | 1826.3 (-0.9%) | 3399.3 (-0.2%) |
+| K and V staged so a 16-byte shared memory read holds two runs | not run | 1800.0 (-2.3%) | 3383.7 (-0.6%) |
+| 128 rows a block of 256 threads | +0.3% time | 1852.3 (+0.5%) | 3362.4 (-1.3%) |
+| 32 rows a block of 128 threads | +14.6% time | not run | not run |
+| 32 rows a block of one wave | +21.7% time | not run | not run |
+
+98.3% of the waves' key steps at 16080 tokens and 93.0% at 1963 take the rescale skip, counted in the model, so the skip runs and is still level there: the kernel bench's 3 to 5% does not reach the model, and none of the arms landed.
 
 ## gfx11 and gfx12 byte planes: the 16-bit twin's decode rows on the mixed-sign four-way dot (2026-12-20, perf/r9700-a3b-decode)
 

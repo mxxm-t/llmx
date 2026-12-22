@@ -4727,6 +4727,7 @@ public:
         const Kernel plain = head_dim == 256 ? kAttentionTile256 : head_dim == 64 ? kAttentionTile64 : kAttentionTile;
         const Kernel k = rule.pick == gpu_plan::Pick::attention_tile256_gfx906 ? kAttentionTile256Gfx906 : rule.pick == gpu_plan::Pick::tile256_halves ? kAttentionTile256Halves :
                          rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
+        if (rule.pick == gpu_plan::Pick::coop_attention) return {rule, kAttentionTileMma, gpu_shape::kAttentionMmaRows, gpu_shape::kAttentionMmaThreads};
         const bool staged = k == kAttentionTileHalves || k == kAttentionTile256Halves;
         return {rule, k, gpu_shape::attention_tile_queries((unsigned)head_dim, staged, dev_.caps.subgroup_size), gpu_shape::attention_tile_threads(staged, dev_.caps.subgroup_size)};
     }
@@ -8037,8 +8038,9 @@ private:
         {gpu_plan::Pick::step_fused, {kAnyT, kAnyT, kAnyT}, {kMoeStepRoute + 1, kMoeStepDownQ8 + 1, kMoeStepDownQ6KC2 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, ~0ull}, {256, kStepIn}, {32, kStepFf}, {1, kStepPicks}, {}, {}, gpu_plan::Tier::bits, gpu_plan::step_blocks},
         {gpu_plan::Pick::step_ungated, {kMXFP4T, kMXFP4T, kQ8T}, {kMoeStepUpMXFP4 + 1, kMoeStepDownMXFP4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {1, 1}, {kStepIn + 1, gpu_shape::kStepMxIn}, {512, gpu_shape::kStepMxFf}, {1, gpu_shape::kStepMxPicks}},
     };
-    // The gfx906 assembly tile for 256-wide heads, a call's width being its head's.
+    // Prompt attention over an f16 cache, a call's width being its head's: the matrix tile, whose sums are of another order (docs/PRECISION.md, 9b), the gfx906 assembly tile for 256-wide heads, then the tiles that stage halves.
     static constexpr gpu_plan::Row kAttentionRows[] = {
+        {gpu_plan::Pick::coop_attention, {kAnyT, kAnyT, kAnyT}, {kAttentionTileMma + 1}, gpu_plan::kMatrixAttention, 0, 0, {}, {128, 128}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
         {gpu_plan::Pick::attention_tile256_gfx906, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Gfx906 + 1}, gpu_plan::kTileModule, 0, 0, {}, {256, 256}},
         {gpu_plan::Pick::tile_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalves + 1}, 0, 0, 0, {}, {128, 128}},
         {gpu_plan::Pick::tile256_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Halves + 1}, 0, 0, 0, {}, {256, 256}},
@@ -8321,7 +8323,7 @@ private:
             for (size_t i = 0; i < std::size(rows); ++i) {
                 const gpu_plan::Row& r = rows[i];
                 bool ok = (r.tier == gpu_plan::Tier::bits ? !generic_ : relaxed_) && (!(r.needs & gpu_plan::kWave64) || dev_.caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kWave32) || dev_.caps.subgroup_size == 32) && (!(r.needs & gpu_plan::kDotModule) || dot_module_) &&
-                          (!(r.needs & gpu_plan::kTileModule) || tile_module_) && (!(r.needs & gpu_plan::kSetModule) || set_module_) && (!(r.needs & gpu_plan::kCoopSelect) || coop);
+                          (!(r.needs & gpu_plan::kTileModule) || tile_module_) && (!(r.needs & gpu_plan::kSetModule) || set_module_) && (!(r.needs & gpu_plan::kCoopSelect) || coop) && (!(r.needs & gpu_plan::kMatrixAttention) || dev_.profile.attention_matrix);
                 for (const uint16_t k : r.need_kernels) ok = ok && (!k || kernels_[k - 1]);
                 if (!ok) continue;
                 live |= 1ull << i;

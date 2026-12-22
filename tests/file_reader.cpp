@@ -45,6 +45,38 @@ void save(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) 
     require((bool)out, "cannot write fixture " + path.u8string());
 }
 
+// A read the system cuts short goes on from where it ended, a direct one from the granule it ended in; a direct one that gets no further ends with what it has.
+void cut_short(const std::filesystem::path& path, const std::vector<uint8_t>& big, format::FileReader& r) {
+    const uint64_t g = r.granule(), part = 1312;
+    const size_t bytes = 3 * (size_t)g;
+    require(big.size() > bytes, "the fixture is too short to cut a read of three granules");
+    core::HostPages buf(bytes);
+    // Reads three granules with the first system reads cut to `cuts`, and checks the bytes and the offsets read at.
+    const auto run = [&](const std::vector<uint64_t>& cuts, const std::vector<uint64_t>& offsets) {
+        std::vector<uint64_t> at;
+        std::memset(buf.data(), 0, bytes);
+        r.gives = [&](uint64_t offset, size_t n) { at.push_back(offset); return at.size() <= cuts.size() ? (size_t)cuts[at.size() - 1] : n; };
+        const size_t got = r.read(0, buf.data(), bytes);
+        r.gives = nullptr;
+        const std::string what = "a read of " + path.u8string() + " first cut to " + std::to_string(cuts[0]) + " bytes";
+        require(got == bytes && std::memcmp(buf.data(), big.data(), bytes) == 0, what + " does not give the file's bytes");
+        require(at == offsets, what + " went on at another offset");
+    };
+    run({g, g}, {0, g, 2 * g});
+    if (!r.direct()) {
+        run({g + part, g + part}, {0, g + part, 2 * (g + part)});
+        run({part, part}, {0, part, 2 * part});
+        return;
+    }
+    run({g + part, g + part}, {0, g, 2 * g});
+    run({part, part}, {0, 0, 0});
+    // Reads that end inside their first granule count in a row only: these are as many as end a read, with a whole granule between them.
+    run({part, part, g, part, part}, {0, 0, 0, g, g, g});
+    r.gives = [&](uint64_t, size_t) { return (size_t)part; };
+    require(r.read(0, buf.data(), bytes) == part, "a direct read that gets no further does not end");
+    r.gives = nullptr;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -206,6 +238,10 @@ int main(int argc, char** argv) {
             require(lengths.size() == 1, "a read was retried after an error");
 #endif
         }
+        {
+            format::FileReader r(path.u8string());
+            cut_short(path, big, r);
+        }
         // Tiny and empty files.
         for (size_t bytes : {size_t(0), size_t(1), size_t(7)}) {
             const auto small = pattern(bytes);
@@ -222,7 +258,7 @@ int main(int argc, char** argv) {
         // Direct reads where this file system takes them: aligned ranges read the file, a read rounded up past the end is short by what the file lacks, and a misaligned request is refused rather than served.
         // Where it does not, opening for direct reads says so.
         try {
-            const format::FileReader r(path.u8string(), true);
+            format::FileReader r(path.u8string(), true);
             const size_t g = r.granule();
             require(r.direct() && g >= core::page_size() && g % core::page_size() == 0, "the direct granule is not a multiple of the page");
             core::HostPages buf(big.size() + 2 * g);
@@ -236,6 +272,7 @@ int main(int argc, char** argv) {
                 try { r.read(off, buf.data() + at, len); } catch (const std::logic_error&) { misaligned = true; }
                 require(misaligned, "a misaligned direct read was served");
             }
+            cut_short(path, big, r);
             std::cout << "file-reader: direct reads, granule " << g << "\n";
         } catch (const format::DirectUnavailable& e) {
             require(std::string(e.what()).find(path.u8string()) != std::string::npos, "a direct refusal does not name its file");

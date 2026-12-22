@@ -165,6 +165,8 @@ public:
     static constexpr int kResourceWaits = 10;
     // Test hook: called before each system read with its offset and length; a nonzero return is taken as that read's system error and nothing is read.
     std::function<unsigned long(uint64_t offset, size_t bytes)> fault;
+    // Test hook: the most bytes a system read of `bytes` at `offset` gives, as one the system cut short.
+    std::function<size_t(uint64_t offset, size_t bytes)> gives;
 
     // Read up to `bytes` from `offset` into `dst` and return how many were read, fewer only at the end of the file.
     // A direct read must start and end on granule() and land on a page; one that does not is a caller's error, since some file systems would serve it through their cache instead of refusing it.
@@ -173,7 +175,8 @@ public:
             throw std::logic_error("direct read of " + path_ + " not on its alignment");
         size_t done = 0;
         while (done < bytes) {
-            const size_t n = read_some(offset + done, (uint8_t*)dst + done, bytes - done);
+            size_t n = read_some(offset + done, (uint8_t*)dst + done, bytes - done);
+            if (gives) n = std::min(n, gives(offset + done, bytes - done));
             if (!n) break;
             done += n;
             // A direct read comes back short only at the end of the file, and the next would not be aligned.

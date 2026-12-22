@@ -9,7 +9,6 @@ The records, each change's block as it landed or was measured and each landing s
 |------------------------------------------|----------|
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
-| Direct reads the system cuts short | On `hostmem10/short-read-main`; file-reader holds it (a buffered and a direct read) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
@@ -148,48 +147,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Done:** the rule, the prompts, the frozen limits and the run of 2026-12-16, which failed Part A on issues 1495 and 1518; and the run on main 56dedb985 of 2026-12-22 with those fixes and 1572's, where Part B passes and Part A has four rows over in one op, the attention's input (docs/DEEPSEEK4.md section 5.1).
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
-
-### A failed recovery write keeps the expert ring faulted (2026-12-22, branch fix/fault-recovery-write on main 6833d2f0f, issue 2192)
-
-- **Goal:** no step runs over an expert cache that a fault left half emptied.
-- **Done:** `ExpertRing::raise` keeps the ring faulted until every state is zeroed. It takes a failed expert read and then a failed device write to reach; found by reading, never seen in a run.
-- **Covered by:** CTest `expert-tier` (`fault_during_reset`).
-- **Left:** its CTest, `docs` and `dead-code` on Linux, then the wave's gates.
-- **Gotchas:** the tree with shared pools has the same rule in fix/fault-empties-pool.
-
-### A DeepSeek reply's window ids from the host (2026-12-22, branch steptime10/host-ids on main 6833d2f0f)
-
-- **Goal:** a reply step writes no window ids into the arena, 40 small uploads a token that each split a run of kernels, and copies no output group ids.
-- **Done:** `SinkTerms::host_ids` on the CPU, the GPU core and Vulkan, its use on generated rows, one row's group ids read from their table, `check_rows_alone` with both sources and the count of id writes in `arch-deepseek4`.
-  With them a reply step's one small write inside a kernel run is the index lengths' after the embedding, so the branch leaves out the general path that sent small writes with the pass values.
-- **Measured:** `llmx-backend-vulkan-test --deepseek4` passes on an MI50 under RADV at 2514540f1, the same change on the offload tree.
-  `arch-deepseek4` passes on this head, and `backend-rocm` on one MI50.
-  On one MI50, DeepSeek-V4.1-Flash cut to 20 layers at int8, 744 prompt and 128 reply tokens, medians of 4 rounds on the offload tree: reply 33.07 to 33.22 tok/s (+0.5%), prompt 493.4 to 492.6 (-0.15%), same text; an earlier run gave the reply +0.9%.
-- **Left:** the landing gates.
-
-### The first HIP call before the server's threads (2026-12-22, branch fix/hip-init-before-threads on main 6833d2f0f, issue 1603)
-
-- **Goal:** `serve` on a ROCm device never loses a mapping to the HSA library's double unmap during `hipInit` (docs/ROCM.md, First call).
-- **Done:** `backend::open_runtimes`, called by `make_backends` and by `serve` before its front starts a thread; the CTest `hip-first-call`, run by the hosted ROCm build.
-- **Measured:** with the two unmaps held 200 ms apart, two MI50s, 8 starts each: main ends with a segmentation fault in 8, this change serves in 8; without the held gap main serves in 8, so the held gap shows a mechanism that fits the crash of issue 1603, which was not reproduced on its own.
-- **Left:** the gates of the head that lands.
-- **Gotchas:** the library's own unmaps stay as they are; another program in the process that maps memory during `hipInit` would still be exposed.
-
-### A failed split rerun no longer hangs the server (2026-12-22, branch fix/inline-rerun-settle on main 6833d2f0f, issue 1312)
-
-- **Goal:** where a verify's rerun is split over devices and its stages have no threads, a part that fails ends its request and the server goes on.
-- **Done:** `Model::hand_over`, the one way `retract` and `copy_in` pass their parts on, takes the parts after a failed one out of the count; `arch-qwen35` holds it with two CPU devices.
-- **Left:** the gates of the head that lands.
-- **Gotchas:** PR 1298 carries another form of this fix in a larger change and takes this one when it is rebased.
-
-### No wait for a disk write that will not come (issues 2201 and 2131, 2026-12-22, branch fix/refused-write-wait on main 6833d2f0f)
-
-- **Goal:** a request waits for another conversation's write to disk only while that write can come.
-- **Done:** before, a request that needed the room of a history the disk had refused, or whose file had left the disk since, waited its whole bound (15 s) for a write nobody would start. Now the history is written again if the disk takes it, and otherwise the request goes on at once.
-  `cache-scenario-production` gives its waits three minutes in place of 15 s, which a loaded disk passed once (issue 2131).
-- **Covered by:** `cache-scenario` (`unwritten_donor`), which the hosted run runs. On one Windows CPU the refused case took 120 s without the fix, two waits of 60 s at the test's bound, and 0.3 s with it.
-- **Left:** CTest and the suite on Linux, and the landing gates for server code.
-- **Gotchas:** a donor found whole is not waited for again if its file goes (`Donor::settled`), since two histories the cap cannot both hold would write each other off the disk in turn.
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
@@ -384,13 +341,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The routed experts are MXFP4, whose default execution dtype is not f32, so the exact comparisons pass `--dtype f32`; at the default the flash fixture's one-token logits are 4.5e-5 from the reference's.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
-
-### One wait for settled memory a load (2026-12-22, branch fix/settle-once on wip/backlog8-next fc5480644, issue 2187)
-
-- **Goal:** a load that plans with default expert slots, then without them, waits once for the devices' free memory to settle instead of once a plan.
-- **Done:** `settle` takes the reading an earlier wait of the load ended quiet at (`quiet`), and `plan_placement` hands it to every fit and to its own later plans ([model-place](src/model-place.md)). `placement` holds it: on the base a load over two fake devices of whole caches only reads a device's free memory 46 times, two waits; with the change fewer than 40.
-- **Left:** the load time of `--cpu-moe` on two cards too small for the slots, against main; the landing gates of a placement change.
-- **Gotchas:** a wait that ends at `kSettleReads`, or early because the fit holds, hands on nothing, as that memory has not been seen quiet.
 
 ### Kernel plan: follow-ups
 

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -277,6 +278,41 @@ void late_ticket_fills(const Fixture& f) {
     require(ticket(failed) > failed, "a wave whose ticket retired with no tag left its pull waiting, or was filled");
 }
 
+
+// A ring's fault whose recovery fails at the second of two layers' states: the ring serves no step until a later try has emptied both.
+void fault_during_reset() {
+    struct FailsAt final : backend::CpuBackend {
+        int left = 0;   // the write that throws, counted down, 0 for none
+        void write(backend::Buffer& dst, size_t off, const void* src, size_t bytes) override {
+            if (left && !--left) throw std::runtime_error("test: state write failed");
+            backend::CpuBackend::write(dst, off, src, bytes);
+        }
+    } dev;
+    backend::ExpertSlots c[2];
+    backend::BufferPtr state[2];
+    uint32_t* w[2];
+    std::unique_ptr<Ring> ring;
+    for (int l = 0; l < 2; ++l) {
+        c[l].n_expert = kExperts, c[l].slots = 2;
+        for (int i = 0; i < 3; ++i) c[l].stack[i].stride = kStride[i];
+        state[l] = dev.alloc(c[l].words() * sizeof(uint32_t), backend::Memory::host_coherent);
+        c[l].state = {state[l].get(), 0}, c[l].state_owner = state[l];
+        w[l] = (uint32_t*)const_cast<void*>(state[l]->host_ptr());
+        std::memset(w[l], 0, state[l]->size());
+        // Expert 0 is mapped to slot 1, which names it.
+        w[l][1] = 2, w[l][c[l].owner_at() + 1] = 1;
+        Ring::of(ring, dev, c[l], "");
+    }
+    ((uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()))[Ring::kFault] = 1;
+    dev.left = 2;
+    bool threw = false;
+    try { Ring::raise(ring, dev, ""); } catch (const std::runtime_error&) { threw = true; }
+    require(threw && !dev.left && !w[0][1] && w[1][1] == 2, "the recovery did not stop at the second layer's state");
+    // The next step may report the fault again; no step may be served over a map the recovery left.
+    try { Ring::of(ring, dev, c[1], ""); } catch (const std::runtime_error&) { Ring::of(ring, dev, c[1], ""); }
+    for (int l = 0; l < 2; ++l) require(!w[l][1] && !w[l][c[l].owner_at() + 1], "the ring served a step over a state its recovery had not emptied");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -292,6 +328,7 @@ int main(int argc, char** argv) {
         warm_ranked_takes_profile_top();
         empty_wave_leaves_reused_half(f);
         late_ticket_fills(f);
+        fault_during_reset();
         std::cout << "expert tier: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

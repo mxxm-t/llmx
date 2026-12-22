@@ -34,7 +34,7 @@ jobs:
     name: Workspace (${{ matrix.os }})
     if: ${{ github.server_url == 'https://github.com' || github.event_name != 'push' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

@@ -382,6 +382,156 @@ struct Moe {
         return both(whole) && both(half) && half_n[0] == 2 && whole_n[0] == 7 && sizes;
     }
 
+    // MXFP4's two routed orders of sums over DeepSeek-V4.1-Flash-1214's widths, the prompt tile's one chain a row and the one-column row's lanes, each the bits of its order on the host from the same twin.
+    // The host sums the same terms in doubles too, and each kernel stays within the bound of an F32 sum of its terms in any order (docs/src/backends-gpu.md, Batch invariance).
+    void mxfp4_orders(Backend& g, size_t nin, Dtype dt) {
+        constexpr uint32_t T = quant::GGML_TYPE_MXFP4;
+        const char* kinds[] = {"uniform", "near ties", "mixed values", "mixed blocks", "zero", "half zero", "cancelling", "one large"};
+        const size_t n_expert = 64, stack = 520, nout = 96, rows = 160, nblk = nin / 32, rowb = nblk * 17, n_kind = std::size(kinds);
+        const std::string at = "MXFP4 " + std::to_string(nin) + ", " + dtype_name(dt) + ", orders of sums";
+        const float L = dt == Dtype::int8 ? 127.0f : 32767.0f;
+        std::vector<uint8_t> w = typed_matrix(T, nin, n_expert * nout, uint32_t(nin + 71));
+        // Odd experts repeat each even block, which cancels a cancelling row, and expert 2's scales spread over 2^-27 to 2^13.
+        for (size_t e = 0; e < n_expert; ++e)
+            for (size_t b = 0; b < nout * nblk; ++b) {
+                uint8_t* block = w.data() + (e * nout * nblk + b) * 17;
+                if (e % 2 && b % nblk % 2) std::memcpy(block, block - 17, 17);
+                if (e == 2) block[0] = uint8_t(100 + block[1] % 41);
+            }
+        // Row r is of kind r % 8. A near tie is half a code step from an integer, or one F32 step to either side, under a block maximum that is no power of two.
+        const std::vector<float> u = row_classes::values(rows * nin, uint32_t(nin + 73));
+        std::vector<float> x(u);
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t i = 0; i < nin; ++i) {
+                float& v = x[r * nin + i];
+                const size_t b = i / 32, n = r * nin + i;
+                switch (r % n_kind) {
+                case 1: {
+                    const float top = 1.0f + float(b % 13) / 16.0f, tie = (std::floor(std::fabs(v) * (L - 1.0f)) + 0.5f) * (top / L);
+                    v = std::copysign(i % 32 == 0 ? top : n % 3 == 0 ? tie : std::nextafter(tie, n % 3 == 1 ? 0.0f : 4.0f), v);
+                    break;
+                }
+                case 2: v = std::ldexp(v, int(n * 7 % 29) - 20); break;
+                case 3: v = std::ldexp(v, b % 5 == 4 ? -102 : int(b * 11 % 31) - 20); break;
+                case 4: v = i % 2 ? 0.0f : -0.0f; break;
+                case 5: v = b % 2 ? 0.0f : v; break;
+                case 6: v = b % 2 ? -x[n - 32] : v; break;
+                case 7: v = i % 32 == b % 32 ? 300.0f * v : v; break;
+                default: break;
+                }
+            }
+        std::vector<std::vector<float>> d(rows, std::vector<float>(nblk));
+        std::vector<int16_t> q(rows * nin);
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t b = 0; b < nblk; ++b) twin_checks::twin_rule(x.data() + r * nin + b * 32, d[r][b], q.data() + r * nin + b * 32, L);
+        // A prompt of one expert, of ten groups on both sides of every routed build's range, and of all 64 experts.
+        std::vector<uint32_t> ids[3];
+        ids[0].assign(rows, 2);
+        for (size_t n : {1, 2, 7, 8, 9, 16, 17, 32, 33, 35}) ids[1].insert(ids[1].end(), n, uint32_t(n + 2));
+        for (size_t r = 0; r < rows; ++r) ids[2].push_back(uint32_t((r * 5 + r / 64) % n_expert));
+        require(ids[1].size() == rows, "the groups fill the prompt");
+        // The stack counts 520 experts, so 160 generated rows in one call stay under the grouped builds' break-even; the rows pick among the first 64, the ones written.
+        auto wb = g.alloc(w.size() / n_expert * stack), xb = g.adopt(x.data(), x.size() * 4);
+        g.write(*wb, 0, w.data(), w.size());
+        const std::vector<float> ones(rows, 1.0f);
+        auto tb = g.adopt(ones.data(), ones.size() * 4);
+        const bool quad = twin_checks::quad_build(T, dt, nin, wave);
+        const std::string tw = dt == Dtype::int8 ? "8" : "16", tile = "llmx_mxfp4_routed_tile" + tw, row = quad ? "llmx_mxfp4_quad_routed8" : "llmx_mxfp4_routed" + tw;
+        struct Off {
+            double square = 0.0, size = 0.0, most = 0.0, bound = 0.0;
+        };
+        std::vector<Off> off[2] = {std::vector<Off>(n_kind), std::vector<Off>(n_kind)};
+        for (const std::vector<uint32_t>& v : ids) {
+            auto ib = g.adopt(v.data(), v.size() * 4);
+            // Rows [first, first + n) as a prompt or as generated rows, gate and up or, onto zeros at weight 1, the down.
+            const auto call = [&](size_t first, size_t n, bool prompt, bool down, const std::string& want, const std::string& not_want) {
+                const std::vector<float> fill(n * nout, down ? 0.0f : 7.0f);
+                auto yb = g.adopt(fill.data(), fill.size() * 4);
+                const RowRun run{n, prompt ? n : 1};
+                const Backend::Routing routing{{ib.get(), first}, {tb.get(), first}, 1, stack};
+                launches(g);
+                if (down) g.matmul_experts_add({T, {wb.get(), 0}}, {xb.get(), first * nin}, {yb.get(), 0}, nin, nout, n, routing, RowRuns{&run, 1}, dt);
+                else g.matmul_experts({Projection{{T, {wb.get(), 0}}, {yb.get(), 0}, nout}}, {xb.get(), first * nin}, nin, n, routing, RowRuns{&run, 1}, dt);
+                const auto l = launches(g);
+                std::string ran;
+                for (const auto& [kn, c] : l) ran += (ran.empty() ? "" : "+") + kn;
+                require(l.count(want) && !l.count(not_want), at + ": " + std::to_string(n) + (prompt ? " prompt rows run " : " generated rows run ") + want + " and not " + not_want + ", ran " + ran);
+                return read(g, *yb, n * nout);
+            };
+            for (const bool down : {false, true}) {
+                std::vector<float> got[2] = {call(0, rows, true, down, tile, row), {}};
+                for (size_t first = 0, n = 1; first < rows; first += n, n = std::min(n % 7 + 1, rows - first)) {
+                    const std::vector<float> part = call(first, n, false, down, row, tile);
+                    got[1].insert(got[1].end(), part.begin(), part.end());
+                }
+                require(twin_checks::same(call(0, rows, false, down, row, tile), got[1]), at + ": 160 generated rows in one call have the bits of calls of 1 to 7");
+                std::vector<std::array<float, 2>> host(rows * nout);
+                std::vector<std::array<double, 3>> exact(rows * nout);   // the double sum and the sums of its terms' sizes, by blocks and by quarters
+                twin_checks::reference_threads().run(rows * nout, [&](size_t i) {
+                    const size_t r = i / nout;
+                    const uint8_t* wr = w.data() + (v[r] * nout + i % nout) * rowb;
+                    const int16_t* qr = q.data() + r * nin;
+                    host[i] = {twin_checks::mxfp4_tile_host(wr, d[r], qr, nblk), twin_checks::mxfp4_row_host(wr, d[r], qr, nblk, unsigned(wave))};
+                    std::array<double, 3> s{};
+                    for (size_t b = 0; b < nblk; ++b) {
+                        const double scale = double(d[r][b]) * twin_checks::mxfp4_half(wr + b * 17);
+                        int whole = 0;
+                        for (size_t t = 0; t < 4; ++t) {
+                            const int part = twin_checks::mxfp4_quarter(wr + b * 17, qr + b * 32, t);
+                            whole += part;
+                            s[2] += scale * std::abs(part);
+                        }
+                        s[0] += scale * whole;
+                        s[1] += scale * std::abs(whole);
+                    }
+                    exact[i] = s;
+                });
+                for (int o = 0; o < 2; ++o) {
+                    // n terms, each rounded at most n times on its way to the sum, are off by at most n u / (1 - n u) of the sum of their sizes, u half an F32 epsilon.
+                    const double nu = double(o ? 4 * nblk : nblk) * 0.5 * double(FLT_EPSILON), gamma = nu / (1.0 - nu);
+                    bool bits = true, within = true;
+                    for (size_t r = 0; r < rows; ++r) {
+                        double size = 0.0;
+                        for (size_t j = r * nout; j < (r + 1) * nout; ++j) size += exact[j][0] * exact[j][0];
+                        size = std::sqrt(size / double(nout));
+                        Off& f = off[o][r % n_kind];
+                        for (size_t j = r * nout; j < (r + 1) * nout; ++j) {
+                            // By value, since the down's zeros may turn a -0 into +0.
+                            const bool same = got[o][j] == host[j][o];
+                            const double e = std::fabs(got[o][j] - exact[j][0]), most = gamma * exact[j][1 + o];
+                            if (bits && !same) std::fprintf(stderr, "  row %zu (%s) output %zu: %.9g against the host's %.9g, exact %.17g\n", r, kinds[r % n_kind], j % nout, got[o][j], host[j][o], exact[j][0]);
+                            bits = bits && same;
+                            within = within && e <= most;
+                            if (most > 0.0) f.bound = std::max(f.bound, e / most);
+                            if (size > 0.0) f.square += e * e / (size * size), f.size += 1.0, f.most = std::max(f.most, e / size);
+                        }
+                    }
+                    const std::string what = at + (down ? ", down: " : ": ") + (o ? row : tile);
+                    require(bits, what + " gives its order's sums on the host over the same twin, bit for bit");
+                    require(within, what + " is within the bound of an F32 sum of its terms in any order");
+                }
+            }
+        }
+        for (size_t k = 0; k < n_kind; ++k)
+            for (int o = 0; o < 2; ++o) {
+                const Off& f = off[o][k];
+                std::printf("moe: %s, %s, %s: off the double sum by RMS %.3g and at most %.3g of the row's RMS output, at most %.3g of the bound\n", at.c_str(), kinds[k], (o ? row : tile).c_str(), f.size > 0.0 ? std::sqrt(f.square / f.size) : 0.0, f.most, f.bound);
+            }
+        // The 64-row tile alone writes one expert's two full groups and leaves its 32-entry tail to the stream or the mid tile.
+        auto ib = g.adopt(ids[0].data(), rows * 4);
+        const std::vector<float> fill(rows * nout, 7.0f);
+        std::vector<float> got[2];
+        for (int o = 0; o < 2; ++o) {
+            auto yb = g.adopt(fill.data(), fill.size() * 4);
+            const RowRun run{rows, rows};
+            route_only(g, o ? "_routed_tile" : "");
+            g.matmul_experts({Projection{{T, {wb.get(), 0}}, {yb.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {{ib.get(), 0}, {tb.get(), 0}, 1, stack}, RowRuns{&run, 1}, dt);
+            route_only(g, "");
+            got[o] = read(g, *yb, rows * nout);
+        }
+        require(!std::memcmp(got[0].data(), got[1].data(), 128 * nout * 4) && std::all_of(got[1].begin() + 128 * nout, got[1].end(), [](float v) { return v == 7.0f; }), at + ": " + tile + " alone computes the full groups");
+    }
+
     // The routed prompt tile from its build's tile extent T for the call's role, every type, gate and up and the down, held to the same bits at 2T, T and beside generated rows (docs/src/backends-gpu.md).
     // T - 1 rows take the row builds, and the two extents are different row classes.
     void experts_tile(Backend& g, Backend& c) {
@@ -468,9 +618,6 @@ struct Moe {
                     // The mixed call's 3 generated rows ahead of a padded tile region give an odd total at an odd block count, 195 + 260*65 = 17095 at Q4_0 2080, whose block-int16 sums plane is only 4-aligned.
                     const auto half = call(half_rows, half_rows, 0, ran), mixed = call(0, rows, 3, ran);
                     bool same_bits = true, unwritten = true, decode_alone = true, within_bound = true;
-                    // MXFP4's two orders of sums, the tile's and the one-column row's, each against the double sum of the same decoded weights and twin values.
-                    double tile_off = 0.0, row_off = 0.0;
-                    std::vector<double> twin(nin);
                     auto one = g.alloc(256 * 4);
                     for (int p = 0; p < 2; ++p)
                         for (size_t e = 0; e < rows * k; ++e) {
@@ -487,21 +634,6 @@ struct Moe {
                             g.matmul({type, {wb[p].get(), idv[e] * quant::row_bytes(type, nin, ff[p]) / 4}}, {xb.get(), e / k * nin}, {one.get(), 0}, nin, ff[p], 1, {}, dt);
                             const std::vector<float> o = read(g, *one, ff[p]);
                             if (e < 3 * k) decode_alone = decode_alone && !std::memcmp(mixed[p].data() + e * ff[p], o.data(), ff[p] * 4);
-                            if (type == quant::GGML_TYPE_MXFP4) {
-                                for (size_t b = 0; b < nblk; ++b) {
-                                    float d;
-                                    int16_t q[32];
-                                    twin_checks::twin_rule(x.data() + e / k * nin + b * 32, d, q, dt == Dtype::int8 ? 127.0f : 32767.0f);
-                                    for (size_t i = 0; i < 32; ++i) twin[b * 32 + i] = double(d) * q[i];
-                                }
-                                for (size_t j = 0; j < ff[p]; ++j) {
-                                    const float* wr = wd[p].data() + (idv[e] * ff[p] + j) * nin;
-                                    double sum = 0.0, mag = 0.0;
-                                    for (size_t i = 0; i < nin; ++i) sum += wr[i] * twin[i], mag += std::fabs(wr[i] * twin[i]);
-                                    const double unit = double(FLT_EPSILON) * mag + 1e-30;
-                                    tile_off = std::max(tile_off, std::fabs(got[j] - sum) / unit), row_off = std::max(row_off, std::fabs(o[j] - sum) / unit);
-                                }
-                            }
                             for (size_t j = 0; j < ff[p]; ++j) {
                                 double mag = 0.0;
                                 const float* wr = wd[p].data() + (idv[e] * ff[p] + j) * nin;
@@ -514,10 +646,6 @@ struct Moe {
                     require(same_bits, at + ": each prompt entry has the same bits at extents " + std::to_string(rows) + ", " + std::to_string(half_rows) + " and " + std::to_string(from + 1) + " and beside generated rows");
                     require(decode_alone, at + ": generated rows beside a prompt give their one-column bits");
                     require(unwritten, at + ": an entry without an expert is not written");
-                    if (type == quant::GGML_TYPE_MXFP4) {
-                        std::printf("moe: %s: largest distance from the double sum over the twin, in F32 epsilons of the sum of |w*x|: tile %.3f, one-column row %.3f, bound %zu\n", at.c_str(), tile_off, row_off, nblk + 8);
-                        require(tile_off <= double(nblk + 8) && row_off <= double(nblk + 8), at + ": the tile and the one-column row are each within (blocks + 8) F32 epsilons of the double sum over the twin");
-                    }
                     require(within_bound, at + ": each sampled tile entry is within (blocks + 8) F32 epsilons of the sum of |w*x| of its one-column product");
                 }
                 // The down, the gate's matrix over a row an entry.
@@ -578,6 +706,8 @@ struct Moe {
                 }
             }
         }
+        for (size_t nin : {size_t(2304), size_t(5120)})
+            for (Dtype dt : {Dtype::f16, Dtype::int8}) mxfp4_orders(g, nin, dt);
         std::printf("moe: experts_tile's aligned f16 gate and up ran in one part, the routed tile's 16-byte stores, in %zu of %zu calls\n", quad_one_part, quad_calls);
         require(quad_one_part > 0, "experts_tile: an aligned f16 gate and up call runs the routed tile in one part, the 16-byte stores");
     }

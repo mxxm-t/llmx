@@ -555,6 +555,47 @@ inline void twin_rule(const float* x, float& d, int16_t* q, float L) {
     d = std::ldexp(an / L, -s);
 }
 
+// Eight values' integer dot of quarter t of an MXFP4 block with its twin values, the weights doubled, and the block's half scale.
+inline int mxfp4_quarter(const uint8_t* block, const int16_t* q, size_t t) {
+    int s = 0;
+    for (size_t j = 8 * t; j < 8 * t + 8; ++j) s += quant::FP4_VALUES[j < 16 ? block[1 + j] & 15 : block[1 + j - 16] >> 4] * q[j];
+    return s;
+}
+inline float mxfp4_half(const uint8_t* block) {
+    const uint32_t bits = block[0] <= 1 ? 0x00200000u << block[0] : uint32_t(block[0] - 1) << 23;
+    float ds;
+    std::memcpy(&ds, &bits, 4);
+    return ds;
+}
+// One MXFP4 decode row on the host in the order every MXFP4 row kernel keeps: four units a block of eight values, unit u's terms chained in accumulator u % W.
+// W is the power of two covering the units, at most the wave, and the accumulators are summed by the xor tree from W / 2.
+inline float mxfp4_row_host(const uint8_t* row, const std::vector<float>& d, const int16_t* q, size_t blocks, unsigned wave) {
+    unsigned W = 1;
+    while (W < wave && W < blocks * 4) W *= 2;
+    std::vector<float> acc(W, 0.0f);
+    for (size_t u = 0; u < blocks * 4; ++u) {
+        const size_t b = u / 4;
+        const uint8_t* block = row + b * 17;
+        acc[u % W] = std::fmaf(d[b], mxfp4_half(block) * float(mxfp4_quarter(block, q + b * 32, u % 4)), acc[u % W]);
+    }
+    for (unsigned m = W / 2; m; m /= 2) {
+        std::vector<float> next(W);
+        for (unsigned l = 0; l < W; ++l) next[l] = acc[l] + acc[l ^ m];
+        acc = next;
+    }
+    return acc[0];
+}
+// The same row in the routed prompt tile's order, one chain of whole blocks.
+inline float mxfp4_tile_host(const uint8_t* row, const std::vector<float>& d, const int16_t* q, size_t blocks) {
+    float acc = 0.0f;
+    for (size_t b = 0; b < blocks; ++b) {
+        int s = 0;
+        for (size_t t = 0; t < 4; ++t) s += mxfp4_quarter(row + b * 17, q + b * 32, t);
+        acc = std::fmaf(d[b], mxfp4_half(row + b * 17) * float(s), acc);
+    }
+    return acc;
+}
+
 // A Q8_0 row of `nin` values whose block b holds value 1 at position j and scale 1, zero elsewhere: its product reads the twin's value d q at (b, j) alone.
 inline std::vector<uint8_t> one_hot_q8(size_t nin, size_t b, size_t j) {
     std::vector<uint8_t> row(nin / 32 * 34, 0);
@@ -1943,30 +1984,6 @@ struct Bits {
                 }
             }
         }
-    }
-
-    // One MXFP4 decode row on the host in the order every MXFP4 row kernel keeps: four units a block of eight values, unit u's terms chained in accumulator u % W.
-    // W is the power of two covering the units, at most the wave, and the accumulators are summed by the xor tree from W / 2.
-    float mxfp4_row_host(const uint8_t* row, const std::vector<float>& d, const int16_t* q, size_t blocks, unsigned wave) {
-        unsigned W = 1;
-        while (W < wave && W < blocks * 4) W *= 2;
-        std::vector<float> acc(W, 0.0f);
-        for (size_t u = 0; u < blocks * 4; ++u) {
-            const size_t b = u / 4, t = u % 4;
-            const uint8_t* block = row + b * 17;
-            int s = 0;
-            for (size_t j = 8 * t; j < 8 * t + 8; ++j) s += quant::FP4_VALUES[j < 16 ? block[1 + j] & 15 : block[1 + j - 16] >> 4] * q[b * 32 + j];
-            const uint32_t bits = block[0] <= 1 ? 0x00200000u << block[0] : uint32_t(block[0] - 1) << 23;
-            float ds;
-            std::memcpy(&ds, &bits, 4);
-            acc[u % W] = std::fmaf(d[b], ds * float(s), acc[u % W]);
-        }
-        for (unsigned m = W / 2; m; m /= 2) {
-            std::vector<float> next(W);
-            for (unsigned l = 0; l < W; ++l) next[l] = acc[l] + acc[l ^ m];
-            acc = next;
-        }
-        return acc[0];
     }
 
     // A Q8_0 decode call of 2 to 128 columns at int8 or 2 to 8 at block-int16 against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).

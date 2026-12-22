@@ -66,7 +66,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A lone request keeps drafting after two misses at its start; Flash-Next with MTP decodes 12% faster from a cold start ([speculative](docs/SPECULATIVE.md)).
 - `docker/up.sh` replaces the plain `docker/compose.yaml` setup and keeps its conversations ([Deploy](docker/README.md#earlier-installations)).
 - A release's chat image is tagged `X.Y.Z-chat` like its other images, in place of `chat-X.Y.Z` ([Release](docs/RELEASE.md#the-images)).
-- Flash-Next with MTP decodes about 7 to 9% faster at `--dtype int8` on MI50s ([measurements](docs/DEVICE-TUNING.md)).
+- Flash-Next with MTP decodes about 4 to 6% faster at `--dtype int8` on MI50s ([measurements](docs/DEVICE-TUNING.md)).
 - A lone request drafts deeper again after a few missed drafts; Qwen3.8-27B with DFlash2 decodes 2.4% faster on two MI50s ([speculative](docs/SPECULATIVE.md)).
 - A Vulkan server builds its long-prompt and wide-decode kernels before serving, so first requests skip those builds ([Warm-up](docs/SERVER.md#warm-up)).
 - A model with streamed experts reads a long prompt's experts a third less, so DeepSeek-V4.1-Flash answers sooner ([slicing](docs/src/model-slicing.md)).

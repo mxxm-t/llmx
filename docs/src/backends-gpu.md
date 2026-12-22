@@ -319,9 +319,9 @@ The test hooks `rocm_barrier_timeout` (a shorter deadline), `rocm_device_shared`
 
 `wait` asks `event_query` until the ticket's event is done.
 Between asks it yields for its first 50 us and within a window around the end the last wait predicts, 150 us or a sixteenth of that wait's length on each side, and naps up to 30 us (`core::nap`) elsewhere (`wait_nap`).
-It never synchronises on the event: on an MI50 under ROCm 7.2.1 `hipEventSynchronize` spins its thread for the whole wait, 89 to 101% of a thread over waits of 0.4 to 12 ms, and events made with `hipEventBlockingSync` spin the same, 83 to 95%; the polling waiter takes 6 to 11% at waits of 1.5 to 3 ms (docs/STATUS.md, Host waits poll the ticket's event).
+It never synchronises on the event: on an MI50 under ROCm 7.2.1 `hipEventSynchronize` spins its thread for the whole wait, 89 to 101% of a thread over waits of 0.4 to 12 ms, and events made with `hipEventBlockingSync` spin the same, 83 to 95%; the polling waiter takes 6 to 11% at waits of 1.5 to 3 ms (docs/STATUS-2026-12.md, Host waits poll the ticket's event).
 In `serve` that wait is the scheduler's on each pass's output device (`Model::retired_pass`), and its spin took one of the host threads the stage recorders and samplers need.
-A nap ends up to its length and the thread's timer slack, 50 us by default on Linux, after the event, which naps of up to 100 us through the whole wait paid on every pass, 2.2% of decode at 147 tok/s; the window has the waiter awake where a pass of the usual length ends (docs/STATUS.md, Host waits poll the ticket's event).
+A nap ends up to its length and the thread's timer slack, 50 us by default on Linux, after the event, which naps of up to 100 us through the whole wait paid on every pass, 2.2% of decode at 147 tok/s; the window has the waiter awake where a pass of the usual length ends (docs/STATUS-2026-12.md, Host waits poll the ticket's event).
 A second spin is HIP's own: a runtime thread spins while a stream holds a graph launch (runs, above) or waits on an event of another stream, 65 to 97% of a thread whatever the waiter does, and stream word waits (`wait_word`) do not start it.
 
 ## Seen allocations

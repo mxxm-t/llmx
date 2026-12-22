@@ -692,6 +692,18 @@ inline void Model::read_tail(const HostHistory& h, size_t slot) {
     }
 }
 
+// Hands each part to `defer`, which runs it at once where its stage has no thread; a part that throws there has reported itself, and `drop` takes how many come after it, never handed over, so nothing waits for them.
+template <class Drop>
+void Model::hand_over(std::vector<StageItem> parts, const Defer& defer, const Drop& drop) {
+    size_t sent = 0;
+    try {
+        for (; sent < parts.size(); ++sent) defer(std::move(parts[sent]));
+    } catch (...) {
+        drop(parts.size() - sent - 1);
+        throw;
+    }
+}
+
 // The device parts of a copy from host memory into `s` (restore_host, fork with a state), one stage item a device: each records its copies and submits on its stage's thread, behind which the history's passes are queued.
 // Each part's ticket goes to both `h`, whose slabs it reads, and `s`, whose next settle folds it; a part that fails throws after it has reported, so its stage's thread reports the restore (StageItem::restore).
 inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<int32_t>> ids, size_t slot, const Defer& defer) {
@@ -745,12 +757,7 @@ inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<
     p->left = q->left = items.size();
     h.pending = p;
     s.deferred_ = q;
-    size_t sent = 0;
-    try {
-        for (; sent < items.size(); ++sent) defer(std::move(items[sent]));
-    } catch (...) {
-        // A part run in the call that threw reported itself; those after it are never handed over, so nothing waits for them.
-        const size_t unsent = items.size() - sent - 1;
+    hand_over(std::move(items), defer, [&](size_t unsent) {
         {
             std::lock_guard<std::mutex> lk(p->m);
             p->left -= unsent;
@@ -761,8 +768,7 @@ inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<
             q->left -= unsent;
             q->cv.notify_all();
         }
-        throw;
-    }
+    });
 }
 
 // A fresh history holding what `h` copied, copied back into blocks and, on a model that keeps a state, a checkpoint slot at h.length, so it continues with the bits of the history it was copied from.
@@ -1301,13 +1307,10 @@ inline void Model::rerun(Sequence& s, size_t rows, const Defer& defer) {
         }
         auto p = std::make_shared<Sequence::Deferred>();
         p->last.assign(devices_.size(), 0);
-        std::vector<size_t> on;
-        for (size_t dev = 0; dev < devices_.size(); ++dev)
-            if (reruns_on(dev)) on.push_back(dev);
-        p->left = on.size();
-        s.deferred_ = p;
-        for (size_t dev : on)
-            defer({stage_of_device(dev), [this, dev, a, p] {
+        std::vector<StageItem> parts;
+        for (size_t dev = 0; dev < devices_.size(); ++dev) {
+            if (!reruns_on(dev)) continue;
+            parts.push_back({stage_of_device(dev), [this, dev, a, p] {
                 Device& d = *devices_[dev];
                 std::string error;
                 try {
@@ -1333,6 +1336,14 @@ inline void Model::rerun(Sequence& s, size_t rows, const Defer& defer) {
                 p->cv.notify_all();
                 if (!error.empty()) throw std::runtime_error(error);
             }});
+        }
+        p->left = parts.size();
+        s.deferred_ = p;
+        hand_over(std::move(parts), defer, [&](size_t unsent) {
+            std::lock_guard<std::mutex> lk(p->m);
+            p->left -= unsent;
+            p->cv.notify_all();
+        });
     }
     if (token_width_) {
         const size_t src = a.from[token_stage_] == Sequence::kLive ? a.live : a.from[token_stage_];

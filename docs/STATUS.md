@@ -175,6 +175,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the gates of the head that lands.
 - **Gotchas:** the library's own unmaps stay as they are; another program in the process that maps memory during `hipInit` would still be exposed.
 
+### A failed split rerun no longer hangs the server (2026-12-22, branch fix/inline-rerun-settle on main 6833d2f0f, issue 1312)
+
+- **Goal:** where a verify's rerun is split over devices and its stages have no threads, a part that fails ends its request and the server goes on.
+- **Done:** `Model::hand_over`, the one way `retract` and `copy_in` pass their parts on, takes the parts after a failed one out of the count; `arch-qwen35` holds it with two CPU devices.
+- **Left:** the gates of the head that lands.
+- **Gotchas:** PR 1298 carries another form of this fix in a larger change and takes this one when it is rebased.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

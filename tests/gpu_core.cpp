@@ -21,6 +21,7 @@
 #include <new>
 #include <set>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <vector>
 
@@ -4619,6 +4620,111 @@ int main(int argc, char** argv) {
         entry("a Q8_0 entry mix of 4 rows", cols, false, "hyper_entry:1", "llmx_hc_entry_rows", "llmx_hc_entry_row llmx_hc_entry_row llmx_hc_entry_row llmx_hc_entry_row ");
         const std::string alone = ran(false, quant::GGML_TYPE_Q8_0, 1, false, wide);
         require(alone == "llmx_hc_entry_row " && ran(true, quant::GGML_TYPE_Q8_0, 1, false, wide) == alone, "a Q8_0 entry mix of one row runs llmx_hc_entry_row with no row in both modes: " + alone);
+    }
+    {
+        // A held inject and the mix after it: the first call of a backend takes the path of every later one, a pair's sum is held only for a mix that takes it, and a mix of fewer rows or of another shape than the inject issues it whole.
+        const size_t streams = 4, low = 256;
+        struct Mixer {
+            Backend& b;
+            size_t dim, streams, low;
+            BufferPtr x, blk, gate, out, norm, normed, lowb, gates, injg, inj;
+            Mixer(Backend& b, size_t dim, size_t streams, size_t low, size_t rows) : b(b), dim(dim), streams(streams), low(low) {
+                const auto buf = [&](size_t floats) { return b.alloc(floats * sizeof(float), Memory::device); };
+                x = buf(rows * streams * dim), blk = buf(rows * dim), gate = buf(rows * streams), out = buf(rows * dim), norm = buf(streams * dim), normed = buf(rows * streams * dim);
+                lowb = buf(rows * low), gates = buf(rows * streams * dim), injg = buf(rows * streams), inj = buf(streams * streams * dim);
+            }
+            // Injects `block`, `rows` rows, and mixes the same rows under `runs` with weights of `type`, made by `weights` before the round.
+            using Weights = std::pair<BufferPtr, BufferPtr>;
+            Weights weights(uint32_t type) const { return {b.alloc(quant::row_bytes(type, streams * dim, low), Memory::device), b.alloc(quant::row_bytes(type, low, streams * dim), Memory::device)}; }
+            void round(uint32_t type, const Weights& w, CSlice block, size_t rows, const std::vector<RowRun>& runs) const {
+                b.inject_streams({x.get(), 0}, block, {gate.get(), 0}, rows, streams, dim);
+                mix(type, w, rows, runs);
+            }
+            void mix(uint32_t type, const Weights& w, size_t rows, const std::vector<RowRun>& runs) const {
+                const Backend::HyperMix m{{norm.get(), 0}, {type, {w.first.get(), 0}}, {type, {w.second.get(), 0}}, {quant::GGML_TYPE_F32, {inj.get(), 0}}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {injg.get(), 0}};
+                b.hyper_mix({out.get(), 0}, {x.get(), 0}, m, rows, streams, dim, low, 1e-6f, {runs.data(), runs.size()}, Dtype::int8);
+            }
+        };
+        const auto launched = [&](const std::vector<GpuBackend<FakeApi>*>& on, auto&& round) {
+            // Issued, not watched: a chain of kMinRun kernels seen before launches as a run, which a watch does not see.
+            const size_t from = fake.issued.size();
+            round();
+            for (GpuBackend<FakeApi>* m : on) (void)m->submit();
+            std::string got;
+            for (size_t i = from; i < fake.issued.size(); ++i) got += fake.issued[i].substr(0, fake.issued[i].find('|')) + " ";
+            return got;
+        };
+        const auto has = [](const std::string& got, const std::string& name) { return (" " + got).find(" " + name + " ") != std::string::npos; };
+        fake.wave = 64, fake.units = 64;
+        for (const auto& [type, rows, fast] : {std::tuple<uint32_t, size_t, const char*>{quant::GGML_TYPE_Q8_0, 1, "llmx_hc_join_q8"}, {quant::GGML_TYPE_Q8_0, 4, "llmx_hc_mix_q8c"}, {quant::GGML_TYPE_Q4_K, 1, "llmx_hc_join_q4_k"}}) {
+            auto core = make_core();
+            const Mixer x(*core, 2048, streams, low, rows);
+            const Mixer::Weights w = x.weights(type);
+            const auto round = [&] { return launched({core.get()}, [&] { x.round(type, w, {x.blk.get(), 0}, rows, {{rows, 1}}); }); };
+            const std::string first = round(), next = round(), what = std::to_string(rows) + " generated rows' inject and mix of 4 x 2048";
+            require(first == next && first == std::string(fast) + " ", what + " are one " + fast + " from a backend's first call on: " + first + "| " + next);
+        }
+        {
+            // One generated row before three prompt rows on a width of whole 1280-wide groups, whose Q8_0 mix goes by class: its first call is one row of the four the inject holds.
+            auto core = make_core();
+            const Mixer x(*core, 1280, streams, low, 4);
+            const Mixer::Weights k = x.weights(quant::GGML_TYPE_Q4_K), q = x.weights(quant::GGML_TYPE_Q8_0);
+            x.round(quant::GGML_TYPE_Q4_K, k, {x.blk.get(), 0}, 1, {{1, 1}});
+            (void)core->submit();
+            const std::string got = launched({core.get()}, [&] { x.round(quant::GGML_TYPE_Q8_0, q, {x.blk.get(), 0}, 4, {{1, 1}, {4, 3}}); });
+            require(got.rfind("llmx_inject_streams", 0) == 0 && !has(got, "llmx_hc_entry"), "a mix of one row of the 4 an inject holds runs after the whole inject: " + got);
+        }
+        for (const size_t dim : {size_t(2560), size_t(1280)}) {
+            // The row as eight streams of half the width: the mix reads the same floats, but the inject's block and gate are of another shape.
+            auto core = make_core();
+            const Mixer x(*core, dim, streams, low, 1);
+            const Mixer::Weights q = x.weights(quant::GGML_TYPE_Q8_0);
+            const std::string got = launched({core.get()}, [&] {
+                core->inject_streams({x.x.get(), 0}, {x.blk.get(), 0}, {x.gates.get(), 0}, 1, 2 * streams, dim / 2);
+                x.mix(quant::GGML_TYPE_Q8_0, q, 1, {{1, 1}});
+            });
+            require(got.rfind("llmx_inject_streams", 0) == 0 && !has(got, "llmx_hc_entry"), "a mix of 4 x " + std::to_string(dim) + " runs after a held inject of 8 streams of half the width: " + got);
+        }
+        for (const auto& [type, dim, fast] : {std::tuple<uint32_t, size_t, const char*>{quant::GGML_TYPE_Q8_0, 1280, "llmx_hc_entry"}, {quant::GGML_TYPE_Q4_K, 2048, "llmx_hc_join_q4_k"}, {quant::GGML_TYPE_Q6_K, 1280, nullptr}}) {
+            FakeGroup g(2);
+            GpuCollective<FakeApi> c(g.members, 1, dim, {GroupTransport::peer_writes});
+            std::vector<Mixer> x;
+            std::vector<std::array<Mixer::Weights, 2>> w;
+            for (GpuBackend<FakeApi>* m : g.members) {
+                x.emplace_back(*m, dim, streams, low, 1);
+                w.push_back({x.back().weights(type), x.back().weights(quant::GGML_TYPE_Q8_0)});
+            }
+            // A layer whose mix is of type `t`, its sum in place first.
+            const auto layer = [&](uint32_t t, size_t set) {
+                return launched(g.members, [&] {
+                    c.sum_in_place(1, dim);
+                    for (size_t m = 0; m < 2; ++m) x[m].round(t, w[m][set], CSlice(c.partial(m)), 1, {{1, 1}});
+                });
+            };
+            const std::string first = layer(type, 0);
+            // The other layer's mix takes its sum on a width of whole 1280-wide groups, whatever this one's does.
+            if (dim == 1280) (void)layer(quant::GGML_TYPE_Q8_0, 1);
+            const std::string next = layer(type, 0), what = "a pair's sum before a mix of type " + std::to_string(type) + " of 4 x " + std::to_string(dim);
+            if (fast) require(first == next, what + " takes one path in the first round and the next: " + first + "| " + next);
+            if (fast) require(has(next, fast) && has(next, "llmx_group_push") && !has(next, "llmx_group_sum") && !has(next, "llmx_group_take") && !has(next, "llmx_inject_streams"), what + " runs in " + fast + ": " + next);
+            else require(has(next, "llmx_group_sum") && !has(next, "llmx_group_push") && !has(next, "llmx_group_take"), what + ", which takes no sum, is one llmx_group_sum: " + next);
+        }
+        fake.wave = 32, fake.units = 4;
+    }
+    {
+        // Where a device's modules hold the matrix unit's Q8_0 16-bit tile and the byte-plane tiles, the launch is the kernel of the row the plan took, prompt_tile:8.
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t n = 1024, rows = 64;
+        BufferPtr w = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, n, n), Memory::device), x = b.alloc(rows * n * 4, Memory::device), y = b.alloc(rows * n * 4, Memory::device);
+        const RowRun run{rows, rows};
+        (void)core.take_kernel_paths();
+        b.matmul({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, n, n, rows, {&run, 1}, Dtype::f16);
+        b.wait(b.submit());
+        std::string got;
+        for (const auto& [p, k] : core.take_kernel_paths().launches) got += "[" + p + "] ";
+        require(got.find("[prompt_tile:8 llmx_q8_0_tile16_mat]") != std::string::npos, "a Q8_0 16-bit prompt tile launches the kernel of the row that took it: " + got);
     }
     {
         // Gate mix items with their down steps at one row are a row of the kernel plan on a 64-lane wave: a launch records it, and --kernels generic runs the downs, products and mix apart.

@@ -3280,7 +3280,6 @@ try {
     await pointerClick('#compact-context-retained summary');
     assert.equal(await evaluate("document.querySelector('#compact-context-recent').textContent.includes('Long turn tail sentinel')"), true);
     await pointerClick('#compact-context-retained summary');
-    const reviewWidth = await evaluate('innerWidth');
     await cdp('Emulation.setDeviceMetricsOverride', {width:320,height:800,deviceScaleFactor:1,mobile:true});
     await wait('innerWidth===320', 'summary review at phone width');
     for (const theme of ['light', 'dark']) {
@@ -3290,8 +3289,8 @@ try {
         return box.left>=0 && box.right<=innerWidth && dialog.scrollWidth<=dialog.clientWidth;
       })()`), true, 'summary review fits at 320 px in ' + theme);
     }
-    await cdp('Emulation.clearDeviceMetricsOverride');
-    await wait('innerWidth===' + reviewWidth, 'summary review at the original width');
+    await cdp('Emulation.setDeviceMetricsOverride', {width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await wait('innerWidth===1440', 'summary review at desktop width');
     await fill('#compact-context-summary', '   ');
     await pointerClick('#compact-context-submit');
     await wait("document.querySelector('#compact-context-error').textContent.includes('Enter a summary')", 'blank summary validation');

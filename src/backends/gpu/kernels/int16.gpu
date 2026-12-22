@@ -770,13 +770,13 @@ struct GroupTail {
     unsigned long long half_at, cap;
     int members, rank;
     unsigned tile;   // blocks a tile
-    unsigned takes;   // always 1, the walk taking the sum with its rows in its own slot as well; the field keeps GroupTail free of padding, whose bytes key a graph run
+    unsigned spare;   // read by nothing, it keeps GroupTail free of padding, whose bytes key a graph run
     float* out;
     unsigned long long timeout, tick;
     unsigned takers;   // the walk's first blocks, which only take the sum
     int replace;
 };
-// Block b's rows are done: the block that finishes a tile's last row sends the tile's rows to each peer as one store a wave, quiet NaNs escaped, and to its own slot too when the build takes.
+// Block b's rows are done: the block that finishes a tile's last row sends the tile's rows to every member's slot, its own too, quiet NaNs escaped.
 // Every wave of the block calls it, so every wave meets its barriers.
 __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, unsigned b, unsigned nb) {
     __shared__ unsigned last;
@@ -791,18 +791,22 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
     if (!last) return;
     if (threadIdx.x == 0) t.tiles[k] = 0;
     __threadfence();
+    // One wave sends the tile, each lane its units.
+    if (threadIdx.x >= warpSize) return;
     const unsigned long long base = (unsigned long long)k * t.tile * per, span = (unsigned long long)t.tile * per, rows = rc.total - base < span ? rc.total - base : span;
     // The fence above invalidates this CU's L1, so plain loads read the other blocks' rows from L2 and a 16-byte word is one load.
     const float* own = rc.y[0] + base;
-    for (int j = (int)(threadIdx.x / warpSize); j < t.members; j += (int)per) {
-        if (j == t.rank && !t.takes) continue;   // never taken, since takes is 1; kept so the walk's compiled code stays as gated
-        float* dst = t.p->stage[j] + t.half_at + (unsigned long long)t.rank * t.cap + base;
-        for (unsigned long long r = 4ull * lane; r < rows; r += 4ull * warpSize) {
-            if (r + 4 <= rows) {
-                const float4 v = *(const float4*)(own + r);
-                *(GroupWord4*)(dst + r) = GroupWord4{group_sane(v.x), group_sane(v.y), group_sane(v.z), group_sane(v.w)};
-            } else {
-                for (unsigned long long u = r; u < rows; ++u) ((unsigned*)dst)[u] = group_sane(own[u]);
+    const auto slot = [&](int j) { return t.p->stage[j] + t.half_at + (unsigned long long)t.rank * t.cap + base; };
+    // A lane reads a unit once, before its first store: once every slot holds the unit a taker may write the total over it, where the sum is in place.
+    for (unsigned long long r = 4ull * lane; r < rows; r += 4ull * warpSize) {
+        if (r + 4 <= rows) {
+            const float4 v = *(const float4*)(own + r);
+            const GroupWord4 w{group_sane(v.x), group_sane(v.y), group_sane(v.z), group_sane(v.w)};
+            for (int j = 0; j < t.members; ++j) *(GroupWord4*)(slot(j) + r) = w;
+        } else {
+            for (unsigned long long u = r; u < rows; ++u) {
+                const unsigned w = group_sane(own[u]);
+                for (int j = 0; j < t.members; ++j) ((unsigned*)slot(j))[u] = w;
             }
         }
     }

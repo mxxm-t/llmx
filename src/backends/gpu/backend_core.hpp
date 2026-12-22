@@ -8842,7 +8842,7 @@ private:
         unsigned long long half_at, cap;
         int members, rank;
         unsigned tile;
-        unsigned takes;
+        unsigned spare;
         float* out;
         unsigned long long timeout, tick;
         unsigned takers;

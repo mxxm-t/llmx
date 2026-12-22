@@ -3780,7 +3780,9 @@ Other llmx jobs held the other cards throughout; the load average was 17 to 25.
 
 The pushing held Q8_0 build that also takes the sum (`q8_0_half_walk`, docs/src/backends-gpu.md) stored a member's own row tile beside a pushed flag, and its takers read the flag before the own rows.
 The walk now stores its own tile into its own slot exactly as it stores the peers' tiles, and the takers read every slot the same way (`group_take_slots` in `kernels/group.h`), so the flag, its memory and `GroupTail.pushed` go.
-Staging is uncached memory, so the own-slot store needs no fence of its own.
+Staging is uncached memory, so the own-slot store reaches the takers without a fence, but this shape had a race: a wave sent each member's copy and read the rows itself, while the takers may write the total over those rows once every slot holds them, the own slot included.
+A peer's wave that read late then sent the total as this member's part, at tensor width 3 or more, until one wave read each unit once for every slot (docs/STATUS-2026-12.md, A walk reads its rows once).
+Three other forms of the send, one of them with the waves sharing the members behind a barrier, are no faster than one wave beyond what a layout control moves (same record).
 Qwen3.8-27B Q8_0 at int8, four MI50s at tensor width 4, `generate` of 256 tokens after a 269-token prompt with no drafter, 3 rounds with the arm order rotated, tok/s:
 
 | Arm | decode, 3 rounds | median | change | prompt median |

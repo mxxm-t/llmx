@@ -2225,6 +2225,20 @@ int main(int argc, char** argv) {
                 gpu_plan::repack(pair, 3, call, false).pick == gpu_plan::Pick::q8_tile_copy &&
                 gpu_plan::repack(pair, 1, call, true).pick == gpu_plan::Pick::family, "a dense copy cannot hide or replace a missing expert reader");
     }
+    // The fused mHC launch reads its norm weight beside the coefficients' writes, so a weight over their last float is refused and one right after it runs.
+    {
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        const BufferPtr mem = b.alloc(256 * sizeof(float));
+        const auto at = [&](size_t offset) { return Slice{mem.get(), offset}; };
+        const auto refusal = [&](size_t w) -> std::string {
+            try { b.hc_coeffs_collapse(at(0), at(4), at(8), at(64), at(128), at(192), at(200), 1e-6f, 1, at(240), at(220), at(w), 1, 2, 4, 1e-6f); }
+            catch (const std::exception& e) { return e.what(); }
+            return "";
+        };
+        require(refusal(11) == "fake: mHC coefficient outputs overlap their inputs", "a norm weight over the coefficients the fused mHC launch writes is refused");
+        require(refusal(12).empty(), "the fused mHC launch takes a norm weight right after the coefficients");
+    }
     // A table of 16 rows fits a rule id and one of 17 does not (gpu_plan::sound, kRuleRows).
     {
         constexpr gpu_plan::Row sixteen[16] = {}, seventeen[17] = {};

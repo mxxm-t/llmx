@@ -2988,6 +2988,58 @@ void token_history_overlapping_passes() {
     for (infer::Sequence* s : {&lone, &lx, &ly, &lz}) t.alone->reset(*s);
 }
 
+// A rerun split over two devices whose parts run in the call that hands them over, the first one failing: the retract throws its error, and the history's end waits for no part that was never handed over (issue 1312).
+struct FailingConv : backend::CpuBackend {
+    bool fail = false;
+    void causal_conv_silu(backend::Slice y, backend::CSlice x, backend::CSlice w, size_t layer, const backend::StateView* views, size_t n_views) override {
+        if (fail) throw std::runtime_error("the convolution fails");
+        backend::CpuBackend::causal_conv_silu(y, x, w, layer, views, n_views);
+    }
+};
+
+void failed_split_rerun() {
+    const gguf::GGUFModel g = tiny();
+    const infer::ModelWeights w = infer::gguf_weights(g);
+    infer::ModelOptions o;
+    o.state_slots = 4;
+    o.mark_slots = 2;
+    o.mark_rows = 4;
+    o.kv_tokens = 256;
+    infer::Placement place;
+    place.mixer_device = place.ffn_device = {0, 1, 1, 1};
+    place.embed_device = 0;
+    place.output_device = 1;
+    auto first = std::make_shared<FailingConv>();
+    infer::Model m(w, {first, backend::make_cpu_backend()}, place, o);
+    infer::ExecContext ctx;
+    infer::Sequence s = m.make_sequence();
+    const uint32_t prompt[3] = {1, 2, 3}, verify[4] = {4, 5, 6, 7};
+    const infer::BatchEntry pe{&s, prompt, 3, true};
+    m.forward(ctx, &pe, 1);
+    require(m.mark(s), "a split rerun that fails: the mark was refused");
+    infer::BatchEntry ve{&s, verify, 4, true, true};
+    ve.extent = 1;
+    m.forward(ctx, &ve, 1);
+    first->fail = true;
+    size_t parts = 0;
+    std::string error;
+    try {
+        m.retract(s, 5, [&](infer::Model::StageItem it) { ++parts; it.run(); });
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    require(parts == 1 && error == "the convolution fails", "a split rerun that fails: " + std::to_string(parts) + " parts were handed over and it threw \"" + error + "\"");
+    // A wait for the second part would never end, so the wait itself is the failure.
+    m.on_stage_wait([](bool begins) {
+        if (!begins) return;
+        std::fprintf(stderr, "FAIL: a split rerun that fails: the history's end waits for a part that was never handed over\n");
+        std::_Exit(1);
+    });
+    m.reset(s);
+    first->fail = false;
+    m.forward(ctx, &pe, 1);
+}
+
 // Both history layers read the kept history's last IDs after a checkpoint restored, by a fork and by a retract to it, and after a partial accept of a verify.
 void token_history_restores() {
     {
@@ -3070,6 +3122,7 @@ int main(int argc, char** argv) {
             host_restore_submit_failure();
             fork_submit_failure();
             split_restore_into();
+            failed_split_rerun();
             host_state_fork();
             per_layer_tail_history(false);
             per_layer_tail_history(true);

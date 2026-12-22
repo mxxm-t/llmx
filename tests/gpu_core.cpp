@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -393,7 +394,8 @@ struct FakeApi {
         if (!takes_word(s, word)) return kRefused;
         if (fake.deferred) {
             if (!queue_empty(s)) ++fake.waits_behind;
-            enqueue(s, [=] { return reinterpret_cast<std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) >= value; });
+            // CUDA's comparison, which wraps: the word less the value, read as signed, is not negative.
+            enqueue(s, [=] { return int64_t(reinterpret_cast<std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) - value) >= 0; });
             return kSuccess;
         }
         if (!fake.waited_word.load()) fake.first_wait_closed = *(uint64_t*)word < value;
@@ -517,6 +519,20 @@ struct FakeApi {
             } else {
                 std::memmove(d, src, (size_t)n);
             }
+        }
+        // A wave of the expert ring that takes nothing: its tag, then its own ticket in its half (Args: state, half, three words, seq).
+        if (std::string(f) == "llmx_expert_wave") {
+            uint32_t* w;
+            uint64_t seq;
+            std::memcpy(&w, (const uint8_t*)args + 8, 8);
+            std::memcpy(&seq, (const uint8_t*)args + 32, 8);
+            const auto run = [=] {
+                reinterpret_cast<std::atomic<uint32_t>*>(w + ExpertRing::kTag)->store(uint32_t(seq), std::memory_order_release);
+                reinterpret_cast<std::atomic<uint64_t>*>(w + ExpertRing::kTicket)->store(seq, std::memory_order_release);
+                return true;
+            };
+            if (fake.deferred) enqueue(s, run);
+            else run();
         }
         fake.issued.push_back(issued(f, args, size));
         const std::string name = f;
@@ -940,6 +956,72 @@ void host_ring_checks(Require& require) {
     fake.deferred = false;
 }
 
+// A wave that failed releases the stream that waits for its ticket, under a ticket the pull refuses, and faults the ring, which then takes no wave until it starts over.
+template <typename Require>
+void expert_ring_checks(Require& require) {
+    fake.deferred = true;
+    try {
+        auto core = make_core();
+        Backend& b = *core;
+        const size_t entry[3] = {16, 16, 16};
+        ExpertRing ring(b, ExpertRing::kHalf, entry);
+        uint32_t* const xchg = (uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr());
+        const std::vector<uint8_t> experts(3 * 16, 7);
+        ExpertSlots::RingCounts counts;
+        ExpertRing::Source good{};
+        good.counts = &counts;
+        for (int i = 0; i < 3; ++i) good.at[i] = experts.data(), good.stride[i] = 16;
+        ExpertRing::Source unread = good;
+        const std::string path = "gpu_core_expert_ring.tmp";
+        std::ofstream(path, std::ios::binary) << "short";
+        auto file = std::make_unique<format::FileReader>(path);
+        for (int i = 0; i < 3; ++i) unread.file[i] = file.get();
+        FakeApi::Stream stream;
+        FakeApi::check(FakeApi::stream_create(&stream), "stream_create");
+        const auto ticket = [&](uint64_t seq) { return reinterpret_cast<std::atomic<uint64_t>*>(xchg + ring.half_at(seq) + ExpertRing::kTicket); };
+        // One wave of `n` pulls whose half reads `tag` once its submission retired; whether the stream that waits for its ticket went on.
+        const auto wave = [&](uint64_t seq, uint64_t tag, uint32_t n, const ExpertRing::Source& s) {
+            uint32_t* const w = xchg + ring.half_at(seq);
+            w[ExpertRing::kPulls] = n;
+            w[ExpertRing::kTag] = uint32_t(tag);
+            FakeApi::check(FakeApi::wait_word(stream, ticket(seq), seq), "wait_word");
+            ring.request(b.submit(), seq, s);
+            ring.drain();
+            pump();
+            const bool on = queue_empty(stream);
+            if (!on) ticket(seq)->store(seq), pump();
+            return on;
+        };
+        const auto refused = [&](uint64_t seq) { return ticket(seq)->load() > seq; };
+        // Once wave `failed` has faulted the ring: a wave that took nothing leaves the fault, and one with a pull on the same half gets no copy, whose clean ticket could reach a pull already past its wait.
+        const auto takes_no_wave = [&](uint64_t failed, const std::string& after) {
+            require(ring.faulted(), after + " faults the ring before any pull runs");
+            const uint64_t copied = counts.pulled;
+            ticket(failed + 2)->store(failed + 2);
+            require(wave(failed + 2, failed + 2, 0, good) && ring.faulted(), after + " stays a fault behind a wave that took nothing");
+            require(wave(failed + 4, failed + 4, 1, good) && refused(failed + 4) && counts.pulled == copied, after + " keeps the ring from taking a later wave of its half");
+            ring.reset();
+            require(wave(1, 1, 1, good) && ticket(1)->load() == 1 && counts.pulled == copied + 1 && !ring.faulted(), "a ring that started over after " + after + " takes waves again");
+            ring.reset();
+        };
+        require(wave(1, 1, 1, good) && ticket(1)->load() == 1, "a wave the reader filled releases its pull with the wave's number as its ticket");
+        require(wave(3, 1, 1, good) && refused(3), "a half still tagged with the wave before it releases its pull with a failed ticket");
+        takes_no_wave(3, "a wave that never ran");
+        require(wave(1, 0, 0, good) && refused(1), "a wave that never tagged its half releases its pull with a failed ticket");
+        ring.reset();
+        require(wave(1, 1, 1, unread) && refused(1), "a wave whose experts cannot be read releases its pull with a failed ticket");
+        takes_no_wave(1, "a wave whose experts cannot be read");
+        ticket(1)->store(1);   // a wave of no pulls wrote its own ticket and the device has since filled the half with the wave two after it
+        require(wave(1, 3, 1, good) && ticket(1)->load() == 1 && !ring.faulted(), "a half a later wave has tagged is left to that wave");
+        FakeApi::check(FakeApi::stream_destroy(stream), "stream_destroy");
+        file.reset();
+        std::remove(path.c_str());
+    } catch (const std::exception& e) {
+        require(false, std::string("the expert ring checks run without throwing: ") + e.what());
+    }
+    fake.deferred = false;
+}
+
 } // namespace backend
 
 using namespace backend;
@@ -964,6 +1046,7 @@ int main(int argc, char** argv) {
         host_ring_checks(require);
         return failures ? 1 : 0;
     }
+    expert_ring_checks(require);
     // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;

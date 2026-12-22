@@ -3632,6 +3632,7 @@ void expert_frames(Backend& g, int warm = 20) {
         uint64_t pulled, kept;
         backend::ExpertTier::Counts tier;
     };
+    uint64_t past = 0;  // added to where a step's experts are read, so a step past the file's end reads none
     const auto arm = [&](backend::ExpertTier& tier) {
         backend::ExpertSlots slots;
         backend::ExpertSlots::RingCounts counts;
@@ -3639,7 +3640,7 @@ void expert_frames(Backend& g, int warm = 20) {
         BufferPtr dst[3];
         for (int i = 0; i < 3; ++i) {
             dst[i] = g.alloc(few * stride[i]);
-            slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i], slots.stack[i].file = &file, slots.stack[i].file_at = file_at[i];
+            slots.stack[i].dst = dst[i].get(), slots.stack[i].host = host[i].data(), slots.stack[i].stride = stride[i], slots.stack[i].file = &file, slots.stack[i].file_at = file_at[i] + past;
         }
         const std::vector<uint32_t> words(slots.words(), 0);
         BufferPtr state = g.alloc(words.size() * 4);
@@ -3669,6 +3670,22 @@ void expert_frames(Backend& g, int warm = 20) {
     for (int i = 0; i < warm; ++i) {
         const Arm again = timed("a step on a warm tier");
         require(bits(again) && again.kept == k, at + ": a step on a warm tier kept the bits and read no file");
+    }
+    // A step whose experts cannot be read ends with the ring's fault, its pulls refusing the failed tickets, and the next one starts from an empty cache.
+    {
+        const auto failing = make_tier(), fresh = make_tier();
+        std::string fault;
+        past = uint64_t(1) << 40;
+        try {
+            const TimeLimit limit(at + ": a step whose experts cannot be read", 60);
+            (void)arm(*failing);
+        } catch (const std::exception& e) {
+            fault = e.what();
+        }
+        past = 0;
+        require(fault.find("found its experts unread") != std::string::npos, at + ": a step whose experts cannot be read did not end with the ring's fault");
+        const TimeLimit limit(at + ": a step after a fault", 60);
+        require(bits(arm(*fresh)), at + ": a step after a fault kept the bits");
     }
     // Shrinks to no room and back, forced over and over while the waves run and the reader waits on the next wave's ticket, for up to 20 steps until one has let frames go.
     std::atomic<bool> stop{false};

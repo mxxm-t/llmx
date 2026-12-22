@@ -250,7 +250,7 @@ void empty_wave_leaves_reused_half(const Fixture& f) {
     }
 }
 
-// The reader fills such a device's wave from the wave's tag, before the ticket retires, and leaves a wave alone whose ticket retires with no tag.
+// The reader fills such a device's wave from the wave's tag, before the ticket retires, and gives a wave whose ticket retires with no tag a failed ticket.
 void late_ticket_fills(const Fixture& f) {
     GateDevice dev;
     format::FileReader file(f.path.u8string());
@@ -274,7 +274,7 @@ void late_ticket_fills(const Fixture& f) {
     const uint64_t failed = ring.next();
     ring.request(dev.submit(), failed, s);
     ring.drain();
-    require(ticket(failed) == 0, "the reader filled a wave whose ticket retired with no tag");
+    require(ticket(failed) > failed, "a wave whose ticket retired with no tag left its pull waiting, or was filled");
 }
 
 }  // namespace

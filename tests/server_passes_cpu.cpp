@@ -1608,14 +1608,19 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
         std::map<const server::Request*, size_t> verifies;
         std::vector<std::shared_ptr<server::Request>> handles;
         std::set<const server::Request*> decoding;
+        // The retired pass in which each reply first decoded and the one in which the first reply came within a verify of its end, so a run where the four never decoded at once says so.
+        std::map<const server::Request*, size_t> first_decode;
+        size_t retired = 0, first_end = 0, together = 0;
         bool ended = false;
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            ++retired;
             for (size_t e = 0; e < t.requests.size(); ++e) {
-                ended = ended || t.from[e] + t.rows[e] + 4 >= t.requests[e]->prompt_tokens() + 160;
+                if (!ended && t.from[e] + t.rows[e] + 4 >= t.requests[e]->prompt_tokens() + 160) ended = true, first_end = retired;
                 // Counted while all four decode, since the first prompt read has the pass to itself for a while.
-                if (t.from[e] >= t.requests[e]->prompt_tokens()) decoding.insert(t.requests[e]);
+                if (t.from[e] >= t.requests[e]->prompt_tokens() && decoding.insert(t.requests[e]).second) first_decode[t.requests[e]] = retired;
                 if (!ended && decoding.size() == reqs.size() && t.every[e] && t.rows[e] > 1) ++verifies[t.requests[e]];
             }
+            together += !ended && decoding.size() == reqs.size();
         };
         for (const Req& r : reqs) handles.push_back(sched.submit(r.prompt, params_of(r)));
         std::thread runner([&] { sched.run(); });
@@ -1629,13 +1634,17 @@ void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
         sched.stop();
         runner.join();
         size_t lo = SIZE_MAX, hi = 0;
-        std::string counts;
+        std::string counts, starts;
         for (const auto& h : handles) {
             lo = std::min(lo, verifies[h.get()]), hi = std::max(hi, verifies[h.get()]);
             counts += " " + std::to_string(verifies[h.get()]);
+            starts += " " + (first_decode.count(h.get()) ? std::to_string(first_decode[h.get()]) : std::string("none"));
         }
         const std::string where = "drafts shared among four replies over two marks on " + std::to_string(stages) + " CPU" + (stages == 1 ? "" : "s");
-        std::cout << "server-passes-cpu: " << where << ": verifies per reply" << counts << std::endl;
+        const std::string passes = "first decoded in retired passes" + starts + ", the first end in pass " + std::to_string(first_end) + " of " + std::to_string(retired) + ", " +
+                                   std::to_string(together) + " passes with all four decoding";
+        std::cout << "server-passes-cpu: " << where << ": verifies per reply" << counts << "; " << passes << std::endl;
+        require(together > 0, where + ": the four replies never decoded at once, so no verify was counted; " + passes);
         require(hi > 0 && 2 * lo >= hi, where + ": verifies per reply" + counts);
     }
 }

@@ -1206,7 +1206,9 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             if (short_row) product.flags |= gpu_plan::kShortRow;
             // Where the listed row is not live its matrix holds the file's rows, whatever layout the listed call names.
             product.layout = 0;
-            const uint8_t q = f.op == Op::routed_rows && p == 0xff && (short_row || (c.flags & gpu_plan::kCombine)) ? pick(h, f.op, live, product) : 0xff;
+            // A listed call with entries enough to group by expert runs the grouped readers, whose launch of llmx_moe_group tells, and counts no single-entry row.
+            const bool single = short_row && !launched[0].count("llmx_moe_group");
+            const uint8_t q = f.op == Op::routed_rows && p == 0xff && (single || (c.flags & gpu_plan::kCombine)) ? pick(h, f.op, live, product) : 0xff;
             const std::string product_id = q == 0xff ? std::string() : twin_checks::rule_id(f.op, q);
             for (const auto& [r, n] : record[0].took) require(r == picked_id || r == product_id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row the plan picks");
             if (!is_live) {

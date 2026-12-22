@@ -22,6 +22,7 @@
 #include "group_sums.hpp"
 #include "moe_checks.hpp"
 #include "nemochonk_checks.hpp"
+#include "op_refusals.hpp"
 #include "qwen35_checks.hpp"
 #include "row_classes.hpp"
 #include "scratch_growth.hpp"
@@ -12344,6 +12345,7 @@ int main(int argc, char** argv) {
         handoffs();
         busy_times();
         qwen35(*g);
+        std::cout << "backend-rocm: " << op_refusals::check(*g, {"rocm: "}) << " bad calls refused\n";
         nemochonk(*g);
         vision_ops(*g);
         inkling2(*g);

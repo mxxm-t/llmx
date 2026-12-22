@@ -2,6 +2,7 @@
 #include "backends/gpu/backend_core.hpp"
 #include "model/arch/qwen4exp.hpp"
 #include "model/layer_split.hpp"
+#include "op_refusals.hpp"
 #include "twin_checks.hpp"
 
 #include <algorithm>
@@ -2224,6 +2225,12 @@ int main(int argc, char** argv) {
         require(gpu_plan::repack(pair, 3, call, true).pick == gpu_plan::Pick::expert_repack &&
                 gpu_plan::repack(pair, 3, call, false).pick == gpu_plan::Pick::q8_tile_copy &&
                 gpu_plan::repack(pair, 1, call, true).pick == gpu_plan::Pick::family, "a dense copy cannot hide or replace a missing expert reader");
+    }
+    // The bad calls every backend refuses (op_refusals.hpp), none of which reaches the device.
+    {
+        std::string why;
+        try { op_refusals::check(*make_core(), {"fake: "}); } catch (const std::exception& e) { why = e.what(); }
+        require(why.empty(), "the bad calls every backend checks are refused by the core in its own words" + (why.empty() ? why : ": " + why));
     }
     // The fused mHC launch reads its norm weight beside the coefficients' writes, so a weight over their last float is refused and one right after it runs.
     {

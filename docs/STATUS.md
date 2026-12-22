@@ -167,6 +167,30 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.
   On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, and again on this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; a device test with expert stacks of 544 KB reaches the system's own refusal on that card (the record of land-20261223d), and the suite's smaller stacks do not.
 
+### One owner for what an op asks of its call, first ops (2026-12-22, branch refactor/op-checks on refactor/shared-load-steps, issue 1355)
+
+- **Goal:** the checks that follow from an op's contract are written once, not in the CPU backend, the GPU core and Vulkan each (structure review issue 1355).
+- **Done:** `src/backends/op_checks.hpp` ([op_checks](src/backends-op_checks.md)) holds 19 ops' checks, which the three call before they record or compute; each backend keeps its own words (`Refusals`) and its own kernels' limits.
+  `tests/op_refusals.hpp` sends the same bad calls to all of them.
+- **Changed:** a call that is wrong in one way is refused in main's words, but for an argmax over no ids on the CPU, which main took and which now gets the CPU's id text.
+  Newly refused, each already refused by at least one other backend: runs that end before a call's rows for the scaled SiLU, the stream mix and the signed square-root gate on the CPU and the GPU core; a row mix of no width or no taps and a clamped squared ReLU partly over its input on the CPU and, for the clamp, the GPU core; an argmax over 2^32 - 1 ids on the CPU and the GPU core.
+  The core's fused mHC launch now also refuses a norm weight over the coefficients it writes, which main's took while the launch read it beside those writes.
+  No caller in the tree makes such a call.
+- **Checked:** all 132 CTest entries on the CPU before the fused launch's refusal was added (28 device entries skip there); on the code with it, `gpu-core`, `backend-errors`, `docs` and `dead-code`.
+  `backend-rocm` and `backend-vulkan` pass on one MI50, each refusing the 49 bad calls. `gpu-core`'s new check is the only one that fails on the code before the fix.
+  Qwen4-35B-A3B Q8_0 at int8 on two MI50s, two runs an arm with the base as the layout control, gives main's 256 greedy tokens plain and with its DFly2 drafter.
+  Decode in tok/s, both runs, main / base / this change:
+
+  | cell | main 56dedb985 | base | this change |
+  |---|---|---|---|
+  | serve, 1 request | 100.7, 101.1 | 100.9, 101.0 | 101.1, 101.0 |
+  | serve, 4 requests in all | 262.0, 266.0 | 260.1, 286.2 | 264.4, 286.9 |
+  | generate, plain | 112.0, 104.4 | 109.1, 111.1 | 107.1, 110.7 |
+
+  Drafted decode swung from 112.8 to 140.4 tok/s on one prompt over all arms, so it settles nothing about speed.
+- **Left:** the gates of the head that lands (AGENTS.md, Merge gates). The ops outside the header still check their calls in each backend, which stays open in issue 1355.
+- **Gotchas:** the 16-stream bound of the mHC ops is the GPU kernels', so the CPU takes more.
+
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 
 - **Goal:** the 1214 file's correctness gate as decided on 2026-12-15: Part A, the layered check with float64 per-op bounds, and Part B, llmx against the reference's own one-ulp noise with limits frozen before llmx is scored (docs/DEEPSEEK4.md section 5 item 3, docs/PRECISION.md, Released files whose reference parts from itself).

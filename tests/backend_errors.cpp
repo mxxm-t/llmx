@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include "backends/cpu/cpu_backend.hpp"
+#include "op_refusals.hpp"
 
 static std::atomic<int> fail_allocation{-1};
 
@@ -329,6 +330,7 @@ int main() {
         backend::CpuBackend cpu;
         check_interface(cpu);
         check_contracts(cpu);
+        std::printf("op refusals: %zu calls refused\n", op_refusals::check(cpu, {"backend: ", "backend: ", false, "argmax over more ids than 32 bits hold", "row mix without its taps", "a row mix reads a row past its table"}));
         for (int threads : {1, 2, 4}) {
             cpu.set_threads(threads);
             for (int repeat = 0; repeat < 10; ++repeat)

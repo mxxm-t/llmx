@@ -37,6 +37,7 @@
 #include "dspine_checks.hpp"
 #include "expert_wave_twin.hpp"
 #include "nemochonk_checks.hpp"
+#include "op_refusals.hpp"
 #include "plan_twins.hpp"
 #include "vision_checks.hpp"
 #include "vulkan_shader_sources.hpp"
@@ -7320,6 +7321,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_int8_twin_width() << " int8 outputs unchanged when the input row width changes\n";
         std::cout << "backend-vulkan: " << check_write_sets() << " kernel bindings written or read as their shaders declare them\n";
         std::cout << "backend-vulkan: " << check_twin_table() << " products from kept twins equal to products from fresh copies\n";
+        std::cout << "backend-vulkan: " << op_refusals::check(*b, {"vulkan: ", "backend: ", true}) << " bad calls refused\n";
         const size_t values = check_kernels(*b) + check_qwen35(*b) + check_nemochonk(*b) + vkvision::check_ops(*b) + [&] { Pair p(*b); return ds4::check_ops(p) + ds4::check_sparse_shapes(p, {}, true); }();
         std::cout << "backend-vulkan: " << checks << " storage and submission checks; "
                   << values << " kernel outputs against the CPU backend\n";

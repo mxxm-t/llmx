@@ -10,6 +10,7 @@
 #include "backends/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
+#include "backends/op_checks.hpp"
 #include "core/job_threads.hpp"
 #include "core/nap.hpp"
 #include "core/notes.hpp"
@@ -1773,12 +1774,7 @@ public:
     }
     // For each row of `n` logits the id of the largest (Backend::argmax_rows), in slices of the profile's argmax_slice ids merged a row; no ids is refused, as Vulkan refuses it.
     void argmax_rows(Slice ids, CSlice logits, size_t rows, size_t n, CSlice after = {}, size_t skip = SIZE_MAX) override {
-        if (!rows) return;
-        if (!n || n > UINT32_MAX) throw std::runtime_error(Api::prefix + "argmax over no ids or more than 32 bits name");
-        if (!ids.buffer || !logits.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*logits.buffer, logits.offset * sizeof(float), size_mul(size_mul(rows, n), sizeof(float)));
-        span(*ids.buffer, ids.offset * sizeof(float), size_mul(rows, sizeof(float)));
-        if (after.buffer) span(*after.buffer, after.offset * sizeof(float), size_mul(rows, sizeof(float)));
+        if (!op_checks::argmax_rows(refusals(), ids, logits, rows, n, after)) return;
         const size_t slice = std::max<size_t>(1, std::min(dev_.profile.argmax_slice, n)), nslice = (n + slice - 1) / slice;
         if (size_mul(rows, nslice) > UINT32_MAX) throw std::runtime_error(Api::prefix + "argmax over too many slices");
         const float* lp = f32(logits);
@@ -1797,13 +1793,8 @@ public:
     }
     // argmax_rows' slices into partials, then a row's partials into its candidate (Backend::argmax_part).
     void argmax_part(Slice cands, CSlice logits, size_t rows, size_t n, size_t first, size_t slot, size_t slots, size_t skip = SIZE_MAX) override {
-        if (!rows) return;
         const unsigned own = (unsigned)part_skip(skip, first, n);
-        if (!n || slot >= slots || first + n > kExactIds || (n == 1 && own == 0))
-            throw std::runtime_error(Api::prefix + "argmax_part over no ids, ids a float does not hold, or a slot past its row");
-        if (!cands.buffer || !logits.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*logits.buffer, logits.offset * sizeof(float), size_mul(size_mul(rows, n), sizeof(float)));
-        span(*cands.buffer, cands.offset * sizeof(float), size_mul(size_mul(rows, slots), 3 * sizeof(float)));
+        if (!op_checks::argmax_part(refusals(), cands, logits, rows, n, first, slot, slots, own)) return;
         const size_t slice = std::max<size_t>(1, std::min(dev_.profile.argmax_slice, n)), nslice = (n + slice - 1) / slice;
         if (size_mul(rows, nslice) > UINT32_MAX) throw std::runtime_error(Api::prefix + "argmax over too many slices");
         const size_t need = argmax_parts_bytes(rows, n);
@@ -1818,12 +1809,7 @@ public:
         launch(kArgmaxPart, (unsigned)rows, 1, pargs, 1, 64);
     }
     void argmax_pick(Slice ids, CSlice cands, size_t rows, size_t slots, size_t n, CSlice after = {}) override {
-        if (!rows) return;
-        if (!slots || n > kExactIds) throw std::runtime_error(Api::prefix + "argmax_pick over no candidates or ids a float does not hold");
-        if (!ids.buffer || !cands.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
-        span(*cands.buffer, cands.offset * sizeof(float), size_mul(size_mul(rows, slots), 3 * sizeof(float)));
-        span(*ids.buffer, ids.offset * sizeof(float), size_mul(rows, sizeof(float)));
-        if (after.buffer) span(*after.buffer, after.offset * sizeof(float), size_mul(rows, sizeof(float)));
+        if (!op_checks::argmax_pick(refusals(), ids, cands, rows, slots, n, after)) return;
         const unsigned* ap = after.buffer ? (const unsigned*)f32(after) : nullptr;
         unsigned nn = (unsigned)n, w = (unsigned)slots;
         const Args args(f32(cands), (unsigned*)f32(ids), nn, w, ap);
@@ -1831,14 +1817,8 @@ public:
     }
     // A block a row's run of columns, its taps summed in order by fused multiply-adds as the CPU sums them, then added to the row.
     void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) override {
-        if (!width || !taps) throw std::runtime_error(Api::prefix + "invalid row mix dimensions");
-        if (!rows) return;
-        const size_t picks = size_mul(rows, taps);
-        if (!idx || !weight) throw std::runtime_error(Api::prefix + "a row mix without its taps");
-        for (size_t i = 0; i < picks; ++i)
-            if (idx[i] >= table_rows) throw std::runtime_error(Api::prefix + "a row mix names a row past its table");
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
-        span(*table.buffer, table.offset * sizeof(float), size_mul(size_mul(table_rows, width), sizeof(float)));
+        if (!op_checks::mix_rows(refusals(), dst, table, width, table_rows, idx, weight, rows, taps)) return;
+        const size_t picks = rows * taps;
         const Args args(f32(dst), f32(table), (const unsigned*)pass_arg(idx, picks * sizeof(uint32_t)), (const float*)pass_arg(weight, picks * sizeof(float)),
                         (unsigned long long)width, (unsigned)taps);
         launch(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
@@ -1885,11 +1865,8 @@ public:
     }
     // The elementwise row ops: a thread a float of a row, the grid's height stepping over rows (kernels/f32.gpu).
     void copy_rows(Slice dst, size_t dst_stride, CSlice src, size_t src_stride, size_t rows, size_t width, bool add) override {
-        if (!width || width > UINT32_MAX || dst_stride < width || src_stride < width) throw std::runtime_error(Api::prefix + "invalid row copy dimensions");
-        if (!rows) return;
-        const size_t dn = size_add(size_mul(rows - 1, dst_stride), width), sn = size_add(size_mul(rows - 1, src_stride), width);
-        floats(dst, dn);
-        floats(src, sn);
+        const size_t dn = op_checks::copy_rows(refusals(), dst, dst_stride, src, src_stride, rows, width);
+        if (!dn) return;
         const GpuBuffer<Api>&db = as_gpu<Api>(*dst.buffer), &sb = as_gpu<Api>(*src.buffer);
         db.check_write();
         float* d = f32(dst);
@@ -1906,10 +1883,7 @@ public:
             for (size_t r = 0; r < rows; ++r) wrote(db, (dst.offset + r * dst_stride) * sizeof(float), width * sizeof(float));
     }
     void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override {
-        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a clamp that is not positive and finite");
-        if (!n) return;
-        floats(dst, n);
-        floats(src, n);
+        if (!op_checks::clamped_relu_sq(refusals(), dst, src, n, cap)) return;
         float* d = f32(dst);
         const float* sp = f32(src);
         unsigned long long nn = n;
@@ -1924,9 +1898,7 @@ public:
         }
     }
     void softcap(Slice x, size_t n, float cap) override {
-        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a softcap that is not positive and finite");
-        if (!n) return;
-        floats(x, n);
+        if (!op_checks::softcap(refusals(), x, n, cap)) return;
         float* d = f32(x);
         unsigned long long nn = n;
         const Args args(d, nn, cap);
@@ -2408,13 +2380,9 @@ public:
         launch(kNormRopeStreams, (unsigned)rows, (unsigned)heads, args);
     }
     void sigmoid_mul(Slice dst, CSlice x, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride, size_t gate_head_stride, RowRuns runs) override {
-        if (!heads || !dim) throw std::runtime_error(Api::prefix + "invalid sigmoid gate dimensions");
-        if (!rows) return;
-        const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*x.buffer, x.offset * sizeof(float), size_mul(n, sizeof(float)));
-        const size_t last = size_add(size_add(size_mul(rows - 1, gate_stride), size_mul(heads - 1, gate_head_stride)), dim);
-        span(*gate.buffer, gate.offset * sizeof(float), size_mul(last, sizeof(float)));
+        const size_t n = op_checks::sigmoid_mul(refusals(), dst, x, gate, rows, heads, dim, gate_stride, gate_head_stride);
+        if (!n) return;
+        const size_t width = heads * dim;
         float* d = f32(dst);
         const float* xp = f32(x);
         const float* g = f32(gate);
@@ -2425,24 +2393,19 @@ public:
         keep(t.t, d, n);
     }
     void tanh_gate_add(Slice dst, CSlice x, CSlice y, CSlice gate, size_t rows, size_t heads, size_t dim, size_t gate_stride) override {
-        if (!heads || !dim || gate_stride < heads) throw std::runtime_error(Api::prefix + "invalid tanh gate dimensions");
-        if (!rows) return;
-        const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
-        for (const CSlice& v : {CSlice(dst), x, y}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*gate.buffer, gate.offset * sizeof(float), size_mul(size_add(size_mul(rows - 1, gate_stride), heads), sizeof(float)));
+        const size_t n = op_checks::tanh_gate_add(refusals(), dst, x, y, gate, rows, heads, dim, gate_stride);
+        if (!n) return;
+        const size_t width = heads * dim;
         float* d = f32(dst);
         unsigned long long nn = n, wd = width, dd = dim, gs = gate_stride;
         const Args args(d, f32(x), f32(y), f32(gate), nn, wd, dd, gs);
         launch_writing({{d, n}}, kTanhGateAdd, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
     }
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps, RowRuns runs, NormGate gate) override {
-        if (!heads || !dim) throw std::runtime_error(Api::prefix + "invalid gated norm dimensions");
-        const bool first = gate == NormGate::silu_first;
         if (heads > INT32_MAX || dim > INT32_MAX) throw std::runtime_error(Api::prefix + "a gated norm past 32-bit heads");
-        const size_t n = size_mul(size_mul(rows, heads), dim);
-        for (const CSlice& v : {CSlice(dst), x, z}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*w.buffer, w.offset * sizeof(float), size_mul(size_mul(first ? heads : 1, dim), sizeof(float)));
-        if (!rows) return;
+        const bool first = gate == NormGate::silu_first;
+        const size_t n = op_checks::gated_rms_norm(refusals(), dst, x, z, w, rows, heads, dim, gate);
+        if (!n) return;
         float* d = f32(dst);
         const float* xp = f32(x);
         const float* zp = f32(z);
@@ -2775,11 +2738,8 @@ public:
         norm_product(it.dst, it.into, rows, width, runs);
     }
     void silu_scaled(Slice dst, CSlice src, size_t rows, size_t width, float scale, RowRuns runs) override {
-        if (!width || !std::isfinite(scale)) throw std::runtime_error(Api::prefix + "invalid scaled SiLU dimensions or scale");
-        if (!rows) return;
-        const size_t n = size_mul(rows, width);
-        for (const CSlice& v : {CSlice(dst), src}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        if (overlaps(dst, n, src, n) && !(dst.buffer == src.buffer && dst.offset == src.offset)) throw std::runtime_error(Api::prefix + "scaled SiLU output must be disjoint or exactly in place");
+        const size_t n = op_checks::silu_scaled(refusals(), dst, src, rows, width, scale, runs);
+        if (!n) return;
         float* d = f32(dst);
         const float* s = f32(src);
         unsigned long long nn = n;
@@ -2789,12 +2749,8 @@ public:
         keep(t.t, d, n);
     }
     void mix_streams(Slice dst, CSlice src, CSlice gate, size_t rows, size_t streams, size_t dim, RowRuns runs) override {
-        if (!streams || !dim) throw std::runtime_error(Api::prefix + "invalid stream mix dimensions");
-        if (!rows) return;
-        const size_t n = size_mul(rows, size_mul(streams, dim)), out_n = size_mul(rows, dim);
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(out_n, sizeof(float)));
-        for (const CSlice& v : {src, gate}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        if (overlaps(dst, out_n, src, n) || overlaps(dst, out_n, gate, n)) throw std::runtime_error(Api::prefix + "stream mix output must be disjoint from its inputs");
+        const size_t out_n = op_checks::mix_streams(refusals(), dst, src, gate, rows, streams, dim, runs);
+        if (!out_n) return;
         if (streams > UINT32_MAX || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a stream mix past 32-bit streams or widths");
         float* d = f32(dst);
         const float* s = f32(src);
@@ -3275,13 +3231,9 @@ public:
     bool flush_held_ = false;   // the operation just held is a whole sum, flushed by hold at once
     int conv_sum_per_cu_ = -1, conv_mix_per_cu_ = -1, select_coop_per_cu_ = -1;
     void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override {
-        if (!streams || !dim) throw std::runtime_error(Api::prefix + "invalid stream injection dimensions");
-        if (!rows) return;
-        const size_t n = size_mul(rows, size_mul(streams, dim)), bn = size_mul(rows, dim), gn = size_mul(rows, streams);
-        span(*dst.buffer, dst.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*block.buffer, block.offset * sizeof(float), size_mul(bn, sizeof(float)));
-        span(*gate.buffer, gate.offset * sizeof(float), size_mul(gn, sizeof(float)));
-        if (overlaps(dst, n, block, bn) || overlaps(dst, n, gate, gn) || overlaps(block, bn, gate, gn)) throw std::runtime_error(Api::prefix + "stream injection operands must be disjoint");
+        const size_t n = op_checks::inject_streams(refusals(), dst, block, gate, rows, streams, dim);
+        if (!n) return;
+        const size_t gn = rows * streams;
         const size_t chunks = (dim + kThreads - 1) / kThreads;
         if (gn > INT32_MAX / chunks || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a stream injection past the launch's grid");
         float* d = f32(dst);
@@ -3313,13 +3265,9 @@ public:
         }
         launch_inject(d, b, g, rows, streams, dim);
     }
-    void signed_sqrt_gate(Slice dst, CSlice key, CSlice query, CSlice value, size_t rows, size_t groups, size_t dim, RowRuns, ZeroSign zero) override {
-        if (!groups || !dim) throw std::runtime_error(Api::prefix + "invalid signed square-root gate dimensions");
-        if (!rows) return;
-        const size_t n = size_mul(rows, size_mul(groups, dim)), vn = size_mul(rows, dim), blocks = size_mul(rows, groups);
-        for (const CSlice& v : {CSlice(dst), key, query}) span(*v.buffer, v.offset * sizeof(float), size_mul(n, sizeof(float)));
-        span(*value.buffer, value.offset * sizeof(float), size_mul(vn, sizeof(float)));
-        if (overlaps(dst, n, key, n) || overlaps(dst, n, query, n) || overlaps(dst, n, value, vn)) throw std::runtime_error(Api::prefix + "signed square-root gate output must be disjoint from its inputs");
+    void signed_sqrt_gate(Slice dst, CSlice key, CSlice query, CSlice value, size_t rows, size_t groups, size_t dim, RowRuns runs, ZeroSign zero) override {
+        if (!op_checks::signed_sqrt_gate(refusals(), dst, key, query, value, rows, groups, dim, runs)) return;
+        const size_t blocks = rows * groups;
         if (blocks > INT32_MAX || dim > UINT32_MAX) throw std::runtime_error(Api::prefix + "a signed square-root gate past the launch's grid");
         float* d = f32(dst);
         const float* k = f32(key);
@@ -3853,13 +3801,9 @@ public:
     }
     void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
                    CombOrder order = CombOrder::source_dest) override {
-        if (!hc || hc > 16 || !dim) throw std::runtime_error(Api::prefix + "invalid mHC expansion dimensions");
-        if (!rows) return;
-        const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(rows, hc), cn = size_mul(pn, hc);
-        for (const auto& [s, count] : {std::pair<CSlice, size_t>{dst, n}, {f, fn}, {stream, n}, {post, pn}, {comb, cn}}) floats(s, count);
-        const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
-        if ((!in_place && overlaps(dst, n, stream, n)) || overlaps(dst, n, f, fn) || overlaps(dst, n, post, pn) || overlaps(dst, n, comb, cn))
-            throw std::runtime_error(Api::prefix + "mHC expansion output must be disjoint or exactly the stream");
+        if (hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC expansion dimensions");
+        if (!op_checks::hc_expand(refusals(), dst, f, stream, post, comb, rows, hc, dim)) return;
+        const size_t fn = rows * dim;
         float* o = f32(dst);
         const float *fp = f32(f), *x = f32(stream), *p = f32(post), *c = f32(comb);
         unsigned h = (unsigned)hc, d = u32(dim);
@@ -3867,6 +3811,7 @@ public:
         unsigned long long lanes = fn;
         const Args args(o, fp, x, p, c, h, d, js, ks, lanes);
         const unsigned blocks = u32((fn + kThreads - 1) / kThreads);
+        const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
         if (in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
         launch(kHcExpand, blocks, 1, args);
     }
@@ -3903,12 +3848,8 @@ public:
     }
     // A DSpine drafter's ops, each a kernel of kernels/f32.gpu doing the CPU's arithmetic (Backend::unit_rows and the three after it).
     void unit_rows(Slice dst, Slice norms, CSlice src, size_t rows, size_t n, float gain, float eps, RowScale mode) override {
-        if (!n) throw std::runtime_error(Api::prefix + "unit rows of no width");
-        if (!rows) return;
+        if (!op_checks::unit_rows(refusals(), dst, norms, src, rows, n)) return;
         if (rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "unit rows of more rows than a grid holds");
-        floats(dst, size_mul(rows, n));
-        floats(src, size_mul(rows, n));
-        if (norms.buffer) floats(norms, rows);
         unsigned long long nn = n;
         int m = mode == RowScale::rms ? 0 : mode == RowScale::l2 ? 1 : 2;
         const Args args(f32(dst), norms.buffer ? f32(norms) : (float*)nullptr, f32(src), nn, gain, eps, m);
@@ -3961,20 +3902,10 @@ public:
     }
     void tap_weighted_rows(Slice dst, CSlice src, size_t width, const uint32_t* idx, size_t rows, size_t taps, CSlice base, CSlice coeff, size_t coeff_stride, size_t group,
                            bool accumulate) override {
-        if (!width || !taps || !group || width % group || width > UINT32_MAX || taps > UINT32_MAX || coeff_stride < size_mul(taps, width / group))
-            throw std::runtime_error(Api::prefix + "invalid tap weighted rows dimensions");
-        if (!rows) return;
-        if (!idx) throw std::runtime_error(Api::prefix + "tap weighted rows without their taps' rows");
+        if (width > UINT32_MAX || taps > UINT32_MAX) throw std::runtime_error(Api::prefix + "invalid tap weighted rows dimensions");
+        size_t sn;
+        if (!op_checks::tap_weighted_rows(refusals(), dst, src, width, idx, rows, taps, base, coeff, coeff_stride, group, sn)) return;
         if (rows > UINT32_MAX) throw std::runtime_error(Api::prefix + "tap weighted rows of more rows than a grid holds");
-        size_t sn = 0;
-        for (size_t i = 0; i < size_mul(rows, taps); ++i)
-            if (idx[i] != UINT32_MAX) sn = std::max(sn, size_t(idx[i]) + 1);
-        const size_t dn = size_mul(rows, width);
-        floats(dst, dn);
-        floats(base, size_mul(taps, width));
-        floats(coeff, size_add(size_mul(rows - 1, coeff_stride), size_mul(taps, width / group)));
-        if (sn) floats(src, size_mul(sn, width));
-        if (sn && overlaps(dst, dn, src, size_mul(sn, width))) throw std::runtime_error(Api::prefix + "tap weighted rows into their own source");
         unsigned wd = (unsigned)width, tp = (unsigned)taps, gp = (unsigned)group;
         unsigned long long cs = coeff_stride;
         int acc = accumulate ? 1 : 0;
@@ -6422,6 +6353,8 @@ private:
         }
         return c;
     }
+    // The words of this API's refusals (backends/op_checks.hpp).
+    static op_checks::Refusals refusals() { return {Api::prefix}; }
     // An operand of `count` floats, inside its allocation.
     static void floats(const CSlice& s, size_t count) {
         if (!s.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
@@ -8676,29 +8609,27 @@ private:
     // A row's mHC coefficients where pre is given and its collapse and norm with pre_in into dst where dst is given, in one launch whose roles run side by side (kernels/f32.gpu, llmx_hc_coeffs_collapse).
     void hc_launch(const Slice* pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, float hc_eps, size_t iters, const Slice* dst, CSlice pre_in,
                    CSlice w, size_t rows, size_t hc, size_t dim, float eps) {
-        if (pre && (!hc || hc > 16 || !dim || !iters || !std::isfinite(eps) || eps < 0.0f || !std::isfinite(hc_eps) || hc_eps < 0.0f))
-            throw std::runtime_error(Api::prefix + "invalid mHC coefficient dimensions or epsilon");
-        if (dst && (!hc || !dim || !std::isfinite(eps) || eps <= 0.0f)) throw std::runtime_error(Api::prefix + "invalid mHC collapse dimensions or epsilon");
+        if (pre && hc > 16) throw std::runtime_error(Api::prefix + "invalid mHC coefficient dimensions or epsilon");
+        if (pre) op_checks::hc_coeffs(refusals(), *pre, post, comb, mixes, stream, scale, base, rows, hc, dim, eps, hc_eps, iters);
+        const size_t dn = dst ? op_checks::hc_collapse_norm(refusals(), *dst, stream, pre_in, w, rows, hc, dim, eps) : 0;
         if (!rows) return;
-        const size_t mix = size_mul(hc + 2, hc), n = size_mul(rows, hc), nc = size_mul(n, hc), mn = size_mul(rows, mix), xn = size_mul(rows, size_mul(hc, dim)), dn = size_mul(rows, dim);
-        floats(stream, xn);
         float *a = nullptr, *b = nullptr, *c = nullptr, *o = nullptr;
         const float *m = nullptr, *sc = nullptr, *bs = nullptr, *p = nullptr, *wp = nullptr;
         if (pre) {
-            for (const auto& [s, count] : {std::pair<CSlice, size_t>{*pre, n}, {post, n}, {comb, nc}, {mixes, mn}, {scale, 3}, {base, mix}}) floats(s, count);
-            for (const auto& [o, on] : {std::pair<CSlice, size_t>{*pre, n}, {post, n}, {comb, nc}})
-                if (overlaps(o, on, mixes, mn) || overlaps(o, on, stream, xn) || overlaps(o, on, scale, 3) || overlaps(o, on, base, mix) || (dst && overlaps(o, on, pre_in, n)))
-                    throw std::runtime_error(Api::prefix + "mHC coefficient outputs overlap their inputs");
-            if (overlaps(*pre, n, post, n) || overlaps(*pre, n, comb, nc) || overlaps(post, n, comb, nc)) throw std::runtime_error(Api::prefix + "mHC coefficient outputs must be disjoint");
             a = f32(*pre), b = f32(post), c = f32(comb), m = f32(mixes), sc = f32(scale), bs = f32(base);
             u32(size_mul(hc, dim));
         }
-        if (dst) {
-            for (const auto& [s, count] : {std::pair<CSlice, size_t>{*dst, dn}, {pre_in, n}, {w, dim}}) floats(s, count);
-            if (overlaps(*dst, dn, stream, xn) || overlaps(*dst, dn, pre_in, n) || overlaps(*dst, dn, w, dim) ||
-                (pre && (overlaps(*dst, dn, *pre, n) || overlaps(*dst, dn, post, n) || overlaps(*dst, dn, comb, nc) || overlaps(*dst, dn, mixes, mn) || overlaps(*dst, dn, scale, 3) || overlaps(*dst, dn, base, mix))))
+        if (dst) o = f32(*dst), p = f32(pre_in), wp = f32(w);
+        const size_t n = rows * hc, mix = (hc + 2) * hc;
+        if (pre && dst) {
+            // One launch runs both halves, so neither half's outputs may reach the other's operands.
+            const std::pair<CSlice, size_t> outs[] = {{*pre, n}, {post, n}, {comb, n * hc}};
+            for (const auto& [s, count] : outs) {
+                if (overlaps(s, count, pre_in, n) || overlaps(s, count, w, dim)) throw std::runtime_error(Api::prefix + "mHC coefficient outputs overlap their inputs");
+                if (overlaps(*dst, dn, s, count)) throw std::runtime_error(Api::prefix + "mHC collapse output must be disjoint from its inputs");
+            }
+            if (overlaps(*dst, dn, mixes, rows * mix) || overlaps(*dst, dn, scale, 3) || overlaps(*dst, dn, base, mix))
                 throw std::runtime_error(Api::prefix + "mHC collapse output must be disjoint from its inputs");
-            o = f32(*dst), p = f32(pre_in), wp = f32(w);
         }
         const float* x = f32(stream);
         // The held expansion and mixes of this row join it with the same bits, where what the launch writes while its blocks still read is apart from their inputs.
@@ -8706,7 +8637,7 @@ private:
         if (step_ && step_->fn && pre && dst && rows == 1 && hc == gpu_shape::kHcStepStreams && dim == gpu_shape::kHcStepDim && step_->x == x && step_->mixes == m) {
             const auto apart = [](const void* a, size_t an, const void* b, size_t bn) { return (const float*)a + an <= (const float*)b || (const float*)b + bn <= (const float*)a; };
             const HyperStep& s = *step_;
-            const size_t wn = size_mul(xn, mix);
+            const size_t nc = n * hc, mn = rows * mix, xn = n * dim, wn = xn * mix;
             bool free = apart(m, mn, sc, 3) && apart(m, mn, bs, mix);
             for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {sc, 3}, {bs, mix}, {p, n}, {wp, dim}}) free = free && apart(x, xn, q, count);
             for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {s.f, dn}, {s.post, n}, {s.comb, nc}}) free = free && apart(o, dn, q, count);

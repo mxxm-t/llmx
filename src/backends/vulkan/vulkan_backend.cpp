@@ -4,6 +4,7 @@
 #include "backends/expert_ring.hpp"
 #include "backends/kernel_plan.hpp"
 #include "backends/kv_storage.hpp"
+#include "backends/op_checks.hpp"
 #include "backends/vulkan/vulkan_backend.hpp"
 #include "backends/vulkan/vulkan_buffer.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
@@ -1344,10 +1345,7 @@ public:
     void sum_rows(Slice residual, const CSlice* sources, size_t members, size_t n, const Slice* kept, bool replace = false);
 
     void copy_rows(Slice dst, size_t dst_stride, CSlice src, size_t src_stride, size_t rows, size_t width, bool add) override {
-        if (!width || dst_stride < width || src_stride < width) throw std::runtime_error("backend: invalid row copy dimensions");
-        if (!rows) return;
-        if (floats_from(dst) < size_add(size_mul(rows - 1, dst_stride), width) || floats_from(src) < size_add(size_mul(rows - 1, src_stride), width))
-            throw std::runtime_error("vulkan: row copy operand outside its allocation");
+        if (!op_checks::copy_rows(kRefusals, dst, dst_stride, src, src_stride, rows, width)) return;
         const uint32_t pc[5] = {u32(rows), u32(width), u32(dst_stride), u32(src_stride), add ? 1u : 0u};
         dispatch(K_COPY_ROWS, {bind(dst), bind(src)}, pc, sizeof(pc), groups(size_mul(rows, width), 256), 1, 0,
                  {size_add(size_mul(rows - 1, dst_stride), width)});
@@ -1414,20 +1412,13 @@ public:
     }
 
     void softcap(Slice x, size_t n, float cap) override {
-        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error("backend: a softcap that is not positive and finite");
-        if (!n) return;
-        if (floats_from(x) < n) throw std::runtime_error("vulkan: softcap operand outside its allocation");
+        if (!op_checks::softcap(kRefusals, x, n, cap)) return;
         struct { uint32_t n; float cap; } pc{u32(n), cap};
         dispatch(K_SOFTCAP, {bind(x)}, &pc, sizeof(pc), striding_groups(n), 1, 0, {n});
     }
 
     void clamped_relu_sq(Slice dst, CSlice src, size_t n, float cap) override {
-        if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error("backend: a clamp that is not positive and finite");
-        if (!n) return;
-        if (floats_from(dst) < n || floats_from(src) < n)
-            throw std::runtime_error("vulkan: clamped squared ReLU operand outside its allocation");
-        if (overlaps(CSlice(dst), n, src, n) && !(dst.buffer == src.buffer && dst.offset == src.offset))
-            throw std::runtime_error("vulkan: clamped squared ReLU output must be disjoint or exactly in place");
+        if (!op_checks::clamped_relu_sq(kRefusals, dst, src, n, cap)) return;
         const bool quant = n % 32 == 0;
         struct { uint32_t n, quant; float cap; } pc{u32(n), quant ? 1u : 0u, cap};
         const size_t slot = quant ? take_twin(n) : 0;
@@ -1461,12 +1452,9 @@ public:
     // The output gate, and a scale of one value per row, one invocation per element; like silu_mul it writes the copy the matmul reading dst next takes (shaders/sigmoid_mul.comp).
     void sigmoid_mul(Slice dst, CSlice x, CSlice gate, size_t rows, size_t heads, size_t dim,
                      size_t gate_stride, size_t gate_head_stride, RowRuns runs = {}) override {
-        if (!heads || !dim) throw std::runtime_error("vulkan: invalid sigmoid gate dimensions");
-        if (!rows) return;
-        const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
-        const size_t last = size_add(size_add(size_mul(rows - 1, gate_stride), size_mul(heads - 1, gate_head_stride)), dim);
-        if (floats_from(dst) < n || floats_from(x) < n || floats_from(gate) < last)
-            throw std::runtime_error("vulkan: sigmoid gate operand outside its allocation");
+        const size_t n = op_checks::sigmoid_mul(kRefusals, dst, x, gate, rows, heads, dim, gate_stride, gate_head_stride);
+        if (!n) return;
+        const size_t width = heads * dim;
         const bool quant = width % 32 == 0;
         const bool tile = quant && tile_reads(width, rows, runs);
         const uint32_t major = tile ? x8_major(width, rows) : 0;
@@ -1517,13 +1505,9 @@ public:
     }
 
     void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) override {
-        if (!width || !taps) throw std::runtime_error("vulkan: invalid row mix dimensions");
-        const size_t n = size_mul(rows, width), picks = size_mul(rows, taps);
+        const size_t n = op_checks::mix_rows(kRefusals, dst, table, width, table_rows, idx, weight, rows, taps);
         if (!n) return;
-        if (!idx || !weight) throw std::runtime_error("vulkan: a row mix without its taps");
-        for (size_t i = 0; i < picks; ++i)
-            if (idx[i] >= table_rows) throw std::runtime_error("vulkan: a row mix names a row past its table");
-        if (floats_from(dst) < n || floats_from(table) < size_mul(table_rows, width)) throw std::runtime_error("vulkan: row mix operand outside its allocation");
+        const size_t picks = rows * taps;
         const uint32_t pc[3] = {u32(n), u32(width), u32(taps)};
         dispatch(K_MIX_ROWS, {bind(dst), bind(table), args(idx, picks * sizeof(uint32_t)), args(weight, picks * sizeof(float))}, pc, sizeof(pc),
                  striding_groups(n));
@@ -1532,12 +1516,10 @@ public:
     // One workgroup per (row, head); like rms_norm_rows it writes the copy the matmul reading dst next takes (shaders/gated_rms_norm.comp).
     void gated_rms_norm(Slice dst, CSlice x, CSlice z, CSlice w, size_t rows, size_t heads, size_t dim, float eps,
                         RowRuns runs = {}, NormGate gate = NormGate::silu) override {
-        if (!heads || !dim) throw std::runtime_error("vulkan: invalid gated norm dimensions");
         const bool first = gate == NormGate::silu_first;
-        const size_t width = size_mul(heads, dim), n = size_mul(rows, width);
-        if (floats_from(dst) < n || floats_from(x) < n || floats_from(z) < n || floats_from(w) < (first ? width : dim))
-            throw std::runtime_error("vulkan: gated norm operand outside its allocation");
-        if (!rows) return;
+        const size_t n = op_checks::gated_rms_norm(kRefusals, dst, x, z, w, rows, heads, dim, gate);
+        if (!n) return;
+        const size_t width = heads * dim;
         const bool quant = dim % 32 == 0;
         const bool tile = quant && tile_reads(width, rows, runs);
         const uint32_t major = tile ? x8_major(width, rows) : 0;
@@ -1594,14 +1576,8 @@ public:
     }
 
     void silu_scaled(Slice dst, CSlice src, size_t rows, size_t width, float scale, RowRuns runs = {}) override {
-        if (!width || !std::isfinite(scale)) throw std::runtime_error("vulkan: invalid scaled SiLU dimensions or scale");
-        if (!rows) return;
-        check_runs(rows, runs);
-        const size_t n = size_mul(rows, width);
-        if (floats_from(dst) < n || floats_from(src) < n)
-            throw std::runtime_error("vulkan: scaled SiLU operand outside its allocation");
-        if (overlaps(CSlice(dst), n, src, n) && !(dst.buffer == src.buffer && dst.offset == src.offset))
-            throw std::runtime_error("vulkan: scaled SiLU output must be disjoint or exactly in place");
+        const size_t n = op_checks::silu_scaled(kRefusals, dst, src, rows, width, scale, runs);
+        if (!n) return;
         const bool quant = width % 32 == 0;
         const bool tile = quant && tile_reads(width, rows, runs);
         const uint32_t major = tile ? x8_major(width, rows) : 0;
@@ -1614,15 +1590,10 @@ public:
 
     void mix_streams(Slice dst, CSlice src, CSlice gate, size_t rows, size_t streams, size_t dim,
                      RowRuns runs = {}) override {
-        if (!streams || !dim) throw std::runtime_error("vulkan: invalid stream mix dimensions");
-        if (!rows) return;
-        check_runs(rows, runs);
-        const size_t width = size_mul(streams, dim), n = size_mul(rows, width), out_n = size_mul(rows, dim);
-        if (floats_from(dst) < out_n || floats_from(src) < n || floats_from(gate) < n)
-            throw std::runtime_error("vulkan: stream mix operand outside its allocation");
+        const size_t out_n = op_checks::mix_streams(kRefusals, dst, src, gate, rows, streams, dim, runs);
+        if (!out_n) return;
+        const size_t n = size_mul(out_n, streams);
         (void)u32(n); // The shader indexes the full [row, stream, dim] source in uint arithmetic.
-        if (overlaps(CSlice(dst), out_n, src, n) || overlaps(CSlice(dst), out_n, gate, n))
-            throw std::runtime_error("vulkan: stream mix output must be disjoint from its inputs");
         const bool quant = dim % 32 == 0;
         const bool tile = quant && tile_reads(dim, rows, runs);
         const uint32_t major = tile ? x8_major(dim, rows) : 0;
@@ -1635,29 +1606,17 @@ public:
     }
 
     void inject_streams(Slice dst, CSlice block, CSlice gate, size_t rows, size_t streams, size_t dim) override {
-        if (!streams || !dim) throw std::runtime_error("vulkan: invalid stream injection dimensions");
-        if (!rows) return;
-        const size_t width = size_mul(streams, dim), n = size_mul(rows, width);
-        if (floats_from(dst) < n || floats_from(block) < size_mul(rows, dim) || floats_from(gate) < size_mul(rows, streams))
-            throw std::runtime_error("vulkan: stream injection operand outside its allocation");
-        if (overlaps(CSlice(dst), n, block, size_mul(rows, dim)) || overlaps(CSlice(dst), n, gate, size_mul(rows, streams)) ||
-            overlaps(block, size_mul(rows, dim), gate, size_mul(rows, streams)))
-            throw std::runtime_error("vulkan: stream injection operands must be disjoint");
+        const size_t n = op_checks::inject_streams(kRefusals, dst, block, gate, rows, streams, dim);
+        if (!n) return;
         const struct { uint32_t rows, streams, dim, n; } pc{u32(rows), u32(streams), u32(dim), u32(n)};
         dispatch(K_INJECT_STREAMS, {bind(dst), bind(block), bind(gate)}, &pc, sizeof(pc), groups(n, 256), 1, 0, {n});
     }
 
     void signed_sqrt_gate(Slice dst, CSlice key, CSlice query, CSlice value, size_t rows, size_t groups_count, size_t dim,
                           RowRuns runs = {}, ZeroSign zero = ZeroSign::none) override {
-        if (!groups_count || !dim) throw std::runtime_error("vulkan: invalid signed square-root gate dimensions");
-        if (!rows) return;
-        check_runs(rows, runs);
-        const size_t width = size_mul(groups_count, dim), n = size_mul(rows, width);
-        if (floats_from(dst) < n || floats_from(key) < n || floats_from(query) < n || floats_from(value) < size_mul(rows, dim))
-            throw std::runtime_error("vulkan: signed square-root gate operand outside its allocation");
-        if (overlaps(CSlice(dst), n, key, n) || overlaps(CSlice(dst), n, query, n) ||
-            overlaps(CSlice(dst), n, value, size_mul(rows, dim)))
-            throw std::runtime_error("vulkan: signed square-root gate output must be disjoint from its inputs");
+        const size_t n = op_checks::signed_sqrt_gate(kRefusals, dst, key, query, value, rows, groups_count, dim, runs);
+        if (!n) return;
+        const size_t width = groups_count * dim;
         const bool quant = dim % 32 == 0;
         const bool tile = quant && tile_reads(width, rows, runs);
         const uint32_t major = tile ? x8_major(width, rows) : 0;
@@ -1673,30 +1632,15 @@ public:
     // DeepSeek-V4.1's row ops (docs/DEEPSEEK4.md, section 4.2), one kernel each; the pooled-row ops are in vulkan_attention.hpp.
     void hc_coeffs(Slice pre, Slice post, Slice comb, CSlice mixes, CSlice stream, CSlice scale, CSlice base, size_t rows, size_t hc, size_t dim,
                    float norm_eps, float eps, size_t iters) override {
-        if (!hc || hc > 16 || !dim || !iters || !std::isfinite(norm_eps) || norm_eps < 0.0f || !std::isfinite(eps) || eps < 0.0f)
-            throw std::runtime_error("vulkan: invalid mHC coefficient dimensions or epsilon");
-        if (!rows) return;
-        const size_t mix = size_mul(hc + 2, hc), n = size_mul(rows, hc), nc = size_mul(n, hc), xn = size_mul(rows, size_mul(hc, dim));
-        if (floats_from(pre) < n || floats_from(post) < n || floats_from(comb) < nc || floats_from(mixes) < size_mul(rows, mix) || floats_from(stream) < xn ||
-            floats_from(scale) < 3 || floats_from(base) < mix)
-            throw std::runtime_error("vulkan: mHC coefficient operand outside its allocation");
-        for (const auto& [o, on] : {std::pair<CSlice, size_t>{pre, n}, {post, n}, {comb, nc}})
-            if (overlaps(o, on, mixes, size_mul(rows, mix)) || overlaps(o, on, stream, xn) || overlaps(o, on, scale, 3) || overlaps(o, on, base, mix))
-                throw std::runtime_error("vulkan: mHC coefficient outputs overlap their inputs");
-        if (overlaps(CSlice(pre), n, post, n) || overlaps(CSlice(pre), n, comb, nc) || overlaps(CSlice(post), n, comb, nc))
-            throw std::runtime_error("vulkan: mHC coefficient outputs must be disjoint");
+        if (hc > 16) throw std::runtime_error("vulkan: invalid mHC coefficient dimensions or epsilon");
+        if (!op_checks::hc_coeffs(kRefusals, pre, post, comb, mixes, stream, scale, base, rows, hc, dim, norm_eps, eps, iters)) return;
         const struct { uint32_t rows, hc, dim, iters; float norm_eps, eps; } pc{u32(rows), u32(hc), u32(dim), u32(iters), norm_eps, eps};
         dispatch(K_HC_COEFFS, {bind(pre), bind(post), bind(comb), bind(mixes), bind(stream), bind(scale), bind(base)}, &pc, sizeof(pc), u32(rows));
     }
 
     void hc_collapse_norm(Slice dst, CSlice stream, CSlice pre, CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
-        if (!hc || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error("vulkan: invalid mHC collapse dimensions or epsilon");
-        if (!rows) return;
-        const size_t dn = size_mul(rows, dim), xn = size_mul(rows, size_mul(hc, dim)), pn = size_mul(rows, hc);
-        if (floats_from(dst) < dn || floats_from(stream) < xn || floats_from(pre) < pn || floats_from(w) < dim)
-            throw std::runtime_error("vulkan: mHC collapse operand outside its allocation");
-        if (overlaps(CSlice(dst), dn, stream, xn) || overlaps(CSlice(dst), dn, pre, pn) || overlaps(CSlice(dst), dn, w, dim))
-            throw std::runtime_error("vulkan: mHC collapse output must be disjoint from its inputs");
+        const size_t dn = op_checks::hc_collapse_norm(kRefusals, dst, stream, pre, w, rows, hc, dim, eps);
+        if (!dn) return;
         // The output's twin beside it, as rms_norm_rows writes it, where its rows are whole blocks (shaders/hc_collapse_norm.comp).
         const bool quant = dim % 32 == 0;
         const struct { uint32_t rows, hc, dim; float eps; uint32_t quant, n; } pc{u32(rows), u32(hc), u32(dim), eps, quant ? 1u : 0u, u32(dn)};
@@ -1708,14 +1652,9 @@ public:
 
     void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
                    CombOrder order = CombOrder::source_dest) override {
-        if (!hc || hc > 16 || !dim) throw std::runtime_error("vulkan: invalid mHC expansion dimensions");
-        if (!rows) return;
-        const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(rows, hc), cn = size_mul(pn, hc);
-        if (floats_from(dst) < n || floats_from(f) < fn || floats_from(stream) < n || floats_from(post) < pn || floats_from(comb) < cn)
-            throw std::runtime_error("vulkan: mHC expansion operand outside its allocation");
-        const bool in_place = dst.buffer == stream.buffer && dst.offset == stream.offset;
-        if ((!in_place && overlaps(CSlice(dst), n, stream, n)) || overlaps(CSlice(dst), n, f, fn) || overlaps(CSlice(dst), n, post, pn) || overlaps(CSlice(dst), n, comb, cn))
-            throw std::runtime_error("vulkan: mHC expansion output must be disjoint or exactly the stream");
+        if (hc > 16) throw std::runtime_error("vulkan: invalid mHC expansion dimensions");
+        const size_t n = op_checks::hc_expand(kRefusals, dst, f, stream, post, comb, rows, hc, dim);
+        if (!n) return;
         const size_t lanes = size_mul(rows, dim);
         const uint32_t js = order == CombOrder::source_dest ? u32(hc) : 1u, ks = order == CombOrder::source_dest ? 1u : u32(hc);
         const struct { uint32_t rows, hc, dim, n, js, ks; } pc{u32(rows), u32(hc), u32(dim), u32(lanes), js, ks};
@@ -1757,11 +1696,8 @@ public:
 
     // A DSpine drafter's ops, each the CPU's arithmetic: sums in double over a fixed tree, and a driver's float root, quotient and exponential replaced by double ones rounded once (shaders/unit_rows.comp and the three after it).
     void unit_rows(Slice dst, Slice norms, CSlice src, size_t rows, size_t n, float gain, float eps, RowScale mode) override {
-        if (!n) throw std::runtime_error("vulkan: unit rows of no width");
-        if (!rows) return;
+        if (!op_checks::unit_rows(kRefusals, dst, norms, src, rows, n)) return;
         if (!dev_->float64) lacks(Op::unit_rows);
-        if (floats_from(dst) < size_mul(rows, n) || floats_from(src) < size_mul(rows, n) || (norms.buffer && floats_from(norms) < rows))
-            throw std::runtime_error("vulkan: unit rows operand outside its allocation");
         const struct { uint32_t n; float gain, eps; uint32_t mode, has_norms; } pc{u32(n), gain, eps, mode == RowScale::rms ? 0u : mode == RowScale::l2 ? 1u : 2u,
                                                                                   norms.buffer ? 1u : 0u};
         dispatch(K_UNIT_ROWS, {bind(dst), norms.buffer ? bind(norms) : bind(dst), bind(src)}, &pc, sizeof(pc), u32(rows));
@@ -1805,17 +1741,8 @@ public:
     }
     void tap_weighted_rows(Slice dst, CSlice src, size_t width, const uint32_t* idx, size_t rows, size_t taps, CSlice base, CSlice coeff, size_t coeff_stride, size_t group,
                            bool accumulate) override {
-        if (!width || !taps || !group || width % group || coeff_stride < size_mul(taps, width / group)) throw std::runtime_error("vulkan: invalid tap weighted rows dimensions");
-        if (!rows) return;
-        if (!idx) throw std::runtime_error("vulkan: tap weighted rows without their taps' rows");
-        size_t sn = 0;
-        for (size_t i = 0; i < size_mul(rows, taps); ++i)
-            if (idx[i] != UINT32_MAX) sn = std::max(sn, size_t(idx[i]) + 1);
-        const size_t dn = size_mul(rows, width);
-        if (floats_from(dst) < dn || floats_from(base) < size_mul(taps, width) || floats_from(coeff) < size_add(size_mul(rows - 1, coeff_stride), size_mul(taps, width / group)) ||
-            (sn && floats_from(src) < size_mul(sn, width)))
-            throw std::runtime_error("vulkan: tap weighted rows operand outside its allocation");
-        if (sn && overlaps(CSlice(dst), dn, src, size_mul(sn, width))) throw std::runtime_error("vulkan: tap weighted rows into their own source");
+        size_t sn;
+        if (!op_checks::tap_weighted_rows(kRefusals, dst, src, width, idx, rows, taps, base, coeff, coeff_stride, group, sn)) return;
         const uint32_t pc[6] = {u32(width), u32(taps), u32(coeff_stride), u32(group), accumulate ? 1u : 0u, u32(rows)};
         dispatch(K_TAP_WEIGHTED_ROWS, {bind(dst), sn ? bind(src) : bind(base), bind(base), bind(coeff), args(idx, size_mul(rows, taps) * sizeof(uint32_t))}, pc, sizeof(pc),
                  u32((width + 255) / 256), u32(rows));
@@ -2305,27 +2232,17 @@ public:
     // A row past one slice is reduced by a workgroup a slice into partials, then a workgroup a row over them (shaders/argmax_rows.comp); a shorter row, or work recorded without barriers, takes one workgroup a row.
     // Without prior ids the logits are bound in their place and not read.
     void argmax_rows(Slice ids, CSlice logits, size_t rows, size_t n, CSlice after = {}, size_t skip = SIZE_MAX) override {
-        if (!rows) return;
-        if (!n || n >= UINT32_MAX) throw std::runtime_error("vulkan: argmax over no ids or more than 32 bits name");
-        if (floats_from(ids) < rows || floats_from(logits) < size_mul(rows, n) || (after.buffer && floats_from(after) < rows))
-            throw std::runtime_error("vulkan: argmax_rows operand outside its allocation");
+        if (!op_checks::argmax_rows(kRefusals, ids, logits, rows, n, after)) return;
         argmax(ids, logits, rows, n, after.buffer ? bind(after) : bind(logits), {u32(n), after.buffer ? 1u : 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, u32(std::min(skip, n))});
     }
     void argmax_part(Slice cands, CSlice logits, size_t rows, size_t n, size_t first, size_t slot, size_t slots, size_t skip = SIZE_MAX) override {
-        if (!rows) return;
         const size_t own = part_skip(skip, first, n);
-        if (!n || slot >= slots || first + n > kExactIds || (n == 1 && own == 0))
-            throw std::runtime_error("vulkan: argmax_part over no ids, ids a float does not hold, or a slot past its row");
-        if (floats_from(cands) < size_mul(size_mul(rows, slots), 3) || floats_from(logits) < size_mul(rows, n))
-            throw std::runtime_error("vulkan: argmax_part operand outside its allocation");
+        if (!op_checks::argmax_part(kRefusals, cands, logits, rows, n, first, slot, slots, own)) return;
         argmax(cands, logits, rows, n, bind(logits), {u32(n), 0u, 0u, 0u, 0u, u32(first), u32(slot), u32(slots), 1u, u32(own)});
     }
     // One workgroup a row reads its candidates (mode 3); without prior ids the candidates are bound in their place and not read.
     void argmax_pick(Slice ids, CSlice cands, size_t rows, size_t slots, size_t n, CSlice after = {}) override {
-        if (!rows) return;
-        if (!slots || n > kExactIds) throw std::runtime_error("vulkan: argmax_pick over no candidates or ids a float does not hold");
-        if (floats_from(ids) < rows || floats_from(cands) < size_mul(size_mul(rows, slots), 3) || (after.buffer && floats_from(after) < rows))
-            throw std::runtime_error("vulkan: argmax_pick operand outside its allocation");
+        if (!op_checks::argmax_pick(kRefusals, ids, cands, rows, slots, n, after)) return;
         const uint32_t pc[10] = {u32(n), after.buffer ? 1u : 0u, 3u, 0u, 0u, 0u, 0u, u32(slots), 0u, u32(n)};
         const VkDescriptorBufferInfo prior = after.buffer ? bind(after) : bind(cands);
         dispatch(K_ARGMAX_ROWS, {bind(ids), bind(cands), prior, bind(ids)}, pc, sizeof(pc), u32(rows));
@@ -2572,6 +2489,9 @@ private:
     };
 
     static VulkanKVStorage& storage_of(KVStorage* storage);
+
+    // The words of Vulkan's refusals (backends/op_checks.hpp).
+    static constexpr op_checks::Refusals kRefusals{"vulkan: ", "backend: ", true};
 
     static uint32_t u32(size_t v) {
         if (v > 0xffffffffu) throw std::runtime_error("vulkan: dimension exceeds 32 bits");

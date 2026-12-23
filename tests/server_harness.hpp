@@ -436,11 +436,30 @@ struct FailingCopies : backend::CpuBackend {
     std::vector<const backend::Buffer*> host;
     bool slab_copied = false;                                                    // under m, since the last submission
     std::map<backend::Ticket, std::chrono::steady_clock::time_point> retire_at;  // under m
+    bool holding = false;                                                        // under m
+    static constexpr std::chrono::steady_clock::time_point kHeld = std::chrono::steady_clock::time_point::max();
     bool is_cpu() const override { return !device; }
+    // Keeps every submission with such a copy made from now on from retiring, or lets those kept go.
+    void hold_copies(bool on) {
+        std::lock_guard<std::mutex> lock(m);
+        holding = on;
+        if (on) return;
+        for (auto& r : retire_at)
+            if (r.second == kHeld) r.second = std::chrono::steady_clock::now();
+    }
+    // The submissions with such a copy made so far, for a device that times or holds them.
+    size_t copies_submitted() {
+        std::lock_guard<std::mutex> lock(m);
+        return retire_at.size();
+    }
+    size_t copies_held() {
+        std::lock_guard<std::mutex> lock(m);
+        return (size_t)std::count_if(retire_at.begin(), retire_at.end(), [](const auto& r) { return r.second == kHeld; });
+    }
     backend::Ticket submit() override {
         const backend::Ticket t = CpuBackend::submit();
         std::lock_guard<std::mutex> lock(m);
-        if (slab_copied) retire_at[t] = std::chrono::steady_clock::now() + retire_late;
+        if (slab_copied) retire_at[t] = holding ? kHeld : std::chrono::steady_clock::now() + retire_late;
         slab_copied = false;
         return t;
     }
@@ -453,7 +472,9 @@ struct FailingCopies : backend::CpuBackend {
     }
     bool done(backend::Ticket t) noexcept override { return std::chrono::steady_clock::now() >= retired_at(t) && CpuBackend::done(t); }
     void wait(backend::Ticket t) noexcept override {
-        std::this_thread::sleep_until(retired_at(t));
+        // In steps, since a held submission's moment changes when it is let go.
+        for (auto now = std::chrono::steady_clock::now(), at = retired_at(t); now < at; now = std::chrono::steady_clock::now(), at = retired_at(t))
+            std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(at - now, std::chrono::milliseconds(1)));
         CpuBackend::wait(t);
     }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
@@ -471,7 +492,7 @@ struct FailingCopies : backend::CpuBackend {
             if (fail_read && in(&dst)) throw std::runtime_error("injected read failure");
             out = in(&src);
             into = in(&dst);
-            slab_copied = slab_copied || (device && retire_late.count() && (out || into));
+            slab_copied = slab_copied || (device && (retire_late.count() || holding) && (out || into));
         }
         if ((out || into) && late.count()) std::this_thread::sleep_for(late);
         {

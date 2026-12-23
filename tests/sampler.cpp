@@ -882,6 +882,37 @@ void block_chain_price() {
     }
 }
 
+// Only actual verifies count toward the totals in generate and health, and a width probe runs but does not train the chooser.
+// A new history bucket learns from a shorter one without having run any of the shorter one's drafts.
+void draft_totals() {
+    using namespace infer::spec;
+    Record r;
+    LongDraft d;
+    std::vector<size_t> fed, kept;
+    d.verified(r, 3, 2, 42, true);
+    const double chance = r.proposer.keeps(1);
+    r.proposer.measuring(true);
+    d.verified(r, 2, 1, 42, true);
+    r.tally(Source::proposer, fed, kept);
+    require(fed == std::vector<size_t>({2, 1}) && kept == fed, "the proposer's width probe was missing from draft totals");
+    require(r.proposer.tries() == 1 && r.proposer.keeps(1) == chance, "a width probe changed the proposer's chances or tries");
+
+    r.drafted = Source::lookup;
+    d.verified(r, 2, 2, 42, true);
+    for (size_t b = 1; b < kMatchBuckets; ++b) {
+        r.seed(b);
+        require(r.lookup[b].tries() == 1 && r.lookup[b].keeps(1) == r.lookup[0].keeps(1), "a longer match lost the shorter match's estimate");
+        require(r.lookup[b].drafted().empty(), "a longer match reported drafts that only the shorter match verified");
+    }
+    r.bucket = 3;
+    r.drafting().measuring(true);
+    d.verified(r, 1, 3, 42, true);
+    r.seed(3);
+    r.tally(Source::lookup, fed, kept);
+    require(fed == std::vector<size_t>({2, 2, 1}) && kept == std::vector<size_t>({1, 0, 0}), "history draft totals counted borrowed drafts or lost the probe");
+    require(r.lookup[3].reached() == std::vector<size_t>({1, 0, 0}), "the first miss of the probe reached later drafts");
+}
+
 // A drafter whose wide verifies do not pay probes a narrower width before resting, unless it kept nothing or already paid.
 void narrow_probe() {
     const auto ms = [](size_t rows) { return rows <= 4 ? 10.0 + 3.0 * (double)rows : 22.0 + 3.5 * (double)(rows - 4); };
@@ -2098,6 +2129,7 @@ int main() {
         block_chain_price();
         rested_among_keepers();
         unfed_is_the_drafts_cost();
+        draft_totals();
         narrow_probe();
         paid_probe_rest();
         dear_drafts_rest();

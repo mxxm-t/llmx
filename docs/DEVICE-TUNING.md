@@ -4080,6 +4080,15 @@ Variants of it, compiled for the int16 module of those three targets and compare
 V7, `twin_code8` with main's text and the other sites through `twin_code`, leaves all 27 bundles (f32 and int16 on 13 ROCm targets, int16dot on gfx906) unchanged against main, with no compile failure (same job as V8).
 So that one site stays written out, and the twin's rounding is written once for every other site.
 
+On 2026-12-23 (refactor/twin-round on b70e355d0) the shift and the rounding became two smaller owners, `twin_shift` and `twin_round`, which `twin_code` and the step kernels' `twin_pack4_i8` call, and Q4_K's and Q5_K's lane, raw and pair decodes take their codes and scales from `k45_codes` and `k45_scales` (issue 1356 steps 2 and 4).
+No ROCm code object changed by a byte: f32 and int16 on 13 targets, int16dot on gfx906 and the wave64 build on gfx1200 and gfx1201 (job 20261223-062355-STRUCT32-23382).
+nvcc does not repeat its own int16 code: compiles of one source differ in 389 of 759 functions at sm_70 and sm_75 and in 6 to 14 of 772 at sm_80 to sm_90, so a function counts as unchanged where one of the change's compiles gives a PTX text that a compile of the base gives too.
+By that rule no f32 or int16 function is left on 8 CUDA targets over 2 to 16 compiles an arm (jobs 20261223-062355-STRUCT32-31954 on b70e355d0 and 20261223-044947-STRUCT31-2230 on f18585c74, whose bases share all but 8 to 15 function texts); on b70e355d0 alone `llmx_q4_1_routed_tile16` at sm_90 is left after 8, with 2984 instructions against the base's 2992 to 3016, 80 registers in both and no spill.
+The change moves how often nvcc gives which text: at sm_80 to sm_90 a compile of it gives 2.9 to 4.1 functions a text no other base compile gave, one of the base 1.9 to 2.5, all in the tile and stream kernels of a prompt.
+Compiled alone, the texts of the 8 kernels that met the base in under half of their compiles take the base's registers and no spill, and at most the base's instructions but for one of three compiles of `llmx_q4_1_tile16` at sm_75, 2720 against 2712.
+Both comparisons also compiled the change with a planted other rounding and high-bit shift, and found it.
+One decode of both that also reads the scale and min (forms K4 and K5) is not used: it adds 14 instructions to `llmx_hc_mix_q4_k` and `llmx_hc_mix8_q4_k` on gfx942, and nothing on gfx906 and gfx1100.
+
 ## The F16 class's Q8_0 prompt tile as byte planes on one RTX 3090 (2026-12-20, perf/cuda-tile16-mma 346d8fd80 on main c47130758)
 
 Qwen3-8B Q8_0 on one RTX 3090 (sm_86, 270 W limit), `llmx bench --device cuda:0 --kv-tokens 4096`, pp512 over 3 runs and pp2048 over 2, two rounds in rotated order with every arm built the same way for sm_86; each figure is the mean of the two rounds, which agree within 0.6%.

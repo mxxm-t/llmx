@@ -143,6 +143,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The activation twin's shift and rounding and the K decode, written once (2026-12-22, branch refactor/twin-round, issue 1356)
+
+- **Goal:** the GPU kernels write the twin's rounding rule and the Q4_K and Q5_K decode once (structure review issue 1356, steps 2 and 4).
+- **Done:** `twin_shift` and `twin_round` in `kernels/quant.h`, which `twin_code` and `twin_pack4_i8` call; `k45_codes` and `k45_scales` in `kernels/int16.gpu`, which `K45Lane`, `K45Raw` and the pair rows' `KPair45` call.
+  On b70e355d0 no ROCm code object changes by a byte on 13 targets, and on 8 CUDA targets every function gives a text of the base there or on f18585c74 ([DEVICE-TUNING](DEVICE-TUNING.md)).
+- **Left:** the gates of the head that lands (AGENTS.md, Merge gates); a stack that changes `int16.gpu`, `int16_moe_step.h` or `quant.h` beside it compares the code objects again.
+- **Gotchas:** `twin_code8` keeps the same operations written out, since the shared call changes the code of two mHC kernels on gfx90a, gfx942 and gfx950.
+  Q4_K's decodes over a repacked record (`K4T8Lane`, `K4T8Raw`), whose scales and mins come from one word, and the gfx12 matrix tile keep their own text.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

@@ -2151,6 +2151,19 @@ __device__ inline void k45_scale_min(const unsigned (&sc)[3], unsigned sub, unsi
         m = (byte(sub + 4) >> 4) | ((byte(sub) >> 6) << 4);
     }
 }
+// N words of a Q4_K or Q5_K sub-block's codes, sh the nibble's shift and sub the high bit's.
+template <bool Q5, int N> __device__ __forceinline__ void k45_codes(const unsigned (&q)[N], const unsigned (&h)[N], unsigned sh, unsigned sub, unsigned (&v)[N]) {
+#pragma unroll
+    for (int i = 0; i < N; ++i) {
+        v[i] = (q[i] >> sh) & 0x0F0F0F0Fu;
+        if constexpr (Q5) v[i] |= ((h[i] >> sub) & 0x01010101u) << 4;
+    }
+}
+// The d and dmin of a sub-block with scale s and min m, dm the block's two half floats.
+template <bool EXACT> __device__ __forceinline__ void k45_scales(unsigned dm, unsigned s, unsigned m, float& ds, float& dmin) {
+    ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * small_float<EXACT>(s);
+    dmin = __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * small_float<EXACT>(m);
+}
 // Q4_K and Q5_K: eight lanes a block, lane t the 16 nibble bytes from 16 * (t % 2) of 64-value chunk c = t / 2, its low nibbles in sub-block 2c and its high nibbles in 2c + 1.
 template <bool Q5> struct K45Lane {
     static constexpr int lanes = 8, segments = 2, values = 16;
@@ -2170,13 +2183,8 @@ template <bool Q5> struct K45Lane {
         const unsigned sub = 2 * (t >> 1) + s;
         unsigned sv, mv;
         k45_scale_min(sc, sub, sv, mv);
-#pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            v[i] = (q[i] >> (4 * s)) & 0x0F0F0F0Fu;
-            if constexpr (Q5) v[i] |= ((h[i] >> sub) & 0x01010101u) << 4;
-        }
-        ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * (float)sv;
-        dmin = __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * (float)mv;
+        k45_codes<Q5>(q, h, 4 * s, sub, v);
+        k45_scales<false>(dm, sv, mv, ds, dmin);
     }
 };
 // Q4_K's lane on a tile copy's record (llmx_q4_k_tile8_pack): the d and dmin word, the chunk's word of decoded scales and mins and the lane's 16 quant bytes.
@@ -2419,13 +2427,8 @@ template <bool Q5, unsigned Pitch = 1> struct K45Raw {
         unsigned s, m;
         k45_scale_min(sc, sub, s, m);
         const unsigned sh = 4 * (sub & 1);
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            v[i] = (q[i] >> sh) & 0x0F0F0F0Fu;
-            if constexpr (Q5) v[i] |= ((h[i] >> sub) & 0x01010101u) << 4;
-        }
-        ds = __half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * small_float<EXACT>(s);
-        dmin = __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * small_float<EXACT>(m);
+        k45_codes<Q5>(q, h, sh, sub, v);
+        k45_scales<EXACT>(dm, s, m, ds, dmin);
     }
 };
 template <> struct KRaw<rq::Q4_K> : K45Raw<false> { static constexpr int offset = 0, halves = 1; using Lane = K45Lane<false>; };
@@ -3702,12 +3705,8 @@ template <bool Q5> struct KPair45 {
         const unsigned u = sub + i;
         unsigned sv, mv;
         k45_scale_min(sc, u, sv, mv);
-#pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            v[k] = (q[k] >> (4 * i)) & 0x0F0F0F0Fu;
-            if constexpr (Q5) v[k] |= ((h[k] >> u) & 0x01010101u) << 4;
-        }
-        s = make_float2(__half2float(__ushort_as_half((unsigned short)(dm & 0xffff))) * (float)sv, __half2float(__ushort_as_half((unsigned short)(dm >> 16))) * (float)mv);
+        k45_codes<Q5>(q, h, 4 * i, u, v);
+        k45_scales<false>(dm, sv, mv, s.x, s.y);
     }
 };
 // Q6_K's quarters q and q + 2 of a 128-value half, which share their low and high bytes; the 2-byte aligned runs come as words shifted into place.

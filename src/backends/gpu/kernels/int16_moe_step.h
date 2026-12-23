@@ -1000,28 +1000,18 @@ __device__ __forceinline__ unsigned twin_pack4_i8(const float4 o, float* d_dst, 
         const float inv = 127.0f / am;
         const float v[4] = {o.x, o.y, o.z, o.w};
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float r = v[j] * inv;
-            const float t = fminf(floorf(fabsf(r) + 0.5f), 127.0f);
-            c[j] = (signed char)(r < 0.0f ? -t : t);
-        }
+        for (int j = 0; j < 4; ++j) c[j] = twin_round<signed char, 127>(v[j] * inv);
         if (lane32 == 0) *d_dst = am / 127.0f;
     } else if (am == 0.0f) {
         c[0] = c[1] = c[2] = c[3] = 0;
         if (lane32 == 0) *d_dst = 0.0f;
     } else {
-        int e = 0;
-        (void)frexpf(am, &e);
-        const int sh = 1 - e;
+        const int sh = twin_shift(am);
         const float an = ldexpf(am, sh);
         const float inv = 127.0f / an;
         const float v[4] = {o.x, o.y, o.z, o.w};
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float r = ldexpf(v[j], sh) * inv;
-            const float t = fminf(floorf(fabsf(r) + 0.5f), 127.0f);
-            c[j] = (signed char)(r < 0.0f ? -t : t);
-        }
+        for (int j = 0; j < 4; ++j) c[j] = twin_round<signed char, 127>(ldexpf(v[j], sh) * inv);
         if (lane32 == 0) *d_dst = ldexpf(an / 127.0f, -sh);
     }
     unsigned packed;

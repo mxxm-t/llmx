@@ -360,19 +360,29 @@ __device__ inline float block_amax(float v) {
     return a;
 }
 
-// The twin's rule for value v of a block whose 32 lanes give a nonzero amax, at L levels (docs/STATUS.md, the twin's rule): the code, with `an` the shifted amax and `s` the shift the scale ldexpf(an / L, -s) takes.
-// Every twin producer rounds through it but the int16 module's twin_code8, which writes the same operations out (docs/DEVICE-TUNING.md).
-template <typename QT, int L>
-__device__ __forceinline__ QT twin_code(float v, float amax, float& an, int& s) {
+// The shift that brings a twin block's nonzero amax into [2^-100, 2^100], where its scale and quotients keep their bits: 0 where it is there already.
+__device__ __forceinline__ int twin_shift(float amax) {
     int e = 0;
     (void)frexpf(amax, &e);   // amax = m 2^e, m in [0.5, 1)
-    s = (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
-    an = ldexpf(amax, s);
-    const float xn = ldexpf(v, s);
-    const float r = xn * ((float)L / an);
+    return (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
+}
+
+// A scaled value's code at L levels, its magnitude rounded half up and capped.
+template <typename QT, int L>
+__device__ __forceinline__ QT twin_round(float r) {
     float t = floorf(fabsf(r) + 0.5f);
     t = fminf(t, (float)L);
     return (QT)(r < 0.0f ? -t : t);
+}
+
+// The twin's rule for value v of a block whose 32 lanes give a nonzero amax, at L levels (docs/STATUS.md, the twin's rule): the code, with `an` the shifted amax and `s` the shift the scale ldexpf(an / L, -s) takes.
+// Every twin producer takes its shift and rounding from twin_shift and twin_round but the int16 module's twin_code8, which writes the same operations out (docs/DEVICE-TUNING.md).
+template <typename QT, int L>
+__device__ __forceinline__ QT twin_code(float v, float amax, float& an, int& s) {
+    s = twin_shift(amax);
+    an = ldexpf(amax, s);
+    const float xn = ldexpf(v, s);
+    return twin_round<QT, L>(xn * ((float)L / an));
 }
 
 // Value v of a twin block whose 32 lanes give amax, at L levels: d the block's scale and q the value scaled to L, L 32767 for block-int16 and 127 for block-int8; lane 0 writes d, and the code is returned.

@@ -5095,6 +5095,7 @@ void pull_from_stage(Backend& g) {
     };
     const std::vector<uint8_t> other = bytes(expert, 510);
     g.write(*stage, 0, other.data(), expert);
+    settle_drops(g);   // each run holds the stream and launches on it before it lets it go
     std::vector<size_t> lengths{0, 16, expert};
     for (const size_t edge : {kChunk, 2 * kChunk, stride[0], stride[0] + stride[1], stride[0] + stride[1] + kChunk})
         for (const size_t n : {edge - 16, edge, edge + 16}) lengths.push_back(std::min(n, expert));

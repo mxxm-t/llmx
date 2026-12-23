@@ -234,6 +234,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
     The largest is 0.32 / 0.52 of the limit after 16384 tokens and 0.17 / 0.37 after 65536, so the default tile at its worst has 1.9x headroom.
 
+### The end of a reply keeps its order (issue 2283, 2026-12-23, branch fix/reply-end-order on main 1de993eb0)
+
+- **Goal:** a compatible reply that ends on part of a stop text followed by an unfinished character gives the two in order.
+- **Done:** the last text of a reply was the unfinished character's and the held text's sum in one expression, whose order C++ leaves open. GCC builds took the held text first, so "Done #" cut inside an emoji with the stop text "###" ended "U+FFFD #". It is two statements now.
+- **Covered by:** the `server` component (`check_reply_end`), which the hosted run runs.
+- **Left:** the gates of the head that lands.
+- **Gotchas:** Clang builds never showed it, so the test fails on the unrepaired code only where the compiler takes the right operand first.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

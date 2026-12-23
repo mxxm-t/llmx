@@ -1756,7 +1756,8 @@ private:
             }
             // Whatever is left never completed a character.
             pending = utf8_sanitize(pending);
-            const std::string rest = trims ? trim.feed(pending) + trim.finish() : pending;
+            std::string rest = trims ? trim.feed(pending) : pending;
+            if (trims) rest += trim.finish();
             text += rest;
             const std::string finish = cut ? "stop" : r->finish();
             if (finish == "error") {

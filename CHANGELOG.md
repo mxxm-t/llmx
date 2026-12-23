@@ -209,6 +209,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).
 - `llmx serve` no longer holds a request for 15 s when the disk cache is full ([conversation cache](docs/CONVERSATION-CACHE.md)).
+- `llmx serve` no longer swaps the last characters of a reply cut inside a character while a stop text was half matched ([server](docs/SERVER.md)).
 - [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.
 - Vulkan keeps small stream gate values that could turn into zero on an MI50 ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - `--cpu-moe` loads with too little card memory for slots wait for it once, not up to three times ([MoE offload](docs/MOE-OFFLOAD.md#slots-by-default)).

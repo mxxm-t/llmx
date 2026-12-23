@@ -2246,7 +2246,7 @@ def check_experts(directory):
     f32.write_model(model, moe.tensors(config=c), config=c, arch="qwen3moe")
     made = common.run_process(["route-profile", model, "ab", "--out", profile], cache="f32")
     assert made.returncode == 0, made.stderr.decode("utf-8", "replace")
-    _, counts = moe.read_profile(profile)
+    _, counts, _ = moe.read_profile(profile)
 
     def read(srv):
         e = srv.get("/v1/health")["experts"]

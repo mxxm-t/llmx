@@ -332,17 +332,24 @@ def check_expert_tier(args, expected, frame):
 
 
 def read_profile(path):
-    """A routing profile's header and its counts a routed layer, read from the format's description: one line of JSON, then little-endian u32."""
+    """A routing profile's header, its counts a routed layer and the texts that picked each expert, read from the format's description: one line of JSON, then both as little-endian u32."""
     with open(path, "rb") as f:
         head, _, raw = f.read().partition(b"\n")
     head = json.loads(head)
-    assert len(raw) == 4 * head["layers"] * head["experts"], "route profile: the counts are not layers times experts"
+    assert len(raw) == 8 * head["layers"] * head["experts"], "route profile: the counts are not layers times experts, twice"
     flat = struct.unpack("<%dI" % (len(raw) // 4), raw)
-    return head, [flat[i * head["experts"]:(i + 1) * head["experts"]] for i in range(head["layers"])]
+    layers = [flat[at:at + head["experts"]] for at in range(0, len(flat), head["experts"])]
+    return head, layers[:head["layers"]], layers[head["layers"]:]
+
+
+def write_profile(path, head, *blocks):
+    with open(path, "wb") as f:
+        f.write(json.dumps(head).encode() + b"\n" + b"".join(struct.pack("<%dI" % len(layer), *layer) for block in blocks for layer in block))
 
 
 def check_route_profile(directory):
     """route-profile counts each expert's picks over a text into the model's .routes file: every routed layer's counts sum to the tokens times the picks a token, whatever the window, and the same run gives the same file.
+    Beside them stand the texts that picked each expert, a window of at most the model's context being one at the most: no expert has more than there are windows, and with a window a token each has as many as its picks.
     The routers' hash follows the router tensors, so another model's differs, and --expert-profile without experts on the CPU is refused by name."""
     model = write_model(os.path.join(directory, "profile-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
     other = write_model(os.path.join(directory, "profile-other.gguf"), tensors(seed=13579, config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
@@ -352,17 +359,24 @@ def check_route_profile(directory):
     profiles = []
     for name, args in ((model + ".routes", []), (os.path.join(directory, "again.routes"), ["--out", os.path.join(directory, "again.routes")]),
                        (os.path.join(directory, "windows.routes"), ["--out", os.path.join(directory, "windows.routes"), "--ctx-size", "7"]),
+                       (os.path.join(directory, "tokens.routes"), ["--out", os.path.join(directory, "tokens.routes"), "--ctx-size", "1"]),
                        (other + ".routes", [])):
         made = common.run_process(["route-profile", other if name.startswith(other) else model, "--file", text] + args, cache="f32")
         assert made.returncode == 0, "route profile: " + (made.stdout + made.stderr).decode("utf-8", "replace")
-        head, counts = read_profile(name)
-        assert head["version"] == 1 and head["layers"] == 2 and head["experts"] == CACHE_CONFIG["expert_count"] and head["picks"] == CACHE_CONFIG["expert_used_count"], head
+        head, counts, seen = read_profile(name)
+        assert head["version"] == 2 and head["layers"] == 2 and head["experts"] == CACHE_CONFIG["expert_count"] and head["picks"] == CACHE_CONFIG["expert_used_count"], head
         assert head["tokens"] > 64 and len(head["routers"]) == 64 and head["text"] == hashlib.sha256(open(text, "rb").read()).hexdigest(), head
         assert all(sum(layer) == head["tokens"] * head["picks"] for layer in counts), "route profile: a layer's counts are not its tokens times its picks"
+        window = min(int(args[-1]) if "--ctx-size" in args else head["tokens"], CACHE_CONFIG["context_length"])
+        assert head["texts"] == -(-head["tokens"] // window), "route profile: %d texts of %d tokens in windows of %d" % (head["texts"], head["tokens"], window)
+        for picks, texts in zip(counts, seen):
+            assert all(bool(n) == bool(t) and t <= min(n, head["texts"]) for n, t in zip(picks, texts)), "route profile: an expert has other texts than its picks allow"
+            assert window != 1 or picks == texts, "route profile: a text a token gives other counts than the picks"
+            assert all(t >= -(-n // window) for n, t in zip(picks, texts)), "route profile: an expert picked more often than its texts have tokens"
         profiles.append((head, counts, open(name, "rb").read()))
     assert profiles[0][2] == profiles[1][2], "route profile: the same run wrote another file"
     assert profiles[2][0]["tokens"] == profiles[0][0]["tokens"] and profiles[2][0]["routers"] == profiles[0][0]["routers"], "route profile: the window changed the tokens or the routers"
-    assert profiles[3][0]["routers"] != profiles[0][0]["routers"], "route profile: another model's routers hash alike"
+    assert profiles[3][0]["tokens"] == profiles[0][0]["tokens"] and profiles[4][0]["routers"] != profiles[0][0]["routers"], "route profile: another model's routers hash alike"
     refused = common.run_process(["logits", model, TEXTS[0], "--expert-profile", model + ".routes"], cache="f32")
     assert refused.returncode != 0 and b"--expert-profile" in refused.stderr, "route profile: --expert-profile without experts on the CPU was taken"
     os.remove(model + ".routes")
@@ -384,6 +398,49 @@ def check_route_profile_spares(directory):
     common.check_spares_inputs("moe route-profile", folder, [(["route-profile", source, "--file", text, "--out", out], out) for source, path in named for out in common.other_names(path)])
 
 
+def check_profile_versions(directory, model, head, counts, seen, devices):
+    """A profile of version 1, without texts, places the experts by their picks as one of version 2 does whose texts say no more; one whose texts name another expert first gives that one a slot.
+    One of a later version, without texts, with too few counts, or with texts an expert's picks do not allow is refused by name.
+    A prompt read in two passes and its reply rank the host's experts as one request."""
+    path, n = os.path.join(directory, "version.routes"), head["experts"]
+    args = ["generate", model, TEXTS[0], "-n", "4", "--temp", "0", "--ubatch", "8", "--cpu-moe", "--verbose", "--expert-cache", str(2 * 3 * 3 * 64 * 16 * 4), "--expert-profile", path]
+    old = {k: v for k, v in head.items() if k != "texts"}
+    noted, says = [], [False]
+
+    def share(*profile):
+        write_profile(path, *profile)
+        run = common.run_process(args, cache="f32")
+        err = run.stderr.decode("utf-8", "replace")
+        assert run.returncode == 0, "profile versions: " + err
+        says[0] = "how many texts picked each expert" in err
+        ranked = [line for line in err.splitlines() if line.startswith("expert requests: ")]
+        assert os.environ.get("LLMX_LOAD_MODE") == "direct" or ranked == ["expert requests: 1 ranked the host's experts, 0 of them without a row of picks of their own"], "profile versions: a prompt in two passes and its reply are not one request (%s)" % ranked
+        return next(line for line in err.splitlines() if line.startswith("expert homes: "))
+
+    first = share(dict(old, version=1), counts)
+    noted.append(says[0])
+    same = share(head, counts, seen)
+    assert noted == [True] and not says[0], "profile versions: the load does not say that a profile lacks its texts, or says it of one with them"
+    assert first == same, "profile versions: version 1 places other experts than version 2 with one text (%s; %s)" % (first, same)
+    if devices == 1:
+        # Of two texts both pick each layer's least picked expert and one each other, so that one has the layer's first slot.
+        last = [min((e for e in range(n) if layer[e] > 1), key=lambda e: (layer[e], -e)) for layer in counts]
+        both = [[2 if e == l else min(c, 1) for e, c in enumerate(layer)] for l, layer in zip(last, counts)]
+        ranked = sorted(((both[l][e], c, -e, -l) for l, layer in enumerate(counts) for e, c in enumerate(layer)), reverse=True)
+        want = "%.1f%% of the routing profile's picks" % (100 * sum(x[1] for x in ranked[:6]) / sum(sum(layer) for layer in counts))
+        line = share(dict(head, texts=2), counts, both)
+        assert line.endswith(want) and line != first, "profile versions: the experts most texts pick have no slots first (%s, not %s)" % (line, want)
+    over = [[min(c, 1) + 1 if c else 0 for c in layer] for layer in counts]
+    none = [[0] * n for _ in counts]
+    for what, profile, said in (("a later version", (dict(head, version=3), counts, seen), "version 3"), ("no texts", (dict(head, texts=0), counts, seen), "names no texts"),
+                                ("a missing block", (head, counts), "version.routes"), ("other expert counts", (dict(head, experts=n - 1), [c[1:] for c in counts], [c[1:] for c in seen]), "experts"),
+                                ("more texts than there are", (head, counts, over), "texts for"), ("picks of no text", (head, counts, none), "texts for")):
+        write_profile(path, *profile)
+        run = common.run_process(args, cache="f32")
+        assert run.returncode != 0 and said in run.stderr.decode("utf-8", "replace"), "profile versions: %s was taken (%s)" % (what, run.stderr.decode("utf-8", "replace")[-300:])
+    print("moe: routing profiles of versions 1 and 2 place their experts, by texts first, six wrong ones are refused, and a prompt in two passes is one request  [ok]")
+
+
 def check_expert_homes(directory, devices):
     """With a routing profile the cached layers' slots hold their most picked experts from the load: a layer with every expert in a slot runs as a layer on the device and not through the cache, and three slots a layer start with the profile's first.
     Each gives the logits and tokens of the experts all on the devices bit for bit; the model's own .routes is taken without a flag, another model's is passed over with a line beside it and refused by name."""
@@ -393,7 +450,7 @@ def check_expert_homes(directory, devices):
     for m, out in ((model, profile), (other, wrong)):
         made = common.run_process(["route-profile", m, TEXTS[-1], "--out", out], cache="f32")
         assert made.returncode == 0, "expert homes: " + made.stderr.decode("utf-8", "replace")
-    _, counts = read_profile(profile)
+    head, counts, seen = read_profile(profile)
     expert, n = 3 * 64 * 16 * 4, CACHE_CONFIG["expert_count"]
 
     def lines(p, start):
@@ -442,6 +499,7 @@ def check_expert_homes(directory, devices):
                     share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
                     assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
             print("moe: expert homes %s with %d slots a layer identical to the experts on the device; %s  [ok]" % (args[0], slots, placed[0]))
+    check_profile_versions(directory, model, head, counts, seen, devices)
     args = ["logits", model, TEXTS[-1], "--top", "257", "--cpu-moe"]
     with open(profile, "rb") as src, open(model + ".routes", "wb") as dst:
         dst.write(src.read())

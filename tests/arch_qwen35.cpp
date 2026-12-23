@@ -2447,18 +2447,18 @@ void routed_drafter() {
     require(drafts[1].size() == 4 && drafts[0] == drafts[1], "a BF16 router and shared gate in the MTP block changed the drafts");
 }
 
-// The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head 4 wide, a block of 4 rows, 3 candidates a row and a window of 3.
-gguf::GGUFModel tiny_dspine() {
-    return tiny([](gguf::GGUFModel& m) {
+// The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head `DD` wide, a block of 4 rows, 3 candidates a row and a window of 3.
+gguf::GGUFModel tiny_dspine(uint64_t DD = 4) {
+    return tiny([DD](gguf::GGUFModel& m) {
         set(m, "context_length", 512);
         for (const auto& kv : std::vector<std::pair<std::string, uint64_t>>{{"block_count", 2}, {"block_size", 4}, {"selector_top_k", 3}, {"attention.head_count", 2},
-                                                                            {"attention.head_count_kv", 1}, {"attention.key_length", 4}, {"feed_forward_length", 6},
+                                                                            {"attention.head_count_kv", 1}, {"attention.key_length", DD}, {"feed_forward_length", 6},
                                                                             {"attention.sliding_window", 3}, {"mask_token_id", 1}})
             set(m, "dflash." + kv.first, kv.second);
         booleans(m, "dflash.attention.sliding_window_pattern", {true, true});
         meta(m, "dflash.attention.causal")->vtype = gguf::V_BOOL;
         meta(m, "dflash.attention.causal")->b = true;
-        for (const auto& list : std::vector<std::pair<std::string, std::vector<uint64_t>>>{{"dflash.target_layers", {1, 2}}, {"dflash.rope.dimension_sections", {2, 0, 0, 0}}}) {
+        for (const auto& list : std::vector<std::pair<std::string, std::vector<uint64_t>>>{{"dflash.target_layers", {1, 2}}, {"dflash.rope.dimension_sections", {DD / 2, 0, 0, 0}}}) {
             gguf::MetaValue* v = meta(m, list.first);
             v->vtype = gguf::V_ARRAY;
             v->u = gguf::V_UINT32;
@@ -2470,7 +2470,7 @@ gguf::GGUFModel tiny_dspine() {
                 v->arr.push_back(e);
             }
         }
-        constexpr uint64_t DH = 2, DKV = 1, DD = 4, DF = 6, CODES = 5, ROUTES = 3;
+        constexpr uint64_t DH = 2, DKV = 1, DF = 6, CODES = 5, ROUTES = 3;
         add_tensor(m, "dflash.fc.weight", {2 * E, E});
         add_tensor(m, "dflash.enc.output_norm.weight", {E}, 0.1f, 1.0f);
         add_tensor(m, "dflash.output_norm.weight", {E}, 0.1f, 1.0f);
@@ -2587,6 +2587,52 @@ void dspine_block() {
     require(close(drafted(model, sliced, last, 3), whole), "a fork's draft changed the drafts of the history it shares blocks with");
     refuses("a backend without chain_pick", "the embedded drafter needs chain_pick, which the backend of its device does not implement",
             [&] { infer::Model refused(w, plan, {std::make_shared<NoChainPick>()}, infer::Placement{}, options); });
+}
+
+// A CPU backend that holds every rope over a whole head, the drafter's here, to each row's first position, its start in the text, in every pair.
+struct StartsOnly : backend::CpuBackend {
+    size_t image_ropes = 0;
+    void norm_rope_partial(backend::Slice dst, backend::CSlice src, size_t rows, size_t src_stride, size_t src_head_stride, size_t heads, size_t head_dim, size_t rope_dim,
+                           backend::CSlice w, float eps, backend::CSlice cos, backend::CSlice sin, const uint32_t* pos, const backend::RopeForm& form,
+                           backend::RopeStreams streams) override {
+        if (rope_dim == head_dim && streams.count > 1) {
+            ++image_ropes;
+            for (size_t j = 0; j < rope_dim / 2; ++j)
+                require(streams.of[j] == 0, "pair " + std::to_string(j) + " of a drafter " + std::to_string(head_dim) + " wide turns by position " + std::to_string(streams.of[j]) + " of an image's row");
+        }
+        backend::CpuBackend::norm_rope_partial(dst, src, rows, src_stride, src_head_stride, heads, head_dim, rope_dim, w, eps, cos, sin, pos, form, streams);
+    }
+};
+
+// A sidecar's drafter beside an image: its context rows turn by its own sections, every pair by the row's start, at the target's two rotated pairs and at a head that rotates more pairs than the target.
+void dspine_image() {
+    for (const uint64_t width : {uint64_t(4), uint64_t(8)}) {
+        const gguf::GGUFModel file = tiny_dspine(width);
+        infer::ModelOptions options;
+        options.kv_tokens = 128;
+        options.state_slots = 2;
+        const infer::ModelWeights w = infer::gguf_weights(file);
+        const auto device = std::make_shared<StartsOnly>();
+        infer::Model model(w, infer::plan_model(w, true), {device}, infer::Placement{}, options);
+        std::vector<uint32_t> prompt(20);
+        for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = uint32_t((i * 7 + 3) % VOCAB);
+        infer::MediaRun image;
+        image.first = 5;
+        image.rows = 6;
+        image.grid_h = 2;
+        image.grid_w = 3;
+        std::vector<float> rows(image.rows * E);
+        for (size_t i = 0; i < rows.size(); ++i) rows[i] = float(int(i * 13 % 23) - 11) / 16.0f;
+        image.encoded = std::make_shared<const std::vector<float>>(std::move(rows));
+        infer::Sequence s = model.make_sequence();
+        model.add_media(s, image);
+        infer::BatchEntry e{&s, prompt.data(), prompt.size(), false};
+        e.extent = prompt.size();
+        infer::ExecContext ctx;
+        model.forward(ctx, &e, 1);
+        require(drafted(model, s, 9, 3).ids.size() == 3, "a drafter " + std::to_string(width) + " wide gave other than 3 drafts after an image");
+        require(device->image_ropes == 2, "the drafter's two layers rotated the image's pass " + std::to_string(device->image_ropes) + " times");
+    }
 }
 
 // A prompt in slices of 1, 3 and 16, and its decode, give the bytes of the prompt in one pass; two sequences in one pass give each one's bytes alone.
@@ -3180,6 +3226,7 @@ int main(int argc, char** argv) {
             routed_drafter();
             dspine_yarn();
             dspine_block();
+            dspine_image();
             slices(tiny());
             split_with_a_stage_of_states(tiny());
             split_continued(tiny([](gguf::GGUFModel& g) { set(g, "context_length", 512); }));

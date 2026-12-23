@@ -85,8 +85,8 @@ ROWS = [
     ("yarn-4", "generate", G + ["--yarn", "4"], by(norope=refuses("--yarn"), other=works(r"^rope:")), "base", False),
     ("yarn-original", "generate", G + ["--yarn", "4", "--yarn-original-ctx", "32"], by(norope=refuses("--yarn-original-ctx"), other=works(r"^rope:")), "yarn-4", False),
     ("yarn-original-alone", "generate", G + ["--yarn-original-ctx", "64"], refuses("--yarn-original-ctx"), "base", False),
-    ("layer-shares-one", "generate", G + ["--layer-shares", "1,3"], refuses("layer shares"), "base", True),
-    ("tensor-width-one", "generate", G + ["--tensor-width", "2"], refuses("--tensor-width"), "base", True),
+    ("layer-shares-one", "generate", G + ["--layer-shares", "1,3", "--device", "{one}"], refuses("layer shares"), "base", True),
+    ("tensor-width-one", "generate", G + ["--tensor-width", "2", "--device", "{one}"], refuses("--tensor-width"), "base", True),
     ("cpu-moe", "generate", G + ["--cpu-moe"], by(stateffn=refuses("--cpu-moe: the model's feed-forward parts read"), routed_cpu=refuses("--cpu-moe: the experts already run on the CPU"), routed=works(r"layer|expert"), other=refuses("--cpu-moe")), "base", False),
     ("n-cpu-moe-1", "generate", G + ["--n-cpu-moe", "1"], by(stateffn=refuses("--n-cpu-moe: the model's feed-forward parts read"), routed_cpu=refuses("--n-cpu-moe: the experts already run on the CPU"), routed=works(r"layer|expert"), other=refuses("--n-cpu-moe")), "base", False),
     ("n-cpu-moe-0", "generate", G + ["--n-cpu-moe", "0"], equal("base"), "base", False),
@@ -201,7 +201,7 @@ ROWS = [
     ("s-disk-max-age-alone", "serve", ["--disk-cache-max-age", "1h"], refuses("--disk-cache-max-age"), "s-base", True),
     ("s-disk-adopt-alone", "serve", ["--disk-cache-adopt", "exact"], refuses("--disk-cache-adopt"), "s-base", True),
     ("s-timing", "serve", ["--timing"], works(r"^timing"), "s-base", True),
-    ("s-passes", "serve", ["--passes", "2"], refuses("passes"), "s-base", True),
+    ("s-passes", "serve", ["--passes", "2", "--device", "{one}"], refuses("passes"), "s-base", True),
     ("s-overflow", "serve", ["--ctx-size", "32", "--context-overflow", "shift"], works(r"^long reply"), "s-ctx-size", True),
     ("s-template", "serve", ["--chat-template-file", "{template}"], works(r"^chat reply"), "s-base", True),
     ("s-drafter", "serve", ["--drafter", "lookup"], works(r"drafting\.sources"), "s-base", False),
@@ -278,6 +278,8 @@ def registry_names():
 NOTHING_NOTE = re.compile(r"note: --numerics relaxed changes nothing on ")
 # Printed only by a run whose host waited for lookup rows at all, which its timing decides.
 LOOKUP_WAIT = re.compile(r"card time: (prompt|reply): the host waited \d+\.\d ms for lookup rows$")
+# Printed when a split first has, or loses, a measured line for every stage, which the times of its passes decide.
+SLICES_PRICED = re.compile(r"server: prompt slices on a split are (priced by every stage's line|the cut without prices)$")
 
 
 def norm(text):
@@ -287,7 +289,7 @@ def norm(text):
     for line in text.splitlines():
         line = re.sub(r"(Loading tensor data: [0-9% ]*)+", "", line).strip()
         # A flag that changes nothing on a device says so once; cli checks that note (check_vulkan_notes), and the run is otherwise the base's.
-        if not line or line.startswith("queue:") or NOTHING_NOTE.match(line) or LOOKUP_WAIT.match(line):
+        if not line or line.startswith("queue:") or NOTHING_NOTE.match(line) or LOOKUP_WAIT.match(line) or SLICES_PRICED.match(line):
             continue
         if line.startswith("matrix-paths: "):
             record = json.loads(line[len("matrix-paths: "):])
@@ -346,8 +348,8 @@ def run_serve(model, args, files, name):
     """Start a server with `args`, read /v1/health and send a completion, a chat and a prompt longer than 32 tokens; the exit status (0 for a server that came up), its log with the replies and health's stable paths.
     A pool at the model's context and 8 MiB of host cache unless the row names them, so a device's free memory changes no comparison."""
     port = common.free_port()
-    argv = [common.exe_path(), "serve", model, "--no-auth", "--host", "127.0.0.1", "--port", str(port), "--device", device()] + [a.format(**files) for a in args]
-    argv += ([] if "--kv-tokens" in args else common.pool_args(model)) + ([] if "--host-cache-bytes" in args else ["--host-cache-bytes", "8m"])
+    argv = [common.exe_path(), "serve", model, "--no-auth", "--host", "127.0.0.1", "--port", str(port)] + [a.format(**files) for a in args]
+    argv += ([] if "--device" in args else ["--device", device()]) + ([] if "--kv-tokens" in args else common.pool_args(model)) + ([] if "--host-cache-bytes" in args else ["--host-cache-bytes", "8m"])
     log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
     lines = []
@@ -475,6 +477,8 @@ def planted():
         return run(5, reply="abc\ncard time: device %d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
     def waited(what):
         return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
+    def sliced(how):
+        return run(5, reply="abc\nserver: prompt slices on a split are the cut without prices" + how)
     same, asked = equal("base"), works(r"server\.threads=1$")
     cases = [
         ("counts that follow 5 and 4 CPUs", same, run(5), run(4), None),
@@ -496,6 +500,8 @@ def planted():
         ("another word beside a device's times", same, card(20.5), card(20.5, extra=" idle"), "WRONG"),
         ("a wait for lookup rows in one run alone", same, run(5), waited("lookup rows"), None),
         ("another wait in one run alone", same, run(5), waited("sums"), "WRONG"),
+        ("a split's slices priced in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are priced by every stage's line"), None),
+        ("another word on a split's slices in one run alone", same, sliced(""), sliced("\nserver: prompt slices on a split are capped"), "WRONG"),
     ]
     problems = []
     for what, outcome, base, other, expected in cases:
@@ -515,7 +521,8 @@ def run():
         fixtures = common.arch_fixtures(directory)
         missing = registry_names() - {arch for _, arch, _ in fixtures.values()}
         problems += ["the architecture %s has no fixture in common.arch_fixtures" % a for a in sorted(missing)]
-        files = {"template": os.path.join(directory, "template.jinja"), "ids": os.path.join(directory, "ids.txt"),
+        # "one" is the first device of the suite's list, for the rows of a flag refused only where there is one device.
+        files = {"one": device().split(",")[0], "template": os.path.join(directory, "template.jinja"), "ids": os.path.join(directory, "ids.txt"),
                  "prompt": os.path.join(directory, "prompt.txt"), "text": os.path.join(directory, "text.txt"), "disk": os.path.join(directory, "disk")}
         for key, content in (("template", TEMPLATE), ("ids", "97,98"), ("prompt", PROMPT), ("text", TEXT)):
             with open(files[key], "w", encoding="utf-8", newline="") as f:

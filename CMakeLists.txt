@@ -94,9 +94,13 @@ endif()
 
 # The shared GPU kernels (docs/src/backends-gpu.md), compiled by each GPU backend's own compiler.
 set(LLMX_GPU_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/gpu/kernels)
-# The headers every kernel source includes, the fragments of int16.gpu and f32.gpu among them, on which each module's build depends.
-set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${LLMX_GPU_KERNEL_DIR}/f32_attention_tile.h ${LLMX_GPU_KERNEL_DIR}/f32_expert_guess.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
-    ${LLMX_GPU_KERNEL_DIR}/int16_hc.h ${LLMX_GPU_KERNEL_DIR}/int16_moe_step.h ${LLMX_GPU_KERNEL_DIR}/int16_q4k_tiles.h)
+# The headers the kernel sources include, on which each module's build depends: the kernels' own by directory, and those shared with the host by name, which the dead-code component holds to the includes (docs/TESTS.md).
+file(GLOB LLMX_GPU_KERNEL_HEADERS CONFIGURE_DEPENDS "${LLMX_GPU_KERNEL_DIR}/*.h")
+set(LLMX_GPU_SHARED_HEADERS core/fp16.hpp core/tanh.hpp quant/fp4.hpp quant/iq_signs.hpp quant/types.hpp
+    quant/iq1.hpp quant/iq1_grid.inc quant/iq2_s.hpp quant/iq2_s_grid.inc quant/iq2_xs.hpp quant/iq2_xs_grid.inc
+    quant/iq2_xxs.hpp quant/iq2_xxs_grid.inc quant/iq3_s.hpp quant/iq3_s_grid.inc quant/iq3_xxs.hpp quant/iq3_xxs_grid.inc)
+list(TRANSFORM LLMX_GPU_SHARED_HEADERS PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/src/)
+list(APPEND LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_SHARED_HEADERS})
 include(cmake/embed_modules.cmake)
 # The memory the build may take, in GiB: the machine's, or a container's lower limit, which sets how many GPU targets compile at once (docs/BUILD.md, GPU architectures).
 cmake_host_system_information(RESULT LLMX_BUILD_MEMORY_MIB QUERY TOTAL_PHYSICAL_MEMORY)

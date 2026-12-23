@@ -47,6 +47,7 @@ public:
         uint64_t turns = 0;           // bit r: a row of request r is among them
         uint64_t all = 0;             // what the rows add together
         bool reply = false, ends = false;  // whether a row continues a reply, and whether one is its prompt's last
+        std::vector<uint32_t> asks;   // the request of each prompt that ends here and asks its layer's net (ExpertNet)
         size_t bytes() const { return rows.size() * sizeof(uint32_t); }
         // What gives a kernel entry j's row of `k` entries without a division, the high word of 2 j times it: exact while j k is below 2^31.
         static constexpr uint32_t by_row(size_t k) { return uint32_t((uint64_t(1) << 31) / k + 1); }
@@ -67,6 +68,7 @@ public:
             if (word != a.word || !a.rows.empty()) a.rows.resize(r.end, word);
             a.turns |= uint64_t(1) << r.turn, a.all += uint64_t(own) * pick;
             a.reply = a.reply || r.reply, a.ends = a.ends || r.ends;
+            if (ExpertNet::asks(r)) a.asks.push_back(r.turn);
             from = r.end;
         }
         return a;
@@ -82,6 +84,8 @@ public:
         };
         if (a.rows.empty()) count(a.word, rows);
         for (const uint32_t w : a.rows) count(w, 1);
+        for (const uint32_t turn : a.asks)
+            if (c.net) of[turn].asks = true, of[turn].answer = double(c.net->weight);
         c.tier->tell(c.tier_layer, a.turns, of);
     }
     static constexpr uint32_t kInFrame = 0x80000000u;  // a pull's entry word naming a frame of the host's tier, which the device reads in place (kernels/f32.gpu, kExpertInFrame)
@@ -603,6 +607,7 @@ public:
             } catch (const std::exception&) {
             }
         }
+        // The wave's entry words for its device; the pulls whose bytes host memory had as the wave took them.
         size_t publish(Paths& paths) {
             size_t host = 0;
             held.tier = s.tier;

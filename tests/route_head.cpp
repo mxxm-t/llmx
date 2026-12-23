@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -87,6 +88,192 @@ size_t tensor(const gguf::GGUFModel& f, const std::string& name) {
 void set_meta(gguf::GGUFModel& f, const std::string& key, const gguf::MetaValue& v) {
     for (auto& kv : f.kv)
         if (kv.first == key) kv.second = v;
+}
+
+// An end net's layers 1 to 5 for a model of 8 experts a layer, beside route heads or alone.
+infer::RouteHeadShape end_shape() {
+    infer::RouteHeadShape s = shape();
+    s.experts = 8;
+    return s;
+}
+gguf::MetaValue f32(float x) {
+    gguf::MetaValue v;
+    v.vtype = gguf::V_FLOAT32;
+    std::memcpy(&v.fb, &x, sizeof(x));
+    return v;
+}
+gguf::GGUFModel end_file() {
+    constexpr uint64_t E = 8, H = 16;
+    gguf::GGUFModel f;
+    gguf::MetaValue shares, turns;
+    shares.vtype = turns.vtype = gguf::V_ARRAY, shares.u = gguf::V_FLOAT32, turns.u = gguf::V_UINT32;
+    for (size_t i = 0; i < backend::ExpertNet::kShares; ++i) shares.arr.push_back(f32(float(i) / float(backend::ExpertNet::kShares - 1)));
+    turns.arr = {u32(5), u32(9)};
+    f.kv = {{"route_head.version", u32(2)}, {"route_head.routers", text("routers-of-the-model")}, {"route_head.experts", u32(E)}, {"route_head.end.version", u32(2)}, {"route_head.end.hidden", u32(H)},
+            {"route_head.end.half_life", u32(32)}, {"route_head.end.weight", f32(128.0f)}, {"route_head.end.state", u32(0)}, {"route_head.end.rows", text("prompt")}, {"route_head.end.shares", shares}, {"route_head.end.turn_tokens", turns}};
+    const auto add = [&](const std::string& name, uint32_t type, std::vector<uint64_t> ne) {
+        uint64_t n = 1;
+        for (uint64_t d : ne) n *= d;
+        std::vector<uint8_t> bytes(n * (type == quant::GGML_TYPE_F16 ? 2 : 4));
+        for (size_t i = 0; i < n; ++i) {
+            const float v = 0.125f + 0.0625f * float(i % 31);
+            const uint16_t h = f32_to_f16(v);
+            if (type == quant::GGML_TYPE_F16) std::memcpy(&bytes[i * 2], &h, 2);
+            else std::memcpy(&bytes[i * 4], &v, 4);
+        }
+        f.tensors.push_back({name, ne, type, 0});
+        f.add_tensor_data(bytes);
+    };
+    for (size_t l = 1; l < kLayers; ++l) {
+        const std::string p = "rh.end." + std::to_string(l) + ".";
+        add(p + "a", quant::GGML_TYPE_F16, {3 * E, H}), add(p + "c", quant::GGML_TYPE_F16, {H, E}), add(p + "v", quant::GGML_TYPE_F32, {7, H}), add(p + "b", quant::GGML_TYPE_F32, {7});
+        add(p + "bias", quant::GGML_TYPE_F32, {E}), add(p + "h0", quant::GGML_TYPE_F32, {H}), add(p + "rate", quant::GGML_TYPE_F32, {E});
+        add(p + "profile", quant::GGML_TYPE_F32, {E});
+    }
+    return f;
+}
+
+// A run's place in its prompt: in one pass, in slices, behind a reused prefix, and where a reply's turn begins.
+void place_checks() {
+    const std::vector<uint32_t> turns{5, 9};
+    const auto placed = [&](size_t prompt, bool ends, size_t at, size_t extent, uint32_t last) {
+        backend::RowRun r{10, extent, false, prompt, ends};
+        backend::ExpertNet::Held held;
+        infer::place_in_prompt(r, held, at, 10, extent, false, last, turns);
+        return std::make_pair(r.before, r.turn_ends);
+    };
+    using P = std::pair<size_t, bool>;
+    require(placed(0, true, 0, 0, 5) == P(0, true) && placed(0, true, 700, 0, 6) == P(0, false), "a prompt whole in its pass starts there, whatever its history");
+    require(placed(30, false, 0, 30, 5) == P(0, false) && placed(30, false, 10, 30, 1) == P(10, false) && placed(30, true, 20, 30, 9) == P(20, true), "a prompt's slices follow each other, and only its last token is a turn's");
+    require(placed(30, false, 100, 130, 1) == P(0, false) && placed(30, true, 120, 130, 9) == P(20, true), "a reused prefix is not among a prompt's rows");
+}
+
+// What joins a request's set of counts and what the net is asked, by the rows each stretch adds, whether the counts start there and the ask: over a history's requests, one that lost its row and one that resumes, in one pass and in slices.
+void held_checks() {
+    using Ask = backend::ExpertNet::Ask;
+    using Stretch = std::tuple<size_t, bool, Ask>;
+    using Got = std::vector<Stretch>;
+    // The rows from `at` to `extent`, or to `stop`, of a prompt of `prompt` rows that ends there, in passes of `slice` rows.
+    const auto runs = [](backend::ExpertNet::Held& held, size_t at, size_t prompt, size_t extent, size_t slice, size_t stop = 0, bool scored = false, uint32_t turn = 1) {
+        Got got;
+        for (size_t rows = 0; at < (stop ? stop : extent); at += rows) {
+            rows = std::min(slice, (stop ? stop : extent) - at);
+            backend::RowRun r{rows, extent, false, prompt, at + rows == extent};
+            r.turn = turn;
+            infer::place_in_prompt(r, held, at, rows, extent, scored, 0, {});
+            backend::ExpertNet::each({&r, 1}, [&](const backend::RowRun&, size_t, size_t n, bool starts, Ask ask) { got.push_back({n, starts, ask}); });
+        }
+        return got;
+    };
+    const auto is = [](const Got& got, const Got& want, const std::string& what) {
+        std::string s;
+        for (const auto& [n, starts, ask] : got) s += " " + std::to_string(n) + (starts ? " anew" : "") + ":" + std::to_string(size_t(ask));
+        require(got == want, what + " joins" + s);
+    };
+    backend::ExpertNet::Held held;
+    is(runs(held, 0, 128, 128, 128), {{64, true, Ask::half}, {64, false, Ask::weighed}}, "a new history's prompt");
+    held.start(true);
+    is(runs(held, 140, 20, 160, 64), {{10, false, Ask::half}, {10, false, Ask::weighed}}, "a later turn on its row");
+    // A fork ends on a whole block, so rows the set has run again: the turn's own 24 rows are judged, however its passes are cut.
+    held.start(true);
+    backend::ExpertNet::Held again = held;
+    is(runs(again, 128, 56, 184, 64), {{12, false, Ask::half}, {12, false, Ask::weighed}}, "a later turn that runs 32 rows again");
+    again = held;
+    is(runs(again, 128, 56, 184, 40), {{8, false, Ask::none}, {4, false, Ask::half}, {12, false, Ask::weighed}}, "a later turn that runs 32 rows again, in slices");
+    again = held;
+    is(runs(again, 128, 32, 160, 64), {{1, false, Ask::whole}}, "a prompt read again whole");
+    // The set begins at the row the request resumes from, its own lost, and the half is that of the rows left.
+    for (const size_t at : {size_t(32), size_t(64), size_t(96)}) {
+        const size_t left = 128 - at, half = left / 2;
+        again = {};
+        is(runs(again, at, 128, 128, 128), {{half, true, Ask::half}, {half, false, Ask::weighed}}, "a prompt resumed at " + std::to_string(at) + " on an empty set");
+        again = {};
+        is(runs(again, at, 128, 128, half + 8), {{half, true, Ask::half}, {8, false, Ask::none}, {half - 8, false, Ask::weighed}}, "a prompt resumed at " + std::to_string(at) + " on an empty set, in slices");
+    }
+    again = {};
+    is(runs(again, 127, 128, 128, 128), {{1, true, Ask::whole}}, "a prompt resumed at its last row on an empty set");
+    // Resumed on its own row, the rows before the pause still count.
+    again = {};
+    is(runs(again, 0, 128, 128, 128, 96), {{64, true, Ask::half}, {32, false, Ask::none}}, "the rows before a pause");
+    backend::ExpertNet::Held copied = again;
+    is(runs(again, 96, 128, 128, 128), {{32, false, Ask::weighed}}, "the rows after a pause");
+    copied.start(true);
+    is(runs(copied, 96, 128, 128, 128), {{16, false, Ask::half}, {16, false, Ask::weighed}}, "a prompt that goes on as a request of its own");
+    // A paused reply's history read again from a boundary as one prompt: of its rows only those the set has not run join, however its passes are cut, and the request keeps the one answer it has.
+    again = {};
+    runs(again, 0, 128, 128, 128), copied = again;
+    is(runs(copied, 64, 76, 140, 128), {{12, false, Ask::none}}, "a reply read again from row 64");
+    is(runs(again, 64, 76, 140, 40), {{12, false, Ask::none}}, "a reply read again from row 64, in slices");
+    is(runs(again, 0, 150, 150, 64), {{64, true, Ask::none}, {64, false, Ask::none}, {22, false, Ask::none}}, "a reply read again from its history's start");
+    again.start(true);
+    is(runs(again, 160, 20, 180, 64), {{10, false, Ask::half}, {10, false, Ask::weighed}}, "the next request of a history that was read again");
+    // A prompt paused before its end has no answer yet and is asked once, at its end.
+    again = {};
+    runs(again, 0, 128, 128, 128, 96);
+    is(runs(again, 0, 128, 128, 128), {{64, true, Ask::half}, {64, false, Ask::weighed}}, "a prompt read again before it ended");
+    // A request without a row joins nothing, nor does a text whose every row is scored, and the next prompt starts the set anew.
+    held.start(true);
+    is(runs(held, 160, 20, 180, 64, 0, true), {}, "a scored text");
+    is(runs(held, 180, 20, 200, 64), {{10, true, Ask::half}, {10, false, Ask::weighed}}, "a prompt behind a scored text");
+    held.start(true);
+    is(runs(held, 200, 20, 220, 64, 0, false, 0), {}, "a request on the shared row");
+    is(runs(held, 220, 20, 240, 64), {{10, true, Ask::half}, {10, false, Ask::weighed}}, "a prompt behind one without a row");
+    held.start(false);
+    is(runs(held, 0, 20, 20, 64), {{10, true, Ask::half}, {10, false, Ask::weighed}}, "a new history on the same row");
+}
+
+void end_checks() {
+    {
+        // As a file on disk gives it, whose floats are read from their bytes.
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / ("llmx-end-net-" + std::to_string(std::random_device{}()) + ".gguf");
+        gguf::write_gguf(end_file(), path.u8string());
+        std::shared_ptr<const infer::RouteHeadFile> head = infer::read_route_head(path.u8string(), end_shape(), true, 1);
+        const infer::RouteHeadEnd& e = head->end;
+        require(e.weight == 128.0f && e.shares[7] == 0.5f && e.shares.back() == 1.0f && e.turns == std::vector<uint32_t>{5, 9} && e.layers[4].profile[0] == 0.125f, "an end net's file is read as it was written");
+        head.reset();
+        std::filesystem::remove(path);
+    }
+    {
+        const gguf::GGUFModel f = end_file();
+        infer::RouteHeadFile head;
+        const std::string why = infer::route_head_refusal(f, end_shape(), true, 1, head);
+        require(why.empty(), "a file of an end net alone is refused: " + why);
+        require(head.layers.empty() && head.end.layers.size() == 5 && head.end.layers[4].layer == 5 && head.end.hidden == 16 && head.end.weight == 128.0f, "an end net's layers and sizes are read");
+        require(head.end.shares.size() == backend::ExpertNet::kShares && head.end.shares[7] == 0.5f && head.end.turns == std::vector<uint32_t>{5, 9}, "an end net's shares and turn tokens are read");
+        const std::vector<uint8_t> packed = head.end.pack(head.end.layers[0], 8);
+        const size_t floats = (3 * 8 + 16 + 7 + 7 * 16 + 15 + 3) / 4 * 4 * 4, profile = (2 * 8 + 16 + 7 + 7 * 16) * 4;
+        require(packed.size() == floats + 2 * 4 * 8 * 16 && std::memcmp(packed.data(), f.tensor_data(tensor(f, "rh.end.1.rate")), 8 * 4) == 0 &&
+                std::memcmp(packed.data() + profile, f.tensor_data(tensor(f, "rh.end.1.profile")), 8 * 4) == 0 && std::memcmp(packed.data() + profile + 8 * 4, head.end.shares.data(), 15 * 4) == 0 &&
+                std::memcmp(packed.data() + floats, f.tensor_data(tensor(f, "rh.end.1.a")), 2 * 3 * 8 * 16) == 0 &&
+                std::memcmp(packed.data() + floats + 2 * 3 * 8 * 16, f.tensor_data(tensor(f, "rh.end.1.c")), 2 * 8 * 16) == 0, "an end net's layer is packed as the kernel reads it");
+    }
+    const auto bad = [](const std::string& says, const std::function<void(gguf::GGUFModel&)>& edit) {
+        gguf::GGUFModel f = end_file();
+        edit(f);
+        infer::RouteHeadFile head;
+        const std::string why = infer::route_head_refusal(f, end_shape(), true, 1, head);
+        require(why.find(says) != std::string::npos, "an end net's refusal says '" + why + "', not " + says);
+    };
+    bad("not of version 2", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.version", u32(1)); });
+    bad("halves every 16 rows", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.half_life", u32(16)); });
+    bad("sums over the layers", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.state", u32(1)); });
+    bad("the rows a prompt runs", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.rows", text("chat")); });
+    bad("a size no device takes", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.hidden", u32(24)); });
+    bad("gives no hidden", [](gguf::GGUFModel& f) { f.kv.erase(f.kv.begin() + 4); });
+    bad("weight", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.weight", f32(0.0f)); });
+    bad("weight", [](gguf::GGUFModel& f) { set_meta(f, "route_head.end.weight", f32(257.0f)); });
+    bad("does not give 15 shares", [](gguf::GGUFModel& f) { for (auto& [k, v] : f.kv) if (k == "route_head.end.shares") v.arr.pop_back(); });
+    bad("do not rise from 0 to 1", [](gguf::GGUFModel& f) { for (auto& [k, v] : f.kv) if (k == "route_head.end.shares") v.arr[3] = v.arr[2]; });
+    bad("a reply's turn begins", [](gguf::GGUFModel& f) { f.kv.pop_back(); });
+    bad("profile holds no picks", [](gguf::GGUFModel& f) { std::memset(const_cast<uint8_t*>(f.tensor_data(tensor(f, "rh.end.3.profile"))), 0, 8 * 4); });
+    bad("rate is not above 0", [](gguf::GGUFModel& f) { std::memset(const_cast<uint8_t*>(f.tensor_data(tensor(f, "rh.end.2.rate"))), 0, 4); });
+    bad("lacks layer 5", [](gguf::GGUFModel& f) {
+        for (int i = 0; i < 8; ++i) f.tensors.pop_back();
+    });
+    bad("routes nothing", [](gguf::GGUFModel& f) {
+        for (gguf::TensorInfo& t : f.tensors)
+            if (t.name.compare(0, 9, "rh.end.1.") == 0) t.name = "rh.end.0." + t.name.substr(9);
+    });
 }
 
 // The refusal of a file `edit` makes of head_file(), which must name `says`.
@@ -264,6 +451,9 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--device") device = argv[2];
         else if (argc != 1) throw std::runtime_error("usage: route-head-test [--device cpu|vulkan:N|rocm:N|cuda:N]");
         file_checks();
+        end_checks();
+        place_checks();
+    held_checks();
         router_widths();
         if (device_absent(device)) return 77;
         backend::BackendPtr b = backend::make_backend(device);

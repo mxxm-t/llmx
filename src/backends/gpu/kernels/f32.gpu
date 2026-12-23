@@ -1243,13 +1243,14 @@ extern "C" __global__ void llmx_layer_norm_rows(float* dst, const float* src, co
     for (int i = threadIdx.x; i < n; i += kThreads) y[i] = fmaf((x[i] - mean) * inv, w[i], b[i]);
 }
 
+// gelu through erfc, since 1 + erf cancels for negative x.
+__device__ __forceinline__ float gelu_erf(float x) { return 0.5f * x * erfcf(-x * 0.70710678f); }
 // dst[i] = gelu(src[i]) in F32: with `erf_form` x times the normal CDF through erf, else its tanh approximation; dst may be src.
 extern "C" __global__ void llmx_gelu(float* dst, const float* src, unsigned long long n, int erf_form) {
     const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
     if (i >= n) return;
     const float x = src[i];
-    // The erf form through erfc, since 1 + erf cancels for negative x.
-    dst[i] = erf_form ? 0.5f * x * erfcf(-x * 0.70710678f) : 0.5f * x * (1.0f + gpu_tanhf(0.79788456f * fmaf(0.044715f * x, x * x, x)));
+    dst[i] = erf_form ? gelu_erf(x) : 0.5f * x * (1.0f + gpu_tanhf(0.79788456f * fmaf(0.044715f * x, x * x, x)));
 }
 
 // A block a row of `width` floats: dst[row * width + j] += bias[j], or with a scale (dst[row * width + j] + bias[j]) * scale[j].
@@ -10545,6 +10546,8 @@ extern "C" __global__ void llmx_expert_mark(const unsigned* ids, unsigned* state
     if (hits) atomicAdd(state + counts, hits);
 }
 
+#include "backends/gpu/kernels/f32_expert_expect.h"
+
 // The least key of a block's 64 lanes, and of equal keys the least slot, in lane 0's words.
 __device__ __forceinline__ void expert_first(unsigned long long* best_key, unsigned* best_slot, unsigned t, unsigned long long k, unsigned s) {
     best_key[t] = k;
@@ -10843,7 +10846,7 @@ extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out,
     if (t == 0 && left_s) atomic_store_relaxed_system(unplaced, left_s);
     if (!view) return;
     const unsigned clock = state[0];
-    // What the step added to the picks of view slot v's expert, 0 for one it did not pick, a free slot or another layer's expert (ExpertLend::stays), which this layer's map does not have there.
+    // What the step's picks and an end net's answer add to view slot v's expert, 0 for one neither named, a free slot or another layer's expert (ExpertLend::stays), which this layer's map does not have there.
     const auto added = [&](unsigned v) {
         const unsigned u = state[list + v], o = state[owner + u];
         return o && state[o & 0xffffu] == u + 1 ? state[flags + (o & 0xffffu) - 1] >> kExpertAdds : 0u;

@@ -2,6 +2,7 @@
 // VulkanBackend's fused routed step (Backend::moe_step): a decode pass's router, routing, experts and shared expert in four dispatches where the unfused step takes eleven or more; vulkan_backend.cpp includes it after the class.
 #include <algorithm>
 #include <vector>
+#include "backends/gpu/kernels/shapes.h"
 #include "backends/vulkan/vulkan_buffer.hpp"
 #include "backends/vulkan/vulkan_kernels.hpp"
 #include "quant/quant.hpp"
@@ -168,6 +169,25 @@ inline void VulkanBackend::expert_lend(const ExpertSlots& c, const ExpertLend& d
     dispatch(K_EXPERT_LEND, {bind(CSlice(c.state.buffer, c.state.offset - c.pool_from()))}, pc, sizeof(pc), 1, 1, 0, {c.pool_from() + c.words()});
 }
 
+// A prompt's picks at the layer join its counts, and as it ends the net's answer joins the adds the step's last waves rank by and the counts of its request's answers, as the GPU core's ask_net has it.
+inline void VulkanBackend::ask_net(const ExpertSlots& c, Slice ids, size_t k, RowRuns runs) {
+    const ExpertNet& n = *c.net;
+    const size_t words = ExpertNet::seen_words(c.n_expert), all = ExpertNet::words(c.n_expert, n.hidden);
+    const bool heard = c.picks.buffer != nullptr;
+    ExpertNet::each(runs, [&](const RowRun& r, size_t from, size_t rows, bool starts, ExpertNet::Ask ask) {
+        const uint32_t set = u32(r.turn * words);
+        const uint32_t sc[6] = {u32(c.n_expert), u32(rows), u32(k), starts ? 1u : 0u, u32(from * k), set};
+        dispatch(K_EXPERT_SEEN, {bind(ids), bind(n.seen)}, sc, sizeof(sc), 1, 1, 0, {0, set + words});
+        if (ask == ExpertNet::Ask::none) return;
+        const bool half = ask == ExpertNet::Ask::half;
+        struct { uint32_t n_expert, hidden, k, flags, picks, answers, whole, last, set, heard; float one; uint32_t ask, work, most; } ec{u32(c.n_expert), u32(n.hidden), u32(k), u32(c.flags_at()), u32(c.picks_at()), u32(ExpertSlots::answers_at(c.n_expert) + r.turn * c.n_expert), u32(ExpertSlots::whole_at(c.n_expert) + r.turn), u32((from + rows - 1) * k), set, heard ? 1u : 0u, n.weight * float(ExpertTier::kPick), uint32_t(ask), u32(ExpertNet::work_at(c.n_expert)), gpu_shape::kExpectMost};
+        dispatch(K_EXPERT_HIDDEN, {bind(n.net), bind(n.seen), bind(ids)}, &ec, sizeof(ec), groups(n.hidden * ExpertNet::kSumLanes, 256), 1, 0, {0, all, 0});
+        dispatch(K_EXPERT_ANSWER, {bind(n.net), bind(n.seen)}, &ec, sizeof(ec), groups(c.n_expert * ExpertNet::kAnswerLanes, 256), 1, 0, {0, all});
+        dispatch(K_EXPERT_EXPECT, {bind(n.net), bind(n.seen), bind(c.state), heard ? bind(c.picks) : bind(ids)}, &ec, sizeof(ec), 1, 1, 0, {0, half ? set + words : 0, half ? 0 : c.words(), heard && !half ? ExpertSlots::turn_words(c.n_expert) : 0});
+        if (c.counts && !half) c.counts->asked.fetch_add(1, std::memory_order_relaxed), c.counts->judged.fetch_add(ask == ExpertNet::Ask::weighed, std::memory_order_relaxed);
+    });
+}
+
 // A cached step (ExpertSlots): route as the step without the cache would, mark the picks, then rounds of waves and products in ExpertRing::run's order.
 // Each round's down products stay parts in moe_out_ until one combine in j order, then the shared expert joins y as the base's ops add it.
 inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
@@ -204,12 +224,20 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const uint32_t mc[11] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl, adds.word, alike ? 0 : ExpertRing::Adds::by_row(m.k), uint32_t(adds.turns), uint32_t(adds.turns >> 32), u32(c.picks_at()), heard};
     // A step whose host hears no picks binds the ids in the table's place, which it does not write, and one whose rows add alike in that of their words, which it does not read.
     dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids), alike ? bind(m.ids) : args(adds.rows.data(), adds.bytes())}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? ExpertSlots::turn_words(n_expert) : 0});
+    // The net's launches follow the first wave where another ranks by them, so that they run while its pulls wait for the host.
+    bool asks = c.net != nullptr;
+    const auto count_net = [&] {
+        if (asks) ask_net(c, m.ids, m.k, runs);
+        asks = false;
+    };
+    if (waves_left < 2) count_net();
     const auto wave = [&](bool land) {
         const uint64_t seq = ring.next();
         const size_t base = c.pool_from();
         const uint32_t wc[14] = {ne, sl, hw, uint32_t(seq), u32(base + c.list_at()), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + fl), u32(ring.half_at(seq)), c.tag, src.leaves, u32(base), u32(ExpertSlots::layer_words(n_expert))};
         dispatch(K_EXPERT_WAVE, {bind(CSlice(c.state.buffer, c.state.offset - base)), xchg}, wc, sizeof(wc), 1, 1, 0, {base + c.words(), xwords});
         ring.request(submit(), seq, src, --waves_left == 0, land);
+        count_net();
         return seq;
     };
     const auto pull = [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); };

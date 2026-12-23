@@ -5225,6 +5225,27 @@ Calculated from the files' headers, what direct reads of all of a model's expert
 With blocks of 4 KiB, as ext4, XFS and NTFS have them, the same sum is under 0.1% for DeepSeek-V4.1-Flash and about 0.4% for the smallest matrix.
 How to set the records is in [MoE offload](EXPERT-OFFLOAD.md#experts-read-from-the-disk).
 
+## The end net's ask in three launches on one MI50 (2026-12-22, diskless39/on-need)
+
+The net ran as one block of 256 lanes a layer ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net). Each hidden value's row of 3 x 384 weights was read by one or two lanes, two or four weights a load, on one compute unit.
+Now `llmx_expert_hidden` and `llmx_expert_answer` spread the two products over blocks, with 16-byte loads and several lanes a row, and `llmx_expert_expect` does what was asked in a third launch of one block.
+
+Measured on one MI50 at 384 experts and 6 picks, p50 of 60 queues of 40 layers, us a layer; the nets are two trained for DeepSeek-V4.1-Flash, the picks those of a recorded prompt of 708 rows. An empty launch takes 1.9 to 3.3 us.
+
+| lanes a hidden value, an expert | 128 hidden: whole | weighed | 256 hidden: whole | weighed |
+|---|---|---|---|---|
+| one block, before | 99.2 | 113.7 | 218.1 | 232.7 |
+| 8, 2 | 28.0 | 43.0 | 32.5 | 47.7 |
+| 8, 4 | 26.3 | 41.6 | 30.0 | 45.1 |
+| 16, 4 | 22.3 | 37.1 | 25.7 | 41.3 |
+| **16, 8** | 21.8 | 36.9 | 24.5 | 39.1 |
+| 32, 8 | 20.4 | 35.5 | 24.9 | 37.9 |
+
+- 16 and 8 lanes are built: 32 for a hidden value save at most 1.4 us and take twice the blocks, each of which reads the counts again, so a card of fewer compute units would pay for them.
+- At 16 and 8, `llmx_expert_hidden` takes 8.9 and 9.0 us, `llmx_expert_answer` 7.6 and 10.6, and the third launch 6.1 and 8.2 where the answer is taken whole.
+- Against double precision both forms err by at most 0.058% (128 hidden) and 0.059% (256) of an answer, or of one pick where it is less, over 20 prompts of 2 to 708 rows. The three launches differ from the one block in 0.24% and 0.37% of 614400 answers, each by 1/1024 of a pick, and a layer's order of all experts changes in 39 and 63 of 1600 asks. The first 48, 96 and 192 experts by answer are the same in every ask.
+- Which experts stay changes no token, only what is read.
+
 ## Host copies behind work (2026-12-23, fix/rocm-copy-event-thread)
 
 Issue 1777: while a host copy waits behind a stream's work, HIP's event thread spins on gfx906 under Linux, since the runtime submits an engine copy only once the work before it ended (docs/src/backends-gpu.md, Copies behind work).

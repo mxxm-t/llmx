@@ -1,0 +1,46 @@
+#version 450
+// A prompt's rows join its picks at one layer for the layer's end net (backend.hpp ExpertNet::seen, kernels/f32_expert_expect.h llmx_expert_seen, whose sums these are to the bit).
+layout(local_size_x = 256) in;
+// `rows` rows of k entries from ids[at], `first` where the prompt starts with them; its words lie from seen[set] on.
+layout(push_constant) uniform P { uint n_expert; uint rows; uint k; uint first; uint at; uint set; } p;
+layout(set = 0, binding = 0) readonly buffer I { uint ids[]; };
+// Coherent, since one lane writes a word plainly and others add to it past a barrier.
+layout(set = 0, binding = 1) coherent buffer S { uint seen[]; };
+#include "expert_seen.glsl"
+// 2^20 halved every 32 rows, in whole numbers.
+const uint kHalf[32] = uint[32](1048576u, 1026107u, 1004120u, 982604u, 961548u, 940944u, 920782u, 901051u, 881744u, 862850u, 844361u, 826268u, 808563u, 791237u, 774282u, 757691u,
+                                741455u, 725567u, 710020u, 694806u, 679917u, 665348u, 651091u, 637140u, 623487u, 610127u, 597053u, 584260u, 571740u, 559489u, 547500u, 535768u);
+shared uint tail_s;
+uint weight(uint age) { return age / 32u > 20u ? 0u : kHalf[age % 32u] >> (age / 32u); }
+uint faded(uint v, uint rows) {
+    if (rows / 32u > 31u) return 0u;
+    uint high, low;
+    umulExtended(v, kHalf[rows % 32u], high, low);
+    return (high << 12 | low >> 20) >> (rows / 32u);
+}
+void main() {
+    const uint t = gl_LocalInvocationID.x, all = p.set + kSeenHead, tail = all + p.n_expert;
+    if (t == 0u) tail_s = 0u;
+    for (uint e = t; e < p.n_expert; e += 256u) {
+        seen[all + e] = p.first != 0u ? 0u : seen[all + e];
+        seen[tail + e] = p.first != 0u ? 0u : faded(seen[tail + e], p.rows);
+    }
+    memoryBarrierBuffer();
+    memoryBarrierShared();
+    barrier();
+    uint sum = 0u;
+    for (uint r = t; r < p.rows; r += 256u) sum += weight(p.rows - 1u - r);
+    if (sum != 0u) atomicAdd(tail_s, sum);
+    for (uint j = t; j < p.rows * p.k; j += 256u) {
+        const uint e = ids[p.at + j], w = weight(p.rows - 1u - j / p.k);
+        if (e >= p.n_expert) continue;
+        atomicAdd(seen[all + e], 1u);
+        if (w != 0u) atomicAdd(seen[tail + e], w);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (t == 0u) {
+        seen[p.set + kSeenRows] = (p.first != 0u ? 0u : seen[p.set + kSeenRows]) + p.rows;
+        seen[p.set + kSeenTail] = (p.first != 0u ? 0u : faded(seen[p.set + kSeenTail], p.rows)) + tail_s;
+    }
+}

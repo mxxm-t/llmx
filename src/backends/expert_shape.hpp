@@ -16,8 +16,9 @@ struct ExpertNeed {
         uint32_t turn, weight;
     };
     std::vector<uint32_t> words;
-    std::vector<Open> open;  // the requests with rows recorded and not yet heard
-    static constexpr size_t most(size_t n_expert) { return n_expert + 1 + 2 * (1 + kExpertTurns); }
+    std::vector<Open> open;  // the rows of counts (ExpertSlots::turn_words) of the requests with rows or answers recorded and not yet heard
+    static constexpr size_t kMostOpen = 2 * (1 + kExpertTurns);
+    static constexpr size_t most(size_t n_expert) { return n_expert + 1 + 2 * kMostOpen; }
     bool empty() const { return words.empty(); }
 };
 

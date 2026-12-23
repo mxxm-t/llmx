@@ -5378,12 +5378,20 @@ public:
         uint32_t* const xchg = slots.xchg;
         const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
         launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl, u32(c.picks_at()), expert_adds(c, adds, m.k)));
+        // The net's launches follow the first wave where another ranks by them, so that they run while its pulls wait for the host.
+        bool asks = c.net != nullptr;
+        const auto count_net = [&] {
+            if (asks) ask_net(c, ids, state, m.k, runs);
+            asks = false;
+        };
+        if (waves_left < 2) count_net();
         const auto wave = [&](bool land) {
             const uint64_t seq = ring.next();
             launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertWave, 1, 1,
                            Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, c.tag, u32(src.leaves), u32(ExpertSlots::layer_words(n_expert))), 1, 64);
             const Ticket waved = submit();
             ring.request(waved, seq, src, --waves_left == 0, land);
+            count_net();
             // The guess follows the first wave on the stream and the reader's call for it, so it holds up neither the wave nor its pulls.
             if (guess) foretell(ring, c, m.residual, m.pass, nin, rows, m.k);
             guess = false;
@@ -5425,6 +5433,39 @@ public:
         combine_parts(y, nin, rows, in_slots);
         moe_shared(m, h, y, nin, rows, runs, dtype);
     }
+    // A prompt's picks at the layer join its counts, the net answers at its half to be judged, and as it ends the net's answer joins the adds the step's last waves rank by and the counts of its request's answers.
+    struct ExpertExpect {
+        const float* net;
+        const unsigned* ids;
+        unsigned *seen, *state, *table;
+        float* work;
+        unsigned n_expert, hidden, k, flags, picks, answers, whole;
+        float one;
+        unsigned ask;
+    };
+    static_assert(offsetof(ExpertExpect, n_expert) == 6 * sizeof(void*) && sizeof(ExpertExpect) == 88, "ExpertExpect mirrors the kernel's argument");
+    static_assert(ExpertNet::kMostExperts == gpu_shape::kExpectExperts && ExpertNet::kMostHidden == gpu_shape::kExpectHidden && ExpertNet::kShares == gpu_shape::kExpectShares && ExpertNet::kSumLanes == gpu_shape::kExpectSumLanes && ExpertNet::kAnswerLanes == gpu_shape::kExpectAnswerLanes, "the file's bounds and the launches' lanes are the kernels'");
+    static_assert(2 * ExpertNet::kSets * gpu_shape::kExpectMost <= 1u << 28, "the answers of every set fit a flag word's adds");
+    static_assert(unsigned(ExpertNet::Ask::half) == 1 && unsigned(ExpertNet::Ask::whole) == 2 && unsigned(ExpertNet::Ask::weighed) == 3, "the kernel's kAsk");
+    void ask_net(const ExpertSlots& c, const unsigned* ids, unsigned* state, size_t k, RowRuns runs) {
+        const ExpertNet& n = *c.net;
+        const size_t words = ExpertNet::seen_words(c.n_expert), left = ExpertNet::work_words(c.n_expert, n.hidden);
+        float* const work = (float*)f32(n.seen) + ExpertNet::work_at(c.n_expert);
+        const unsigned sums = u32((n.hidden * ExpertNet::kSumLanes + kThreads - 1) / kThreads), answers = u32((c.n_expert * ExpertNet::kAnswerLanes + kThreads - 1) / kThreads);
+        ExpertNet::each(runs, [&](const RowRun& r, size_t from, size_t rows, bool starts, ExpertNet::Ask ask) {
+            unsigned* const seen = (unsigned*)f32(n.seen) + r.turn * words;
+            launch_writing({{seen, words}}, kExpertSeen, 1, 1, Args(ids + from * k, seen, u32(c.n_expert), u32(rows), u32(k), u32(starts)));
+            if (ask == ExpertNet::Ask::none) return;
+            const ExpertExpect e{f32(n.net), ids + (from + rows - 1) * k, seen, state, picks_table(c), work, u32(c.n_expert), u32(n.hidden), u32(k), u32(c.flags_at()), u32(c.picks_at()),
+                                 u32(ExpertSlots::answers_at(c.n_expert) + r.turn * c.n_expert), u32(ExpertSlots::whole_at(c.n_expert) + r.turn), n.weight * float(ExpertTier::kPick), unsigned(ask)};
+            launch_writing({{work, left}}, kExpertHidden, sums, 1, Args(e));
+            launch_writing({{work, left}}, kExpertAnswer, answers, 1, Args(e));
+            if (ask == ExpertNet::Ask::half) return launch_writing({{seen, words}}, kExpertExpect, 1, 1, Args(e));
+            launch_writing({{state, c.words()}}, kExpertExpect, 1, 1, Args(e));
+            if (c.counts) c.counts->asked.fetch_add(1, std::memory_order_relaxed), c.counts->judged.fetch_add(ask == ExpertNet::Ask::weighed, std::memory_order_relaxed);
+        });
+    }
+    bool asks_net() const override { return true; }
     // One row's picks pulled into slots in one round, each entry's slot for the fused kernels behind it.
     const unsigned* pull_slots(const MoeStep& m, size_t nin, RowRuns runs) {
         ring_step(m, nin, 1, runs, [](ExpertRing& ring, const ExpertRing::Plan& planned, auto&& wave, auto&& pull, auto&& round) { ring.run(planned, wave, pull, round, [] {}); });
@@ -5537,10 +5578,17 @@ public:
         }
         return hit;
     }
+    // Whether a step of these runs asks the end net at all, at a prompt's half or its end.
+    static bool net_asked(RowRuns runs) {
+        bool any = false;
+        ExpertNet::each(runs, [&](const RowRun&, size_t, size_t, bool, ExpertNet::Ask ask) { any = any || ask != ExpertNet::Ask::none; });
+        return any;
+    }
     // The expert_slots row where a cache's step takes the lookup and the fused kernels: it states kSlotsCover where it expects every row's picks in slots kLookCover of the time (ExpertSlots::cover), since one that does not runs twice.
     // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots, and so does a held step, whose waves keep and close its layer in the host's tier.
-    Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, Dtype dtype) const {
-        if (!fused.id || m.held != HeldStep::none) return {};
+    Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+        // A prompt of one row that asks the net takes the ring's step, whose waves rank by the answer; the fused kernels take no other prompt's rows.
+        if (!fused.id || m.held != HeldStep::none || (m.slots->net && net_asked(runs))) return {};
         const uint32_t flags = (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0) | (std::pow(m.slots->cover, (double)rows * (double)m.k) >= gpu_plan::kLookCover ? gpu_plan::kSlotsCover : 0);
         const Ruled look = ask(gpu_plan::Op::expert_slots, kSlotRows, {{(int)m.gate.weight.type, kAnyT, kAnyT}, rows, nin, m.gate.rows, m.k, flags});
         const bool fits = look.pick == gpu_plan::Pick::expert_look && (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
@@ -5560,7 +5608,7 @@ public:
         const Ruled fused = fused_row(m, h, nin, rows, runs, dtype);
         const bool again = cached && m.again;
         if (again && !fused.id) return again_step(m, h, y, nin, rows, runs, dtype);
-        const Ruled look = cached && !again ? lookup_step(m, fused, nin, rows, dtype) : Ruled{};
+        const Ruled look = cached && !again ? lookup_step(m, fused, nin, rows, runs, dtype) : Ruled{};
         const ExpertRing::Adds adds = look.id ? ExpertRing::adds_of(rows, runs) : ExpertRing::Adds{};
         // Without the lookup one row whose picks fit the slots pulls what it misses and then takes the fused kernels too.
         const bool pulls = cached && !again && !look.id && fused.id && rows == 1 && m.held == HeldStep::none && ExpertRing::of(ring_, *this, *m.slots, Api::prefix).one_round(m.k, *m.slots);

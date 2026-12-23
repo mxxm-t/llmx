@@ -1011,7 +1011,8 @@ How homes are chosen, fitted and reported is in [MOE-OFFLOAD](MOE-OFFLOAD.md) (E
 The load refuses a file trained on other routers, one whose widths, experts, layers or weights do not fit the model, and `--tensor-width` above 1.
 It needs an expert tier: `--n-cpu-moe` or `--cpu-moe`, without `--expert-cache 0` or `--moe-stream-from`.
 It changes no placement: where the experts take no device slots by default the load refuses it and says why, and `--expert-cache` asks for the slots.
-The file and the head's computation are in [MOE-OFFLOAD](MOE-OFFLOAD.md) (The route head).
+The file may also hold an end net, or that alone, which says as a prompt ends which experts its reply will pick, so those stay in memory; it never changes a run's ids.
+The file and what it computes are in [MOE-OFFLOAD](MOE-OFFLOAD.md) (The route head and The end net).
 
 ## KV cache types (`--cache-type-k`, `--cache-type-v`)
 

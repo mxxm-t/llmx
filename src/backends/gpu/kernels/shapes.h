@@ -74,6 +74,12 @@ constexpr unsigned kSeenSlots = 24;
 static_assert(kSeenSlots == LLMX_SEEN_COUNT, "kernels/port.h spells out the slots");
 #endif
 
+// The most experts and hidden sums of the net asked as a prompt ends, and the shares of its answer a prompt chooses from (kernels/f32_expert_expect.h).
+constexpr unsigned kExpectExperts = 1024, kExpectHidden = 256, kExpectShares = 15;
+// The lanes that share a hidden value's row and an expert's row of the net: the blocks of a launch follow from them.
+constexpr unsigned kExpectSumLanes = 16, kExpectAnswerLanes = 8;
+// The most an answer adds to an expert's count: a flag word sums the step's adds in 28 bits, and this leaves half of them to the picks where every set's prompt ends in one step.
+constexpr unsigned kExpectMost = 1u << 21;
 // The guess of a coming layer's experts (kernels/f32_expert_guess.h): the most rows, streams and experts of a launch, the ids of a record, the experts a wave holds and the bytes of its scratch.
 constexpr unsigned kGuessRows = 8, kGuessStreams = 4, kGuessExperts = 512, kGuessIds = 8, kGuessHeld = 12, kGuessParts = 256;
 // The record's 64-bit words: 8 of the step, then each row's own first experts where it has several (ExpertRecord).

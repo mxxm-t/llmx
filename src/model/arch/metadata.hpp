@@ -35,20 +35,20 @@ inline int integer(const gguf::GGUFModel& m, const std::string& k, int fallback 
     return int(n);
 }
 
+// The value of an F32 or F64 under key `k`, of which a metadata value holds an F32's bits.
+inline double number(const gguf::MetaValue& v, const std::string& k) {
+    if (v.vtype == gguf::V_FLOAT64) return v.f64;
+    if (v.vtype != gguf::V_FLOAT32) throw std::runtime_error("inference: invalid floating-point type " + k);
+    float value;
+    std::memcpy(&value, &v.fb, sizeof(value));
+    return value;
+}
+
 // A finite positive F32 or F64 that is a nonzero F32; an absent key takes `fallback`.
 inline double real(const gguf::GGUFModel& m, const std::string& k, float fallback) {
     const auto* v = m.find(k);
     if (!v) return fallback;
-    double n;
-    if (v->vtype == gguf::V_FLOAT32) {
-        float value;
-        std::memcpy(&value, &v->fb, sizeof(value));
-        n = value;
-    } else if (v->vtype == gguf::V_FLOAT64) {
-        n = v->f64;
-    } else {
-        throw std::runtime_error("inference: invalid floating-point type " + k);
-    }
+    const double n = number(*v, k);
     if (!std::isfinite(n) || n <= 0 || n > std::numeric_limits<float>::max())
         throw std::runtime_error("inference: invalid positive float " + k);
     const float value = float(n);
@@ -144,16 +144,7 @@ inline std::vector<double> reals(const gguf::GGUFModel& m, const std::string& k)
     if (v->vtype != gguf::V_ARRAY) throw std::runtime_error("inference: invalid array type " + k);
     std::vector<double> out;
     for (const gguf::MetaValue& e : v->arr) {
-        double n;
-        if (e.vtype == gguf::V_FLOAT32) {
-            float value;
-            std::memcpy(&value, &e.fb, sizeof(value));
-            n = value;
-        } else if (e.vtype == gguf::V_FLOAT64) {
-            n = e.f64;
-        } else {
-            throw std::runtime_error("inference: invalid floating-point type " + k);
-        }
+        const double n = number(e, k);
         if (!std::isfinite(n)) throw std::runtime_error("inference: invalid float " + k);
         out.push_back(n);
     }

@@ -1,0 +1,90 @@
+#version 450
+// What an ask does with an end net's answer, one group: keeps it at a prompt's half, and at its end adds it, or its share, to the counts the layer's experts are ranked by (expert_net.glsl, the twin of llmx_expert_expect).
+layout(local_size_x = 256) in;
+#include "expert_net.glsl"
+layout(set = 0, binding = 2) buffer S { uint state[]; };
+layout(set = 0, binding = 3) coherent buffer T { uint table[]; };
+const uint kAdds = 4u, kStretches = 256u / kShares;
+// ExpertNet::Ask: at a prompt's half an answer kept to be judged, at its end the whole answer or the share of it the picks after the half bear out.
+const uint kAskHalf = 1u, kAskWhole = 2u, kAskWeighed = 3u;
+shared float part[256];
+shared float part_own[256];
+shared float nats[kShares];
+shared float sum_s[2];
+shared float share_s;
+// The answer of expert i, or from n_expert on the need by the counts alone.
+float told(uint i) { return uintBitsToFloat(seen[p.work + p.hidden + i]); }
+void main() {
+    const uint t = gl_LocalInvocationID.x, E = p.n_expert, all = p.set + kSeenHead, answer = all + 2u * E, counted = answer + E, then = counted + E;
+    if (p.ask != kAskWhole) {
+        float sum = 0.0, sum_own = 0.0;
+        for (uint e = t; e < E; e += 256u) {
+            sum += told(e);
+            sum_own += told(E + e);
+        }
+        part[t] = sum;
+        part_own[t] = sum_own;
+        memoryBarrierShared();
+        barrier();
+        if (t < 2u) {
+            float g = 0.0;
+            for (uint o = 0u; o < 256u; ++o) g += t == 0u ? part[o] : part_own[o];
+            sum_s[t] = g;
+        }
+        memoryBarrierShared();
+        barrier();
+    }
+    if (p.ask == kAskHalf) {
+        for (uint e = t; e < E; e += 256u) {
+            seen[answer + e] = floatBitsToUint(told(e) / sum_s[0]);
+            seen[counted + e] = floatBitsToUint((told(E + e) + 1e-6) / (sum_s[1] + 1e-6 * float(E)));
+            seen[then + e] = seen[all + e];
+        }
+        return;
+    }
+    float share = 1.0;
+    if (p.ask == kAskWeighed) {
+        // Each share of the answer in a pool with the need by the counts alone, by how likely it makes the picks since the half; the first of the likeliest is taken.
+        const uint of = t / kShares;
+        const float g = full(shares_at() + t % kShares);
+        float s = 0.0;
+        if (of < kStretches)
+            for (uint e = of * E / kStretches; e < (of + 1u) * E / kStretches; ++e) {
+                const uint since = seen[all + e] - seen[then + e];
+                if (since != 0u) s += float(since) * log(max(g * uintBitsToFloat(seen[answer + e]) + (1.0 - g) * uintBitsToFloat(seen[counted + e]), 1e-9));
+            }
+        part[t] = s;
+        memoryBarrierShared();
+        barrier();
+        if (t < kShares) {
+            float g_all = 0.0;
+            for (uint o = 0u; o < kStretches; ++o) g_all += part[o * kShares + t];
+            nats[t] = g_all;
+        }
+        memoryBarrierShared();
+        barrier();
+        if (t == 0u) {
+            uint best = 0u;
+            for (uint o = 1u; o < kShares; ++o) best = nats[o] > nats[best] ? o : best;
+            share_s = full(shares_at() + best);
+        }
+        memoryBarrierShared();
+        barrier();
+        share = share_s;
+    }
+    for (uint e = t; e < E; e += 256u) {
+        // The answer, or its pool with the counts' need at the same mass, joins the step's adds, which its waves rank by, and its request's answers, which the layer's close and the host's tier rank by.
+        const float gain = p.ask == kAskWhole ? told(e) : share * told(e) + (1.0 - share) * float(p.k) * told(E + e) / sum_s[1];
+        const uint add = uint(min(p.one * gain + 0.5, float(p.most)));
+        state[p.flags + e] += add << kAdds;
+        const uint own = p.answers + e;
+        state[p.picks + own] += add;
+        if (p.heard != 0u) table[own] = state[p.picks + own];
+    }
+    // The host takes the answer as whole once it is counted (ExpertTier::hear), so every word of it is there first.
+    memoryBarrierBuffer();
+    barrier();
+    if (t != 0u) return;
+    state[p.picks + p.whole] += 1u;
+    if (p.heard != 0u) table[p.whole] = state[p.picks + p.whole];
+}

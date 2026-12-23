@@ -140,8 +140,8 @@ REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
 # The expert pull, which copies an expert from a ring entry or in place from a frame of the host's tier with one loop on every target.
 PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b128 ")
-# The expert cache's other steps: a wave, a closing layer's own wave and the lend that hands slots over, whose counts and keys stay in registers on every target.
-EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "llmx_expert_lend"]
+# The expert cache's other steps: a wave, a closing layer's own wave, the lend that hands slots over and the end net's counts and answer, whose counts and keys stay in registers on every target.
+EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "llmx_expert_lend", "llmx_expert_seen", "llmx_expert_hidden", "llmx_expert_answer", "llmx_expert_expect"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The one-row mHC step, built for 64-lane waves.

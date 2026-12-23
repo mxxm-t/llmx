@@ -200,6 +200,10 @@ namespace {
     X(K_EXPERT_ROUND, "expert_round", kSpvExpertRound, sizeof(kSpvExpertRound), 4, nullptr) \
     X(K_EXPERT_LEND, "expert_lend", kSpvExpertLend, sizeof(kSpvExpertLend), 1, nullptr) \
     X(K_EXPERT_KEEP, "expert_keep", kSpvExpertKeep, sizeof(kSpvExpertKeep), 2, nullptr) \
+    X(K_EXPERT_SEEN, "expert_seen", kSpvExpertSeen, sizeof(kSpvExpertSeen), 2, nullptr) \
+    X(K_EXPERT_HIDDEN, "expert_hidden", kSpvExpertHidden, sizeof(kSpvExpertHidden), 3, nullptr) \
+    X(K_EXPERT_ANSWER, "expert_answer", kSpvExpertAnswer, sizeof(kSpvExpertAnswer), 2, nullptr) \
+    X(K_EXPERT_EXPECT, "expert_expect", kSpvExpertExpect, sizeof(kSpvExpertExpect), 4, nullptr) \
     X(K_ATTENTION_G4, "attention_g4", kSpvAttentionG4, sizeof(kSpvAttentionG4), 7, nullptr) \
     X(K_ATTENTION_K16_G4, "attention_k16_g4", kSpvAttentionK16G4, sizeof(kSpvAttentionK16G4), 7, nullptr) \
     X(K_ATTENTION_V16_G4, "attention_v16_g4", kSpvAttentionV16G4, sizeof(kSpvAttentionV16G4), 7, nullptr) \

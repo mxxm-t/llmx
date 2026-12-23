@@ -233,6 +233,10 @@ Until the reader has those waves (`move_queued`, `move_filled`) the tier does no
 
 ## One need
 
+The need below ranks where a routing profile or an end net says what a new request or a reply picks.
+Without either the model asks for `count_together` before its first step (`Model::fill_homes`): every request then adds to row 0, and an expert's need is its picks by all requests, halving over `kHalfLife` tokens, which neither the end of a request nor `reseat` changes.
+A forecast's chance keeps an expert's frame there, but a pull asks for room by its expert's picks alone.
+
 Each expert has one need, the picks of it the next step is expected to make, and it alone ranks where an expert is kept: on a card, in host memory or only in its file.
 It is the sum of two parts (`weigh`).
 - **Each running request's share.** Of the picks the request has made in the layer, the part that chose the expert, times the picks of a row: what its next row picks of it if it goes on as it has.
@@ -256,6 +260,8 @@ What a step still counts for a request that has ended belongs to nobody.
 A reply's row adds `kPick` (1024) and a row of a prompt that runs n rows `prompt_pick(n)`, `kPick / sqrt(n)` rounded to nearest and at least 1, so a prompt's rows together weigh as the root of their number beside its reply's.
 n is what the prompt really runs (`RowRun::prompt`), so a short new turn on a long chat weighs by its new rows and not by the prefix it reuses, and a prompt read in several passes weighs the same in each.
 `take` adds what each count grew by since the last wave of the layer, modulo 2^32, so a table read late loses nothing and one read twice adds nothing.
+What an end net expects of a reply ([MOE-OFFLOAD](../MOE-OFFLOAD.md), The end net) weighs in its own request's share as picks do, from its prompt's last step until the request ends, and is no pick: a second row a request holds it in the same table, behind the rows of picks (`ExpertSlots::answers_at`), so a forecast is judged by picks alone, the request leaves none of it to those after it, and a history that goes on starts without it (`Layer::gave`).
+`tell` counts an answer as the rows the net's weight stands for. The device stores an answer's words first and then counts it whole in a word a request (`whole_at`); `hear` reads that word first, so an answer it finds counted is read in full, and one heard in part keeps its row open to `needs` until it is whole, also where it adds more than it was told.
 `needs(layer)` gives a close the needs as the steps recorded so far will leave them, though their picks are still to be counted: `tell` says what each step adds as it is recorded, so the size of a request's whole is known, and the device adds its own counts at the weight that whole gives (`ExpertNeed`, [expert_shape](backends-expert_shape.md)).
 Where the waves copy nothing back, a card's expert is read from its frame only after the card has let it go: its need counts by `exp(-need x turn)`, with `turn` the steps in which the layer's slots turn over once: the slots over the mean pulls a row of a reply, by the requests that reply now (`turn_over`).
   The mean halves every `kTurnover` (32) rows of replies and starts from one row whose every pick was pulled; a prompt's rows and pulls are none of it, so a card's experts keep their frames past one.

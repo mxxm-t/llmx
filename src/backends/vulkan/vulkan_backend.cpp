@@ -2306,6 +2306,8 @@ public:
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     void expert_lend(const ExpertSlots& c, const ExpertLend& d) override;
     void keep_experts(const ExpertSlots& c, const ExpertLend& d);
+    bool asks_net() const override { return true; }
+    void ask_net(const ExpertSlots& c, Slice ids, size_t k, RowRuns runs);
     void ring_pull(const ExpertRing& ring, const ExpertSlots& c, size_t chunks, uint64_t seq);
     // Why a step takes the base's ops, and `group` for reply rows routed over more experts than one grouping counts: generic where the row moe_step:0 does not hold it, else a kind matrix-paths counts under fallbacks (docs/CLI.md).
     enum class StepFall : uint8_t { fused, generic, glu, unordered, dtype, runs, experts, types, windows, shared, down, layout, route, group, kKinds };

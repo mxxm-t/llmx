@@ -1403,6 +1403,32 @@ public:
         }
     }
 
+    // The file's end net on each device whose cache steps ask it, for the layers a tier serves; a layer whole on its card keeps every expert and needs none.
+    void make_end_net(const RouteHeadEnd& f, size_t experts) {
+        size_t without = 0;
+        const size_t words = backend::ExpertNet::words(experts, f.hidden);
+        for (const RouteHeadEnd::Layer& r : f.layers) {
+            if (r.layer >= caches_.size() || !caches_[r.layer].slots.tier || caches_[r.layer].whole) continue;
+            ExpertCache& c = caches_[r.layer];
+            backend::Backend& b = *devices_[(size_t)stream_device_[r.layer]]->b;
+            if (!b.asks_net()) {
+                ++without;
+                continue;
+            }
+            const auto hold = [&](size_t bytes) { return c.keep.push_back(b.alloc(bytes)), backend::Slice{c.keep.back().get(), 0}; };
+            c.net = std::make_unique<backend::ExpertNet>();
+            backend::ExpertNet& n = *c.net;
+            const std::vector<uint8_t> packed = f.pack(r, experts);
+            n.hidden = f.hidden, n.weight = f.weight, n.seen = hold(words * sizeof(uint32_t));
+            const backend::Slice net = hold(packed.size());
+            b.write(*net.buffer, 0, packed.data(), packed.size());
+            n.net = net;
+            c.slots.net = c.net.get();
+            end_net_ = true, net_turns_ = f.turns;
+        }
+        if (without) core::note("route head: the devices of %zu layers have no kernels for the end net, so their experts stay by the picks alone", without);
+    }
+
     // Puts each cached layer's homes in its first slots and names them in its state, and a whole layer's every expert in the slot of its number.
     // The loader calls it before any pass and after its reads, with the stacks those did not put in the slots, whose bytes come from the host; without it the slots start empty, and a whole layer refuses its passes.
     void fill_homes(const std::vector<HomeStack>& from_host) {
@@ -1419,8 +1445,10 @@ public:
         }
         if (tier_) foresee_experts(), again_off_ = plan_again();
         // The file's matrices stay mapped until the devices hold them.
-        if (tier_ && options_.route_head) make_route_heads(*options_.route_head);
+        if (tier_ && options_.route_head) make_route_heads(*options_.route_head), make_end_net(options_.route_head->end, options_.route_head->experts);
         options_.route_head.reset();
+        // Each request's own picks rank the experts where a routing profile or an end net says what they are to be weighed with, and all requests' together elsewhere.
+        if (tier_ && !end_net_ && place_.expert_seen.empty()) tier_->count_together();
     }
 
     // The experts' placement and counts, read from the host's own counters, so no call waits for a pass or a device.
@@ -1522,7 +1550,7 @@ public:
             // Guesses copied ahead over all layers, in the order the line gives them.
             uint64_t ahead[8] = {};
             size_t slots = 0, whole = 0;
-            uint64_t queued = 0, sent = 0;
+            uint64_t queued = 0, sent = 0, asked = 0, judged = 0;
             uint64_t ends[4]{};  // the first one-row steps' pulls and those the tier served, then the last ones' (RingCounts::add_ends)
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
@@ -1548,7 +1576,7 @@ public:
                     s.look += r.look_steps.load(), s.back += r.look_back.load();
                     size_t i = 0;
                     for (const auto* n : {&r.ahead, &r.ahead_whole, &r.ahead_part, &r.ahead_wrong, &r.ahead_refused, &r.ahead_used, &r.ahead_unused, &r.ahead_late}) ahead[i++] += n->load();
-                    queued += r.land_queued.load(), sent += r.land_ahead.load();
+                    queued += r.land_queued.load(), sent += r.land_ahead.load(), asked += r.asked.load(), judged += r.judged.load();
                     ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
                     for (size_t i = 0; i < r.kEnds; ++i)
                         if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
@@ -1570,6 +1598,8 @@ public:
             }
             if (queued) core::note("expert cache: %.1f MiB queued to slots while the wave before still read, %.1f MiB of it sent before the card waited", double(queued) / 1048576.0, double(sent) / 1048576.0);
             if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
+            if (end_net_)
+                core::note("expert cache: the route head's end net was asked at %llu layers' prompt ends, %llu of them weighed by the prompt's second half, and %llu prompts ran without it, every request's row taken", (unsigned long long)asked, (unsigned long long)judged, (unsigned long long)net_without_.load());
             if (tier_) {
                 const backend::ExpertTier::Counts t = tier_counts();
                 const double tokens = double(std::max<uint64_t>(1, all.steps));
@@ -2657,6 +2687,7 @@ private:
         backend::BufferPtr ahead;                                   // the slots' forecast rows (ExpertSlots::ahead)
         std::unique_ptr<RouteAhead> head;                           // the layer's route head (--route-head)
         backend::BufferPtr again;                                   // the record of a second run's picks at the layer (MoeStep::again)
+        std::unique_ptr<backend::ExpertNet> net;                    // the layer's end net (ExpertSlots::net)
         std::vector<backend::ExpertAhead> next;                     // the coming layers the layer's device guesses for (ExpertSlots::next)
         std::shared_ptr<std::array<backend::ExpertSlots::RingCounts, 2>> counts;   // the ring reader's counts by kind of pass, made with the slots
         std::array<uint64_t, 6> pulls_read{};                       // the counts' in_frame, no_frame, late, unpinned, no_place and landed at the last kernel record (take_kernel_paths)
@@ -2664,6 +2695,9 @@ private:
         bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
     };
     std::vector<ExpertCache> caches_;
+    bool end_net_ = false;                        // whether a layer has an end net
+    std::atomic<uint64_t> net_without_{0};        // the prompts that ran without it, on the row requests share
+    std::vector<uint32_t> net_turns_;             // RouteHeadEnd::turns
     std::unique_ptr<format::ReadQueue> reads_;    // the one queue of the reads of the model's files beside its passes, made with the tier and outliving it
     std::atomic<size_t> passes_host_pending_{0};    // Placement::passes_host from the tier's fill until reserve_passes has made them, which the tier's readers see
     size_t tier_others_ = 0;                        // the bytes of the tiered layers' experts without a home

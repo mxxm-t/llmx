@@ -166,6 +166,12 @@ struct RowRun {
     size_t prompt = 0;  // the rows its prompt runs in all, those of other passes too and a reused prefix not (BatchEntry::prompt); zero for the run's own
     bool ends = false;  // its last row is its prompt's last, after which the reply starts
     uint32_t turn = 0;  // the request whose picks its rows add to (ExpertTier::Turn), 0 for the row requests share
+    size_t before = 0;  // the rows its prompt ran before it, a reused prefix not among them
+    bool turn_ends = false;  // its prompt is known to end where another speaker's turn begins, so the reply is no more of the prompt's text
+    bool netted = false;  // its prompt's picks join its request's set of counts at each layer, and an end net is asked of them (ExpertNet::seen)
+    bool afresh = false;  // the set holds another history's prompts, so its counts start here
+    size_t skipped = 0;  // the first rows of its prompt whose picks do not join the set, which has them from an earlier request or began behind them (ExpertNet::Held)
+    bool answered = false;  // an end net has answered its request at an earlier prompt end, so rows read again ask nothing
 };
 struct RowRuns {
     const RowRun* runs = nullptr;
@@ -371,6 +377,55 @@ inline std::vector<std::vector<size_t>> pool_layers(const std::vector<PoolLayer>
     }
     return pools;
 }
+// What a reply is expected to pick at a layer, asked as its prompt ends of a small net over the prompt's own picks and added to the counts the layer's experts are ranked by (docs/MOE-OFFLOAD.md, The end net).
+struct ExpertNet {
+    static constexpr size_t kSets = 1 + kExpertTurns;                // a set a request's row of picks (RowRun::turn), the shared row's unused
+    static constexpr double kMostWeight = 256;                      // a file's, so that the answers of every set fit a flag word's adds
+    static constexpr size_t kMostExperts = 1024, kMostHidden = 256;  // what a kernel's block takes; the experts are a multiple of 4 and the hidden values a power of two from 16 on
+    static constexpr size_t kFeatures = 7, kShares = 15;            // the factors of an answer, and the shares of it a prompt's second half chooses from
+    static constexpr size_t kSumLanes = 16, kAnswerLanes = 8;       // the lanes that share a hidden value's row and an expert's, which a launch's blocks follow from
+    size_t hidden = 0;
+    float weight = 0;      // the picks of a reply its answer stands for
+    CSlice net;            // the layer's weights as RouteHeadEnd::pack lays them out
+    Slice seen;            // kSets of seen_words: the prompt rows a history ran, its tail's weight, then a count an expert over all rows and one over the tail, and from the ask at its half the answer, the need by the counts alone and the counts
+    static bool takes(size_t experts, size_t hidden) { return experts && experts % 4 == 0 && experts <= kMostExperts && hidden >= 16 && hidden <= kMostHidden && kMostHidden % hidden == 0; }
+    static size_t seen_words(size_t experts) { return 2 + 5 * experts; }
+    // Behind the sets, what one launch of an ask leaves the next: the hidden values, then by expert the answer and the need by the counts alone.
+    static size_t work_at(size_t experts) { return kSets * seen_words(experts); }
+    static size_t work_words(size_t experts, size_t hidden) { return hidden + 2 * experts; }
+    static size_t words(size_t experts, size_t hidden) { return work_at(experts) + work_words(experts, hidden); }
+    // The F32 values, padded to 16 bytes, then the F16 matrices.
+    static size_t floats(size_t experts, size_t hidden) { return (3 * experts + hidden + kFeatures + hidden * kFeatures + kShares + 3) / 4 * 4; }
+    static size_t bytes(size_t experts, size_t hidden) { return floats(experts, hidden) * sizeof(float) + 4 * experts * hidden * sizeof(uint16_t); }
+    // What the net is asked behind a stretch of a prompt's rows: nothing, at its half an answer to judge by the rows after it, at its end the whole answer, or the share of it the second half bears out.
+    enum class Ask : uint32_t { none, half, whole, weighed };
+    static bool counts(const RowRun& r) { return r.netted && r.turn; }
+    // Whether the net is asked behind the run's last row; a request that reads its history again keeps the one answer it has.
+    static bool asks(const RowRun& r) { return counts(r) && r.ends && !r.answered; }
+    // What a request's set holds of its history, by the history's rows.
+    struct Held {
+        size_t joined = 0;  // the prompts' rows up to here have joined it, 0 where it holds none of this history
+        size_t from = 0;    // where the rows of the prompt in progress that join begin
+        bool answered = false;  // the net has answered the request in progress
+        void start(bool goes_on) { from = joined = goes_on ? joined : 0, answered = false; }
+    };
+    // Calls f(run, from, rows, starts, ask) for each stretch of rows whose picks join a set, in order; a prompt's half ends a stretch wherever its passes are cut.
+    template <class F>
+    static void each(RowRuns runs, F&& f) {
+        for (size_t i = 0, from = 0; i < runs.n; from = runs.runs[i++].end) {
+            const RowRun& r = runs.runs[i];
+            if (!counts(r)) continue;
+            // The prompt the net judges is the rows that join: `before` of them ran before this run's.
+            const size_t before = std::max(r.before, r.skipped) - r.skipped;
+            from += std::min(r.end - from, r.skipped > r.before ? r.skipped - r.before : 0);
+            if (r.end == from) continue;
+            const size_t rows = r.end - from, after = before + rows, half = (r.prompt ? r.prompt - r.skipped : after) / 2;
+            size_t at = from;
+            if (!r.turn_ends && !r.answered && half > before && half <= after) at = from + half - before, f(r, from, at - from, r.afresh, Ask::half);
+            if (at < r.end) f(r, at, r.end - at, at == from && r.afresh, !asks(r) ? Ask::none : r.turn_ends || !half || after <= half ? Ask::whole : Ask::weighed);
+        }
+    }
+};
 // A layer's device expert cache (MoeStep::slots, Placement::expert_slots): `slots` experts of each stack in device memory, the state choosing them, and each stack's host source.
 // A step pulls its missing experts into slots through the device's ring in waves and runs its entries in rounds of what the slots hold (docs/src/backends-backend.md, moe_step).
 struct ExpertSlots {
@@ -393,8 +448,10 @@ struct ExpertSlots {
     // The counts are the picked experts found in slots, the experts the waves pulled and each ring half's last wave's pulls, which its pull reads from device memory; faults and unplaced experts are the ring's (ExpertRing::faulted).
     static constexpr size_t kStateAlign = 16;
     // The picks are the rows that picked each expert since the load, modulo 2^32, a card's hits among them; nothing sets them back, so a reader adds what they grew by.
-    // Each request has a row of n_expert of its own (kExpertTurns).
-    static size_t turn_words(size_t n_expert) { return (1 + kExpertTurns) * n_expert; }
+    // Each request has a row of n_expert of its own (kExpertTurns), then as many rows its end net's answers (ExpertNet), then a word a request those stored whole.
+    static size_t answers_at(size_t n_expert) { return (1 + kExpertTurns) * n_expert; }
+    static size_t whole_at(size_t n_expert) { return 2 * answers_at(n_expert); }
+    static size_t turn_words(size_t n_expert) { return whole_at(n_expert) + 1 + kExpertTurns; }
     static size_t layer_words(size_t n_expert) { return (1 + 3 * n_expert + 4 + turn_words(n_expert) + kStateAlign - 1) / kStateAlign * kStateAlign; }
     size_t list_at() const { return 1 + n_expert; }
     size_t counts_at() const { return list_at() + n_expert; }
@@ -413,6 +470,7 @@ struct ExpertSlots {
         for (size_t i = 0; i < usable() && i < n_expert; ++i) w[list_at() + i] = uint32_t(home(i));
         return w;
     }
+    const ExpertNet* net = nullptr;  // where given, the net a prompt's end asks what its reply picks
     Slice picks;  // where given, turn_words of host-coherent memory the step stores the new picks by request of each expert it picked into, for the host's tier (ExpertTier::heard_from)
     struct Stack {
         Buffer* dst = nullptr;
@@ -457,6 +515,7 @@ struct ExpertSlots {
         std::atomic<uint64_t> copy_ns{0}, disk_ns{0}, mixed{0}, held_ns{0};
         // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
         std::atomic<uint64_t> look_steps{0}, look_back{0};
+        std::atomic<uint64_t> asked{0}, judged{0};  // the prompts at whose end the layer's net was asked (ExpertSlots::net), and those whose second half weighed its answer
         // Guesses copied ahead (ExpertStage): those begun, those refused, those whose landed bytes a pull used in whole or in part or not at all, and the bytes used, landed in vain and still under way at the step's wave.
         std::atomic<uint64_t> ahead{0}, ahead_refused{0}, ahead_whole{0}, ahead_part{0}, ahead_wrong{0}, ahead_used{0}, ahead_unused{0}, ahead_late{0};
         // Of those pulled, by the path the device read them on: in place from a frame of the host's tier, or from the ring with no frame, a frame not registered yet, one refused, or a device that reads none in place.
@@ -480,7 +539,7 @@ struct ExpertSlots {
         std::atomic<uint64_t> rest_pulled{0};  // of those pulled, whose copies ran beside a step's products or behind its last wave, in no wait counted above
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
-            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
+            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &asked, &judged, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
                        &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
@@ -544,7 +603,7 @@ struct ExpertLend {
             w.insert(w.end(), l.slots.begin(), l.slots.end());
         }
         if (need.empty()) return w;
-        if (need.words.size() != c.n_expert || need.open.size() > 1 + kExpertTurns) bad("needs of another expert count or of more requests than are counted");
+        if (need.words.size() != c.n_expert || need.open.size() > ExpertNeed::kMostOpen) bad("needs of another expert count or of more requests than are counted");
         w.insert(w.end(), need.words.begin(), need.words.end());
         w.push_back(uint32_t(need.open.size()));
         for (const ExpertNeed::Open& o : need.open) w.push_back(o.turn), w.push_back(o.weight);
@@ -1807,6 +1866,8 @@ public:
     }
     // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built; not const, since a device may run a probe to answer.
     virtual bool caches_experts() { return false; }
+    // Whether the device's cache steps ask a net what a reply picks as its prompt ends (ExpertSlots::net).
+    virtual bool asks_net() const { return false; }
     // The most bytes of one expert cache slot stack, which a pool's layers share (Model's pools): what one binding of the device reaches.
     virtual size_t slot_stack_limit() const { return SIZE_MAX; }
     // Writes lend `d` into the pool of cached layer `c` in one launch on the device's queue, after every step recorded before it; only a backend that caches experts is asked.

@@ -779,6 +779,8 @@ inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const Model
     const RouteHeadFile& h = *request.head;
     for (const RouteHeadLayer& r : h.layers)
         if (ffn_on_host(request, plan.layers, r.source)) fp.layers.at(r.source).push_back({quant::GGML_TYPE_F16, h.width, h.hidden + h.experts, h.layer_bytes()});
+    for (const RouteHeadEnd::Layer& r : h.end.layers)
+        if (ffn_on_host(request, plan.layers, r.layer)) fp.layers.at(r.layer).push_back({quant::GGML_TYPE_F16, h.experts, 4 * h.end.hidden, h.end.layer_bytes(h.experts)});
 }
 
 // The held rows take at most one in kHeldShare of what each device of the split has left beyond a slot a cached layer (cached_slots), the slots the rest.

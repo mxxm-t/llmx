@@ -377,6 +377,7 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
   `expert_lend` writes a lend (`ExpertLend`) into a pool's state with one dispatch of `shaders/expert_lend.comp`, the twin of the GPU core's `llmx_expert_lend`, binding the pool from its first layer's state, whose end holds the lend's words (`ExpertSlots::lend_at`).
   With `need`, a close's, the slots keep their experts, whose ages become their ranks by need, and the lists change; `expert_wave.comp` and `expert_keep.comp` bind the pool the same way, as they clear the map's word of any of its layers whose expert loses its slot.
   A close that keeps a layer's most needed experts (`ExpertLend::need`) first runs waves of `shaders/expert_keep.comp`, the twin of `llmx_expert_keep` (`keep_experts`), whose pulls `expert_pull.comp` copies from slot to slot; `ring_pull` records these waves' holds and pulls and a step's.
+  The end net's `ask_net` runs `shaders/expert_seen.comp` for each run of a prompt with a set and, at a prompt's half and end, `shaders/expert_hidden.comp`, `shaders/expert_answer.comp` and `shaders/expert_expect.comp` in turn, which share `shaders/expert_net.glsl`. They are the twins of `llmx_expert_seen`, `llmx_expert_hidden`, `llmx_expert_answer` and `llmx_expert_expect` ([backends-gpu](backends-gpu.md)), and run before the step's first wave; the most an answer adds is `gpu_shape::kExpectMost`, handed over as a push constant; the answer's words and the count of whole answers behind them are kept in order by a buffer barrier.
   The pull's hold reads its ticket the way `hold_reads` found to see the host's write, one probe for it and for the holds between submissions, since the atomic misses it on the R9700 under Windows and every cached request failed there; a device where neither read sees it, as a Radeon VII under Windows, keeps no cache, so a load refuses `--expert-cache` there.
   A read the reader has not finished within `kRingWaitMs` (2 s) faults the pull, and the step throws `ExpertRing::of`'s refusal (the cache starts empty), where ROCm and CUDA wait on the ticket without a bound; the model's report on stderr (`expert cache: ...`) gives the hits, pulls and waits.
 - The KV cache is `VulkanKVStorage`, blocks of 64 tokens in f32 or f16, written and read through view tables, so every view of a batch goes through one dispatch of each cache kernel.
@@ -1035,6 +1036,7 @@ From the comment at line 2:
 ### `src/backends/vulkan/shaders/gelu.comp`
 
 - dst[i] = gelu(src[i]) in F32, the erf form as 0.5 x erfc(-x / sqrt 2) through a Chebyshev fit of erfc (fractional error below 1.2e-7, since GLSL has no erf; 1 + erf would cancel for negative x) and the tanh form with its argument clamped where tanh is 1; dst may be src.
+- The fit is `erfc_of` in `shaders/erfc.glsl`, which `expert_expect.comp` shares.
 
 ### `src/backends/vulkan/shaders/layer_norm_rows.comp`
 

@@ -27,6 +27,7 @@
 #include "row_classes.hpp"
 #include "scratch_growth.hpp"
 #include "twin_checks.hpp"
+#include "expert_net.hpp"
 #include "moe_step.hpp"
 #include "attention_tiles.hpp"
 #include "expert_wave_twin.hpp"
@@ -4229,6 +4230,14 @@ void expert_look_checks(Backend& g) {
     for (const auto& [rows, k] : {std::pair<size_t, size_t>{1, 10}, {3, 10}, {1, 8}}) expert_look_bits(g, rows, k);
     // DeepSeek-V4.1's layer whole and as a member of two, and a narrower one of whole quad rows; each stack's expert is whole pages of 4 KiB here too.
     for (const MxStep& mx : {MxStep{5120, 2304, 6}, MxStep{5120, 1152, 6}, MxStep{3072, 640, 3}}) expert_look_bits(g, 1, mx.k, &mx);
+}
+
+// The end net on one device, then on a second beside it, the same card where there is one.
+void end_net(Backend& g) {
+    const auto matrix = [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); };
+    expert_net::check(g, "backend-rocm", matrix);
+    const BackendPtr other = make_rocm_backend(used[used.size() > 1 ? 1 : 0]);
+    expert_net::check_sets(g, *other, "backend-rocm", matrix);
 }
 
 void expert_pool_steps(Backend& g) {
@@ -12274,6 +12283,7 @@ int main(int argc, char** argv) {
             expert_guess_ids(*g);
             expert_pool_steps(*g);
             moe::check_reply_need(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", true);
+            end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);
             expert_wave_twins(*g);
@@ -12362,6 +12372,7 @@ int main(int argc, char** argv) {
             expert_guess_ids(*g);
             expert_pool_steps(*g);
             moe::check_reply_need(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm", true);
+            end_net(*g);
             moe::check_pool_fault(*g, [](uint32_t, size_t nin, size_t rows, uint32_t seed) { return q8_matrix(nin, rows, seed); }, require, "backend-rocm");
             expert_frames(*g);
             expert_wave_twins(*g);

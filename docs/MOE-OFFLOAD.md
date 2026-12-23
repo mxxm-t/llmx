@@ -55,7 +55,7 @@ One owner, `inference/route_profile.hpp` ([route_profile](src/inference-route_pr
 A profile is made once per model file, on the CPU or on devices.
 `llmx route-profile` writes version 2, which also holds how many of the text's parts picked each expert; the start of every new request is weighed by them.
 A file of version 1, made by an older llmx, still loads: it fills the cards the same way, new requests start from its pick counts alone, and the load says in one line that a file made anew is better.
-Without a file nothing is asked of the user: the experts start unranked and the requests' own picks rank them.
+Without a file nothing is asked of the user: the experts start unranked and the picks of all requests together rank them.
 Few texts are enough: on DeepSeek-V4.1-Flash, one model and by replay alone, 16 texts of about 7000 tokens together bring most of what 1278 do ([route_profile](src/inference-route_profile.md)).
 
 **Where it is stored.** Outside the model file, beside it as `<model file>.routes`, or where `--out` and `--expert-profile PATH` say.
@@ -102,6 +102,50 @@ The file is a GGUF: `route_head.version` (2), `route_head.routers` (the model's 
 `tools/route_head_export.py` writes it from the trained head's folded arrays and refuses a value that is not finite or past 65504 before writing; the load refuses the same, another model's routers, widths, experts or layers that do not fit, a source or target layer that is not routed, a run without an expert tier and a tensor group (`infer::read_route_head`).
 `Backend::route_head` computes the logits; its base runs the products, the bias and the gelu as their own ops, and a backend may fuse them where it gives the same bits.
 
+### The end net
+
+The same file may hold an end net, with route heads or alone: per routed layer, a small network that says as a prompt ends which of the layer's experts its reply will pick.
+The experts that stay on the card and in the host tier are chosen by their counts of picks, which at a prompt's end describe the prompt; the net's answer joins its own request's counts there, in the picks of a reply token times the file's weight, so the experts the reply needs outrank those only the prompt used.
+It is kept beside the picks, not among them, and leaves with its request: another request starts without it, and the same chat's next turn is given a new one.
+It changes only which experts stay, so a run's ids are those of the same run without it.
+
+At layer l, from the rows the prompt runs and those the same history's earlier prompts ran, but for a reused prefix whose picks are no longer counted and for the replies between, with E experts and H hidden values:
+
+    x = sqrt([A / n, T / m, L]),  h = gelu(a x + h0),  o = (b + h v) f + bias + c h
+    f = [ln r, g(A, n, 1), g(A, n, 8), g(A, n, 64), g(T, m, 1), g(T, m, 8), 1],  g(u, w, k) = ln((u + k r) / (w + k))
+    N = exp(clamp(o, -12, 0)),  O = A / sqrt(n) + profile / k
+    expected = weight (p N + (1 - p) k O / sum(O))
+
+- A counts each expert's picks over those n rows, T the same with each row's weight halved every 32 rows and m the sum of those weights, and L is 1 where the last row picked the expert;
+- r is the expert's rate in the training texts, profile its picks a row in the texts the need starts from, and k the picks a row;
+- p, the share of the answer that counts, is the prompt's own judgement of the net, a layer's own. The net is asked at the half of this prompt's rows that join too, rounded down, and p is the one of the file's 15 shares from 0 to 1 that makes the picks of the rows after it likeliest in the pool p N + (1 - p) O of that ask, each scaled to 1.
+  A net that names nothing right for a text, such as one in a language it never read, then leaves the counts as they are, at the same mass.
+- p is 1 where the prompt's last token is one of the file's turn tokens, since the reply there is no more of the prompt's text, and for one of which a single row joins, which has no half;
+- A and T are kept on the layer's device as whole numbers beside the request's row of picks (`ExpertTier::Turn`, `ExpertNet::kSets`), from its history's first prompt until another request needs the row, so a prompt read beside others counts the same, and one cut in several steps the same to about one part in a million of T, whose weights are rounded down at each cut;
+- a prompt row joins once: those a fork ends short of, on a whole block, and runs again are left out, but for the last row of a prompt run again whole, which the net is asked behind;
+- a request is answered once: a paused reply that reads its history again keeps the answer it has, and one paused before its prompt ended is asked at that end;
+- a history whose row went to another request, or that comes back from a copy without it, starts empty counts at the row it resumes from, and its half is that of the rows from there on;
+- a request past the 63 that have a row runs without the net, and `--verbose` says how many did.
+
+A layer reads its own picks alone, so nothing crosses between devices and no step waits: the counts are one launch a prompt's step and an ask three a layer.
+They follow the step's first wave where it has more than one, so they run while that wave's experts come from the host, and every later wave ranks by the answer.
+Measured on an MI50 at 384 experts and 6 picks, on two nets trained for a model and picks of a recorded prompt, a layer:
+
+| launches | 128 hidden values | 256 hidden values |
+|---|---|---|
+| a step's counts, 64 / 512 rows | 9.4 / 18.6 us | 9.0 / 18.5 us |
+| an ask at a prompt's end, taken whole | 21.8 us | 24.5 us |
+| an ask weighed by the prompt's second half | 36.9 us | 39.1 us |
+
+By these the asks of a chat take about 0.9 to 1.0 ms over 40 layers, and those of a raw prompt, which is asked at its half too, about 2.3 to 2.5 ms ([DEVICE-TUNING](DEVICE-TUNING.md), The end net's ask).
+With the counts of its rows, 29.4 us a layer for a step of 2048, the net takes about 3 ms of a raw prompt of 300 rows, 4 ms at 2k and 12 ms at 16k (calculated from those times), and nothing of a reply token.
+
+An answer adds at most 2^21 (`gpu_shape::kExpectMost`) to an expert's count, so the answers of all 64 sets leave half of a flag word's 28 bits to the picks.
+
+The file's keys are `route_head.end.version` (2), `.hidden`, `.half_life` (32), `.weight` (above 0, at most 256), `.state` (0), `.rows` ("prompt"), `.shares` (F32, 15) and `.turn_tokens` (UINT32), and per routed layer `rh.end.<l>.a` (F16, H x 3E) and `.c` (F16, E x H), `.v` (F32, H x 7), `.b` (F32, 7), `.bias`, `.rate`, `.profile` (F32, E) and `.h0` (F32, H).
+The load refuses a file that lacks a routed layer, whose sizes no device takes (`ExpertNet::takes`), or that asks for another half life, sums over the layers or other rows.
+It refuses a route head file, an end net's too, with devices in tensor groups (`--tensor-width` above 1).
+
 ## Expert homes
 
 **What a load does.** With `--expert-cache SIZE` or a routing profile, the layers `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their mixers' devices through expert slots, the device expert cache's (`Placement::expert_slots`), and each layer's slots hold its homes from the load.
@@ -142,10 +186,11 @@ the reserve is a twentieth of what the host had free as the model was made, at m
 Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::Copy`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
 On ROCm on Linux the device reads a pull of an expert the tier holds from its frame at the frame's host address, the frame registered once for every card and held until the device has read it, so nothing is copied into the ring for it; Vulkan, CUDA, a Windows ROCm module and `--kernels generic` copy it through the ring, and `--verbose` counts each pull by path on the `expert cache` line (docs/src/backends-expert_ring.md, `Copy`).
 Where the card's copy engine can take such a pull, it goes from its frame into the slot beside the card's work, and the device reads in place only what cannot (docs/src/backends-expert_ring.md, `Landing`).
-One need ranks every expert, the picks of it the next step is expected to make: each running request's share of its own picks, and beside them the chance that the request after it picks the expert, which starts from the routing profile's texts and learns from each request that ends ([expert_tier](src/backends-expert_tier.md), One need).
+With a routing profile or an end net one need ranks every expert, the picks of it the next step is expected to make: each running request's share of its own picks, and beside them the chance that the request after it picks the expert, which starts from the routing profile's texts and learns from each request that ends ([expert_tier](src/backends-expert_tier.md), One need).
 Where a device reads frames in place (ROCm on Linux), a wave copies the slot of an expert a pull takes off its card back into a registered frame of lower need by the ring to the host (`CopyRing`, by DMA where a copy engine serves it), before the pull overwrites it and with no host wait; elsewhere such an expert is let go and read from its file again (docs/src/backends-expert_tier.md, Copy back).
 On the real trace of DeepSeek-V4.1-Flash over four cards (cache replay, 4280 frames, least-recently-used slots) a prompt weight of 0 serves 50.1% of decode pulls and 26.2% of prompt pulls from the host, against 40.8% and 20.3% at 0.25 and 27.2% and 18.2% at 1 (issue 1661 has the table).
 Where nothing is copied back a card resident's need counts only what comes after its card has let it go, since it is read from its frame no sooner.
+Without either file an expert's need is its picks by all requests together, halving over 4096 tokens (`ExpertTier::kHalfLife`).
 Where the tier's room holds every expert without a home, the load fills them all, and then the homes, the most picked first, while room is left: a prompt's steps push homes out of their slots, and a home the tier holds is copied from memory by the next pull where it would be read from the file. Where it does not, it fills the routing profile's most picked of them over every layer until the room ends, and without a profile none: `home_stacks` names their runs into the tier's frames beside the slots', so the loader's stream reads a stack once, in file order, an expert that goes to a slot and to a frame too, and a first request reads few of them from the file.
 Elsewhere it starts empty and fills as requests run; the `expert tier:` exit line gives the experts it holds, its memory and budget, those the load filled, the pulls it served, kept and read past it, the experts it let go and the frames it gave back, the frames pinned for devices to read in place and those refused, the steps of a device of another kind than the first to pin them and the steps whose registrar did not start, neither of which reads a frame in place, and the memory of its frames that lies in large pages (docs/src/backends-expert_tier.md).
 An `expert tier's room:` line after it gives what the kept rows of lookup tables read from their files take of the same memory, and the most they may.

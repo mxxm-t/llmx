@@ -30,6 +30,7 @@
 #include "quantizers.hpp"
 #include "matrix_precision.hpp"
 #include "row_classes.hpp"
+#include "expert_net.hpp"
 #include "moe_step.hpp"
 #include "qwen35_checks.hpp"
 #include "deepseek4_checks.hpp"
@@ -7106,6 +7107,8 @@ int main(int argc, char** argv) {
             std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
             moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+            expert_net::check(*b, "backend-vulkan", matrix);
+            expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
             moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
@@ -7155,6 +7158,8 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+        expert_net::check(*b, "backend-vulkan", matrix);
+        expert_net::check_sets(*b, *backend::make_vulkan_backend(g_device), "backend-vulkan", matrix);
         moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
         std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";

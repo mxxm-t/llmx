@@ -1,0 +1,49 @@
+#version 450
+// An end net's answer an expert and the need by the counts alone, 32 experts a group (expert_net.glsl, the twin of llmx_expert_answer).
+layout(local_size_x = 256) in;
+#include "expert_net.glsl"
+shared float h[kMostHidden];
+shared float part[256];
+shared float w_s[kFeatures];
+void main() {
+    const uint t = gl_LocalInvocationID.x, E = p.n_expert, H = p.hidden, all = p.set + kSeenHead, tail = all + E;
+    if (t < H) h[t] = uintBitsToFloat(seen[p.work + t]);
+    memoryBarrierShared();
+    barrier();
+    if (t < kFeatures * 32u) {
+        float g = 0.0;
+        for (uint i = t % 32u; i < H; i += 32u) g = fma(h[i], full(v_at() + i * kFeatures + t / 32u), g);
+        part[t] = g;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (t < kFeatures) {
+        float g = full(b_at() + t);
+        for (uint i = 0u; i < 32u; ++i) g += part[32u * t + i];
+        w_s[t] = g;
+    }
+    memoryBarrierShared();
+    barrier();
+    const uint e = gl_WorkGroupID.x * (256u / kAnswerLanes) + t / kAnswerLanes;
+    if (e < E) {
+        const uint row = c_at() + e * (H / 2u);
+        float s = 0.0;
+        for (uint j = t % kAnswerLanes * 8u; j < H; j += 8u * kAnswerLanes)
+            for (uint i = 0u; i < 4u; ++i) {
+                const vec2 q = unpackHalf2x16(net[row + j / 2u + i]);
+                s = fma(q.x, h[j + 2u * i], s);
+                s = fma(q.y, h[j + 2u * i + 1u], s);
+            }
+        part[t] = s;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (e >= E || t % kAnswerLanes != 0u) return;
+    const float n = float(seen[p.set + kSeenRows]), m = float(seen[p.set + kSeenTail]) / kSeenOne, r = full(e), A = float(seen[all + e]), T = float(seen[tail + e]) / kSeenOne;
+    float o = full(bias_at() + e) + w_s[0] * log(r) + w_s[6];
+    for (uint i = 0u; i < kAnswerLanes; ++i) o += part[t + i];
+    o += w_s[1] * log((A + r) / (n + 1.0)) + w_s[2] * log((A + 8.0 * r) / (n + 8.0)) + w_s[3] * log((A + 64.0 * r) / (n + 64.0));
+    o += w_s[4] * log((T + r) / (m + 1.0)) + w_s[5] * log((T + 8.0 * r) / (m + 8.0));
+    seen[p.work + H + e] = floatBitsToUint(exp(clamp(o, -12.0, 0.0)));
+    seen[p.work + H + E + e] = floatBitsToUint(A / sqrt(n) + full(profile_at() + e) / float(p.k));
+}

@@ -1782,6 +1782,7 @@ struct LendCache : SteppedCache {
     std::vector<std::vector<std::pair<uint32_t, size_t>>> lends;  // each expert_lend's lists, as tag and length
     std::vector<size_t> lent;                                     // each expert_lend's count of moved slots
     std::vector<bool> keeps;                                      // whether each expert_lend keeps the closing layer's most needed experts
+    size_t row0 = 0;                                              // of those, the ones whose needs count row 0 alone, each pick as one (ExpertTier::count_together)
     size_t pool = 0, experts = 0;
     size_t fail_at = ~size_t(0), calls = 0;  // the expert_lend call, counted from 0, that throws before recording anything
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
@@ -1795,6 +1796,7 @@ struct LendCache : SteppedCache {
         for (const backend::ExpertLend::List& l : d.lists) lends.back().push_back({l.tag, l.slots.size()});
         lent.push_back(d.slots.size());
         keeps.push_back(!d.need.empty());
+        row0 += keeps.back() && d.need.open.size() == 1 && d.need.open[0].turn == 0 && d.need.open[0].weight == 1;
     }
 };
 
@@ -1809,7 +1811,7 @@ void held_lend(const std::string& path) {
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
     require(expert_bytes > 0 && X >= 4 && L >= 2, "the file's routed experts over two layers");
-    const auto load = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d, std::optional<size_t> host = {}) {
+    const auto load = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d, std::optional<size_t> host = {}, bool profile = true) {
         d->room = room;
         d->per_row = per_row;
         infer::ModelOptions options;
@@ -1823,10 +1825,12 @@ void held_lend(const std::string& path) {
         request.ubatch = (int)ubatch;
         request.cpu_moe = -1;
         request.expert_cache = cache, request.expert_host = host;
+        // A profile that names no expert, so each request's own picks rank them.
+        if (profile) request.expert_seen.resize(L);
         return infer::load_model(path, std::vector<backend::BackendPtr>{d}, request, options, {}, infer::LoadMode::mapped);
     };
     const auto use = [&](infer::LoadedModel* loaded, LendCache& d) {
-        d.steps.clear(), d.marks.clear(), d.views.clear(), d.lends.clear(), d.lent.clear(), d.keeps.clear();
+        d.steps.clear(), d.marks.clear(), d.views.clear(), d.lends.clear(), d.lent.clear(), d.keeps.clear(), d.row0 = 0;
         std::vector<float> out = loaded->model->prefill(ids);
         for (size_t i = 0; i < 8; ++i) {
             const float* row = loaded->model->step(&ids[i * 23], 1);
@@ -1860,6 +1864,13 @@ void held_lend(const std::string& path) {
         require(d->keeps[i] == (i % 2 == 1), "lend " + std::to_string(i) + (i % 2 ? " closes a layer without keeping its most needed experts" : " opens a layer and keeps experts"));
         for (const auto& [tag, n] : d->lends[i]) require(n >= 1, "lend " + std::to_string(i) + " leaves layer " + std::to_string(tag) + " no slot");
     }
+    // Without a profile the closes rank by all requests' picks together, over the same slots and with the same bits.
+    auto s = std::make_shared<LendCache>();
+    const std::vector<float> shared = use(load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), s, {}, false).get(), *s);
+    require(!std::memcmp(shared.data(), want.data(), want.size() * sizeof(float)), "a held pass whose closes rank by all requests together does not give the bits of every expert resident");
+    require(s->row0 == opened && d->row0 == 0, std::to_string(s->row0) + " of " + std::to_string(opened) + " closes without a profile count the shared row alone, and " + std::to_string(d->row0) + " with one");
+    require(s->lends.size() == d->lends.size(), "a held pass without a profile makes other lends");
+    for (const auto& [tag, seen] : s->views) require(seen.back().usable == d->views.at(tag).back().usable, "layer " + std::to_string(tag) + " decodes over another view without a profile");
     // The first layer's close fails before the device records it: the tier keeps the layer open, the failed pass's roll_back gives it back, and the next pass has every expert's bits.
     auto f = std::make_shared<LendCache>();
     f->fail_at = 1;
@@ -2516,7 +2527,7 @@ struct TierServer {
     std::unique_ptr<infer::LoadedModel> loaded;
     std::unique_ptr<server::Scheduler> sched;
     std::thread runs;
-    TierServer(const std::string& path, const bpe::Tokenizer& tok, bool alike, size_t kv_tokens, size_t expert_cache, size_t cards = 1, size_t host = 0, const server::DiskOptions& disk = {}) {
+    TierServer(const std::string& path, const bpe::Tokenizer& tok, bool alike, size_t kv_tokens, size_t expert_cache, size_t cards = 1, size_t host = 0, const server::DiskOptions& disk = {}, bool profile = true) {
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_tokens = kv_tokens;
@@ -2532,6 +2543,8 @@ struct TierServer {
         request.ubatch = 16;
         request.cpu_moe = -1;
         request.expert_cache = expert_cache;
+        // A profile that names no expert, so each request's own picks rank them; without one they count together (Model::fill_homes).
+        if (profile) request.expert_seen.resize((size_t)golden["n_layers"]);
         loaded = infer::load_model(path, std::vector<backend::BackendPtr>(devices.begin(), devices.end()), request, options, {}, infer::LoadMode::mapped);
         sched = std::make_unique<server::Scheduler>(*loaded->model, tok, 4, 64, 0, false, host, nullptr, 0, false, disk);
         runs = std::thread([this] { sched->run(); });
@@ -2637,6 +2650,14 @@ void server_follow(const std::string& fork) {
             s.ask(next, SIZE_MAX);
             s.on(5, named ? "a message whose rows an idle job read" : "a message behind an idle job of no conversation");
         }
+    }
+    // Without a profile or an end net the picks of all requests count together, so no request has a row of its own to go on with.
+    {
+        TierServer s(file.path, tok, false, 4096, cache, 1, 0, {}, false);
+        const std::vector<uint32_t> first = text(1, 80);
+        s.ask(join(join(first, s.ask(first, SIZE_MAX)), text(3, 16)), SIZE_MAX);
+        const backend::ExpertTier::Counts c = s.d->tier->counts();
+        require(c.turns == 2 && c.turns_shared == 2 && !c.turns_on, "without a profile " + std::to_string(c.turns_shared) + " of " + std::to_string(c.turns) + " requests share a row and " + std::to_string(c.turns_on) + " went on with their conversation's picks");
     }
     // Three requests without a cap outgrow the pool, so one pauses and goes on, still one request to the ranking; its next message goes on with it.
     {

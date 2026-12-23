@@ -18,6 +18,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - DeepSeek-V4.1 with `--expert-cache` keeps more experts on the card beside its prompt rows ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Experts on disk are read ahead of their step from a forecast, prompt and reply ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - `--route-head PATH` adds a trained forecast of the experts to read ahead ([CLI](docs/CLI.md#route-head---route-head-path)).
+- A `--route-head` file may hold a net for replies: DeepSeek-V4.1-Flash from disk 4.5 to 5.0 tok/s, no profile ([MoE offload](docs/MOE-OFFLOAD.md#the-end-net)).
+- That net with a new routing profile: a first 311-token prompt 5.6 to 7.3 tok/s, its reply 5.1 to 5.8 ([MoE offload](docs/MOE-OFFLOAD.md#the-end-net)).
 - Experts read from disk go through one queue of direct reads, a waiting pass first ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - A ROCm card on Linux copies DeepSeek-V4.1-Flash's likely next expert from host memory ahead of its step ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
@@ -28,8 +30,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On Linux the experts kept in host memory ask for large pages, so several GPUs can read them sooner after the load ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux an expert that leaves its card is copied back to host memory, which saves a later disk read ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A prompt leaves its most used experts on the card, so with `--expert-cache` its reply starts with fewer reads ([MoE offload](docs/MOE-OFFLOAD.md)).
-- Experts stay on the cards and in host memory by what the running requests pick, at level speed with no file given ([MoE offload](docs/MOE-OFFLOAD.md)).
-- A chat's next message keeps the experts that chat used, in `chat` and `serve` ([Server](docs/SERVER.md)).
+- With a routing profile or an end net, experts stay on the cards and in host memory by what the running requests pick ([MoE offload](docs/MOE-OFFLOAD.md)).
+- With either file, a chat's next message keeps the experts that chat used, in `chat` and `serve` ([Server](docs/SERVER.md)).
 - A routing profile now holds how many texts picked each expert; older files still load, but `llmx route-profile` makes a better one.
 - A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).

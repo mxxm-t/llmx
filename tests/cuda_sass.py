@@ -85,11 +85,25 @@ BF16_PIPE_KERNELS = {"llmx_bf16_tile_bf16": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf
 # Measured 26.7, 29.2 and 38.3 at 64 rows and 22.5, 23.3 and 33.2 in the square build over the fold's floors of about 18.5, 18.5 and 28.5, so a fold or staging regrowth fails; a ceiling drops with each trim.
 TALL_LOOP = {"llmx_q4_k_tile8_tall": 28, "llmx_q5_k_tile8_tall": 31, "llmx_q6_k_tile8_tall": 40, "llmx_q4_k_tile8_square": 24, "llmx_q5_k_tile8_square": 25, "llmx_q6_k_tile8_square": 35}
 
+# The kernels that call the math library's erfcf, through gelu_erf in kernels/f32.gpu.
+ERFC_KERNELS = ("llmx_gelu", "llmx_expert_hidden")
 # The tensor-group kernels, whose 16-byte stores (store_vector in kernels/port.h, a float4 to the output) nvcc split into four word stores from a plain store where one value goes to several places.
 GROUP_KERNELS = ("llmx_group_sum", "llmx_group_push", "llmx_group_take", "llmx_group_shares", "llmx_group_chain")
 
 # sizeof(TwinMap), which backend_core.hpp pins with a static_assert: a kernel taking the map has a by-value PTX parameter of this many bytes.
 TWIN_MAP_BYTES = 120
+
+# What a PTX text flushes beyond ex2.approx.ftz, by kernel.
+# The math library's erfcf takes two rcp.approx.ftz.f32 of arguments at least 1 and returns 0 above 10.055, so neither flush can act; a kernel that calls it holds those two and no third.
+def flushes(text):
+    ftz = r"([a-z0-9]+(?:\.[a-z0-9]+)*\.ftz(?:\.[a-z0-9]+)*)"
+    entry = re.compile(r"\.entry (\w+)\(.*?\n}", re.S)
+    asked = []
+    for fn, part in [("no kernel", entry.sub("", text))] + [(m.group(1), m.group(0)) for m in entry.finditer(text)]:
+        ops = [op for op in re.findall(ftz, part) if op != "ex2.approx.ftz.f32"]
+        if fn in ERFC_KERNELS and ops == ["rcp.approx.ftz.f32"] * 2: continue
+        asked += [f"{ops.count(op)} {op} in {fn}" for op in sorted(set(ops))]
+    return sorted(asked)
 
 def family(fn):
     return next((f for f in SPILL_ALLOWED if fn.startswith(f)), None)
@@ -275,15 +289,13 @@ def main():
         require(not bare, f"{arch}: the BF16 tile and columns stage by LDGSTS, read by LDSM and sum with HMMA" + (" (" + ", ".join(bare) + ")" if bare else ""))
         no_dp4a = [fn for fn in DP4A_KERNELS if not any("IDP.4A" in l for l in funcs.get(fn, []))]
         require(not no_dp4a, f"{arch}: the int8 rows sum with IDP.4A" + (" (not " + ", ".join(no_dp4a) + ")" if no_dp4a else ""))
+    # The check itself: two divisions in a kernel that calls erfcf pass, and a third, or the two in another kernel, do not.
+    planted = lambda fn, n: ".visible .entry %s(\n)\n{\n%s}\n" % (fn, "rcp.approx.ftz.f32 %f1, %f2;\n" * n)
+    require(not flushes(planted("llmx_gelu", 2)) and flushes(planted("llmx_gelu", 3)) and flushes(planted("llmx_silu", 2)), "a planted third flushed division is seen, and one in a kernel without erfcf")
     for kernel in ("f32", "int16"):
         text = subprocess.run([cuobjdump, "-ptx", os.path.join(gen, kernel + ".fatbin")], capture_output=True, text=True, check=True).stdout
-        # The math library's erfcf in llmx_gelu takes two rcp.approx.ftz.f32 of arguments at least 1 and returns 0 above 10.055, so neither flush can act; the allowance holds for that kernel alone.
-        ftz = r"([a-z0-9]+(?:\.[a-z0-9]+)*\.ftz(?:\.[a-z0-9]+)*)"
-        gelu = re.search(r"\.entry llmx_gelu\(.*?\n}", text, re.S)
-        body = gelu.group(0) if gelu else ""
-        rest = text[:gelu.start()] + text[gelu.end():] if gelu else text
-        asked = sorted((set(re.findall(ftz, rest)) - {"ex2.approx.ftz.f32"}) | (set(re.findall(ftz, body)) - {"ex2.approx.ftz.f32", "rcp.approx.ftz.f32"}))
-        require(not asked, f"{kernel}: the PTX asks for flushing only in the math library's ex2.approx.ftz, and in llmx_gelu's erfcf rcp.approx.ftz" + (" (" + ", ".join(asked[:8]) + ")" if asked else ""))
+        asked = flushes(text)
+        require(not asked, f"{kernel}: the PTX asks for flushing only in the math library's ex2.approx.ftz, and in the two rcp.approx.ftz of the one erfcf that {' and '.join(ERFC_KERNELS)} call" + (" (" + ", ".join(asked[:8]) + ")" if asked else ""))
     return 1 if failures else 0
 
 

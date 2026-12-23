@@ -1,0 +1,45 @@
+#version 450
+// An end net's hidden values, 16 of them a group, each over its lanes' strides of eight inputs (expert_net.glsl, the twin of llmx_expert_hidden).
+layout(local_size_x = 256) in;
+#include "expert_net.glsl"
+layout(set = 0, binding = 2) readonly buffer I { uint ids[]; };
+#include "erfc.glsl"
+shared float x[3u * kMostExperts];
+shared float part[256];
+void main() {
+    const uint t = gl_LocalInvocationID.x, E = p.n_expert, three = 3u * E, all = p.set + kSeenHead, tail = all + E;
+    const float n = float(seen[p.set + kSeenRows]), m = float(seen[p.set + kSeenTail]);
+    for (uint e = t; e < E; e += 256u) {
+        x[e] = sqrt(float(seen[all + e]) / n);
+        x[E + e] = sqrt(float(seen[tail + e]) / m);
+        x[2u * E + e] = 0.0;
+    }
+    // Rows of 4 mod 8 inputs end in half a group, whose other half reads zeros.
+    if (three % 8u != 0u && t < 4u) x[three + t] = 0.0;
+    memoryBarrierShared();
+    barrier();
+    for (uint j = t; j < p.k; j += 256u) {
+        const uint e = ids[p.last + j];
+        if (e < E) x[2u * E + e] = 1.0;
+    }
+    memoryBarrierShared();
+    barrier();
+    const uint o = gl_WorkGroupID.x * (256u / kSumLanes) + t / kSumLanes;
+    if (o < p.hidden) {
+        const uint row = a_at() + o * (three / 2u);
+        float s = 0.0;
+        for (uint j = t % kSumLanes * 8u; j < three; j += 8u * kSumLanes)
+            for (uint i = 0u; i < 4u; ++i) {
+                const vec2 q = unpackHalf2x16(net[row + j / 2u + i]);
+                s = fma(q.x, x[j + 2u * i], s);
+                s = fma(q.y, x[j + 2u * i + 1u], s);
+            }
+        part[t] = s;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (o >= p.hidden || t % kSumLanes != 0u) return;
+    float g = full(h0_at() + o);
+    for (uint i = 0u; i < kSumLanes; ++i) g += part[t + i];
+    seen[p.work + o] = floatBitsToUint(0.5 * g * erfc_of(-g * 0.70710678));
+}

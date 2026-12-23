@@ -74,10 +74,13 @@ std::vector<double> of_rows(std::vector<double> before, double rows = 64) {
     return before;
 }
 
-// The tier with each layer's table of picks, as its card would keep it (ExpertSlots::picks): a wave a test takes itself is a step of one more row of the shared request picking each of its experts.
-struct Tier : backend::ExpertTier {
-    using backend::ExpertTier::ExpertTier;
+// The counts a tier hears, a base before it since its planner reads them until the tier has gone.
+struct Heard {
     std::vector<std::vector<uint32_t>> picked;
+};
+// The tier with each layer's table of picks, as its card would keep it (ExpertSlots::picks): a wave a test takes itself is a step of one more row of the shared request picking each of its experts.
+struct Tier : Heard, backend::ExpertTier {
+    using backend::ExpertTier::ExpertTier;
     uint32_t add_layer(size_t n_expert, size_t slots, const backend::ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& before, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}) {
         const uint32_t l = backend::ExpertTier::add_layer(n_expert, slots, shape, cards, {}, pool, dealt);
         picked.emplace_back(backend::ExpertSlots::turn_words(n_expert), 0u);
@@ -94,7 +97,7 @@ struct Tier : backend::ExpertTier {
         of[row] = {adds, reply ? uint64_t(std::lround(rows)) : 0};
         if (adds) tell(layer, uint64_t(1) << row, of);
         std::vector<uint32_t>& p = picked.at(layer);
-        p.at(row * (p.size() / (1 + backend::kExpertTurns)) + e) += adds;
+        p.at(row * (p.size() / (1 + backend::kExpertTurns) / 2) + e) += adds;
     }
     // A reply's step of `layer` picked `experts`, one a row and place.
     void count(uint32_t layer, std::initializer_list<uint32_t> experts) {
@@ -389,6 +392,16 @@ struct Asked {
         t.start_turn(turn);
         return turn;
     }
+    // An end net's answer to `turn`'s prompt, by expert the rows of a reply it stands for, `all` together: told as the prompt's last step is recorded, then stored by the device.
+    void tell_answer(const Tier::Turn& turn, double all) {
+        Tier::Rows of[1 + backend::kExpertTurns];
+        of[turn.row()].asks = true, of[turn.row()].answer = all;
+        t.tell(0, uint64_t(1) << turn.row(), of);
+    }
+    void store_answer(const Tier::Turn& turn, std::initializer_list<std::pair<uint32_t, uint32_t>> by, bool whole = true) {
+        for (const auto& [e, rows] : by) t.picked[0][backend::ExpertSlots::answers_at(kExperts) + turn.row() * kExperts + e] += rows * Tier::kPick;
+        t.picked[0][backend::ExpertSlots::whole_at(kExperts) + turn.row()] += whole;
+    }
     void step(const Tier::Turn& turn, uint32_t e, uint32_t rows = 1, bool reply = true) { t.tick(rows * Tier::kPick), t.add(0, turn.row(), e, rows, reply); }
     // A wave of expert `e` whose rows picked nothing the table does not say, into a slot the pool does not have, so no card holds it after, and whether it has a frame then.
     bool pull(uint32_t e) {
@@ -449,6 +462,77 @@ void ended_request_leaves() {
     const std::vector<double> fresh = s.needs(2);
     require(s.t.counts().turns_on == 1, "a new history went on with an ended request's picks");
     for (uint32_t e = 0; e < kExperts; ++e) require(is_near(fresh[e], n[e]), "a new history needs expert " + std::to_string(e) + " by " + std::to_string(fresh[e]) + " and not by what every request starts from, " + std::to_string(n[e]));
+}
+
+// Counted together, the picks of all requests rank the experts and halve over kHalfLife tokens: a request's end takes nothing from them, and a new one has no row of its own.
+void requests_counted_together() {
+    Asked s(2);
+    s.t.count_together();
+    Tier::Turn a = s.start(), b = s.start();
+    require(!a.row() && !b.row(), "a request counted together with the others has a row of its own");
+    s.step(a, 1, 180), s.step(a, 2, 120), s.pull(1), s.pull(2);
+    s.step(b, 5, 5), s.step(b, 6, 9);
+    require(!s.pull(5) && s.t.holds(0, 1) && s.t.holds(0, 2), "an expert picked five times took the frame of one picked more often");
+    a.end();
+    const double rows = double(1u << 30) / Tier::kPick;
+    const auto near_rows = [](double got, double want) { return std::fabs(got - want) < 0.05; };
+    std::vector<double> n = s.needs(rows);
+    const double later = std::exp2(-14 / Tier::kHalfLife);
+    require(near_rows(n[1], 180 * later) && near_rows(n[2], 120 * later) && near_rows(n[5], 5) && near_rows(n[6], 9) && near_rows(n[7], 0), "the picks counted together are not each expert's, " + std::to_string(n[1]) + " and " + std::to_string(n[5]));
+    require(!s.pull(6), "a request's end took its picks from those counted together");
+    s.step(b, 3, uint32_t(Tier::kHalfLife));
+    n = s.needs(rows);
+    require(near_rows(n[1], 90 * later) && near_rows(n[3], Tier::kHalfLife), "the picks counted together do not halve over a half-life: " + std::to_string(n[1]));
+    require(s.pull(3) && s.t.holds(0, 1) && !s.t.holds(0, 2), "the most picked expert took no frame, or not the least picked one's");
+    // A layer put back to its homes keeps the count, the picks no wave has read yet with it.
+    s.step(b, 7, 40), s.t.reseat(0, {});
+    n = s.needs(rows);
+    require(near_rows(n[7], 40) && n[3] > 4000, "a layer put back to its homes lost picks counted together: " + std::to_string(n[7]) + " and " + std::to_string(n[3]));
+}
+
+// Counted together, a pull that copies nothing back asks for room by its expert's picks: a forecast's chance above every need held takes no frame and cancels no read ahead for it.
+void shared_pull_asks_by_picks(const Fixture& f) {
+    const auto named = [](uint32_t e, float p) {
+        std::vector<float> out(kExperts, 0.0f);
+        out[e] = p;
+        return out;
+    };
+    Asked s(1);
+    s.t.count_together();
+    Tier::Turn a = s.start();
+    s.step(a, 3, 90), s.step(a, 1, 10);
+    require(s.pull(1), "the first expert took no free frame");
+    s.t.begin_pass(1, false), s.t.foresee(0, {1}, {{7, named(2, 0.9f)}});
+    require(!s.pull(2) && s.t.holds(0, 1), "a pull took a frame by its forecast's chance, not by its picks");
+
+    // The queue's three read-ahead threads are each held in a read's end, so the read ahead stays queued.
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 3);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.count_together();
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(0, file, at);
+    std::promise<void> go;
+    std::vector<uint8_t> one(3 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[3];
+    for (size_t i = 0; i < 3; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    tier.tick(2 * 100 * Tier::kPick), tier.begin_pass(1, false);
+    // Layer 1 has no source, so its forecast starts no read.
+    tier.foresee(0, {1}, {{7, named(1, 0.5f)}}), tier.foresee(1, {1}, {{7, named(2, 0.9f)}});
+    const bool queued = tier.counts().ahead_reads == 1 && tier.counts().used == 1;
+    Tier::Use u[1];
+    const Wave w({{0, 2}});
+    tier.take(1, w.pairs.data(), 1, u), tier.done(u, 1, true);
+    const bool kept = !u[0].frame && q.counts().dropped == 0 && tier.counts().used == 1;
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+    tier.settle();
+    require(queued, "the forecast's expert was not queued to be read ahead into the tier's one frame");
+    require(kept, "a pull picked once cancelled a read ahead by its forecast's chance, not by its picks");
 }
 
 // The next request's chance counts a running one's picks as its end will: an expert the chat picked once in 300 rows keeps its frame from one a profile alone likes, since the chat's next message reads its rows again.
@@ -660,6 +744,77 @@ void shared_row_fades() {
         Asked gone(2);
         late = gone.start();
     }
+}
+
+// An end net's answer weighs as picks of its own request, from the prompt's last step to the request's end, and no longer: it is no pick, so neither the next request nor the history that goes on starts from it.
+void answer_joins_its_request() {
+    Asked s(4);
+    Tier::Turn a = s.start(), b = s.start();
+    // A prompt of 16 rows of picks, then an answer of 48 rows: the counts plus the weight times the net, as the replay that chose the weight ranks.
+    s.step(a, 1, 16, false), s.step(b, 6, 10), s.needs(3);
+    s.tell_answer(a, 48);
+    // A close between the step and its answer, or while the device stores that, already weighs what the answer adds in all.
+    const backend::ExpertNeed before = s.t.needs(0);
+    s.store_answer(a, {{2, 36}}, false);
+    const backend::ExpertNeed amid = s.t.needs(0);
+    s.store_answer(a, {{3, 12}});
+    const std::vector<double> early = s.needs(before, 3), half = s.needs(amid, 3), n = s.needs(3);
+    require(before.open.size() == 2 && amid.open.size() == 2 && is_near(n[1], 0.25 + 0.5 / 150) && is_near(n[2], 0.5625) && is_near(n[3], 0.1875) && is_near(n[6], 1 + 0.5 / 150), "an answer does not weigh as picks of its own request, but as " + std::to_string(n[2]) + " and " + std::to_string(n[3]));
+    for (size_t e = 0; e < kExperts; ++e) require(is_near(early[e], n[e]) && is_near(half[e], n[e]), "a close before an answer was heard needs expert " + std::to_string(e) + " by " + std::to_string(early[e]) + " and amid it by " + std::to_string(half[e]) + ", not " + std::to_string(n[e]));
+    // Its answer in all is known once heard, so rows told less than they came to leave no request open.
+    require(s.t.needs(0).open.empty(), "a request whose answer was heard still has rows to be heard");
+    s.step(a, 2, 64);
+    require(is_near(s.needs(3)[2], 100.0 / 128 + 1.0 / 150), "a reply's own picks do not join its answer's");
+    a.end();
+    const std::vector<double> gone = s.needs(2);
+    require(is_near(gone[3], 0) && is_near(gone[1], 0.5 / 112) && is_near(gone[1], gone[2]), "an expert only an answer named keeps a need of " + std::to_string(gone[3]) + " past its request, or counts as picked there");
+    // The history goes on with a quarter of its picks alone, 16 and 64 rows, then with the second prompt's answer alone.
+    s.t.start_turn(a);
+    std::vector<double> on = s.needs(3);
+    require(s.t.counts().turns_on == 1 && is_near(on[3], 0) && is_near(on[2] - on[1], 48.0 / 80), "a history goes on with its last answer, a need of " + std::to_string(on[2]));
+    s.step(a, 1, 16, false), s.tell_answer(a, 32), s.store_answer(a, {{4, 32}});
+    on = s.needs(3);
+    require(is_near(on[4], 32.0 / 68) && is_near(on[3], 0), "a second answer does not weigh as its own rows, but as " + std::to_string(on[4]));
+    // An answer that comes to more than it was told stays open until it is whole: 16 rows told as 8, of which a close hears 12, weigh 4 of 68 + 12 for the expert named last.
+    s.tell_answer(a, 8), s.store_answer(a, {{5, 12}}, false);
+    const backend::ExpertNeed more = s.t.needs(0);
+    s.store_answer(a, {{7, 4}});
+    require(more.open.size() == 2 && is_near(s.needs(more, 3)[7], 4.0 / 80), "what an answer adds past what it was told is lost to a close amid it, a need of " + std::to_string(s.needs(more, 3)[7]));
+    // A request that goes on with this one while it runs starts from its picks without its answers.
+    const std::vector<double> alone = s.needs(3);
+    Tier::Turn c = a.past();
+    s.t.start_turn(c);
+    const std::vector<double> both = s.needs(4);
+    require(is_near(both[4], alone[4]) && is_near(both[5], alone[5]) && both[2] > alone[2] + 0.1, "a request that goes on with a running one starts from its answers too, a need of " + std::to_string(both[4]) + " against " + std::to_string(alone[4]));
+}
+
+// A request that ends before its answer was stored whole leaves no row to be heard: nothing runs on it, so a close beside a running request opens none for it.
+void ended_request_awaits_no_answer() {
+    for (const uint32_t stored : {0, 36, 48}) {
+        Asked s(4);
+        Tier::Turn a = s.start(), b = s.start();
+        s.step(a, 1, 16, false), s.step(b, 6, 10), s.needs(3);
+        s.tell_answer(a, 48);
+        if (stored) s.store_answer(a, {{2, stored}}, stored == 48);
+        require(s.t.needs(0).open.empty() == (stored == 48), "a running request's answer is open once whole, or not before");
+        a.end();
+        const size_t open = s.t.needs(0).open.size();
+        require(!open, "a request that ended with " + std::to_string(stored) + " of 48 rows of its answer stored leaves " + std::to_string(open) + " rows to be heard");
+    }
+}
+
+// An end net's counts of a history's prompts lie by the request's row, so only the request that goes on with the row itself finds them; one that takes the picks to another row starts its counts anew.
+void net_counts_follow_the_row() {
+    Asked s(4);
+    Tier::Turn a = s.start();
+    s.step(a, 1, 16, false), a.net.joined = 80;
+    Tier::Turn beside = a.past();
+    a.end();
+    Tier::Turn first = a.past(), second = a.past();
+    s.t.start_turn(beside), s.t.start_turn(first), s.t.start_turn(second);
+    require(s.t.counts().turns_on == 3, "three requests that go on with one history did not all take its picks");
+    require(first.row() == a.row() && first.net.joined == 80 && first.net.from == 80, "a history that goes on with its row starts its net's counts anew");
+    require(beside.row() != a.row() && !beside.net.joined && second.row() != a.row() && !second.net.joined, "a request on another row goes on with counts that are not there");
 }
 
 // Two prompts are recorded before the card counts either: the needs of a close hold what each request's picks will then be, whichever is counted and heard first.
@@ -1139,6 +1294,9 @@ void adds_from_runs() {
         const Adds a = of({{2, 1, true, 0, false, r}});
         require(a.rows.empty() && a.word == (reply | r << Adds::kTurnAt) && a.turns == uint64_t(1) << r, "a step of request " + std::to_string(r) + " alone names another");
     }
+    // Two prompts end in one step beside one that goes on: the one with a set asks its layer's net.
+    const Adds asks = of({{2, 9, false, 9, false, 1, 0, false, true}, {4, 9, false, 2, true, 2, 0, false, true}, {5, 9, false, 1, true, 40}});
+    require(asks.asks == W{2}, "a step does not say who asks a net");
     bool refused = false;
     try {
         of({{1, 1, true, 0, false, backend::kExpertTurns + 1}});
@@ -3422,13 +3580,14 @@ void rows_naming_an_expert_weigh(const Fixture& f) {
         tier.heard_from(1, picks.data());
         body(tier);
     };
-    // Three rows name expert 5, which every step picks, and one names 3, which none does.
+    // Three rows name expert 5, which every step picks, and one names 3, which none does; an end net's answer to each prompt expects both.
     run(3, [&](Tier& tier) {
         for (uint64_t pass = 1; pass <= 60; ++pass) {
             const auto held = tier.begin_pass(pass, true);
             tier.plan(0, h, 4, 2, 1, pass, 400);
             tier.settle();
             picks[5] += 7;
+            for (const uint32_t e : {3u, 5u}) picks[backend::ExpertSlots::answers_at(kExperts) + e] += 11;
             tier.come(pass, 1), tier.come(pass, 2);
         }
         const Tier::Counts c = tier.counts();
@@ -6022,12 +6181,17 @@ int main(int argc, char** argv) {
         device_alone_counts_picks();
         shrink_frees_idle(f);
         running_request_counts();
+        requests_counted_together();
+        shared_pull_asks_by_picks(f);
         next_request_carries();
         turns_without_memory();
         ended_request_leaves();
         ends_time_the_next_request();
         profile_starts_needs();
         shared_row_fades();
+        answer_joins_its_request();
+        ended_request_awaits_no_answer();
+        net_counts_follow_the_row();
         open_requests_need_alike();
         card_expert_needs_less();
         card_expert_ranks_as_copies_cease();

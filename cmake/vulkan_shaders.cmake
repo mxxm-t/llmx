@@ -271,6 +271,10 @@ set(LLMX_VK_MODULES
     expert_round
     expert_lend
     expert_keep
+    expert_seen
+    expert_hidden
+    expert_answer
+    expert_expect
     moe_step_up_k4q8=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8
     moe_step_up_k4q8_preserve=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8+LLMX_PRESERVE_F32
     moe_step_up_k4q8_i8=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8+LLMX_I8

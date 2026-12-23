@@ -29,7 +29,7 @@ F32 = common.F32_SIDES
 LOGIT_BOUND = common.F32_HF_LOGIT_BOUND
 NLL_BOUND = common.F32_HF_NLL_BOUND
 SERVED = ["helloworld", "abc", "thequickbrownfox", "0123456789"]
-CUT_ROWS = 320   # a pass a group of two GPU backends cuts: two parts of at least 128 rows each (kBesideRows)
+CUT_ROWS = 896   # a pass a group of two GPU backends cuts though the model is a mixture: two parts of 448 rows, each above Model::kRoutedWholeRows
 
 
 def gate(path, directory, golden, floor):

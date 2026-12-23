@@ -58,6 +58,7 @@ The compatible routes take the standard names beside llmx's own (`top_k`, `min_p
 A request that sends no sampling field samples with llmx's defaults, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95 where the API's `top_p` is 1 and it has no `top_k`, so such a request samples more conservatively than the API would.
 Send `temperature`, `top_p` and `"top_k": 0` to sample the full distribution.
 `max_tokens` rules: a native request with a value below 1 is refused with 400 (`server: max_tokens must be positive`); a compatible request that leaves it out, or sends -1, is uncapped and runs to the end of text or to what the request may hold (Uncapped replies, below).
+A value past the room the prompt leaves is cut to that room, and the reply ends there with `length`; under `--context-overflow shift` the prompt is cut instead, to leave the whole `max_tokens` ([SERVER](SERVER.md), Context overflow).
 
 `presence_penalty` and `frequency_penalty` are the compatible APIs' additive penalties and `penalty` is llmx's multiplicative one, and they combine in the order `--presence-penalty` gives.
 `ignore_eos` makes a reply end only at its limit: the end-of-text token is taken out of every draw, greedy included, so the reply runs to `max_tokens`, or uncapped to what the request may hold, unless a stop text ends it first.
@@ -359,7 +360,7 @@ Each resumes from its history once there is room, taking its cache back whole if
 Room goes by first admission: a request that still cannot grow waits a pass with its cache as it is rather than pausing itself.
 Paused requests resume oldest first and do not count against `--max-queue`, and new requests are admitted once none paused for another's growth is left.
 Uncapped requests that share the last room in turns stand in one line with the queue, so a new request is admitted at the next change of turn if it fits.
-A capped request reserves its whole reach up front and is never paused.
+A capped request reserves its whole reach up front and is never paused; one whose `max_tokens` is past the room its prompt leaves runs as an uncapped one.
 
 ## Streaming
 
@@ -447,7 +448,7 @@ The compatible routes answer `{"error": {"message": "...", "type": "invalid_requ
 | 404 | a path the server has no route for |
 | 405 | a path the server has, asked with a method it does not take; `Allow` names the one it takes |
 | 408 | a head not whole within 15 s, or a body not within 30 s plus 4 s for each MiB it announces |
-| 413 | a body past 64 MiB; a prompt that does not fit beside its reply (`the prompt is N tokens and asks for M more, and a request may hold L`, or for an uncapped request what a request without `max_tokens` is given), unless `--context-overflow shift` cuts it; images that cannot fit |
+| 413 | a body past 64 MiB; a prompt that leaves no room for a reply (`the prompt is N tokens and leaves no room for a reply, of the L a request may hold`); under `--context-overflow shift` a prompt no cut makes fit beside its reply; images that cannot fit |
 | 415 | a body not sent as `application/json` under `--no-auth` |
 | 431 | a head past 64 KiB |
 | 500 | the server's own failure: the fixed message `the server failed to answer the request`, the cause on stderr |

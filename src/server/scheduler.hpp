@@ -43,7 +43,7 @@ namespace server {
 
 // A request's sampling settings, with the defaults and ranges of infer::Sampling, and what only a request has: no cap and log-probabilities.
 struct SampleParams : infer::Sampling {
-    // No cap from the client: submit sets max_tokens to what the request may hold, and its blocks are reserved as it grows.
+    // No cap from the client, or one past the room its prompt leaves: submit sets max_tokens to that room, and its blocks are reserved as it grows.
     bool until_limit = false;
     // Each sampled token's log-probability, and the `top_logprobs` most likely tokens at its position, on its channel (Request::Token); computed only when asked.
     // They come from the logits row the sampler reads, before the penalty, the temperature, top-k and top-p: the model's own distribution.
@@ -337,7 +337,7 @@ struct QueueFull : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// A request whose prompt and max_tokens pass what one request may hold (Scheduler::token_limit), or an uncapped one whose prompt leaves no room.
+// A request whose prompt is past what Scheduler::prompt_room gives it.
 struct TooLong : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -378,8 +378,8 @@ public:
     // The model's context is reserved here for `passes` passes in flight (Model::default_passes when none is given; passes that do not fit run fewer, and stderr says so).
     Scheduler(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs, size_t max_queue, size_t passes = 0, bool timed = false,
               size_t host_bytes = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = true, const DiskOptions& disk = {},
-              size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {}, CompletionReport completion = nullptr)
-        : model_(model), tok_(tok), max_seqs_(max_seqs), ubatch_(model.prefill_batch()), max_queue_(max_queue), limit_(request_limit(model, ctx_size)), timed_(timed), host_cap_(host_bytes),
+              size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {}, CompletionReport completion = nullptr, bool context_shift = false)
+        : model_(model), tok_(tok), max_seqs_(max_seqs), ubatch_(model.prefill_batch()), max_queue_(max_queue), limit_(request_limit(model, ctx_size)), context_shift_(context_shift), timed_(timed), host_cap_(host_bytes),
           completion_(completion),
           wait_bound_(std::chrono::duration_cast<Clock::duration>(disk.wait ? *disk.wait : std::chrono::milliseconds(kWaitBound))), read_wait_(disk.read_wait), recompute_row_ms_(disk.recompute_row_ms),
           proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? draft_max : 0), pass_drafts_(std::min(draft_max_, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1)), draft_rows_(draft_rows(max_seqs, pass_drafts_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
@@ -467,18 +467,20 @@ public:
     }
     size_t token_limit() const { return limit_; }
 
-    // The part of what a request may hold that a reply without a cap is given room for: an eighth.
+    // The part of what a request may hold that a reply without a cap is given room for under --context-overflow shift: an eighth.
     // With cuts of half the limit (kCutTo) a conversation then runs from about three eighths of the limit to seven between two cuts, so a cut reads three eighths again to buy half; a fraction, so it is the same at any context.
     static constexpr size_t kReplyRoom = 8;
-    // The rows a prompt may take beside its reply: what a request may hold less the tokens it asks for, or less a reply's room where it names none.
+    // The rows a prompt may take: all but one of what a request may hold, or under --context-overflow shift, whose cut needs a reply's room, that less the tokens it asks for or, where it names none, less an eighth.
     // The one rule of what fits: a route cuts a prompt to it (Api::fit) and submit refuses a prompt past it.
     size_t prompt_room(const SampleParams& params) const {
-        const size_t limit = token_limit(), reply = params.until_limit ? std::max<size_t>(1, limit / kReplyRoom) : (size_t)std::max(params.max_tokens, 0);
+        const size_t limit = token_limit();
+        const size_t reply = !context_shift_ ? 1 : params.until_limit ? std::max<size_t>(1, limit / kReplyRoom) : (size_t)std::max(params.max_tokens, 0);
         return limit > reply ? limit - reply : 0;
     }
     // Why a prompt of `n` tokens does not fit beside its reply, with its numbers.
     std::string too_long(size_t n, const SampleParams& params) const {
         const size_t limit = token_limit();
+        if (!context_shift_) return "the prompt is " + std::to_string(n) + " tokens and leaves no room for a reply, of the " + std::to_string(limit) + " a request may hold";
         if (!params.until_limit)
             return "the prompt is " + std::to_string(n) + " tokens and asks for " + std::to_string(params.max_tokens) + " more, and a request may hold " + std::to_string(limit);
         return "the prompt is " + std::to_string(n) + " tokens and leaves " + std::to_string(limit > n ? limit - n : 0) + " for its reply, fewer than the " + std::to_string(limit - prompt_room(params)) +
@@ -492,7 +494,7 @@ public:
     };
 
     // Queue a request; the handle's channel delivers its tokens.
-    // A prompt that leaves its reply no room is refused here, before it waits (prompt_room), and so is a request arriving at a full queue; an uncapped request's max_tokens is the room its prompt leaves.
+    // A prompt that leaves its reply no room is refused here, before it waits (prompt_room), and so is a request arriving at a full queue; a reply's max_tokens is at most the room its prompt leaves.
     std::shared_ptr<Request> submit(std::vector<uint32_t> prompt, SampleParams params, size_t stable = std::numeric_limits<size_t>::max(), size_t message = 0,
                                     Request::Clock::time_point received = Request::Clock::now(), std::vector<uint32_t> cut = {}, Images images = {}, MessageSpans spans = {}) {
         auto r = make(std::move(prompt), std::move(params), stable, message, received, std::move(cut), std::move(images), std::move(spans));
@@ -933,7 +935,7 @@ public:
             p.ignore_eos = true;
             const size_t want = builds && i == 0 ? std::max(kWarmPrompt, ubatch_) : kWarmPrompt;
             const size_t reply = size_t(p.max_tokens);
-            size_t n = std::min(want, prompt_room(p));
+            size_t n = std::min(want, limit_ > reply ? limit_ - reply : 0);
             if (builds) n = std::min(n, room + 1 > reply + block ? room + 1 - reply - block : 0);
             if (!n) {
                 if (warming.empty()) return;
@@ -986,7 +988,8 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
-    // A request of `prompt`, held to what fits (prompt_room) and to its images lying in it in order, before it is queued; an uncapped request's max_tokens is the room its prompt leaves.
+    // A request of `prompt`, held to what fits (prompt_room) and to its images lying in it in order, before it is queued.
+    // A request without a cap, or with one past the room its prompt leaves, has that room as its max_tokens and reserves its blocks as it grows.
     std::shared_ptr<Request> make(std::vector<uint32_t> prompt, SampleParams params, size_t stable, size_t message, Request::Clock::time_point received,
                                   std::vector<uint32_t> cut, Images images, MessageSpans spans) const {
         if (prompt.empty()) throw std::runtime_error("server: empty prompt");
@@ -998,7 +1001,9 @@ private:
         }
         if (!params.until_limit && params.max_tokens <= 0) throw std::runtime_error("server: max_tokens must be positive");
         if (prompt.size() > prompt_room(params)) throw TooLong(too_long(prompt.size(), params));
-        if (params.until_limit) params.max_tokens = (int)(token_limit() - prompt.size());
+        const size_t left = token_limit() - prompt.size();
+        params.until_limit = params.until_limit || (size_t)params.max_tokens > left;
+        if (params.until_limit) params.max_tokens = (int)left;
         auto r = std::make_shared<Request>(std::move(prompt), std::move(params), stable, message, received);
         r->reply_.emplace(tok_, r->params_);
         r->cut_ = std::move(cut);
@@ -3422,6 +3427,7 @@ private:
     const bpe::Tokenizer& tok_;
     size_t max_seqs_, ubatch_, max_queue_;
     const size_t limit_;                  // the tokens a request may hold (request_limit)
+    const bool context_shift_;            // --context-overflow shift, which prompt_room reads
     size_t passes_ = 1;                   // the passes in flight the round plans for; slots_ holds one more for a fed decode pass on one stage that feeds
     const bool timed_;
     const size_t host_cap_;               // the host tier's bytes at most

@@ -71,6 +71,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).
 - On a host too small for a model's experts, a server's lookup rows leave them more memory ([cache plan](docs/CACHE-PLAN.md)).
 - Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Hosts with little memory keep more offloaded experts in RAM: a twentieth of what is free is left over, not 4 GiB ([MoE offload](docs/MOE-OFFLOAD.md)).

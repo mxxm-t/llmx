@@ -1484,7 +1484,7 @@ private:
         if (fits(n)) return {};
         const auto refuse = [&](const std::string& why) { throw BadRequest(413, sched_.too_long(n, params) + "; " + why); };
         if (!cfg_.context_shift)
-            refuse(std::string(params.until_limit ? "shorten it, send max_tokens" : "shorten it") + ", or start the server with --context-overflow shift, which drops the oldest turns");
+            refuse("shorten it, or start the server with --context-overflow shift, which drops the oldest turns");
         Fitted f;
         f.cut = true;
         std::vector<uint32_t> uncut = ids;
@@ -2128,7 +2128,7 @@ inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::Ch
     front.startup().begin("warm");
     Scheduler sched(model, tok, cfg.max_seqs, cfg.max_queue, cfg.passes, cfg.timing,
                     cfg.host_cache_bytes.value(), cfg.proposer, cfg.draft_max, true, cfg.disk,
-                    cfg.ctx_size, {}, completion);
+                    cfg.ctx_size, {}, completion, cfg.context_shift);
     const Scheduler::Stats started = sched.stats();
     if (!ready)
         std::fprintf(stderr, "server: up to %zu pass%s in flight over %zu stage%s, %zu sampling thread%s beside the scheduler's\n", started.passes,

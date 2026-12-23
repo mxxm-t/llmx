@@ -62,7 +62,7 @@ A usage error prints the whole help page first and the `error:` line last, so lo
 | `error: serve needs --api-key-file PATH, or --no-auth to serve every client` | No key setting was given. | Add `--api-key-file keys.txt`, or `--no-auth` for a local test. |
 | `http: bind to 127.0.0.1:8080 failed` | The port is in use. | `--port 8081`. |
 | `401` `{"error":"a key is needed: send it as Authorization: Bearer KEY"}` | The request sent no key, or a wrong one. | Send `Authorization: Bearer KEY` with a line of the key file. |
-| `413` | Prompt plus `max_tokens` is more than one request may hold; the message gives both numbers. | Shorten the prompt, lower `max_tokens`, raise `--ctx-size`, or use `--context-overflow shift`. |
+| `413` | The prompt fills what one request may hold; the message gives both numbers. | Shorten the prompt, raise `--ctx-size`, or use `--context-overflow shift`. |
 | `503` | The queue is full; the body says so. | Raise `--max-queue`, raise `--max-seqs` if memory allows, or send fewer requests. |
 | `408` | The request did not arrive in time (15 s for the headers, 30 s plus 4 s per MiB for the body). | Check the client and the network. |
 | `415` | Under `--no-auth`, the body was not sent as `Content-Type: application/json`. | Set the header. |

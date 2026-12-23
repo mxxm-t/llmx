@@ -18,12 +18,16 @@ namespace infer {
 // Generate tokens from `logits`, stopping at eos unless gp.ignore_eos masks it, and return the generated ids without the eos; text callbacks run synchronously and may split a UTF-8 character between chunks.
 // Every generated token is fed but the one the reply ends on (infer::Reply), so the history is the same however they were generated; with `drafting`, rounds retract the rows that missed, so tokens, draws and history are those without drafts.
 inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
-                                      const infer::Sampling& gp, infer::RNG& rng,
+                                      const infer::Sampling& asked, infer::RNG& rng,
                                       std::vector<float> logits,
                                       const std::function<void(const std::string&)>& emit = {},
                                       spec::Drafting* drafting = nullptr) {
     std::vector<uint32_t> gen;
-    if (gp.max_tokens <= 0) return gen;
+    if (asked.max_tokens <= 0) return gen;
+    // A reply ends at what the history may hold, as a served one does; a prompt that fills it gives the one token its logits hold.
+    infer::Sampling gp = asked;
+    const size_t held = (size_t)model.n_tokens();
+    gp.max_tokens = (int)std::min((size_t)gp.max_tokens, model.positions() > held ? model.positions() - held : 1);
     infer::Reply reply(tok, gp);
     auto take = [&](uint32_t id) {
         const infer::Reply::End end = reply.take(id, gen.size(), emit);

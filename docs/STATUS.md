@@ -173,6 +173,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 **Gotchas:** it needs a stored conversation larger than the host cache or a device that copies beside its passes, a reply without `max_tokens`, a full pool and nothing else in flight. A step that only waits for a request in flight to be paused keeps a waiting request's read.
 
+### A nearly full context is served to its end (2026-12-23, branch feat/context-room on fix/growth-waits-for-room, issue 2294)
+
+**Goal:** under `--context-overflow refuse` any prompt that leaves one token is served and its reply ends at the limit with `length`, as vLLM and llama.cpp do; a client that sends no `max_tokens` was refused once less than an eighth of the limit was free.
+
+**Done:** `Scheduler::prompt_room` stays the one rule and reads the policy, which the scheduler takes as it is made; a cap past the room is taken as no cap, so it reserves blocks as it grows; `shift` keeps its rule; `infer::generate` ends at the context too, where the CLI stopped with an error.
+
+**Gates:** CTest (135 of 135) and every suite component on the CPU pass, and Qwen3-0.6B Q8_0's replies equal main's; reviewed.
+
+**Left:** the server component on an MI50, on Vulkan and ROCm, and the hosted run of the stack that lands it.
+
+**Gotchas:** the chat companion's retry reads the texts of the refusals under `shift`, which are unchanged. A `--kv-tokens` below the prompt plus `-n` is still refused by `generate` before the load, as two flags that contradict each other. A prompt that leaves only a few tokens still asks for a 256-token step on admission and may wait for it, never for longer than the pool stays held, since the step is cut at the whole pool.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

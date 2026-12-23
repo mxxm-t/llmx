@@ -431,7 +431,7 @@ A sampled token is drawn from the tokens `--top-k` and `--top-p` keep, ranked by
 `--top-k 0` ranks only the best tokens, 64 at first and more as the `--top-p` nucleus needs them, and with `--top-p 1` ranks none: the draw walks every token in id order.
 `--ignore-eos` takes the end-of-text token out of every draw, greedy included, so the reply runs to `-n` unless a `--stop` match ends it first; the server's `ignore_eos` is the same rule, and the two give the same tokens for the same settings.
 
-The model's context still bounds the reply: a `-n` up to what the prompt leaves of it runs to `-n`, and past that the command stops with the context error, as it does without the option, where the server refuses such a request before it starts.
+The model's context still bounds the reply: a `-n` up to what the prompt leaves of it runs to `-n`, and one past that ends where the context is full, with or without the option, as the server's reply does. A prompt longer than the context stops the command with the context error.
 Drafting never changes the text, the ids or a draw: each row is sampled as it would be without drafts, and drafts that match save passes.
 How each source drafts, which lists are refused, how a drafter file pairs with the model and how deep each verify drafts is in [SPECULATIVE](SPECULATIVE.md) (13. Drafting on the command line).
 
@@ -736,7 +736,7 @@ Beside the slots `--cpu-moe` and `--n-cpu-moe` take by themselves the pool also 
 How the budget is fitted, what it leaves for experts, lookup tables and drafters, and how the other model commands take it is in [KV-CACHE](KV-CACHE.md) (The KV budget).
 A request holds at most the smallest of `--ctx-size`, the model's context and the pool, which `/v1/health` gives as `server.request_tokens` and `/v1/models` as `context_length`.
 `--ctx-size` reads differently for `perplexity`, where it is the scoring window, and `generate`, `chat`, `logits` and `bench` take none.
-The line the server prints as it starts gives the budget it took and what a request may hold: with 16 sequences over a 40k-token budget that is 2.5k tokens each on average, and a request whose prompt plus `max_tokens` exceeds what a request may hold is refused with 413, or cut under `--context-overflow shift` (below).
+The line the server prints as it starts gives the budget it took and what a request may hold: with 16 sequences over a 40k-token budget that is 2.5k tokens each on average, and a prompt that leaves none of what a request may hold is refused with 413, or cut under `--context-overflow shift` (below).
 
 Every serve flag's default and range is in the Option reference (above), and `llmx serve --help` prints them in the same groups.
 [SERVING](SERVING.md) has setups to copy and what to do when a server misbehaves.
@@ -753,7 +753,7 @@ The line the server prints as it starts gives the number it took and the KV toke
 The startup report also gives the cache types, CPU workers and load mode.
 On redirected stderr these appear as `server: KV cache f16/f16, 8 CPU threads, load mode auto` (or `no layer on the CPU`).
 
-`--context-overflow refuse`, the default, answers a prompt that does not fit what one request may hold beside its reply with 413, its tokens and the limit.
+`--context-overflow refuse`, the default, answers a prompt that fills what one request may hold with 413, its tokens and the limit; any shorter one is served, its reply ending at the limit.
 `shift` drops the oldest turns and serves it, and lets a reply without `max_tokens` go on past the limit: use it for chat front ends that do not manage their own context.
 What is cut, and what a reply's `context` object says about it, is in [SERVER](SERVER.md) (Context overflow).
 

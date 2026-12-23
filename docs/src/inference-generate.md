@@ -3,7 +3,7 @@
 High-level drivers built on the model + tokenizer. Namespace `infer`.
 
 - `generate(model, tok, gp, rng, logits, emit = {}, drafting = nullptr) -> vector<uint32_t>`: sample
-  autoregressively over `gp` (`infer::Sampling`) until the reply ends, which one `infer::Reply` ([reply](inference-reply.md)) decides from eos, the stop texts `gp.stop` and `gp.max_tokens`, as the server's scheduler does; a model
+  autoregressively over `gp` (`infer::Sampling`) until the reply ends, which one `infer::Reply` ([reply](inference-reply.md)) decides from eos, the stop texts `gp.stop` and `gp.max_tokens`, as the server's scheduler does, `gp.max_tokens` cut to the rows the prompt leaves of `Model::positions`, and to the one token its logits hold where it leaves none; a model
   without an EOS id has no stop token, rather than stopping on token zero.
   With `gp.ignore_eos` the sampler never draws the EOS id (`infer::sample` over `Sampling`), so the reply runs to `gp.max_tokens` or a stop match.
   Returns generated ids

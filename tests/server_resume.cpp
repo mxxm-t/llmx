@@ -5655,8 +5655,10 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
             if (paced.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             for (size_t e = 0; e < t.requests.size(); ++e)
                 if (t.requests[e] == leaving.load() && t.from[e] + t.rows[e] == bt) {
+                    // Once: the history read again may end a pass at the first block too.
+                    server::Request* const r = leaving.exchange(nullptr);
                     if (plant == Plant::fault) fail();
-                    else leaving.load()->cancel();
+                    else r->cancel();
                 }
         };
         std::thread runner([&] { sched.run(); });

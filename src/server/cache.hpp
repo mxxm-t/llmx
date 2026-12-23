@@ -754,6 +754,7 @@ public:
     std::optional<std::chrono::steady_clock::time_point> next_disk_bound(const Lines& lines);
     bool reading(const Lines& lines, Request& r);
     void prove(const Lines& lines, Request& r);
+    void unprove(const Lines& lines, Request& r);
     void prefetch(const std::vector<std::shared_ptr<Request>>& active, const Lines& lines);
     void copies_retired();
     // A request leaves the active set, its history kept as a donor when it holds at least `least` tokens (a full block unless a paused request's own asks for less); the donor's id, or 0 with `why` saying why.
@@ -1393,7 +1394,6 @@ private:
     void finish_read(const Lines& lines, uint64_t id, bool ok);
     void wake_readers(const Lines& lines, uint64_t id);
     void end_proof(const Lines& lines, uint64_t id);
-    void unprove(const Lines& lines, Request& r);
     uint64_t start_stream(const std::vector<std::shared_ptr<Request>>& active, const DiskIndex::Path& path, const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, const Request& r);
     void stream_round(const Lines& lines);
     bool stream_room(const std::vector<std::shared_ptr<Request>>& active, size_t length, bool spare) const;

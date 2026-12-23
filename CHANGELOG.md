@@ -201,6 +201,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- `--disk-cache-adopt proved` also reuses entries over a layer split, where such prompts were read again ([design](docs/design/DISK-TIER.md)).
+- `recomputed_tokens` in `/v1/health` no longer counts a prompt's rows as computed again where the layers are split over several devices.
+- Kept history of another build that makes a pass fail is read again, not an error for the request ([design](docs/design/DISK-TIER.md)).
 - Mistral 5 Nano with less than 2048 tokens of KV cache no longer ends with an error or, rarely, gives wrong text. Larger caches were never affected.
 - A DeepSeek-V4.1 file with vision no longer gives wrong text or a top-k error where a long prompt holds the image token as plain text.
 - A long reply that fills the cache waits for a running disk read instead of ending every request with an error ([server](docs/SERVER.md)).

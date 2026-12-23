@@ -2204,11 +2204,11 @@ private:
         size_t again = 0, job_rows = 0;
         for (size_t e = 0; e < f.members.size(); ++e) {
             Request& r = *f.members[e];
-            // A fed pass in flight behind this one holds a row past this pass's, which it counts itself.
-            const bool fed_behind = std::any_of(slots_.begin(), slots_.end(), [&](const Slot& n) {
-                return n.live && n.fed && n.formed > f.formed && std::any_of(n.members.begin(), n.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
+            // A pass in flight behind this one holds rows past this pass's, which it counts itself.
+            const bool behind = std::any_of(slots_.begin(), slots_.end(), [&](const Slot& n) {
+                return n.live && n.formed > f.formed && std::any_of(n.members.begin(), n.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
             });
-            const size_t to = fed_behind ? f.from[e] + f.rows[e] : r.seq_.length(), n = std::min(to, r.reached_) - std::min(f.from[e], r.reached_);
+            const size_t to = behind ? f.from[e] + f.rows[e] : r.seq_.length(), n = std::min(to, r.reached_) - std::min(f.from[e], r.reached_);
             r.recomputed_ += n;
             again += n;
             r.reached_ = std::max(r.reached_, to);
@@ -2904,9 +2904,18 @@ private:
             leave_flight(r.get());
             std::fprintf(stderr, "server: a restore of %zu tokens failed (%s); its request reads them again\n", r->seq_.length(), what.c_str());
             r->verify_.clear();
-            model_.reset(r->seq_);
+            // Under a proof the same files would be restored again, so the proof ends with its restore.
+            if (r->unproved_) cache_.unprove(lines(), *r);
+            else model_.reset(r->seq_);
         }
         cache_.drop_restoring(tag);
+    }
+
+    // A member of an abandoned pass that goes on: its verify's mark is returned, and the drafts are made again.
+    void form_again(Request& m) {
+        if (m.verify_.empty()) return;
+        m.verify_.clear();
+        model_.retract(m.seq_, m.seq_.length());
     }
 
     // Every pass in flight holding r abandoned in formation order, with the passes after each, which puts every member's history back; the other members leave flight unchanged and are formed again, a verify's mark returned first.
@@ -2925,10 +2934,7 @@ private:
         }
         for (size_t k : gone) {
             for (const auto& m : slots_[k].members)
-                if (m.get() != r && !m->verify_.empty()) {
-                    m->verify_.clear();
-                    model_.retract(m->seq_, m->seq_.length());
-                }
+                if (m.get() != r) form_again(*m);
             vacate(k);
         }
     }
@@ -2946,6 +2952,8 @@ private:
     // A continued prompt's later passes go with it: those the model abandoned with it (`taken`, abort_pass's), and those it could not, a stage having failed, abandoned here.
     void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken = {}) {
         const std::vector<std::shared_ptr<Request>> members = slots_[k].members;
+        // Rows restored from another build's files may have failed the pass, so it is formed again without them; one whose stages all ran may have given out tokens, so it is not.
+        const bool again = slots_[k].ran < model_.stage_count() && std::any_of(members.begin(), members.end(), [](const std::shared_ptr<Request>& m) { return m->unproved_; });
         record_.finish_slice_run(slots_[k].slice_run, true, false);
         vacate(k);
         std::vector<size_t> later;
@@ -2967,7 +2975,15 @@ private:
         }
         for (const auto& m : members) {
             const auto it = std::find(active.begin(), active.end(), m);
-            if (it != active.end()) finish(active, (size_t)(it - active.begin()), "error", what);
+            if (it == active.end()) continue;
+            if (!again) {
+                finish(active, (size_t)(it - active.begin()), "error", what);
+                continue;
+            }
+            form_again(*m);
+            if (!m->unproved_) continue;
+            std::fprintf(stderr, "server: a pass over another build's unproved history failed (%s); its request reads that history again\n", what.c_str());
+            cache_.unprove(lines(), *m);
         }
     }
 
@@ -3032,6 +3048,8 @@ private:
         if (!r.seq_.in_flight() || stalled_now_ || r.cancel_.load() || decoding(r) || (r.job_ && jobs_yield_)) return false;
         // A boundary's pass retires before the next slice is formed, since its copy to host memory, or the fork that holds it until the first token, needs the sequence at rest (Cache::asked_boundary).
         if (r.boundary_kept_) return false;
+        // Nor past where its proof compares next, which needs the sequence at rest there (Cache::prove).
+        if (r.prove_at_ && r.seq_.length() == r.prove_at_) return false;
         for (size_t k = 0; k < slots_.size(); ++k) {
             const Slot& s = slots_[k];
             if (!s.live) continue;

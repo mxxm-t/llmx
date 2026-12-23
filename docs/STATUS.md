@@ -246,6 +246,17 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   The second step's CTest and device checks are open.
 - **Gotchas:** the 16-stream bound of the mHC ops is the GPU kernels', so the CPU takes more.
 
+### A wrong state from another build's files ends no request (2026-12-23, issue 2334, PR 2336)
+
+- **Goal:** under `--disk-cache-adopt proved`, a pass that fails over history restored from another build's files gives that proof up, and its requests go on.
+- **Done:** `Scheduler::fail_pass` ends the proof (`Cache::unprove`) and has the pass formed again without the restored rows, where it ended every request of the pass with the error.
+  `Scheduler::history_failed` ends it too where the copy of a restore under the proof fails, which was made again without end while it kept failing.
+  `Scheduler::continues` forms no pass past a proof's next comparison: over a layer split the passes ran past it, so no proof there ever ended equal and every such prompt was read again.
+  The count of rows computed again took every overlapping pass of a prompt but its first for one; a pass now counts its own rows wherever a later one is in flight.
+  `server-resume` proves a path over two devices with no row counted as computed again, and fails one pass that a proving request shares with a reply, and the copies of a restore under a proof.
+- **Left:** the gates of the landing.
+- **Gotchas:** the files stay unproved, since the failure may have another cause; they go once this build's own entry for the path is written.
+
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 
 - **Goal:** the 1214 file's correctness gate as decided on 2026-12-15: Part A, the layered check with float64 per-op bounds, and Part B, llmx against the reference's own one-ulp noise with limits frozen before llmx is scored (docs/DEEPSEEK4.md section 5 item 3, docs/PRECISION.md, Released files whose reference parts from itself).

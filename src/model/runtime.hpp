@@ -363,6 +363,7 @@ struct PassPart {
     std::vector<std::vector<backend::StateView>> states;
     std::vector<PreparedLookup> lookup;
     std::vector<uint32_t> previous;
+    std::vector<size_t> groups;   // per entry of Pass::group_pos, the groups of that key the pass's rows before the part complete
 };
 
 // What a pass's stages read as they are recorded: its entries, its rows and their positions, the rows the head reads, and each storage's cache views once its stage has reserved them.
@@ -3259,7 +3260,7 @@ private:
     static constexpr size_t kRoutedWholeRows = 384;
     size_t cut_row(ExecContext& ctx, const Pass& p) const;
     void cut_parts(ExecContext& ctx, const Pass& p, size_t g, const std::vector<size_t>& bases, std::vector<PassPart>& parts) const;
-    Step narrow(Step s, PassPart& q, size_t m, int l) const;
+    Step narrow(const Pass& p, Step s, PassPart& q, size_t m, int l) const;
     void cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, int end);
     template <class Weights>
     void group_sum(ExecContext& ctx, const Pass& p, size_t g, const std::vector<backend::Slice>& x, size_t rows, backend::RowRuns runs, uint8_t kind, const Weights& w, int layer = -1,

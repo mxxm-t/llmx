@@ -1128,7 +1128,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         // A call over all the rows, or one a piece where they lie in several.
         const auto placed = [&](const Step& whole, const auto& call) {
             if (scratch(ctx, p, st.device).pieces.size() < 2) return call(whole, size_t(0));
-            for (PassPart& q : p.steps) call(narrow(whole, q, 0, whole.layer), q.base);
+            for (PassPart& q : p.steps) call(narrow(p, whole, q, 0, whole.layer), q.base);
         };
         if (s == 0) {
             p.cur = (size_t)place_.embed_device;
@@ -1175,7 +1175,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             finish_lookup(ctx, p, cur, 1, l);
             // A held pass's parts run in order, each reading the cache and state the parts before it wrote.
             for (size_t h = 0; h < (p.part_rows ? p.parts.size() : 1); ++h) {
-                Step mixer = p.part_rows ? narrow(mixer_part(ctx, p, cur, l), p.parts[h], 0, l) : mixer_part(ctx, p, cur, l);
+                Step mixer = p.part_rows ? narrow(p, mixer_part(ctx, p, cur, l), p.parts[h], 0, l) : mixer_part(ctx, p, cur, l);
                 if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixer, ctx, p, cur, l);
                 stream_rows(mixer);
                 arch_->mixer(mixer);
@@ -1193,7 +1193,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             // A held pass past the step rows runs the layer in steps, each pulling what its rows miss, so the layer's experts are read from their store once for the whole pass.
             for (size_t h = p.step; h < steps; ++h) {
                 Step whole = part(ctx, p, cur, c.row.data(), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
-                Step step = p.step_rows ? narrow(std::move(whole), on(p.steps[h]), 0, l) : std::move(whole);
+                Step step = p.step_rows ? narrow(p, std::move(whole), on(p.steps[h]), 0, l) : std::move(whole);
                 if (!c.whole) {
                     step.experts = &c.slots;
                     c.slots.counts = c.counts->data() + kind;
@@ -1218,7 +1218,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         for (size_t h = p.step; h < steps; ++h) {
             Step whole = part(ctx, p, cur, home_[(size_t)l].data(), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
             if (plan_.layers[(size_t)l].ffn_reads_state) state_views(whole, p, cur, l);
-            Step step = p.step_rows ? narrow(std::move(whole), on(p.steps[h]), 0, l) : std::move(whole);
+            Step step = p.step_rows ? narrow(p, std::move(whole), on(p.steps[h]), 0, l) : std::move(whole);
             host_ffn((size_t)l, [&] { arch_->ffn(step); });
             if (yield(l, h, steps)) return stage_submit(ctx, p, s, cur);
         }
@@ -1632,10 +1632,15 @@ inline void Model::cut_parts(ExecContext& ctx, const Pass& p, size_t g, const st
         q.states.assign(width_, {});
         q.lookup.assign(width_, {});
         q.previous.clear();
+        q.groups.assign(p.group_pos.size(), 0);
         const bool tokens = token_width_ && p.previous_tokens.size() >= p.entries.size() * token_width_;
         size_t start = 0;
         for (size_t e = 0; e < p.runs.size(); start = p.runs[e++].end) {
             const backend::RowRun& r = p.runs[e];
+            for (size_t i = 0; i < p.group_pos.size() && start < q.base; ++i) {
+                const auto [c, skip] = p.group_pos[i].first;
+                q.groups[i] += backend::pooled_groups(p.start[e] + std::min(r.end, q.base) - start, skip, c) - backend::pooled_groups(p.start[e], skip, c);
+            }
             if (r.end <= q.base || start >= end) continue;
             const size_t before = q.base > start ? q.base - start : 0;   // the entry's rows in the first part, where the cut falls in it
             q.runs.push_back({std::min(r.end, end) - q.base, r.extent, r.reply, r.prompt ? r.prompt : r.end - start, r.ends && r.end <= end});
@@ -1684,8 +1689,8 @@ inline void Model::place_part(PassPart& q, size_t m, const ExecContext::Scratch&
             q.at[m][i].offset += (row_slot(plan_, i) ? q.first : q.base) * plan_.slots[i];
 }
 
-// Step `s` over every row of a cut pass narrowed to part q on member m: its residual, slots, rows, positions, scratch indices, cache views, lookup ids and tokens those of the part's rows.
-inline Step Model::narrow(Step s, PassPart& q, size_t m, int l) const {
+// Step `s` over every row of a cut pass narrowed to part q on member m: its residual, slots, rows, positions, pooled groups' positions, scratch indices, cache views, lookup ids and tokens those of the part's rows.
+inline Step Model::narrow(const Pass& p, Step s, PassPart& q, size_t m, int l) const {
     s.pass_at = q.whole[m];
     s.first_row = q.first;
     s.pass_rows = q.placed;
@@ -1696,7 +1701,9 @@ inline Step Model::narrow(Step s, PassPart& q, size_t m, int l) const {
     if (s.views) s.views = q.views[m].data();
     if (s.states) s.states = q.states[m].data();
     if (s.views || s.states) s.n_views = q.runs.size();
-    if (s.pos) s.pos += q.base;
+    if (s.pos) s.pos += q.base * s.streams.count;
+    for (size_t i = 0; s.group_pos.pos && i < p.group_pos.size(); ++i)
+        if (p.group_pos[i].first == std::pair<size_t, size_t>{plan_.layers[(size_t)l].kv_pool, 0}) s.group_pos.pos += q.groups[i] * s.group_pos.streams.count;
     if (s.image_marks) s.image_marks += q.base;
     s.indices += q.base * plan_.index_width;
     s.indices_size -= q.base * plan_.index_width;
@@ -1733,7 +1740,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
             for (size_t m = 0; m < W; ++m) {
                 Step whole = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
                 if (keeps_slot(plan_.layers[(size_t)l])) state_views(whole, p, g + m, l);
-                Step step = narrow(whole, q, m, l);
+                Step step = narrow(p, whole, q, m, l);
                 step.width = W;
                 step.partial = sum.partial(m);
                 step.partial.offset += q.base * wide;
@@ -1760,7 +1767,7 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                     for (size_t m = 0; m < W; ++m) {
                         Step whole = phase ? part(ctx, p, g + m, home_row(m, (size_t)l), layer.kind, 0, p.rows, all, l) : mixer_part(ctx, p, g + m, l);
                         if (phase && layer.ffn_reads_state) state_views(whole, p, g + m, l);
-                        Step step = narrow(whole, q, m, l);
+                        Step step = narrow(p, whole, q, m, l);
                         step.width = W;
                         step.partial = sum.partial(m);
                         step.partial.offset += q.base * wide;

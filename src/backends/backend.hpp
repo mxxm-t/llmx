@@ -709,7 +709,8 @@ struct KVView {
 };
 
 // The complete groups of `c` positions among a view's first `n`, counted from its first held position (KVView::first).
-inline size_t pooled_groups(size_t n, const KVView& v, size_t c) { return n > v.first ? (n - v.first) / c : 0; }
+inline size_t pooled_groups(size_t n, size_t first, size_t c) { return n > first ? (n - first) / c : 0; }
+inline size_t pooled_groups(size_t n, const KVView& v, size_t c) { return pooled_groups(n, v.first, c); }
 // The slot of group g's pooled row, the slot of c positions its last position falls in, so the row's block is one the view holds.
 inline size_t pooled_slot(size_t g, const KVView& v, size_t c) { return (v.first + (g + 1) * c - 1) / c; }
 

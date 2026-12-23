@@ -162,6 +162,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** passes with real images are neither held nor cut, so only the id as text reaches it.
   Inkling2's plan names an image id too, but no layer of it reads the marks.
 
+### Text after an image in a pass computed in parts (2026-12-23, issue 2333, branch fix/held-group-positions)
+
+- **Goal:** Qwen4-35B-A3B and Qwen3.8-Flash-Next give the same text after an image however the pass that reads it is cut.
+- **Done:** a held pass's second and later parts pooled and picked their index keys at the first part's group positions, silently, and the wrong keys stayed in the cache; `cut_parts` now counts the groups completed before each part and `Model::narrow` moves `Step::group_pos` past them.
+  `llmx-qwen4exp-model-test` reads text after images as one held pass of two histories and holds its group positions and logits to passes of a ubatch (docs/TESTS.md).
+- **Left:** the gates of the landing.
+- **Gotchas:** it needs an image in the history, experts partly on the cards, one card a stage, no drafter and more text than a ubatch in one pass; main has it since 4f270a668 and no release does, so `CHANGELOG.md` has no line.
+  Of a step's fields that go by row or position, `narrow` moves the residual, slots, rows and runs, views, states, positions, group positions, image marks, scratch indices, lookup ids and token histories; ids a device holds move in the embedding's own call, and marks' saved rows, second runs and an embedded drafter's rows are never in a held pass.
+  A tensor group still cuts no pass whose history holds an image (`Model::cut_row`), a matter of speed alone.
+
 ### A disk read holding the last blocks ends no request (2026-12-23, branch fix/growth-waits-for-room on the stack 762faa9d8, issue 2305)
 
 **Goal:** a reply that grows while a read from disk straight into the devices holds the last free blocks waits for them. Until now the round formed no pass, took that for a broken rule and ended every active request with an error.

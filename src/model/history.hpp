@@ -1958,8 +1958,7 @@ inline void Model::positions(const Sequence& s, size_t first, size_t n, bool str
 
 // The three positions of each group of `c` rows from position `skip` that rows [first, first + n) complete, at the group's first row, appended to `out` (backend::GroupPositions).
 inline void Model::group_positions(const Sequence& s, size_t first, size_t n, size_t c, size_t skip, std::vector<uint32_t>& out) const {
-    const auto completed = [&](size_t k) { return k > skip ? (k - skip) / c : 0; };
-    for (size_t g = completed(first); g < completed(first + n); ++g) {
+    for (size_t g = backend::pooled_groups(first, skip, c); g < backend::pooled_groups(first + n, skip, c); ++g) {
         out.resize(out.size() + 3);
         positions(s, skip + g * c, 1, true, out.data() + out.size() - 3);
     }

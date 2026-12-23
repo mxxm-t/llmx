@@ -865,6 +865,153 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
                                                                               std::to_string(encodes.load()) + " times, against " + std::to_string(6 * kBlock) + ", 1 and " + std::to_string(encoded));
 }
 
+enum class Fault { once, rounds, passes };
+// A backend that is no CPU, so a lone chain's ids are read on the device by its verify (Model::draft_round), and that throws while `armed` where that verify runs beside a prompt's rows: once, at every such pass, or from then on at every pass.
+struct RoundThrows : Wide {
+    std::shared_ptr<std::atomic<bool>> armed;
+    Fault fault;
+    bool alone;   // where the verify has the pass to itself instead
+    size_t rows = 0;
+    bool broken = false;
+    bool is_cpu() const override { return false; }
+    RoundThrows(std::shared_ptr<std::atomic<bool>> a, Fault f, bool alone = false) : armed(std::move(a)), fault(f), alone(alone) {}
+    void embed(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
+        if (broken) throw std::runtime_error("injected pass failure");
+        if (count > 1) rows = count;
+        CpuBackend::embed(dst, weight, nin, nrows, ids, count);
+    }
+    void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
+        if (count > 1 && (alone ? !rows : rows > count + 1) && *armed) {
+            *armed = fault != Fault::once;
+            broken = fault == Fault::passes;
+            throw std::runtime_error("injected round failure");
+        }
+        CpuBackend::embed_ids(dst, weight, nin, nrows, ids, count);
+    }
+    backend::Ticket submit() override {
+        rows = 0;
+        return CpuBackend::submit();
+    }
+};
+
+// A draft round that fails in its first stage beside the slice of `beside`'s prompt that starts at `at`: the pass is undone, and both requests go on to their replies on a fresh model (Scheduler::form).
+// So they do where every such round fails; where the pass formed anew fails too, both end with the error.
+void round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const Req& beside, size_t at, const std::string& kind, Fault fault = Fault::once) {
+    const std::string what = "a draft round that fails beside " + kind;
+    const Req drafting{prompt_of(1, 40, kVocab), 80};
+    std::vector<Reply> alone;
+    for (const Req& r : {drafting, beside}) {
+        auto model = on(weights, [] { return cpus(1); }, 3, 0)(1024, 32);
+        alone.push_back(serve(*model, tok, 2, {{r}})[0]);
+    }
+    const auto armed = std::make_shared<std::atomic<bool>>(false);
+    auto model = on(weights, [&] { return std::vector<backend::BackendPtr>{std::make_shared<RoundThrows>(armed, fault)}; }, 3, 0, 3, 9, true)(1024, 32);
+    infer::spec::Embedded proposer(*model);
+    server::Scheduler sched(*model, tok, 2, 64, 0, false, 0, &proposer, 8, false);
+    std::shared_ptr<server::Request> b;
+    std::atomic<bool> sent{false};
+    size_t retired = 0;
+    bool reached = !at;
+    // The other prompt comes while the first request's reply drafts, and the round after its rows up to `at` fails, once.
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        for (size_t e = 0; b && e < t.requests.size(); ++e)
+            if (!reached && t.requests[e]->prompt_tokens() == beside.prompt.size() && t.from[e] + t.rows[e] == at) *armed = reached = true;
+        if (++retired != 4) return;
+        b = sched.submit(beside.prompt, params_of(beside), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(beside));
+        *armed = !at;
+        sent = true;
+    };
+    std::thread runner([&] { sched.run(); });
+    std::vector<Reply> got;
+    try {
+        const auto a = sched.submit(drafting.prompt, params_of(drafting));
+        got.push_back(collect(*a));
+        within_a_minute([&] { return sent.load(); }, what + ": the prompt beside it sent");
+        got.push_back(collect(*b));
+        const std::string end = fault == Fault::passes ? "error" : "length";
+        require(a->finish() == end && b->finish() == end, what + ": the requests ended with " + a->finish() + " " + a->error() + " and " + b->finish() + " " + b->error());
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    const size_t failed = sched.stats().draft_failures;
+    require(failed == 1 || (fault == Fault::rounds && failed == 2), what + ": " + std::to_string(failed) + " rounds failed");
+    if (fault == Fault::passes) return;
+    same(alone[1], got[1], what + ": the prompt");
+    same(alone[0], got[0], what + ": the request that drafts");
+}
+
+// The hybrid model and its embedded drafter with layers that keep entries of no use and mix nothing, so a verify is marked in place and an undone one takes its history to row 0 (docs/src/model-history.md, mark).
+struct MarksInPlace final : infer::Architecture {
+    explicit MarksInPlace(std::shared_ptr<const infer::Architecture> base) : base(std::move(base)) {}
+    infer::ModelPlan plan(const infer::TensorIndex& t) const override {
+        infer::ModelPlan p = base->plan(t);
+        for (infer::LayerPlan& layer : p.layers) {
+            layer.cache = infer::Cache::entries;
+            layer.state_tail = 8;
+            layer.native = infer::LayerPlan::Widths{0, 8};
+            layer.headroom = 128;
+        }
+        return p;
+    }
+    void fill_tables(std::vector<std::vector<float>>& t, const std::vector<infer::TensorView>& sources) const override { base->fill_tables(t, sources); }
+    const infer::rope::Policy& rope_policy() const override { return base->rope_policy(); }
+    void embed(const infer::Step& s, const uint32_t* ids) const override { base->embed(s, ids); }
+    bool embeds_fed() const override { return true; }
+    void mixer(const infer::Step&) const override {}
+    void ffn(const infer::Step& s) const override { base->ffn(s); }
+    void head(const infer::HeadStep& s) const override { base->head(s); }
+    void plan_drafter(const infer::TensorIndex& t, infer::ModelPlan& p) const override { base->plan_drafter(t, p); }
+    void draft_rows(const infer::DraftRowsStep& s) const override { base->draft_rows(s); }
+    void draft(const infer::DraftStep& s) const override { base->draft(s); }
+    std::shared_ptr<const infer::Architecture> base;
+};
+
+// A draft round that fails for the one active request, whose undo leaves it a prompt to read from row 0: the round is planned again and it goes on to its reply.
+// So it does where every such round would fail, since it asks for no more drafts, and where the passes after it fail too it ends with the error.
+void lone_round_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Fault fault) {
+    const std::string what = std::string("a draft round that fails for the one active request") + (fault == Fault::once ? "" : fault == Fault::rounds ? ", each time" : ", and the pass after it");
+    const Req drafting{prompt_of(1, 40, kVocab), 40};
+    const auto armed = std::make_shared<std::atomic<bool>>(false);
+    infer::ModelWeights w = infer::gguf_weights(weights);
+    w.arch = std::make_shared<const MarksInPlace>(w.arch);
+    const auto make = [&](backend::BackendPtr device, bool drafter) {
+        infer::ModelOptions options;
+        options.kv_tokens = 1024;
+        options.state_slots = 2;
+        options.mark_slots = drafter ? 2 : 0;
+        options.mark_rows = drafter ? 9 : 0;
+        infer::PlacementRequest request;
+        request.drafter = drafter;
+        request.names = {"device 0"};
+        request.ubatch = 32;
+        return std::move(infer::place_model(w, {std::move(device)}, request, options).model);
+    };
+    const auto plain = make(cpus(1)[0], false);
+    const Reply alone = serve(*plain, tok, 1, {{drafting}})[0];
+    const auto model = make(std::make_shared<RoundThrows>(armed, fault, true), true);
+    infer::spec::Embedded proposer(*model);
+    server::Scheduler sched(*model, tok, 1, 64, 0, false, 0, &proposer, 8, false);
+    size_t retired = 0, again = 0;
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        if (++retired == 6) *armed = true;
+        again += retired > 6 && !t.from[0];
+    };
+    std::thread runner([&] { sched.run(); });
+    const auto a = sched.submit(drafting.prompt, params_of(drafting));
+    const Reply got = collect(*a);
+    sched.stop();
+    runner.join();
+    require(a->finish() == (fault == Fault::passes ? "error" : "length"), what + ": it ended with " + a->finish() + " " + a->error());
+    if (fault == Fault::passes) return;
+    const size_t failed = sched.stats().draft_failures;
+    require(failed == 1 && again == 1, what + ": " + std::to_string(failed) + " rounds failed and " + std::to_string(again) + " passes read from row 0");
+    same(alone, got, what);
+}
+
 }  // namespace
 
 int main() {
@@ -892,6 +1039,15 @@ int main() {
         for (const Lost lost : {Lost::proof, Lost::copy}) lost_proof(weights, tok, lost);
         const gguf::GGUFModel with_mtp = image_hybrid(true);
         drafts(with_mtp, bpe::Tokenizer(with_mtp));
+        const bpe::Tokenizer mtp_tok(with_mtp);
+        const Req picture = with_image(2, 2, 2, 3, 4, 14, 24), text{prompt_of(6, 60, kVocab), 24};
+        round_lost(with_mtp, mtp_tok, picture, 0, "the text before an image");
+        round_lost(with_mtp, mtp_tok, picture, 2, "an image's rows");
+        round_lost(with_mtp, mtp_tok, text, 0, "a prompt's first slice");
+        round_lost(with_mtp, mtp_tok, text, 32, "a prompt's second slice");
+        round_lost(with_mtp, mtp_tok, text, 32, "a prompt's slices, each time", Fault::rounds);
+        round_lost(with_mtp, mtp_tok, text, 32, "a prompt's slice, its pass formed anew too", Fault::passes);
+        for (const Fault fault : {Fault::once, Fault::rounds, Fault::passes}) lone_round_lost(with_mtp, mtp_tok, fault);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "image-cache: FAIL %s\n", e.what());
         return 1;

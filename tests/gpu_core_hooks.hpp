@@ -3,12 +3,7 @@
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "config.hpp"
-#if LLMX_HAS_BACKEND_ROCM
-#include "backends/rocm/rocm_backend.hpp"
-#endif
-#if LLMX_HAS_BACKEND_CUDA
-#include "backends/cuda/cuda_backend.hpp"
-#endif
+#include "backends/gpu/gpu_backend.hpp"
 
 #include <cstddef>
 #include <map>
@@ -22,31 +17,8 @@ inline bool is_cuda(const std::string& name) { return LLMX_HAS_BACKEND_CUDA && n
 inline bool on(const std::string& name) { return is_rocm(name) || is_cuda(name); }
 
 // The kernels launched since the last reading on a GPU-core device, and nothing elsewhere.
-inline std::map<std::string, size_t> launches(backend::Backend& device, const std::string& name) {
-#if LLMX_HAS_BACKEND_ROCM
-    if (is_rocm(name)) return backend::rocm_take_launches(device);
-#endif
-#if LLMX_HAS_BACKEND_CUDA
-    if (is_cuda(name)) return backend::cuda_take_launches(device);
-#endif
-    (void)device;
-    (void)name;
-    return {};
-}
-
-#if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
+inline std::map<std::string, size_t> launches(backend::Backend& device, const std::string& name) { return on(name) ? backend::gpu_take_launches(device) : std::map<std::string, size_t>{}; }
 // The device profile a GPU-core device shapes its kernels by; only called where on(name).
-inline backend::DeviceProfile& profile(backend::Backend& device, const std::string& name) {
-#if LLMX_HAS_BACKEND_ROCM
-    if (is_rocm(name)) return backend::rocm_profile(device);
-#endif
-#if LLMX_HAS_BACKEND_CUDA
-    return backend::cuda_profile(device);
-#else
-    (void)name;
-    return backend::rocm_profile(device);
-#endif
-}
-#endif
+inline backend::DeviceProfile& profile(backend::Backend& device) { return backend::gpu_profile(device); }
 
 } // namespace gpu_core_hooks

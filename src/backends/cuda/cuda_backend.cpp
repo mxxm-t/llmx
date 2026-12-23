@@ -236,14 +236,6 @@ using CudaBackend = GpuBackend<CudaApi>;
 
 BackendPtr make_cuda_backend(int device, bool diagnostics) { return std::make_shared<CudaBackend>(device, diagnostics); }
 
-std::map<std::string, size_t> cuda_take_launches(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).take_launches(); }
-gpu_plan::Choice cuda_row_of(gpu_plan::Op op, const gpu_plan::Call& call) { return row_of(op, call); }
-const gpu_plan::Row* cuda_row_at(gpu_plan::Op op, uint8_t rule) { return row_at(op, rule); }
-const char* cuda_kernel_name(uint16_t kernel) { return kernel_name(kernel); }
-void cuda_route_only(Backend& backend, std::string build) { dynamic_cast<CudaBackend&>(backend).route_only(std::move(build)); }
-void cuda_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<CudaBackend&>(backend).delay_launches(delay); }
-DeviceProfile& cuda_profile(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).profile(); }
-DeviceCaps& cuda_caps(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).caps(); }
 
 std::unique_ptr<Collective> cuda_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {
     return forced_collective<CudaApi>(members, rows, width, form, transport);

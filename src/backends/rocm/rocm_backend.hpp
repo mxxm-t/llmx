@@ -23,21 +23,9 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 // Opens the HIP runtime, once a process, without a device; RocmUnavailable where there is none.
 void open_rocm_runtime();
 
-// The kernels a ROCm backend launched since the last reading, by name, and how often: the witness of which build, tile or exact kernel ran.
-std::map<std::string, size_t> rocm_take_launches(Backend& backend);
 // The widest grid, in workgroups along x, of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on.
 std::map<std::string, unsigned> rocm_take_grids(Backend& backend);
-// The row of an op's table that holds a call were every row live (gpu/kernel_table.hpp, row_of), for the tests.
-gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
-// Row `rule` of an op's table (gpu/kernel_table.hpp, row_at), or null past its last row, for the tests.
-const gpu_plan::Row* rocm_row_at(gpu_plan::Op op, uint8_t rule);
-// The name of a kernel a plan row names, its id plus one (gpu/kernel_table.hpp, kernel_name), or null for 0, for the tests.
-const char* rocm_kernel_name(uint16_t kernel);
 
-// A ROCm backend's routed tile calls launch only the builds whose kernel name holds `build`, every build again once it is empty: the witness of which build computes a group.
-void rocm_route_only(Backend& backend, std::string build);
-// A diagnostics ROCm backend sleeps `delay` between each timed op's start event and its launch: the tests' witness that a host falling behind its device shows as idle, not as op time.
-void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay);
 // A ROCm backend's grid barriers give up after `timeout` rather than the runtime's 30 s: the tests' deadline for a grid whose blocks are never all resident.
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout);
 // Takes `shared` as the answer of whether another process has queues on the backend's device, in place of the backend's own reading of it, which then stops: the tests' sharing on a device they hold alone.
@@ -68,12 +56,6 @@ std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members
 // One member's walk alone, false where the launch has none: `product` runs a held row product into the n floats at rows, n a multiple of 64, and its walk sends them in tiles of `tile` blocks to slot `rank` of every stage and sums its own.
 // The stages are buffers of this device: the tests' witness of what a member sends while its total lands on the rows it sends from.
 bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Slice rows, size_t n, const std::vector<BufferPtr>& stages, size_t rank, unsigned tile);
-
-// The profile a ROCm backend shapes its kernels by, which kv-selection reads for the crossovers it checks and changes to run each selection form at one size.
-DeviceProfile& rocm_profile(Backend& backend);
-
-// The capabilities a ROCm backend's rules read at each call, which sparse_tile_pair changes to take each few-row build at another unit count.
-DeviceCaps& rocm_caps(Backend& backend);
 
 // The address of the shared gated row's scratch, that of its slots and its parts a kv head: the witness that the scratch stays put and its slots start on 64 bytes.
 std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads);

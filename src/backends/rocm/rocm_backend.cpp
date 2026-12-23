@@ -363,13 +363,7 @@ using RocmBackend = GpuBackend<HipApi>;
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 void open_rocm_runtime() { (void)hip(); }
 
-std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
 std::map<std::string, unsigned> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }
-gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call) { return row_of(op, call); }
-const gpu_plan::Row* rocm_row_at(gpu_plan::Op op, uint8_t rule) { return row_at(op, rule); }
-const char* rocm_kernel_name(uint16_t kernel) { return kernel_name(kernel); }
-void rocm_route_only(Backend& backend, std::string build) { dynamic_cast<RocmBackend&>(backend).route_only(std::move(build)); }
-void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<RocmBackend&>(backend).delay_launches(delay); }
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout) { dynamic_cast<RocmBackend&>(backend).barrier_timeout(unsigned(timeout.count())); }
 void rocm_device_shared(Backend& backend, bool shared) { dynamic_cast<RocmBackend&>(backend).device_shared(shared); }
 void rocm_guess_cap(Backend& backend, size_t cap) { dynamic_cast<RocmBackend&>(backend).guess_cap(cap); }
@@ -403,8 +397,6 @@ bool rocm_walk_alone(Backend& backend, const std::function<void()>& product, Sli
     return walked;
 }
 
-DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }
-DeviceCaps& rocm_caps(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).caps(); }
 std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads) { return dynamic_cast<RocmBackend&>(backend).gated_shared_scratch(heads); }
 
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {

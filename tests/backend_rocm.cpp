@@ -5,6 +5,7 @@
 #include "backends/gpu/backend_core.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
+#include "backends/gpu/kernel_table.hpp"
 #include "backends/rocm/rocm_backend.hpp"
 #include "backends/rocm/rocm_device.hpp"
 #include "backends/rocm/rocm_runtime.hpp"
@@ -90,12 +91,12 @@ using twin_checks::typed_matrix;
 void close(const std::vector<float>& got, const std::vector<float>& want, const std::string& what) { require(twin_checks::f32_close(got, want), what); }
 using twin_checks::same;
 
-// The plan's own answer for a shape were every row live (rocm_row_of): whether an F32 call sits in a staged box, and whether a one-projection Q4_K call sits in a box of the set's tile at its layout.
+// The plan's own answer for a shape were every row live (row_of): whether an F32 call sits in a staged box, and whether a one-projection Q4_K call sits in a box of the set's tile at its layout.
 static bool staged_box(size_t rows, size_t nin, size_t nout) {
-    return rocm_row_of(gpu_plan::Op::rows_staged, {{(int)quant::GGML_TYPE_F32, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout}).pick == gpu_plan::Pick::staged_f32;
+    return row_of(gpu_plan::Op::rows_staged, {{(int)quant::GGML_TYPE_F32, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout}).pick == gpu_plan::Pick::staged_f32;
 }
 static bool hand_tile(bool lt8, size_t rows, size_t nin, size_t nout) {
-    return rocm_row_of(gpu_plan::Op::prompt_tile, {{(int)quant::GGML_TYPE_Q4_K, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout, 1, gpu_plan::kInt8, (uint8_t)(lt8 ? gpu_plan::kLayoutLt8 : 0)}).pick == gpu_plan::Pick::set_tile;
+    return row_of(gpu_plan::Op::prompt_tile, {{(int)quant::GGML_TYPE_Q4_K, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout, 1, gpu_plan::kInt8, (uint8_t)(lt8 ? gpu_plan::kLayoutLt8 : 0)}).pick == gpu_plan::Pick::set_tile;
 }
 
 void buffers(Backend& g) {
@@ -488,15 +489,15 @@ void host_copies(Backend& g) {
     };
     (void)busy(true);
     const double alone = busy(false);
-    (void)rocm_take_launches(g);
+    (void)gpu_take_launches(g);
     const double with = busy(true);
-    const size_t kernels = rocm_take_launches(g)["llmx_copy_host"];
+    const size_t kernels = gpu_take_launches(g)["llmx_copy_host"];
     // On an idle stream the runtime makes them, with the same bytes.
     g.sync();
     std::memset(pages.data(), 0, pages.size());
     g.copy(*view, 0, *dev, 0, (n + 3) * sizeof(float));
     g.wait(g.submit());
-    const size_t idle = rocm_take_launches(g)["llmx_copy_host"];
+    const size_t idle = gpu_take_launches(g)["llmx_copy_host"];
     std::printf("backend-rocm: while %d products run the process keeps %.2f of a processor busy, with three host copies behind them %.2f, %zu of them by kernel, and %zu of one on an idle stream\n", calls, alone, with, kernels, idle);
     require(std::memcmp(pages.data(), want.data(), (n + 3) * sizeof(float)) == 0 && std::memcmp(src->host_ptr(), want.data(), (n + 3) * sizeof(float)) == 0, "a copy between device and host memory is not the source's bytes");
     require(idle == 0, "a host copy on an idle stream ran as a kernel");
@@ -512,7 +513,7 @@ void host_copies(Backend& g) {
         g.wait(g.submit());
         const auto exact = [&](const void* p) { return std::memcmp(p, want.data(), bytes) == 0 && ((const uint8_t*)p)[bytes] == 0; };
         require(exact(pages.data()) && exact(src->host_ptr()), "host copies of " + std::to_string(bytes) + " bytes behind work are not the source's bytes or went past them");
-        require(!kernels || rocm_take_launches(g)["llmx_copy_host"] == 3, "a host copy of " + std::to_string(bytes) + " bytes behind work was not the kernel's");
+        require(!kernels || gpu_take_launches(g)["llmx_copy_host"] == 3, "a host copy of " + std::to_string(bytes) + " bytes behind work was not the kernel's");
     }
     // Host memory used again, as a handoff's buffer is: each round's copy is queued behind a word before the host writes the round's bytes, so no submission of its own drops the bytes the round before left in the device's cache.
     size_t stale = 0;
@@ -541,7 +542,7 @@ void host_copies(Backend& g) {
         while (((const volatile float*)done->host_ptr())[r] != marks[r] && in_time) in_time = std::chrono::steady_clock::now() < until;
     }
     g.wait(last);
-    const size_t again = rocm_take_launches(g)["llmx_copy_host"];
+    const size_t again = gpu_take_launches(g)["llmx_copy_host"];
     std::vector<float> all(rounds * n);
     g.read(*landed, 0, all.data(), all.size() * sizeof(float));
     for (int r = 0; r < rounds; ++r)
@@ -702,14 +703,14 @@ bool quarter_form(uint32_t type, size_t nin, bool int8) { return twin_checks::qu
 // The type witnesses that read the backend's caps and profile (twin_checks::Bits), with ROCm's launches.
 // The caps are the backend's own, not the enumerated device's, since integer_dot is set only when the backend loads its dot module.
 twin_checks::Bits& bits(Backend& g) {
-    static twin_checks::Bits b{rocm_caps(g), rocm_profile, rocm_take_launches, require};
-    b.caps = rocm_caps(g);
+    static twin_checks::Bits b{gpu_caps(g), gpu_profile, gpu_take_launches, require};
+    b.caps = gpu_caps(g);
     return b;
 }
 // The 16-bit and wide tiles' checks: default numerics keeps BF16 prompts on the exact rows (bit-identical to F32) at every extent;
 // --numerics relaxed enables llmx_bf16_tile_wide from stand_in_rows_from with per-prompt extent invariance.
 void tile_checks(Backend& g) {
-    DeviceProfile& profile = rocm_profile(g);
+    DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.stand_in_rows_from;
     profile.stand_in_rows_from = 2;
     g.relaxed_numerics(false);
@@ -726,9 +727,9 @@ void tile_checks(Backend& g) {
     auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * rows * 4), yf = g.alloc(nout * rows * 4);
     const WeightView wt{quant::GGML_TYPE_BF16, {wb.get(), 0}};
     // Default (exact) numerics: never launches llmx_bf16_tile_wide even at stand_in_rows_from, bit-identical to F32.
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
-    const auto exact_ran = rocm_take_launches(g);
+    const auto exact_ran = gpu_take_launches(g);
     const size_t exact = exact_ran.count("llmx_matmul_rows_bf16") ? exact_ran.at("llmx_matmul_rows_bf16") : 0, columns = exact_ran.count("llmx_matmul_cols_few_bf16") + exact_ran.count("llmx_matmul_cols_many_bf16");
     require(!exact_ran.count("llmx_bf16_tile_wide") && exact + columns == 1 && (columns == 0 || profile.exact_on_columns(rows)),
             "a BF16 call of " + std::to_string(rows) + " rows keeps the exact rows, or the exact columns up to exact_cols_upto, under default numerics");
@@ -739,20 +740,20 @@ void tile_checks(Backend& g) {
     g.relaxed_numerics(true);
     for (const size_t n : {rows - 1, rows}) {
         if (n < 2) continue;
-        rocm_take_launches(g), g.take_kernel_paths();
+        gpu_take_launches(g), g.take_kernel_paths();
         g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, n, {}, Dtype::f16);
         const std::map<std::string, size_t> rules = g.take_kernel_paths().took;
         require((rules.count("prompt_stand_in:0") ? rules.at("prompt_stand_in:0") : 0u) == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows counts the plan's stand-in row once where it launches the wide tile");
-        require(rocm_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile under relaxed numerics from stand_in_rows_from " + std::to_string(keep));
+        require(gpu_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile under relaxed numerics from stand_in_rows_from " + std::to_string(keep));
     }
     const size_t a = keep - 1, b = keep + 8;
     if (a < 2) { g.relaxed_numerics(false); return; }
     const std::vector<float> xs = row_classes::values(nin * (a + b), 92u);
     auto xab = g.adopt(xs.data(), xs.size() * 4), yab = g.alloc(nout * (a + b) * 4), ya = g.alloc(nout * a * 4), ylong = g.alloc(nout * b * 4);
     const RowRun both[2] = {{a, a}, {a + b, b}}, short_run[1] = {{a, a}}, long_run[1] = {{b, b}};
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul(wt, {xab.get(), 0}, {yab.get(), 0}, nin, nout, a + b, {both, 2}, Dtype::f16);
-    const auto ran = rocm_take_launches(g);
+    const auto ran = gpu_take_launches(g);
     require(ran.count("llmx_bf16_tile_wide") == 1 && ran.count("llmx_matmul_rows_bf16") == 1, "BF16 prompts of extents " + std::to_string(a) + " and " + std::to_string(b) + " in one call take the exact rows and the wide tile under relaxed numerics");
     g.matmul(wt, {xab.get(), 0}, {ya.get(), 0}, nin, nout, a, {short_run, 1}, Dtype::f16);
     g.matmul(wt, {xab.get(), a * nin}, {ylong.get(), 0}, nin, nout, b, {long_run, 1}, Dtype::f16);
@@ -764,7 +765,7 @@ void tile_checks(Backend& g) {
 // The routed experts' checks (moe_checks.hpp) at this device's wave, with ROCm's launches and routed-build filter.
 moe_checks::Moe& routed_checks() {
     static const auto device = rocm_device(used[0]);
-    static moe_checks::Moe m{device.caps.subgroup_size, rocm_take_launches, rocm_route_only, require, device.arch.rfind("gfx906", 0) == 0};
+    static moe_checks::Moe m{device.caps.subgroup_size, gpu_take_launches, gpu_route_only, require, device.arch.rfind("gfx906", 0) == 0};
     return m;
 }
 // Two and three F32 projections of a row, or of three rows keeping one-row bits, take one launch and three prompt rows of a wide weight take the matmul's tile, each output its matmul's bits, at a wide row and at 16 or 32 lanes an output.
@@ -790,7 +791,7 @@ void f32_group_bits(Backend& g, size_t nin) {
         g.matmul({quant::GGML_TYPE_F32, {wb[p].get(), 0}}, {xb.get(), 0}, {sb[p].get(), 0}, nin, nouts[p], 1, {}, Dtype::f16);
     }
     for (size_t n : {size_t(2), size_t(3)}) {
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         if (n == 2)
             g.matmul_group({{{quant::GGML_TYPE_F32, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{quant::GGML_TYPE_F32, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}},
                            {xb.get(), 0}, nin, 1, {}, Dtype::f16);
@@ -798,7 +799,7 @@ void f32_group_bits(Backend& g, size_t nin) {
             g.matmul_group({{{quant::GGML_TYPE_F32, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{quant::GGML_TYPE_F32, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]},
                             {{quant::GGML_TYPE_F32, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}},
                            {xb.get(), 0}, nin, 1, {}, Dtype::f16);
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = gpu_take_launches(g);
         require(l.size() == 1 && l.count("llmx_matmul_group_f32") && l.at("llmx_matmul_group_f32") == 1, "a group of " + std::to_string(n) + " F32 projections takes one launch");
         for (size_t p = 0; p < n; ++p) {
             const std::vector<float> got = read(g, *yb[p], nouts[p]), want = read(g, *sb[p], nouts[p]);
@@ -814,9 +815,9 @@ void f32_group_bits(Backend& g, size_t nin) {
         const std::shared_ptr<Buffer> tb[2] = {g.alloc(nouts[0] * 4), g.alloc(nouts[1] * 4)};
         g.matmul(w0, {xb.get(), 0}, {tb[0].get(), 0}, nin, nouts[0], 1, {tail, 1}, Dtype::f16);
         g.matmul(w1, {xb.get(), 0}, {tb[1].get(), 0}, nin, nouts[1], 1, {tail, 1}, Dtype::f16);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.matmul_group({{w0, {yb[0].get(), 0}, nouts[0]}, {w1, {yb[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, 1, {tail, 1}, Dtype::f16);
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = gpu_take_launches(g);
         require(!l.count("llmx_matmul_group_f32") && l.count("llmx_f32_tile"), "a prompt's one-row tail of wide F32 projections takes the wide tile, not the one-row group");
         for (size_t p = 0; p < 2; ++p)
             require(std::memcmp(read(g, *yb[p], nouts[p]).data(), read(g, *tb[p], nouts[p]).data(), nouts[p] * 4) == 0, "a prompt's one-row tail of wide F32 projection " + std::to_string(p) + " is its matmul's bits");
@@ -835,11 +836,11 @@ void f32_group_bits(Backend& g, size_t nin) {
         q.in = {xb2.get(), 0};
         return q;
     };
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul_group({{{quant::GGML_TYPE_F32, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, own(0), {{quant::GGML_TYPE_F32, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}, own(1),
                     {{quant::GGML_TYPE_F32, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}, own(2)},
                    {xb.get(), 0}, nin, 1, {}, Dtype::f16);
-    const std::map<std::string, size_t> l = rocm_take_launches(g);
+    const std::map<std::string, size_t> l = gpu_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_group_f32") && l.at("llmx_matmul_group_f32") == 1, "a group of six F32 projections of two inputs takes one launch");
     const auto bits = [&](Buffer& a, Buffer& b, size_t n) { return std::memcmp(read(g, a, n).data(), read(g, b, n).data(), n * 4) == 0; };
     for (size_t p = 0; p < 3; ++p)
@@ -860,9 +861,9 @@ void f32_group_bits(Backend& g, size_t nin) {
             sr.push_back(g.alloc(rows * nouts[p] * 4));
             g.matmul(wv[p], {xrb.get(), 0}, {sr[p].get(), 0}, nin, nouts[p], rows, rr, Dtype::f16);
         }
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.matmul_group({{wv[0], {yr[0].get(), 0}, nouts[0]}, {wv[1], {yr[1].get(), 0}, nouts[1]}}, {xrb.get(), 0}, nin, rows, rr, Dtype::f16);
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = gpu_take_launches(g);
         const std::string what = std::string(c.generated ? "generated" : "prompt") + " rows of " + std::to_string(nin) + (c.wide ? " of a wide weight" : "");
         // Rows the column builds take stay on them (exact_group); others keeping one-row bits take the grouped one-row product.
         const size_t one = (l.count("llmx_matmul_group_f32") ? l.at("llmx_matmul_group_f32") : 0) + (l.count("llmx_matmul_cols_few_f32") ? l.at("llmx_matmul_cols_few_f32") : 0);
@@ -885,19 +886,19 @@ void normed_product_launches(Backend& g) {
     struct Case { size_t rows; bool generated, wide; };
     for (const Case c : {Case{1, false, false}, {2, false, false}, {8, false, false}, {2, false, true}, {2, true, false}, {8, true, false}, {9, true, false}}) {
         const size_t rows = c.rows;
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         WeightView weight{quant::GGML_TYPE_F32, {wb.get(), 0}};
         weight.wide = c.wide;
         g.group_rms_norm({normed.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, rows, 2, dim, 1e-6f, c.generated ? RowRuns{gen, rows} : RowRuns{}, {},
                          {weight, {yb.get(), 0}, nout, Dtype::f16});
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = gpu_take_launches(g);
         const std::string what = std::to_string(rows) + (c.generated ? " generated" : "") + (rows == 1 ? " row" : " rows") + (c.wide ? " of a wide weight" : "");
         if (rows == 1 || (rows <= 8 && (c.generated || !c.wide))) {
             require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "a grouped norm of " + what + " into an F32 product takes one launch");
             // normed_product:0's twin under --kernels generic is the norm and then the product, with the same bits.
             g.generic_kernels(true);
             g.group_rms_norm({normed.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, rows, 2, dim, 1e-6f, c.generated ? RowRuns{gen, rows} : RowRuns{}, {}, {weight, {yg.get(), 0}, nout, Dtype::f16});
-            const std::map<std::string, size_t> chain = rocm_take_launches(g);
+            const std::map<std::string, size_t> chain = gpu_take_launches(g);
             g.generic_kernels(false);
             require(chain.count("llmx_group_rms_norm") && !chain.count("llmx_matmul_normed_f32"), "under --kernels generic a grouped norm of " + what + " into an F32 product takes the norm and then the product");
             require(same(read(g, *yb, rows * nout), read(g, *yg, rows * nout)), "under --kernels generic a grouped norm of " + what + " into an F32 product keeps the product's bits");
@@ -905,11 +906,11 @@ void normed_product_launches(Backend& g) {
     }
     // Three such norms of one list call take one launch.
     auto y3 = g.alloc(3 * nout * 4);
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     const auto item = [&](size_t i) { return backend::NormRows{{normed.get(), 0}, {xb.get(), 0}, {}, {{quant::GGML_TYPE_F32, {wb.get(), 0}}, {y3.get(), i * nout}, nout, Dtype::f16}}; };
     const backend::NormRows three[3] = {item(0), item(1), item(2)};
     g.group_rms_norm(three, 3, {nb.get(), 0}, 1, 2, dim, 1e-6f);
-    const std::map<std::string, size_t> l = rocm_take_launches(g);
+    const std::map<std::string, size_t> l = gpu_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "three grouped norms of one row into F32 products, one list call, take one launch");
 }
 
@@ -918,7 +919,7 @@ void normed_product_launches(Backend& g) {
 std::map<std::string, size_t> ended_launches(Backend& g) {
     g.wait(g.submit());
     g.raise(0);
-    return rocm_take_launches(g);
+    return gpu_take_launches(g);
 }
 
 // Backend::route_head against a double reference and the base's composition, and its launches: an F16 product a matrix, the two biases and the gelu, for a decode row and prompt rows.
@@ -964,7 +965,7 @@ bool has_gfx906_set() { return set_built && rocm_device(used[0]).arch.rfind("gfx
 void q4k_tile8_wide(Backend& g) {
     if (rocm_device(used[0]).caps.subgroup_size != 64) return;
     const bool packed_rows = has_gfx906_set();
-    const size_t below = rocm_profile(g).prompt_rows_below;
+    const size_t below = gpu_profile(g).prompt_rows_below;
     const auto count = [](const std::map<std::string, size_t>& l, const std::string& k) { return l.count(k) ? l.at(k) : size_t(0); };
     const auto starts = [](const std::map<std::string, size_t>& l, const std::string& prefix) {
         size_t n = 0;
@@ -1022,13 +1023,13 @@ void q4k_tile8_wide(Backend& g) {
                 for (const bool add : {false, true}) {
                     g.write(*ya, 0, base.data(), base.size() * 4);
                     g.write(*yb, 0, base.data(), base.size() * 4);
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     if (add) g.matmul_add(wa, {xb.get(), 0}, {ya.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
                     else g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
-                    const std::map<std::string, size_t> la = rocm_take_launches(g);
+                    const std::map<std::string, size_t> la = gpu_take_launches(g);
                     if (add) g.matmul_add(wb, {xb.get(), 0}, {yb.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
                     else g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
-                    const std::map<std::string, size_t> lb = rocm_take_launches(g);
+                    const std::map<std::string, size_t> lb = gpu_take_launches(g);
                     // One column takes the tile build on a 32-lane cluster and the one-column lt8 build on any other.
                     const size_t took = build(c) == "one column" ? count(la, "llmx_q4_k_tile8_rows") + count(la, "llmx_q4_kt_rows8_1") : count(la, build(c));
                     require(packed_rows ? took >= 1 && !raw(la) : readers(la) == readers(lb),
@@ -1064,13 +1065,13 @@ void q4k_tile8_wide(Backend& g) {
             const int n = kind > 0xff ? 3 : 2, held = (kind & 1) + (kind >> 4 & 1) + (kind >> 8 & 1);
             const BufferPtr* ws[3] = {kind & 1 ? wp : wu, kind >> 4 & 1 ? wp : wu, kind >> 8 & 1 ? wp : wu};
             const std::string name = std::to_string(n) + " Q4_K projections, " + std::to_string(held) + " prepared, " + std::to_string(c.rows) + (c.prompt ? " prompt rows" : " columns");
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             if (n == 2) g.matmul_group({proj(ws[0], yp, 0), proj(ws[1], yp, 1)}, X, nin, c.rows, runs, Dtype::int8);
             else g.matmul_group({proj(ws[0], yp, 0), proj(ws[1], yp, 1), proj(ws[2], yp, 2)}, X, nin, c.rows, runs, Dtype::int8);
-            const std::map<std::string, size_t> lp = rocm_take_launches(g);
+            const std::map<std::string, size_t> lp = gpu_take_launches(g);
             if (n == 2) g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1)}, X, nin, c.rows, runs, Dtype::int8);
             else g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1), proj(wu, yu, 2)}, X, nin, c.rows, runs, Dtype::int8);
-            const std::map<std::string, size_t> lu = rocm_take_launches(g);
+            const std::map<std::string, size_t> lu = gpu_take_launches(g);
             const size_t each = raw(lu);
             require(each && !copies(lu), name + ": a group not prepared keeps the builds on raw rows");
             require(packed_rows ? copies(lp) == each && raw(lp) == (held < n ? each : 0u) : readers(lp) == readers(lu),
@@ -1105,9 +1106,9 @@ void q4k_tile8(Backend& g) {
         g.repack_matrix(wa, nin, nout);
         const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nout, 5);
         g.write(*a, 0, w.data(), w.size());
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.matmul(wa, {xb.get(), 0}, {y.get(), 0}, nin, nout, 1, {}, Dtype::int8);
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = gpu_take_launches(g);
         require(!count(l, "llmx_q4_k_tile8_rows") && !count(l, "llmx_q4_k_tile8_pack"), "a Q4_K matrix prepared for an f16 run has no tile copy");
     }
     g.set_run_dtype(Dtype::int8, true);
@@ -1138,18 +1139,18 @@ void q4k_tile8(Backend& g) {
             g.write(*a, 0, w.data(), w.size());
             g.write(*b, 0, w.data(), w.size());
             if (seed == 1) {
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 repack(wa, sh.nin, sh.nout);
-                const std::map<std::string, size_t> lr = rocm_take_launches(g);
+                const std::map<std::string, size_t> lr = gpu_take_launches(g);
                 require(count(lr, "llmx_q4_k_tile8_pack") == (tiles ? 1u : 0u), name + ": the load repacks the matrix once, in place");
                 require(a->size() == (tiles ? sh.nout * (sh.nin / 256) * 148 : wbytes), name + ": the repacked buffer holds the lt8 records");
             }
             for (int again = 0; again < 2; ++again) {
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::int8);
-                const std::map<std::string, size_t> la = rocm_take_launches(g);
+                const std::map<std::string, size_t> la = gpu_take_launches(g);
                 g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::int8);
-                const std::map<std::string, size_t> lb = rocm_take_launches(g);
+                const std::map<std::string, size_t> lb = gpu_take_launches(g);
                 const size_t packs = la.count("llmx_q4_k_tile8_pack") ? la.at("llmx_q4_k_tile8_pack") : 0, rows = la.count("llmx_q4_k_tile8_rows") ? la.at("llmx_q4_k_tile8_rows") : 0;
                 require(rows == (tiles ? 1u : 0u) && packs == 0u,
                         name + (again ? ", read again" : ", written") + ": the prepared matrix launches the tile build " + std::to_string(rows) + " times and the pack " + std::to_string(packs));
@@ -1160,7 +1161,7 @@ void q4k_tile8(Backend& g) {
                 require(std::memcmp(oa.data(), ob.data(), oa.size() * 4) == 0, name + ", seed " + std::to_string(seed) + ": the prepared matrix's product has the row build's bits");
             }
         }
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         bool threw = false;
         try {
             g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::f16);
@@ -1168,7 +1169,7 @@ void q4k_tile8(Backend& g) {
             threw = true;
         }
         g.sync();
-        const std::map<std::string, size_t> lf = rocm_take_launches(g);
+        const std::map<std::string, size_t> lf = gpu_take_launches(g);
         require(threw == tiles && !lf.count("llmx_q4_k_tile8_rows") && !lf.count("llmx_q4_k_tile8_pack"), name + ": an f16 product of a repacked matrix throws, of a raw one keeps the row builds");
     }
     const size_t nin = 2048;
@@ -1189,27 +1190,27 @@ void q4k_tile8(Backend& g) {
     const auto proj = [&](const BufferPtr* w, const BufferPtr* y, int i) { return Projection{{quant::GGML_TYPE_Q4_K, {w[i].get(), 0}}, {y[i].get(), 0}, nouts[i]}; };
     for (int n : {2, 3}) {
         const std::string name = std::to_string(n) + " Q4_K projections of 2048";
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         if (n == 2) g.matmul_group({proj(wp, yp, 0), proj(wp, yp, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
         else g.matmul_group({proj(wp, yp, 0), proj(wp, yp, 1), proj(wp, yp, 2)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
-        const std::map<std::string, size_t> lp = rocm_take_launches(g);
+        const std::map<std::string, size_t> lp = gpu_take_launches(g);
         if (n == 2) g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
         else g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1), proj(wu, yu, 2)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
-        const std::map<std::string, size_t> lu = rocm_take_launches(g);
+        const std::map<std::string, size_t> lu = gpu_take_launches(g);
         require(count(lp, "llmx_q4_k_tile8_rows") == (packed_rows ? 1u : 0u), name + ": the group takes one tile launch, " + std::to_string(count(lp, "llmx_q4_k_tile8_rows")) + " seen");
         require(!count(lu, "llmx_q4_k_tile8_rows"), name + ": a group not prepared keeps the row builds");
         for (int i = 0; i < n; ++i) same(yp[i], yu[i], nouts[i], name + ", projection " + std::to_string(i));
     }
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul_group({proj(wp, yp, 0), proj(wu, yp, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
-    require(count(rocm_take_launches(g), "llmx_q4_k_tile8_rows") == (packed_rows ? 1u : 0u), "the prepared matrix of a group with one not prepared takes the tile build");
+    require(count(gpu_take_launches(g), "llmx_q4_k_tile8_rows") == (packed_rows ? 1u : 0u), "the prepared matrix of a group with one not prepared takes the tile build");
     for (int i = 0; i < 2; ++i) same(yp[i], yu[i], nouts[i], "a group with a matrix not prepared, projection " + std::to_string(i));
     const std::vector<float> base = row_classes::values(nouts[2], 17);
     g.write(*yp[2], 0, base.data(), base.size() * 4);
     g.write(*yu[2], 0, base.data(), base.size() * 4);
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul_add({quant::GGML_TYPE_Q4_K, {wp[2].get(), 0}}, {xb.get(), 0}, {yp[2].get(), 0}, nin, nouts[2], 1, {}, Dtype::int8);
-    require(count(rocm_take_launches(g), "llmx_q4_k_tile8_rows") == (packed_rows ? 1u : 0u), "an accumulating Q4_K product of a prepared matrix takes the tile build");
+    require(count(gpu_take_launches(g), "llmx_q4_k_tile8_rows") == (packed_rows ? 1u : 0u), "an accumulating Q4_K product of a prepared matrix takes the tile build");
     g.matmul_add({quant::GGML_TYPE_Q4_K, {wu[2].get(), 0}}, {xb.get(), 0}, {yu[2].get(), 0}, nin, nouts[2], 1, {}, Dtype::int8);
     same(yp[2], yu[2], nouts[2], "an accumulating product");
     g.set_run_dtype(Dtype::f16, true);
@@ -1272,10 +1273,10 @@ void q4k_repack_in_place(Backend& g) {
     {
         const std::vector<float> x1 = row_classes::values(nin, 4106);
         auto x1b = g.adopt(x1.data(), x1.size() * 4), y1 = g.alloc(ng * 4);
-        (void)rocm_take_launches(g);
+        (void)gpu_take_launches(g);
         g.matmul(gate, {x1b.get(), 0}, {y1.get(), 0}, nin, ng, 1, {}, Dtype::int8);
         g.sync();
-        const auto launched = rocm_take_launches(g);
+        const auto launched = gpu_take_launches(g);
         const backend::KernelPaths record = g.take_kernel_paths();
         const auto& rules = record.took;
         const auto& paths = record.launches;
@@ -1518,7 +1519,7 @@ void q4k_repack_streamed(Backend& g) {
             }
         };
         if (sh.before) put(0, sh.before);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const bool marked = g.repack_matrix(wa, sh.nin, sh.nout);
         const size_t cut1 = w.size() / 3 + 7, cut2 = w.size() / 2 + 13;
         if (sh.gathered) {
@@ -1531,7 +1532,7 @@ void q4k_repack_streamed(Backend& g) {
             put(cut1, cut2);
         }
         g.sync();
-        const std::map<std::string, size_t> lw = rocm_take_launches(g);
+        const std::map<std::string, size_t> lw = gpu_take_launches(g);
         require(marked == packed_rows, name + ": the repack mark follows tile availability");
         require(!threw, name + ": the file's rows written after the mark are taken");
         require(count(lw, "llmx_q4_k_tile8_pack") == (packed_rows ? 1u : 0u), name + ": only an lt8 load packs once after the last write, " + std::to_string(count(lw, "llmx_q4_k_tile8_pack")) + " packs");
@@ -1587,7 +1588,7 @@ void norm_row64_choice(Backend& g) {
                 g.rms_norm_rows({y.get(), 0}, {inplace ? y.get() : x.get(), 0}, {w.get(), 0}, c.rows, c.n, c.stride, 1e-6f, c.mapped ? RowRuns{run, 1} : RowRuns{});
                 const std::string want = std::string(c.row64 ? "llmx_rms_norm_row64" : c.n > 4096 ? "llmx_rms_norm_32" : "llmx_rms_norm_16") +
                                          (!c.twin ? "" : dt == Dtype::int8 ? "_twin8" : "_twin16") + (c.mapped ? "_major" : "");
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 require(l.size() == 1 && l.begin()->first == want && l.begin()->second == 1,
                         std::to_string(c.rows) + " rows of " + std::to_string(c.n) + " values " + std::to_string(c.stride) + " apart" + (inplace ? ", in place" : "") + ": the norm launches " + want +
                             " once, not " + (l.empty() ? "nothing" : l.begin()->first));
@@ -1605,9 +1606,9 @@ void norm_row64(Backend& g) {
         const std::vector<float> x = row_classes::values(rows * n, 101), w = row_classes::values(n, 102);
         auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ob = g.alloc(rows * n * 4), cb = g.alloc(rows * n * 4);
         auto y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
-        const auto l = rocm_take_launches(g);
+        const auto l = gpu_take_launches(g);
         size_t row64 = 0, twin = 0;
         for (const auto& [k, v] : l) row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0, twin += k.find("_twin") != std::string::npos ? v : 0;
         // The last product before the call decides whether it writes a twin (backend_core.hpp, twin_out).
@@ -1627,11 +1628,11 @@ void norm_row64(Backend& g) {
                 bool ok = true;
                 size_t twins = 0, row64 = 0;
                 for (int pass = 0; pass < 2; ++pass) {
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, runs);
                     g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, runs, dt);
                     twins = row64 = 0;
-                    for (const auto& [k, v] : rocm_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0, row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0;
+                    for (const auto& [k, v] : gpu_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0, row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0;
                     g.copy(*cb, 0, *ob, 0, rows * n * 4);
                     g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, runs, dt);
                     ok = ok && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
@@ -1682,9 +1683,9 @@ void conv_store_launches(Backend& g) {
                 const backend::StateView v0{st0.get(), 0, 0, len, rows}, v1{st1.get(), 0, 0, len, rows};
                 g.matmul(wv, {xb.get(), 0}, {y0.get(), 0}, nin, C, rows, {}, Dtype::f16);
                 g.depthwise_conv({o0.get(), 0}, {y0.get(), 0}, d, 0, &v0, 1);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.depthwise_conv({{{o1.get(), 0}, {y1.get(), 0}, d, {wv, {xb.get(), 0}, {y1.get(), 0}, nin, {}, Dtype::f16}}}, 0, &v1, 1);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 const std::string at = " (rows " + std::to_string(rows) + ", length " + std::to_string(len) + (acc ? ", added)" : ")");
                 if (rows == 1) require(l.count("llmx_q8_0_rows16_1_conv") && l.at("llmx_q8_0_rows16_1_conv") == 1 && !l.count("llmx_conv_ring"), "a one-row conv of its product runs in the product's store" + at);
                 else require(l.count("llmx_conv_ring") && !l.count("llmx_q8_0_rows16_1_conv"), "a two-row conv of its product takes the product and then llmx_conv_ring" + at);
@@ -1723,14 +1724,14 @@ void step_conv_store(Backend& g) {
             const std::vector<float> h = row_classes::values(nin, 90 + uint32_t(len));
             auto hb = g.adopt(h.data(), h.size() * 4);
             const backend::StateView v0{st0.get(), 0, 0, len, 1}, v1{st1.get(), 0, 0, len, 1};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.moe_step(m, {hb.get(), 0}, {y0.get(), 0}, nin, 1, {one, 1}, Dtype::f16);
             g.depthwise_conv({o0.get(), 0}, {y0.get(), 0}, d, 0, &v0, 1);
-            const std::map<std::string, size_t> apart = rocm_take_launches(g);
+            const std::map<std::string, size_t> apart = gpu_take_launches(g);
             backend::ConvProduct p;
             p.y = {y1.get(), 0}, p.nin = nin, p.runs = {one, 1}, p.step = &m, p.h = {hb.get(), 0};
             g.depthwise_conv({{{o1.get(), 0}, {y1.get(), 0}, d, p}}, 0, &v1, 1);
-            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            const std::map<std::string, size_t> l = gpu_take_launches(g);
             const std::string at = " (length " + std::to_string(len) + (acc ? ", added)" : ")");
             require(count(apart, "llmx_q8_0_routed16_walk3_add") == 1 && count(apart, "llmx_conv_ring") == 1, "the step's routed down walks and its conv is llmx_conv_ring" + at);
             require(count(l, "llmx_q8_0_routed16_walk3_add_conv") == 1 && !count(l, "llmx_q8_0_routed16_walk3_add") && !count(l, "llmx_conv_ring"),
@@ -1770,11 +1771,11 @@ void held_gate_mix_twin(Backend& g) {
                       yb[3] = {g.alloc(rows * nout * 4), g.alloc(rows * nout * 4), g.alloc(rows * nout * 4)};
             for (size_t i = 0; i < 3; ++i) g.tanh_gate_mix({item(a, i)}, rows, E, E, E, E, {run, 1}, 1e-6f);
             for (size_t i = 0; i < 3; ++i) g.matmul(wv, {a.get(), i * packed}, {ya[i].get(), 0}, E, nout, rows, {run, 1}, dt);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.tanh_gate_mix({item(b, 0), item(b, 1), item(b, 2)}, rows, E, E, E, E, {run, 1}, 1e-6f);
-            const std::map<std::string, size_t> mixed = rocm_take_launches(g);
+            const std::map<std::string, size_t> mixed = gpu_take_launches(g);
             for (size_t i = 0; i < 3; ++i) g.matmul(wv, {b.get(), i * packed}, {yb[i].get(), 0}, E, nout, rows, {run, 1}, dt);
-            const std::map<std::string, size_t> products = rocm_take_launches(g);
+            const std::map<std::string, size_t> products = gpu_take_launches(g);
             const std::string at = std::string(" (") + (dt == Dtype::int8 ? "8-bit" : "16-bit") + ", " + std::to_string(rows) + " rows)";
             size_t total = 0;
             for (const auto& [name, n] : mixed) total += n;
@@ -1818,15 +1819,15 @@ void query_mix_norm_planes(Backend& g) {
             m.norm_eps = 1e-5f;
             // A product of the class first sets the level of the twin the mix writes.
             g.matmul({quant::GGML_TYPE_Q8_0, {ws[3].get(), 0}}, {plane[0].get(), 0}, {yb[3].get(), 0}, E, rows3[3], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.query_mix({m}, 1, E, items * E, 1e-6f);
-            const auto mixed = rocm_take_launches(g);
+            const auto mixed = gpu_take_launches(g);
             g.matmul_group({proj(0), proj(1), proj(2), proj(3), proj(4)}, {plane[0].get(), 0}, E, 1, {}, dtype);
-            const auto group = rocm_take_launches(g);
+            const auto group = gpu_take_launches(g);
             g.query_mix({{{plane[1].get(), 0}, {sb.get(), 0}, {qb.get(), 0}, items, 3}}, 1, E, items * E, 1e-6f);
             for (size_t i = 0; i < 3; ++i) g.rms_norm_rows({plane[1].get(), i * E}, {plane[1].get(), i * E}, {nw[i].get(), 0}, 1, E, 3 * E, 1e-5f);
             for (size_t i = 0; i < 5; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {plane[1].get(), plane_of[i] * E}, {yb[i].get(), 0}, E, rows3[i], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             size_t total = 0, launched = 0;
             for (const auto& [name, times] : mixed) total += times;
             for (const auto& [name, times] : group) launched += times;
@@ -1843,13 +1844,13 @@ void query_mix_norm_planes(Backend& g) {
             for (size_t i = 0; i < 5; ++i) yc.push_back(g.alloc(rows3[i] * 4));
             g.generic_kernels(true);
             g.matmul({quant::GGML_TYPE_Q8_0, {ws[3].get(), 0}}, {twin.get(), 0}, {yc[3].get(), 0}, E, rows3[3], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             backend::QueryMixRows m2 = m;
             m2.out = {twin.get(), 0};
             g.query_mix({m2}, 1, E, items * E, 1e-6f);
-            const auto chain = rocm_take_launches(g);
+            const auto chain = gpu_take_launches(g);
             for (size_t i = 0; i < 5; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {twin.get(), plane_of[i] * E}, {yc[i].get(), 0}, E, rows3[i], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.generic_kernels(false);
             require(!count(chain, "llmx_query_mix_norm"), "under --kernels generic a normed mix runs the mix and the norms apart, " + at);
             require(same(read(g, *plane[0], 3 * E), read(g, *twin, 3 * E)), "under --kernels generic the three planes keep their bits, " + at);
@@ -1915,12 +1916,12 @@ void normed_gate_mix_steps(Backend& g) {
                     g.tanh_gate_mix({plain[0]}, 1, E, E, E, E, {run, 1}, 1e-6f);
                 }
                 for (size_t i = 0; normed && i < n; ++i) g.matmul(wv, {out[0].get(), i * E}, {y[0][i].get(), 0}, E, nout, 1, {run, 1}, dt);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 if (normed) g.tanh_gate_mix({b[0], b[1], b[2]}, 1, E, E, E, E, {run, 1}, 1e-6f);
                 else g.tanh_gate_mix({b[0]}, 1, E, E, E, E, {run, 1}, 1e-6f);
-                const std::map<std::string, size_t> mixed = rocm_take_launches(g);
+                const std::map<std::string, size_t> mixed = gpu_take_launches(g);
                 for (size_t i = 0; normed && i < n; ++i) g.matmul(wv, {out[1].get(), i * E}, {y[1][i].get(), 0}, E, nout, 1, {run, 1}, dt);
-                const std::map<std::string, size_t> products = rocm_take_launches(g);
+                const std::map<std::string, size_t> products = gpu_take_launches(g);
                 const std::string at = std::string(" (") + (dt == Dtype::int8 ? "8-bit" : "16-bit") + ", " + std::to_string(n) + " items of " + std::to_string(E) + ")";
                 size_t total = 0;
                 for (const auto& [name, c] : mixed) total += c;
@@ -1931,9 +1932,9 @@ void normed_gate_mix_steps(Backend& g) {
                 g.generic_kernels(true);
                 if (normed) g.tanh_gate_mix({c[0], c[1], c[2]}, 1, E, E, E, E, {run, 1}, 1e-6f);
                 else g.tanh_gate_mix({c[0]}, 1, E, E, E, E, {run, 1}, 1e-6f);
-                const std::map<std::string, size_t> chain = rocm_take_launches(g);
+                const std::map<std::string, size_t> chain = gpu_take_launches(g);
                 for (size_t i = 0; normed && i < n; ++i) g.matmul(wv, {out[2].get(), i * E}, {y[2][i].get(), 0}, E, nout, 1, {run, 1}, dt);
-                (void)rocm_take_launches(g);
+                (void)gpu_take_launches(g);
                 g.generic_kernels(false);
                 require(!count(chain, "llmx_normed_gate_mix") && !count(chain, "llmx_normed_gate_mix_twin16") && !count(chain, "llmx_normed_gate_mix_twin8"),
                         "under --kernels generic gate mix items with down steps run the chain apart" + at);
@@ -1969,11 +1970,11 @@ void normed_gate_mix_steps(Backend& g) {
                 it.down_w = {ones.get(), 0};
                 return it;
             };
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.tanh_gate_mix({item(0, 0)}, 2, E, E, E, E, {pair, 1}, 1e-6f);
-            const std::map<std::string, size_t> wide = rocm_take_launches(g);
+            const std::map<std::string, size_t> wide = gpu_take_launches(g);
             g.tanh_gate_mix({item(1, 1)}, 1, E, E, E, E, {tail, 1}, 1e-6f);
-            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            const std::map<std::string, size_t> l = gpu_take_launches(g);
             const std::string at = std::string(" (") + (dt == Dtype::int8 ? "8-bit" : "16-bit") + ", width " + std::to_string(E) + ", extent " + std::to_string(ext) + ")";
             require(!count(l, "llmx_normed_gate_mix") && count(l, "llmx_f32_tile_mix") == count(wide, "llmx_f32_tile_mix"),
                     "a prompt's one-row tail of a gate mix with down steps takes its run's launches, not the one-row launch" + at);
@@ -2009,13 +2010,13 @@ void step_walk_glu(Backend& g) {
             };
             const backend::MoeStep m0 = step(0), m1 = step(1);
             const backend::Backend::Routing routing{m0.ids, m0.weights, k, E};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.moe_router(m0, {hb.get(), 0}, nin, 1, {one, 1});
             g.Backend::moe_act(m0, {hb.get(), 0}, nin, 1, routing, {one, 1}, dtype);
             g.matmul_experts_add(m0.down, m0.act, {y[0].get(), 0}, ff, nin, 1, routing, {one, 1}, dtype, m0.zero);
-            const std::map<std::string, size_t> base = rocm_take_launches(g);
+            const std::map<std::string, size_t> base = gpu_take_launches(g);
             g.moe_step(m1, {hb.get(), 0}, {y[1].get(), 0}, nin, 1, {one, 1}, dtype);
-            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            const std::map<std::string, size_t> l = gpu_take_launches(g);
             const std::string at = std::string(" (") + (int8 ? "int8" : walk) + ", GLU form " + std::to_string(int(glu.form)) + ")";
             const std::string name = int8 ? "llmx_q8_0_routed_half8_walk3" : std::string("llmx_q8_0_routed16_") + walk, silu = int8 ? "llmx_silu_mul_twin8" : "llmx_silu_mul_twin16";
             require((int8 || count(base, name) == 1) && count(base, silu) == 1, "the base's act takes its products and then silu_mul" + at);
@@ -2034,7 +2035,7 @@ void dense_walk_glu(Backend& g) {
         return;
     }
     const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
-    const size_t fill = size_t(rocm_profile(g).row_walk_waves_per_cu) * caps.compute_units;
+    const size_t fill = size_t(gpu_profile(g).row_walk_waves_per_cu) * caps.compute_units;
     // The narrowest ff whose 2 ff rows walk at eight, and the widest below it, which walks at four.
     const size_t ff8 = (4 * fill + 31) / 32 * 32, ff4 = ff8 - 32;
     require(2 * ff4 / 8 < fill && 2 * ff4 / 4 >= fill, "the narrower feed-forward walks at four rows a wave");
@@ -2049,12 +2050,12 @@ void dense_walk_glu(Backend& g) {
                 BufferPtr act[2] = {g.alloc(ff * 4), g.alloc(ff * 4)}, y[2] = {g.alloc(nin * 4), g.alloc(nin * 4)};
                 const Projection gp{{quant::GGML_TYPE_Q8_0, {gb.get(), 0}}, {go.get(), 0}, ff}, upp{{quant::GGML_TYPE_Q8_0, {ub.get(), 0}}, {uo.get(), 0}, ff};
                 const backend::WeightView dw{quant::GGML_TYPE_Q8_0, {db.get(), 0}};
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.Backend::glu_products(gp, upp, {act[0].get(), 0}, glu, {hb.get(), 0}, nin, 1, {one, 1}, Dtype::f16);
                 g.matmul(dw, {act[0].get(), 0}, {y[0].get(), 0}, ff, nin, 1, {one, 1}, Dtype::f16);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.glu_products(gp, upp, {act[1].get(), 0}, glu, {hb.get(), 0}, nin, 1, {one, 1}, Dtype::f16);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 g.matmul(dw, {act[1].get(), 0}, {y[1].get(), 0}, ff, nin, 1, {one, 1}, Dtype::f16);
                 const std::string at = std::string(" (") + walk + ", ff " + std::to_string(ff) + ", GLU form " + std::to_string(int(glu.form)) + ")", name = std::string("llmx_q8_0_routed16_") + walk + "_glu";
                 if (ff == ff8) require(count(l, name) == 1 && !count(l, "llmx_silu_mul_twin16") && !count(l, std::string("llmx_q8_0_rows16_1_") + walk + "_pair"), "the act is one walk launch with its GLU" + at);
@@ -2106,10 +2107,10 @@ void conv_ring_paths(Backend& g) {
                     const backend::Slice o = v == 2 ? backend::Slice{xb[a].get(), row * C1} : backend::Slice{ob[a].get(), i * rows * stride + row * (v == 1 ? stride : Cs[i])};
                     return backend::ConvRows{o, {xb[a].get(), row * Cs[i]}, conv(i, row), {}};
                 };
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 if (n_items == 2) g.depthwise_conv({item(0, 0, 0), item(0, 1, 0)}, 0, views.data(), n_views);
                 else g.depthwise_conv({item(0, 0, 0)}, 0, views.data(), n_views);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 const bool parts = v != 2 && nq >= 128;
                 const std::string at = " (taps " + std::to_string(T) + ", rows " + std::to_string(nq) + ", ring " + std::to_string(R) + ", variant " + std::to_string(v) + ")";
                 require(l.count(parts ? "llmx_conv_ring_parts" : "llmx_conv_ring") && !l.count(parts ? "llmx_conv_ring" : "llmx_conv_ring_parts"),
@@ -2134,18 +2135,18 @@ void conv_ring_paths(Backend& g) {
 }
 void exact_rows(Backend& g) {
     const bool staged_bf16 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
-    twin_checks::exact_rows(g, rocm_profile(g), rocm_device(used[0]).caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0,
+    twin_checks::exact_rows(g, gpu_profile(g), rocm_device(used[0]).caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0,
                                quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_NVFP4,
                                quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS,
                               quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ3_S,
                               quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
-                            rocm_take_launches, require, staged_bf16);
+                            gpu_take_launches, require, staged_bf16);
 }
 // Check staged F32 and BF16 rows against one-row products on gfx906, with and without addition.
 // Cover aligned 2048-wide vectors and the wider scalar tiles.
 void staged_rows_bits(Backend& g) {
     const bool built = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
-    const DeviceProfile& profile = rocm_profile(g);
+    const DeviceProfile& profile = gpu_profile(g);
     const size_t nin = 2048, most = 2048;
     struct Shape { uint32_t type; size_t nout; };
     const Shape shapes[] = {{quant::GGML_TYPE_F32, 16}, {quant::GGML_TYPE_F32, 129}, {quant::GGML_TYPE_F32, 256}, {quant::GGML_TYPE_F32, 512}, {quant::GGML_TYPE_BF16, 512}, {quant::GGML_TYPE_BF16, 128}, {quant::GGML_TYPE_BF16, 250}, {quant::GGML_TYPE_BF16, 1}, {quant::GGML_TYPE_BF16, 11}};
@@ -2183,7 +2184,7 @@ void staged_rows_bits(Backend& g) {
         };
         const std::string staged = "llmx_matmul_rows_staged_" + tname, rows = "llmx_matmul_rows_" + tname;
         const auto want_staged = [&](size_t n) { return built && (!f32 || staged_box(n, nin, sh.nout)); };
-        require(twin_checks::plan_edges(rocm_row_of, rocm_row_at, require) > 0, "the plan's fast paths hold their boxes to the edge (twin_checks.hpp, fast_paths)");
+        require(twin_checks::plan_edges(row_of, row_at, require) > 0, "the plan's fast paths hold their boxes to the edge (twin_checks.hpp, fast_paths)");
         std::vector<size_t> ns = {1, 12, 13, 63, 64, 159, 160, 192, 193, 255, 256, 512, 1021, 2048};
         if (sh.nout == 129) { ns.push_back(23); ns.push_back(24); ns.push_back(508); ns.push_back(509); }
         size_t took_exact = 0;
@@ -2191,10 +2192,10 @@ void staged_rows_bits(Backend& g) {
             for (int add = 0; add < 2; ++add) {
                 const std::string what = "a " + at + " exact product over " + std::to_string(n) + " rows" + (add ? ", added," : "");
                 g.write(*yb, 0, y0.data(), y0.size() * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 if (add) g.matmul_add(weight, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
                 else g.matmul(weight, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
-                const auto l = rocm_take_launches(g);
+                const auto l = gpu_take_launches(g);
                 const bool blocked = n > 1 && !profile.exact_on_columns(n), ws = want_staged(n);
                 require(l.count(staged) == size_t(blocked && ws) && l.count(rows) == size_t(blocked && !ws), what + " takes " + (blocked && ws ? staged : rows));
                 took += l.count(staged);
@@ -2207,9 +2208,9 @@ void staged_rows_bits(Backend& g) {
             for (size_t n : {size_t(23), size_t(24), size_t(508), size_t(509)}) {
                 auto xt = g.adopt(x.data(), nin * n * 4), yt = g.alloc(sh.nout * n * 4);
                 g.write(*yt, 0, y0.data(), sh.nout * n * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul_add(weight, {xt.get(), 0}, {yt.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
-                const auto l = rocm_take_launches(g);
+                const auto l = gpu_take_launches(g);
                 const bool ws = want_staged(n);
                 const std::string what = "a tight " + at + " added product over " + std::to_string(n) + " rows";
                 require(l.count(staged) == size_t(ws) && l.count(rows) == size_t(!ws), what + " takes " + (ws ? staged : rows));
@@ -2226,9 +2227,9 @@ void staged_rows_bits(Backend& g) {
                 wide.wide = true;
                 const RowRun run[1] = {{n, 1}};
                 const std::string what = "a " + at + " wide product's " + std::to_string(n) + " generated rows";
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul(wide, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {run, 1}, Dtype::f16);
-                const auto l = rocm_take_launches(g);
+                const auto l = gpu_take_launches(g);
                 const bool ws = want_staged(n);
                 if (n > 1) require(l.count(ws ? staged : rows) == 1, what + " take " + (ws ? staged : rows));
                 took += l.count(staged);
@@ -2242,9 +2243,9 @@ void staged_rows_bits(Backend& g) {
             std::vector<float> xs(nin * n + 1, 0.0f);
             std::memcpy(xs.data() + 1, x.data(), nin * n * 4);
             auto xm = g.adopt(xs.data(), xs.size() * 4);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul(weight, {xm.get(), 1}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
-            const auto l = rocm_take_launches(g);
+            const auto l = gpu_take_launches(g);
             const bool bf16_staged = !f32 && built && sh.nout >= 12;
             require(l.count(staged) == size_t(bf16_staged) && l.count(rows) == size_t(!bf16_staged),
                     "a " + at + " exact product on a misaligned X takes " + (bf16_staged ? staged : rows));
@@ -2256,9 +2257,9 @@ void staged_rows_bits(Backend& g) {
         const size_t w2 = 2304, nout = 256, n = 64;
         const std::vector<float> wv = row_classes::values(w2 * nout, 94), xv = row_classes::values(w2 * n, 95);
         auto wb = g.adopt(wv.data(), wv.size() * 4), xw = g.adopt(xv.data(), xv.size() * 4), yb = g.alloc(nout * n * 4);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.matmul({quant::GGML_TYPE_F32, {wb.get(), 0}}, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
-        const auto l = rocm_take_launches(g);
+        const auto l = gpu_take_launches(g);
         require(!l.count("llmx_matmul_rows_staged_f32") && l.count("llmx_matmul_rows_f32") == 1, "an F32 exact product 2304 wide takes llmx_matmul_rows_f32");
     }
     // BF16 exact products of general width >= 256 (including non-multiples of 256 and non-multiples of 12 outputs) take llmx_matmul_rows_staged_bf16, and llmx_matmul_rows_bf16 under --kernels generic, both with one-row bits.
@@ -2277,9 +2278,9 @@ void staged_rows_bits(Backend& g) {
         const std::vector<float> want = read(g, *rb, nout * n);
         for (const bool generic : {false, true}) {
             g.generic_kernels(generic);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul(wt, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
-            const auto l = rocm_take_launches(g);
+            const auto l = gpu_take_launches(g);
             g.generic_kernels(false);
             const bool staged = built && !generic;
             const std::string what = "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + (generic ? " under the generic switch" : "");
@@ -2303,10 +2304,10 @@ void staged_rows_bits(Backend& g) {
                 for (bool generic : {true, false}) {
                     g.generic_kernels(generic);
                     g.write(*out, 0, initial.data(), initial.size() * 4);
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     if (add) g.matmul_add(wt, {input.get(), 0}, {out.get(), 0}, width, outputs, n, {}, Dtype::f32);
                     else g.matmul(wt, {input.get(), 0}, {out.get(), 0}, width, outputs, n, {}, Dtype::f32);
-                    const auto l = rocm_take_launches(g);
+                    const auto l = gpu_take_launches(g);
                     const auto got = read(g, *out, initial.size());
                     const bool wide = built && !generic && n >= 65 && !profile.exact_on_columns(n);
                     require(l.count("llmx_matmul_rows_f32_12") == size_t(wide), "2560 x 512 F32 selects the expected tile");
@@ -2321,7 +2322,7 @@ void staged_rows_bits(Backend& g) {
 }
 // At prompt_rows_below 2, so a prompt of 2 rows takes the tile it takes on devices without the crossover; prompt_crossover holds the rows below it.
 void twin_types(Backend& g, Backend& c) {
-    DeviceProfile& profile = rocm_profile(g);
+    DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.prompt_rows_below;
     profile.prompt_rows_below = 2;
     // Where prompt_tile:6 is live the default runs Q4_K's 16-bit prompt tile on the matrix unit, whose bits mat_tile holds to the generic tile's.
@@ -2331,17 +2332,17 @@ void twin_types(Backend& g, Backend& c) {
                                    quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ3_S,
                                    quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M,
                                    quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
-                            {Dtype::f16, Dtype::int8}, rocm_device(used[0]).caps.subgroup_size, rocm_take_launches,
+                            {Dtype::f16, Dtype::int8}, rocm_device(used[0]).caps.subgroup_size, gpu_take_launches,
                             [mat](uint32_t type, Dtype dt, size_t, size_t, size_t) { return std::string(mat && type == quant::GGML_TYPE_Q4_K && dt == Dtype::f16 ? "_mat" : ""); }, require);
     profile.prompt_rows_below = keep;
 }
 
 // At prompt_rows_below 2, so its products of up to 5 rows reach the tile kernels the check requires to have run.
 void nvfp4_scales(Backend& g, Backend& c) {
-    DeviceProfile& profile = rocm_profile(g);
+    DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.prompt_rows_below;
     profile.prompt_rows_below = 2;
-    twin_checks::nvfp4_scales(g, c, rocm_take_launches, require);
+    twin_checks::nvfp4_scales(g, c, gpu_take_launches, require);
     profile.prompt_rows_below = keep;
 }
 
@@ -2373,10 +2374,10 @@ void paired_q8_experts(Backend& g) {
                 pa.first = 1, pa.pitch = ag;
                 pb.first = 2, pb.pitch = bu;
             }
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             (void)g.take_kernel_paths();
             g.matmul_experts({pa, pb}, {x.get(), 0}, nin, rows, routing, {runs.data(), rows}, Dtype::f16);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             const auto record = g.take_kernel_paths();
             const auto& paths = record.launches;
             const bool pair = !generic && gfx906 && rows >= 3 && rows <= 4 && nin == 2048 && gate == 256 && up == 256;
@@ -2421,10 +2422,10 @@ void short_q8_down(Backend& g) {
             const auto run = [&](bool generic) {
                 g.generic_kernels(generic);
                 auto y = g.alloc(rows * nout * sizeof(float));
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 (void)g.take_kernel_paths();
                 g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {runs.data(), rows}, Dtype::f16, z.get());
-                const auto ran = rocm_take_launches(g);
+                const auto ran = gpu_take_launches(g);
                 const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
                 const auto record = g.take_kernel_paths();
                 std::map<std::string, size_t> want;
@@ -2493,10 +2494,10 @@ void skew_q8_down(Backend& g) {
             const size_t begin = first * picks, total = count * picks;
             const Backend::Routing routing{{id.get(), begin}, {wt.get(), begin}, picks, experts};
             auto y = g.alloc(count * nout * sizeof(float));
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), begin * nin}, {y.get(), 0}, nin, nout, count,
                                  routing, {runs.data(), count}, Dtype::f16, z.get());
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             const std::string group = total < 320 ? "" : total <= 512 ? "_g2" : total <= 1024 ? "_g4" : "_g8";
             const std::string which = !generic && gfx906 ? "_short" : "";
             require(ran.count("llmx_q8_0_routed16" + which + group) == 1, "skew reader at " + std::to_string(total));
@@ -2525,10 +2526,10 @@ void mixed_expert_layouts(Backend& g) {
         const auto run = [&](bool generic) {
             g.generic_kernels(generic);
             (void)g.take_kernel_paths();
-            (void)rocm_take_launches(g);
+            (void)gpu_take_launches(g);
             auto out = plan_twins::step(g, q4, q8, q8, rows, 2560, 640, 10, 512, false, Dtype::int8, true, true);
             const auto paths = g.take_kernel_paths();
-            auto calls = rocm_take_launches(g);
+            auto calls = gpu_take_launches(g);
             if (generic) {
                 require(paths.took.empty(), "the generic step takes no plan rows");
                 for (const auto& k : calls)
@@ -2621,10 +2622,10 @@ void mat_tile(Backend& g, const MatKind& kind) {
                 const auto run = [&](bool set) {
                     g.write(*yb, 0, y0.data(), y0.size() * 4);
                     g.generic_kernels(!set);
-                    rocm_take_launches(g), (void)g.take_kernel_paths();
+                    gpu_take_launches(g), (void)g.take_kernel_paths();
                     if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
                     else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
-                    const std::map<std::string, size_t> l = rocm_take_launches(g);
+                    const std::map<std::string, size_t> l = gpu_take_launches(g);
                     const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
                     if (set && took_by.count(kind.row)) ruled += took_by.at(kind.row);
                     g.generic_kernels(false);
@@ -2658,9 +2659,9 @@ void mat_tile(Backend& g, const MatKind& kind) {
             size_t ruled = 0;
             const auto run = [&](bool set) {
                 g.generic_kernels(!set);
-                rocm_take_launches(g), (void)g.take_kernel_paths();
+                gpu_take_launches(g), (void)g.take_kernel_paths();
                 g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::f16);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
                 if (set && took_by.count(kind.row)) ruled += took_by.at(kind.row);
                 g.generic_kernels(false);
@@ -2738,12 +2739,12 @@ void routed_mat_tile(Backend& g) {
         const auto run = [&](bool set) {
             for (const auto& y : yb) g.write(*y, 0, y0.data(), y0.size() * 4);
             g.generic_kernels(!set);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             const Projection p[3] = {{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, ff}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, ff}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, ff}};
             if (sh.nproj == 3) g.matmul_experts({p[0], p[1], p[2]}, {xb.get(), 0}, nin, rows, routing, {prompt, 1}, Dtype::f16);
             else if (sh.nproj == 2) g.matmul_experts({p[0], p[1]}, {xb.get(), 0}, nin, rows, routing, {prompt, 1}, Dtype::f16);
             else g.matmul_experts_add(p[0].weight, {xb.get(), 0}, {yb[0].get(), 0}, nin, ff, rows, routing, {prompt, 1}, Dtype::f16);
-            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            const std::map<std::string, size_t> l = gpu_take_launches(g);
             g.generic_kernels(false);
             std::vector<float> all;
             for (size_t i = 0; i < sh.nproj; ++i) {
@@ -2789,10 +2790,10 @@ void set_tile(Backend& g) {
                 const auto run = [&](bool set) {
                     g.write(*yb, 0, y0.data(), y0.size() * 4);
                     g.generic_kernels(!set);
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
                     else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
-                    const std::map<std::string, size_t> l = rocm_take_launches(g);
+                    const std::map<std::string, size_t> l = gpu_take_launches(g);
                     g.generic_kernels(false);
                     return std::make_pair(read(g, *yb, s.nout * rows), l);
                 };
@@ -2833,9 +2834,9 @@ void set_tile(Backend& g) {
             const std::string cell = "two projections rows " + std::to_string(rows);
             const auto run = [&](bool set) {
                 g.generic_kernels(!set);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 g.generic_kernels(false);
                 return std::make_tuple(read(g, *yb[0], nouts[0] * rows), read(g, *yb[1], nouts[1] * rows), l);
             };
@@ -2876,10 +2877,10 @@ void set_tile(Backend& g) {
                     const auto run = [&](const std::shared_ptr<Buffer>& wb, bool set) {
                         g.write(*yb, 0, y0.data(), y0.size() * 4);
                         g.generic_kernels(!set);
-                        rocm_take_launches(g);
+                        gpu_take_launches(g);
                         if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
                         else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
-                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        const std::map<std::string, size_t> l = gpu_take_launches(g);
                         g.generic_kernels(false);
                         return std::make_pair(read(g, *yb, nouts[i] * rows), l);
                     };
@@ -2905,9 +2906,9 @@ void set_tile(Backend& g) {
             const std::shared_ptr<Buffer> y[2] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4)};
             const auto run = [&](const std::shared_ptr<Buffer>& w0, bool set) {
                 g.generic_kernels(!set);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul_group({{{type, {w0.get(), 0}}, {y[0].get(), 0}, nouts[0]}, {{type, {raw[1].get(), 0}}, {y[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 g.generic_kernels(false);
                 return std::make_tuple(read(g, *y[0], nouts[0] * rows), read(g, *y[1], nouts[1] * rows), l);
             };
@@ -2957,10 +2958,10 @@ void set_tile(Backend& g) {
                     const auto run = [&](const std::shared_ptr<Buffer>& wb, bool set) {
                         g.write(*yb, 0, y0.data(), y0.size() * 4);
                         g.generic_kernels(!set);
-                        rocm_take_launches(g);
+                        gpu_take_launches(g);
                         if (add) g.matmul_add({q8, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nins[i], nouts[i], rows, {&rr, 1}, Dtype::int8);
                         else g.matmul({q8, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nins[i], nouts[i], rows, {&rr, 1}, Dtype::int8);
-                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        const std::map<std::string, size_t> l = gpu_take_launches(g);
                         g.generic_kernels(false);
                         return std::make_pair(read(g, *yb, nouts[i] * rows), l);
                     };
@@ -2991,9 +2992,9 @@ void set_tile(Backend& g) {
             const std::string cell = "q8 mixed group rows " + std::to_string(rows);
             const auto run = [&](const std::shared_ptr<Buffer>& w0, bool set) {
                 g.generic_kernels(!set);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul_group({{{q8, {w0.get(), 0}}, {y[0].get(), 0}, nouts[0]}, {{q8, {raw1.get(), 0}}, {y[1].get(), 0}, nouts[0]}}, {xb.get(), 0}, nins[0], rows, {&rr, 1}, Dtype::int8);
-                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> l = gpu_take_launches(g);
                 g.generic_kernels(false);
                 return std::make_tuple(read(g, *y[0], nouts[0] * rows), read(g, *y[1], nouts[0] * rows), l);
             };
@@ -3041,10 +3042,10 @@ void biased_edges(Backend& g) {
         const RowRun rr{rows, rows};
         const auto run = [&]() {
             auto wb = g.adopt(w.data(), w.size());
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {&rr, 1}, Dtype::int8);
             std::map<std::string, size_t> ran;
-            for (const auto& [k, v] : rocm_take_launches(g))
+            for (const auto& [k, v] : gpu_take_launches(g))
                 if (k.rfind("llmx_" + tname, 0) == 0) ran[k] = v;
             require(ran.size() == 1 && ran.begin()->first == "llmx_" + tname + "_tile8", "a " + name + " int8 prompt of 64 rows runs its 8-bit tile alone");
             return read(g, *yb, nout * rows);
@@ -3093,14 +3094,14 @@ void exact_rates(Backend& g) {
             const auto call = [&] { g.matmul({s.type, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, s.nin, s.nout, n, {}, dt); };
             for (int i = 0; i < 3; ++i) call();
             g.sync();
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             const int iters = 20;
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < iters; ++i) call();
             g.sync();
             const double us = 1e6 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / iters;
             std::string ran;
-            for (const auto& [k, n2] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
+            for (const auto& [k, n2] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
             std::printf("backend-rocm: exact rate %s %s (%zu x %zu), %zu, %s: %.1f us, %.3f TMAC/s, %s\n", quant::storage_type(s.type)->name, s.name, s.nin, s.nout, n, dtype_name(dt), us,
                         double(s.nin) * s.nout * n / us / 1e6, ran.c_str());
         }
@@ -3126,14 +3127,14 @@ void rates(Backend& g) {
                     const auto call = [&] { g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, s.nin, s.nout, n, {&rr, 1}, dt); };
                     for (int i = 0; i < 3; ++i) call();
                     g.sync();
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     const int iters = 20;
                     const auto t0 = std::chrono::steady_clock::now();
                     for (int i = 0; i < iters; ++i) call();
                     g.sync();
                     const double us = 1e6 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / iters;
                     std::string ran;
-                    for (const auto& [k, v] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
+                    for (const auto& [k, v] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
                     std::printf("backend-rocm: rate %s %s %s (%zu x %zu), %zu: %.1f us, %.3f TMAC/s, %s\n", quant::storage_type(type)->name, dtype_name(dt), s.name, s.nin, s.nout,
                                 n, us, double(s.nin) * s.nout * n / us / 1e6, ran.c_str());
                 }
@@ -3165,7 +3166,7 @@ void decode_rates(Backend& g) {
                             {"attn_gate", 2560, 6144}, {"attn_qkv", 2560, 10240}, {"ssm_out", 6144, 2560}, {"narrow_odd", 576, 333}};
     const auto kernels = [&] {
         std::string ran;
-        for (const auto& [k, v] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
+        for (const auto& [k, v] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
         return ran;
     };
     for (const Shape& s : shapes) {
@@ -3177,7 +3178,7 @@ void decode_rates(Backend& g) {
         auto xb = g.adopt(x.data(), x.size() * 4), y = g.alloc(s.nout * 4);
         for (Dtype dt : {Dtype::f16, Dtype::int8}) {
             const RowRun rr{1, 1};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             size_t turn = 0;
             const auto [us, spread] = median_us(g, [&] {
                 g.matmul({quant::GGML_TYPE_Q8_0, {wb[turn++ % wb.size()].get(), 0}}, {xb.get(), 0}, {y.get(), 0}, s.nin, s.nout, 1, {&rr, 1}, dt);
@@ -3206,7 +3207,7 @@ void decode_rates(Backend& g) {
             auto xb = g.adopt(x.data(), x.size() * 4), y = g.alloc(s.nout * 4);
             for (Dtype dt : {Dtype::f16, Dtype::int8}) {
                 const RowRun rr{1, 1};
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 size_t turn = 0;
                 const auto [us, spread] = median_us(g, [&] { g.matmul({type, {wb[turn++ % wb.size()].get(), 0}}, {xb.get(), 0}, {y.get(), 0}, s.nin, s.nout, 1, {&rr, 1}, dt); });
                 std::printf("backend-rocm: decode rate %s %s %s (%zu x %zu): %.1f us (spread %.1f), %.0f GB/s, %s\n", quant::storage_type(type)->name, dtype_name(dt), s.name, s.nin, s.nout, us,
@@ -3221,7 +3222,7 @@ void decode_rates(Backend& g) {
         const std::vector<float> u = row_classes::values(nq * C, 911, 0.5f), ab = row_classes::values(2 * nq * sh.v_heads, 912), adt = row_classes::values(2 * sh.v_heads, 913, 0.1f);
         auto ub = g.adopt(u.data(), u.size() * 4), abb = g.adopt(ab.data(), ab.size() * 4), adb = g.adopt(adt.data(), adt.size() * 4), ob = g.alloc(nq * sh.v_heads * sh.v_dim * 4);
         const StateView view{storage.get(), 0, 0, 5, nq};
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const auto [us, spread] = median_us(g, [&] {
             g.gated_delta_rule({ob.get(), 0}, {ub.get(), 0}, {abb.get(), 0}, {abb.get(), nq * sh.v_heads}, {adb.get(), 0}, {adb.get(), sh.v_heads}, 0, &view, 1);
         });
@@ -3231,7 +3232,7 @@ void decode_rates(Backend& g) {
     for (const auto& [n_expert, k] : {std::pair<size_t, size_t>{256, 8}, {512, 10}}) {
         const std::vector<float> sc = row_classes::values(n_expert, 921, 4.0f);
         auto sb = g.adopt(sc.data(), sc.size() * 4), ib = g.alloc(k * 4), wb = g.alloc(k * 4);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const auto [us, spread] = median_us(g, [&] { g.route_experts({sb.get(), 0}, 1, n_expert, k, backend::RouteRule::softmax(true), {ib.get(), 0}, {wb.get(), 0}); });
         // A hash of 256 rows' picks and weights, which two builds of the router compare bit for bit.
         const size_t hr = 256;
@@ -3446,11 +3447,11 @@ void attention(Backend& g, Backend& c) {
                 }
                 auto krb = b.adopt(kr.data(), kr.size() * 4), vrb = b.adopt(vr.data(), vr.size() * 4);
                 b.kv_write(0, v, 2, {krb.get(), 0}, {vrb.get(), 0});
-                if (k == 0) rocm_take_launches(b);
+                if (k == 0) gpu_take_launches(b);
                 b.attention({qb.get(), 0}, 0, v, 2, {ob.get(), 0}, n_head, n_head_kv, head_dim);
                 out[k] = read(b, *ob, rows * 2 * qw);
                 if (k == 0) {
-                    const auto ran = rocm_take_launches(b);
+                    const auto ran = gpu_take_launches(b);
                     const std::string body = head_dim == 256 ? "llmx_attention_vec256" : "llmx_attention_vec";
                     require(ran.count(body) || ran.count(body + "_major"), "attention of heads " + std::to_string(head_dim) + " wide runs the per-row body");
                     // The first sequence alone gives its rows' bits.
@@ -3578,22 +3579,22 @@ void moe_step_bits(Backend& g) {
                             }
                             // A prompt's one-row tail is a prompt row, which the fused step does not give, so it runs the base's ops; the host arm below writes o[3] again.
                             const RowRun tail[1] = {{1, 64}};
-                            rocm_take_launches(g);
+                            gpu_take_launches(g);
                             g.moe_step(st[3], {hb.get(), 0}, {o[3].y.get(), 0}, nin, 1, {tail, 1}, dtype);
-                            require(!routes(rocm_take_launches(g)), "a prompt's one-row tail runs the base's ops, " + at);
+                            require(!routes(gpu_take_launches(g)), "a prompt's one-row tail runs the base's ops, " + at);
                             const RowRun decode[1] = {{1, 1}};
-                            rocm_take_launches(g);
+                            gpu_take_launches(g);
                             g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            const auto base = rocm_take_launches(g);
+                            const auto base = gpu_take_launches(g);
                             g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            const auto step = one_chain(rocm_take_launches(g));
+                            const auto step = one_chain(gpu_take_launches(g));
                             // A write forgets every kept twin, so the route launch makes h's.
                             g.write(*hb, 0, h.data(), nin * 4);
-                            rocm_take_launches(g);
+                            gpu_take_launches(g);
                             g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            const auto unkept = rocm_take_launches(g);
+                            const auto unkept = gpu_take_launches(g);
                             g.moe_step(st[3], {hhost.get(), 0}, {o[3].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            const auto host = rocm_take_launches(g);
+                            const auto host = gpu_take_launches(g);
                             // A walk GLU launch forms the act without keeping the gate and up products, so the base's act then leaves them unwritten.
                             bool glued = false;
                             for (const auto& [name, n] : base) glued = glued || (name.size() > 4 && name.compare(name.size() - 4, 4, "_glu") == 0);
@@ -3646,11 +3647,11 @@ void moe_step_bits(Backend& g) {
                             MoeStep clamped = st[1], scored = st[1];
                             clamped.glu.limit = 7.0f;
                             scored.rule = backend::RouteRule::sqrt_softplus({}, 1.0f, true);
-                            rocm_take_launches(g);
+                            gpu_take_launches(g);
                             g.moe_step(clamped, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!routes(rocm_take_launches(g)), "a clamped moe_step runs the base's ops, " + at);
+                            require(!routes(gpu_take_launches(g)), "a clamped moe_step runs the base's ops, " + at);
                             g.moe_step(scored, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!routes(rocm_take_launches(g)), "a sqrt_softplus moe_step runs the base's ops, " + at);
+                            require(!routes(gpu_take_launches(g)), "a sqrt_softplus moe_step runs the base's ops, " + at);
                             // A per-row bias (a -vl file's image rows) runs the base's ops, so no fused route reads one bias for every row.
                             std::vector<float> bias(ne);
                             for (size_t e = 0; e < ne; ++e) bias[e] = 0.01f * float(e % 7);
@@ -3660,7 +3661,7 @@ void moe_step_bits(Backend& g) {
                             strided.rule = backend::RouteRule::sqrt_softplus({bb.get(), 0}, 1.0f, true);
                             strided.rule.bias_stride = ne;
                             g.moe_step(strided, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!routes(rocm_take_launches(g)), "a moe_step with a per-row bias runs the base's ops, " + at);
+                            require(!routes(gpu_take_launches(g)), "a moe_step with a per-row bias runs the base's ops, " + at);
                         }
     }
 }
@@ -3672,15 +3673,15 @@ void expert_wave_twins(Backend& g) {
     for (size_t view : {size_t(200), size_t(256), size_t(257), size_t(300)})
         for (bool pool : {false, true})
             for (size_t rows : {size_t(1), wave_twin::kReplying, size_t(32)}) {
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 wave_twin::run(g, rows, view, pool, Dtype::int8, require);
-                require(rocm_take_launches(g).count("llmx_expert_wave") == 1, "an expert cache wave twin step did not run llmx_expert_wave");
+                require(gpu_take_launches(g).count("llmx_expert_wave") == 1, "an expert cache wave twin step did not run llmx_expert_wave");
             }
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     wave_twin::lend_run(g, Dtype::int8, require);
-    require(rocm_take_launches(g).count("llmx_expert_lend") == 1, "an expert lend twin did not run llmx_expert_lend");
+    require(gpu_take_launches(g).count("llmx_expert_lend") == 1, "an expert lend twin did not run llmx_expert_lend");
     wave_twin::lend_run(g, Dtype::int8, require, true);
-    require(rocm_take_launches(g).count("llmx_expert_keep") == 1, "a close that keeps experts did not run llmx_expert_keep");
+    require(gpu_take_launches(g).count("llmx_expert_keep") == 1, "a close that keeps experts did not run llmx_expert_keep");
 }
 
 
@@ -3720,9 +3721,9 @@ void expert_guess_ids(Backend& g) {
             const BufferPtr xb = up(x.data(), x.size() * 4);
             const uint64_t from = ++pass;
             tier.begin_pass(from, false);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             rocm_guess_experts(g, c, {xb.get(), 0}, from, s.nin, rows);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             require(ran.count("llmx_expert_guess_bf16"), "a guess the kernel takes did not run it");
             g.wait(g.submit());
             const auto r = backend::ExpertRecord::read((const uint64_t*)a.line->host_ptr(), from);
@@ -3808,10 +3809,10 @@ void expert_guess_ids(Backend& g) {
         c.next = both, c.coming = 2, c.foretells = true;
         const uint64_t from = ++pass;
         tier.begin_pass(from, false);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const BufferPtr xb = up(row_classes::values(4 * width, 309, 3.0f).data(), 4 * width * sizeof(float));
         rocm_guess_experts(g, c, {xb.get(), 0}, from, s.nin, 4);
-        auto ran = rocm_take_launches(g);
+        auto ran = gpu_take_launches(g);
         g.wait(g.submit());
         tier.settle();
         const backend::ExpertTier::Counts counts = tier.counts();
@@ -3825,7 +3826,7 @@ void expert_guess_ids(Backend& g) {
 void expert_guess_resident(Backend& g) {
     if (!g.caches_experts()) return;
     wave_twin::run(g, 1, 200, false, Dtype::int8, require);
-    const size_t nin = 5120, ne = 384, streams = 4, width = nin * streams, blocks = gpu_shape::guess_blocks(unsigned(nin), unsigned(ne), rocm_caps(g).subgroup_size);
+    const size_t nin = 5120, ne = 384, streams = 4, width = nin * streams, blocks = gpu_shape::guess_blocks(unsigned(nin), unsigned(ne), gpu_caps(g).subgroup_size);
     const std::vector<float> router = row_classes::values(ne * nin, 311, 0.02f), norm = row_classes::values(nin, 312, 0.5f), fn = row_classes::values(streams * width, 313, 0.01f), base = {0.3f, -0.4f, 0.1f, -1.0f}, scale = {0.7f};
     std::vector<uint16_t> packed(router.size());
     for (size_t i = 0; i < router.size(); ++i) packed[i] = f32_to_bf16(router[i]);
@@ -3848,14 +3849,14 @@ void expert_guess_resident(Backend& g) {
     size_t mixes = 0;
     uint64_t pass = 0;
     const auto guess = [&](size_t n, size_t& ran) {
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         uint64_t from = 0;
         for (size_t i = 0; i < n; ++i) {
             tier.begin_pass(from = ++pass, false);
             rocm_guess_experts(g, c, {(i % 2 ? x8 : x1).get(), 0}, from, nin, i % 2 ? 8 : 1);
         }
         g.wait(g.submit());
-        const auto launches = rocm_take_launches(g);
+        const auto launches = gpu_take_launches(g);
         const auto of = [&](const char* k) { const auto it = launches.find(k); return it == launches.end() ? size_t(0) : size_t(it->second); };
         ran = of("llmx_expert_guess_bf16"), mixes = of("llmx_expert_guess_mix");
         return backend::ExpertRecord::read(line, from);
@@ -4020,9 +4021,9 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         if (!second) g.moe_step(step(before, before_sh, whole), {hb.get(), 0}, {before.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
         if (kept[0] == 'n') g.write(*hb, 0, h.data(), h.size() * 4);
         if (second) mix_pair();
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.moe_step(step(o, sh, whole), second ? Slice{pair.get(), nin} : Slice{hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
-        const auto ran = rocm_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         const std::string at = "a step of " + std::to_string(k) + " MXFP4 experts " + std::to_string(nin) + " wide, ff " + std::to_string(ff) + ", without a row gate, h's twin " + kept;
         std::string names;
         for (const auto& [name, n] : ran) names += " " + name + ":" + std::to_string(n);
@@ -4142,10 +4143,10 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         MoeStep m = step(o, sh, dst);
         m.slots = &slots;
         if (c.tier) m.residual = {hb.get(), 0}, m.pass = 1;
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {asks.data(), asks.size()}, Dtype::int8);
         const std::vector<float> got = read(g, *o.y, rows * nin);
-        const auto ran = rocm_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         const std::string at = "an expert cache's step of " + std::to_string(rows) + " generated rows" + (mx ? " of MXFP4 experts, ff " + std::to_string(ff) : "") + ", " + c.what;
         // One row takes the fused kernels behind its waves too, unless its picks need several rounds; several rows without the lookup keep the base's products.
         const bool fused = c.look || (rows == 1 && room >= k);
@@ -4256,11 +4257,11 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             MoeStep m = step(o, sh, dst);
             m.slots = &slots, m.again = line.get(), m.pass = pass;
             g.generic_kernels(twin);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
             g.generic_kernels(false);
             out[twin] = read(g, *o.y, nin);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             const std::string at = std::string("a second run's step") + (mx ? " of MXFP4 experts" : "") + " with " + std::to_string(loaded) + " experts in slots" + (twin ? ", in the base's ops" : "");
             require(ran.count("llmx_expert_seated") == 1 && !ran.count("llmx_expert_wave") && !ran.count("llmx_expert_look") && !ran.count("llmx_expert_mark"), at + ": one launch reads the slots, with no lookup, mark or wave");
             require(ran.count(up_name) + ran.count(up_name + "_w") == (twin ? 0u : 1u), at + ": the fused kernels " + (twin ? "do not run" : "run"));
@@ -4302,13 +4303,13 @@ void end_net(Backend& g) {
 void expert_pool_steps(Backend& g) {
     const auto kernels = [&] {
         std::set<std::string> names;
-        for (const auto& [name, count] : rocm_take_launches(g))
+        for (const auto& [name, count] : gpu_take_launches(g))
             if (name.find("_routed") != std::string::npos) names.insert(name);
         return names;
     };
     const auto groupings = [&] {
         size_t n = 0;
-        for (const auto& [name, count] : rocm_take_launches(g))
+        for (const auto& [name, count] : gpu_take_launches(g))
             if (name.find("moe_group") != std::string::npos && name.find("moe_grouped") == std::string::npos) n += count;
         return n;
     };
@@ -5398,9 +5399,9 @@ void moe_route_bf16(Backend& g) {
         MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                    Projection{{q8, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{q8, {wu.get(), 0}}, {up.get(), 0}, ff}, {q8, {wd.get(), 0}}, {act.get(), 0}, &sh, zb.get(), &scratch};
         const RowRun decode[1] = {{1, 1}};
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-        r.launches = rocm_take_launches(g);
+        r.launches = gpu_take_launches(g);
         r.scores = read(g, *scores, ne), r.ids = read(g, *ids, k), r.weights = read(g, *weights, k), r.rg = read(g, *rg, 1), r.y = read(g, *y, nin);
         return r;
     };
@@ -5457,9 +5458,9 @@ void moe_route_bf16(Backend& g) {
                        Projection{{q8, {wgb2.get(), 0}}, {gate.get(), 0}, ff2}, Projection{{q8, {wub2.get(), 0}}, {up.get(), 0}, ff2}, {q8, {wdb2.get(), 0}}, {act.get(), 0}, &sh, zb4.get(), &scratch};
             RowRun runs[4];
             for (size_t i = 0; i < rows; ++i) runs[i] = {i + 1, 1};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.moe_step(st, {hb4.get(), 0}, {y.get(), 0}, nin, rows, {runs, rows}, Dtype::int8);
-            r.launches = rocm_take_launches(g);
+            r.launches = gpu_take_launches(g);
             r.scores = read(g, *scores, rows * ne), r.ids = read(g, *ids, entries), r.weights = read(g, *weights, entries), r.rg = read(g, *rg, rows), r.y = read(g, *y, rows * nin);
             return r;
         };
@@ -5530,14 +5531,14 @@ void moe_rates(Backend& g) {
                 if (arm.base) g.Backend::moe_step(st, {h.get(), 0}, {y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
                 else g.moe_step(st, {h.get(), 0}, {y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
             };
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             call();
             g.sync();
             std::string ran;
             size_t launches = 0;
-            for (const auto& [kn, n] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + kn + (n > 1 ? "x" + std::to_string(n) : ""), launches += n;
+            for (const auto& [kn, n] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + kn + (n > 1 ? "x" + std::to_string(n) : ""), launches += n;
             const auto [us, spread] = median_us(g, call);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             std::printf("backend-rocm: moe rate Qwen3.6-35B-A3B rows %zu %s: %.1f us (spread %.1f), %zu launches [%s]\n", rows, arm.name, us, spread, launches, ran.c_str());
         }
     }
@@ -5597,10 +5598,10 @@ void delta_rates(Backend& g) {
                         if (k == 0) g.Backend::delta_step(d, {mb.get(), 0}, E, rows, 0, views.data(), views.size(), rr, dt_);
                         else g.delta_step(d, {mb.get(), 0}, E, rows, 0, views.data(), views.size(), rr, dt_);
                     };
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     call();
                     g.sync();
-                    for (const auto& [kn, n] : rocm_take_launches(g)) ran[k] += (ran[k].empty() ? "" : "+") + kn + (n > 1 ? "x" + std::to_string(n) : "");
+                    for (const auto& [kn, n] : gpu_take_launches(g)) ran[k] += (ran[k].empty() ? "" : "+") + kn + (n > 1 ? "x" + std::to_string(n) : "");
                     for (const BufferPtr* b : {&arm[k].raw, &arm[k].gate, &arm[k].out}) {
                         const std::vector<float> v = read(g, **b, (*b == arm[k].raw ? C : V) * rows);
                         got[k].insert(got[k].end(), v.begin(), v.end());
@@ -5610,7 +5611,7 @@ void delta_rates(Backend& g) {
                     got[k].insert(got[k].end(), stv.begin(), stv.end());
                     const auto timed = median_us(g, call);
                     us[k] = timed.first, spread[k] = timed.second;
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                 }
                 size_t differ = 0;
                 for (size_t i = 0; i < got[0].size(); ++i) differ += std::memcmp(&got[0][i], &got[1][i], 4) != 0;
@@ -5727,19 +5728,19 @@ void moe_rows_bits(Backend& g) {
                                 {sh.dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &shr[a], zb.get(), &o[a].scratch};
             }
             const RowRun generated[1] = {{rows, 1}};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto base = rocm_take_launches(g);
+            const auto base = gpu_take_launches(g);
             g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto step = one_chain(rocm_take_launches(g));
+            const auto step = one_chain(gpu_take_launches(g));
             // A write forgets every kept twin, so the route launch makes h's over all the rows, through its strided twin loop.
             const bool unkept_arm = rows == 1 || rows == last;
             std::map<std::string, size_t> unkept;
             if (unkept_arm) {
                 g.write(*hb, 0, h.data(), rows * nin * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-                unkept = rocm_take_launches(g);
+                unkept = gpu_take_launches(g);
             }
             size_t base_steps = 0, step_twins = 0, unkept_twins = 0;
             for (const auto& [name, n] : base) base_steps += name.rfind("llmx_moe_step", 0) == 0 ? n : 0;
@@ -5850,20 +5851,20 @@ void moe_grouped_q8_bits(Backend& g) {
                                 {quant::GGML_TYPE_Q8_0, {wd.get(), 0}}, {o[a].act.get(), 0}, &shr[a], zb.get(), &o[a].scratch};
             }
             const RowRun generated[1] = {{rows, 1}};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto base = rocm_take_launches(g);
+            const auto base = gpu_take_launches(g);
             bool glued = false;
             for (const auto& [name, n] : base) glued = glued || (name.size() > 4 && name.compare(name.size() - 4, 4, "_glu") == 0);
             g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-            const auto step = one_chain(rocm_take_launches(g));
+            const auto step = one_chain(gpu_take_launches(g));
             const bool unkept_arm = rows == 2 || rows == 128;
             std::map<std::string, size_t> unkept;
             if (unkept_arm) {
                 g.write(*hb, 0, h.data(), rows * nin * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
-                unkept = rocm_take_launches(g);
+                unkept = gpu_take_launches(g);
             }
             size_t step_twins = 0, unkept_twins = 0;
             for (const auto& [name, n] : step) step_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
@@ -5899,9 +5900,9 @@ void moe_grouped_q8_bits(Backend& g) {
 
 // Three projections straddle four-row waves and the last workgroup. Each column must agree with its own single-row call.
 void wide_q8_rows_bits(Backend& g) {
-    const auto& caps = rocm_caps(g);
+    const auto& caps = gpu_caps(g);
     // On wave64 each block covers 16 outputs. Exercise both a full group of 16 blocks and a partial group.
-    const size_t edge = size_t(4) * rocm_profile(g).row_four_waves_per_cu * caps.compute_units;
+    const size_t edge = size_t(4) * gpu_profile(g).row_four_waves_per_cu * caps.compute_units;
     const size_t full = (edge / 256 + 1) * 256;
     for (size_t nin : {size_t(288), size_t(2048)}) {
         const size_t total = nin == 288 ? full + 1 : full - 1;
@@ -5923,9 +5924,9 @@ void wide_q8_rows_bits(Backend& g) {
         const std::vector<float> sentinel(18 * std::max(widths[1], widths[2]), -1234567.0f);
         for (size_t rows = 8; rows <= 17; ++rows) {
             for (size_t j = 0; j < 3; ++j) g.write(*y[j], 0, sentinel.data(), 18 * widths[j] * sizeof(float));
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul_group({proj(0), proj(1), proj(2)}, {xb.get(), 0}, nin, rows, {runs, rows}, Dtype::f16);
-            const auto calls = rocm_take_launches(g);
+            const auto calls = gpu_take_launches(g);
             const std::string at = std::to_string(nin) + " inputs and " + std::to_string(rows) + " columns";
             // At 17 the first launch takes 16 and the last takes one.
             const bool split = caps.subgroup_size == 64 && rows >= 9;
@@ -5943,7 +5944,7 @@ void wide_q8_rows_bits(Backend& g) {
 // A one-column Q8_0 group of four to six projections in one pair launch (kernels/int16.gpu, LLMX_PAIR), each output the bits of its projection's own matmul: Inkling-2-Mini's attention groups at 2304 values and a small group at 512.
 // int8 takes the held pair build at 2304 values, and at 512, whose int8 build has no pair, a launch a three, with the same bits (`pair` and the full run).
 void pair_rows_bits(Backend& g) {
-    const size_t fill = size_t(rocm_profile(g).row_walk_waves_per_cu) * rocm_device(used[0]).caps.compute_units;
+    const size_t fill = size_t(gpu_profile(g).row_walk_waves_per_cu) * rocm_device(used[0]).caps.compute_units;
     const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
     const auto held_pairs = [&](const std::map<std::string, size_t>& m) {
         return count(m, "llmx_q8_0_half8_1h2_pair") + count(m, "llmx_q8_0_half8_1h3_pair") + count(m, "llmx_q8_0_half8_1h4_pair") + count(m, "llmx_q8_0_half8_1h5_pair") + count(m, "llmx_q8_0_half8_1h6_pair") + count(m, "llmx_q8_0_half8_1h7_pair") + count(m, "llmx_q8_0_half8_1h8_pair") + count(m, "llmx_q8_0_half8_1h9_pair");
@@ -5966,13 +5967,13 @@ void pair_rows_bits(Backend& g) {
                 yb.push_back(g.alloc(k.rows[i] * 4));
             }
             const auto proj = [&](size_t i, std::vector<BufferPtr>& y) { return Projection{{quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {y[i].get(), 0}, k.rows[i]}; };
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             if (n == 6) g.matmul_group({proj(0, ya), proj(1, ya), proj(2, ya), proj(3, ya), proj(4, ya), proj(5, ya)}, {xb.get(), 0}, nin, 1, {}, dtype);
             else if (n == 5) g.matmul_group({proj(0, ya), proj(1, ya), proj(2, ya), proj(3, ya), proj(4, ya)}, {xb.get(), 0}, nin, 1, {}, dtype);
             else g.matmul_group({proj(0, ya), proj(1, ya), proj(2, ya), proj(3, ya)}, {xb.get(), 0}, nin, 1, {}, dtype);
-            const auto group = rocm_take_launches(g);
+            const auto group = gpu_take_launches(g);
             for (size_t i = 0; i < n; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {xb.get(), 0}, {yb[i].get(), 0}, nin, k.rows[i], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             const std::string at = std::to_string(n) + " projections of " + std::to_string(nin) + (dtype == Dtype::int8 ? ", int8" : ", f16");
             const size_t pairs = count(group, "llmx_q8_0_rows16_1_pair") + count(group, "llmx_q8_0_rows16_1_walk3_pair") + count(group, "llmx_q8_0_rows16_1_walk5_pair");
             if (dtype == Dtype::f16) {
@@ -6015,13 +6016,13 @@ void pair_rows_bits(Backend& g) {
                 p.in = in(i);
                 return p;
             };
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             if (n == 2) g.matmul_group({proj(0), proj(1)}, {xb0.get(), 0}, nin, 1, {}, dtype);
             else if (n == 5) g.matmul_group({proj(0), proj(1), proj(2), proj(3), proj(4)}, {xb0.get(), 0}, nin, 1, {}, dtype);
             else g.matmul_group({proj(0), proj(1), proj(2), proj(3)}, {xb0.get(), 0}, nin, 1, {}, dtype);
-            const auto group = rocm_take_launches(g);
+            const auto group = gpu_take_launches(g);
             for (size_t i = 0; i < n; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, in(i), {yb[i].get(), 0}, nin, k.rows[i], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             const std::string at = std::to_string(n) + " projections of two inputs at " + std::to_string(nin) + (dtype == Dtype::int8 ? ", int8" : ", f16");
             const size_t pairs = count(group, "llmx_q8_0_rows16_1_pair") + count(group, "llmx_q8_0_rows16_1_walk3_pair") + count(group, "llmx_q8_0_rows16_1_walk5_pair");
             size_t launches = 0;
@@ -6070,11 +6071,11 @@ void pair_rows_bits(Backend& g) {
                 const std::vector<float> back = read(g, *planes, 3 * E);
                 g.write(*planes, 0, back.data(), 3 * E * 4);
             }
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul_group({proj(0), proj(1), proj(2), proj(3), proj(4)}, {planes.get(), 0}, E, 1, {}, dtype);
-            const auto group = rocm_take_launches(g);
+            const auto group = gpu_take_launches(g);
             for (size_t i = 0; i < 5; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {planes.get(), plane_of[i] * E}, {yb[i].get(), 0}, E, rows3[i], 1, {}, dtype);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             size_t launches = 0;
             for (const auto& [name, times] : group) launches += times;
             if (dtype == Dtype::int8 && kept) require(held_lists(group) == 1 && launches == 1, "a kept three-plane int8 group is one held list launch and no twin, " + at);
@@ -6126,12 +6127,12 @@ void pair_rows_bits(Backend& g) {
 // The walk builds of one 16-bit Q8_0 column (kernels/int16.gpu, q8_0_walk) against the two-row build, bit for bit: dense calls and an 8-entry routed call large enough to walk four and eight rows a wave, against a call too small to walk.
 // Every width of build is reached, 768 for two passes, 1536 for three and 2304 for five, plain and adding into the output (backend-rocm, `moe`).
 void walk_rows_bits(Backend& g) {
-    const auto& caps = rocm_caps(g);
+    const auto& caps = gpu_caps(g);
     if (caps.subgroup_size != 64) {
         std::cout << "backend-rocm: walk rows skipped, waves of " << caps.subgroup_size << " lanes\n";
         return;
     }
-    const size_t fill = size_t(rocm_profile(g).row_walk_waves_per_cu) * caps.compute_units, chunk = 1024;
+    const size_t fill = size_t(gpu_profile(g).row_walk_waves_per_cu) * caps.compute_units, chunk = 1024;
     require(chunk / 4 < fill, "a call of 1024 rows is too small to walk");
     if (caps.integer_dot) {
         for (const size_t nin : {size_t(320), size_t(10240)}) {
@@ -6144,9 +6145,9 @@ void walk_rows_bits(Backend& g) {
             std::vector<float> prev;
             for (const bool generic : {false, true}) for (const size_t rows : {limit - 1, limit, limit + 1}) {
                 g.generic_kernels(generic);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, nin, rows, 1, {}, Dtype::f16);
-                const auto launches = rocm_take_launches(g);
+                const auto launches = gpu_take_launches(g);
                 g.generic_kernels(false);
                 const bool specialized = !generic && (expand ? rows >= limit : rows <= limit);
                 const char* kernel = specialized ? (expand ? "llmx_q8_0_rows16_1_walk1" : "llmx_q8_0_rows16_1_single") : "llmx_q8_0_rows16_1";
@@ -6174,15 +6175,15 @@ void walk_rows_bits(Backend& g) {
             for (const bool add : {false, true}) {
                 g.write(*yw, 0, y0.data(), rows * 4);
                 g.write(*yr, 0, y0.data(), rows * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 if (add) g.matmul_add({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yw.get(), 0}, nin, rows, 1, {}, Dtype::f16);
                 else g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yw.get(), 0}, nin, rows, 1, {}, Dtype::f16);
-                const auto big = rocm_take_launches(g);
+                const auto big = gpu_take_launches(g);
                 for (size_t c = 0; c < rows / chunk; ++c) {
                     if (add) g.matmul_add({quant::GGML_TYPE_Q8_0, {wb.get(), c * row_floats}}, {xb.get(), 0}, {yr.get(), c * chunk}, nin, chunk, 1, {}, Dtype::f16);
                     else g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), c * row_floats}}, {xb.get(), 0}, {yr.get(), c * chunk}, nin, chunk, 1, {}, Dtype::f16);
                 }
-                const auto small = rocm_take_launches(g);
+                const auto small = gpu_take_launches(g);
                 const std::string of = at + (add ? ", adding" : "");
                 require(count(big, walk) == 1, "a dense call of " + of + " is one " + walk + " launch");
                 require(count(small, "llmx_q8_0_rows16_1") == rows / chunk && count(small, walk) == 0, "calls of 1024 rows take llmx_q8_0_rows16_1, " + of);
@@ -6201,18 +6202,18 @@ void walk_rows_bits(Backend& g) {
         auto ib = g.adopt(idv.data(), idv.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
         auto ga = g.alloc(k * ff * 4), gb = g.alloc(k * ff * 4), ra = g.alloc(k * ff * 4), rb = g.alloc(k * ff * 4);
         const RowRun one[1] = {{1, 1}};
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const Projection pa{{quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {ga.get(), 0}, ff}, pb{{quant::GGML_TYPE_Q8_0, {eb.get(), 0}}, {gb.get(), 0}, ff};
         if (nproj == 2) g.matmul_experts({pa, pb}, {xb.get(), 0}, nin, 1, {{ib.get(), 0}, {tb.get(), 0}, k, n_expert}, {one, 1}, Dtype::f16);
         else g.matmul_experts({pa}, {xb.get(), 0}, nin, 1, {{ib.get(), 0}, {tb.get(), 0}, k, n_expert}, {one, 1}, Dtype::f16);
-        const auto big = rocm_take_launches(g);
+        const auto big = gpu_take_launches(g);
         for (size_t j = 0; j < k; ++j) {
             const Projection qa{{quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {ra.get(), j * ff}, ff}, qb{{quant::GGML_TYPE_Q8_0, {eb.get(), 0}}, {rb.get(), j * ff}, ff};
             const Backend::Routing alone{{ib.get(), j}, {tb.get(), j}, 1, n_expert};
             if (nproj == 2) g.matmul_experts({qa, qb}, {xb.get(), 0}, nin, 1, alone, {one, 1}, Dtype::f16);
             else g.matmul_experts({qa}, {xb.get(), 0}, nin, 1, alone, {one, 1}, Dtype::f16);
         }
-        const auto small = rocm_take_launches(g);
+        const auto small = gpu_take_launches(g);
         const std::string at = "8 entries of " + std::to_string(nproj) + " projections of " + std::to_string(ff) + " rows of " + std::to_string(nin);
         require(count(big, routed_walk) == 1, "a routed call of " + at + " is one " + routed_walk + " launch");
         require(count(small, "llmx_q8_0_routed16") == k && count(small, routed_walk) == 0, "an entry alone takes llmx_q8_0_routed16, " + at);
@@ -6231,10 +6232,10 @@ void walk_rows_bits(Backend& g) {
                 auto idb = g.adopt(ids.data(), ids.size() * 4);
                 auto yd = g.alloc(ff * 4), parts = g.alloc(k * ff * 4);
                 g.write(*yd, 0, into ? ybase.data() : zero.data(), ff * 4);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), 0}, {yd.get(), 0}, nin, ff, 1, {{idb.get(), 0}, {wkb.get(), 0}, k, n_expert}, {one, 1}, Dtype::f16,
                                      into ? nullptr : zb.get());
-                const auto fused = rocm_take_launches(g);
+                const auto fused = gpu_take_launches(g);
                 for (size_t j = 0; j < k; ++j)
                     if (ids[j] != 0xffffffffu)
                         g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), j * nin}, {parts.get(), j * ff}, nin, ff, 1, {{idb.get(), j}, {ob.get(), j}, 1, n_expert}, {one, 1},
@@ -6284,10 +6285,10 @@ void walk_half8_combine_bits(Backend& g) {
                     auto idb = g.adopt(ids.data(), ids.size() * 4);
                     auto yd = g.alloc(ff * 4), parts = g.alloc(k * ff * 4);
                     g.write(*yd, 0, into ? ybase.data() : zero.data(), ff * 4);
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), 0}, {yd.get(), 0}, nin, ff, 1, {{idb.get(), 0}, {wkb.get(), 0}, k, n_expert}, {one, 1}, Dtype::int8,
                                          into ? nullptr : zb.get());
-                    const auto fused = rocm_take_launches(g);
+                    const auto fused = gpu_take_launches(g);
                     size_t used = 0;
                     for (size_t j = 0; j < k; ++j)
                         if (ids[j] != 0xffffffffu) {
@@ -6295,7 +6296,7 @@ void walk_half8_combine_bits(Backend& g) {
                             g.matmul_experts({pj}, {xkb.get(), j * nin}, nin, 1, {{idb.get(), j}, {ob.get(), j}, 1, n_expert}, {one, 1}, Dtype::int8);
                             ++used;
                         }
-                    const auto alone = rocm_take_launches(g);
+                    const auto alone = gpu_take_launches(g);
                     const std::vector<float> p = read(g, *parts, k * ff);
                     std::vector<float> want(ff);
                     for (size_t o = 0; o < ff; ++o) {
@@ -6353,13 +6354,13 @@ void hc_join_bits(Backend& g) {
                 const Backend::HyperMix m{{wb.get(), 0}, {type, {db.get(), 0}}, {type, {ub.get(), 0}},
                                           with_inj ? WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}} : WeightView{}, {normed.get(), 0}, {low.get(), 0}, {gates.get(), 0}, {injg.get(), 0}};
                 const RowRun decode[1] = {{1, 1}};
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.inject_streams({xb.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, 1, H, E);
                 if (issued) g.wait(g.submit());
                 g.hyper_mix({out.get(), 0}, {xb.get(), 0}, m, 1, H, E, L, 1e-6f, {decode, 1}, dt);
                 g.sync();
                 Run r{read(g, *xb, R), read(g, *out, E), read(g, *normed, R), read(g, *low, L), read(g, *injg, H), {}};
-                r.ran = rocm_take_launches(g);
+                r.ran = gpu_take_launches(g);
                 return r;
             };
             const Run joined = run(false), issued = run(true);
@@ -6438,14 +6439,14 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             };
             // A product in the 8-bit class first, so the producers write their twins.
             g.matmul(hv, {xb.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, 1, {}, sh.dt);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.Backend::hyper_mix({s[0].out.get(), 0}, {xb.get(), 0}, mix(s[0], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
             g.matmul(hv, {s[0].out.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
-            const size_t chain_fused = rocm_take_launches(g).count("llmx_hc_mix");
+            const size_t chain_fused = gpu_take_launches(g).count("llmx_hc_mix");
             if (other) (void)other->alloc(4);
             (void)g.take_kernel_paths();
             g.hyper_mix({s[1].out.get(), 0}, {xb.get(), 0}, mix(s[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
-            const auto fused = rocm_take_launches(g);
+            const auto fused = gpu_take_launches(g);
             const backend::KernelPaths fused_record = g.take_kernel_paths();
             const auto& fused_paths = fused_record.launches;
             const auto& fused_rules = fused_record.took;
@@ -6454,12 +6455,12 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const backend::KernelPaths product_record = g.take_kernel_paths();
             plan_twins::counted_ran(product_record.took, product_record.launches, require, "the product of a mix's " + std::to_string(rows) + " rows");
             size_t twins = 0;
-            for (const auto& [k, v] : rocm_take_launches(g))
+            for (const auto& [k, v] : gpu_take_launches(g))
                 if (k.rfind("llmx_twin", 0) == 0) twins += v;
             // Each column alone, as a decode row.
             (void)g.take_kernel_paths();
             for (size_t r = 0; r < rows; ++r) g.hyper_mix({s[2].out.get(), r * sh.dim}, {xb.get(), r * width}, mix(s[2], r), 1, sh.streams, sh.dim, sh.low, 1e-6f, {decode, 1}, sh.dt);
-            const auto alone = rocm_take_launches(g);
+            const auto alone = gpu_take_launches(g);
             const backend::KernelPaths alone_record = g.take_kernel_paths();
             const auto& alone_paths = alone_record.launches;
             const auto& alone_rules = alone_record.took;
@@ -6539,10 +6540,10 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             Slots j[2] = {slots(), slots()};
             g.inject_streams({xs[0].get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, sh.streams, sh.dim);
             g.Backend::hyper_mix({j[0].out.get(), 0}, {xs[0].get(), 0}, mix(j[0], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.inject_streams({xs[1].get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, sh.streams, sh.dim);
             g.hyper_mix({j[1].out.get(), 0}, {xs[1].get(), 0}, mix(j[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
-            const auto folded = rocm_take_launches(g);
+            const auto folded = gpu_take_launches(g);
             // One row's inject joins llmx_hc_join_q8 at the same widths, and llmx_hc_join_q4_k on 4 Q4_K streams of whole blocks of 256 up to 2048.
             const bool q4_join = fuses && sh.type == quant::GGML_TYPE_Q4_K && sh.streams == 4 && sh.dim <= 2048 && rows == 1;
             const bool folds = (fuses && q8_one && rows <= per && sh.dim % 256 == 0) || (q4_join && sh.dim % 256 == 0);
@@ -6584,14 +6585,14 @@ void attention_rates(Backend& g) {
         const auto call = [&] { g.attention({qb.get(), 0}, 0, &v, 1, {ob.get(), 0}, n_head, n_head_kv, head_dim); };
         for (int i = 0; i < 3; ++i) call();
         g.sync();
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         const int iters = 20;
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) call();
         g.sync();
         const double us = 1e6 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / iters;
         std::string ran;
-        for (const auto& [k, n] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
+        for (const auto& [k, n] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
         std::printf("backend-rocm: attention rate %d, %d, %d, %zu, %zu, %zu: %.1f us, %s\n", n_head, n_head_kv, head_dim, cs.hist, cs.rows, cs.extent, us, ran.c_str());
         s.abort();
     }
@@ -6623,14 +6624,14 @@ void attention_rates(Backend& g) {
             const auto call = [&] { g.attention({qb.get(), 0}, 0, views.data() + first, count, {ob.get(), 0}, n_head, n_head_kv, head_dim); };
             for (int i = 0; i < 3; ++i) call();
             g.sync();
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             const int iters = 20;
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < iters; ++i) call();
             g.sync();
             const double us = 1e6 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / iters;
             std::string ran;
-            for (const auto& [k, n] : rocm_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
+            for (const auto& [k, n] : gpu_take_launches(g)) ran += (ran.empty() ? "" : "+") + k;
             std::printf("backend-rocm: attention round %s, %zu decode rows of %zu beside a %zu-token prompt: %.1f us, %s\n", name, decode, hist, prompt, us, ran.c_str());
         }
         for (auto& s : seqs) s->abort();
@@ -6641,12 +6642,12 @@ void attention_rates(Backend& g) {
 // argmax_rows over Flash-Next's 248320 logits at 1 and 16 rows, at each slice the profile may take: printed, not checked.
 void argmax_rates(Backend& g) {
     const size_t n = 248320;
-    const size_t keep = rocm_profile(g).argmax_slice;
+    const size_t keep = gpu_profile(g).argmax_slice;
     for (const size_t rows : {size_t(1), size_t(16)}) {
         const std::vector<float> logits = row_classes::values(rows * n, 91, 8.0f);
         auto lb = g.adopt(logits.data(), logits.size() * 4), ib = g.alloc(rows * 4);
         for (const size_t slice : {size_t(1024), size_t(4096), size_t(16384), size_t(65536), n}) {
-            rocm_profile(g).argmax_slice = slice;
+            gpu_profile(g).argmax_slice = slice;
             const auto call = [&] { g.argmax_rows({ib.get(), 0}, {lb.get(), 0}, rows, n); };
             for (int i = 0; i < 3; ++i) call();
             g.sync();
@@ -6658,7 +6659,7 @@ void argmax_rates(Backend& g) {
             std::printf("backend-rocm: argmax rate %zu rows of %zu, slice %zu: %.1f us\n", rows, n, slice, us);
         }
     }
-    rocm_profile(g).argmax_slice = keep;
+    gpu_profile(g).argmax_slice = keep;
     std::fflush(stdout);
 }
 
@@ -6702,7 +6703,7 @@ void vec_bits(Backend& g) {
 void attention_rows_held(const std::function<BackendPtr()>& make, const std::function<size_t()>& device_used) {
     BackendPtr own = make();
     Backend& g = *own;
-    const DeviceProfile& p = rocm_profile(g);
+    const DeviceProfile& p = gpu_profile(g);
     const int n_head = 8, n_head_kv = 2, head_dim = 256;
     const size_t qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim, short_rows = p.attention_tile_rows - 1, views_n = 12, hist = 2048, all = hist + short_rows;
     const size_t rows = views_n * short_rows, splits = std::min(p.attention_split_max_wide, (all + p.attention_split_chunk - 1) / p.attention_split_chunk);
@@ -6738,12 +6739,12 @@ void attention_rows_held(const std::function<BackendPtr()>& make, const std::fun
     auto qb = g.adopt(q.data(), q.size() * 4), alone = g.alloc(q.size() * 4), together = g.alloc(q.size() * 4);
     for (size_t i = 0; i < views_n; ++i) g.attention({qb.get(), i * short_rows * qw}, 0, &views[i], 1, {alone.get(), i * short_rows * qw}, n_head, n_head_kv, head_dim);
     g.sync();
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     const size_t before = device_used();
     g.attention({qb.get(), 0}, 0, views.data(), views.size(), {together.get(), 0}, n_head, n_head_kv, head_dim);
     g.sync();
     const size_t after = device_used();
-    const auto ran = rocm_take_launches(g);
+    const auto ran = gpu_take_launches(g);
     const auto count = [&](const char* k) { return ran.count(k) ? ran.at(k) : size_t(0); };
     const size_t turns = count("llmx_attention_vec256") + count("llmx_attention_vec256_major");
     const std::vector<float> a = read(g, *alone, q.size()), b = read(g, *together, q.size());
@@ -6787,8 +6788,8 @@ std::string tile256_halves(Backend& g) {
 
 // Whether the device takes the matrix prompt tile under --numerics relaxed, by the row that names it: a gfx12 card whose profile sets attention_matrix (kernels/wave64.gpu, llmx_attention_tile_mma).
 bool matrix_attention(Backend& g) {
-    const gpu_plan::Row* row = rocm_row_at(gpu_plan::Op::attention_tile, 0);
-    const bool has = rocm_profile(g).attention_matrix && g.identity().find(" gfx120") != std::string::npos;
+    const gpu_plan::Row* row = row_at(gpu_plan::Op::attention_tile, 0);
+    const bool has = gpu_profile(g).attention_matrix && g.identity().find(" gfx120") != std::string::npos;
     require(row && row->tier == gpu_plan::Tier::order && row->budget == gpu_plan::Budget::by_hand, "attention_tile:0 is of another order, measured by hand against HF");
     const auto live = [&] { const std::vector<std::string> rows = g.take_kernel_paths().live; return std::count(rows.begin(), rows.end(), "attention_tile:0"); };
     require(live() == 0, "attention_tile:0 is not live by default");
@@ -6799,7 +6800,7 @@ bool matrix_attention(Backend& g) {
 }
 
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
-void plan_twin_rows(Backend& g) { plan_twins::check(g, {rocm_row_at, rocm_kernel_name, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, require); }
+void plan_twin_rows(Backend& g) { plan_twins::check(g, {row_at, kernel_name, gpu_take_launches, gpu_caps(g), gpu_profile(g)}, require); }
 
 // A stream on one compute unit, so a grid wider than the blocks one unit holds is never resident at once.
 hipError_t one_unit_stream(hipStream_t* s, unsigned) {
@@ -6868,7 +6869,7 @@ void hc_step_bits(Backend& g) {
                 g.generic_kernels(k == 1);
                 // A product in the run's class first, so the collapse writes its output's twin where the class has one.
                 g.matmul(hv, {ub.get(), 0}, {y.get(), 0}, sh.dim, nout, 1, {}, sh.dt);
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 // Steps as a decode pass runs them, each reading the post, comb and pre the step before left.
                 for (size_t step = 0; step < steps; ++step) {
                     if (sh.how == out_of_place) std::swap(xs, away);
@@ -6889,7 +6890,7 @@ void hc_step_bits(Backend& g) {
                     g.matmul(hv, row, {y.get(), step * rows * nout}, sh.dim, nout, rows, {generated, 1}, sh.dt);
                 }
                 got[k][0] = read(g, *xs, rows * width);
-                ran[k] = rocm_take_launches(g);
+                ran[k] = gpu_take_launches(g);
                 if (sh.how == expand_alone) continue;
                 const BufferPtr* outs[7] = {&mixes, &pre[0], &pre[1], &po, &co, sh.how == over_input ? &in : &dst, &y};
                 const size_t counts[7] = {rows * mix, rows * sh.hc, rows * sh.hc, rows * sh.hc, rows * sh.hc * sh.hc, rows * sh.dim, steps * rows * nout};
@@ -6930,7 +6931,7 @@ void barrier_deadline() {
     BackendPtr t = make_rocm_backend(used[0]);
     hip().hipStreamCreateWithFlags = made;
     Backend& g = *t;
-    rocm_caps(g).compute_units *= 8;
+    gpu_caps(g).compute_units *= 8;
     rocm_barrier_timeout(g, std::chrono::milliseconds(100));
     rocm_device_shared(g, true);
     std::atomic<bool> done{false};
@@ -6948,7 +6949,7 @@ void barrier_deadline() {
             const RowRun generated[1] = {{rows, 1}};
             // A product in the 8-bit class first, so the producers write their twins as hyper_mix_bits has them.
             g.matmul(WeightView{quant::GGML_TYPE_Q8_0, {hb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, Dtype::int8);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.hyper_mix({out.get(), 0}, {xb.get(), 0},
                         Backend::HyperMix{{wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {ub.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}},
                                           {normed.get(), 0}, {lo.get(), 0}, {gates.get(), 0}, {injg.get(), 0}},
@@ -6958,7 +6959,7 @@ void barrier_deadline() {
         } catch (const std::runtime_error& e) {
             error = e.what();
         }
-        launched = rocm_take_launches(g);
+        launched = gpu_take_launches(g);
         done = true;
     });
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -6981,7 +6982,7 @@ void hc_fallback() {
     }
     BackendPtr t = make_rocm_backend(used[0]);
     Backend& g = *t;
-    rocm_caps(g).compute_units = 1;
+    gpu_caps(g).compute_units = 1;
     const size_t streams = 4, dim = 2048, low = 256, width = streams * dim, rows = 8;
     const std::vector<uint8_t> down = q8_matrix(width, low, 161), up = q8_matrix(low, width, 162);
     const std::vector<float> x = row_classes::values(rows * width, 163), w = row_classes::values(width, 164), inj = row_classes::values(streams * width, 165);
@@ -6989,7 +6990,7 @@ void hc_fallback() {
     auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
     BufferPtr out = g.alloc(rows * dim * 4), normed = g.alloc(rows * width * 4), lo = g.alloc(rows * low * 4), gates = g.alloc(rows * width * 4), injg = g.alloc(rows * streams * 4);
     const RowRun generated[1] = {{rows, 1}};
-    (void)rocm_take_launches(g);
+    (void)gpu_take_launches(g);
     (void)g.take_kernel_paths();
     for (int i = 0; i < 2; ++i)
         g.hyper_mix({out.get(), 0}, {xb.get(), 0},
@@ -6997,7 +6998,7 @@ void hc_fallback() {
                                       {normed.get(), 0}, {lo.get(), 0}, {gates.get(), 0}, {injg.get(), 0}},
                     rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
     g.sync();
-    const auto launched = rocm_take_launches(g);
+    const auto launched = gpu_take_launches(g);
     const backend::KernelPaths record = g.take_kernel_paths();
     std::string got;
     for (const auto& [k, n] : record.launches) got += " " + k + " x" + std::to_string(n);
@@ -7023,7 +7024,7 @@ void hc_grids() {
     for (unsigned div : {1u, 2u}) {
         BackendPtr t = make_rocm_backend(used[0]);
         Backend& g = *t;
-        const size_t units = rocm_caps(g).compute_units = std::max<uint32_t>(1, rocm_caps(g).compute_units / div);
+        const size_t units = gpu_caps(g).compute_units = std::max<uint32_t>(1, gpu_caps(g).compute_units / div);
         auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
         auto wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
         // The resident blocks are at least every grid taken and less than every wider grid passed over.
@@ -7049,11 +7050,11 @@ void hc_grids() {
                 g.matmul(WeightView{quant::GGML_TYPE_Q8_0, {hb.get(), 0}}, {s[0].x.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, Dtype::int8);
                 if (fold) g.inject_streams({s[0].x.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, streams, dim);
                 g.Backend::hyper_mix({s[0].out.get(), 0}, {s[0].x.get(), 0}, mix(s[0]), rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
-                (void)rocm_take_launches(g);
+                (void)gpu_take_launches(g);
                 (void)rocm_take_grids(g);
                 if (fold) g.inject_streams({s[1].x.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, streams, dim);
                 g.hyper_mix({s[1].out.get(), 0}, {s[1].x.get(), 0}, mix(s[1]), rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
-                const auto ran = rocm_take_launches(g);
+                const auto ran = gpu_take_launches(g);
                 const auto grids = rocm_take_grids(g);
                 const std::string at = std::to_string(rows) + " columns" + (fold ? " after an inject" : "") + ", compute units over " + std::to_string(div);
                 require(same(read(g, *s[0].x, rows * width), read(g, *s[1].x, rows * width)) && same(read(g, *s[0].out, rows * dim), read(g, *s[1].out, rows * dim)) &&
@@ -7133,16 +7134,16 @@ void tile_twin(Backend& g) {
         const std::vector<float> q = row_classes::values(cs.rows * cs.n_head * dim, 83, 4.0f);
         std::string at = std::to_string(cs.n_head) + " heads over " + std::to_string(cs.n_head_kv) + ", " + std::to_string(cs.rows) + " rows after " + std::to_string(cs.hist) + " tokens";
         if (cs.wild) at += " with an infinite key, a NaN value and an infinite value";
-        rocm_take_launches(g), rocm_take_launches(*twin), (void)twin->take_kernel_paths();
+        gpu_take_launches(g), gpu_take_launches(*twin), (void)twin->take_kernel_paths();
         const std::vector<float> hand = attention_tiles::run(g, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
-        require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
-        const auto ran = rocm_take_launches(*twin);
+        require(gpu_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
+        const auto ran = gpu_take_launches(*twin);
         require(twin->take_kernel_paths().took.count("attention_tile:3") == 1, "a prompt of " + at + " is attention_tile:3's where the tile module is refused");
         // attention_tile:3's twin, which row 1 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
         twin->generic_kernels(true);
         const std::vector<float> plain = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
-        const auto ran_plain = rocm_take_launches(*twin);
+        const auto ran_plain = gpu_take_launches(*twin);
         twin->generic_kernels(false);
         require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count("llmx_attention_tile256_h"), "the generic switch takes llmx_attention_tile256 at " + at);
         size_t off = 0;
@@ -7174,11 +7175,11 @@ void tile_twin(Backend& g) {
         for (float& x : k) x = f16_to_f32(f32_to_f16(x));
         for (float& x : v) x = f16_to_f32(f32_to_f16(x));
         const std::vector<float> q = row_classes::values(rows * qw, 86, 4.0f);
-        rocm_take_launches(g), rocm_take_launches(*twin);
+        gpu_take_launches(g), gpu_take_launches(*twin);
         const std::vector<float> hand = attention_tiles::run_views(g, q, k, v, c.prompts, c.n_head, c.n_head_kv, dim);
         const std::vector<float> ref = attention_tiles::run_views(*twin, q, k, v, c.prompts, c.n_head, c.n_head_kv, dim);
-        require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a call of " + at + " takes llmx_attention_tile256_gfx906");
-        const auto ran = rocm_take_launches(*twin);
+        require(gpu_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a call of " + at + " takes llmx_attention_tile256_gfx906");
+        const auto ran = gpu_take_launches(*twin);
         require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a call of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
         size_t differ = 0;
         for (size_t i = 0; i < hand.size(); ++i) differ += std::memcmp(&hand[i], &ref[i], 4) != 0;
@@ -7221,11 +7222,11 @@ void attention_chunks(Backend& g) {
         v.length = hist;
         v.nq = rows;
         v.extent = rows;   // the prompt's extent, which a row alone below keeps, so both are one row class
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.attention({qb.get(), 0}, 0, &v, 1, {ob.get(), 0}, n_head, n_head_kv, head_dim);
         const std::vector<float> together = read(g, *ob, rows * qw);
         if (head_dim == 256) {
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             require(ran.count("llmx_attention_vec256") || ran.count("llmx_attention_vec256_major"), "a 256-wide prompt's rows across a chunk change run the per-row body");
         }
         bool alone = true;
@@ -7282,10 +7283,10 @@ void sparse_dense_route(Backend& g) {
             auto ib = g.adopt(ids.data(), ids.size() * 4), ob = g.alloc(rows * qw * 4), sb = g.alloc(rows * qw * 4), ab = g.alloc(rows * qw * 4);
             const std::string at = "heads " + std::to_string(head_dim) + " wide, " + std::to_string(cs.size()) + " views from length " + std::to_string(cs[0].length) + " nq " +
                                    std::to_string(cs[0].nq) + ": ";
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.sparse_attention({qb.get(), 0}, 0, views.data(), views.size(), {ib.get(), 0}, stride, {ob.get(), 0}, n_head, n_head_kv, head_dim, 1, 1, whole);
             const std::vector<float> routed = read(g, *ob, rows * qw);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             size_t tile = 0, vec = 0;
             for (const auto& [name, n] : ran) {
                 if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
@@ -7313,7 +7314,7 @@ void sparse_dense_route(Backend& g) {
                 rest_ok = rest_ok && std::memcmp(routed.data() + from, sparse.data() + from, n * 4) == 0;
                 row += view.nq;
             }
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             require(tiled_ok, at + "rows under the dense limit have attention's bits, over their view whole and over the routed rows alone");
             require(rest_ok, at + "rows past the dense limit have the bits of the call without it");
             for (auto& s : seqs) s->abort();
@@ -7359,10 +7360,10 @@ void sparse_dense_mixed(Backend& g) {
         g.write(*ob, 0, fill.data(), fill.size() * 4);
         g.write(*sb, 0, fill.data(), fill.size() * 4);
         const std::string at = std::to_string(n_head) + " heads over " + std::to_string(n_head_kv) + ", 256 wide, 256 rows after " + std::to_string(length) + ": ";
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob.get(), 0}, n_head, n_head_kv, dim, 1, 1, whole);
         const std::vector<float> routed = read(g, *ob, nq * qw);
-        const auto ran = rocm_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         size_t tile = 0, vec = 0;
         for (const auto& [name, n] : ran) {
             if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
@@ -7372,7 +7373,7 @@ void sparse_dense_mixed(Backend& g) {
         require((taken < nq) == (vec > 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
         g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, dim, 1, 1, 0);
         const std::vector<float> sparse = read(g, *sb, nq * qw);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         require(std::memcmp(routed.data() + taken * qw, sparse.data() + taken * qw, (nq - taken) * qw * 4) == 0, at + "rows past the dense limit have the bits of the call without it");
         // The double softmax over each row's named positions; the error is in units of 1e-5 of the values' largest magnitude (1).
         double worst = 0.0, worst_sparse = 0.0;
@@ -7457,11 +7458,11 @@ void fused_norm_rope_kv(Backend& g) {
                     const Backend::RopeArgs rope{{cb.get(), 0}, {sb.get(), 0}, half, pos.data(), 1e-6f};
                     const CSlice qn = weighted ? CSlice{qwb.get(), 0} : CSlice{}, kn = weighted ? CSlice{kwb.get(), 0} : CSlice{};
                     // Under --kernels generic the call, the twin of rope_kv:0, runs the norm-ropes and then the write.
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     g.generic_kernels(!fused);
                     g.norm_rope_kv({qb.get(), 0}, qw, n_head, qn, {kb.get(), 0}, {vb.get(), 0}, kvw, n_head_kv, kn, rope, rows * 2, 0, views, 2);
                     g.generic_kernels(false);
-                    const auto ran = rocm_take_launches(g);
+                    const auto ran = gpu_take_launches(g);
                     ok = ok && (fused ? ran.size() == 1 && ran.count("llmx_norm_rope_kv") : ran.count("llmx_norm_rope") && ran.count("llmx_kv_write") && !ran.count("llmx_norm_rope_kv"));
                     outs[fused][0] = read(g, *qb, q.size());
                     outs[fused][1] = read(g, *kb, k.size());
@@ -7516,11 +7517,11 @@ void fused_norm_rope_kv_aux(Backend& g) {
                         with_iq ? Slice{iqb.get(), 0} : Slice{}, with_iq ? n_head_iq : size_t(0), iq_dim, with_iq ? CSlice{iqwb.get(), 0} : CSlice{},
                         {auxb.get(), 0}, rope_dim, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data(), RopeStreams{}};
                     // Under --kernels generic the call, the twin of rope_kv_aux:0, runs the norm-ropes and then the write.
-                    rocm_take_launches(g);
+                    gpu_take_launches(g);
                     g.generic_kernels(!fused);
                     g.norm_rope_kv_aux(arg, total, 0, views, 2);
                     g.generic_kernels(false);
-                    const auto ran = rocm_take_launches(g);
+                    const auto ran = gpu_take_launches(g);
                     if (fused)
                         ok = ok && ran.count("llmx_norm_rope_kv_aux") && ran.at("llmx_norm_rope_kv_aux") == 1 && !ran.count("llmx_norm_rope") && !ran.count("llmx_kv_write");
                     else ok = ok && ran.count("llmx_norm_rope") && ran.count("llmx_kv_write") && !ran.count("llmx_norm_rope_kv_aux");
@@ -7578,11 +7579,11 @@ void gated_sparse_attention_bits(Backend& g) {
                 g.sigmoid_mul({ob1.get(), 0}, {ob1.get(), 0}, gate.gate, rows, (size_t)n_head, (size_t)head_dim, gate.stride, gate.head_stride);
                 g.matmul(wv, {ob1.get(), 0}, {yb1.get(), 0}, qw, 16, rows, {}, Dtype::int8);
 
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.gated_sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob2.get(), 0}, n_head, n_head_kv, head_dim, gate);
-                const auto ran = rocm_take_launches(g);
+                const auto ran = gpu_take_launches(g);
                 g.matmul(wv, {ob2.get(), 0}, {yb2.get(), 0}, qw, 16, rows, {}, Dtype::int8);
-                const auto after = rocm_take_launches(g);
+                const auto after = gpu_take_launches(g);
 
                 const std::string mk = head_dim == 256 ? "llmx_sparse_attention_vec_merge256_gated" : "llmx_sparse_attention_vec_merge_gated";
                 if (stride > 256)
@@ -7605,9 +7606,9 @@ void grouped_bf16_1row_bits(Backend& g) {
     const WeightView wv0{quant::GGML_TYPE_BF16, {w0b.get(), 0}}, wv1{quant::GGML_TYPE_BF16, {w1b.get(), 0}};
     g.matmul(wv0, {xb.get(), 0}, {y0a.get(), 0}, nin, n0, 1, {}, Dtype::int8);
     g.matmul(wv1, {xb.get(), 0}, {y1a.get(), 0}, nin, n1, 1, {}, Dtype::int8);
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     g.matmul_group({{wv0, {y0b.get(), 0}, n0}, {wv1, {y1b.get(), 0}, n1}}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
-    const auto ran = rocm_take_launches(g);
+    const auto ran = gpu_take_launches(g);
     const bool ok = ran.count("llmx_matmul_group_bf16") && ran.at("llmx_matmul_group_bf16") == 1 && !ran.count("llmx_matmul_bf16") &&
                     same(read(g, *y0a, n0), read(g, *y0b, n0)) && same(read(g, *y1a, n1), read(g, *y1b, n1));
     require(ok, "one-row BF16 matmul_group matches separate matmul calls bit for bit in one launch");
@@ -7685,7 +7686,7 @@ void gated_attention_bits(Backend& g, Dtype dt) {
         std::map<std::string, size_t> ran[2];
         for (int arm = 0; arm < 2; ++arm) {
             auto ob = g.alloc(rows * qw * 4), y = g.alloc(nout * rows * 4);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             if (arm == 0) {
                 g.attention({qb.get(), 0}, 0, &v, 1, {ob.get(), 0}, n_head, n_head_kv, head_dim);
                 g.sigmoid_mul({ob.get(), 0}, {ob.get(), 0}, gate, rows, n_head, D, 2 * qw, 2 * D, {run, 1});
@@ -7693,7 +7694,7 @@ void gated_attention_bits(Backend& g, Dtype dt) {
                 g.gated_attention({qb.get(), 0}, 0, &v, 1, {ob.get(), 0}, n_head, n_head_kv, head_dim, {gate, rows, 2 * qw, 2 * D, {run, 1}});
             }
             g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, qw, nout, rows, {run, 1}, dt);
-            ran[arm] = rocm_take_launches(g);
+            ran[arm] = gpu_take_launches(g);
             outs[arm] = read(g, *ob, rows * qw);
             ys[arm] = read(g, *y, nout * rows);
         }
@@ -7733,9 +7734,9 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
     const std::vector<float> cosv = row_classes::values(ctx * D / 2, 82), sinv = row_classes::values(ctx * D / 2, 83), qwt = row_classes::values(D, 84), kwt = row_classes::values(D, 85);
     constexpr double kBound = 4e-6;
     const KVType f16 = KVType::f16, f32 = KVType::f32;
-    size_t& profile_from = rocm_profile(g).gated_shared_from;
+    size_t& profile_from = gpu_profile(g).gated_shared_from;
     const size_t keep_from = profile_from;
-    uint32_t& units = rocm_caps(g).compute_units;
+    uint32_t& units = gpu_caps(g).compute_units;
     const uint32_t keep_units = units;
     double worst_cpu = 0.0, worst_one = 0.0;
     // `from` lowers gated_shared_from for a case, so a length of one tile reaches the shared kernel, on a device whose profile never takes it as well.
@@ -7815,7 +7816,7 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
                 read(b, *dob, rows * qw);
             }
             b.write(*ob, 0, poison.data(), poison.size() * 4);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             if (arm >= 3) {
                 for (size_t i = 0; i < rows; ++i) {
                     KVView one = views[i / cs.rows];
@@ -7834,7 +7835,7 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
             }
             units = keep_units;
             b.matmul(wv, {ob.get(), 0}, {y.get(), 0}, qw, nout, rows, {run.data(), run.size()}, dt);
-            ran[arm] = rocm_take_launches(g);
+            ran[arm] = gpu_take_launches(g);
             outs[arm] = read(b, *ob, rows * qw);
             ys[arm] = read(b, *y, nout * rows);
             if (arm == 1 && shared_rows) {
@@ -7885,8 +7886,8 @@ void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, s
 void gated_shared_regrow() {
     BackendPtr own = make_rocm_backend(used[0]);
     Backend& b = *own;
-    if (rocm_profile(b).gated_shared_from == SIZE_MAX) return;
-    rocm_caps(b).compute_units = 60;
+    if (gpu_profile(b).gated_shared_from == SIZE_MAX) return;
+    gpu_caps(b).compute_units = 60;
     const size_t D = 256, Hq = 8, Hkv = 2, qw = Hq * D, kvw = Hkv * D, ctx = 4096;
     const auto adopt = [&](size_t n, uint32_t seed) {
         const std::vector<float> v = row_classes::values(n, seed);
@@ -7907,9 +7908,9 @@ void gated_shared_regrow() {
         const uint32_t pos = (uint32_t)hist;
         const RowRun run{1, 1};
         const Backend::GatedLayer in{{q.get(), 0}, {r.get(), 0}, {k.get(), 0}, {v.get(), 0}, 64, {qn.get(), 0}, {kn.get(), 0}, 1e-6f, {c.get(), 0}, {s.get(), 0}, &pos, {}};
-        rocm_take_launches(b);
+        gpu_take_launches(b);
         b.gated_attention_layer(in, 0, &view, 1, {o.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{r.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
-        require(rocm_take_launches(b).count(kernel), std::string("the scratch check's row runs in ") + kernel);
+        require(gpu_take_launches(b).count(kernel), std::string("the scratch check's row runs in ") + kernel);
         return rocm_gated_shared_scratch(b, Hq)[0];
     };
     seq.prepare(2101);
@@ -7917,7 +7918,7 @@ void gated_shared_regrow() {
     auto hist = adopt(2101 * kvw, 8);
     b.kv_write(0, &whole, 1, {hist.get(), 0}, {hist.get(), 0});
     at[0] = row(2100, "llmx_attention_gated_shared256");
-    at[1] = row(std::min<size_t>(1500, rocm_profile(b).gated_shared_from - 2), "llmx_attention_gated_merge256");
+    at[1] = row(std::min<size_t>(1500, gpu_profile(b).gated_shared_from - 2), "llmx_attention_gated_merge256");
     read(b, *o, qw);
     seq.abort();
     require(at[0] && at[0] == at[1], "a row in splits after a shared gated row keeps the scratch");
@@ -7935,7 +7936,7 @@ void gated_attention_layers(Backend& g, Backend& c) {
 // Every pair of extents of one class gives the same bits, through a matmul and through attention after a history (row_classes.hpp's shapes).
 // Prompts shorter than the profile's prompt_rows_below take the decode row builds with the one-column call's bits, and from it the tile, a run-less call by its rows' count (cases in docs/TESTS.md, backend-rocm).
 void prompt_crossover(Backend& g) {
-    DeviceProfile& profile = rocm_profile(g);
+    DeviceProfile& profile = gpu_profile(g);
     const size_t keep = profile.prompt_rows_below, from = 9, nout = 300;
     profile.prompt_rows_below = 2;
     require(g.row_class(2) != g.row_class(1) && g.row_class(8) == g.row_class(9), "at prompt_rows_below 2 a prompt of 2 to 9 rows is one tile class");
@@ -7963,9 +7964,9 @@ void prompt_crossover(Backend& g) {
             }
             // 14 decode columns, a prompt of from - 1 rows across the chunk edge, then a prompt of `from` rows on the tile.
             const RowRun runs[3] = {{14, 1}, {14 + from - 1, from - 1}, {cols, from}};
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             g.matmul(wv, {xb.get(), 0}, {y.get(), 0}, nin, nout, cols, {runs, 3}, dt);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             const std::vector<float> mixed = read(g, *y, nout * cols);
             const size_t short_end = 14 + from - 1;
             require(std::memcmp(mixed.data(), one.data(), nout * short_end * 4) == 0, what + ": decode columns and a short prompt across a chunk edge have the one-column bits");
@@ -7975,9 +7976,9 @@ void prompt_crossover(Backend& g) {
             require(tiles(ran) == 1, what + ": a mixed call launches the tile once, for the prompt at the crossover");
             // Run-less calls: below the crossover each row a column, from it the tile with the bits it gives at prompt_rows_below 2.
             for (size_t rows = 2; rows <= 16; ++rows) {
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul(wv, {xb.get(), 0}, {y.get(), 0}, nin, nout, rows, {}, dt);
-                const auto r = rocm_take_launches(g);
+                const auto r = gpu_take_launches(g);
                 const std::string at = what + ", a run-less call of " + std::to_string(rows) + " rows";
                 if (rows < from) {
                     require(tiles(r) == 0 && std::memcmp(read(g, *y, nout * rows).data(), one.data(), nout * rows * 4) == 0, at + " takes the row builds with the one-column bits");
@@ -7996,10 +7997,10 @@ void prompt_crossover(Backend& g) {
             size_t twins = 0;
             for (int pass = 0; pass < 2; ++pass) {
                 g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, 5, nin, nin, 1e-6f, {&five, 1});
-                rocm_take_launches(g);
+                gpu_take_launches(g);
                 g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, nin, nout, 5, {&five, 1}, dt);
                 twins = 0;
-                for (const auto& [k, v] : rocm_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0;
+                for (const auto& [k, v] : gpu_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0;
             }
             require(twins == 0, what + ": a short prompt's product reads its norm's twin without making one");
         }
@@ -8162,7 +8163,7 @@ void gated_run_repeats(Backend& g, size_t start, size_t keys) {
     const RowRun run{1, 1};
     g.sync();
     (void)g.take_runs();
-    (void)rocm_take_launches(g);
+    (void)gpu_take_launches(g);
     (void)g.take_kernel_paths();
     for (size_t t = 0; t < steps; ++t) {
         s.prepare(1);
@@ -8181,8 +8182,8 @@ void gated_run_repeats(Backend& g, size_t start, size_t keys) {
     const auto fallbacks = g.take_kernel_paths().fallbacks;
     const size_t put_off = fallbacks.count("run_build") ? fallbacks.at("run_build") : 0;
     std::printf("  gated attention runs over %zu decode steps from %zu: %zu launched, %zu built, %zu put off beside a destroy\n", steps, start, runs.first, runs.second, put_off);
-    const size_t from = rocm_profile(g).gated_shared_from, want = start + steps < from ? 0 : start + 1 >= from ? steps : start + steps + 1 - from;
-    const auto ran = rocm_take_launches(g);
+    const size_t from = gpu_profile(g).gated_shared_from, want = start + steps < from ? 0 : start + 1 >= from ? steps : start + steps + 1 - from;
+    const auto ran = gpu_take_launches(g);
     require((ran.count("llmx_attention_gated_shared256") ? ran.at("llmx_attention_gated_shared256") : 0) == want, "the decode steps past gated_shared_from run in llmx_attention_gated_shared256");
     require(runs.second <= keys && put_off <= steps / 8 && runs.first + runs.second + put_off >= 2 * steps, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
 }
@@ -8230,7 +8231,7 @@ void records() {
         BackendPtr b = rocm_backend(0);
         auto x = b->alloc(4096);
         b->sync();
-        rocm_profile(*b).dispatch_chunk = 8;
+        gpu_profile(*b).dispatch_chunk = 8;
         f.hipModuleLaunchKernel = issued_launch;
         issued = 0;
         for (int i = 0; i < 7; ++i) b->add({x.get(), 0}, {x.get(), 0}, 1024);
@@ -8244,7 +8245,7 @@ void records() {
         require(held == 0 && chunk == 8 && before == 8 && issued == 11, "held launches reached HIP other than at the chunk of 8 and the submission: " + std::to_string(held) + ", " + std::to_string(chunk) + ", " +
                                                                               std::to_string(before) + ", " + std::to_string(issued));
         // With nothing running, the first 32 held launches go at once and the rest at the profile's chunk.
-        rocm_profile(*b).dispatch_chunk = 64;
+        gpu_profile(*b).dispatch_chunk = 64;
         f.hipModuleLaunchKernel = issued_launch;
         issued = 0;
         for (int i = 0; i < 31; ++i) b->add({x.get(), 0}, {x.get(), 0}, 1024);
@@ -8260,7 +8261,7 @@ void records() {
         require(idle_held == 0 && first == 32 && rest == 32 && full == 96, "an idle device's held launches reached HIP other than at its first 32 and then the chunk of 64: " + std::to_string(idle_held) + ", " +
                                                                               std::to_string(first) + ", " + std::to_string(rest) + ", " + std::to_string(full));
         // A launch HIP refuses as it is issued throws naming its kernel, and the backend goes on.
-        rocm_profile(*b).dispatch_chunk = 64;
+        gpu_profile(*b).dispatch_chunk = 64;
         b->add({x.get(), 0}, {x.get(), 0}, 1024);
         f.hipModuleLaunchKernel = issued_launch;
         refuse_launch = true;
@@ -8285,7 +8286,7 @@ void records() {
     std::vector<std::vector<float>> out;
     for (const uint32_t chunk : {1u, 64u, 100000u}) {
         BackendPtr b = rocm_backend(0);
-        rocm_profile(*b).dispatch_chunk = chunk;
+        gpu_profile(*b).dispatch_chunk = chunk;
         auto kb = b->adopt(keys.data(), keys.size() * 4), vb = b->adopt(vals.data(), vals.size() * 4), qb = b->adopt(q.data(), q.size() * 4);
         auto ob = b->alloc(2 * qw * 4), all = b->alloc(steps * 2 * qw * 4);
         // The storage backs blocks as the history reaches them, so the decode crosses KV growth.
@@ -9039,11 +9040,11 @@ void hc_entry_rows(Backend& g, bool with_inj) {
         std::vector<RowRun> gen(n);
         for (size_t r = 0; r < n; ++r) gen[r] = {r + 1, 1};
         if (!runs.empty()) gen = runs;
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.inject_streams({xb.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, n, H, E);
         g.hyper_mix({out.get(), 0}, {xb.get(), 0}, m, n, H, E, L, eps, {gen.data(), gen.size()}, Dtype::int8);
         Run r{read(g, *xb, n * R), read(g, *out, n * E), read(g, *low, n * L), read(g, *injg, n * H), {}};
-        r.ran = rocm_take_launches(g);
+        r.ran = gpu_take_launches(g);
         return r;
     };
     const auto part = [](const std::vector<float>& v, size_t at, size_t n) { return std::vector<float>(v.begin() + at * n, v.begin() + (at + 1) * n); };
@@ -9088,7 +9089,7 @@ void hc_entry_rows(Backend& g, bool with_inj) {
 // Seven adds and the inject fill an idle device's first chunk of 8, so the inject goes from inside the next add's hold and that add is the first of the next chunk.
 void inject_at_chunk() {
     BackendPtr b = rocm_backend(0);
-    rocm_profile(*b).dispatch_chunk = 64;
+    gpu_profile(*b).dispatch_chunk = 64;
     const size_t n = 1024, E = 1280;
     const std::vector<float> one(n, 1.0f), zero(E, 0.0f);
     auto ones = b->alloc(n * 4), pad = b->alloc(n * 4), x = b->alloc(E * 4), blk = b->alloc(E * 4), gate = b->alloc(64);
@@ -9151,7 +9152,7 @@ struct HcRow {
         const Backend::HyperMix m{{o.wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {o.db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {o.ub.get(), 0}},
                                   WeightView{quant::GGML_TYPE_F32, {o.ib.get(), 0}}, {o.normed.get(), 0}, {o.low.get(), 0}, {o.gates.get(), 0}, {o.injg.get(), 0}};
         const RowRun gen[1] = {{1, 1}};
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         g.inject_streams({o.xb.get(), 0}, block, {o.gb.get(), 0}, 1, H, E);
         if (between) between(g);
         if (chain) g.Backend::hyper_mix({o.out.get(), 0}, {o.xb.get(), 0}, m, 1, H, E, L, eps, {gen, 1}, Dtype::int8);
@@ -9200,11 +9201,11 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     };
     // Member 1 has run no mix, so the group's sum is main's one launch; member 1's first mix then takes the summed block at width 1.
     partials(*c);
-    (void)rocm_take_launches(*d[0]);
-    (void)rocm_take_launches(*d[1]);
+    (void)gpu_take_launches(*d[0]);
+    (void)gpu_take_launches(*d[1]);
     c->sum_in_place(1, E);
     for (size_t m = 0; m < 2; ++m) {
-        const std::map<std::string, size_t> n = rocm_take_launches(*d[m]);
+        const std::map<std::string, size_t> n = gpu_take_launches(*d[m]);
         require(n.count("llmx_group_sum") && n.at("llmx_group_sum") == 1 && !n.count("llmx_group_push"), "a sum on members no fused mix reached is one llmx_group_sum launch on member " + std::to_string(m));
     }
     const Run first = w.run(*d[1], CSlice(c->partial(1)), nullptr, false);
@@ -9278,14 +9279,14 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     for (const size_t n : {size_t(1), size_t(3), size_t(81)})
         for (int token = 0; token < 2; ++token) {
             const std::string at = std::to_string(n) + " plain sums, token " + std::to_string(token);
-            for (size_t m = 0; m < 2; ++m) (void)rocm_take_launches(*d[m]);
+            for (size_t m = 0; m < 2; ++m) (void)gpu_take_launches(*d[m]);
             for (size_t i = 0; i < n; ++i) {
                 partials(*c);
                 c->sum_in_place(1, E);
                 for (size_t m = 0; m < 2; ++m) require(same(read(*d[m], *c->partial(m).buffer, E), w.blk), "a plain sum between joins gives the summed block, " + at);
             }
             for (size_t m = 0; m < 2; ++m) {
-                const std::map<std::string, size_t> ran = rocm_take_launches(*d[m]);
+                const std::map<std::string, size_t> ran = gpu_take_launches(*d[m]);
                 require(ran.count("llmx_group_take") && ran.at("llmx_group_take") == n, "each plain sum's read issues one llmx_group_take, " + at + ", member " + std::to_string(m));
             }
             joined(summed(*c, nullptr, 0), "a joined sum after " + at);
@@ -9415,11 +9416,11 @@ void hc_join_q8() {
     if (!c) return;
     for (size_t m = 0; m < 2; ++m) d[m]->write(*c->partial(m).buffer, c->partial(m).offset * 4, (m ? w.p1 : w.p0).data(), w.E * 4);
     HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
-    for (size_t m = 0; m < 2; ++m) (void)rocm_take_launches(*d[m]);
+    for (size_t m = 0; m < 2; ++m) (void)gpu_take_launches(*d[m]);
     c->sum_in_place(1, w.E);
     std::map<std::string, size_t> pre[2];
     for (size_t m = 0; m < 2; ++m) {
-        pre[m] = rocm_take_launches(*d[m]);
+        pre[m] = gpu_take_launches(*d[m]);
         w.issue(*d[m], ops[m], CSlice(c->partial(m)), nullptr, false);
     }
     for (size_t m = 0; m < 2; ++m) {
@@ -9973,7 +9974,7 @@ void held_sums() {
 // Both parity halves, widths 3 and 4, a tile-exact and a ragged row count, the two- and five-span builds, one member left to llmx_group_sum and a lane's later row are taken (docs/TESTS.md).
 void held_push() {
     std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
-    if (d.size() < 3 || rocm_profile(*d[0]).held_push_members == 0 || d.size() < rocm_profile(*d[0]).held_push_members) {
+    if (d.size() < 3 || gpu_profile(*d[0]).held_push_members == 0 || d.size() < gpu_profile(*d[0]).held_push_members) {
         std::cout << "backend-rocm: no group the held builds push, so no held push\n";
         return;
     }
@@ -9982,7 +9983,7 @@ void held_push() {
         const char* kernel;
     };
     const Shape shapes[] = {{1536, 5120, "llmx_q8_0_half8_1h2w"}, {4352, 5120, "llmx_q8_0_half8_1h5w"}, {1536, 204, "llmx_q8_0_half8_1h2w"}};
-    for (size_t W = std::max<size_t>(3, rocm_profile(*d[0]).held_push_members); W <= std::min<size_t>(d.size(), 4); ++W)
+    for (size_t W = std::max<size_t>(3, gpu_profile(*d[0]).held_push_members); W <= std::min<size_t>(d.size(), 4); ++W)
         for (const Shape& s : shapes) {
             const std::vector<Backend*> group = raw(d, W);
             // Forced to the one-shot, whose rows the held build pushes; a timed join may pick another form at these sizes.
@@ -10001,7 +10002,7 @@ void held_push() {
             const std::string walk = std::string("rows_push:0 ") + s.kernel;
             const auto summed = [&](unsigned copies, bool generic = false) {
                 for (size_t m = 0; m < W; ++m) {
-                    (void)rocm_take_launches(*d[m]);
+                    (void)gpu_take_launches(*d[m]);
                     d[m]->generic_kernels(generic);
                     (void)d[m]->take_kernel_paths();
                     d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
@@ -10012,7 +10013,7 @@ void held_push() {
                 for (size_t m = 0; m < W; ++m) {
                     d[m]->sync();
                     out.push_back(read(*d[m], *c->partial(m).buffer, s.nout));
-                    const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
+                    const std::map<std::string, size_t> k = gpu_take_launches(*d[m]);
                     const backend::KernelPaths record = d[m]->take_kernel_paths();
                     d[m]->generic_kernels(false);
                     const auto count = [&](const char* name) { return k.count(name) ? k.at(name) : size_t(0); };
@@ -10054,7 +10055,7 @@ void held_push() {
                 push.back() = 'p';
                 const auto lane = [&](bool copied) {
                     for (size_t m = 0; m < W; ++m) {
-                        (void)rocm_take_launches(*d[m]);
+                        (void)gpu_take_launches(*d[m]);
                         d[m]->write(*c2->partial(m).buffer, s.nout * sizeof(float), second[m].data(), s.nout * sizeof(float));
                         d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c2->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
                         if (copied) d[m]->copy(*other[m], 0, *other[m], 4, 4);
@@ -10067,7 +10068,7 @@ void held_push() {
                         std::vector<float> v(s.nout);
                         d[m]->read(*c2->partial(m).buffer, s.nout * sizeof(float), v.data(), v.size() * sizeof(float));
                         out.push_back(v);
-                        const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
+                        const std::map<std::string, size_t> k = gpu_take_launches(*d[m]);
                         const auto count = [&](const char* name) { return k.count(name) ? k.at(name) : size_t(0); };
                         require(count("llmx_group_sum") == 1 && !count("llmx_group_take") && !count(s.kernel) && !count(push.c_str()), "a lane's sum of the second row is one llmx_group_sum launch at width " + std::to_string(W) + ", member " + std::to_string(m));
                     }
@@ -10113,13 +10114,13 @@ void held_push() {
             HipFn& f = hip();
             const auto held = [&] {
                 for (size_t m = 0; m < W; ++m) {
-                    (void)rocm_take_launches(*d[m]);
+                    (void)gpu_take_launches(*d[m]);
                     d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
                 }
             };
             held();
             summed_out(*c, d, W, s.nout);
-            for (size_t m = 0; m < W; ++m) require(rocm_take_launches(*d[m]).count(s.kernel) == 1, std::string("the dry sum's ") + s.kernel + " pushes on member " + std::to_string(m));
+            for (size_t m = 0; m < W; ++m) require(gpu_take_launches(*d[m]).count(s.kernel) == 1, std::string("the dry sum's ") + s.kernel + " pushes on member " + std::to_string(m));
             for (size_t m = 0; m < W; ++m) d[m]->sync();
             held();
             group_calls.launches = 0;
@@ -10141,7 +10142,7 @@ void held_push() {
 void walk_sends_rows() {
     BackendPtr g = rocm_backend(0);
     const size_t W = 8, nin = 1536, n = 16384;
-    if (rocm_profile(*g).held_push_members == 0 || rocm_profile(*g).held_push_members > W) {
+    if (gpu_profile(*g).held_push_members == 0 || gpu_profile(*g).held_push_members > W) {
         std::cout << "backend-rocm: the held builds do not push on this device, so no walk alone\n";
         return;
     }
@@ -10269,10 +10270,10 @@ void wide_whole_sum_retry() {
     HipFn& f = hip();
     // Both members take the sum in their convolution from the first round; the second, with no refusal, gives the bits and must take it whole.
     (void)round(false);
-    for (Backend* b : d) (void)rocm_take_launches(*b);
+    for (Backend* b : d) (void)gpu_take_launches(*b);
     const std::vector<float> want = std::get<0>(round(false));
     for (size_t m = 0; m < 2; ++m) {
-        const std::map<std::string, size_t> l = rocm_take_launches(*d[m]);
+        const std::map<std::string, size_t> l = gpu_take_launches(*d[m]);
         require(l.count("llmx_conv_ring_sum") && l.at("llmx_conv_ring_sum") == 1 && !l.count("llmx_group_sum"), "wide whole sum: member " + std::to_string(m) + " did not take the sum in its convolution, so the refusal is not checked");
     }
     malloc_real = f.hipMalloc;
@@ -11036,9 +11037,9 @@ void routed_rates(Backend& g) {
                     std::string build;
                     for (int rep = 0; rep < 5; ++rep) {
                         one.push_back(time(one_column));
-                        rocm_take_launches(g);
+                        gpu_take_launches(g);
                         taken.push_back(time(routing));
-                        for (const auto& [kn, v] : rocm_take_launches(g))
+                        for (const auto& [kn, v] : gpu_take_launches(g))
                             if (kn.find("_routed") != std::string::npos) build = kn;
                     }
                     std::sort(one.begin(), one.end());
@@ -11124,12 +11125,12 @@ void routed_tile_rates(Backend& g) {
 void qwen35(Backend& g) {
     q35::Pair p(g);
     size_t runs = 0;
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     size_t values = q35::check_ops(p, runs);
     // The invariance check's lengths cross the short build's rule, so a sequence's bits are held across both delta rule builds.
-    const std::map<std::string, size_t> ran = rocm_take_launches(g);
+    const std::map<std::string, size_t> ran = gpu_take_launches(g);
     require(ran.count("llmx_gated_delta_rule") && ran.count("llmx_gated_delta_rule_short"), "the qwen35 checks run both delta rule builds");
-    values += q35::check_drafter_ops(p, rocm_profile(g).argmax_slice, typed_matrix);
+    values += q35::check_drafter_ops(p, gpu_profile(g).argmax_slice, typed_matrix);
     std::cout << "backend-rocm: qwen35 ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay flush, state storage\n";
 }
 
@@ -11137,11 +11138,11 @@ void qwen35(Backend& g) {
 void nemochonk(Backend& g) {
     q35::Pair p(g);
     size_t runs = 0;
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     size_t values = nchk::check_ops(p, runs, true);
-    const std::map<std::string, size_t> ran = rocm_take_launches(g);
+    const std::map<std::string, size_t> ran = gpu_take_launches(g);
     for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
-    const auto take = [&] { return rocm_take_launches(g); };
+    const auto take = [&] { return gpu_take_launches(g); };
     values += nchk::check_clamped_relu_sq_twin(p, take) + nchk::check_bf16_group6(p, take);
     std::cout << "backend-rocm: nemochonk ops: " << values << " values against the CPU, " << runs << " device runs bit for bit across views, orders and passes; decay floor\n";
 }
@@ -11149,26 +11150,26 @@ void nemochonk(Backend& g) {
 // DeepSeek-V4.1's ops against the CPU (deepseek4_checks.hpp), those whose kernels form each value in the CPU's order held to its bits.
 void deepseek4(Backend& g) {
     q35::Pair p(g);
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     const size_t values = ds4::check_ops(p, {"hc_collapse_norm", "hc_expand", "indexer_scores", "rope_forms", "mix_rows"});
     // The FP4 keys 128 wide reach the integer index tile wherever the 8-bit dot is built.
     // The running backend sets integer_dot on its own descriptor once the dot module loads; a fresh rocm_device descriptor keeps the default false.
-    const std::map<std::string, size_t> index_ran = rocm_take_launches(g);
+    const std::map<std::string, size_t> index_ran = gpu_take_launches(g);
     const size_t index_int = index_ran.count("llmx_indexer_scores_int") ? index_ran.at("llmx_indexer_scores_int") : 0;
     // check_index_tile at key 128 runs the FP4 keys over 2 head counts and 2 candidate modes, one integer launch each.
     const size_t index_cases = 2 * 2;
-    if (rocm_caps(g).integer_dot) require(index_int == index_cases, "deepseek4's index checks take llmx_indexer_scores_int once per case");
-    std::cout << "backend-rocm: deepseek4 index witness: " << (rocm_caps(g).integer_dot ? "llmx_indexer_scores_int launches " + std::to_string(index_int) : std::string("skipped, no 8-bit dot")) << "\n";
+    if (gpu_caps(g).integer_dot) require(index_int == index_cases, "deepseek4's index checks take llmx_indexer_scores_int once per case");
+    std::cout << "backend-rocm: deepseek4 index witness: " << (gpu_caps(g).integer_dot ? "llmx_indexer_scores_int launches " + std::to_string(index_int) : std::string("skipped, no 8-bit dot")) << "\n";
     // topk_rows in chunks of 128 and a merge (kernels/f32.gpu, modes 2 and 3), at n 300 with k 1 and 101 and at n 5000 with k 1, the CPU's ids at every cut, tie and length.
-    size_t& chunk = rocm_profile(g).topk_chunk;
+    size_t& chunk = gpu_profile(g).topk_chunk;
     const size_t kept = chunk;
     chunk = 0;
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     size_t split = ds4::check_selections(p);
-    const size_t whole = rocm_take_launches(g)["llmx_topk_rows"];
+    const size_t whole = gpu_take_launches(g)["llmx_topk_rows"];
     chunk = 128;
     split += ds4::check_selections(p);
-    const size_t parts = rocm_take_launches(g)["llmx_topk_rows"];
+    const size_t parts = gpu_take_launches(g)["llmx_topk_rows"];
     // The fit prices the chunks' candidates (scratch_sizes, slot 16): 3 rows of 101 picks over a context of 20000 at ratio 4 keep 39 chunks of picks a row, and a row of the vocabulary's 248320 scores at 16 picks 1940.
     const auto priced = [&](size_t items, size_t picks, size_t compression) {
         backend::PassWidths w;
@@ -11193,23 +11194,23 @@ void inkling2(Backend& g) {
     try {
         ink2::device_ops(g);
         ink2::device_state_ops(g);
-        rocm_take_launches(g);
+        gpu_take_launches(g);
         ink2::device_attention_terms(g);
-        const auto ran = rocm_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         // A 16384-position prompt takes the relative tile, and a last row after it the row kernel, each also in its head-group build at three query heads a kv head, as Inkling-2-Mini has.
         for (size_t group : {1, 3})
             for (bool decode : {false, true}) {
                 ink2::attention_rel_sink_long(&g, 128, decode, group);
                 const char* k = group == 3 ? decode ? "llmx_attention_rel_lanes_g3" : "llmx_attention_rel_tile_g3" : decode ? "llmx_attention_rel_sink" : "llmx_attention_rel_tile";
-                require(rocm_take_launches(g).count(k) == 1, std::string("attention_rel_sink at 16384 positions takes ") + k);
+                require(gpu_take_launches(g).count(k) == 1, std::string("attention_rel_sink at 16384 positions takes ") + k);
             }
         // Three query heads a kv head take rel_tile:0, and --kernels generic the one-head tile, with the same bits (plan_twins::rel_tiles).
         std::vector<float> tiles[2];
         for (const bool generic : {false, true}) {
             g.generic_kernels(generic);
-            rocm_take_launches(g);
+            gpu_take_launches(g);
             tiles[generic] = plan_twins::rel_tiles(g, 3);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             const char *k = generic ? "llmx_attention_rel_tile" : "llmx_attention_rel_tile_g3", *other = generic ? "llmx_attention_rel_tile_g3" : "llmx_attention_rel_tile";
             require(ran.count(k) && !ran.count(other), std::string("the relative tile at three query heads a kv head takes ") + k + (generic ? " under --kernels generic" : " by default"));
         }
@@ -11296,9 +11297,9 @@ void rel_lanes_order(Backend& g, size_t n) {
             };
             call(0, hist);
             g.sync();
-            rocm_take_launches(g), g.take_kernel_paths();
+            gpu_take_launches(g), g.take_kernel_paths();
             call(hist, 1);
-            const auto ran = rocm_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             require(g.take_kernel_paths().took.count("attention_lanes:0") == (relaxed ? 1u : 0u), "the plan's lanes row takes a decode row of " + std::to_string(n) + " keys under relaxed numerics alone");
             const std::string base = "llmx_attention_rel_lanes_g" + std::to_string(G), at = std::to_string(G) + " heads a kv head under " + (relaxed ? "relaxed" : "default") + " numerics";
             require(ran.count(relaxed ? base + "_wide" : base) == 1 && !ran.count(relaxed ? base : base + "_wide"), "a decode row of " + std::to_string(n) + " keys at " + at + " runs " + (relaxed ? base + "_wide" : base));
@@ -11314,9 +11315,9 @@ void rel_lanes_order(Backend& g, size_t n) {
 // The vision encoder's ops against the CPU (vision_checks.hpp), each kernel the core adds for it reached.
 void vision_ops(Backend& g) {
     q35::Pair p(g);
-    rocm_take_launches(g);
+    gpu_take_launches(g);
     const size_t values = vision::check_ops(p);
-    const std::map<std::string, size_t> ran = rocm_take_launches(g);
+    const std::map<std::string, size_t> ran = gpu_take_launches(g);
     for (const char* k : {"llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
         require(ran.count(k), std::string("the vision checks take ") + k);
     // The per-row body writes a block-major twin once a product has read one (twin_build), so either build counts.
@@ -11699,7 +11700,7 @@ void striped_sums() {
         std::vector<BackendPtr> d = rocm_devices(W);
         if (d.size() < W) continue;
         const std::vector<Backend*> group = raw(d, W);
-        DeviceProfile& profile = rocm_profile(*group[0]);
+        DeviceProfile& profile = gpu_profile(*group[0]);
         const DeviceProfile saved = profile;
         for (size_t width : {size_t(4096), size_t(5120)}) {
             std::unique_ptr<Collective> c = group[0]->join(group, most, width);
@@ -11760,14 +11761,14 @@ void striped_sums() {
                     partials();
                     require(!c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt}), what + "a striped sum below its crossover was taken");
                     std::fill(std::begin(profile.striped_norm_from), std::end(profile.striped_norm_from), 1u);
-                    for (Backend* g : group) (void)rocm_take_launches(*g), (void)g->take_kernel_paths();
+                    for (Backend* g : group) (void)gpu_take_launches(*g), (void)g->take_kernel_paths();
                     const bool taken = c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt});
                     require(taken, what + "a striped sum was refused");
                     if (!taken) continue;
                     // Each member's striped sum is one launch of the build its twin's class picks, under group_sum:0 in the record.
                     const std::string fast = dt == Dtype::int8 ? "llmx_group_sum_norm8" : "llmx_group_sum_norm16";
                     for (Backend* g : group) {
-                        const std::map<std::string, size_t> l = rocm_take_launches(*g);
+                        const std::map<std::string, size_t> l = gpu_take_launches(*g);
                         const backend::KernelPaths record = g->take_kernel_paths();
                         require(l.count(fast) && l.at(fast) == 1 && record.took.count("group_sum:0") && record.took.at("group_sum:0") == 1 && record.launches.count("group_sum:0 " + fast) &&
                                     record.launches.at("group_sum:0 " + fast) == 1,
@@ -11797,7 +11798,7 @@ void striped_sums() {
                         require(std::memcmp(read(*group[i], *x[i], n).data(), whole.data(), n * sizeof(float)) == 0, what + "a gather left a member's residual not the oracle's");
                     // --kernels generic refuses the striped sum, so the chain runs: the sum, then the held norm, with no row in the record and no launch of either build.
                     // Its residual and norm are the reference's bits whole, so they equal the striped arm's on each stripe, and a product of the norm gives the reference's bits.
-                    for (Backend* g : group) g->generic_kernels(true), (void)rocm_take_launches(*g), (void)g->take_kernel_paths();
+                    for (Backend* g : group) g->generic_kernels(true), (void)gpu_take_launches(*g), (void)g->take_kernel_paths();
                     for (size_t i = 0; i < W; ++i) group[i]->write(*x[i], 0, k.start.data(), n * sizeof(float)), group[i]->write(*y[i], 0, poison.data(), n * sizeof(float));
                     partials();
                     require(!c->sum_norm(xs, rows, width, EntryNorm{ws, ys, eps, runs, false, q8, dt}), what + "under --kernels generic a striped sum was taken");
@@ -11810,7 +11811,7 @@ void striped_sums() {
                         Backend& g = *group[i];
                         Buffer* o = buf(g, poison.data(), nout * rows * 4);
                         const std::vector<float> got = product(i, y[i], o), gx = read(g, *x[i], n), gy = read(g, *y[i], n);
-                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        const std::map<std::string, size_t> l = gpu_take_launches(g);
                         const backend::KernelPaths record = g.take_kernel_paths();
                         require(!l.count("llmx_group_sum_norm8") && !l.count("llmx_group_sum_norm16") && record.took.empty() && record.launches.empty(),
                                 what + "under --kernels generic the chain runs with no row and no llmx_group_sum_norm launch");
@@ -11849,7 +11850,7 @@ void striped_readers() {
         std::vector<BackendPtr> d = rocm_devices(W);
         if (d.size() < W) continue;
         const std::vector<Backend*> group = raw(d, W);
-        DeviceProfile& profile = rocm_profile(*group[0]);
+        DeviceProfile& profile = gpu_profile(*group[0]);
         const DeviceProfile saved = profile;
         std::unique_ptr<Collective> c = group[0]->join(group, most, width);
         const std::vector<uint8_t> m = q8_matrix(width, nout, 83);
@@ -11942,7 +11943,7 @@ void striped_rates(size_t W, size_t width) {
     std::vector<BackendPtr> d = rocm_devices(W);
     if (d.size() < W) return;
     const std::vector<Backend*> group = raw(d, W);
-    DeviceProfile& profile = rocm_profile(*group[0]);
+    DeviceProfile& profile = gpu_profile(*group[0]);
     const DeviceProfile saved = profile;
     std::fill(std::begin(profile.striped_norm_from), std::end(profile.striped_norm_from), 1u);
     const size_t most = 512, nout = 40;
@@ -12204,9 +12205,9 @@ int main(int argc, char** argv) {
         // `timing` runs only the checks of a backend timing its ops.
         if (argc > 1 && std::string(argv[1]) == "timing") {
             routed_checks().timed_first_launch(*rocm_backend(0, true), *g);
-            twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
-            twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
-            twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
+            twin_checks::kernel_times(*rocm_backend(0, true), *g, gpu_take_launches, require);
+            twin_checks::host_stall(*rocm_backend(0, true), gpu_profile, gpu_delay_launches, require);
+            twin_checks::gated_drop(*rocm_backend(0, true), *g, gpu_delay_launches, require);
             std::cout << (failures ? "backend-rocm timing: FAIL\n" : "backend-rocm timing: PASS\n");
             return failures ? 1 : 0;
         }
@@ -12250,7 +12251,7 @@ int main(int argc, char** argv) {
             sentinel_sums();
             {
                 std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
-                for (size_t W = 2; W <= d.size(); ++W) twin_checks::conv_sums(raw(d, W), rocm_take_launches, require);
+                for (size_t W = 2; W <= d.size(); ++W) twin_checks::conv_sums(raw(d, W), gpu_take_launches, require);
             }
             striped_sums();
             striped_readers();
@@ -12295,8 +12296,8 @@ int main(int argc, char** argv) {
         // `deepseek4` runs only DeepSeek-V4.1's ops against the CPU.
         if (argc > 1 && std::string(argv[1]) == "deepseek4") {
             deepseek4(*g);
-            ds4::sparse_tile_pair(*g, rocm_caps, rocm_take_launches, require);
-            ds4::router(*g, rocm_caps, rocm_take_launches, require);
+            ds4::sparse_tile_pair(*g, gpu_caps, gpu_take_launches, require);
+            ds4::router(*g, gpu_caps, gpu_take_launches, require);
             std::cout << (failures ? "backend-rocm deepseek4: FAIL\n" : "backend-rocm deepseek4: PASS\n");
             return failures ? 1 : 0;
         }
@@ -12387,17 +12388,17 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "tiles") {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
-            attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
-            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
+            attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+            attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
+            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
         }
         // `dspine` runs only a DSpine drafter's ops, windowed attention and the four of its block.
         if (argc > 1 && std::string(argv[1]) == "dspine") {
-            dspine_checks::window(*g, *c, rocm_take_launches, require);
-            dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
+            dspine_checks::window(*g, *c, gpu_take_launches, require);
+            dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);
             dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
             std::cout << (failures ? "backend-rocm dspine: FAIL\n" : "backend-rocm dspine: PASS\n");
             return failures ? 1 : 0;
@@ -12417,24 +12418,24 @@ int main(int argc, char** argv) {
             sparse_dense_mixed(*g);
             fused_norm_rope_kv_aux(*g);
             gated_sparse_attention_bits(*g);
-            attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
-            attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
+            attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+            attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
+            attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
             tile_twin(*g);
-            dspine_checks::window(*g, *c, rocm_take_launches, require);
-            dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
+            dspine_checks::window(*g, *c, gpu_take_launches, require);
+            dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);
             vec_bits(*g);
-            ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
-            ds4::sparse_phased(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
+            ds4::sparse_grouped(*g, gpu_caps, gpu_profile, gpu_take_launches, require);
+            ds4::sparse_phased(*g, gpu_caps, gpu_profile, gpu_take_launches, require);
             std::cout << (failures ? "backend-rocm attention: FAIL\n" : "backend-rocm attention: PASS\n");
             return failures ? 1 : 0;
         }
         // `twins` runs only the producers' twins and the kept twin's rules, the hyper-connection mix's one launch against its chain and the fused moe_step against the base's.
         if (argc > 1 && std::string(argv[1]) == "twins") {
             for (Dtype dt : {Dtype::f16, Dtype::int8}) {
-                twin_checks::producer_twins(*g, rocm_device(used[0]).caps, dt, rocm_take_launches, require);
-                attention_tiles::vec_twin(*g, dt, rocm_take_launches, require);
-                twin_checks::stream_twins(*g, dt, rocm_take_launches, require);
+                twin_checks::producer_twins(*g, rocm_device(used[0]).caps, dt, gpu_take_launches, require);
+                attention_tiles::vec_twin(*g, dt, gpu_take_launches, require);
+                twin_checks::stream_twins(*g, dt, gpu_take_launches, require);
             }
             hyper_mix_bits(*g);
             if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
@@ -12460,7 +12461,7 @@ int main(int argc, char** argv) {
         }
         // `delta` runs only the fused linear-attention step against the base's calls.
         if (argc > 1 && std::string(argv[1]) == "delta") {
-            twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
+            twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, gpu_take_launches, require);
             std::cout << (failures ? "backend-rocm delta: FAIL\n" : "backend-rocm delta: PASS\n");
             return failures ? 1 : 0;
         }
@@ -12514,7 +12515,7 @@ int main(int argc, char** argv) {
             prompt_crossover(*g);
             bits(*g).mxfp4_decode_bits(*g);
             nvfp4_scales(*g, *c);
-            twin_checks::fp8_grids(*g, *c, rocm_profile(*g), false, rocm_take_launches, require);
+            twin_checks::fp8_grids(*g, *c, gpu_profile(*g), false, gpu_take_launches, require);
             std::cout << (failures ? "backend-rocm types: FAIL\n" : "backend-rocm types: PASS\n");
             return failures ? 1 : 0;
         }
@@ -12565,19 +12566,19 @@ int main(int argc, char** argv) {
         prompt_crossover(*g);
         bits(*g).mxfp4_decode_bits(*g);
         nvfp4_scales(*g, *c);
-        twin_checks::fp8_grids(*g, *c, rocm_profile(*g), false, rocm_take_launches, require);
+        twin_checks::fp8_grids(*g, *c, gpu_profile(*g), false, gpu_take_launches, require);
         attention(*g, *c);
         classes(*g);
-        twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::f16, rocm_take_launches, require);
-        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::f16, rocm_take_launches, require);
-        attention_tiles::vec_twin(*g, Dtype::f16, rocm_take_launches, require);
+        twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::f16, gpu_take_launches, require);
+        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::f16, gpu_take_launches, require);
+        attention_tiles::vec_twin(*g, Dtype::f16, gpu_take_launches, require);
         held_twins(*g, Dtype::f16);
         held_twins(*g, Dtype::int8);
-        twin_checks::stream_twins(*g, Dtype::f16, rocm_take_launches, require);
-        twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::int8, rocm_take_launches, require);
-        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::int8, rocm_take_launches, require);
-        attention_tiles::vec_twin(*g, Dtype::int8, rocm_take_launches, require);
-        twin_checks::stream_twins(*g, Dtype::int8, rocm_take_launches, require);
+        twin_checks::stream_twins(*g, Dtype::f16, gpu_take_launches, require);
+        twin_checks::twin_products(*g, rocm_device(used[0]).caps, Dtype::int8, gpu_take_launches, require);
+        twin_checks::producer_twins(*g, rocm_device(used[0]).caps, Dtype::int8, gpu_take_launches, require);
+        attention_tiles::vec_twin(*g, Dtype::int8, gpu_take_launches, require);
+        twin_checks::stream_twins(*g, Dtype::int8, gpu_take_launches, require);
         hyper_mix_bits(*g);
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
         hc_step_bits(*g);
@@ -12596,7 +12597,7 @@ int main(int argc, char** argv) {
         expert_wave_twins(*g);
         expert_guess_ids(*g);
         moe_route_bf16(*g);
-        twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
+        twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, gpu_take_launches, require);
         moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
         walk_rows_bits(*g);
@@ -12621,21 +12622,21 @@ int main(int argc, char** argv) {
         attention_chunks(*g);
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);
-        attention_tiles::check(*g, rocm_take_launches, require, true, tile256_halves(*g));
-        attention_tiles::check_long(*g, rocm_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
-        attention_tiles::check_matrix(*g, rocm_take_launches, require, matrix_attention(*g));
+        attention_tiles::check(*g, gpu_take_launches, require, true, tile256_halves(*g));
+        attention_tiles::check_long(*g, gpu_take_launches, require, true, tile256_halves(*g)); attention_tiles::check_full(*g, gpu_take_launches, require);
+        attention_tiles::check_matrix(*g, gpu_take_launches, require, matrix_attention(*g));
         tile_twin(*g);
-        dspine_checks::window(*g, *c, rocm_take_launches, require);
-        dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
+        dspine_checks::window(*g, *c, gpu_take_launches, require);
+        dspine_checks::window_noncausal(*g, *c, gpu_take_launches, require);
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
         vec_bits(*g);
-        ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
-        ds4::sparse_phased(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
+        ds4::sparse_grouped(*g, gpu_caps, gpu_profile, gpu_take_launches, require);
+        ds4::sparse_phased(*g, gpu_caps, gpu_profile, gpu_take_launches, require);
         pass_args(*g);
         routed_checks().timed_first_launch(*rocm_backend(0, true), *g);
-        twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
-        twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
-        twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
+        twin_checks::kernel_times(*rocm_backend(0, true), *g, gpu_take_launches, require);
+        twin_checks::host_stall(*rocm_backend(0, true), gpu_profile, gpu_delay_launches, require);
+        twin_checks::gated_drop(*rocm_backend(0, true), *g, gpu_delay_launches, require);
         run_repeats(*g);
         gated_run_repeats(*g, 0, 6), gated_run_repeats(*g, 2000, 3), gated_run_repeats(*g, 2100, 2);
         records();
@@ -12660,8 +12661,8 @@ int main(int argc, char** argv) {
         rel_lanes_order(*g, 1023);
         rel_lanes_order(*g, 8200);
         deepseek4(*g);
-        ds4::sparse_tile_pair(*g, rocm_caps, rocm_take_launches, require);
-        ds4::router(*g, rocm_caps, rocm_take_launches, require);
+        ds4::sparse_tile_pair(*g, gpu_caps, gpu_take_launches, require);
+        ds4::router(*g, gpu_caps, gpu_take_launches, require);
         routed_checks().routing(*g, *c);
         routed_checks().routing_keys(*g, true);
         routed_checks().experts(*g, *c);

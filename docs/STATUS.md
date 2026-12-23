@@ -163,6 +163,23 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### The GPU core's test hooks written once for ROCm and CUDA (2026-12-23, branch refactor/gpu-test-hooks, issue 1370)
+
+- **Goal:** the tests read and set a ROCm and a CUDA backend through one set of hooks, not through a `rocm_` and a `cuda_` twin of each.
+- **Done:** `GpuTestHooks` in `src/backends/gpu/gpu_backend.hpp`, which `GpuBackend` implements, with the five functions that reach it from a `Backend`; the tests read the plan's rows and the kernels' names from `kernel_table.hpp`.
+  Sixteen vendor functions and as many lines of `known_findings.txt` go, five come.
+  At 07ec07ae4, the change on 1ebda1f42, the ROCm build passes CTest, `docs` and `dead-code` (job 20261223-212735-STRUCT36-464) and the CUDA build passes `cuda-driver` and `cuda-sass` (20261223-212736-STRUCT36-20228).
+  `backend-rocm` passes on one MI50 there, and the plan rows it names as not run are the ones it named before the change; with one card its checks at tensor width 2 do not run.
+  At d1eb73611, the change on 4c45f715e, `backend-cuda` on two RTX 3090 gives the 137375 passed and 1386 failed checks of its base, the same lines (2026-12-24); 1386 is the count of issue 1996.
+- **Measured (2026-12-23):** Qwen3-0.6B Q8_0 at f16 on one MI50 over ROCm, a text of 251 prompt tokens and a 256 token reply, 15 rounds with the order rotated, other work on the machine, equal text in every run; median tok/s of 1ebda1f42, 07ec07ae4 and a layout control:
+
+  | | base | change | control |
+  |---|---:|---:|---:|
+  | prompt | 9476 | 9478 | 9475 |
+  | reply | 459.6 | 459.3 | 460.2 |
+- **Left:** the builds and tests on the head that lands, `backend-rocm` on two cards among them, and the hosted run.
+- **Gotchas:** a branch that adds a use of an old name merges without a conflict and then does not compile; renaming `rocm_` or `cuda_` to `gpu_` in that use repairs it.
+
 ### Expert places while replies run (2026-12-24, branch spark15/overlay on offload part 1, issue 1214)
 
 - **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.

@@ -617,7 +617,7 @@ void wide_crossover(Backend& device, const std::string& name) {
                 const auto ran = launches(device, name);
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
                 if (witness && gpu_core_hooks::on(name)) {
-                    const bool wide = g >= gpu_core_hooks::profile(device, name).select_wide_from;
+                    const bool wide = g >= gpu_core_hooks::profile(device).select_wide_from;
                     require(ran.count("llmx_kv_index_select_wide") == size_t(wide) && ran.count("llmx_kv_index_select") == size_t(!wide),
                             at + " ran " + (wide ? "without" : "with") + " the wide selection on " + name);
                 }
@@ -653,7 +653,7 @@ void wide_crossover(Backend& device, const std::string& name) {
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
     size_t saved_coop = std::numeric_limits<size_t>::max();
     if (gpu_core_hooks::on(name)) {
-        auto& prof = gpu_core_hooks::profile(device, name);
+        auto& prof = gpu_core_hooks::profile(device);
         saved_coop = prof.select_coop_from;
         prof.select_coop_from = std::numeric_limits<size_t>::max();
     }
@@ -661,7 +661,7 @@ void wide_crossover(Backend& device, const std::string& name) {
     const auto natural = cases(true);
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
     if (gpu_core_hooks::on(name)) {
-        auto& prof = gpu_core_hooks::profile(device, name);
+        auto& prof = gpu_core_hooks::profile(device);
         size_t& from = prof.select_wide_from;
         // The shared selection's row is live where the profile runs it (kCoopSelect), which the plan reads again when its rows are resolved.
         const auto coop_from = [&](size_t v) { prof.select_coop_from = v, device.generic_kernels(false); };
@@ -779,7 +779,7 @@ void selection_rates(Backend& device, const std::string& name) {
     std::vector<std::pair<const char*, size_t>> forms{{"profile's", 0}};
     size_t* from = nullptr;
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
-    if (gpu_core_hooks::on(name)) from = &gpu_core_hooks::profile(device, name).select_wide_from;
+    if (gpu_core_hooks::on(name)) from = &gpu_core_hooks::profile(device).select_wide_from;
 #endif
     const size_t kept = from ? *from : 0;
     if (from) forms = {{"normal", std::numeric_limits<size_t>::max()}, {"wide", 0}};

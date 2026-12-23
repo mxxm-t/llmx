@@ -2,6 +2,7 @@
 // Its modes `types`, `qwen35`, `moe`, `deepseek4`, `runs`, `groups`, `bench` and `sums` run one part each (docs/TESTS.md); it exits 77 where there is no driver or device.
 #include "attention_tiles.hpp"
 #include "dspine_checks.hpp"
+#include "backends/gpu/kernel_table.hpp"
 #include "backends/cuda/cuda_backend.hpp"
 #include "backends/cuda/cuda_device.hpp"
 #include "backends/devices.hpp"
@@ -88,11 +89,11 @@ void basics(const CudaDevice& d, Backend& g, Backend& cpu) {
             b.matmul({quant::GGML_TYPE_F32, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, s.rows, {}, Dtype::f32);
             b.read(*yb, 0, y.data(), y.size() * sizeof(float));
         };
-        (void)cuda_take_launches(g);
+        (void)gpu_take_launches(g);
         run(cpu, want);
         run(g, got);
         std::string kernels;
-        for (const auto& [name, count] : cuda_take_launches(g)) kernels += " " + name + "x" + std::to_string(count);
+        for (const auto& [name, count] : gpu_take_launches(g)) kernels += " " + name + "x" + std::to_string(count);
         double worst = 0.0;
         for (size_t r = 0; r < s.rows; ++r)
             for (size_t o = 0; o < s.nout; ++o) {
@@ -209,10 +210,10 @@ void imma_tile(Backend& g, const backend::DeviceCaps& caps) {
             BufferPtr wb = g.alloc(w.size(), Memory::device), xb = g.alloc(x.size() * sizeof(float), Memory::device), yb = g.alloc(s.nout * s.rows * sizeof(float), Memory::device);
             g.write(*wb, 0, w.data(), w.size());
             g.write(*xb, 0, x.data(), x.size() * sizeof(float));
-            (void)cuda_take_launches(g);
+            (void)gpu_take_launches(g);
             g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, s.rows, {}, Dtype::int8);
             const std::vector<float> y = twin_checks::read(g, *yb, s.nout * s.rows);
-            const auto ran = cuda_take_launches(g);
+            const auto ran = gpu_take_launches(g);
             std::string kernels;
             for (const auto& [name, count] : ran) kernels += " " + name;
             const bool tile = ran.count("llmx_" + tname + "_tile8") || ran.count("llmx_" + tname + "_tile8_tall") || ran.count("llmx_" + tname + "_tile8_square"), split = ran.count("llmx_tile_reduce") > 0;
@@ -304,7 +305,7 @@ void bench(Backend& g) {
                     const auto run = [&] { g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, sh.nin, sh.nout, rows, {}, dt); };
                     run();
                     g.sync();
-                    (void)cuda_take_launches(g);
+                    (void)gpu_take_launches(g);
                     std::vector<double> us;
                     for (int rep = 0; rep < 7; ++rep) {
                         const int n = rows >= 64 ? 5 : 50;
@@ -315,7 +316,7 @@ void bench(Backend& g) {
                     }
                     std::sort(us.begin(), us.end());
                     std::string kernels;
-                    for (const auto& [name, count] : cuda_take_launches(g)) kernels += " " + name;
+                    for (const auto& [name, count] : gpu_take_launches(g)) kernels += " " + name;
                     const double ops = 2.0 * double(sh.nin) * double(sh.nout) * double(rows);
                     std::printf("BENCH %s %s %s rows %zu: %.1f us, %.2f GB/s weights, %.2f TOPS,%s\n", quant::storage_type(type)->name, sh.model, dt == Dtype::int8 ? "int8" : "f16", rows, us[3],
                                 double(w.size()) / us[3] * 1e-3, ops / us[3] * 1e-6, kernels.c_str());
@@ -326,23 +327,23 @@ void bench(Backend& g) {
 // The weight types ROCm runs (docs/CUDA.md, steps 3, 4 and 8) through the checks backend-rocm shares (twin_checks.hpp, row_classes.hpp): exact rows, twin products against the CPU, row-class identity.
 void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     const std::vector<uint32_t> quants = {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4};
-    guarded("exact_rows", [&] { twin_checks::exact_rows(g, cuda_profile(g), d.caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ3_S, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0}, cuda_take_launches, require); });
-    guarded("plan twins", [&] { plan_twins::check(g, {cuda_row_at, cuda_kernel_name, cuda_take_launches, d.caps, cuda_profile(g)}, require); });
-    guarded("nvfp4_scales", [&] { twin_checks::nvfp4_scales(g, cpu, cuda_take_launches, require); });
-    guarded("fp8_grids", [&] { twin_checks::fp8_grids(g, cpu, cuda_profile(g), true, cuda_take_launches, require); });
-    guarded("twin_products", [&] { twin_checks::twin_products(g, d.caps, Dtype::f16, cuda_take_launches, require); });
-    guarded("twin_products int8", [&] { twin_checks::twin_products(g, d.caps, Dtype::int8, cuda_take_launches, require); });
+    guarded("exact_rows", [&] { twin_checks::exact_rows(g, gpu_profile(g), d.caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ3_S, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0}, gpu_take_launches, require); });
+    guarded("plan twins", [&] { plan_twins::check(g, {row_at, kernel_name, gpu_take_launches, d.caps, gpu_profile(g)}, require); });
+    guarded("nvfp4_scales", [&] { twin_checks::nvfp4_scales(g, cpu, gpu_take_launches, require); });
+    guarded("fp8_grids", [&] { twin_checks::fp8_grids(g, cpu, gpu_profile(g), true, gpu_take_launches, require); });
+    guarded("twin_products", [&] { twin_checks::twin_products(g, d.caps, Dtype::f16, gpu_take_launches, require); });
+    guarded("twin_products int8", [&] { twin_checks::twin_products(g, d.caps, Dtype::int8, gpu_take_launches, require); });
     for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
         const std::string form = dt == Dtype::int8 ? " int8" : "";
-        guarded("producer_twins" + form, [&] { twin_checks::producer_twins(g, d.caps, dt, cuda_take_launches, require); });
-        guarded("vec_twin" + form, [&] { attention_tiles::vec_twin(g, dt, cuda_take_launches, require); });
-        guarded("stream_twins" + form, [&] { twin_checks::stream_twins(g, dt, cuda_take_launches, require); });
+        guarded("producer_twins" + form, [&] { twin_checks::producer_twins(g, d.caps, dt, gpu_take_launches, require); });
+        guarded("vec_twin" + form, [&] { attention_tiles::vec_twin(g, dt, gpu_take_launches, require); });
+        guarded("stream_twins" + form, [&] { twin_checks::stream_twins(g, dt, gpu_take_launches, require); });
     }
     guarded("imma_tile", [&] { imma_tile(g, d.caps); });
     // An explicit bf16 is carried on the BF16 tile and F32 rows, so it is emulated and never in the auto list (docs/PRECISION.md, section 2).
     require(g.native_dtypes() == std::vector<Dtype>{Dtype::f16, Dtype::f32, Dtype::int8} && g.emulates_dtype(Dtype::bf16) && !g.emulates_dtype(Dtype::f16), "CUDA lists f16, f32 and int8 and emulates bf16");
     require(g.dtype_path(Dtype::bf16) == "bf16 (BF16 tile inputs, decode columns), f32 (other products, routers)", "CUDA's bf16 catalog names the BF16 tile and its F32 products: " + g.dtype_path(Dtype::bf16));
-    twin_checks::Bits bits{d.caps, cuda_profile, cuda_take_launches, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
+    twin_checks::Bits bits{d.caps, gpu_profile, gpu_take_launches, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
     const int before = failures;
     guarded("half_tile", [&] { bits.half_tile(g, true); });
     guarded("q8_decode_bits", [&] { bits.q8_decode_bits(g); });
@@ -365,7 +366,7 @@ void types(const CudaDevice& d, Backend& g, Backend& cpu) {
                                          quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ3_S, quant::GGML_TYPE_IQ2_S,
                                          quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M,
                                          quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
-                                {Dtype::f16, Dtype::int8}, d.caps.subgroup_size, cuda_take_launches, tall, require);
+                                {Dtype::f16, Dtype::int8}, d.caps.subgroup_size, gpu_take_launches, tall, require);
     });
     guarded("row classes", [&] { require(row_classes::check(g, quants, twin_checks::typed_matrix, {Dtype::f32, Dtype::f16, Dtype::int8}, false) > 0, "every pair of extents of one class gives the same bits"); });
 }
@@ -376,14 +377,14 @@ void qwen35(const CudaDevice& d, Backend& g) {
     guarded("qwen35 ops", [&] {
         q35::Pair p(g);
         size_t runs = 0;
-        (void)cuda_take_launches(g);
+        (void)gpu_take_launches(g);
         size_t values = q35::check_ops(p, runs);
-        const auto ran = cuda_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         require(ran.count("llmx_gated_delta_rule") && ran.count("llmx_gated_delta_rule_short"), "the qwen35 checks run both delta rule builds");
         values += q35::check_drafter_ops(p, d.profile.argmax_slice, twin_checks::typed_matrix);
         require(values > 0, "qwen35 ops: " + std::to_string(values) + " values against the CPU, " + std::to_string(runs) + " device runs bit for bit across views, orders and passes");
     });
-    guarded("delta_step", [&] { twin_checks::delta_step_bits(g, d.caps, cuda_take_launches, require); });
+    guarded("delta_step", [&] { twin_checks::delta_step_bits(g, d.caps, gpu_take_launches, require); });
 }
 
 // The nemochonk layers' ops by the checks backend-rocm shares (nemochonk_checks.hpp), each build they add proven to run.
@@ -391,11 +392,11 @@ void nemochonk(Backend& g) {
     guarded("nemochonk ops", [&] {
         q35::Pair p(g);
         size_t runs = 0;
-        (void)cuda_take_launches(g);
+        (void)gpu_take_launches(g);
         size_t values = nchk::check_ops(p, runs, true);
-        const auto ran = cuda_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         for (const char* k : {"llmx_gated_delta_product", "llmx_gated_delta_product_short", "llmx_gated_rms_norm_first", "llmx_clamped_relu_sq", "llmx_route_biased_logit"}) require(ran.count(k), std::string("the nemochonk checks run ") + k);
-        const auto take = [&] { return cuda_take_launches(g); };
+        const auto take = [&] { return gpu_take_launches(g); };
         values += nchk::check_clamped_relu_sq_twin(p, take) + nchk::check_bf16_group6(p, take);
         require(values > 0 && runs > 0, "nemochonk ops: " + std::to_string(values) + " values against the CPU");
     });
@@ -405,9 +406,9 @@ void nemochonk(Backend& g) {
 void vision_ops(Backend& g) {
     guarded("vision ops", [&] {
         q35::Pair p(g);
-        (void)cuda_take_launches(g);
+        (void)gpu_take_launches(g);
         const size_t values = vision::check_ops(p);
-        const auto ran = cuda_take_launches(g);
+        const auto ran = gpu_take_launches(g);
         for (const char* k : {"llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_mix_rows", "llmx_norm_rope_streams", "llmx_attention_chunk"})
             require(ran.count(k), std::string("the vision checks take ") + k);
         // The per-row body writes a block-major twin once a product has read one (twin_build), so either build counts.
@@ -420,27 +421,27 @@ void vision_ops(Backend& g) {
 void deepseek4(Backend& g) {
     guarded("deepseek4 ops", [&] {
         q35::Pair p(g);
-        (void)cuda_take_launches(g);
+        (void)gpu_take_launches(g);
         const size_t values = ds4::check_ops(p, {"hc_collapse_norm", "hc_expand", "indexer_scores", "rope_forms", "mix_rows"});
         require(values > 0, "deepseek4 ops: " + std::to_string(values) + " values against the CPU");
         // Every CUDA target builds the 8-bit dot, so the FP4 keys 128 wide reach the integer index tile.
-        require(cuda_take_launches(g).count("llmx_indexer_scores_int") == 1, "deepseek4's index checks take llmx_indexer_scores_int");
+        require(gpu_take_launches(g).count("llmx_indexer_scores_int") == 1, "deepseek4's index checks take llmx_indexer_scores_int");
     });
     guarded("deepseek4 sparse attention with SinkTerms", [&] {
         q35::Pair p(g);
         require(ds4::check_sparse_shapes(p, {}, true) > 0, "deepseek4 sparse attention with SinkTerms against the CPU");
     });
-    guarded("sparse_tile_pair", [&] { ds4::sparse_tile_pair(g, cuda_caps, cuda_take_launches, require); });
-    guarded("sparse_grouped", [&] { ds4::sparse_grouped(g, cuda_caps, cuda_profile, cuda_take_launches, require); });
-    guarded("sparse_phased", [&] { ds4::sparse_phased(g, cuda_caps, cuda_profile, cuda_take_launches, require); });
-    guarded("router", [&] { ds4::router(g, cuda_caps, cuda_take_launches, require); });
+    guarded("sparse_tile_pair", [&] { ds4::sparse_tile_pair(g, gpu_caps, gpu_take_launches, require); });
+    guarded("sparse_grouped", [&] { ds4::sparse_grouped(g, gpu_caps, gpu_profile, gpu_take_launches, require); });
+    guarded("sparse_phased", [&] { ds4::sparse_phased(g, gpu_caps, gpu_profile, gpu_take_launches, require); });
+    guarded("router", [&] { ds4::router(g, gpu_caps, gpu_take_launches, require); });
 }
 
 // The routed experts' ops (docs/CUDA.md, step 8) by the checks backend-rocm shares (moe_checks.hpp): routing against the CPU and every routed build's entries their expert's one-column product bit for bit.
 // A routed build's lanes sum in branches that other lanes of the warp skip, so these are also the checks a full-warp exchange there fails or hangs.
 void moe(const CudaDevice& d, Backend& g, Backend& cpu) {
     const int before = failures;
-    moe_checks::Moe m{d.caps.subgroup_size, cuda_take_launches, cuda_route_only, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
+    moe_checks::Moe m{d.caps.subgroup_size, gpu_take_launches, gpu_route_only, [](bool ok, const std::string& what) { if (!ok) require(false, what); }};
     guarded("routing", [&] { m.routing(g, cpu); });
     guarded("routing_keys", [&] { m.routing_keys(g, false); });
     guarded("experts", [&] { m.experts(g, cpu); });
@@ -742,7 +743,7 @@ void groups() {
             oracle_sums(ordered, *c, 97, {1, 64}, seed, "in the member order, " + at);
         });
         seed += 100;
-        guarded("sums in ring convolutions " + at, [&] { twin_checks::conv_sums(group, cuda_take_launches, require); });
+        guarded("sums in ring convolutions " + at, [&] { twin_checks::conv_sums(group, gpu_take_launches, require); });
         guarded("sentinel sums " + at, [&] { sentinel_sums(W, peer); });
     }
     guarded("handoffs", [&] { handoffs(d); });
@@ -1055,7 +1056,7 @@ int main(int argc, char** argv) {
     require(d.caps.subgroup_size == 32, "the warp is 32 lanes");
     require(std::stoi(d.arch.substr(3)) >= 70, "the device is sm_70 or newer: " + d.arch);
     require(d.caps.shared_bytes >= 48u << 10 && d.caps.compute_units > 0 && d.total_memory > 0, "the device reports its shared memory, units and memory");
-    std::printf("kernel plan: %zu calls at its fast paths' edges\n", twin_checks::plan_edges(cuda_row_of, cuda_row_at, require));
+    std::printf("kernel plan: %zu calls at its fast paths' edges\n", twin_checks::plan_edges(row_of, row_at, require));
 
     BackendPtr g = make_backend("cuda:0");
     BackendPtr cpu = make_backend("cpu");
@@ -1122,17 +1123,17 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (mode == "timing") {
-        guarded("kernel_times", [&] { twin_checks::kernel_times(*make_backend("cuda:0", true), *g, cuda_take_launches, require); });
-        guarded("host_stall", [&] { twin_checks::host_stall(*make_backend("cuda:0", true), cuda_profile, cuda_delay_launches, require); });
-        guarded("gated_drop", [&] { twin_checks::gated_drop(*make_backend("cuda:0", true), *g, cuda_delay_launches, require); });
+        guarded("kernel_times", [&] { twin_checks::kernel_times(*make_backend("cuda:0", true), *g, gpu_take_launches, require); });
+        guarded("host_stall", [&] { twin_checks::host_stall(*make_backend("cuda:0", true), gpu_profile, gpu_delay_launches, require); });
+        guarded("gated_drop", [&] { twin_checks::gated_drop(*make_backend("cuda:0", true), *g, gpu_delay_launches, require); });
         std::printf("backend-cuda timing: %s\n", failures ? "FAIL" : "PASS");
         return failures ? 1 : 0;
     }
     if (!only_types) {
         basics(d, *g, *cpu);
-        guarded("kernel_times", [&] { twin_checks::kernel_times(*make_backend("cuda:0", true), *g, cuda_take_launches, require); });
-        guarded("host_stall", [&] { twin_checks::host_stall(*make_backend("cuda:0", true), cuda_profile, cuda_delay_launches, require); });
-        guarded("gated_drop", [&] { twin_checks::gated_drop(*make_backend("cuda:0", true), *g, cuda_delay_launches, require); });
+        guarded("kernel_times", [&] { twin_checks::kernel_times(*make_backend("cuda:0", true), *g, gpu_take_launches, require); });
+        guarded("host_stall", [&] { twin_checks::host_stall(*make_backend("cuda:0", true), gpu_profile, gpu_delay_launches, require); });
+        guarded("gated_drop", [&] { twin_checks::gated_drop(*make_backend("cuda:0", true), *g, gpu_delay_launches, require); });
         guarded("runs", [&] { runs(*g); });
     }
     types(d, *g, *cpu);
@@ -1140,7 +1141,7 @@ int main(int argc, char** argv) {
     if (!only_types) nemochonk(*g);
     if (!only_types) moe(d, *g, *cpu);
     if (!only_types) deepseek4(*g);
-    if (!only_types) guarded("attention tiles", [&] { attention_tiles::check(*g, cuda_take_launches, require, false); attention_tiles::check_long(*g, cuda_take_launches, require, false); attention_tiles::check_full(*g, cuda_take_launches, require); attention_tiles::gated_layer_bits(*g, Dtype::f16, cuda_take_launches, require); dspine_checks::window(*g, *cpu, cuda_take_launches, require); dspine_checks::window_noncausal(*g, *cpu, cuda_take_launches, require); });
+    if (!only_types) guarded("attention tiles", [&] { attention_tiles::check(*g, gpu_take_launches, require, false); attention_tiles::check_long(*g, gpu_take_launches, require, false); attention_tiles::check_full(*g, gpu_take_launches, require); attention_tiles::gated_layer_bits(*g, Dtype::f16, gpu_take_launches, require); dspine_checks::window(*g, *cpu, gpu_take_launches, require); dspine_checks::window_noncausal(*g, *cpu, gpu_take_launches, require); });
     if (!only_types) guarded("dspine ops", [&] { dspine_checks::ops(*g, *cpu, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *cpu, require, 0, 1); });
     if (!only_types) vision_ops(*g);
     if (!only_types) groups();

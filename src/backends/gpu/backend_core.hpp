@@ -923,7 +923,7 @@ private:
 };
 
 template <class Api>
-class GpuBackend final : public Backend {
+class GpuBackend final : public Backend, public GpuTestHooks {
     friend typename Api::KernelSet;
 
 public:
@@ -5210,8 +5210,8 @@ public:
         run_batch(wide_batch, Mode::wide);
     }
 
-    DeviceProfile& profile() { return dev_.profile; }
-    DeviceCaps& caps() { return dev_.caps; }
+    DeviceProfile& profile() override { return dev_.profile; }
+    DeviceCaps& caps() override { return dev_.caps; }
     // The shared gated row's scratch for `heads` q heads as the last call left it: its address, 0 before any, its slots' address and its parts a kv head.
     std::array<size_t, 3> gated_shared_scratch(size_t heads) {
         const size_t base = parts_ ? (size_t)as_gpu<Api>(*parts_).data() : 0;
@@ -5994,7 +5994,7 @@ public:
         unsigned* const xchg = (unsigned*)as_gpu<Api>(*p.exchange).device_ptr();
         launch_pull(xchg, xchg + ExpertRing::kAlign, ExpertRing::kHalf, u32((longest + ExpertRing::kChunk - 1) / ExpertRing::kChunk), st, p.seq, (const unsigned*)as_gpu<Api>(*p.pulls).data());
     }
-    std::map<std::string, size_t> take_launches() {
+    std::map<std::string, size_t> take_launches() override {
         std::map<std::string, size_t> m;
         for (size_t k = 0; k < kKernels; ++k)
             if (launched_[k]) m[kKernelRows[k].name] = launched_[k];
@@ -6036,9 +6036,9 @@ public:
         run_launches_ = run_builds_ = 0;
         return r;
     }
-    void route_only(std::string build) { route_only_ = std::move(build); }
+    void route_only(std::string build) override { route_only_ = std::move(build); }
     // A timing backend sleeps this long between a timed op's start event and its launch: the tests' host that falls behind its device.
-    void delay_launches(std::chrono::microseconds delay) { delay_ = delay; }
+    void delay_launches(std::chrono::microseconds delay) override { delay_ = delay; }
     // Points each module's grid guard at fault_[1] with no deadline, before any kernel runs, so arm later changes only the timeout (kernels/port.h, GridGuard).
     // The modules of assembly have no grid barrier, and a module none of whose waits reads the guard has dropped it.
     void grid_guards() {
@@ -8671,9 +8671,9 @@ private:
     BufferPtr gate_;   // a timing backend's gate word in host memory, which each flush's stream waits on until the host sets it to gated_
     uint64_t gated_ = 0;
     std::vector<typename Api::Event> timed_events_;   // their start and end events, two an op
-    size_t launched_[kKernels] = {};   // launches of each kernel since rocm_take_launches last read them
+    size_t launched_[kKernels] = {};   // launches of each kernel since gpu_take_launches last read them
     unsigned grids_[kKernels] = {};    // the widest grid of each kernel that launch() issued since rocm_take_grids last read them
-    std::string route_only_;   // rocm_route_only's filter of the routed tile builds, empty for all of them
+    std::string route_only_;   // gpu_route_only's filter of the routed tile builds, empty for all of them
     std::chrono::microseconds delay_{0};   // delay_launches' sleep before each timed launch
     // A call of copies beside the streams (Copies) whose copies had not all ended at the last look: its word, value and buffer where it has one, held since its owner may let it go once the word is there, and what its copies touch.
     struct Landing {

@@ -1164,7 +1164,7 @@ void edit_tail_of_message(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     first.insert(first.end(), first_q.begin(), first_q.end());
     second.insert(second.end(), second_q.begin(), second_q.end());
     const std::string what = "a long message whose question changes";
-    auto model = make(2048, 0);
+    auto model = make(2048, 2048);
     Reply reply;
     size_t reused = 0;
     server::Scheduler::Stats stats;
@@ -1173,6 +1173,9 @@ void edit_tail_of_message(const Make& make, const bpe::Tokenizer& tok, uint32_t 
         std::thread runner([&] { sched.run(); });
         try {
             drain(*sched.submit(first, params_of(Req{first, 32}), first.size(), 0));
+            // The prompt keeps two states, its tail boundary and its checkpoint, in the one pass its rows fit in.
+            const uint64_t passes = sched.stats().prompt_passes;
+            require(passes == 1, what + ": the first prompt was read in " + std::to_string(passes) + " passes, against 1");
             const auto e = sched.submit(second, params_of(Req{second, 32}), second.size(), 0);
             reply = drain(*e);
             reused = e->reused();
@@ -1191,6 +1194,41 @@ void edit_tail_of_message(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     require(stats.boundary_hits == 1, what + ": " + std::to_string(stats.boundary_hits) + " requests forked a boundary, against 1");
     auto fresh = make(2048, 0);
     same(serve(*fresh, tok, 3, {{Req{second, 32}}})[0], reply, what + ", the second question");
+}
+
+// A message that starts past what the next turn keeps of its prompt: the boundary at its start lies past the prompt's checkpoint, both within one slice, and an edit of the message continues from the state at its start.
+void message_past_stable(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::vector<uint32_t> before = prompt_of(14, 600, vocab), message = prompt_of(15, 100, vocab), other = prompt_of(16, 50, vocab);
+    std::vector<uint32_t> first = before, edit = before;
+    first.insert(first.end(), message.begin(), message.end());
+    edit.insert(edit.end(), other.begin(), other.end());
+    const std::string what = "a message past its prompt's checkpoint";
+    auto model = make(2048, 0);
+    Reply reply;
+    size_t reused = 0;
+    server::Scheduler::Stats stats;
+    {
+        server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30);
+        std::thread runner([&] { sched.run(); });
+        try {
+            drain(*sched.submit(first, params_of(Req{first, 32}), 300, before.size()));
+            const auto e = sched.submit(edit, params_of(Req{edit, 32}), 300, before.size());
+            reply = drain(*e);
+            reused = e->reused();
+            stats = sched.stats();
+            ledger(stats, *model, what);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    const size_t want = before.size() / kBlock * kBlock;
+    require(reused == want, what + ": the edit reused " + std::to_string(reused) + " tokens, against " + std::to_string(want));
+    auto fresh = make(2048, 0);
+    same(serve(*fresh, tok, 3, {{Req{edit, 32}}})[0], reply, what + ", the edit");
 }
 
 // A tail boundary goes first until a request forks it: another conversation's message boundary takes the follow-up's own tail, not the boundary it forked.
@@ -7163,6 +7201,7 @@ int main(int argc, char** argv) {
             for (const bool reads : {true, false}) boundary_faults(mixed, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, reads);
             edit_after_regenerate(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             edit_tail_of_message(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
+            message_past_stable(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             tail_boundary_goes_first(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab);
             for (size_t devices = 1; devices <= 2; ++devices) disk_demotion(on(weights, [devices] { return cpus(devices); }), tok, vocab, devices);
             disk_superseded(one, tok, vocab);

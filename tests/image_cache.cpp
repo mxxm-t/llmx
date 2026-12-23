@@ -432,6 +432,7 @@ struct Encodes {
     std::chrono::milliseconds pause{0};
     std::mutex m;
     std::vector<size_t> at;  // the passes retired as each piece began
+    std::function<void(size_t)> on_step;   // called as piece k, counted from 1, begins, on the scheduler's thread; set before the submit
 };
 server::Scheduler::Images stepped(const Req& r, size_t steps, const std::shared_ptr<Encodes>& seen) {
     server::Scheduler::Images images;
@@ -450,7 +451,8 @@ server::Scheduler::Images stepped(const Req& r, size_t steps, const std::shared_
         life->seen = seen;
         auto left = std::make_shared<std::atomic<size_t>>(steps);
         return server::ImageSteps{[seen, life, left] {
-                                      ++seen->steps;
+                                      const size_t k = ++seen->steps;
+                                      if (seen->on_step) seen->on_step(k);
                                       {
                                           std::lock_guard<std::mutex> lk(seen->m);
                                           seen->at.push_back(seen->passes.load());
@@ -594,6 +596,59 @@ void pieces(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
     }
     sched.stop();
     runner.join();
+}
+
+// A prompt that keeps two states beside another request's image: read in one pass while that image encodes and also as its rows come due, and cut at its states only in a pass that holds the image's rows (Scheduler::form).
+void states_beside_image(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
+    const Make make = on(weights, [] { return cpus(1); }, 3, 3);
+    Req text;
+    text.prompt = prompt_of(50, 700, kVocab);
+    text.cap = 8;
+    Req lead;
+    lead.prompt = prompt_of(60, 700, kVocab);
+    lead.cap = 1;
+    struct Case {
+        size_t step, after;   // the piece of four at which the text arrives, and the ids after the image, by which the shorter of the two prompts goes first
+        bool led;             // another text arrives at that piece and this one once the first is read, when the image is encoded and its rows are due
+        bool shared;          // the text's first rows run beside the image's
+        const char* what;
+    };
+    for (const Case& c : {Case{2, 900, false, false, "a prompt during an image's encode"}, Case{4, 900, true, false, "a prompt ahead of an image's rows"}, Case{4, 40, false, true, "a prompt beside an image's rows"}}) {
+        const Req img = with_image(3, 8, 3, 3, c.after, 11, 8);
+        std::vector<Reply> alone;
+        for (const Req& r : {text, img}) {
+            auto model = make(2048, 1024);
+            alone.push_back(serve(*model, tok, 3, {{r}})[0]);
+        }
+        auto model = make(2048, 1024);
+        server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30);
+        auto seen = std::make_shared<Encodes>();
+        std::shared_ptr<server::Request> t, first;
+        size_t passes = 0;
+        bool shared = false;
+        seen->on_step = [&](size_t k) {
+            if (k == c.step) (c.led ? first : t) = sched.submit((c.led ? lead : text).prompt, params_of(c.led ? lead : text), 600, 300);
+        };
+        sched.on_retire = [&](const server::Scheduler::Retired& done) {
+            if (first && !t) t = sched.submit(text.prompt, params_of(text), 600, 300);
+            for (size_t e = 0; e < done.requests.size(); ++e)
+                if (t && done.requests[e] == t.get() && done.from[e] < text.prompt.size()) ++passes, shared = shared || done.requests.size() > 1;
+        };
+        const auto i = sched.submit(img.prompt, params_of(img), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, stepped(img, 4, seen));
+        std::thread runner([&] { sched.run(); });
+        try {
+            same(alone[1], drain(*i), std::string(c.what) + ", the image's reply");
+            require(t != nullptr, std::string(c.what) + ": the text never arrived");
+            same(alone[0], drain(*t), std::string(c.what) + ", the text's reply");
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        require(shared == c.shared && (passes == 1) == !c.shared, std::string(c.what) + ": read in " + std::to_string(passes) + " passes, " + (shared ? "" : "not ") + "beside the image's request");
+    }
 }
 
 // A reply beside another request's image encode: on two devices whose second stage records on its own thread, the encode's pieces take no hold that stops the stages.
@@ -1063,6 +1118,7 @@ int main() {
         const gguf::GGUFModel weights = image_hybrid();
         const bpe::Tokenizer tok(weights);
         pieces(weights, tok);
+        states_beside_image(weights, tok);
         no_hold(weights, tok);
         job_gives_way(weights, tok);
         encode_live(weights, tok);

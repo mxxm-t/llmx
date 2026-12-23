@@ -1229,6 +1229,25 @@ void paced_cut(infer::Model& model, BesideCpu& first, BesideCpu& second, size_t 
     }
 }
 
+// The fork file at another context length, with the image marker as the vocabulary's last id and every layer's exp_probs_b_vl, 4 on every other expert, so an image row routes unlike a text row; removed with the object.
+struct VisionFile {
+    std::string path = (std::filesystem::temp_directory_path() / ("llmx-deepseek4-follow-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf")).string();
+    explicit VisionFile(const std::string& fork, uint32_t context = 512) {
+        gguf::GGUFModel file = gguf::read_gguf(fork);
+        gguf::map_payload(file);
+        put(file, P + "context_length", scalar(gguf::V_UINT32, context));
+        for (auto& kv : file.kv)
+            if (kv.first == "tokenizer.ggml.tokens") kv.second.arr.back().s = "<\xef\xbd\x9c" "deepseek_image\xef\xbd\x9c>";
+        const size_t own = file.tensors.size();
+        std::vector<float> bias((size_t)golden["n_routed_experts"]);
+        for (size_t e = 0; e < bias.size(); e += 2) bias[e] = 4.0f;
+        for (size_t l = 0; l < (size_t)golden["n_layers"]; ++l) file.tensors.push_back({"blk." + std::to_string(l) + ".exp_probs_b_vl.bias", {bias.size()}, quant::GGML_TYPE_F32, 0});
+        gguf::write_gguf(file, path, [&](size_t i) { return i < own ? file.tensor_data(i) : reinterpret_cast<const uint8_t*>(bias.data()); });
+    }
+    VisionFile(const VisionFile&) = delete;
+    ~VisionFile() { std::error_code e; std::filesystem::remove(path, e); }
+};
+
 // On the file widened to 2048 tokens a pass a group cuts in two parts gives the whole pass's bytes and decode from no history, after 37 tokens beside another sequence, and on a fork's first pass across every window ring's wrap.
 // Over two stages, which carry pooled rows and picks between them, no stage cuts where the second group's sums never copy beside, and both cut where the second is paced a layer a call.
 void cut_passes(const std::string& path) {
@@ -1240,7 +1259,12 @@ void cut_passes(const std::string& path) {
     require(window == 128, "the fixture's 128-row window, whose ring of 256 rows the shapes below wrap");
     const infer::ModelWeights w = infer::gguf_weights(m);
     std::vector<std::shared_ptr<BesideCpu>> one;
-    auto model = beside_groups(w, L, 1, one);
+    // Its prompts draw the image id as text, so each part must read its own rows' marks.
+    const VisionFile vision(path, 2048);
+    gguf::GGUFModel images = gguf::read_gguf(vision.path);
+    gguf::map_payload(images);
+    auto model = beside_groups(infer::gguf_weights(images), L, 1, one);
+    require(model->text_position_images(), "the vision file's plan marks the image id");
     check_cut_passes(*model, one[0]->below, one[0]->sends, 512, 1024);
     // Forks sit on the CPU's 128-token blocks and a routed pass cuts only from 896 rows: after 128 tokens an 896-row pass wraps the ring inside its first part, after 512 a 1024-row one at the cut, and after 384 the fork reads a wrapped ring.
     for (const auto& [history, rows] : {std::pair<size_t, size_t>{128, 896}, {512, 1024}, {384, 896}}) check_cut_fork(*model, one[0]->below, one[0]->sends, history, rows);
@@ -1692,13 +1716,15 @@ struct SteppedCache : Room {
 // A 256-row prompt over slots for half of each layer's experts is one held pass, its feed-forward one step a layer, or steps of whole ubatches where the device prices a step's rows.
 // Either way the prompt's logits and 8 decode steps after it have the bits of a slot for every expert, so the slots sized to a step's rows (ModelPlan::step_slots) hold nothing a later step or layer reads.
 void held_steps(const std::string& path) {
-    gguf::GGUFModel file = gguf::read_gguf(path);
+    // The prompt draws the image id as text, so each part and each step must read its own rows' marks.
+    const VisionFile vision(path, 1024);
+    gguf::GGUFModel file = gguf::read_gguf(vision.path);
     gguf::map_payload(file);
-    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
     const infer::ModelWeights w = infer::gguf_weights(file);
     const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 256, ubatch = 16, room = size_t(1) << 30;
     std::vector<uint32_t> ids;
     for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    require(infer::plan_model(w).text_position_images == uint32_t(V - 1) && std::count(ids.begin(), ids.end() - ubatch, uint32_t(V - 1)), "the prompt's first parts hold the image id");
     size_t expert_bytes = 0;
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
@@ -1745,10 +1771,10 @@ void held_steps(const std::string& path) {
             const infer::PlannedModel planned = infer::plan_placement(w, std::vector<backend::BackendPtr>{twin}, request, options);
             const auto& plan = planned.architecture;
             const size_t held = std::max(rows, planned.placement.held_rows), step = std::min(held, std::max(ubatch, planned.placement.step_rows));
-            // Only the streams, both pres, the routing rows, the pooled rows and the picks later layers read outlive a call; the coefficients and a sublayer's input and output are a step's.
+            // Only the streams, both pres, the routing rows and their bias, the pooled rows and the picks later layers read outlive a call; the coefficients and a sublayer's input and output are a step's.
             // The mixer's own rows, the experts' rows and the head's lie over each other.
             const auto size = [&](const char* name) { return size_t(golden[name]); };
-            const size_t hc = size("hc_mult"), E = size("dim"), kept = hc * E + 2 * hc + X + 2 * size("n_activated_experts") + size("head_dim") + size("index_head_dim") + index_lengths() + size("index_topk") + size("candidate_topk_blocks");
+            const size_t hc = size("hc_mult"), E = size("dim"), kept = hc * E + 2 * hc + 2 * X + 2 * size("n_activated_experts") + size("head_dim") + size("index_head_dim") + index_lengths() + size("index_topk") + size("candidate_topk_blocks");
             const size_t call = (2 + hc) * hc + hc + hc * hc + 2 * E, experts = 3 * (size("n_activated_experts") + 1) * size("moe_inter_dim"), head = hc * E + hc + E;
             // A position slot holds the model's 1024 positions.
             infer::ModelPlan covered = plan;

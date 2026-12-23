@@ -1626,6 +1626,7 @@ public:
                         core::note("route head: of the experts it named in files alone, pulls of %s found %llu in host memory, joined %llu being read and read %llu from the file; %llu pulls read an expert it had not named",
                                    p ? "prompts" : "replies", n(t.head_served[p][0]), n(t.head_served[p][1]), n(t.head_served[p][2]), n(t.head_served[p][3]));
                 }
+                if (t.unserved) core::note("expert forecast: none at %llu steps, since every expert they cover was on a card or in host memory", (unsigned long long)t.unserved);
                 if (t.forecasts || t.ahead_reads) {
                     const auto n = [](uint64_t v) { return (unsigned long long)v; };
                     core::note("expert forecast: %llu steps forecast, %llu dropped unread, %llu passed over while their rows were in use, %llu experts named and %llu too late, %llu named no more by a nearer forecast and %llu of these picked; %llu of the named already on a card or in host memory, %llu whose read would save no time, %llu for want of a frame",

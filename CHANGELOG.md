@@ -198,6 +198,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- A reply whose experts are all in host memory no longer pays for a forecast of disk reads ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - On ROCm and CUDA only a server with a host cache takes 256 MiB of host memory a GPU for it ([backends-gpu](docs/src/backends-gpu.md)).
 - On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A direct file read the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).

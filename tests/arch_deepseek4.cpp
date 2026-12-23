@@ -1931,7 +1931,7 @@ void held_lend(const std::string& path) {
         const auto full = std::make_shared<Foreseen>();
         const auto held = prompted(full, {});
         const backend::ExpertTier::Counts c = full->tier->counts();
-        require(c.filled == L * X && !c.forecasts && !c.lent_busy && full->steps, "a prompt with " + std::to_string(c.filled) + " of " + std::to_string(L * X) + " experts in host memory made " + std::to_string(c.forecasts) + " forecasts over " + std::to_string(full->steps) + " steps");
+        require(c.filled == L * X && !c.forecasts && c.unserved == full->steps, "a prompt with " + std::to_string(c.filled) + " of " + std::to_string(L * X) + " experts in host memory made " + std::to_string(c.forecasts) + " forecasts and left out " + std::to_string(c.unserved) + " of " + std::to_string(full->steps) + " steps");
     }
     const auto first = std::make_shared<Foreseen>();
     const auto loaded = prompted(first, L * X * expert_bytes / 4);

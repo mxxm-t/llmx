@@ -5552,7 +5552,7 @@ public:
     // Records the guesses of the coming layers, the nearest first and each its own launch, since a grid that waits for its own blocks must be resident at once.
     // The tier's planner reads each record as it comes, and the ring's reader the nearest one's for a copy ahead.
     void foretell(ExpertRing& ring, const ExpertSlots& c, const CSlice& x, uint64_t pass, size_t nin, size_t rows, size_t k) {
-        const bool tells = c.tier && c.foretells && pass && ExpertTier::short_step(rows, k);
+        const bool tells = c.tier && c.foretells && pass && ExpertTier::short_step(rows, k) && c.tier->serves(c.tier_layer, ExpertTier::kAhead);
         std::vector<ExpertTier::Line> lines;
         Ticket first{};
         for (size_t i = 0; i < c.coming; ++i) {

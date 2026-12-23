@@ -195,9 +195,9 @@ inline void forecast_experts(const Step& s, const Weight& router, backend::Slice
 inline void forecast_later(const Step& s, backend::Slice h) {
     const RouteAhead* a = s.head;
     if (!a || !s.rows) return;
-    // A held pass's steps at the layer join on the device, so each forecast is of all its rows so far and the last one's of the whole pass.
+    // A held pass's steps at the layer join on the device whether or not a forecast can serve now, so each forecast is of all its rows so far and the last one's of the whole pass.
     const bool held = s.head_step != backend::HeldStep::none, last = s.head_step == backend::HeldStep::last, more = held && a->summed == s.pass;
-    if (!held && !a->tier->lend_head(a->target)) return;
+    if (!held && !(a->tier->serves(a->target) && a->tier->lend_head(a->target))) return;
     if (held) a->summed = s.pass;
     // Few rows run in F32, whose kernels split a product's inner sums over a device where an F16 prompt tile runs them in series (docs/DEVICE-TUNING.md, F16 products of few rows); a forecast is no part of a row's result.
     const backend::Dtype dtype = s.rows <= backend::ExpertTier::kAheadRows ? backend::Dtype::f32 : s.dtype;
@@ -208,7 +208,7 @@ inline void forecast_later(const Step& s, backend::Slice h) {
         s.b.route_head(a->head, {h.buffer, h.offset + r * a->head.width}, a->out, rows, dtype);
         if (held || s.rows > 1) s.b.column_softplus(any, a->out, rows, experts, more || r > 0);
     }
-    if (held && !a->tier->lend_head(a->target, last)) return;
+    if (held && !(a->tier->serves(a->target) && a->tier->lend_head(a->target, last))) return;
     const size_t at = last ? experts : 0;
     s.b.copy(*a->host, at * sizeof(float), *any.buffer, any.offset * sizeof(float), experts * sizeof(float));
     backend::Backend* b = &s.b;

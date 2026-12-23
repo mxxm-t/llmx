@@ -1102,11 +1102,17 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         predictors_.push_back(std::move(p));
     }
-    // Lends `layer`'s rows buffer to its step's forecast, or false, counted as busy, while the planner has yet to make or drop the forecast it was last lent to, so a pass never writes rows the planner may still read.
+    // Whether a forecast for `layer` and the `ahead` layers after it can serve now (docs/src/backends-expert_tier.md, Forecasts): one of them has an expert in its file alone, or the planner guesses for the first of those after it.
+    bool serves(uint32_t layer, size_t ahead = 0) const {
+        std::lock_guard<std::mutex> lock(m_);
+        return may_serve(layer, ahead);
+    }
+    // Lends `layer`'s rows buffer to its step's forecast, or false where none can serve, or counted as busy while the planner has yet to make or drop the forecast it was last lent to, so a pass never writes rows the planner may still read.
     bool lend(uint32_t layer) {
         std::lock_guard<std::mutex> lock(m_);
         bool& lent = layers_.at(layer).lent;
-        if (!frames_ || lent) return counts_.lent_busy += frames_ != 0, false;
+        if (!may_serve(layer, kAhead)) return counts_.unserved += frames_ != 0, false;
+        if (lent) return ++counts_.lent_busy, false;
         return lent = true;
     }
     // Pass `pass`'s call for its step of `layer` whose rows buffer it was lent: once `wait` returns, `h` holds the rows x nin floats that entered its router, and the planner forecasts the next layers from them (plan).
@@ -1342,7 +1348,7 @@ public:
     };
     struct Counts {
         // The forecasts' counts, in the order the expert forecast line prints them (docs/src/backends-expert_tier.md, Forecasts).
-        uint64_t forecasts = 0, stale = 0, lent_busy = 0, told = 0;               // steps forecast, those dropped or passed over with the planner behind, and experts named, a layer and a step each
+        uint64_t forecasts = 0, stale = 0, lent_busy = 0, unserved = 0, told = 0;  // steps forecast, those dropped or passed over with the planner behind, those a forecast could not serve (lend), and experts named, a layer and a step each
         uint64_t unsaid = 0, unsaid_picked = 0;                              // experts a source's nearer forecast named no more, and those of them their step then picked
         uint64_t landed_vain = 0;                                             // the bytes of whole stacks that reads ahead given up had landed, beside the queue's own (ReadQueue::Counts::vain)
         uint64_t cut_picked = 0;                                              // experts a step picked whose read ahead had been cancelled at the same token
@@ -2623,6 +2629,19 @@ private:
     }
     // An expert of `L` a pull would read from its file: in no frame and no card slot.
     static bool missing(const Layer& L, size_t e) { return !L.frame[e] && L.since[e] == kOff; }
+    // As serves, with m_ held.
+    bool may_serve(uint32_t layer, size_t ahead) const {
+        if (!frames_) return false;
+        const size_t end = std::min(layers_.size(), layer + ahead + 1);
+        for (size_t l = layer; l < end; ++l) {
+            const Layer& L = layers_[l];
+            for (size_t e = 0; e < L.frame.size(); ++e)
+                if (missing(L, e)) return true;
+        }
+        if (size_t(layer) + 1 >= end) return false;
+        const Layer& T = layers_[layer + 1];
+        return T.guesses && !T.by_device && T.rule.guesses;
+    }
     // The prompt's stream: reads the missing experts of the layers held passes are at and come to next, the most needed first, behind every other read; with m_ held.
     // It has no thread: a hold that opens or goes, and the end of each of its reads, let it go on, after a read it had no memory for too (docs/src/backends-expert_tier.md, The prompt's stream).
     void stream() noexcept try {

@@ -26,7 +26,7 @@ struct ImageSteps {
 
 class ImageEncoder {
 public:
-    // What one step of the owner's encode came to: waiting on a queued piece or its rows, pieces queued, a piece's failure, or the rows landed.
+    // What one step of the owner's encode came to: waiting on a queued piece or its rows, pieces queued, a failure of a piece or of the rows, or the rows landed.
     // A failed or landed encode has ended, and the encoder is free.
     struct Step {
         enum Kind { waits, queued, failed, landed } kind = waits;
@@ -52,11 +52,9 @@ public:
     Step step(const std::function<bool()>& more, const infer::Model::Defer& defer) {
         Encoding& e = *e_;
         Step s;
-        {
-            std::lock_guard<std::mutex> lk(e.m);
-            if (!e.error.empty()) s = Step{Step::failed, e.error, nullptr};
-        }
-        if (s.kind == Step::failed) {
+        if (ended(e)) {
+            s = Step{Step::landed, failure(e), std::move(e.rows)};
+            if (!s.error.empty()) s.kind = Step::failed;
             drop(owner_);
             return s;
         }
@@ -65,26 +63,18 @@ public:
             do queue_piece(defer);
             while (e.queued < e.steps.pieces && more());
             s.kind = Step::queued;
-            return s;
         }
-        if (!landed(e)) return s;
-        s = Step{Step::landed, {}, std::move(e.rows)};
-        drop(owner_);
         return s;
     }
     // Whether r's encode has nothing to do until a piece it queued has run or its rows have landed, so the round need not wake for r.
     bool waits(const Request* r) {
         if (owner_ != r) return false;
         Encoding& e = *e_;
-        {
-            std::lock_guard<std::mutex> lk(e.m);
-            if (!e.error.empty()) return false;
-        }
-        return e.queued > e.ran.load() || (e.queued == e.steps.pieces && !landed(e));
+        return !ended(e) && (e.queued > e.ran.load() || e.queued == e.steps.pieces);
     }
     // While an encode's last piece has run and its rows are still on the device, when the round looks again: nothing reports their landing, and a millisecond is a small part of any image's encode.
     std::optional<std::chrono::steady_clock::time_point> bound() {
-        if (!e_ || e_->queued < e_->steps.pieces || e_->ran.load() < e_->steps.pieces || landed(*e_)) return std::nullopt;
+        if (!e_ || e_->queued < e_->steps.pieces || e_->ran.load() < e_->steps.pieces || ended(*e_)) return std::nullopt;
         return std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
     }
     // Ends r's encode at a piece boundary, as r ends, gives way or its sequence is replaced: its pieces still queued run nothing.
@@ -97,7 +87,7 @@ public:
     Progress progress(const Request* r) const { return owner_ == r ? Progress{e_->ran.load(), e_->steps.pieces, began_} : Progress{}; }
 
 private:
-    // The encode, shared with its pieces queued on the first stage's thread: its steps, the pieces queued (the scheduler's) and run, its rows once landed, and a piece's failure.
+    // The encode, shared with its pieces queued on the first stage's thread: its steps, the pieces queued (the scheduler's) and run, its rows once landed, and the failure of a piece or of its rows.
     struct Encoding {
         ImageSteps steps;
         size_t queued = 0;
@@ -118,17 +108,11 @@ private:
         std::shared_ptr<Encoding> held = e_;
         auto run = [held] {
             Encoding& x = *held;
-            bool skip = x.dropped.load();
-            if (!skip) {
-                std::lock_guard<std::mutex> lk(x.m);
-                skip = !x.error.empty();
-            }
-            if (!skip) {
+            if (!x.dropped.load() && failure(x).empty()) {
                 try {
                     x.steps.piece();
                 } catch (const std::exception& err) {
-                    std::lock_guard<std::mutex> lk(x.m);
-                    x.error = err.what();
+                    fail(x, err);
                 }
             }
             ++x.ran;
@@ -136,9 +120,27 @@ private:
         if (defer) defer(infer::Model::StageItem{0, std::move(run)});
         else run();
     }
-    // Whether the encode's rows have landed in host memory, taken once its last piece's work has retired.
-    static bool landed(Encoding& e) {
-        if (!e.rows && e.ran.load() == e.steps.pieces) e.rows = e.steps.rows();
+    static std::string failure(Encoding& e) {
+        std::lock_guard<std::mutex> lk(e.m);
+        return e.error;
+    }
+    static void fail(Encoding& e, const std::exception& err) {
+        std::lock_guard<std::mutex> lk(e.m);
+        e.error = *err.what() ? err.what() : "no reason given";
+    }
+    // Whether the encode has failed or its rows have landed in host memory, taken once its last piece's work has retired and never asked for after a failure.
+    static bool ended(Encoding& e) {
+        if (e.rows) return true;
+        // Read before the failure, which a piece records before it counts as run.
+        const bool all = e.ran.load() == e.steps.pieces;
+        if (!failure(e).empty()) return true;
+        if (!all) return false;
+        try {
+            e.rows = e.steps.rows();
+        } catch (const std::exception& err) {
+            fail(e, err);
+            return true;
+        }
         return e.rows != nullptr;
     }
 };

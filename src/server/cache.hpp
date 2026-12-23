@@ -1214,25 +1214,50 @@ public:
     // How a turn-end write beyond the host tier may go this round, told by the round before disk_round (Scheduler::write_turn): whole, a piece's time, or none but the awaited donor's.
     enum class WriteTurn { whole, piece, none };
     void write_turn(WriteTurn t) { turn_ = t; }
+    // r's history, lost or not to be trusted, emptied and given its images again, so r reads its prompt from row 0 as it first did.
+    // Where that fails the sequence may lack rows or images r needs, so r alone ends with the error.
+    void read_again(Request& r) {
+        try {
+            model_.reset(r.seq_);
+            give_media(r);
+        } catch (const std::exception& e) {
+            not_restored(r, "a history given up could not be read again", e);
+        }
+    }
+    // The images r's history lost with a pass undone, its own or one it shared, given again before its next pass; those it still holds stay, and an encode under way starts again.
+    void give_lost_media(Request& r) {
+        const size_t held = r.media_next_ ? model_.media_held(r.seq_) : 0;
+        if (held >= r.media_next_) return;
+        encoder_.drop(&r);
+        r.media_next_ = held;
+        try {
+            give_ready_media(r);
+        } catch (const std::exception& e) {
+            not_restored(r, "an image a pass undone took back could not be given again", e);
+        }
+    }
     // The position r's slices stop at, its next image's first row while that image waits for its rows, or npos.
     static size_t image_stop(const Request& r) { return r.media_next_ < r.media_.size() ? r.media_[r.media_next_].first : npos; }
     // r's waiting image's encode, one at a time: its next piece queued on the first stage's thread (more while `more` says so), and its rows given once landed (docs/src/server.md).
-    // False while it waits on a queued piece, its rows or another request's encode, a job's giving way to a request's.
+    // False while it waits on a queued piece, its rows or another request's encode, a job's giving way to a request's; an encode that fails, or rows the sequence refuses, end r alone.
     bool encode_piece(Request& r, const std::function<bool()>& more) {
         const Request* o = encoder_.owner();
         if (o && o != &r) {
             if (r.job_ || !o->job_) return false;
             encoder_.drop(o);
         }
-        if (!encoder_.owner()) encoder_.begin(&r, r.encode_(r.media_next_));
-        ImageEncoder::Step s = encoder_.step(more, defer_);
-        if (s.kind == ImageEncoder::Step::waits) return false;
-        if (s.kind == ImageEncoder::Step::failed) {
-            r.finish_pending_ = "error";
-            r.error_pending_ = "an image's encode failed: " + s.error;
-        } else if (s.kind == ImageEncoder::Step::landed) {
-            r.media_[r.media_next_].encoded = std::move(s.rows);
-            give_ready_media(r);
+        try {
+            if (!encoder_.owner()) encoder_.begin(&r, r.encode_(r.media_next_));
+            ImageEncoder::Step s = encoder_.step(more, defer_);
+            if (s.kind == ImageEncoder::Step::waits) return false;
+            if (s.kind == ImageEncoder::Step::failed) throw std::runtime_error(s.error);
+            if (s.kind == ImageEncoder::Step::landed) {
+                r.media_[r.media_next_].encoded = std::move(s.rows);
+                give_ready_media(r);
+            }
+        } catch (const std::exception& e) {
+            encoder_.drop(&r);
+            not_restored(r, "an image's encode failed", e);
         }
         return true;
     }
@@ -1501,6 +1526,12 @@ private:
         encoder_.drop(&r);
         r.media_next_ = 0;
         give_ready_media(r);
+    }
+    // r's history lacks rows or images it needs, so r alone ends with the error at the next round's sweep, and no pass takes it before (Scheduler::form).
+    static void not_restored(Request& r, const char* what, const std::exception& e) {
+        if (!r.finish_pending_.empty()) return;
+        r.finish_pending_ = "error";
+        r.error_pending_ = std::string(what) + ": " + e.what();
     }
     // Gives r's sequence its images from media_next_ on until one it reads needs rows it lacks, an image's last rows taken where r keeps them (kept_tail).
     void give_ready_media(Request& r) {
@@ -2959,6 +2990,8 @@ inline void Cache::prove(const Lines& lines, Request& r) {
         const size_t at = r.seq_.length(), stop = p->first ? p->first : p->end;
         if (!p->first && p->base && at < p->fork) {
             try { model_.reset(r.seq_); } catch (const std::exception&) {}
+            // Set before the restore, so one that fails has unprove read r's prompt again.
+            r.unproved_ = true;
             try {
                 r.seq_ = model_.restore_host(*p->base, defer_);
                 give_media(r);
@@ -2966,7 +2999,6 @@ inline void Cache::prove(const Lines& lines, Request& r) {
                 std::fprintf(stderr, "server: another build's history of %zu tokens was not restored to prove it (%s)\n", p->fork, e.what());
                 return unprove(lines, r);
             }
-            r.unproved_ = true;
             continue;
         }
         r.prove_at_ = stop;
@@ -3023,9 +3055,9 @@ inline void Cache::prove(const Lines& lines, Request& r) {
     }
 }
 
-// r's proof given up or ended unequal: the rows r restored from the unproved files go, so it computes its history from the start, and the tier lets the proof go.
+// r's proof given up or ended unequal: the rows r restored from the unproved files go, so it reads its prompt again (read_again), and the tier lets the proof go.
 inline void Cache::unprove(const Lines& lines, Request& r) {
-    if (r.unproved_) try { model_.reset(r.seq_); } catch (const std::exception&) {}
+    if (r.unproved_) read_again(r);
     const uint64_t id = r.proof_;
     r.proof_ = r.prove_at_ = 0;
     if (r.unproved_) r.boundary_kept_ = 0;

@@ -283,7 +283,7 @@ private:
     StepTokens steps_;                          // its tokens a step as a reply, which the service rule's gap follows
     std::atomic<uint64_t> steps_taken_{0}, verifies_{0}, drafted_{0}, kept_{0};   // its steps, those that verified drafts and the drafts fed and kept, for the live view
     Clock::time_point first_before_{};   // first_ as that promotion found it: unset where the pass gives the first token, so the pass is in prompt_ms
-    size_t boundary_at_ = 0;       // on a model that keeps a state, where the slice that reaches it keeps the state as a message boundary; 0 once kept or skipped
+    size_t boundary_at_ = 0;       // on a model that keeps a state, where the slice that reaches it keeps the state as a message boundary, again where the prompt is read again; 0 for none
     size_t boundary_kept_ = 0;     // where its pass in flight keeps that state, the end of that pass's slice, which goes to host memory once that pass retires; 0 for none
     // What of the request only the cache reads and writes (Cache), kept apart from the scheduler's fields.
     struct CacheState {
@@ -312,7 +312,7 @@ private:
     std::vector<double> slice_finish_;                    // that cut's predicted stage finish for SlicePeriods wall-time calibration
     size_t slice_plan_at_ = 0, slice_plan_idx_ = 0;
     std::shared_ptr<SliceRun> slice_run_;                 // pure-prompt slice busy times collected for Model::observe_slices
-    size_t keep_at_ = 0;           // on a model that keeps a state, where the slice that reaches it keeps the state as a checkpoint; 0 once kept or skipped
+    size_t keep_at_ = 0;           // on a model that keeps a state, where the slice that reaches it keeps the state as a checkpoint, again where the prompt is read again; 0 for none
     Clock::time_point rows_at_{};  // when a pass last took or gave back its prompt rows, from which the share rule counts its wait for rows
     bool finished_ = false;        // it has left the active set for good
     uint64_t parked_ = 0;          // the donor it left as it finished
@@ -840,7 +840,7 @@ public:
                     form_fed(active);
                     // A request in flight outside a pass, its chain on the head stage's thread, comes back when the chain reports.
                     const bool nothing = !flying() && chains_.empty() && !encoded_;
-                    const auto left = std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->stalled_ && !r->seq_.in_flight() && Cache::image_stop(*r) > r->seq_.length(); });
+                    const auto left = std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->stalled_ && !r->seq_.in_flight() && r->finish_pending_.empty() && Cache::image_stop(*r) > r->seq_.length(); });
                     if (nothing && left != active.end()) throw std::logic_error("server: a round with active requests formed an empty pass: " + left_out(active, **left, requests(active)));
                     await_room(active, nothing && stalled_now_);
                 } catch (const std::exception& e) {
@@ -1537,7 +1537,10 @@ private:
             f.first_row.push_back(f.want);
             f.want += e.every_logits ? e.n : 1;
         };
-        const auto ready = [](const Request& r) { return !r.seq_.in_flight() && !r.stalled_; };
+        const auto ready = [](const Request& r) { return !r.seq_.in_flight() && !r.stalled_ && r.finish_pending_.empty(); };
+        // A pass abandoned since (leave_flight, recall) may have taken a member's images back with its rows.
+        for (const auto& r : active)
+            if (!r->seq_.in_flight()) cache_.give_lost_media(*r);
         // The share goes to the decoders that left flight earliest, so one held back takes the next pass; they join in order of first admission.
         std::vector<const Request*> waiting;
         size_t decoders = 0;
@@ -1609,7 +1612,6 @@ private:
             if (r->keep_at_ && r->keep_at_ == at + n) {
                 e.keep = cache_.checkpoint_room(keeps, r->source_);
                 keeps += e.keep;
-                r->keep_at_ = 0;
             }
             // The boundary's checkpoint goes to host memory once its pass retires (keep_boundary), and the request's own at keep_at_ then takes its place, a sequence holding one; where the two are one position, one checkpoint is both.
             if (r->boundary_at_ && r->boundary_at_ == at + n) {
@@ -1618,7 +1620,6 @@ private:
                     keeps += e.keep;
                 }
                 if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)\n", at + n);
-                r->boundary_at_ = 0;
                 r->boundary_kept_ = e.keep ? at + n : 0;
             }
             // The slice that ends a proof's path keeps its state there, which the proof compares.
@@ -1652,7 +1653,7 @@ private:
             if (!budget) break;
             const bool continued = r->seq_.in_flight();
             if (continued && !(entries_.empty() && continues(*r))) continue;
-            if (!continued && r->stalled_) continue;
+            if (!continued && !ready(*r)) continue;
             // Beside a held pass a prompt too long to join it takes a pass of its own once the first stage is free, as the held prompt's next slice does.
             const bool joining = room && joins(*r, room);
             if (room && !joining && (behind || !entries_.empty())) continue;
@@ -2906,7 +2907,7 @@ private:
             r->verify_.clear();
             // Under a proof the same files would be restored again, so the proof ends with its restore.
             if (r->unproved_) cache_.unprove(lines(), *r);
-            else model_.reset(r->seq_);
+            else cache_.read_again(*r);
         }
         cache_.drop_restoring(tag);
     }

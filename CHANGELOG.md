@@ -202,6 +202,10 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
+- `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).
+- In `llmx serve` an image that cannot be encoded ends its own request with an error, no longer the requests beside it or the server ([server](docs/src/server.md)).
+- A turn after a failed restore finds its history again instead of rereading part of it ([server](docs/src/server.md)).
 - On Linux an MI50 no longer keeps a processor core busy during a host copy ([GPU backends](docs/src/backends-gpu.md#copies-behind-work)).
 - Verbose replies include drafts used to measure speed, and server health counts each history draft once ([Speculative decoding](docs/SPECULATIVE.md)).
 - `--disk-cache-adopt proved` also reuses entries over a layer split, where such prompts were read again ([design](docs/design/DISK-TIER.md)).

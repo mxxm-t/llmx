@@ -2106,6 +2106,13 @@ public:
 
     // Defined in model/history.hpp: an image given to a sequence, one it carries given again or one after every image it holds, its rows read when passes reach them.
     void add_media(Sequence& s, MediaRun run);
+    // How many of s's images, from its first, need nothing given again: each read whole, or holding the rows the history has yet to read.
+    // A pass undone may leave fewer than were given (rewind).
+    size_t media_held(const Sequence& s) const {
+        size_t n = 0;
+        while (n < s.media_.size() && (s.media_[n].run.encoded || s.media_[n].run.first + s.media_[n].run.rows <= s.length())) ++n;
+        return n;
+    }
     // The same for the CLI's own sequence.
     void add_media(MediaRun run) { add_media(seq_, std::move(run)); }
     // The lines a load prints where layers eligible to stream their experts stay on the host, naming what the device lacks; empty otherwise.

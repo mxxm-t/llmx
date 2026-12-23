@@ -727,7 +727,34 @@ def kernel_findings(texts):
     found = collections.defaultdict(list)
     for path, name, why in kernel_tables.Kernels(texts).problems():
         found[("kernel", path, name)].append(why)
+    for name, why in kernel_dependency_problems(texts):
+        found[("kernel", "CMakeLists.txt", name)].append(why)
     return dict(found)
+
+
+def kernel_dependency_problems(texts):
+    """[(name, why)]: a header a kernel source includes, at any depth, that the kernel builds do not depend on, which an existing build directory would keep compiled in its old form; a shared header none includes; and a kernel build without the list."""
+    cmake = re.sub(r"#[^\n]*", "", texts["CMakeLists.txt"])
+    device, out = kernel_tables.DEVICE_DIR, []
+    shared = {"src/" + h for h in cmake_list(cmake, "LLMX_GPU_SHARED_HEADERS")}
+    joined = shared if "list(APPEND LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_SHARED_HEADERS})" in cmake else set()
+    by_directory = 'file(GLOB LLMX_GPU_KERNEL_HEADERS CONFIGURE_DEPENDS "${LLMX_GPU_KERNEL_DIR}/*.h")' in cmake
+    todo, seen = [p for p in texts if p.startswith(device) and p.endswith(".gpu")], set()
+    while todo:
+        for name in re.findall(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', kernel_tables.source(texts, todo.pop()), re.M):
+            path = "src/" + name
+            if path not in seen:
+                seen.add(path)
+                todo.append(path)
+    for path in sorted(seen):
+        if path not in joined and not (by_directory and re.fullmatch(re.escape(device) + r"[^/]+\.h", path)):
+            out.append((path, "a kernel includes it and no kernel build depends on it, so a change to it leaves an existing build's kernels as they were"))
+    out += [(path, "LLMX_GPU_SHARED_HEADERS names it and no kernel includes it") for path in sorted(shared - seen)]
+    for command in re.findall(r"add_custom_command\((.*?)VERBATIM\)", cmake, re.S):
+        source = re.search(r"\bDEPENDS \$\{LLMX_GPU_KERNEL_DIR\}/(\S+)(?: (\S+))?", command)
+        if source and source.group(2) != "${LLMX_GPU_KERNEL_HEADERS}":
+            out.append((source.group(1), "its build does not depend on LLMX_GPU_KERNEL_HEADERS"))
+    return out
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -1637,6 +1664,17 @@ def self_test(texts, found, listed):
         (kernel_findings, plant(dict(texts, **{kernel_tables.IDS: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | every card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'), [
             ("a form line, a kernel picked outside the kernel plan", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
+        (kernel_findings, plant(dict(texts, **{"src/planted.hpp": "", "CMakeLists.txt": texts["CMakeLists.txt"].replace(" quant/iq1_grid.inc", " quant/planted_gone.inc", 1)
+                                               .replace("wave64.gpu ${LLMX_GPU_KERNEL_HEADERS}", "wave64.gpu", 1)}),
+                                kernel_tables.DEVICE_DIR + "port.h", None, '\n#include "planted.hpp"\n'), [
+            ("a header a kernel header includes that no kernel build depends on", ("kernel", "CMakeLists.txt", "src/planted.hpp")),
+            ("an included table that no kernel build depends on", ("kernel", "CMakeLists.txt", "src/quant/iq1_grid.inc")),
+            ("a shared header no kernel includes", ("kernel", "CMakeLists.txt", "src/quant/planted_gone.inc")),
+            ("a kernel build without the headers", ("kernel", "CMakeLists.txt", "wave64.gpu"))]),
+        (kernel_findings, dict(texts, **{"CMakeLists.txt": texts["CMakeLists.txt"].replace('CONFIGURE_DEPENDS "${LLMX_GPU_KERNEL_DIR}/*.h"', '"${LLMX_GPU_KERNEL_DIR}/quant.h"', 1)}), [
+            ("a kernel's own header outside the list by directory", ("kernel", "CMakeLists.txt", kernel_tables.DEVICE_DIR + "f32_expert_guess.h"))]),
+        (kernel_findings, dict(texts, **{"CMakeLists.txt": texts["CMakeLists.txt"].replace("list(APPEND LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_SHARED_HEADERS})", "", 1)}), [
+            ("the shared headers outside the list the kernel builds depend on", ("kernel", "CMakeLists.txt", "src/quant/iq1_grid.inc"))]),
         (flag_findings, flags, [
             ("a flag whose value only the help prints", ("flag", MAIN, "--planted-flag")),
             ("a flag parsed and dropped", ("flag", MAIN, "--planted-noop"))]),

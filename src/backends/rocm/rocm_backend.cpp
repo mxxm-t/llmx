@@ -208,7 +208,11 @@ struct HipApi {
     static constexpr const unsigned char* wave64_module = kWave64Module;
     using KernelSet = Gfx906Set;
 
-    static Device device(int index) { return rocm_device(index); }
+    static Device device(int index) {
+        const Device d = rocm_device(index);
+        if (hip().hipSetDevice(index) == hipSuccess) open_queues(0);
+        return d;
+    }
     static void check(Error e, const char* what) { hip_check(e, what); }
     static const char* error_name(Error e) { return hip().hipGetErrorName(e); }
     static Error set_device(int index) { return hip().hipSetDevice(index); }
@@ -228,11 +232,20 @@ struct HipApi {
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind kind, Stream s) { return hip().hipMemcpyAsync(dst, src, bytes, kind, s); }
     static Error zero_async(void* dst, size_t bytes, Stream s) { return hip().hipMemsetAsync(dst, 0, bytes, s); }
     static Error stream_create(Stream* s) { return hip().hipStreamCreateWithFlags(s, hipStreamNonBlocking); }
+    // Makes the current device's hardware queues of a priority before the backend's own streams, so that none is made while graphs run.
+    static void open_queues(int priority) {
+#if defined(_WIN32)
+        (void)priority;
+#else
+        QueueWatches::get().open(hip(), priority);
+#endif
+    }
     // At the device's greatest priority, which HIP serves from hardware queues apart from those the other streams share (docs/ROCM.md, Streams); refused where the device has one priority, since a waiting stream could share the queue.
     static Error stream_create_high(Stream* s) {
         int least = 0, greatest = 0;
         if (const Error e = hip().hipDeviceGetStreamPriorityRange(&least, &greatest); e != hipSuccess) return e;
         if (least == greatest) return hipErrorNotSupported;
+        open_queues(greatest);
         return hip().hipStreamCreateWithPriority(s, hipStreamNonBlocking, greatest);
     }
     static Error stream_destroy(Stream s) { return hip().hipStreamDestroy(s); }

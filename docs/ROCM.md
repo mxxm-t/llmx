@@ -382,6 +382,41 @@ Two answers decide it for every stream that waits for such bytes: the ring's `Ex
 The backend's end waits up to a second for every call's copies, failed calls' included; past that it notes so on stderr and keeps the value slots and signals.
 The Radeon VII cannot run `Backend::land`: the backend lands only on Linux, and on Windows `lands` is false, every call refused as `unsupported`.
 
+### Queue watches
+
+ROCr's event thread waits on a list of signals, and for every hardware queue it registers two watches that share one event.
+READ in ROCr 7.1.0, 7.2.0 and 7.14.1 (the loop of its event thread, runtime.cpp): it drops the second of two equal neighbours from the list it gives the kernel driver but not that event's age, so every event behind them goes in with an old age, the wait returns at once, and the thread polls for as long as HIP watches a signal of its own.
+HIP watches one while a graph runs, and while a stream waits for another's event, so a reply keeps a processor busy that has nothing to do; ROCr 10.0 and 10.2 keep the ages by event.
+`QueueWatches` (`rocm_runtime.hpp`) keeps the two apart from outside: before queues are made it registers 16 pairs of watches of signals of its own, and once the queues' are in the list the second of each pair ends, whose place ROCr gives to the last watch of its list, a queue's.
+That works only while little else is in the list: with launches of graphs in flight, whose watches come behind the queue's, those would take the places.
+So no queue is left to be made while graphs run: as a backend opens a device, and before its first stream of the greatest priority, `QueueWatches::open` makes every hardware queue HIP will give that device at that priority, once a process, and gives up the places once.
+Where HIP refuses one of its steps, a full card's 4 MiB block for instance, it says so on stderr, keeps what it made apart, and the next open of that device and priority makes the rest.
+A process that opens no other backend on that device has no such later open, and its thread may poll as it did before until it ends.
+A later open can run beside launches in flight, where the four spare places may not be enough, so its queues' watches can still end up together and the thread then polls as it did before.
+READ in HIP 7.1.0 to 7.2.4, 7.14.1, 10.0 and 10.2 (rocdevice.cpp), what can make a queue after that:
+
+| Maker | After the open |
+|---|---|
+| a stream of the backend or a group, HIP's null stream | shares one of the four a device and priority has (`GPU_MAX_HW_QUEUES`), which HIP never gives back; 7.14 and later make a new one for every stream until there are four |
+| ROCr's queue for its own work, copies to the host without an engine among them | made with the device's first queue |
+| ROCr's queue for copies to the device without an engine | made by the 64 KiB copy of the open |
+| HIP's transfer queue, for cooperative launches and copies between devices without peer access | not made; llmx does neither |
+| a profiler or a debugger | its own affair |
+
+With `GPU_MAX_HW_QUEUES` above 4 a fifth stream at once can still bring a queue late, or on 7.14 and later any stream until there are that many, and the thread then may poll as it did before.
+A queue takes about 22 MB, nearly all of it the area its waves are saved to (CALCULATED for 60 compute units from ROCr's sizes), so a device that used two of the four before takes about 44 MB more.
+A runtime that does not run a watch within a second is left alone from then on with a note on stderr, as is one that refuses a watch or lacks the call; on Windows there are no watches.
+With `HSA_ENABLE_INTERRUPT=0` no signal has an event and the thread polls by design, with or without them.
+MEASURED on one MI50 with a program of its own (2026-12-23, two or more runs each way in turn, 24 places registered at the start and given up once after work on every stream): a graph of 3 ms kept 0.36 to 0.95 of a processor busy in the runtime's threads before and 0.02 to 0.03 after.
+Steps of one graph of 1.1 ms, processors busy in all and the median step of each run:
+
+| Host waits by | Processors, before | after | Step before, us | after, us |
+|---|---|---|---|---|
+| naps of 30 us | 0.99 to 1.06 | 0.13 to 0.18 | 1097 to 1166, mean 1142 | 1106 to 1176, mean 1146 |
+| yields | 1.93 to 1.99 | 1.02 to 1.07 | 1086 to 1090 | 1084 to 1098 |
+
+A copy by HIP's own engine behind unfinished work polls for another reason, since its signal has no interrupt, and this does not change it.
+
 ### Measurements of 2026-12-22
 
 MEASURED with `llmx-backend-rocm-test land` on one MI50, about 100 rounds a run, late counting rounds whose word came after the 60 adds beside it (2aac507ab):

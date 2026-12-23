@@ -154,6 +154,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates. Two groups on the same cards can still stop each other's sums for 30 s, also after the timing, where the call that meets it fails (issue 2349).
 - **Gotchas:** a give-up beside another process names both cards: each member's kernel waited. The first server start this was found on had no second process that is known of, and its cause stays open.
 
+### ROCm: the runtime's thread sleeps through a reply (2026-12-23, on main 1d8771f2d)
+
+- **Goal:** on Linux a reply on a ROCm card no longer keeps a processor busy in the HIP runtime, with no patched runtime, no flag and no reply slower.
+- **Done:** `QueueWatches` keeps apart the two watches ROCr registers for every hardware queue ([ROCM](ROCM.md#queue-watches)), and `QueueWatches::open` makes all of a device's queues as a backend opens it, so none comes while graphs run. `rocm-watches` holds it over a model, backend-rocm's `graph_waits` on a card.
+- **Measured (2026-12-23, MI50s):** `graph_waits` fails on main and passes here. Qwen3.5-4B Q4_K_M, main 1d8771f2d -> this change alone: one card, one request, 1608 -> 1609 prompt and 120.8 -> 121.8 reply tok/s; two cards at tensor width 2, 2680 -> 2678 and 172.4 -> 173.1. It takes 42 MB more a card and no load time.
+- **Measured beside a second process that opens a group on the same two cards:** starts of `llmx serve` that failed after 30 s: 38 of 130 without this change, 0 of 131 with it. GUESS: main makes a hardware queue while sums wait on each other, and here every queue is there before.
+- **Left:** the landing gates; four cards and Qwen3.8-27B.
+- **Gotchas:** a copy by HIP's engine behind unfinished work still polls. `GPU_MAX_HW_QUEUES` above 4 lets a queue come late.
+
 ### Counts of drafts by position (issue 2325)
 
 - **Goal:** Count each draft fed and each draft kept once in verbose replies and server health.

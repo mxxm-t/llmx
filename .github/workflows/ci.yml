@@ -244,7 +244,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 4
       - name: The first HIP call, over a runtime without a device
-        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^hip-first-call$'
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(hip-first-call|rocm-watches)$'
       - name: Dead code and docs over the ROCm build
         run: python -X utf8 tests/run_tests.py --annotate --exe build/llmx --only docs,dead-code
 

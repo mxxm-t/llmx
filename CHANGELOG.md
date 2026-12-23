@@ -71,6 +71,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).
 - On a host too small for a model's experts, a server's lookup rows leave them more memory ([cache plan](docs/CACHE-PLAN.md)).
 - Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).
@@ -230,6 +231,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A ROCm tensor group's prompt no longer gives up after 30 s when a buffer is freed during a sum ([tensor split](docs/TENSOR-SPLIT.md)).
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
 
+- On Linux `serve` on two ROCm cards fails far less often at its start while another process uses them ([how](docs/ROCM.md#queue-watches)).
 - A start on several cards no longer ends when one card is late in the timing of their sums; it times them once more ([tensor split](docs/TENSOR-SPLIT.md)).
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).

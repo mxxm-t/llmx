@@ -146,6 +146,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### A tensor group survives a timed sum that gives up (2026-12-23, on main 1d8771f2d)
+
+- **Goal:** a start whose group timing meets a late member goes on, as the code means it to, instead of ending with "a tensor group's sum gave up waiting".
+- **Done:** `GpuCollective::timed` clears the members' fault words of its own sums, `timed_collective` times the group once more for both callers, and the give-up line names every member that gave up. `gpu-core` and `backend-rocm` plant the give-ups; a refused launch is told apart and never timed again. The first case fails on main.
+- **Measured (2026-12-23, MI50s, group timing at 8 rows of 2560 floats beside a second process that opens a group on the same two cards):** main ended 4 of 814 openings with the error; this change with the queue watches and the copy rule went on in both of its 2 give-ups of 1031, and the sums checked after 36 openings, those two among them, were exact. With a peer's launch held back 31 s, `llmx serve` on two cards times the group once more, or takes peer pulls after a second give-up, and replies with main's text. One of 97 starts beside such a process gave up twice by itself, took the pulls after 63 s and gave the same text.
+- **Left:** the landing gates. Two groups on the same cards can still stop each other's sums for 30 s, also after the timing, where the call that meets it fails (issue 2349).
+- **Gotchas:** a give-up beside another process names both cards: each member's kernel waited. The first server start this was found on had no second process that is known of, and its cause stays open.
+
 ### Counts of drafts by position (issue 2325)
 
 - **Goal:** Count each draft fed and each draft kept once in verbose replies and server health.

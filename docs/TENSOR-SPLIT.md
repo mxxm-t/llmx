@@ -245,6 +245,7 @@ Each member's arithmetic is the one-device kernel over its shard, so a group add
 ### 4.3 The reductions
 
 - **Where:** at the end of the mixer and of the feed-forward part of every layer, two a layer, one in the embedding where a module splits it (section 4.2), and none in the head (its slices are joined in host memory).
+- **A timing that gives up:** a group whose timed sum gives up waiting is timed once more with fresh staging, and sums by peer pulls where the second timing gives up too, or where the timing fails for another reason, such as no memory for its staging (docs/src/backends-gpu.md); each step is a line on stderr.
 - **What a module changes:** the part's final residual projection goes through one block helper that adds into the residual at width 1, as today, and writes the member's partial into the slot the group gives at width W; the module reads its member's head counts from the `Step`.
   At width 1 every module runs the same ops as on main, which is how gate 1 holds.
 - **What the runtime does:** it runs each part on every member, then asks the group to sum the partials into every member's residual, then runs the next part.

@@ -230,6 +230,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A ROCm tensor group's prompt no longer gives up after 30 s when a buffer is freed during a sum ([tensor split](docs/TENSOR-SPLIT.md)).
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
 
+- A start on several cards no longer ends when one card is late in the timing of their sums; it times them once more ([tensor split](docs/TENSOR-SPLIT.md)).
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).
 - Vulkan no longer loses the device when a context is dropped before its pass is read ([Vulkan](docs/src/backends-vulkan.md#dropped-buffers)).

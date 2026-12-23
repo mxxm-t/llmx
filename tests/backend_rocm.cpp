@@ -8106,6 +8106,37 @@ hipError_t counted_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz
     if (group_calls.launches == group_calls.late) std::this_thread::sleep_for(std::chrono::milliseconds(2500));
     return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
 }
+// Sums whose first member gives up: of the launches with a serving sum's deadline, the next `sums` pairs get 20 ms in place of its 30 s and their second launch comes 100 ms late.
+struct LateSums {
+    int sums = 0, planted = 0;
+    bool second = false;
+};
+LateSums late_sums;
+hipError_t late_sum_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    struct SumArgs {
+        const void *peers, *own, *out;
+        unsigned long long n, cap;
+        int members, rank, flags;
+        unsigned long long timeout, tick;
+    };
+    static_assert(sizeof(SumArgs) == 72 && offsetof(SumArgs, rank) == 44 && offsetof(SumArgs, timeout) == 56, "llmx_group_sum's arguments (kernels/f32.gpu)");
+    if (late_sums.second) {
+        late_sums.second = false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    } else if (late_sums.sums && extra && *(size_t*)extra[3] == sizeof(SumArgs)) {
+        SumArgs a;
+        std::memcpy(&a, extra[1], sizeof a);
+        if (a.members == 2 && a.rank == 0 && a.tick && a.timeout == a.tick * 30000) {
+            a.timeout = a.tick * 20;
+            --late_sums.sums;
+            ++late_sums.planted;
+            late_sums.second = true;
+            void* hurried[] = {extra[0], &a, extra[2], extra[3], extra[4]};
+            return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, hurried);
+        }
+    }
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
 hipError_t counted_copy(void* d, const void* s, size_t n, hipMemcpyKind kind, hipStream_t st) {
     ++group_calls.copies;
     return real_copy(d, s, n, kind, st);
@@ -10689,6 +10720,24 @@ void collective() {
             seed += 100;
         }
         std::cout << "backend-rocm: a launch that failed while join timed the forms left the group conservative and exact\n";
+    }
+    for (const int sums : {1, 2}) {
+        // A sum that gives up while join times the forms, its peer late: the group is timed once more and stays fast, a second one leaves it on pulls, and neither throws past join or changes a later sum.
+        std::vector<BackendPtr> e = rocm_devices(2);
+        late_sums = {sums};
+        f.hipModuleLaunchKernel = late_sum_launch;
+        std::unique_ptr<Collective> c;
+        const bool threw = throws([&] { c = e[0]->join(raw(e, 2), 64, 97); });
+        f.hipModuleLaunchKernel = real_launch;
+        const std::string what = "a join whose timing gave up " + std::to_string(sums) + " time" + (sums > 1 ? "s" : "");
+        require(!threw && c, what + " threw");
+        require(late_sums.planted == sums, what + " met " + std::to_string(late_sums.planted) + " late members");
+        if (!c) continue;
+        for (BackendPtr& b : e) require(!throws([&] { b->raise(0); }), what + " left a fault that a later call throws");
+        sum_calls(*c, 2, sums == 1);
+        group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
+        seed += 100;
+        std::cout << "backend-rocm: " << what << (sums == 1 ? " timed the group once more and sums fast and exact\n" : " sums by pulls and exact\n");
     }
     {
         // A member whose launch comes after a host stall longer than the probe's wait, within kSumTimeoutMs: its peer is alive but late, so the sum stays fast and exact and nothing throws.

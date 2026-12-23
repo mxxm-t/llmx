@@ -2698,6 +2698,45 @@ int main(int argc, char** argv) {
         fake.sums_met = fake.sums_lost = 0;
         require(!threw, "a sum that gave up in a group's timing after " + std::to_string(met) + " launches threw past it");
     }
+    // One sum that gives up has the group timed once more, which keeps it on its fast sums; a second one ends the timing with an error, which leaves the group on pulls (timing_failed), and no pick of either stays.
+    for (const int lost : {2, 4}) {
+        FakeGroup g(2);
+        GroupPath path;
+        std::string times;
+        std::unique_ptr<GpuCollective<FakeApi>> c;
+        int made = 0;
+        bool threw = false;
+        fake.sums_met = 0;
+        fake.sums_lost = lost;
+        try {
+            c = timed_collective<FakeApi>(path, {0, 1}, [&] { return ++made, std::make_unique<GpuCollective<FakeApi>>(g.members, 16, 520, std::vector<GroupTransport>{GroupTransport::peer_writes}); }, times);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        fake.sums_lost = 0;
+        require(made == 2 && threw == (lost == 4), "a group whose timing gave up " + std::to_string(lost / 2) + " times was timed " + std::to_string(made) + " times and " + (threw ? "failed" : "passed"));
+        require(threw ? !c && path.forms.empty() : c->fast() && !path.forms.empty() && !times.empty(), "a group timed twice kept other picks than its last timing gave");
+    }
+    {
+        // A launch refused while a group is timed is no late member: the timing ends with an error at once, never a second time.
+        FakeGroup g(2);
+        GroupPath path;
+        std::string times;
+        int made = 0;
+        bool threw = false;
+        try {
+            (void)timed_collective<FakeApi>(path, {0, 1}, [&] {
+                auto c = std::make_unique<GpuCollective<FakeApi>>(g.members, 16, 520, std::vector<GroupTransport>{GroupTransport::peer_writes});
+                ++made;
+                fake.refuse_launch = true;
+                return c;
+            }, times);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        fake.refuse_launch = false;
+        require(threw && made == 1, "a group whose launch was refused as it was timed was timed " + std::to_string(made) + " times and " + (threw ? "failed" : "passed"));
+    }
 
     // The blocks of a cut pass's lane sum beside its members' work: 8 at four or more members where it adds to the residual, else 4, each lane on every member.
     // The sum's own blocks and the device's units are past both counts, so the cap is what each launch shows.

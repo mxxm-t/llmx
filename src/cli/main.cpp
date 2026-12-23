@@ -91,6 +91,7 @@ struct ExecOptions {
     int moe_stream_from = 0;      // prompt length from which those experts are copied to the device for a pass; 0 never
     std::optional<uint64_t> expert_cache;   // the most device bytes for slots of those experts, which every step reads them through; none for what the devices have left, 0 for no slots
     std::string expert_profile;   // the routing profile whose most picked experts those slots hold from the load; empty takes the model's own `.routes` where it has one
+    std::string route_head;       // the route head file that forecasts the experts the tier reads ahead (docs/MOE-OFFLOAD.md, The route head); empty for none
     std::optional<uint64_t> expert_host;  // the most host memory for the tier of those experts read from the file; none takes what the host may still take less a reserve
     infer::RouteHook routes;      // route-profile's counter, which no flag sets
     infer::LoadMode load_mode{};  // how weights are read; the default is the loader's first mode
@@ -149,6 +150,7 @@ constexpr OptionSpelling kOptionSpellings[] = {
     {"--moe-stream-from", "-msf"},
     {"--expert-cache", "-ec"},
     {"--expert-profile", "-ep"},
+    {"--route-head", "-rh"},
     {"--expert-host", "-eh"},
     {"--lookup-storage", "-lks"},
     {"--load-mode", "-lm"},
@@ -647,6 +649,7 @@ bool exec_flag(int argc, char** argv, int& i, const std::string& a, std::string_
     else if (f == "--moe-stream-from") exec.moe_stream_from = count_arg(argc, argv, i, a, 0);
     else if (f == "--expert-cache") exec.expert_cache = bytes_arg(argc, argv, i, a);
     else if (f == "--expert-profile") exec.expert_profile = nonempty_value(argc, argv, i, a, "a path");
+    else if (f == "--route-head") exec.route_head = nonempty_value(argc, argv, i, a, "a path");
     else if (f == "--expert-host") exec.expert_host = bytes_arg(argc, argv, i, a);
     else if (f == "--threads") exec.threads = int_arg(argc, argv, i, a, 0);
     else if (batch_threads && f == "--threads-batch") exec.threads_batch = int_arg(argc, argv, i, a, 0);
@@ -769,6 +772,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.expert_cache = (size_t)exec.expert_cache.value_or(0);
     request.expert_auto = !exec.expert_cache;
     request.expert_profile = exec.expert_profile;
+    request.route_head = exec.route_head;
     request.expert_host = exec.expert_host;
     request.lookup_storage = exec.lookup_storage;
     request.ubatch = exec.ubatch;
@@ -2332,10 +2336,14 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --expert-profile PATH   Routing profile (llmx route-profile) whose most picked experts\n"
             << "                          of those layers fill their devices' room from the load\n"
             << "                          (default: the model's own .routes file beside it, if any).\n"
+            << "  --route-head PATH       Route head file whose forecasts of the experts a later layer\n"
+            << "                          picks the expert tier reads ahead; refused without\n"
+            << "                          expert slots or for another model (default: none).\n"
             << "  --expert-host SIZE      Most host memory for the experts the slots read from\n"
             << "                          the file, which the host keeps as it reads them, the most\n"
             << "                          pulled first (default: what the host may still take, less\n"
-            << "                          4 GiB and a server's --host-cache-bytes).\n"
+            << "                          a twentieth of it, at most 4 GiB, and a server's\n"
+            << "                          --host-cache-bytes).\n"
             << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ").\n"
             << "                          Device keeps the whole table on the devices, giving up KV room if it must.\n"
             << "                          File reads each pass's rows from the model file.\n"

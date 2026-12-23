@@ -439,7 +439,7 @@ public:
             case Op::model_format_qdq: case Op::model_format_pack: return dev_->preserve_float32;
             case Op::causal_conv_silu: case Op::gated_delta_rule: case Op::gated_rms_norm: case Op::norm_rope_partial: case Op::sigmoid_mul: case Op::routed_experts:
             case Op::argmax_rows: case Op::embed_ids: case Op::group_rms_norm: case Op::silu_scaled: case Op::mix_streams: case Op::inject_streams: case Op::signed_sqrt_gate:
-            case Op::depthwise_conv: case Op::select_kv: case Op::sparse_attention: case Op::layer_norm: case Op::gelu: case Op::add_bias: case Op::mix_rows:
+            case Op::depthwise_conv: case Op::select_kv: case Op::sparse_attention: case Op::layer_norm: case Op::gelu: case Op::add_bias: case Op::column_softplus: case Op::mix_rows:
             case Op::rope_streams: case Op::attention_full: case Op::hc_coeffs: case Op::hc_collapse_norm: case Op::hc_expand: case Op::sparse_attention_sink:
             case Op::topk_rows: case Op::candidate_blocks: case Op::compress_pool: case Op::indexer_scores: case Op::pool_write: case Op::sqrt_softplus_routing: case Op::sigmoid_routing:
             case Op::silu_mul_clamp: case Op::rope_forms: case Op::glu_quick_gelu: case Op::raw_index_scores: case Op::sparse_attention_blocks: case Op::attention_window:
@@ -1507,6 +1507,13 @@ public:
         // Without a scale the bias is bound in its place and never read.
         const uint32_t pc[3] = {u32(n), u32(width), scale.buffer ? 1u : 0u};
         dispatch(K_ADD_BIAS, {bind(dst), bind(bias), bind(scale.buffer ? scale : bias)}, pc, sizeof(pc), striding_groups(n));
+    }
+
+    void column_softplus(Slice dst, CSlice src, size_t rows, size_t width, bool join) override {
+        if (!rows || !width) throw std::runtime_error("vulkan: invalid column softplus dimensions");
+        if (floats_from(dst) < width || floats_from(src) < size_mul(rows, width)) throw std::runtime_error("vulkan: column softplus operand outside its allocation");
+        const uint32_t pc[3] = {u32(rows), u32(width), join ? 1u : 0u};
+        dispatch(K_COLUMN_SOFTPLUS, {bind(dst), bind(src)}, pc, sizeof(pc), striding_groups(width));
     }
 
     void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) override {

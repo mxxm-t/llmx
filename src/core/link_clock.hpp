@@ -12,6 +12,7 @@ class LinkClock {
 public:
     void enter() {
         std::lock_guard<std::mutex> lock(m_);
+        if (!on_) ++spells_;
         count(1);
         peak_ = std::max(peak_, on_), ++uses_;
     }
@@ -31,11 +32,16 @@ public:
     // Counts from here; a transfer under way keeps its place and counts from now.
     void clear() {
         std::lock_guard<std::mutex> lock(m_);
-        busy_ = sum_ = uses_ = 0, peak_ = on_, since_ = std::chrono::steady_clock::now();
+        busy_ = sum_ = uses_ = spells_ = 0, peak_ = on_, since_ = std::chrono::steady_clock::now();
     }
     uint64_t uses() const {
         std::lock_guard<std::mutex> lock(m_);
         return uses_;
+    }
+    // The times it went from idle to busy.
+    uint64_t spells() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return spells_;
     }
     size_t peak() const {
         std::lock_guard<std::mutex> lock(m_);
@@ -70,7 +76,7 @@ private:
     }
     mutable std::mutex m_;
     std::chrono::steady_clock::time_point since_{};   // the last enter, leave or clear
-    uint64_t busy_ = 0, sum_ = 0, uses_ = 0;
+    uint64_t busy_ = 0, sum_ = 0, uses_ = 0, spells_ = 0;
     size_t on_ = 0, peak_ = 0;
 };
 

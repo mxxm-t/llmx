@@ -788,6 +788,7 @@ public:
             d.classes = clip(r->classes_, held);
             d.tails = tails_below(r->cache_state_.tails, r->media_, held);
             d.seq = std::move(r->seq_);
+            model_.rest(d.seq);
             r->need_.clear();
             // The copy its last pause left in host memory (paused_as_) is superseded, the first to go, and so is a donor promoted from it and left on the devices, which would stand for it again when evicted.
             // Where a finished request's donor ends at its prompt's checkpoint the copy is the longer one, its rows past the prompt decode rows no later prompt forks.

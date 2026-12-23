@@ -344,7 +344,9 @@ public:
 #if defined(_WIN32)
         VirtualFree(data_ + lo, hi - lo, MEM_DECOMMIT);
 #else
-        // The access goes first: a GPU driver faults the pages of a registered range in again as soon as they go, even after it was unregistered.
+        // A fresh mapping in place of madvise and mprotect, whose notices stop the queues of every device with the range registered until it is mapped again; an unmap takes the range off the device (docs/src/core-host_memory.md).
+        if (mmap(data_ + lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED) return;
+        // Refused where the process has no mapping left to split off: the access goes first, since a GPU driver faults the pages of a registered range in again as soon as they go, even after it was unregistered.
         mprotect(data_ + lo, hi - lo, PROT_NONE);
         madvise(data_ + lo, hi - lo, MADV_DONTNEED);
 #endif

@@ -290,6 +290,7 @@ public:
         for (size_t i = ones; i < p.tables.size(); ++i)
             p.tables[i] = i >= biases ? 2 * size_t(X) : i == groups ? size_t(G) : i == first_pre ? size_t(HC) : i == zeros ? size_t(E) : size_t(R);
         p.embed_copies = size_t(HC);
+        p.repeats = true;
         // encoding.py renders a message given as parts as its texts joined by a blank line, an image as its marker.
         if (c.vision) {
             p.text_position_images = c.image_id;
@@ -376,7 +377,7 @@ public:
     // An Engram layer first adds its gated value to the streams (model.py:1265-1266), a DSpark drafter's layer writes its tap and a DFly2 target layer leaves its picks instead (dspark.hpp, pair_picks).
     void mixer(const Step& s) const override {
         const bool tap_layer = s.kind & writes_tap;
-        if (s.kind & runs_engram) engram(s);
+        if ((s.kind & runs_engram) && !s.no_lookup) engram(s);
         if (tap_layer && !cfg_.dfly2) tap(s);
         // The first reader on a device after its source's device stores the carried pooled rows into its replica, as the source stored them (LayerPlan::entry_source).
         if (s.appends) s.b.pool_write(s.kv_layer, s.views, s.n_views, s.slot(pooled));
@@ -410,6 +411,8 @@ public:
     }
 
 private:
+    // The first experts of a next layer's forecast a guess may take: the ranks whose experts off the card were picked over a fifth of the time, one layer ahead on DeepSeek-V4.1-Flash (docs/src/backends-expert_tier.md, Guesses).
+    static constexpr size_t kGuesses = 5;
     // A tensor group splits a block's query and sinks by head, its output's low-rank stage by output group and its experts by rows of each, the roles' ids from `base` (docs/DEEPSEEK4.md, section 7).
     void shard_block(std::vector<infer::Role>& roles, const TensorIndex& tensors, uint16_t base, uint64_t experts) const {
         const Config& c = cfg_;
@@ -464,7 +467,7 @@ private:
         out.width = 1;
         blocks::moe_step(out, w[ffn_gate_inp], w[ffn_gate_exps], w[ffn_up_exps], w[ffn_down_exps], used,
                          rule, s.slot(collapsed), s.slot(gates), s.slot(ups),
-                         s.slot(acts), s.slot(scores), s.slot(picks), s.slot(pick_weights), &shared, {}, s.tables[zeros].get(), {clamp_exp});
+                         s.slot(acts), s.slot(scores), s.slot(picks), s.slot(pick_weights), &shared, {}, s.tables[zeros].get(), {clamp_exp}, {&w[ffn_norm], kGuesses, s.x});
         if (s.width == 1) s.b.hc_expand(s.x, s.slot(block_out), s.x, s.slot(post), s.slot(comb), s.rows, size_t(cfg_.hc_count), size_t(cfg_.n_embd));
     }
 
@@ -514,6 +517,16 @@ private:
         backend::RouteRule rule = backend::RouteRule::sqrt_softplus(bias, cfg_.expert_scale, true);
         rule.bias_stride = X;
         return rule;
+    }
+
+    // The layer's router over the streams as its own attention's mixer weighs them, whose pre the FFN collapses with; an image's rows are guessed with the text's bias.
+    bool foresee(int layer, const Weight* w, const std::vector<backend::BufferPtr>& tables, backend::ExpertAhead& a) const override {
+        a.router = w[ffn_gate_inp].operand(), a.experts = size_t(cfg_.n_expert), a.streams = size_t(cfg_.hc_count);
+        a.norm = w[ffn_norm].slice();
+        a.bias = cfg_.vision ? backend::CSlice{tables[engram_norms + cfg_.engram_layers.size() + size_t(layer)].get(), 0} : w[exp_probs_b].slice();
+        a.fn = w[hc_attn_fn].slice(), a.base = w[hc_attn_base].slice(), a.scale = w[hc_attn_scale].slice();
+        a.score = backend::RouteRule::Score::sqrt_softplus, a.eps = cfg_.rms_eps, a.mix_eps = cfg_.hc_eps, a.guesses = kGuesses;
+        return w[hc_attn_fn].type == quant::GGML_TYPE_F32;
     }
 
     // The rope tables a layer's rows turn with: the compressed layers' YaRN, else the window's.

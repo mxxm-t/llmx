@@ -356,7 +356,7 @@ def check_option_inventory(options):
 
     add("generate chat serve logits perplexity route-profile bench",
         "device dtype yarn yarn-original-ctx layer-shares tensor-width threads ubatch kv-tokens cache-type-k cache-type-v "
-        "n-cpu-moe cpu-moe moe-stream-from expert-cache expert-profile expert-host lookup-storage load-mode kernels numerics")
+        "n-cpu-moe cpu-moe moe-stream-from expert-cache expert-profile route-head expert-host lookup-storage load-mode kernels numerics")
     add("generate chat perplexity route-profile", "threads-batch")
     add("generate chat", "max-tokens stop ignore-eos temp top-k top-p penalty presence-penalty frequency-penalty min-p seed")
     add("chat", "system")

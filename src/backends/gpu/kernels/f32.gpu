@@ -253,14 +253,29 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_twin8_major(const fl
 }
 
 // n bytes from src to dst, in 16-byte words where both and n allow, a grid-stride loop.
-extern "C" __global__ void llmx_copy(unsigned char* dst, const unsigned char* src, unsigned long long n) {
-    const unsigned long long stride = (unsigned long long)gridDim.x * kThreads;
-    unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
+// Blocks of THREADS, which the launch gives too.
+template <int THREADS>
+__device__ __forceinline__ void copy_bytes(unsigned char* dst, const unsigned char* src, unsigned long long n) {
+    const unsigned long long stride = (unsigned long long)gridDim.x * THREADS;
+    unsigned long long i = (unsigned long long)blockIdx.x * THREADS + threadIdx.x;
     if (!(((unsigned long long)dst | (unsigned long long)src | n) & 15)) {
         for (; i < n / 16; i += stride) ((uint4*)dst)[i] = ((const uint4*)src)[i];
         return;
     }
     for (; i < n; i += stride) dst[i] = src[i];
+}
+extern "C" __global__ void llmx_copy(unsigned char* dst, const unsigned char* src, unsigned long long n) { copy_bytes<kThreads>(dst, src, n); }
+// A copy between host memory and the device beside the device's work (backends/gpu/copy_ring.hpp): 8 aligned bytes go as one word, which others wait on.
+// The last block to end, by its turn among all blocks of the ring's stream, stores `value`, the call's copies still to end, once every block's bytes are out.
+extern "C" __global__ void llmx_copy_beside(unsigned char* dst, const unsigned char* src, unsigned long long n, unsigned* turns, long long* left, long long value, unsigned last) {
+    if (n == 8 && !(((unsigned long long)dst | (unsigned long long)src) & 7)) {
+        if (blockIdx.x == 0 && threadIdx.x == 0) atomic_store_relaxed_system((unsigned long long*)dst, *(const unsigned long long*)src);
+    } else {
+        copy_bytes<gpu_shape::kCopyBesideThreads>(dst, src, n);
+    }
+    fence_release_system();
+    __syncthreads();
+    if (threadIdx.x == 0 && atomicAdd(turns, 1u) + 1u == last) atomic_store_release_system((unsigned long long*)left, (unsigned long long)value);
 }
 
 // dst[i] += src[i].
@@ -1239,6 +1254,15 @@ extern "C" __global__ void llmx_add_bias(float* dst, const float* bias, const fl
         for (unsigned j = threadIdx.x; j < width; j += kThreads) y[j] = (y[j] + bias[j]) * scale[j];
     else
         for (unsigned j = threadIdx.x; j < width; j += kThreads) y[j] += bias[j];
+}
+
+// dst[j] = the sum of log(1 + exp(src[r * width + j])) over `rows` rows, and of dst[j] too with `join`, a thread a column.
+extern "C" __global__ void llmx_column_softplus(float* dst, const float* src, unsigned rows, unsigned width, int join) {
+    const unsigned j = blockIdx.x * kThreads + threadIdx.x;
+    if (j >= width) return;
+    float v = join ? dst[j] : 0.0f;
+    for (const float *x = src + j, *end = x + (unsigned long long)rows * width; x != end; x += width) v += fmaxf(x[0], 0.0f) + log1pf(expf(-fabsf(x[0])));
+    dst[j] = v;
 }
 
 // A thread a float of `width` and blockIdx.y a row, stepping by the grid's height: dst row r = src row r, or dst row r + src row r with `add`.
@@ -9579,6 +9603,22 @@ __device__ inline void route_step(const unsigned char* W, const float* X, float*
 LLMX_ROUTE_STEP(f32, ExactF32)
 LLMX_ROUTE_STEP(bf16, ExactDecoded<rq::BF16>)
 
+#include "backends/gpu/kernels/f32_expert_guess.h"
+#define LLMX_EXPERT_GUESS(t, ...)                                                                                                                                       \
+    extern "C" __global__ void __launch_bounds__(kThreads) llmx_expert_guess_##t(ExpertGuess g LLMX_SEEN) {                                                             \
+        expert_guess<__VA_ARGS__>(g, blockIdx.x, gridDim.x, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_expert_guess_##t##_stop, line, kGuessCodeLines); });   \
+    }                                                                                                                                                                   \
+    GPU_CODE_STOP(llmx_expert_guess_##t##_stop)
+LLMX_EXPERT_GUESS(bf16, ExactDecoded<rq::BF16>)
+// The mix of a guess whose grid is not resident at once, a part a block, for the launch after it (kGuessMixed).
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_expert_guess_mix(ExpertGuess g LLMX_SEEN) {
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_expert_guess_mix_stop, blockIdx.x + gridDim.x * threadIdx.x, kGuessCodeLines);
+    const unsigned per = gpu_shape::guess_mix_blocks(g.nin, g.streams);
+    guess_mix_put(g, blockIdx.x, per, guess_mix_load(g, blockIdx.x, per));
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_expert_guess_mix_stop)
+
 // A wave a (row, head) of norm_rope_partial's other forms: the head's RMS norm in the CPU's order when w is given, then each pair from `offset` on rotated by the CPU's multiply-adds, turning back when inverse.
 // A lane writes only what it read, after the squares that read the whole head, so dst may be src over contiguous heads, and in place without w the values outside the pairs stay as they are.
 extern "C" __global__ void llmx_norm_rope_form(float* dst, const float* src, unsigned long long dst_stride, unsigned long long src_stride, unsigned long long src_head_stride,
@@ -10411,10 +10451,16 @@ struct ExpertStretches {
 };
 // The slots a wave lane keeps keys for in registers: a view of at most 64 times this is scanned once a wave, not once a take.
 constexpr unsigned kWaveHeld = 4;
-// Pool slot u's key for a wave, (class << 32) | age, 0 when free, or ~0 for a slot whose expert the step still needs; with `leaves` its class is what the step added to its expert's picks.
-__device__ __forceinline__ unsigned long long expert_wave_key(const unsigned* state, unsigned u, unsigned owner, unsigned age, unsigned flags, unsigned leaves) {
+// The map word of the expert an owner word names, in its own layer's state, from the state of the pool's layer `tag` (ExpertSlots::layer_words).
+__device__ __forceinline__ unsigned* expert_map(unsigned* state, unsigned o, unsigned tag, unsigned layer_words) {
+    return state + ((long long)(o >> 16) - (long long)tag) * (long long)layer_words + (o & 0xffffu);
+}
+// Pool slot u's key for a wave, (class << 32) | age: 0 when free, class 0 for another layer's expert that stayed (ExpertLend::stays), ~0 for one the step still needs.
+// With `leaves` its class is what the step added to its expert's picks.
+__device__ __forceinline__ unsigned long long expert_wave_key(const unsigned* state, unsigned u, unsigned owner, unsigned age, unsigned flags, unsigned leaves, unsigned tag) {
     const unsigned o = state[owner + u];
     if (o == 0) return 0;
+    if (o >> 16 != tag) return 1ull + state[age + u];
     const unsigned f = state[flags + (o & 0xffffu) - 1];
     if ((f & (kExpertPicked | kExpertDone)) == kExpertPicked) return ~0ull;
     const unsigned long long cls = leaves ? 1 + (f >> kExpertAdds) : !(f & kExpertPicked) ? 1 : (f & kExpertPulled) ? 2 : 3;
@@ -10484,7 +10530,7 @@ __device__ __forceinline__ void expert_wave_end(unsigned* state, unsigned* xchg,
 // A wave, one block of 64: up to `ring` (at most 64) picked experts not yet in slots, lowest id first, each take the listed slot of least class, age and number, never one the step still needs, and their pulls go to exchange half `xchg`.
 // With `leaves` experts and slots both go by what the step added to their picks, the least first (ExpertRing::Source::leaves).
 extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* state, unsigned* xchg, unsigned n_expert, unsigned view, unsigned ring, unsigned long long seq, unsigned list,
-                                                                  unsigned owner, unsigned age, unsigned counts, unsigned flags, unsigned tag, unsigned leaves) {
+                                                                  unsigned owner, unsigned age, unsigned counts, unsigned flags, unsigned tag, unsigned leaves, unsigned layer_words) {
     __shared__ unsigned long long best_key[64];
     __shared__ unsigned best_slot[64], want_s[64], rank_s[64 / kWave];
     const unsigned t = threadIdx.x;
@@ -10524,7 +10570,7 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
     for (unsigned j = 0; j < kWaveHeld; ++j) {
         const unsigned v = t + 64 * j;
         held_key[j] = ~0ull, held_slot[j] = 0xffffffffu;
-        if (held && n && v < view) held_slot[j] = state[list + v], held_key[j] = expert_wave_key(state, held_slot[j], owner, age, flags, leaves);
+        if (held && n && v < view) held_slot[j] = state[list + v], held_key[j] = expert_wave_key(state, held_slot[j], owner, age, flags, leaves, tag);
     }
     unsigned taken = 0;
     for (unsigned i = 0; i < n; ++i) {
@@ -10535,9 +10581,13 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
             for (unsigned j = 0; j < kWaveHeld; ++j)
                 if (held_key[j] < k) k = held_key[j], s = held_slot[j];
         } else {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+// ptxas for sm_120 spills a register where the compiler unrolls this scan by more.
+#pragma unroll 2
+#endif
             for (unsigned v = t; v < view; v += 64) {
                 const unsigned u = state[list + v];
-                const unsigned long long key = expert_wave_key(state, u, owner, age, flags, leaves);
+                const unsigned long long key = expert_wave_key(state, u, owner, age, flags, leaves, tag);
                 if (key < k) k = key, s = u;
             }
         }
@@ -10550,7 +10600,7 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
             if (held_slot[j] == b) held_key[j] = ~0ull;
         if (t == 0) {
             const unsigned e = want_s[i], old = state[owner + b];
-            if (old != 0) state[1 + (old & 0xffffu) - 1] = 0;
+            if (old != 0) *expert_map(state, old, tag, layer_words) = 0;
             state[1 + e] = b + 1;
             state[owner + b] = (tag << 16) | (e + 1);
             state[age + b] = clock;
@@ -10571,7 +10621,7 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
 // A closing layer's wave, one block of 64: up to `ring` experts in its `lent` slots, the most needed first, then the lowest id, each take the layer's `own` slot that is empty or least needed, while it is needed less.
 // An expert's need is its word at `need` plus its count of picks, modulo 2^32 (ExpertTier::needs); each pull's entry word names the slot the expert leaves, which goes empty (ExpertLend::need).
 extern "C" __global__ void __launch_bounds__(64) llmx_expert_keep(unsigned* state, unsigned* xchg, const unsigned* lent, unsigned nlent, const unsigned* own, unsigned nown, const unsigned* need, unsigned ring,
-                                                                  unsigned long long seq, unsigned owner, unsigned age, unsigned counts, unsigned picks, unsigned tag) {
+                                                                  unsigned long long seq, unsigned owner, unsigned age, unsigned counts, unsigned picks, unsigned tag, unsigned layer_words) {
     __shared__ unsigned long long best_key[64];
     __shared__ unsigned best_slot[64];
     const unsigned t = threadIdx.x;
@@ -10593,16 +10643,17 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_keep(unsigned* stat
         k = ~0ull, s = 0xffffffffu;
         for (unsigned v = t; v < nown; v += 64) {
             const unsigned u = own[v], o = state[owner + u];
-            const unsigned long long key = o ? 1ull + needed(o) : 0ull;
+            // An empty slot goes first, then another layer's expert that stayed, by age, then this layer's least needed.
+            const unsigned long long key = o == 0 ? 0ull : o >> 16 != tag ? 1ull << 32 | state[age + u] : 2ull << 32 | needed(o);
             if (key < k || (key == k && u < s)) k = key, s = u;
         }
         expert_first(best_key, best_slot, t, k, s);
         const unsigned to = best_slot[0];
-        if (to == 0xffffffffu || best_key[0] > want) break;
+        if (to == 0xffffffffu || best_key[0] >= (2ull << 32 | want)) break;
         __syncthreads();
         if (t == 0) {
             const unsigned old = state[owner + to];
-            if (old) state[1 + (old & 0xffffu) - 1] = 0;
+            if (old) *expert_map(state, old, tag, layer_words) = 0;
             state[1 + e] = to + 1;
             state[owner + to] = state[owner + from], state[owner + from] = 0;
             state[age + to] = state[age + from];
@@ -10621,16 +10672,20 @@ struct ExpertStacks {
     unsigned long long stride[3];
     const uint4* frames;
     unsigned long long frame, off[3];
+    const uint4* stage;
+    unsigned long long staged;
 };
-// A pull's entry word with this bit names a frame of the host's tier, which the pull reads in place of a ring entry (backends/expert_ring.hpp, kInFrame).
+// A pull's entry word with this bit names a frame of the host's tier, which the pull reads in place, in place of a ring entry (backends/expert_ring.hpp, kInFrame).
 constexpr unsigned kExpertInFrame = 0x80000000u;
 // One of these alone was copied into its slot by the copy engine before the ticket (backends/expert_ring.hpp, kLanded).
 constexpr unsigned kExpertLanded = 0xffffffffu;
+// The first units, as many as the half's word `staged` says, are in the staging buffer: chunks wholly there are read from it, others in the frame, or without kExpertInFrame were copied into the slot like a landed one's (kInStage).
+constexpr unsigned kExpertInStage = 0x20000000u;
 
 // A wave's copies from the ring into slots once the reader has filled them: block (x, y) copies chunk x % chunks of stack y for pull x / chunks.
 // The ticket is read here: one below `seq` (a wait whose bound ended) or marked failed (Backend::kLandFailed) copies nothing and sets the fault word the host reads.
 extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls LLMX_SEEN) {
-    __shared__ unsigned word_s, entry_s, go_s;
+    __shared__ unsigned word_s, entry_s, go_s, staged_s;
     const unsigned p = blockIdx.x / chunks;
     // A block past the wave's pulls, which the wave left in device memory, ends without reading the exchange, which is host memory (docs/src/backends-expert_ring.md).
     if (p >= *pulls) return;
@@ -10644,6 +10699,7 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
                 word_s = atomic_load_acquire_system(xchg + 4 + 2 * p);
                 entry_s = atomic_load_acquire_system(xchg + 5 + 2 * p);
                 go_s = entry_s != kExpertLanded;
+                staged_s = go_s && (entry_s & kExpertInStage) ? atomic_load_acquire_system(xchg + st.staged) : 0u;
             }
         }
     }
@@ -10651,9 +10707,13 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
     if (!go_s) return;
     const unsigned word = word_s, entry = entry_s, y = blockIdx.y;
     const unsigned long long stride = st.stride[y], to = (unsigned long long)(word >> 16) * stride;
-    const uint4* const from = entry & kExpertInFrame ? st.frames + (unsigned long long)(entry & ~kExpertInFrame) * st.frame + st.off[y] :
-                              entry & kExpertInSlot  ? st.dst[y] + (unsigned long long)(entry & ~kExpertInSlot) * stride : st.ring[y] + (unsigned long long)entry * stride;
-    const unsigned long long first = (blockIdx.x % chunks) * chunk, last = first + chunk < stride ? first + chunk : stride;
+    const unsigned long long first = (blockIdx.x % chunks) * chunk, last = first + chunk < stride ? first + chunk : stride, in_stage = st.off[y] - st.off[0];
+    const bool staged = in_stage + last <= staged_s;
+    if (!staged && (entry & (kExpertInFrame | kExpertInStage)) == kExpertInStage) return;
+    const uint4* const from = staged                     ? st.stage + in_stage
+                              : entry & kExpertInFrame ? st.frames + (unsigned long long)(entry & ~(kExpertInFrame | kExpertInStage)) * st.frame + st.off[y]
+                              : entry & kExpertInSlot  ? st.dst[y] + (unsigned long long)(entry & ~kExpertInSlot) * stride
+                                                       : st.ring[y] + (unsigned long long)entry * stride;
     for (unsigned long long i = first + threadIdx.x; i < last; i += kThreads) st.dst[y][to + i] = from[i];
 }
 
@@ -10689,6 +10749,28 @@ extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, 
         }
     if (hits) atomicAdd(state + counts, hits);
 }
+// The picks of one row of a second run (backend.hpp, MoeStep::again), one block: each entry's slot for the products, or none with weight 0, the other weights raised to the sum of all.
+// The picks go to the host as a record at distance 0 (ExpertRecord), its stamp cleared before the words and stored after them; the cache's state is only read.
+extern "C" __global__ void llmx_expert_seated(const unsigned* ids, unsigned* out, const unsigned* state, float* weights, unsigned long long* line, unsigned long long pass, unsigned k, unsigned n_expert, unsigned target) {
+    if (threadIdx.x) return;
+    atomic_store_relaxed_system(line + gpu_shape::kGuessStamp, 0ull);
+    unsigned long long id[2] = {~0ull, ~0ull};
+    float all = 0.0f, in = 0.0f;
+    for (unsigned j = 0; j < k; ++j) {
+        const unsigned e = ids[j], s = e < n_expert ? state[1 + e] : 0u;
+        out[j] = s ? s - 1 : kNoExpert;
+        all += weights[j];
+        if (s) in += weights[j];
+        id[j / 4] = (id[j / 4] & ~(0xffffull << j % 4 * 16)) | (unsigned long long)(e & 0xffff) << j % 4 * 16;
+    }
+    const float by = in > 0.0f ? all / in : 0.0f;
+    for (unsigned j = 0; j < k; ++j) weights[j] = out[j] != kNoExpert ? weights[j] * by : 0.0f;
+    __threadfence_system();
+    const unsigned long long word[gpu_shape::kGuessHead] = {0, 0, id[0], id[1], 0, 0, k | 1ull << 8 | (unsigned long long)target << 32, 0};
+    for (unsigned i = 1; i < gpu_shape::kGuessHead; ++i) atomic_store_relaxed_system(line + i, word[i]);
+    __threadfence_system();
+    atomic_store_relaxed_system(line + gpu_shape::kGuessStamp, pass);
+}
 // A round's entries, one block: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.
 // The last round stores the count of picked experts still outside a slot at `unplaced`, a fault to the host, and with a `view` ages its experts' slots by what the step added to their picks.
 extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out, unsigned* state, unsigned* unplaced, unsigned n_expert, unsigned entries, unsigned flags, unsigned last, unsigned view, unsigned list,
@@ -10712,10 +10794,10 @@ extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out,
     if (t == 0 && left_s) atomic_store_relaxed_system(unplaced, left_s);
     if (!view) return;
     const unsigned clock = state[0];
-    // What the step added to the picks of view slot v's expert, 0 for a slot it did not pick or a free one.
+    // What the step added to the picks of view slot v's expert, 0 for one it did not pick, a free slot or another layer's expert (ExpertLend::stays), which this layer's map does not have there.
     const auto added = [&](unsigned v) {
-        const unsigned o = state[owner + state[list + v]];
-        return o ? state[flags + (o & 0xffffu) - 1] >> kExpertAdds : 0u;
+        const unsigned u = state[list + v], o = state[owner + u];
+        return o && state[o & 0xffffu] == u + 1 ? state[flags + (o & 0xffffu) - 1] >> kExpertAdds : 0u;
     };
     for (unsigned v = t; v < view; v += kThreads) {
         const unsigned a = added(v);
@@ -10733,16 +10815,33 @@ extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out,
 
 // A lend, one block over pool words from the first layer's state (backend.hpp ExpertLend::words): each slot goes empty, its owner's map entry cleared where it names the slot, and each list takes its layer's place.
 // The slots' owners are distinct layers' experts and the lists other words, so no thread's write meets another's.
-extern "C" __global__ void llmx_expert_lend(unsigned* pool, const unsigned* lend, unsigned n_expert, unsigned layer_words, unsigned owner) {
+extern "C" __global__ void llmx_expert_lend(unsigned* pool, const unsigned* lend, unsigned n_expert, unsigned layer_words, unsigned owner, unsigned need, unsigned age, unsigned picks, unsigned tag) {
     const unsigned t = threadIdx.x, n = lend[0];
     for (unsigned i = t; i < n; i += kThreads) {
         const unsigned u = lend[1 + i], o = pool[owner + u];
+        // At `need` lie a close's words of need (ExpertLend::stays): the slots keep the experts of layer `tag`, whose ages become their ranks by need, the least needed 0, below any age a step gives.
+        if (need) {
+            const auto needed = [&](unsigned v) { return lend[need + (v & 0xffffu) - 1] + pool[picks + (v & 0xffffu) - 1]; };
+            if (o == 0 || o >> 16 != tag) continue;
+            const unsigned a = needed(o);
+            unsigned rank = 0;
+            for (unsigned j = 0; j < n; ++j) {
+                const unsigned v = pool[owner + lend[1 + j]];
+                if (v == 0 || v >> 16 != tag) continue;
+                const unsigned b = needed(v);
+                rank += b < a || (b == a && j < i);
+            }
+            pool[age + u] = rank;
+            continue;
+        }
         if (o != 0) {
             unsigned* map = pool + (o >> 16) * layer_words + 1 + (o & 0xffffu) - 1;
             if (*map == u + 1) *map = 0;
         }
         pool[owner + u] = 0;
     }
+    // The closing layer's clock passes every rank, so the ages of its next steps do.
+    if (need && t == 0 && pool[tag * layer_words] < n) pool[tag * layer_words] = n;
     unsigned at = 1 + n;
     const unsigned lists = lend[at++];
     for (unsigned l = 0; l < lists; ++l) {

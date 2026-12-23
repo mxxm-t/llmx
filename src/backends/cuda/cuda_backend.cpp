@@ -121,12 +121,6 @@ struct CudaApi {
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream s) { return cu().cuMemcpyAsync(dptr(dst), dptr(src), bytes, s); }
     static Error zero_async(void* dst, size_t bytes, Stream s) { return cu().cuMemsetD8Async(dptr(dst), 0, bytes, s); }
     static Error stream_create(Stream* s) { return cu().cuStreamCreate(s, CU_STREAM_NON_BLOCKING); }
-    // A stream at the current context's highest priority, or a plain one where the device has one priority.
-    static Error stream_create_high(Stream* s) {
-        int least = 0, greatest = 0;
-        if (const Error e = cu().cuCtxGetStreamPriorityRange(&least, &greatest); e != CUDA_SUCCESS) return e;
-        return least == greatest ? stream_create(s) : cu().cuStreamCreateWithPriority(s, CU_STREAM_NON_BLOCKING, greatest);
-    }
     static Error stream_destroy(Stream s) { return cu().cuStreamDestroy(s); }
     static void before_host_poll(Stream) {}   // Launches need no further call to progress.
     static Error stream_sync(Stream s) { return cu().cuStreamSynchronize(s); }

@@ -90,8 +90,9 @@ __device__ inline void half_block_rows(RowAt row_at, const signed char* q, const
     }
 }
 
-template <int NS, int R, unsigned Blocks = 0>
-__device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigned xr) {
+// act(g, u) is the act of a gate and an up value.
+template <int NS, int R, unsigned Blocks = 0, class Act>
+__device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigned xr, Act act) {
     __shared__ float sv[64];
     const unsigned sb = Blocks ? Blocks : (unsigned)(a.snin / 32), sff = (unsigned)a.sc.nout[0], c0 = slice * 32;
     if (c0 >= sff) return;
@@ -107,14 +108,20 @@ __device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigne
         __syncthreads();
         if (threadIdx.x < 32) {
             const unsigned t = threadIdx.x;
-            const float g = sv[t], u = sv[32 + t];
-            const float o = g / (1.0f + expf(-g)) * u;
-            const float v = o * (1.0f / (1.0f + expf(-a.rg[xr])));
+            const float v = act(sv[t], sv[32 + t]);
             const unsigned long long i = (unsigned long long)xr * sff + c0 + t;
             a.sact[i] = v;
             (void)twin_value<signed char, 127>(v, twin_amax(v), a.stq + i, a.std_ + i / 32, (int)t);
         }
     }
+}
+// The SiLU act times the row gate's sigmoid.
+template <int NS, int R, unsigned Blocks = 0>
+__device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigned xr) {
+    shared_gate_up<NS, R, Blocks>(a, slice, xr, [&](float g, float u) {
+        const float o = g / (1.0f + expf(-g)) * u;
+        return o * (1.0f / (1.0f + expf(-a.rg[xr])));
+    });
 }
 
 // The widest h gate_up stages in shared memory (backend_core.hpp kStepIn).
@@ -203,6 +210,38 @@ static_assert(offsetof(MfDown, y0) == 384 && offsetof(MfDown, y0s) == 392, "host
 static_assert(offsetof(MfDown, aq) == 184 && offsetof(MfDown, weights) == 208 && offsetof(MfDown, k) == 224 && offsetof(MfDown, typed) == 228 && offsetof(MfDown, sc) == 232 && offsetof(MfDown, sq) == 360 &&
                   sizeof(MfDown) == 400,
               "host packs MfDown by these offsets");
+
+// The shared Q8_0 down's RB rows from output o0, a row a wave in q8_0_half_one's steps NS a load, which keep a lane's block order and so the one-row build's bits.
+template <int NS, unsigned RB>
+__device__ inline void shared_down_rows(const MfDown& a, unsigned o0, unsigned sb, const signed char* sq, const float* sdx, float* shv) {
+    const unsigned lane = threadIdx.x % 64, hl = lane & 1, span = 32;
+    for (unsigned rr = threadIdx.x / 64; rr < RB; rr += 4) {
+        const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
+        const unsigned* w[1] = {(const unsigned*)r.w};
+        float acc[1] = {0.0f};
+        unsigned b = lane >> 1;
+        while (b + (NS - 1) * span < sb) half_steps<NS, 1>(w, sq, sdx, b, sb, hl, acc);
+        if (b < sb) half_steps<NS, 1, true>(w, sq, sdx, b, sb, hl, acc);
+        const float v = wave_sum(acc[0]);
+        if (lane == 0) shv[rr] = v;
+    }
+}
+// llmx_moe_combine's weighted sum of a block's RB rows over the k entries onto y0, then the shared expert's row.
+template <unsigned RB, unsigned KM>
+__device__ inline void down_sum(const MfDown& a, unsigned xr, unsigned o0, float y0, const unsigned* sid, const float* swt, const float* part, const float* shv) {
+    if (threadIdx.x < RB) {
+        const unsigned t = threadIdx.x;
+        float s = 0.0f;
+        for (unsigned j = 0; j < a.k; ++j)
+            if (sid[j] != 0xffffffffu) {
+                const float product = swt[j] * part[t * KM + j];
+                s = j == 0 ? product : s + product;
+            }
+        float* y = a.y + xr * a.sc.nout[0] + o0 + t;
+        const float c = y0 + s;
+        *y = c + shv[t];
+    }
+}
 
 template <typename KT, int CN, typename QT, bool Sums = false>
 __device__ inline void down(const MfDown& a, int* xs = nullptr) {
@@ -328,33 +367,11 @@ __device__ inline void down(const MfDown& a, int* xs = nullptr) {
                 if (sl == 0) shv[rr] = s;
             }
         } else {
-            // A wider row a wave, q8_0_half_one's steps two a load (the 1r2 build gives its bits).
-            const unsigned hl = lane & 1, span = 32;
-            for (unsigned rr = threadIdx.x / 64; rr < RB; rr += 4) {
-                const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
-                const unsigned* w[1] = {(const unsigned*)r.w};
-                float acc[1] = {0.0f};
-                unsigned b = lane >> 1;
-                while (b + span < sb) half_steps<2, 1>(w, sq, sdx, b, sb, hl, acc);
-                if (b < sb) half_steps<2, 1, true>(w, sq, sdx, b, sb, hl, acc);
-                const float v = wave_sum(acc[0]);
-                if (lane == 0) shv[rr] = v;
-            }
+            shared_down_rows<2, RB>(a, o0, sb, sq, sdx, shv);
         }
     }
     __syncthreads();
-    if (threadIdx.x < RB) {
-        const unsigned t = threadIdx.x;
-        float s = 0.0f;
-        for (unsigned j = 0; j < k; ++j)
-            if (sid[j] != 0xffffffffu) {
-                const float product = swt[j] * part[t * KM + j];
-                s = j == 0 ? product : s + product;
-            }
-        float* y = a.y + xr * a.sc.nout[0] + o0 + t;
-        const float c = y0 + s;
-        *y = c + shv[t];
-    }
+    down_sum<RB, KM>(a, xr, o0, y0, sid, swt, part, shv);
 }
 
 // A one-block row's lanes as a thread holds them all: each lane's own load, whose shared words the compiler merges.
@@ -484,6 +501,87 @@ LLMX_STEP(q4_0, rq::Q4_0, signed char)
 LLMX_STEP(q4_1, rq::Q4_1, signed char)
 LLMX_STEP(q5_0, rq::Q5_0, signed char)
 LLMX_STEP(q5_1, rq::Q5_1, signed char)
+// A step without a row gate, whose acts take a GLU of their own: MfGateUpS with the routed and the shared act's limits and forms.
+struct MfGateUpGlu {
+    MfGateUpS s;
+    float limit[2], up_limit[2];   // the routed act's, then the shared one's
+    int form[2];
+};
+static_assert(offsetof(MfGateUpGlu, limit) == 424 && offsetof(MfGateUpGlu, form) == 440 && sizeof(MfGateUpGlu) == 448, "host packs MfGateUpGlu by these offsets");
+
+// MXFP4's gate and up of one entry's 32 outputs a block by the quad rows' pairs (kernels/int16.gpu, mxfp4_quad_pair), 16 lanes a pair, then the act and its twin; the first block rows are the Q8_0 shared expert's.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_mxfp4(MfGateUpGlu as LLMX_SEEN) {
+    __shared__ int4 xs[gpu_shape::kStepMxIn / 16];
+    __shared__ float xds[gpu_shape::kStepMxIn / 32];
+    __shared__ float sv[64];
+    LLMX_STEP_CODE(llmx_moe_step_up_mxfp4_stop);
+    const MfGateUp& a = as.s.g;
+    const unsigned slice = blockIdx.y, y = blockIdx.x, c0 = slice * 32;
+    RowCall rc;
+    unsigned long long col;
+    if (y < as.s.s.rows) {
+        shared_gate_up<5, 1>(as.s.s, slice, y, [&](float g, float u) { return glu_value(g, u, as.limit[1], as.form[1], as.up_limit[1]); });
+    } else if (routed_entry(a.rc, rc, col, y)) {
+        const unsigned nb = (unsigned)(a.nin / 32), row_bytes = nb * 17u, ff = (unsigned)rc.nout[0];
+        const int4* gq = (const int4*)(a.q + col * a.nin);
+        const float* gd = a.dx + col * nb;
+        for (unsigned i = threadIdx.x; i < nb * 2; i += 256) xs[i] = gq[i];
+        for (unsigned i = threadIdx.x; i < nb; i += 256) xds[i] = gd[i];
+        __syncthreads();
+        const unsigned p = threadIdx.x % gpu_shape::kQuadLanes, team = threadIdx.x / gpu_shape::kQuadLanes;
+        for (unsigned lr = team * 2; lr < 64; lr += 32) {
+            const unsigned o = lr < 32 ? c0 + lr : ff + c0 + lr - 32;
+            const Row r[2] = {row_of(rc, o, row_bytes), row_of(rc, o + 1, row_bytes)};
+            float sum[2];
+            mxfp4_quad_pair(r[0].w, r[1].w, p, nb, xs, xds, sum);
+            if (p == 0) *r[0].y = sv[lr] = sum[0], *r[1].y = sv[lr + 1] = sum[1];
+        }
+        __syncthreads();
+        if (threadIdx.x < 32) {
+            const unsigned t = threadIdx.x;
+            const float o = glu_value(sv[t], sv[32 + t], as.limit[0], as.form[0], as.up_limit[0]);
+            const unsigned long long i = (a.rc.first + y) * ff + c0 + t;
+            a.act[i] = o;
+            (void)twin_value<signed char, 127>(o, twin_amax(o), a.aq + i, a.ad + i / 32, (int)t);
+        }
+    }
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_up_mxfp4_stop)
+// MXFP4's down of 16 output rows over the k entries by the same pairs, the entries' twins staged once a block, then the combine and the Q8_0 shared down of more than 16 whole pairs of blocks a row.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_mxfp4(MfDown a LLMX_SEEN) {
+    constexpr unsigned KM = gpu_shape::kStepMxPicks, RB = gpu_shape::kStepMxDownRows, PR = RB / 2;
+    __shared__ int4 xs[KM * gpu_shape::kStepMxFf / 16];
+    __shared__ float xds[KM * gpu_shape::kStepMxFf / 32];
+    __shared__ float part[RB * KM];
+    __shared__ float shv[RB];
+    __shared__ unsigned sid[KM];
+    __shared__ float swt[KM];
+    LLMX_STEP_CODE(llmx_moe_step_down_mxfp4_stop);
+    const unsigned k = a.k, nb = (unsigned)(a.nin / 32), row_bytes = nb * 17u, xr = blockIdx.x, o0 = blockIdx.y * RB, t = threadIdx.x;
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
+    const float y0 = t < RB ? a.y0[xr * a.y0s + o0 + t] : 0.0f;
+    if (t < k) sid[t] = a.rc.ids[first + t], swt[t] = a.weights[first + t];
+    const int4* gq = (const int4*)(a.aq + first * a.nin);
+    const float* gd = a.ad + first * nb;
+    for (unsigned i = t; i < k * nb * 2; i += 256) xs[i] = gq[i];
+    for (unsigned i = t; i < k * nb; i += 256) xds[i] = gd[i];
+    __syncthreads();
+    const unsigned p = t % gpu_shape::kQuadLanes;
+    for (unsigned task = t / gpu_shape::kQuadLanes; task < PR * k; task += 256 / gpu_shape::kQuadLanes) {
+        const unsigned j = task / PR, rr = task % PR * 2, id = sid[j];
+        if (id >= a.rc.n_expert) continue;
+        const unsigned char* w = a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)(o0 + rr) * row_bytes;
+        float sum[2];
+        mxfp4_quad_pair(w, w + row_bytes, p, nb, xs + j * nb * 2, xds + j * nb, sum);
+        if (p == 0) part[rr * KM + j] = sum[0], part[(rr + 1) * KM + j] = sum[1];
+    }
+    shared_down_rows<3, RB>(a, o0, (unsigned)(a.snin / 32), a.sq + (unsigned long long)xr * a.snin, a.sdx + (unsigned long long)xr * (a.snin / 32), shv);
+    __syncthreads();
+    down_sum<RB, KM>(a, xr, o0, y0, sid, swt, part, shv);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_down_mxfp4_stop)
 // Q8_0, whose wave takes a row, keeps its half-block loops and one build (backend_core.hpp TwinKernels step_up and step_down).
 LLMX_STEP_UP_CN(q8_0, rq::Q8_0, 1, signed char)
 // Q8_0's gate and up 2048 wide with a Q8_0 shared expert: two rows a wave, both steps of a row's 64 blocks in one load, h's twin read from global memory (docs/src/backends-gpu.md, moe_step).

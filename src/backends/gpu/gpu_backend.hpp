@@ -18,15 +18,28 @@ inline const char* sum_form_name(GpuSumForm f) {
     return names[(int)f];
 }
 
+// A pull of the device expert cache as a test lays it out.
+// It holds the exchange of an ExpertRing with its first half filled, each stack's ring entries, slots and bytes an expert, the frames an expert starts `lead` bytes into, a staging buffer and the word that counts the wave's pulls.
+struct GpuExpertPull {
+    const Buffer *exchange, *ring[3], *stage, *pulls;
+    Buffer* dst[3];
+    size_t stride[3];
+    const void* frames;
+    size_t frame, lead;
+    uint64_t seq;
+};
+
 // How a tensor group's members reach each other's rows (docs/src/backends-gpu.md, the collective): stores into each other's device memory, stores into pinned host memory every member maps, or copies the host orders behind events.
 // The first two run the same kernels and forms, and a group keeps each whose probe passes; pulls is the conservative path where neither does.
 enum class GroupTransport { peer_writes, host_writes, pulls };
 
-// A copy engine an Api takes for GpuBackend::land, by the runtime's handles of the device's and the host's agents, `id` 0 where it has none (docs/ROCM.md, Streams).
+// A copy engine an Api takes for one direction of a CopyRing, by the runtime's handles of the device's and the host's agents, `id` 0 where it names none, `device` 0 where it copies nothing beside its streams (docs/ROCM.md, Streams).
 struct CopyEngine {
     uint64_t device = 0, host = 0;
     uint32_t id = 0;
-    bool shared = false;   // another backend of the process holds it too
+    bool to_host = false;  // it copies from the device, else to it
+    bool shared = false;   // another ring of the process held it as this one took it
+    uint32_t link = 0;     // MB/s between the device and the host as the runtime gives it, 0 where it does not
 };
 
 // The transport, form and block cap a fast sum of some size takes, as a group's timing picks them; a cap of 0 takes the form's own (collective_core.hpp, launched_blocks), and for copies it counts chunks.

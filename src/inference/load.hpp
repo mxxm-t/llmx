@@ -24,6 +24,7 @@
 #include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "format/hf_quant.hpp"
+#include "inference/route_head.hpp"
 #include "inference/route_profile.hpp"
 #include "inference/read_ring.hpp"
 #include "quant/quant.hpp"
@@ -637,6 +638,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         loaded->made.erase(i);
     };
     std::vector<LookupCandidate> lookups;
+    const auto row_threads = std::make_shared<WeightRows::Threads>();
     const ModelPlan architecture = plan_model(weights, request.drafter);
     for (const LayerPlan& layer : architecture.layers) {
         if (!layer.lookup) continue;
@@ -661,7 +663,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 part(file.part_span(offset, size_t(info.data_size())));
             }
         else throw std::runtime_error("loading: lookup table is made at load: " + t.name);
-        lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::move(parts))});
+        lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::move(parts), row_threads)});
     }
     // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; else, and where the load makes their bytes, they are memory the fit counts.
     // Whether there is a cache is the placement's choice (slots_by_default), so experts on the CPU are placed before any is mapped.
@@ -1065,9 +1067,15 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     }
     ModelWeights weights = gguf_weights(loaded->file, request.rope);
     if (!directory) take_route_profile(placing, loaded->file, weights, path, backends);
+    if (!placing.route_head.empty()) {
+        const bool tier = placing.cpu_moe && !placing.stream_from && (placing.expert_cache || slots_by_default(weights, backends, placing));
+        placing.head = read_route_head(placing.route_head, route_head_shape(loaded->file, plan_model(weights, placing.drafter)), tier, placing.width);
+    }
     // A probe that counts routes (ModelOptions::routes) gets the shape its profile is made for, read before the load lets the file's pages go.
     if (options.routes && !directory) loaded->routes = route_shape(loaded->file, plan_model(weights, placing.drafter));
-    return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, options, report, mode, directory);
+    ModelOptions made = options;
+    made.route_head = placing.head;
+    return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, made, report, mode, directory);
 }
 
 // What refuses `width` devices a tensor group over the device `specs` and `shares` layer shares (docs/TENSOR-SPLIT.md, section 4.6), empty where they form groups.

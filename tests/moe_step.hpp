@@ -568,7 +568,7 @@ inline void check_reply_need(backend::Backend& g, const Matrix& matrix, const st
 }
 
 // A read that fails before a pool's second layer has run: the step throws at its next read, and after it each expert either layer maps has its own bytes in its slot and every step the bits of the experts all on the device.
-// Both layers start with their load's experts mapped, with and without a host tier (docs/src/backends-expert_ring.md).
+// Both layers start with their load's experts mapped, with and without a host tier, and with a close queued behind the failed read, after which every slot is empty (docs/src/backends-expert_ring.md).
 inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who) {
     if (!g.caches_experts()) return;
     const size_t nin = 512, ne = 32, k = 4, ff = 128, few = 8, cols = 5, layer = backend::ExpertSlots::layer_words(ne);
@@ -600,8 +600,9 @@ inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const st
             whole[l][i] = g.alloc(host[l][i].size());
             g.write(*whole[l][i], 0, host[l][i].data(), host[l][i].size());
         }
-    for (const bool tiered : {false, true}) {
-        const std::string at = std::string("after a failed read") + (tiered ? " under a host tier" : "");
+    for (const int arm : {0, 1, 2}) {
+        const bool tiered = arm > 0, closes = arm > 1;
+        const std::string at = std::string("after a failed read") + (tiered ? " under a host tier" : "") + (closes ? " with a close behind it" : "");
         backend::BufferPtr dst[3];
         for (int i = 0; i < 3; ++i) dst[i] = g.alloc(2 * few * stride[i]);
         backend::ExpertSlots slots[2];
@@ -632,7 +633,7 @@ inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const st
             if (tiered) slots[l].tier = &tier, slots[l].tier_layer = tier.add_layer(ne, few, slots[l].shape(), cards, {}, 0, slots[l].dealt);
         }
         // One generated row of layer l reading column c, from its slots or from the experts all on the device.
-        const auto run = [&](size_t l, size_t c, bool cached) {
+        const auto run = [&](size_t l, size_t c, bool cached, const std::function<void()>& behind = {}) {
             const backend::BufferPtr* w = cached ? dst : whole[l];
             backend::BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4), gate = g.alloc(k * ff * 4), up = g.alloc(k * ff * 4), act = g.alloc(k * ff * 4), y = g.alloc(nin * 4);
             std::vector<float> h(nin, 0.0f), out(nin, 0.0f);
@@ -645,17 +646,35 @@ inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const st
                                      {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, cached ? &slots[l] : nullptr};
             const backend::RowRun one{1, 1, true};
             g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, 1, {&one, 1}, backend::Dtype::f16);
+            if (behind) behind();
             g.read(*y, 0, out.data(), out.size() * 4);
             g.sync();
             return out;
         };
+        // The slots the first layer takes from the second and gives back, as Model::move_slots records either.
+        const auto move = [&](bool open) {
+            const uint64_t serial = tier.serial(slots[0].tier_layer);
+            backend::ExpertLend d;
+            for (const auto& m : open ? tier.lend_to(1, slots[0].tier_layer, few / 2, k) : tier.give_back(1, slots[0].tier_layer, false, true)) d.slots.push_back(m.slot);
+            require(d.slots.size() == few / 2, "a pool's first layer does not move the slots a check needs");
+            for (uint32_t l = 0; l < 2; ++l) d.lists.push_back({l, tier.list(slots[l].tier_layer)}), slots[l].view = d.lists[l].slots.size();
+            if (!open) d.need = tier.needs(slots[0].tier_layer), d.serial = serial;
+            g.expert_lend(slots[0], d);
+        };
+        if (closes) move(true);
         std::string fault;
         try {
-            run(0, 0, true);
+            run(0, 0, true, closes ? std::function<void()>([&] { move(false); }) : std::function<void()>());
         } catch (const std::exception& e) {
             fault = e.what();
         }
         require(fault.find("found its experts unread") != std::string::npos, "a step whose experts' file is cut short does not throw at its next read");
+        if (closes) {
+            g.read(*state, 0, words.data(), words.size() * 4);
+            for (size_t u = 0; u < 2 * few; ++u) require(words[2 * layer + u] == 0, "slot " + std::to_string(u) + " keeps an owner " + at);
+            for (size_t l = 0; l < 2; ++l)
+                for (uint32_t e = 0; e < ne; ++e) require(words[l * layer + 1 + e] == 0 && !tier.seated(slots[l].tier_layer, e), "layer " + std::to_string(l) + "'s expert " + std::to_string(e) + " keeps a slot " + at);
+        }
         for (int i = 0; i < 3; ++i) slots[0].stack[i].file = files[0][0][i].get();
         const auto step = [&](size_t l, size_t c) {
             const std::string what = "layer " + std::to_string(l) + "'s step on column " + std::to_string(c) + " " + at;

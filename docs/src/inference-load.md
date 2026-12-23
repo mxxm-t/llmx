@@ -87,3 +87,5 @@ Where it declares the texts an assistant keeps as control (`Model::literal_text`
 A profile taken fills `expert_picks` and, where no `--expert-cache` caps the slots, sets the cap to every expert, so the load runs as under the expert cache with its slots filled from the start; under `--expert-cache 0` (`expert_auto` false) the model's own profile is passed over and a named one refused.
 Where slots may go by default (`slots_by_default`), the loader plans the placement before mapping the experts, since a plan with slots reads them from the file.
 A load whose options count routes (`ModelOptions::routes`) also keeps the model's `RouteShape` in `LoadedModel::routes`, which `route-profile` makes its profile for.
+
+Where `PlacementRequest::route_head` names a file, `load_model` reads it after the profile into `PlacementRequest::head` and `ModelOptions::route_head` ([route_head](inference-route_head.md)), refused in a run without an expert tier; the head leaves the placement as it is, and `without_slots` refuses it where the fit gives the experts no slots.

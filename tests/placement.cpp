@@ -633,6 +633,37 @@ void external_lookup_fits() {
     require(group.lookups[0].rows_per_token == 2 && group.lookups[0].row_bytes == row_bytes,
             "a tensor group did not retain its external lookup footprint");
 
+    // Two direct tables on one set of threads: each counts its own windows and one of them the shared threads'.
+    try {
+        const auto direct = std::make_shared<const format::FileReader>(table_files.back().u8string(), true);
+        infer::Role second = role;
+        second.id = static_cast<uint16_t>(plan.role_ids++);
+        plan.layers[1].roles.push_back(second);
+        plan.layers[1].lookup = infer::Lookup{second.id, 2};
+        weights.tensors.push_back(weights.tensors[tensor]);
+        plan.layers[1].roles.back().tensor = tensor + 1;
+        const auto io = [&](std::shared_ptr<infer::WeightRows::Threads> one, std::shared_ptr<infer::WeightRows::Threads> two) {
+            weights.tensors[tensor].row_source = std::make_shared<const infer::WeightRows>(type, columns, rows_in_table, std::vector<infer::WeightRows::Part>{{direct, 0, table.size()}}, one);
+            weights.tensors[tensor + 1].row_source = std::make_shared<const infer::WeightRows>(type, columns, rows_in_table, std::vector<infer::WeightRows::Part>{{direct, 0, table.size()}}, two);
+            const infer::Footprint f = infer::footprint(weights, plan, options);
+            return f.lookups[0].io_bytes + f.lookups[1].io_bytes;
+        };
+        const size_t granule = direct->granule(), own = infer::WeightRows::kOwnThreads, pool = infer::WeightRows::kMostReadThreads - 1;
+        const auto shared = std::make_shared<infer::WeightRows::Threads>();
+        require(granule && io(shared, shared) == (2 * own + pool) * granule, "two tables on one set of threads did not count its windows once");
+        require(io(nullptr, nullptr) == 2 * (own + pool) * granule, "two tables on threads of their own did not count the windows of each");
+        // Any thread may read either table, so the set's windows are the largest granule's whichever table comes first.
+        for (const bool wide_first : {false, true}) {
+            infer::WeightRows::Threads mixed;
+            mixed.join(wide_first ? 65536 : 0);
+            mixed.join(4096);
+            mixed.join(wide_first ? 0 : 65536);
+            require(mixed.window_bytes() == (3 * own + pool) * 65536, "tables of several granules did not count their threads' windows at the largest");
+        }
+    } catch (const format::DirectUnavailable&) {
+        std::cout << "placement: SKIP direct lookup windows, the file system has no direct reads\n";
+    }
+
     infer::Footprint fit;
     fit.layers.resize(2);
     fit.cache = {0, 0};
@@ -2380,6 +2411,53 @@ void mapped_experts_fit() {
     catch (const std::runtime_error& e) { mapped = e.what(); }
     require(mapped.empty(), ("experts read in place from the mapping were counted as the host's own memory: " + mapped).c_str());
     checked += 3;
+}
+
+// A table's hot rows stop at fewer tokens' rows where the longer store would take the room of experts read from their files, and nowhere else.
+void rows_leave_room_for_experts() {
+    const auto file = tiny_qwen_moe(2, 2 * 128, true);
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+    const size_t columns = 4, rows = size_t(1) << 19, row_bytes = columns * sizeof(float), GiB = size_t(1) << 30;   // 2 rows a token
+    std::vector<float> table(columns * rows);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+    size_t experts = 0;
+    for (infer::TensorView& t : weights.tensors)
+        if (t.name.find("_exps") != std::string::npos) experts += t.bytes = GiB;
+        else if (t.name.find(".ffn_gate_inp") != std::string::npos) experts += t.bytes;
+    experts = (experts + core::page_size() - 1) / core::page_size() * core::page_size();
+    auto device = std::make_shared<SizedDevice>();
+    device->room = size_t(64) << 20;
+    device->copying = true;
+    device->set_threads(1);
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    request.lookup_storage = infer::LookupStorage::file;
+    const auto store = [&](bool mapped, size_t room) {
+        infer::plan_placement(weights, {device}, request, infer::ModelOptions{}, {{tensor, source}}, mapped, room);
+        return source->store_bytes();
+    };
+    const size_t every = infer::WeightRows::store_bytes_for(rows, row_bytes), fewer = infer::WeightRows::store_bytes_for(2 * 150000, row_bytes);
+    require(experts && fewer < every && store(true, GiB) == fewer && store(true, experts) == fewer, "a table's hot rows took the room of experts read from their files");
+    // Between the two the stores take what the experts leave, so a host a few bytes short of both gives up a few rows and not most of them.
+    const size_t between = fewer + (every - fewer) / 2, short_by_a_page = every - core::page_size();
+    for (const size_t left : {fewer, between, short_by_a_page, every}) {
+        const size_t took = store(true, experts + left);
+        const size_t rows_in = infer::WeightRows::store_slots_within(left, row_bytes);
+        require(took <= left && took == infer::WeightRows::store_bytes_for(rows_in, row_bytes) && (left == fewer || took > fewer), "a table's hot rows did not take the room the experts leave");
+    }
+    require(store(true, experts + GiB) == every && store(false, experts + GiB) == every, "a table's hot rows were cut on a host that holds the experts beside them");
+    // Rows given up are frames only where the tier can take them: not past --expert-host, and not from a budget given by number, which the evicted prefixes would take.
+    request.expert_host = GiB / 4;
+    require(store(true, GiB) == every, "a table's hot rows were cut beside a tier that may take no more memory");
+    request.expert_host.reset();
+    request.host_budget = GiB;
+    require(store(true, GiB) == every, "a table's hot rows were cut under a host budget given by number");
+    checked += 5;
 }
 
 // Gives a tiny routed model `experts` experts a layer, their stacks and routers zeros at the file's end.
@@ -5079,6 +5157,7 @@ void slots_without_a_size() {
         size_t memory_kept(size_t) const override { return 0; }
     };
     bool whole_only = false;
+    std::shared_ptr<const infer::RouteHeadFile> head;
     const auto planned = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache, std::shared_ptr<CacheDevice>* first = nullptr) {
         std::vector<backend::BackendPtr> on;
         infer::PlacementRequest request;
@@ -5093,6 +5172,7 @@ void slots_without_a_size() {
         request.ubatch = 2;
         request.cpu_moe = cpu_moe;
         request.expert_cache = cache;
+        request.head = head;
         return infer::plan_placement(weights, on, request, {}, {}, true, size_t(1) << 40);
     };
     const auto place = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache) { return planned(devices, room, caches, shared, cpu_moe, cache).placement; };
@@ -5147,6 +5227,17 @@ void slots_without_a_size() {
     require(read->reads >= infer::kSettleQuiet && read->reads < 2 * infer::kSettleQuiet, ("a load that planned twice read a device's free memory " + std::to_string(read->reads) + " times").c_str());
     require(held(place(1, roomy, true, false, -1, 0)) == L * E, "a device of whole caches only took no whole cache by default");
     require(held(place(1, half, true, false, -1, L * E * expert / 2)) > 0, "a named partial cache was refused on a device of whole caches only");
+    // A route head changes no slot, and is refused with the reason where its experts take none by default.
+    whole_only = false;
+    head = std::make_shared<infer::RouteHeadFile>();
+    require(place(1, half, true, false, -1, 0).expert_slots == most.expert_slots, "a route head changed the slots taken by default");
+    std::string said;
+    try {
+        planned(1, least + L * expert / 2, true, false, -1, 0);
+    } catch (const std::runtime_error& e) {
+        said = e.what();
+    }
+    require(said.find("route head") != std::string::npos && said.find("the slots leave ") != std::string::npos, ("a route head whose experts took no slots was not refused with the reason: " + said).c_str());
     ++checked;
 }
 
@@ -6362,6 +6453,7 @@ int main() {
         host_budget_shared();
         two_tables_share();
         mapped_experts_fit();
+    rows_leave_room_for_experts();
         split_matches_single();
         drafter_stages_fit();
         histories_fit_the_pool();

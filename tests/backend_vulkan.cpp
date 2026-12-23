@@ -4560,7 +4560,7 @@ size_t check_half_weights(backend::Backend& vk) {
 size_t check_refusals(backend::Backend& vk) {
     require(!vk.implements(backend::Op::mixed_experts), "Vulkan advertises unsupported mixed routed projections");
     // An op the backend does not list, as a new op is until it is, is refused.
-    require(!vk.implements(backend::Op(uint8_t(backend::Op::logit_bias_routing) + 1)), "Vulkan advertises an op it does not list");
+    require(!vk.implements(backend::Op(uint8_t(backend::Op::column_softplus) + 1)), "Vulkan advertises an op it does not list");
     // DeepSeek-V4.1 and nemochonk ops and modes, which ds4::check_ops and nchk::check_ops hold to the CPU.
     for (backend::Op op : {backend::Op::sqrt_softplus_routing, backend::Op::silu_mul_clamp, backend::Op::rope_forms, backend::Op::hc_coeffs, backend::Op::pool_write,
                            backend::Op::delta_product, backend::Op::norm_gate_first, backend::Op::clamped_relu_sq, backend::Op::logit_bias_routing})
@@ -7089,10 +7089,12 @@ int main(int argc, char** argv) {
             std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
             std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
             std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
+            std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
             moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
             std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
             std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
+            std::cout << b->kernel_statistics();
             return 0;
         }
         if (deepseek_only) {
@@ -7136,6 +7138,7 @@ int main(int argc, char** argv) {
         checks += check_route_edges(*b);
         std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
         std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
+        std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
         std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";

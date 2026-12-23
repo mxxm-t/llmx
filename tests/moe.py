@@ -202,10 +202,15 @@ CACHE_CONFIG = dict(CONFIG, embedding_length=64, expert_feed_forward_length=16, 
 
 # The expert cache's line where both routed layers have a slot for every expert.
 WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their device"
-TIER = re.compile(r"expert tier: (\d+) experts \(\d+ also on a card\) in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, \d+ met their frame still filling, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, \d+ of \d+ that left a card kept, \d+ of no need, \d+ let go by the prompt rule, \d+ with no registered frame, \d+ copies back lost, \d+ host waits for copies back, \d+ that threw, (\d+) frames given back, (\d+) frames pinned for devices to read in place, (\d+) refused, (\d+) steps of a device of another kind refused, (\d+) steps whose registrar did not start, [\d.]+ ms registering them and [\d.]+ ms giving frames back, [\d.]+ GiB of the frames in large pages$")
+TIER = re.compile(r"expert tier: (\d+) experts \(\d+ also on a card\) in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, \d+ met their frame still filling, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, \d+ of \d+ that left a card kept, \d+ needed less than every frame's, \d+ of no need, \d+ whose frames waves held, \d+ let go by the prompt rule, \d+ with no registered frame, \d+ copies back lost, \d+ host waits for copies back, \d+ that threw, (\d+) frames given back, (\d+) frames pinned for devices to read in place, (\d+) refused, (\d+) steps of a device of another kind refused, (\d+) steps whose registrar did not start, [\d.]+ ms registering them and [\d.]+ ms giving frames back, [\d.]+ GiB of the frames in large pages$")
 # The cache line's pulls, of them those the tier served, and the pulls by the path the device read them on.
 CACHE_PULLS = re.compile(r"expert cache: .*, (\d+) pulled, hit rate .*, (\d+) pulled from the experts the host keeps, (\d+) read in place from a frame, (\d+) with no frame, (\d+) from a frame not pinned yet, "
-                         r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
+                         r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) for want of a copy engine, (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
+
+
+def cache_totals(said):
+    """The expert cache's lines over all layers in a run's stderr: one, whatever notes on its steps and copies follow it."""
+    return [line for line in said if line == WHOLE_LAYERS or re.match(r"expert cache: \d+ slots, ", line)]
 
 
 def tier_counts(said):
@@ -238,8 +243,8 @@ def check_expert_cache(directory, devices):
             untimed = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in (plain, cache)]
             assert untimed[0] == untimed[1], "expert cache: %s with %d slots differs from the experts all on the device" % (args[0], slots)
             said = cache.stderr.decode("utf-8", "replace").splitlines()
-            counts = [line for line in said if line.startswith("expert cache: ")]
-            assert len(counts) == 1, "expert cache: no count of experts in slots and pulled"
+            counts = cache_totals(said)
+            assert len(counts) == 1, "expert cache: %d lines of experts in slots and pulled, not one" % len(counts)
             if args[0] == "logits":
                 homes = "expert homes: %d experts of 2 of those layers in device slots from the load" % (2 * slots)
                 assert homes in said, "expert cache: the load did not fill the slots (%s)" % [line for line in said if line.startswith("expert homes: ")]
@@ -290,15 +295,15 @@ def check_expert_tier(args, expected, frame):
         # With every expert in a slot or a frame from the load, each read once, the load leaves none to be read from the file as it is routed to.
         left = [line for line in said if "experts on the CPU read from their files" in line]
         assert bool(left) == (host is not None), "expert tier: with %s the load says %s of experts left in their files" % (label, left or "nothing")
-        found = [CACHE_PULLS.match(line) for line in said if line.startswith("expert cache: ")]
+        found = [CACHE_PULLS.match(line) for line in cache_totals(said)]
         assert len(found) == 1 and found[0], "expert cache: a line not of the cache's form (%s)" % [line for line in said if line.startswith("expert cache: ")]
-        pulled, served_cache, in_frame, no_frame, late, unpinned, no_place, landed, early, order, leavers, refused = (int(x) for x in found[0].groups())
+        pulled, served_cache, in_frame, no_frame, late, unpinned, no_place, landed, early, no_engine, order, leavers, refused = (int(x) for x in found[0].groups())
         # A ROCm device on Linux reads every frame in place once the tier's thread has registered it, and copies its pulls until then; Vulkan and a Windows ROCm module read each through the ring.
         in_place = os.environ.get("LLMX_DEVICE", "").startswith("rocm") and os.name != "nt"
         assert in_frame + no_frame + late + unpinned + no_place + landed == pulled and unpinned == 0 and (no_place == 0 if in_place else in_frame + late + landed == 0), \
             "expert tier: with %s the pulls by path do not add up to those pulled or took another path (%s)" % (label, (pulled, in_frame, no_frame, late, unpinned, no_place, landed))
-        # A frame the copy engine did not take has its reason counted: products that still read the slot, or a slot copied back.
-        assert in_frame == order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, order, leavers, refused))
+        # A frame the copy engine did not take has its reason counted: no engine to take it, products that still read the slot, or a slot copied back.
+        assert in_frame == no_engine + order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, no_engine, order, leavers, refused))
         assert host != 0 or no_frame == pulled, "expert tier: a tier with no room gave a pull a frame (%s)" % ((pulled, no_frame),)
         assert tier_counts(said)[-2:] == (0, 0), "expert tier: one device's steps were refused as another kind's, or its registrar did not start (%s)" % (tier_counts(said),)
         # The host's memory holds this model's experts many times over, so the pulls read past the tier come through the file cache.
@@ -307,7 +312,7 @@ def check_expert_tier(args, expected, frame):
         if host == 0:
             assert held == 0 and served == 0 and fills == 0 and passed > 0, "expert tier: a tier with no room served or kept a pull (%s)" % ((held, served, fills, passed),)
         elif host:
-            assert held == 5 and fills >= 5 and warmed == 0 and passed + evicted > 0, "expert tier: five frames did not keep five of the experts read (%s)" % ((held, fills, warmed, passed, evicted),)
+            assert held == 5 and fills == 0 and warmed == 0 and passed > 0, "expert tier: five frames did not keep five of the experts that left a slot (%s)" % ((held, fills, warmed, passed, evicted),)
         else:
             assert held == warmed == 16 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert, the homes after the others (%s)" % ((held, warmed, fills, passed, served),)
         assert served_cache == served, "expert tier: the cache counts %d pulls from host memory and the tier %d" % (served_cache, served)
@@ -381,7 +386,7 @@ def check_expert_homes(directory, devices):
             # Over a layer split a device ranks its own layers' experts, so its slots may sit unevenly over them; every slot holds a home either way.
             placed = lines(homed, "expert homes: ")
             assert len(placed) == 1 and placed[0].startswith("expert homes: %d experts of 2 of those layers" % (2 * slots)), "expert homes: no line of %d homes (%s)" % (2 * slots, placed)
-            total = lines(homed, "expert cache: ")
+            total = cache_totals(homed.stderr.decode("utf-8", "replace").splitlines())
             if slots == n:
                 assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
             else:
@@ -399,9 +404,10 @@ def check_expert_homes(directory, devices):
                     assert part and part[0] == 5 and part[1] == 5, "expert homes: room for five experts did not warm five from the profile (%s)" % (part,)
                 if args[0] == "logits":
                     # The prompt picks every expert, and those in slots run first without a wave, so a layer's waves, of up to eight experts, bring only the others, a round of its slots at a time.
+                    # A prompt's last step at a layer spreads them over one round more, so its most picked experts stay for the reply (ExpertRing::plan).
                     held = [int(line.split(": ")[1].split()[0]) for line in lines(homed, "expert cache layer ")]
                     waves = int(next(part for part in total[0].split(", ") if part.endswith(" waves")).split()[0])
-                    assert len(held) == 2 and waves == sum(-(-(n - s) // s) for s in held), "expert homes: %d waves for %s slots of %d experts a layer" % (waves, held, n)
+                    assert len(held) == 2 and waves == sum(-(-(n - s) // s) + 1 for s in held), "expert homes: %d waves for %s slots of %d experts a layer" % (waves, held, n)
                 if devices == 1:
                     # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
                     ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])
@@ -425,6 +431,8 @@ def check_expert_homes(directory, devices):
         "expert homes: another model's .routes was not passed over with its line"
     refused = common.run_process(args + ["--expert-profile", wrong], cache="f32")
     assert refused.returncode != 0 and b"other routers" in refused.stderr, "expert homes: --expert-profile took another model's profile"
+    refused = common.run_process(args + ["--route-head", model], cache="f32")
+    assert refused.returncode != 0 and b"route head" in refused.stderr and b"expert tier" not in refused.stderr, "route head: refused for want of slots, which the experts on the CPU take by default: " + refused.stderr.decode("utf-8", "replace")
     print("moe: the model's own .routes taken, another model's passed over beside it and refused by name  [ok]")
 
 

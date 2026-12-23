@@ -11,7 +11,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -48,7 +50,18 @@ inline LookupStorage lookup_storage_of(std::string_view name) {
 class WeightRows {
 public:
     // A cold row of a compressed file system costs a record's read and decompression, so a table's rows are read in parallel (docs/STATUS-2026-10.md, Lookup rows read ahead).
-    static constexpr size_t kReadThreads = 16;
+    // The threads the tables of one model read on, all of which a short read may take: those it starts with, and the most a long read's depth adds up to.
+    static constexpr size_t kReadThreads = 32, kMostReadThreads = 128;
+    // The reads a long read has under way at its start (ReadDepth).
+    static constexpr size_t kFirstDepth = 1;
+    // A table's own threads, its readers of long and of short reads and its prefetch thread, beside the shared ones.
+    static constexpr size_t kOwnThreads = 3;
+    // The most rows of a short read, which goes before every long one: it holds the others up by a few reads of each thread.
+    static constexpr size_t kShortRows = 512;
+    // A read is cut into at most this many parts, a call each, which lets its thread go between two reads where it is asked to (core::JobThreads::asked).
+    static constexpr size_t kReadParts = 2048;
+    // The threads read_all takes, each a span of kWholeChunk bytes at a time.
+    static constexpr size_t kWholeThreads = 16;
     // The span each reader reads at a time when read_all takes a whole table into host memory.
     static constexpr size_t kWholeChunk = size_t(8) << 20;
     // The most bytes of a whole table's rows that start copies itself, where a task and the readers' wakeups would cost more than the copy (docs/src/model-weight_rows.md).
@@ -79,6 +92,7 @@ private:
         void reset() { std::lock_guard<std::mutex> lk(m); done = false; err = nullptr; }
         void complete(std::exception_ptr e = nullptr) { { std::lock_guard<std::mutex> lk(m); err = std::move(e); done = true; } cv.notify_all(); }
         void wait() { std::unique_lock<std::mutex> lk(m); cv.wait(lk, [&] { return done; }); }
+        bool over() { std::lock_guard<std::mutex> lk(m); return done; }
         void get() { std::unique_lock<std::mutex> lk(m); cv.wait(lk, [&] { return done; }); if (err) { auto e = err; err = nullptr; std::rethrow_exception(e); } }
     };
 
@@ -121,6 +135,161 @@ public:
         std::shared_ptr<void> active_readers_;
     };
 
+    // How many reads the long reads keep under way, from how long a read takes at each depth: it doubles while that makes the rows come at least a tenth faster, so the disk and the host's CPUs decide and not a number for one machine.
+    class ReadDepth {
+    public:
+        // The reads measured at a depth, at least and for each of its threads, and how many times as many after a doubling that brought too little, before it is tried again.
+        static constexpr size_t kSample = 32, kEach = 8, kRest = 8;
+        // The part of the disk the long reads keep to while they give way: one in this many of the reads it serves at once.
+        static constexpr size_t kShare = 8;
+        // A long read begins at the calm depth, where a read takes about what one alone does, and goes on at half of what the disk served at once before, so each read measures anew and a later one gets deep sooner.
+        size_t begin() {
+            rate_ = 0;
+            jumped_ = false;
+            return next(first_ = calm(), 1);
+        }
+        size_t depth() const { return depth_.load(std::memory_order_relaxed); }
+        // The depth the long reads keep to beside the reads they give way to.
+        size_t calm() const { return std::max(at_once_.load(std::memory_order_relaxed) / kShare, kFirstDepth); }
+        // The measurement under way, which a read asks for as it begins.
+        uint32_t sample() const { return uint32_t(open_.load(std::memory_order_acquire) >> 32); }
+        // Counts a read begun in `sample` that took `ns`, unless that measurement has all its reads; true for the one that ends it, whose thread asks for the next depth.
+        bool ended(uint32_t sample, uint64_t ns) {
+            uint64_t open = open_.load(std::memory_order_acquire);
+            do {
+                if (uint32_t(open >> 32) != sample || !uint32_t(open)) return false;
+            } while (!open_.compare_exchange_weak(open, open - 1, std::memory_order_acq_rel));
+            ns_.fetch_add(ns, std::memory_order_relaxed);
+            return ended_.fetch_add(1, std::memory_order_acq_rel) + 1 == count_;
+        }
+        // The depth from now on, once a measurement ended.
+        size_t measured() {
+            const size_t depth = this->depth();
+            const double took = std::max(double(ns_.load(std::memory_order_relaxed)), 1.0) / double(count_), rate = double(depth) / took;
+            if (depth <= first_) first_ = depth, alone_ = took;
+            // The rate times what a read takes alone is the reads the disk serves at once, however many wait behind them.
+            const size_t at_once = std::clamp(size_t(rate * alone_), kFirstDepth, kMostReadThreads);
+            const bool jumped = std::exchange(jumped_, false);
+            if (depth > first_) at_once_ = jumped ? at_once : std::max(at_once_.load(std::memory_order_relaxed), at_once);
+            if (jumped && at_once < depth / 2) {   // the disk serves fewer than before
+                rate_ = 0;
+                return next(at_once, 1);
+            }
+            if (rate < 1.1 * rate_) {
+                rate_ = 0;
+                return next(depth / 2, kRest);
+            }
+            if (depth == kMostReadThreads) {
+                rate_ = 0;
+                return next(depth, kRest);
+            }
+            rate_ = rate;
+            const size_t half = at_once_.load(std::memory_order_relaxed) / 2;
+            jumped_ = depth == first_ && half > 2 * depth;
+            return next(jumped_ ? half : std::min(depth * 2, kMostReadThreads), 1);
+        }
+
+    private:
+        size_t next(size_t depth, size_t times) {
+            count_ = std::max(kSample, kEach * depth) * times;
+            ns_ = 0, ended_ = 0;
+            depth_ = depth;
+            open_ = uint64_t(sample() + 1) << 32 | count_;
+            return depth;
+        }
+        std::atomic<size_t> depth_{kFirstDepth}, at_once_{kFirstDepth};
+        std::atomic<uint64_t> ns_{0}, open_{0};   // open_: the measurement's number above, and below it the reads it still takes
+        std::atomic<size_t> ended_{0};
+        size_t count_ = 0, first_ = kFirstDepth;
+        double alone_ = 0, rate_ = 0;   // ns of a read at first_, the read's first depth, and the reads a ns at the depth before
+        bool jumped_ = false;           // the depth is an earlier read's, not twice one measured
+    };
+
+    // The threads the tables of one model read their rows on, started at the first read, and the order of the reads: a short read first, then the one started earliest.
+    // Layers start their reads in layer order (Model::start_lookups), so the rows needed first get every thread and later layers' what is left.
+    class Threads {
+    public:
+        core::JobThreads& jobs() {
+            std::call_once(once_, [this] { jobs_ = std::make_unique<core::JobThreads>(kReadThreads - 1); });
+            return *jobs_;
+        }
+        // The turn of a read that ends before every long one: a prefetch batch, which a long read of its table waits for, and a read of few rows, such as a reply's beside a long prompt's.
+        static constexpr uint64_t kFirst = 0;
+        // The turn of a read of `rows` rows as it is started; a short one goes first.
+        uint64_t turn(size_t rows) { return rows <= kShortRows ? kFirst : turns_.fetch_add(1, std::memory_order_relaxed); }
+        // Has the long reads no reply waits for keep to the calm depth while `demanded`, the reads of experts a decode step waits for (ReadQueue::demanded), is not 0; called before the tables' first read.
+        void give_way(std::shared_ptr<const std::atomic<size_t>> demanded) { demanded_ = std::move(demanded); }
+        // One long read from the file, for as long as it lives; the first of those under way together starts the measurement of the depth.
+        // A read a reply waits for keeps its depth beside the experts of a reply, which may be of the same pass.
+        class Long {
+        public:
+            Long(Threads& t, bool reply) : t_(t), reply_(reply), lane_(t.lane(reply)) {
+                std::lock_guard<std::mutex> lk(t_.depth_m_);
+                if (!t_.longs_++) t_.deepen(t_.depth_.begin());
+            }
+            ~Long() {
+                std::lock_guard<std::mutex> lk(t_.depth_m_);
+                --t_.longs_;
+            }
+            Long(const Long&) = delete;
+            Long& operator=(const Long&) = delete;
+            // What its calls run under: the measured depth, or while it gives way the calm one, which leaves the other threads to short reads.
+            const std::atomic<core::JobThreads::Lane*>& lane() const { return lane_; }
+            uint32_t sample() const { return t_.depth_.sample(); }
+            // One of its reads, begun in `sample` by a call with its place in `lane`, ended after `ns`; true where the call is to let its thread go.
+            bool ended(uint64_t turn, core::JobThreads::Lane* lane, uint32_t sample, uint64_t ns) {
+                core::JobThreads::Lane* const now = t_.lane(reply_);
+                if (now != lane_.load(std::memory_order_relaxed)) lane_.store(now, std::memory_order_release);
+                // Reads beside a held lane's say nothing of the depth, and no clock runs while there are none.
+                if (now == &t_.long_ && lane == now && t_.depth_.ended(sample, ns)) {
+                    std::lock_guard<std::mutex> lk(t_.depth_m_);
+                    t_.deepen(t_.depth_.measured());
+                }
+                return now != lane || t_.jobs().asked(turn, lane);
+            }
+
+        private:
+            Threads& t_;
+            const bool reply_;
+            std::atomic<core::JobThreads::Lane*> lane_;
+        };
+        // The depth the long reads have reached, and the one they keep to while they give way.
+        const ReadDepth& depth() const { return depth_; }
+        // A table joins with its granule, 0 for a buffered one, and its reader and prefetch thread, which may take any table's reads as the shared threads do, so each thread's window grows to the largest granule.
+        void join(size_t granule) {
+            tables_.fetch_add(1, std::memory_order_relaxed);
+            for (size_t g = granule_.load(std::memory_order_relaxed); g < granule && !granule_.compare_exchange_weak(g, granule, std::memory_order_relaxed);) {}
+        }
+        // The most bytes the windows of every thread that reads for the set hold.
+        size_t window_bytes() const {
+            return backend::size_mul(kMostReadThreads - 1 + backend::size_mul(kOwnThreads, tables_.load(std::memory_order_relaxed)), granule_.load(std::memory_order_relaxed));
+        }
+        // The starts under way on every table, which a prefetch waits out between its batches.
+        std::mutex wait_m;
+        std::condition_variable io_cv;
+        std::atomic<size_t> foreground{0};
+
+    private:
+        std::once_flag once_;
+        std::unique_ptr<core::JobThreads> jobs_;
+        std::atomic<uint64_t> turns_{1};
+        std::atomic<size_t> granule_{0}, tables_{0};
+        // With depth_m_ held; a system that gives no more threads reads on with those it has.
+        void deepen(size_t depth) {
+            try {
+                jobs().grow(depth - 1);
+            } catch (const std::system_error&) {}
+            long_.most(depth);
+            calm_.most(depth_.calm());
+        }
+        core::JobThreads::Lane* lane(bool reply) { return !reply && demanded_ && demanded_->load(std::memory_order_relaxed) ? &calm_ : &long_; }
+        std::mutex depth_m_;
+        size_t longs_ = 0;
+        ReadDepth depth_;
+        core::JobThreads::Lane long_{kFirstDepth}, calm_{kFirstDepth};
+        std::shared_ptr<const std::atomic<size_t>> demanded_;
+    };
+
     // A run of whole rows of the table in one file: a table stored in parts, a directory's joined shards, has one for each, in row order.
     struct Part {
         std::shared_ptr<const format::FileReader> reader;
@@ -128,7 +297,8 @@ public:
         size_t bytes = 0;
     };
 
-    WeightRows(uint32_t type, size_t columns, size_t rows, std::vector<Part> parts)
+    // The tables of one model share `threads`; a table given none has its own.
+    WeightRows(uint32_t type, size_t columns, size_t rows, std::vector<Part> parts, std::shared_ptr<Threads> threads = nullptr)
         : type_(type), columns_(columns), rows_(rows), row_bytes_(quant::row_bytes(type, columns)) {
         if (!columns || (rows && rows - 1 > size_t(UINT32_MAX)))
             throw std::invalid_argument("weight rows: dimensions exceed row ID range");
@@ -146,8 +316,8 @@ public:
         bytes_ = expected;
         parts_ = std::make_shared<const std::vector<Part>>(std::move(parts));
         readers_ = std::make_shared<Readers>();
-        if (granule_)
-            for (size_t t = 0; t < kReadThreads; ++t) readers_->windows.emplace_back(granule_);
+        readers_->threads = threads ? std::move(threads) : std::make_shared<Threads>();
+        readers_->threads->join(granule_);
     }
 
     uint32_t type() const { return type_; }
@@ -225,8 +395,8 @@ public:
                 });
             }
         }
-        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
-        readers_->io_cv.notify_all();
+        { std::lock_guard<std::mutex> lk(readers_->threads->wait_m); }
+        readers_->threads->io_cv.notify_all();
         readers_->prefetch_cv.notify_one();
     }
     // Waits until the queued and in-flight background prefetch has finished, up to `timeout`; false if it has not.
@@ -244,8 +414,8 @@ public:
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
-        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
-        readers_->io_cv.notify_all();
+        { std::lock_guard<std::mutex> lk(readers_->threads->wait_m); }
+        readers_->threads->io_cv.notify_all();
     }
     const std::vector<Part>& parts() const { return *parts_; }
 
@@ -279,7 +449,7 @@ public:
             total = backend::size_add(total, span);
         }
         core::HostPages whole(total);
-        const size_t lanes = std::min(chunks.size(), kReadThreads);
+        const size_t lanes = std::min(chunks.size(), kWholeThreads);
         core::JobThreads(lanes - 1).run(lanes, [&](size_t lane) {
             for (size_t c = lane; c < chunks.size(); c += lanes) {
                 const Chunk& ch = chunks[c];
@@ -316,7 +486,7 @@ public:
         std::lock_guard<std::mutex> lk(readers_->store_m);
         return readers_->store ? readers_->store->step() : 0;
     }
-    // The table's own host bytes, which the fit counts once for the table: its store or the whole table, and its I/O windows, a granule for each reader of a direct source and none for a buffered one, whose reads land in the rows.
+    // The table's own host bytes, which the fit counts once for the table: its store or the whole table; the read windows are its threads' (shared_bytes).
     size_t host_bytes() const {
         bool all;
         {
@@ -329,12 +499,19 @@ public:
             for (const Part& p : *parts_) g = std::max(g, p.reader->granule());
             return backend::size_add(bytes_, backend::size_mul(3 * parts_->size() - 1, g));
         }
-        return backend::size_add(store_bytes(), backend::size_mul(kReadThreads, granule_));
+        return store_bytes();
     }
+    // The read windows of the table's set of threads and their callers, which the fit counts for one table of each `threads`; none where no table of the set reads directly.
+    size_t shared_bytes() const {
+        return readers_->threads->window_bytes();
+    }
+    const Threads* threads() const { return readers_->threads.get(); }
+    // The set's long reads give way to `demanded` (Threads::give_way).
+    void give_way(std::shared_ptr<const std::atomic<size_t>> demanded) const { readers_->threads->give_way(std::move(demanded)); }
 
-    // Reads `ids` into `scratch` on the table's threads, returning at once; finish takes the rows.
+    // Reads `ids` into `scratch` on the table's threads, returning at once; finish takes the rows, for which a reply waits where `reply` is set (Threads::Long).
     // A read the caller abandoned is waited for and dropped first, since a scratch holds one at a time; the ids are not kept, a request the table refuses throws here and a failed file read at finish.
-    void start(const uint32_t* ids, size_t count, Scratch& scratch) const {
+    void start(const uint32_t* ids, size_t count, Scratch& scratch, bool reply = false) const {
         if (scratch.pending_) {
             scratch.fg_->wait();
             scratch.pending_ = false;
@@ -385,25 +562,19 @@ public:
             scratch.active_readers_ = readers_;
             try {
             Readers* readers = readers_.get();
-            enqueue_fg(scratch.fg_, [readers, whole, unique, n, raw, row_bytes = row_bytes_] {
-                const size_t max_lanes = std::min<size_t>(n / 64 + 1, 8);
-                if (max_lanes <= 1) {
+            enqueue_fg(n, scratch.fg_, [readers, whole, unique, n, raw, row_bytes = row_bytes_, turn = readers->threads->turn(n)] {
+                const size_t lanes = std::min<size_t>(n / 64 + 1, 8);
+                if (lanes <= 1) {
                     for (size_t i = 0; i < n; ++i)
                         std::memcpy(raw + i * row_bytes, whole + backend::size_mul(unique[i], row_bytes), row_bytes);
                     return;
                 }
-                std::lock_guard<std::mutex> lk(readers->io_m);
-                if (!readers->threads) {
-                    readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
-                    readers->threads_cap = kReadThreads;
-                }
-                const size_t lanes = std::min(max_lanes, readers->threads_cap);
-                readers->threads->run(lanes, [&](size_t lane) {
+                readers->threads->jobs().run(lanes, [&](size_t lane) {
                     const size_t chunk = (n + lanes - 1) / lanes;
                     const size_t begin = lane * chunk, end = std::min(n, begin + chunk);
                     for (size_t i = begin; i < end; ++i)
                         std::memcpy(raw + i * row_bytes, whole + backend::size_mul(unique[i], row_bytes), row_bytes);
-                });
+                }, turn);
             });
             } catch (...) {
                 scratch.fg_->complete();
@@ -415,7 +586,7 @@ public:
             return;
         }
 
-        // Check the hot-row store inline first so cache hits complete without waking the worker or touching io_m.
+        // Check the hot-row store inline first so cache hits complete without waking a reader.
         bool prechecked = false;
         if (readers_->has_store.load(std::memory_order_acquire) && !readers_->prefetch_active.load(std::memory_order_acquire) && backend::size_mul(n, row_bytes_) <= kInlineBytes) {
             std::lock_guard<std::mutex> lk(readers_->store_m);
@@ -449,31 +620,32 @@ public:
             }
         }
 
-        // Store lookups and publish hold only store_m; file I/O runs under io_m outside store_m so background prefetch never blocks foreground reads.
+        // Store lookups and publish hold only store_m, and files are read outside it; a short read runs beside its table's long one and its prefetch batch.
         if (!scratch.fg_) scratch.fg_ = std::make_shared<FgState>();
         scratch.fg_->reset();
         scratch.active_readers_ = readers_;
-        readers_->foreground.fetch_add(1, std::memory_order_acq_rel);
+        readers_->threads->foreground.fetch_add(1, std::memory_order_acq_rel);
         try {
             Readers* readers = readers_.get();
-            enqueue_fg(scratch.fg_, [readers, parts = parts_, granule = granule_, row_bytes = row_bytes_,
-                                     unique, n, raw, held = scratch.held_.data(), spans = &scratch.spans_, prechecked] {
+            enqueue_fg(n, scratch.fg_, [readers, parts = parts_, granule = granule_, row_bytes = row_bytes_,
+                                     unique, n, raw, held = scratch.held_.data(), spans = &scratch.spans_, prechecked, reply, turn = readers->threads->turn(n)] {
                 struct ForegroundRelease {
                     Readers* r;
                     bool held = true;
                     void release() {
                         if (!held) return;
                         held = false;
-                        if (r->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                            std::lock_guard<std::mutex> lk(r->wait_m);
-                            r->io_cv.notify_all();
+                        if (r->threads->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            std::lock_guard<std::mutex> lk(r->threads->wait_m);
+                            r->threads->io_cv.notify_all();
                         }
                     }
                     ~ForegroundRelease() { release(); }
                 } fg{readers};
                 const uint8_t* whole_now = nullptr;
                 {
-                    std::lock_guard<std::mutex> iolk(readers->io_m);
+                    std::unique_lock<std::mutex> iolk(readers->io_m, std::defer_lock);
+                    if (n > kShortRows) iolk.lock();
                     if (!prechecked) {
                         std::memset(held, 0, n);
                         spans->clear();
@@ -502,18 +674,7 @@ public:
                         }
                         if (spans->empty()) return;
                     }
-                    if (!readers->threads || readers->threads_cap < kReadThreads) {
-                        readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
-                        readers->threads_cap = kReadThreads;
-                    }
-                    const size_t lanes = std::min(spans->size(), kReadThreads);
-                    readers->threads->run(lanes, [&](size_t lane) {
-                        for (size_t i = lane; i < spans->size(); i += lanes) {
-                            const Span& sp = (*spans)[i];
-                            if (whole_now) std::memcpy(sp.destination, whole_now + sp.source, sp.bytes);
-                            else read_span(*parts, sp, granule ? readers->windows[lane].data() : nullptr, granule);
-                        }
-                    });
+                    read_spans(*readers->threads, *parts, *spans, granule, whole_now, turn, reply);
                     std::lock_guard<std::mutex> slk(readers->store_m);
                     if (Store* store = readers->store.get())
                         for (size_t i = 0; i < n; ++i)
@@ -524,9 +685,9 @@ public:
         } catch (...) {
             scratch.fg_->complete();
             scratch.active_readers_.reset();
-            if (readers_->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lk(readers_->wait_m);
-                readers_->io_cv.notify_all();
+            if (readers_->threads->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> lk(readers_->threads->wait_m);
+                readers_->threads->io_cv.notify_all();
             }
             throw;
         }
@@ -534,6 +695,8 @@ public:
         scratch.started_ = true;
     }
 
+    // Whether finish would not wait for the read started last.
+    bool ready(const Scratch& scratch) const { return scratch.started_ && (!scratch.pending_ || scratch.fg_->over()); }
     // The rows of the read started last, once read, borrowed from `scratch` until its next start.
     Rows finish(Scratch& scratch) const {
         if (!scratch.started_) throw std::logic_error("weight rows: no read started");
@@ -553,6 +716,38 @@ public:
     }
 
 private:
+    // Reads or, from a whole table, copies `spans` on `threads`, neighbours in the file together; a thread keeps its direct reads' window for as long as it lives.
+    static void read_spans(Threads& threads, const std::vector<Part>& parts, const std::vector<Span>& spans, size_t granule, const uint8_t* whole, uint64_t turn, bool reply) {
+        using Clock = std::chrono::steady_clock;
+        const size_t n = spans.size(), step = (n + kReadParts - 1) / kReadParts, calls = (n + step - 1) / step;
+        std::optional<Threads::Long> measured;
+        if (!whole && n > kShortRows) measured.emplace(threads, reply);
+        std::vector<size_t> read(measured ? calls : 0);   // the spans each call has behind it
+        const auto call = [&](size_t k, core::JobThreads::Lane* lane) {
+            static thread_local core::HostPages window;
+            if (granule && !whole && window.size() < granule) window = core::HostPages(granule);
+            const size_t end = std::min(n, (k + 1) * step);
+            if (!measured) {
+                for (size_t i = k * step; i < end; ++i) {
+                    if (whole) std::memcpy(spans[i].destination, whole + spans[i].source, spans[i].bytes);
+                    else read_span(parts, spans[i], granule ? window.data() : nullptr, granule);
+                }
+                return true;
+            }
+            auto from = Clock::now();
+            for (size_t i = k * step + read[k]; i < end; ++i) {
+                const uint32_t sample = measured->sample();
+                read_span(parts, spans[i], granule ? window.data() : nullptr, granule);
+                const auto to = Clock::now();
+                ++read[k];
+                if (measured->ended(turn, lane, sample, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count())) && i + 1 < end) return false;
+                from = to;
+            }
+            return true;
+        };
+        threads.jobs().run_parts(calls, call, turn, measured ? &measured->lane() : nullptr);
+    }
+
     // Reads span `s` from the parts it covers, a read for each part, a direct part's through `window` of `capacity` bytes.
     static void read_span(const std::vector<Part>& parts, const Span& s, uint8_t* window, size_t capacity) {
         uint64_t at = s.source;
@@ -696,7 +891,7 @@ private:
         unsigned shift_;
     };
 
-    // A file table's readers, aligned direct-I/O windows, hot-row store or whole table, and single-slot prefetch worker; store_m never spans file I/O (docs/src/model-weight_rows.md).
+    // A file table's readers, shared threads, hot-row store or whole table, and single-slot prefetch worker; store_m never spans file I/O (docs/src/model-weight_rows.md).
     // The whole table is ordinary host memory, never registered with a device, so the kernel may move its pages without stopping a device.
     struct Readers {
         ~Readers() {
@@ -707,13 +902,15 @@ private:
                 prefetch_ids.clear();
                 prefetch_gen.fetch_add(1, std::memory_order_release);
             }
-            { std::lock_guard<std::mutex> lk(wait_m); }
-            io_cv.notify_all();
+            { std::lock_guard<std::mutex> lk(threads->wait_m); }
+            threads->io_cv.notify_all();
             prefetch_cv.notify_all();
             if (prefetch_thread.joinable()) prefetch_thread.join();
-            { std::lock_guard<std::mutex> lk(fg_m); fg_stop = true; }
-            fg_cv.notify_all();
-            if (fg_thread.joinable()) fg_thread.join();
+            for (Foreground* f : {&long_reads, &short_reads}) {
+                { std::lock_guard<std::mutex> lk(f->m); f->stop = true; }
+                f->cv.notify_all();
+                if (f->thread.joinable()) f->thread.join();
+            }
         }
         std::mutex store_m;
         std::unique_ptr<Store> store;
@@ -722,23 +919,21 @@ private:
         std::atomic<const uint8_t*> whole_rows{nullptr};
         std::atomic<bool> has_store{false};
 
-        std::mutex io_m;
-        std::mutex wait_m;
-        std::condition_variable io_cv;
-        std::atomic<size_t> foreground{0};
-        std::unique_ptr<core::JobThreads> threads;
-        size_t threads_cap = 0;
-        std::vector<core::HostPages> windows;
+        std::mutex io_m;   // held by a long read and by a prefetch batch
+        std::shared_ptr<Threads> threads;
 
         struct FgJob {
             std::shared_ptr<FgState> state;
             std::function<void()> fn;
         };
-        std::mutex fg_m;
-        std::condition_variable fg_cv;
-        bool fg_stop = false;
-        std::deque<FgJob> fg_queue;
-        std::thread fg_thread;
+        // A thread that serves reads in the order they were started.
+        struct Foreground {
+            std::mutex m;
+            std::condition_variable cv;
+            bool stop = false;
+            std::deque<FgJob> queue;
+            std::thread thread;
+        } long_reads, short_reads;
 
         std::mutex prefetch_m;
         std::condition_variable prefetch_cv;
@@ -752,27 +947,26 @@ private:
         std::thread prefetch_thread;
     };
 
-    void enqueue_fg(const std::shared_ptr<FgState>& state, std::function<void()> fn) const {
+    // Hands a read of `rows` rows to the table's reader of its kind, so a reply's few rows do not wait for a prompt's read of the same table.
+    void enqueue_fg(size_t rows, const std::shared_ptr<FgState>& state, std::function<void()> fn) const {
+        Readers::Foreground& f = rows <= kShortRows ? readers_->short_reads : readers_->long_reads;
         {
-            std::lock_guard<std::mutex> lk(readers_->fg_m);
-            if (!readers_->fg_thread.joinable()) {
-                Readers* r = readers_.get();
-                readers_->fg_thread = std::thread([r] { run_fg(r); });
-            }
-            readers_->fg_queue.push_back({state, std::move(fn)});
+            std::lock_guard<std::mutex> lk(f.m);
+            if (!f.thread.joinable()) f.thread = std::thread([r = &f] { run_fg(r); });
+            f.queue.push_back({state, std::move(fn)});
         }
-        readers_->fg_cv.notify_one();
+        f.cv.notify_one();
     }
 
-    static void run_fg(Readers* r) {
+    static void run_fg(Readers::Foreground* r) {
         while (true) {
             Readers::FgJob job;
             {
-                std::unique_lock<std::mutex> lk(r->fg_m);
-                r->fg_cv.wait(lk, [&] { return r->fg_stop || !r->fg_queue.empty(); });
-                if (r->fg_stop && r->fg_queue.empty()) return;
-                job = std::move(r->fg_queue.front());
-                r->fg_queue.pop_front();
+                std::unique_lock<std::mutex> lk(r->m);
+                r->cv.wait(lk, [&] { return r->stop || !r->queue.empty(); });
+                if (r->stop && r->queue.empty()) return;
+                job = std::move(r->queue.front());
+                r->queue.pop_front();
             }
             std::exception_ptr err;
             try {
@@ -792,8 +986,8 @@ private:
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
-        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
-        readers_->io_cv.notify_all();
+        { std::lock_guard<std::mutex> lk(readers_->threads->wait_m); }
+        readers_->threads->io_cv.notify_all();
         std::unique_lock<std::mutex> lk(readers_->prefetch_m);
         readers_->prefetch_cv.wait(lk, [&] { return !readers_->prefetch_busy && !readers_->prefetch_pending; });
     }
@@ -855,9 +1049,9 @@ private:
                         off_rows += ranges[r].count;
                     }
                     {
-                        std::unique_lock<std::mutex> wlk(readers->wait_m);
-                        readers->io_cv.wait(wlk, [&] {
-                            return readers->foreground.load(std::memory_order_acquire) == 0 ||
+                        std::unique_lock<std::mutex> wlk(readers->threads->wait_m);
+                        readers->threads->io_cv.wait(wlk, [&] {
+                            return readers->threads->foreground.load(std::memory_order_acquire) == 0 ||
                                    readers->prefetch_gen.load(std::memory_order_acquire) != gen;
                         });
                     }
@@ -865,16 +1059,8 @@ private:
                     {
                         std::lock_guard<std::mutex> lk(readers->io_m);
                         if (readers->prefetch_gen.load(std::memory_order_acquire) != gen) break;
-                        if (readers->foreground.load(std::memory_order_acquire) != 0) continue;
-                        if (!readers->threads || readers->threads_cap < kReadThreads) {
-                            readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
-                            readers->threads_cap = kReadThreads;
-                        }
-                        const size_t lanes = std::min(spans.size(), kReadThreads);
-                        readers->threads->run(lanes, [&](size_t lane) {
-                            for (size_t i = lane; i < spans.size(); i += lanes)
-                                read_span(*parts, spans[i], granule ? readers->windows[lane].data() : nullptr, granule);
-                        });
+                        if (readers->threads->foreground.load(std::memory_order_acquire) != 0) continue;
+                        read_spans(*readers->threads, *parts, spans, granule, nullptr, Threads::kFirst, false);
                         std::lock_guard<std::mutex> slk(readers->store_m);
                         Store* store = readers->store.get();
                         if (!store || readers->whole_rows.load(std::memory_order_acquire)) break;

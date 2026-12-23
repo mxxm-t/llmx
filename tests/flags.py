@@ -94,6 +94,7 @@ ROWS = [
     ("moe-stream-alone", "generate", G + ["--moe-stream-from", "1"], refuses("--moe-stream-from"), "base", True),
     ("expert-cache", "generate", G + ["--cpu-moe", "--expert-cache", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-cache")), "base", False),
     ("expert-profile", "generate", G + ["--cpu-moe", "--expert-profile", "x.routes"], elsewhere("moe", "--expert-profile"), "base", False),
+    ("route-head", "generate", G + ["--cpu-moe", "--route-head", "x.gguf"], elsewhere("moe", "--route-head"), "base", False),
     ("expert-host-alone", "generate", G + ["--expert-host", "1mb"], refuses("--expert-host"), "base", True),
     ("expert-host", "generate", G + ["--cpu-moe", "--expert-cache", "1mb", "--expert-host", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-host")), "base", False),
     ("lookup-file", "generate", G + ["--lookup-storage", "file"], by(lookup=works(r"^lookup reads|^load:|^lookup table .*: file"), other=refuses("--lookup-storage")), "base", False),
@@ -294,6 +295,9 @@ def norm(text):
         # The disk cache's start line gives its age limit in seconds, a setting and not a time.
         if not line.startswith("server: disk cache of"):
             line = re.sub(r"\b\d+(\.\d+)? ?(s|ms|us)\b", "T", line)
+        # A device's times in ms carry no unit of their own, and how many experts the rest covers follows them.
+        if line.startswith("card time: "):
+            line = re.sub(r"(?<!device )-?\b\d+(\.\d+)?|T", "N", line)
         line = re.sub(r"\b\d+ MiB free, keeping", "N free, keeping", line)
         line = re.sub(r"127\.0\.0\.1:\d+|server-\d+-\d+", "ADDR", line)
         out.append(line.replace("sampling threads beside", "sampling thread beside"))
@@ -465,6 +469,8 @@ def planted():
                  "server: up to 1 pass in flight over 1 stage, %d sampling thread%s beside the scheduler's" % (s, "" if s == 1 else "s"),
                  "reply " + reply, "server.threads=%d" % t, "passes.sampling_threads=%d" % s]
         return 0, "\n".join(lines), line, seen or {cpus}
+    def card(ms, device=0, extra=""):
+        return run(5, reply="abc\ncard time: device %d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
     same, asked = equal("base"), works(r"server\.threads=1$")
     cases = [
         ("counts that follow 5 and 4 CPUs", same, run(5), run(4), None),
@@ -481,6 +487,9 @@ def planted():
         ("a count asked for that is a moved automatic one", asked, run(2, workers=2, line="--threads 2"), run(1, line="--threads 1"), None),
         ("a count asked for that is the unchanged automatic one", asked, run(1, workers=2), run(1), None),
         ("a count dropped on fewer CPUs", asked, run(5), run(4), "IGNORED"),
+        ("a device's other times", same, card(20.5), card(31.25), None),
+        ("the times of another device", same, card(20.5), card(20.5, device=1), "WRONG"),
+        ("another word beside a device's times", same, card(20.5), card(20.5, extra=" idle"), "WRONG"),
     ]
     problems = []
     for what, outcome, base, other, expected in cases:

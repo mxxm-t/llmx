@@ -2,6 +2,7 @@
 // Also held are empty and tiny files, several threads on one reader, refused reads and their retry, direct reads, pages committed and decommitted by range, also under the kernel's writes, and a size no whole number of pages holds refused.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -81,6 +83,33 @@ void cut_short(const std::filesystem::path& path, const std::vector<uint8_t>& bi
     r.gives = nullptr;
 }
 
+#if defined(__linux__)
+// Memory behind `bytes` from `p`, by the Rss and Swap of its mappings: a page entry that holds no memory of the process, as one of the kernel's shared zero page, does not count, though mincore counts it.
+size_t resident_bytes(const void* p, size_t bytes) {
+    const auto smaps = core::detail::read_text("/proc/self/smaps");
+    require(smaps.has_value(), "cannot read /proc/self/smaps");
+    const uint64_t first = (uintptr_t)p, last = first + bytes;
+    size_t kb = 0, mappings = 0;
+    bool inside = false;
+    core::detail::each_line(*smaps, [&](std::string_view line) {
+        std::string_view f[3];
+        const size_t n = core::detail::fields(line, f, 3);
+        if (!n) return;
+        if (f[0].back() != ':') {
+            const std::string span(f[0]);
+            const size_t dash = span.find('-');
+            require(dash != std::string::npos, "a mapping's line without its range");
+            inside = std::stoull(span, nullptr, 16) < last && std::stoull(span.substr(dash + 1), nullptr, 16) > first;
+            mappings += inside;
+        } else if (inside && (f[0] == "Rss:" || f[0] == "Swap:")) {
+            kb += std::stoull(std::string(f[1]));
+        }
+    });
+    require(mappings > 0, "no mapping covers the range");
+    return kb * 1024;
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -136,6 +165,7 @@ int main(int argc, char** argv) {
             r.decommit(page / 2, 2 * page);   // gives back the one whole page inside, keeping the two it covers in part
             require(r.data()[page - 1] == 7 && r.data()[2 * page] == 11, "a decommit took a page it covers only in part");
             r.commit(page, page);
+            require(std::all_of(r.data() + page, r.data() + 2 * page, [](uint8_t b) { return b == 0; }), "a page committed again after a decommit kept the bytes it gave back");
             r.data()[page] = 3;
             require(r.data()[page] == 3, "a decommitted page could not be committed again");
             core::HostPages moved_r(std::move(r));
@@ -143,34 +173,82 @@ int main(int argc, char** argv) {
         }
 
 #if defined(__linux__)
-        // A decommit gives the memory back while the kernel still writes to the range, as a GPU driver does to the frames registered with it.
+        // A decommit gives the memory back while the kernel still writes to the range, as a GPU driver does to the frames registered with it, and a range taken again at once keeps what is put there.
         // Reads of /dev/zero into the range stand in for the driver: the kernel faults the pages in for them and refuses them where there is no access.
         {
             const size_t page = core::page_size(), bytes = 1024 * page;
             core::HostPages r = core::HostPages::reserved(bytes);
             const int zero = open("/dev/zero", O_RDONLY | O_CLOEXEC);
             require(zero >= 0, "cannot open /dev/zero");
-            std::atomic<bool> stop{false};
+            std::atomic<bool> stop{false}, hold{false}, held{false};
             std::atomic<uint64_t> written{0};
             std::thread writer([&] {
-                while (!stop) if (read(zero, r.data(), bytes) > 0) ++written;
+                while (!stop) {
+                    held = hold.load();
+                    if (held) std::this_thread::yield();
+                    else if (read(zero, r.data(), bytes) == (ssize_t)bytes) ++written;
+                }
             });
-            size_t left = 0;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             bool writes = true;
-            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            for (int round = 0; round < 50 && writes; ++round) {
+            const auto until = [&](const auto& done) {
+                while (writes && !done()) {
+                    std::this_thread::yield();
+                    writes = std::chrono::steady_clock::now() < end;
+                }
+            };
+            // Two whole reads after the commit, the second begun after it, so every page has been written when the range is given back.
+            const auto filled = [&] {
                 r.commit(0, bytes);
-                for (const uint64_t seen = written; writes && written == seen; std::this_thread::yield()) writes = std::chrono::steady_clock::now() < end;
-                r.decommit(0, bytes);
-                std::vector<unsigned char> resident(bytes / page);
-                if (mincore(r.data(), bytes, resident.data()) != 0) left += resident.size();
-                left += (size_t)std::count_if(resident.begin(), resident.end(), [](unsigned char c) { return c & 1; });
-            }
+                const uint64_t seen = written;
+                until([&] { return written >= seen + 2; });
+            };
+            const auto left = [&](const auto& give_back, int rounds) {
+                size_t kept = 0;
+                for (int i = 0; i < rounds && writes; ++i) {
+                    filled();
+                    give_back();
+                    kept += resident_bytes(r.data(), bytes);
+                }
+                return kept;
+            };
+            const auto damaged = [&](const auto& beside, int rounds) {
+                // A value of its own for every word, so one page in another's place is seen.
+                const size_t words = bytes / sizeof(uint32_t);
+                uint32_t* const data = reinterpret_cast<uint32_t*>(r.data());
+                const auto value = [&](int round, size_t k) { return uint32_t(size_t(round) * words + k + 1); };
+                int bad = 0;
+                for (int i = 0; i < rounds && writes; ++i) {
+                    filled();
+                    r.decommit(0, bytes);
+                    hold = true;
+                    until([&] { return held.load(); });
+                    r.commit(0, bytes);
+                    for (size_t k = 0; k < words; ++k) data[k] = value(i, k);
+                    beside();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    bool good = true;
+                    for (size_t k = 0; k < words; ++k) good = good && data[k] == value(i, k);
+                    bad += !good;
+                    hold = false;
+                    until([&] { return !held.load(); });
+                }
+                return bad;
+            };
+            const size_t whole = left([&] { r.decommit(0, bytes); }, 50);
+            const int lost = damaged([] {}, 25);
+            // The checks see a decommit that does nothing, one that leaves a page, and a page taken away after the range was taken again.
+            const size_t nothing = left([] {}, 2), part = left([&] { r.decommit(0, bytes - page); }, 2);
+            const int late = damaged([&] { madvise(r.data() + page, page, MADV_DONTNEED); }, 2);
             stop = true;
             writer.join();
             close(zero);
-            require(writes, "the kernel wrote nothing into a committed range in 30 s");
-            require(left == 0, "50 decommits under the kernel's writes left " + std::to_string(left) + " pages of memory");
+            require(writes, "the kernel wrote nothing into a committed range in 60 s");
+            require(whole == 0, "50 decommits under the kernel's writes left " + std::to_string(whole) + " bytes of memory");
+            require(lost == 0, std::to_string(lost) + " of 25 ranges taken again after a decommit lost what was put there");
+            require(nothing >= 2 * bytes, "a decommit that does nothing was not seen: " + std::to_string(nothing) + " bytes left");
+            require(part >= 2 * page, "a decommit that leaves a page was not seen: " + std::to_string(part) + " bytes left");
+            require(late == 2, "a page taken away after the range was taken again was not seen");
         }
 #endif
 

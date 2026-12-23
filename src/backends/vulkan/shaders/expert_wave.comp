@@ -4,7 +4,8 @@
 // A wave of the device expert cache (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_wave), one workgroup of 64: up to `ring` picked experts not in slots, lowest id first, each take a listed slot first by class then age.
 // With `leaves` wants and slots both go by what the step added to their picks, the least first (ExpertRing::Source::leaves); a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
-layout(push_constant) uniform P { uint n_expert; uint view; uint ring; uint seq; uint list; uint owner; uint age; uint counts; uint flags; uint half_at; uint tag; uint leaves; } p;
+layout(push_constant) uniform P { uint n_expert; uint view; uint ring; uint seq; uint list; uint owner; uint age; uint counts; uint flags; uint half_at; uint tag; uint leaves; uint base; uint layer_words; } p;
+// The pool's words from its first layer's state: this layer's lie at `base`, and every other offset is from the pool's start.
 layout(set = 0, binding = 0) buffer S { uint state[]; };
 layout(set = 0, binding = 1) coherent buffer X { uint xchg[]; };
 const uint kPicked = 1u, kDone = 2u, kPulled = 4u, kReply = 8u, kAdds = 4u;
@@ -32,6 +33,11 @@ bool slot_key(uint u, out uint kh, out uint kl) {
     kh = 0u;
     kl = 0u;
     if (o == 0u) return true;
+    // Another layer's expert that stayed as its layer closed goes next (ExpertLend::stays), the oldest first.
+    if ((o >> 16) != p.tag) {
+        kl = 1u + min(state[p.age + u], 0xfffffffeu);
+        return true;
+    }
     const uint f = state[p.flags + (o & 0xffffu) - 1u];
     if ((f & (kPicked | kDone)) == kPicked) return false;
     kh = p.leaves != 0u ? 1u + (f >> kAdds) : (f & kPicked) == 0u ? 1u : (f & kPulled) != 0u ? 2u : 3u;
@@ -63,7 +69,7 @@ void main() {
         uint kh = 0xffffffffu, kl = 0xffffffffu;
         for (uint e = t; e < p.n_expert; e += 64u) {
             const uint f = state[p.flags + e], c = f >> kAdds;
-            if ((f & (kPicked | kDone)) == kPicked && state[1u + e] == 0u && less(past_hi, past_lo, 0u, c, e, 0u) && less(c, e, 0u, kh, kl, 0u)) {
+            if ((f & (kPicked | kDone)) == kPicked && state[p.base + 1u + e] == 0u && less(past_hi, past_lo, 0u, c, e, 0u) && less(c, e, 0u, kh, kl, 0u)) {
                 kh = c;
                 kl = e;
             }
@@ -78,7 +84,7 @@ void main() {
     // The wants, 64 experts a pass, kept in id order by their ranks.
     for (uint base = 0u; p.leaves == 0u && base < p.n_expert && n < p.ring; base += 64u) {
         const uint e = base + t;
-        const bool want = e < p.n_expert && (state[p.flags + e] & (kPicked | kDone)) == kPicked && state[1u + e] == 0u;
+        const bool want = e < p.n_expert && (state[p.flags + e] & (kPicked | kDone)) == kPicked && state[p.base + 1u + e] == 0u;
         uint total;
         const uint r = rank(want, total);
         if (want && n + r < p.ring) want_s[n + r] = e;
@@ -87,7 +93,7 @@ void main() {
     n = min(n, p.ring);
     memoryBarrierShared();
     barrier();
-    const uint clock = state[0];
+    const uint clock = state[p.base];
     const bool held = p.view <= 64u * kHeld;
     uint held_hi[kHeld], held_lo[kHeld], held_slot[kHeld];
     for (uint j = 0u; j < kHeld; ++j) {
@@ -136,8 +142,8 @@ void main() {
             }
         if (t == 0u) {
             const uint e = want_s[i], old = state[p.owner + b];
-            if (old != 0u) state[1u + (old & 0xffffu) - 1u] = 0u;
-            state[1u + e] = b + 1u;
+            if (old != 0u) state[(old >> 16) * p.layer_words + (old & 0xffffu)] = 0u;
+            state[p.base + 1u + e] = b + 1u;
             state[p.owner + b] = (p.tag << 16) | (e + 1u);
             state[p.age + b] = clock;
             state[p.flags + e] |= kPulled;

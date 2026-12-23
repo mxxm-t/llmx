@@ -98,6 +98,9 @@ QUAD_WIDE, QUAD_SCALAR = ("global_store_dwordx4 ", "global_store_b128 "), ("glob
 STEP_ROUTES = ["llmx_moe_step_route" + s for s in ["", "_j4", "_j4_bf16", "_g", "_g_bf16", "_f16_f32", "_f32_f16", "_bf16_f32", "_f32_bf16", "_f16_f16", "_bf16_f16", "_f16_bf16", "_bf16_bf16"]]
 KERNELS += STEP_ROUTES
 STOPPED += STEP_ROUTES
+# The guess of a coming layer's experts prefetches its code to the stop function after it, and holds its router columns in registers.
+KERNELS += ["llmx_expert_guess_bf16", "llmx_expert_guess_mix"]
+STOPPED += ["llmx_expert_guess_bf16", "llmx_expert_guess_mix"]
 STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
 # The gfx906 dot module must hold the Q8_0, Q4_K and Q5_1 MoE step kernels.
 STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16", "llmx_moe_step_up_q8_0_g", "llmx_moe_step_up_q8_0_g2",
@@ -113,7 +116,7 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_route_step_bf16"]
+HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_expert_seated", "llmx_route_step_bf16", "llmx_expert_guess_bf16"]
 # On those targets the delta product builds park the state write-back's scalar address in VGPR lanes across the stage loop, so only they may spill SGPRs there.
 HELD_LANES = ["llmx_gated_delta_product", "llmx_gated_delta_product_short"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
@@ -135,6 +138,8 @@ REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
 # The expert pull, which copies an expert from a ring entry or in place from a frame of the host's tier with one loop on every target.
 PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b128 ")
+# The expert cache's other steps: a wave, a closing layer's own wave and the lend that hands slots over, whose counts and keys stay in registers on every target.
+EXPERT_STEPS = ["llmx_expert_wave", "llmx_expert_keep", "llmx_expert_round", "llmx_expert_lend"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The one-row mHC step, built for 64-lane waves.
@@ -1505,7 +1510,7 @@ def main():
     if not MIXES or not LANE_SPILLS or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
-    wave = wave_findings() + seen_findings(read_text(F32_SRC) + kernel_tables.with_fragments(INT16_SRC, read_text))
+    wave = wave_findings() + seen_findings(kernel_tables.with_fragments(F32_SRC, read_text) + kernel_tables.with_fragments(INT16_SRC, read_text))
     for why in wave:
         print("FAIL " + why)
     if wave:
@@ -1599,6 +1604,10 @@ def main():
         why = spill_finding(notes, PULL) or pull_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + PULL, co], capture_output=True, text=True, check=True).stdout)
         print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))
         fails += why is not None
+        for kernel in EXPERT_STEPS:
+            why = spill_finding(notes, kernel)
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch or spill"))
+            fails += why is not None
     quads = {}
     steps_held = {}
     for name in MIX_BUNDLES:

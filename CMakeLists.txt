@@ -95,7 +95,7 @@ endif()
 # The shared GPU kernels (docs/src/backends-gpu.md), compiled by each GPU backend's own compiler.
 set(LLMX_GPU_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/gpu/kernels)
 # The headers every kernel source includes, the fragments of int16.gpu and f32.gpu among them, on which each module's build depends.
-set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${LLMX_GPU_KERNEL_DIR}/f32_attention_tile.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
+set(LLMX_GPU_KERNEL_HEADERS ${LLMX_GPU_KERNEL_DIR}/quant.h ${LLMX_GPU_KERNEL_DIR}/port.h ${LLMX_GPU_KERNEL_DIR}/shapes.h ${LLMX_GPU_KERNEL_DIR}/group.h ${LLMX_GPU_KERNEL_DIR}/rows.h ${LLMX_GPU_KERNEL_DIR}/f32_attention_tile.h ${LLMX_GPU_KERNEL_DIR}/f32_expert_guess.h ${CMAKE_CURRENT_SOURCE_DIR}/src/quant/types.hpp
     ${LLMX_GPU_KERNEL_DIR}/int16_hc.h ${LLMX_GPU_KERNEL_DIR}/int16_moe_step.h ${LLMX_GPU_KERNEL_DIR}/int16_q4k_tiles.h)
 include(cmake/embed_modules.cmake)
 # The memory the build may take, in GiB: the machine's, or a container's lower limit, which sets how many GPU targets compile at once (docs/BUILD.md, GPU architectures).

@@ -1750,8 +1750,11 @@ void held_steps(const std::string& path) {
             const auto size = [&](const char* name) { return size_t(golden[name]); };
             const size_t hc = size("hc_mult"), E = size("dim"), kept = hc * E + 2 * hc + X + 2 * size("n_activated_experts") + size("head_dim") + size("index_head_dim") + index_lengths() + size("index_topk") + size("candidate_topk_blocks");
             const size_t call = (2 + hc) * hc + hc + hc * hc + 2 * E, experts = 3 * (size("n_activated_experts") + 1) * size("moe_inter_dim"), head = hc * E + hc + E;
+            // A position slot holds the model's 1024 positions.
+            infer::ModelPlan covered = plan;
+            infer::cover_positions(covered, 1024);
             size_t mixer = 0;
-            for (size_t i : plan.mixer_slots) mixer += infer::slot_floats(plan, i, 1024);
+            for (size_t i : plan.mixer_slots) mixer += covered.slots.at(i);
             const size_t floats = held * kept + step * call + std::max({ubatch * mixer, step * experts, ubatch * head});
             require(d->arena && d->arena <= floats * sizeof(float) + 64 * plan.slots.size(),
                     "a held pass of " + std::to_string(held) + " rows " + how + " has an arena of " + std::to_string(d->arena) + " bytes, past the " + std::to_string(floats * sizeof(float)) +
@@ -1903,6 +1906,26 @@ void held_lend(const std::string& path) {
     for (const auto& [tag, seen] : o->views) require(seen.back().usable == d->views.at(tag).back().usable, "layer " + std::to_string(tag) + " decodes over another view after a failed open");
     std::cout << "arch-deepseek4: a " << rows << "-row held pass opens " << opened << " of " << L << " layers to " << grown << " of " << d->pool << " pool slots in " << d->lends.size()
               << " lends, with the bits of every expert resident\n";
+    // The planner has every router at the first pass's first step, and forecasts from some rows of its steps.
+    struct Foreseen final : LendCache {
+        size_t layers = 0, lacked = 0, steps = 0, whole = 0;  // whole: the steps of so few rows that a forecast takes them all, as a prompt's remainder is
+        backend::ExpertTier* tier = nullptr;
+        void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+            if (m.slots && (tier = m.slots->tier))
+                for (uint32_t l = 0; l < layers; ++l) lacked += tier->wants_router(l);
+            if (m.slots) ++steps, whole += rows <= backend::ExpertTier::kAheadRows;
+            LendCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        }
+    };
+    const auto first = std::make_shared<Foreseen>();
+    first->layers = L;
+    const auto loaded = load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), first);
+    loaded->model->prefill(ids);
+    require(first->tier && !first->lacked, "the first prompt of a load ran a layer without every router the planner forecasts by");
+    first->tier->settle();
+    const backend::ExpertTier::Counts told = first->tier->counts();
+    require(first->steps > first->whole && told.forecasts > first->whole && told.told + told.told_late > 0 && (first->whole || !told.picked[0]), "the first prompt's steps of more than " + std::to_string(backend::ExpertTier::kAheadRows) + " rows were not forecast from some of them: " + std::to_string(told.forecasts) + " forecasts of " + std::to_string(first->steps) + " steps, " + std::to_string(first->whole) + " of them short, " + std::to_string(told.told) + " experts named and " + std::to_string(told.told_late) +
+                                                                                               " too late, " + std::to_string(told.picked[0]) + " of whole steps' picked");
 }
 
 // A SteppedCache whose crossings a Handoff orders and whose host-visible buffers are host memory: it keeps the largest such buffer it made, its takes, and whether each buffer went begin, sent, take, taken in turn.
@@ -1943,6 +1966,277 @@ struct LinkedCache : LendCache {
         return h;
     }
 };
+
+// A LinkedCache that takes a second run's steps: it computes one over the host's copies of the even experts alone, so its picks and residual are wrong, and counts them and those it was asked to hold back.
+struct SecondCache : LinkedCache {
+    bool takes = true;
+    size_t again = 0;              // the second runs' steps
+    std::function<void()> on_again;   // called as each of them comes
+    size_t bytes = 0, loaded = 0;  // of the device buffers made, and of those by the end of the load
+    size_t fail_at = ~size_t(0);   // the pass's own step, counted from 0, that throws
+    size_t own = 0;
+    bool runs_again() const override { return takes; }
+    backend::BufferPtr alloc(size_t n, backend::Memory where = backend::Memory::device) override {
+        if (where == backend::Memory::device) bytes += n;
+        return LinkedCache::alloc(n, where);
+    }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (!m.again) {
+            if (own++ == fail_at) throw std::runtime_error("a planted step failure");
+            return LinkedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        }
+        ++again;
+        if (on_again) on_again();
+        if (rows != 1 || !m.pass || !m.slots || !m.slots->tier) throw std::logic_error("a second run's step of another shape");
+        LinkedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        float* const out = (float*)y.buffer->host_ptr() + y.offset;
+        for (size_t i = 0; i < nin; ++i) out[i] = 0.5f * out[i] + float(i % 7);
+    }
+};
+
+// The bytes of a cache that holds every expert of the fixture's layers but one a layer.
+size_t one_short(const infer::ModelWeights& w) {
+    const size_t L = golden["n_layers"], X = golden["n_routed_experts"];
+    size_t expert = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / X;
+    return L * (X - 1) * expert;
+}
+
+// A generated row whose experts are partly in a file alone runs its layers once ahead of itself, over wrong values here, and every logit and the state behind it keep the bits of a model that never does.
+// The rows pass a compression group's close, a window and twice a window; a pass given up midway goes back clean, and two sequences in one pass, a row behind a mark and one behind a checkpoint start none (docs/TESTS.md, arch-deepseek4).
+void second_run(const std::string& fork) {
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], W = golden["window_size"], ubatch = 16, room = size_t(1) << 30;
+    gguf::GGUFModel file = gguf::read_gguf(fork);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const std::string path = (std::filesystem::temp_directory_path() / ("llmx-deepseek4-second-run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf")).string();
+    gguf::write_gguf(file, path);
+    struct Gone {
+        std::string path;
+        ~Gone() { std::error_code e; std::filesystem::remove(path, e); }
+    } const gone{path};
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    using Cards = std::vector<std::shared_ptr<SecondCache>>;
+    const infer::ModelPlan trunk = infer::plan_model(w);
+    // The fit prices the second runs' row beside a cache of experts: what a device makes more for them is its arena and lookup rows.
+    size_t priced = 0;
+    const auto load = [&](bool takes, size_t stages, Cards& cards, bool marks = false) {
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t i = 0; i < stages; ++i) {
+            cards.push_back(std::make_shared<SecondCache>());
+            cards.back()->room = room, cards.back()->takes = takes;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = one_short(w);
+        request.expert_host = 1;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 2048;
+        options.state_slots = 3;
+        if (marks) options.mark_slots = 1, options.mark_rows = 2, options.checkpoint_slots = 1;
+        infer::Footprint fp = infer::fit_footprint(w, infer::device_held_plan(trunk, request), options, request);
+        const size_t before = infer::arena_bytes(fp, ubatch, 0, {});
+        infer::reserve_slot(fp, w, trunk, request);
+        priced = infer::arena_bytes(fp, ubatch, 0, {}) - before;
+        for (const infer::LookupMemory& l : fp.lookups) priced += fp.again_rows * l.rows_per_token * l.row_bytes;
+        auto model = infer::load_model(path, devices, request, options, {}, infer::LoadMode::mapped);
+        for (const auto& c : cards) c->loaded = c->bytes;
+        return model;
+    };
+    const size_t prompt = 5, steps = 2 * W + 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < prompt + steps; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    const auto count = [](const Cards& cards) {
+        size_t n = 0;
+        for (const auto& c : cards) n += c->again;
+        return n;
+    };
+    for (size_t stages : {size_t(1), size_t(2)}) {
+        const auto use = [&](infer::LoadedModel& loaded, Cards& cards, size_t fail) {
+            std::vector<float> out = loaded.model->prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + prompt));
+            for (size_t i = 0; i < steps; ++i) {
+                if (fail && i % 11 == 7) {
+                    // The pass fails at its last card's step, its second run and other steps behind it, and runs again.
+                    cards.back()->fail_at = cards.back()->own + 1;
+                    const size_t ran = count(cards);
+                    bool threw = false;
+                    try {
+                        loaded.model->step(&ids[prompt + i], 1);
+                    } catch (const std::runtime_error& e) {
+                        threw = std::string(e.what()).find("planted step") != std::string::npos;
+                    }
+                    require(threw, "a planted step failure did not fail its pass");
+                    require(count(cards) == ran + L, "the failed pass had " + std::to_string(count(cards) - ran) + " steps of a second run before it");
+                    cards.back()->fail_at = ~size_t(0);
+                }
+                const float* row = loaded.model->step(&ids[prompt + i], 1);
+                out.insert(out.end(), row, row + V);
+            }
+            return out;
+        };
+        Cards plain, twice, failed;
+        const std::vector<float> want = use(*load(false, stages, plain), plain, 0);
+        const std::unique_ptr<infer::LoadedModel> model = load(true, stages, twice);
+        const std::vector<float> got = use(*model, twice, 0);
+        const std::string at = std::to_string(stages) + " stages";
+        require(!count(plain) && count(twice) == steps * L, at + ": " + std::to_string(count(twice)) + " steps of second runs for " + std::to_string(steps) + " rows over " + std::to_string(L) + " layers");
+        size_t more = 0;
+        for (size_t i = 0; i < stages; ++i) more += twice[i]->loaded - plain[i]->loaded;
+        require(more <= stages * priced && (stages > 1 || more + 64 * trunk.slots.size() >= priced), at + ": the second runs took " + std::to_string(more) + " device bytes, priced at " + std::to_string(priced) + " a device");
+        for (size_t i = 0; i <= steps; ++i)
+            require(!std::memcmp(got.data() + i * V, want.data() + i * V, V * sizeof(float)), at + ": the logits " + std::to_string(i) + " rows behind the prompt have the bits of a model without second runs");
+        const std::vector<float> after = use(*load(true, stages, failed), failed, 1);
+        require(!std::memcmp(after.data(), want.data(), want.size() * sizeof(float)), at + ": passes given up behind a second run leave the bits of a model without one");
+        // Two sequences in one pass start none.
+        infer::Sequence a = model->model->make_sequence(), b = model->model->make_sequence();
+        const size_t before = count(twice);
+        infer::ExecContext ctx;
+        infer::BatchEntry both[2]{{&a, &ids[0], 1, true}, {&b, &ids[1], 1, true}};
+        model->model->forward(ctx, both, 2);
+        ctx.logits(0);
+        require(count(twice) == before, at + ": a pass of two sequences started a second run");
+        // Nor does a row behind a mark, nor the one whose state a checkpoint holds; the row after each does.
+        Cards marked;
+        const std::unique_ptr<infer::LoadedModel> kept = load(true, stages, marked, true);
+        infer::Model& m = *kept->model;
+        m.prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + prompt));
+        const auto starts = [&](size_t i) {
+            const size_t n = count(marked);
+            m.step(&ids[prompt + i], 1);
+            return count(marked) - n;
+        };
+        require(starts(0) == L, at + ": a plain row before a mark started no second run");
+        require(m.mark(), at + ": a mark");
+        require(starts(1) == 0, at + ": a row behind a mark started a second run");
+        m.retract(prompt + 1);
+        starts(1);
+        require(starts(2) == L, at + ": the second row behind a mark given back started no second run");
+        require(m.keep(), at + ": a checkpoint");
+        require(starts(3) == 0, at + ": the row behind a checkpoint started a second run");
+        require(starts(4) == L, at + ": the second row behind a checkpoint started no second run");
+    }
+    std::cout << "arch-deepseek4: " << steps << " rows that each run their layers once ahead of themselves, over wrong values, keep the bits of a model that runs them once, over one and two stages\n";
+}
+
+// The second run beside lookup rows in a file, which it takes where they have come and runs without where not, never waiting; either way every logit has the bits of a model that runs its layers once.
+// The file's reads wait at the reader's hook until the run is past their table's layer, or go at once and the run's step before that layer waits for them.
+void second_run_rows(const std::string& fork) {
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], W = golden["window_size"], prompt = 5, steps = 2 * W + 30, T = golden.engram_layers.size();
+    gguf::GGUFModel file = gguf::read_gguf(fork);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    infer::ModelWeights w = infer::gguf_weights(file);
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < prompt + steps; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    // A table's reads: shut, they wait.
+    struct Gate {
+        std::mutex m;
+        std::condition_variable cv;
+        bool shut = false, stuck = false;   // stuck where nothing opened it, so a run that waits for its rows fails in place of hanging
+        void set(bool to) {
+            { std::lock_guard<std::mutex> lk(m); shut = to; }
+            cv.notify_all();
+        }
+    };
+    std::vector<Gate> gates(T);
+    std::vector<std::shared_ptr<const infer::WeightRows>> rows(T);
+    std::shared_ptr<const format::FileReader> experts;
+    std::map<size_t, uint64_t> expert_at;
+    for (size_t i = 0; i < w.tensors.size(); ++i) {
+        infer::TensorView& t = w.tensors[i];
+        if (t.name.find("_exps") != std::string::npos) {
+            const format::FileSpan span = file.span(i);
+            if (!experts) experts = std::make_shared<const format::FileReader>(span.file);
+            expert_at[i] = span.offset;
+        }
+        for (size_t k = 0; k < T; ++k) {
+            if (t.name != "blk." + std::to_string(golden.engram_layers[k]) + ".engram_embed.weight") continue;
+            const format::FileSpan span = file.span(i);
+            auto reader = std::make_shared<format::FileReader>(span.file);
+            reader->fault = [&gate = gates[k]](uint64_t, size_t) {
+                std::unique_lock<std::mutex> lk(gate.m);
+                if (!gate.cv.wait_for(lk, std::chrono::seconds(10), [&] { return !gate.shut; })) gate.shut = false, gate.stuck = true;
+                return 0ul;
+            };
+            rows[k] = std::make_shared<const infer::WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::vector<infer::WeightRows::Part>{{reader, span.offset, span.bytes}});
+            t.row_source = rows[k];
+            t.data = nullptr;
+        }
+    }
+    require(experts && std::all_of(rows.begin(), rows.end(), [](const auto& r) { return r != nullptr; }), "the experts and every Engram table read from the file");
+    enum class Rows { once, held, in_time };   // no second run, or one before its rows or behind them
+    size_t ran = 0;
+    for (const size_t stages : {size_t(1), size_t(2)}) {
+        std::vector<float> want;
+        for (const Rows when : {Rows::once, Rows::held, Rows::in_time}) {
+            infer::PlacementRequest request;
+            std::vector<std::shared_ptr<SecondCache>> cards;
+            std::vector<backend::BackendPtr> devices;
+            size_t at = 0;   // the second run's steps in the pass under way
+            for (size_t i = 0; i < stages; ++i) {
+                cards.push_back(std::make_shared<SecondCache>());
+                cards.back()->room = size_t(1) << 30, cards.back()->takes = when != Rows::once;
+                cards.back()->on_again = [&] {
+                    const size_t layer = at++;
+                    for (size_t k = 0; k < T; ++k) {
+                        if (when == Rows::held && layer == golden.engram_layers[k]) gates[k].set(false);
+                        if (when != Rows::in_time || layer + 1 != golden.engram_layers[k]) continue;
+                        // The count falls a moment before the read is over.
+                        while (rows[k]->threads()->foreground.load()) std::this_thread::yield();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                };
+                devices.push_back(cards.back());
+                request.names.push_back(std::string(1, char('a' + i)));
+                request.shares.push_back(1);
+            }
+            request.dtype = backend::Dtype::f32;
+            request.ubatch = 16;
+            request.cpu_moe = -1;
+            request.expert_cache = one_short(w);
+            request.expert_host = 1;
+            infer::ModelOptions options;
+            options.dtype = backend::Dtype::f32;
+            options.kv_tokens = 2048;
+            options.state_slots = 3;
+            const infer::AdoptWeight adopt = [&](size_t i, backend::Backend& b, const infer::shard::Held*) {
+                const infer::TensorView& t = w.tensors[i];
+                const auto e = expert_at.find(i);
+                return e != expert_at.end() && b.reads_in_place() ? b.adopt_file(t.data, t.bytes, experts, e->second) : b.adopt(t.data, t.bytes);
+            };
+            infer::PlacedModel placed = infer::place_model(w, devices, request, options, adopt, {}, true);
+            infer::Model& m = *placed.model;
+            m.fill_homes(m.home_stacks());
+            std::vector<float> got = m.prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + prompt));
+            for (size_t i = 0; i < steps; ++i) {
+                at = 0;
+                for (Gate& g : gates) g.set(when == Rows::held);
+                const float* row = m.step(&ids[prompt + i], 1);
+                got.insert(got.end(), row, row + V);
+                ran += at;
+                for (const Gate& g : gates) require(!g.stuck, "a second run waited for lookup rows that had not come");
+                require(at == (when == Rows::once ? 0 : L), "a row beside lookup rows in a file had " + std::to_string(at) + " steps of a second run");
+            }
+            const std::string what = std::to_string(stages) + (when == Rows::held ? " stages, lookup rows held back" : " stages, lookup rows in time");
+            const size_t without = m.lookup_reads().again_without;
+            std::cout << "arch-deepseek4: " << (when == Rows::once ? "no second run over " + std::to_string(stages) + " stages" : what) << ": " << without << " of " << steps * T << " lookup layers without rows\n";
+            if (when == Rows::once) {
+                want = got;
+                continue;
+            }
+            require(when == Rows::held ? without == steps * T : without * 10 <= steps * T, what + ": " + std::to_string(without) + " lookup layers of a second run without rows");
+            require(!std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), what + ": every logit has the bits of a model without second runs");
+        }
+    }
+    require(ran == 4 * steps * L, "the second runs' steps beside lookup rows in a file");
+}
 
 // A 256-row held pass over two devices in `rounds` stage rounds crosses each stage boundary a handoff buffer at a time, a ubatch of rows or `crossing` where given, in one device's bits.
 // So does a prompt within a ubatch that is longer than such a buffer.
@@ -2227,6 +2521,7 @@ void held_two_slices(const std::string& path, size_t rounds, size_t crossing = 0
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
     infer::ModelOptions options;
     options.dtype = backend::Dtype::f32;
+    // Fills `devices` as well, so it is called before the call that takes them: the order of a call's arguments is the compiler's.
     const auto request_for = [&](size_t n, size_t room, std::vector<std::shared_ptr<LinkedCache>>& cards, std::vector<backend::BackendPtr>& devices) {
         infer::PlacementRequest request;
         for (size_t i = 0; i < n; ++i) {
@@ -2246,7 +2541,8 @@ void held_two_slices(const std::string& path, size_t rounds, size_t crossing = 0
     // The prompt's first n rows and 8 decode steps on n_devices devices of `room` bytes, with the slices the prefill ran in.
     const auto run = [&](size_t n_devices, size_t room, size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, size_t& slices) {
         std::vector<backend::BackendPtr> devices;
-        infer::PlacedModel placed = infer::place_model(w, devices, request_for(n_devices, room, cards, devices), options);
+        const infer::PlacementRequest request = request_for(n_devices, room, cards, devices);
+        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
         placed.model->fill_homes(placed.model->home_stacks());
         std::atomic<bool> ended{false};
         std::thread dog([&] {
@@ -2270,7 +2566,8 @@ void held_two_slices(const std::string& path, size_t rounds, size_t crossing = 0
     for (; room > (size_t(1) << 20); room = room * 3 / 4) {
         std::vector<std::shared_ptr<LinkedCache>> cards;
         std::vector<backend::BackendPtr> devices;
-        held = infer::plan_placement(w, devices, request_for(2, room, cards, devices), options).placement.held_rows;
+        const infer::PlacementRequest request = request_for(2, room, cards, devices);
+        held = infer::plan_placement(w, devices, request, options).placement.held_rows;
         if (held < rows && 2 * held >= rows) break;
     }
     require(held < rows && 2 * held >= rows && held > 2 * ubatch, "a room between 1 MiB and 1 GiB holds fewer than 512 rows and at least half of them");
@@ -2838,8 +3135,9 @@ struct SlowHeld : LinkedCache {
     const SlowHeld* beside = nullptr;   // the card whose held steps are read as this one's last begins
     std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0};
     void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
-        if (m.pass || rows > short_rows) {
-            ++(m.pass ? held_steps : chunk_steps);
+        const bool part = m.held != backend::HeldStep::none;
+        if (part || rows > short_rows) {
+            ++(part ? held_steps : chunk_steps);
             if (beside) beside_steps = beside->held_steps.load();
             std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
         }
@@ -3150,8 +3448,8 @@ struct RoomCache : SlowHeld {
             if (!lists.count(c.tag))
                 for (size_t v = 0; v < c.usable(); ++v) lists[c.tag].push_back(uint32_t(c.home(v)));
             require(lists[c.tag].size() == c.usable(), "a step's view is not the list its device was given");
-            waiting += !m.pass && !out.empty() && !held_open;
-            if (m.pass && m.held == backend::HeldStep::last && held_open) --held_open;
+            waiting += m.held == backend::HeldStep::none && !out.empty() && !held_open;
+            if (m.held == backend::HeldStep::last && held_open) --held_open;
             for (const auto& stack : c.stack) {
                 stacks.insert(stack.dst);
                 for (const uint32_t s : lists[c.tag]) std::memset((uint8_t*)stack.dst->host_ptr() + s * stack.stride, 0xff, stack.stride);
@@ -3390,7 +3688,7 @@ void held_room(const std::string& path) {
             for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10); !flag && std::chrono::steady_clock::now() < end;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         };
         c.on_step = [&](const backend::MoeStep& step) {
-            if (!step.pass || failed) return;
+            if (step.held == backend::HeldStep::none || failed) return;
             begun = true;
             if (!reply) {
                 until(coming);
@@ -3433,7 +3731,7 @@ void held_room(const std::string& path) {
             const Run r = load(n, true);
             std::atomic<bool> failed{false};
             r.cards[card]->on_step = [&](const backend::MoeStep& step) {
-                if (step.pass && !failed.exchange(true)) throw std::runtime_error("a planted step failure");
+                if (step.held != backend::HeldStep::none && !failed.exchange(true)) throw std::runtime_error("a planted step failure");
             };
             const Req q{ids_of(3, 22), 1};
             server::SampleParams greedy = params_of(q);
@@ -3757,6 +4055,31 @@ void dspark_cut(const gguf::GGUFModel& joined) {
     std::cout << "arch-deepseek4: with the DSpark drafter a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs\n";
 }
 
+// A model with a drafter starts no second run, with its experts in part in a file alone too, and its fit keeps no room for one (Model::plan_again).
+void dspark_runs_once(const std::string& trunk, const std::string& sidecar, const infer::ModelWeights& jw) {
+    infer::PlacementRequest request;
+    request.names = {"a"};
+    request.dtype = backend::Dtype::f32;
+    request.cpu_moe = -1;
+    request.expert_cache = one_short(jw);
+    request.expert_host = 1;
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    options.state_slots = 3;
+    const auto card = std::make_shared<SecondCache>();
+    card->room = size_t(1) << 30;
+    const auto loaded = infer::load_model(trunk, {card}, request, options, {}, infer::LoadMode::mapped, sidecar);
+    require(loaded->drafter == infer::spec::DrafterKind::mtp, "the sidecar pairs as the trunk's drafter stages");
+    const uint32_t ids[] = {1, 2, 3, 4};
+    loaded->model->prefill(std::vector<uint32_t>(ids, ids + 2));
+    for (size_t i = 2; i < 4; ++i) loaded->model->step(&ids[i], 1);
+    require(card->own && !card->again, "a model with a drafter ran " + std::to_string(card->again) + " steps of a second run");
+    const infer::ModelPlan plan = infer::plan_model(jw, true);
+    infer::Footprint fp = infer::fit_footprint(jw, infer::device_held_plan(plan, request), options, request);
+    infer::reserve_slot(fp, jw, plan, request);
+    require(fp.widths.expert_cache && !fp.again_rows, "the fit of a model with a drafter keeps room for a second run");
+}
+
 // DSpark on the tiny trunk and sidecar against DeepSeek's forward_spec, a block of drafts after each token, ids to a row whose top two logits lie within twice the bound and logits within 2e-5 (docs/TESTS.md, arch-deepseek4).
 // Two layer cuts, a tensor group and stages forced apart from the head give the one CPU's or the group's drafts and draft logits bit for bit, the group the reference's by the same rule.
 void dspark(const std::string& trunk, const std::string& sidecar) {
@@ -3784,6 +4107,7 @@ void dspark(const std::string& trunk, const std::string& sidecar) {
     }
     gguf::map_payload(joined);
     const infer::ModelWeights jw = infer::gguf_weights(joined);
+    dspark_runs_once(trunk, sidecar, jw);
     const std::vector<Forced> forced{{"stages 0-1 on the first of two CPUs", 2, 1, {0, 0, 1, 1, 1, 1, 1, 1}, {0, 0, 1}},
                                      {"every stage on the first of two CPUs", 2, 1, {0, 0, 0, 0, 1, 1, 1, 1}, {0, 0, 0}},
                                      {"a stage on each of three CPUs", 3, 1, {0, 0, 0, 1, 1, 1, 2, 2}, {0, 1, 2}},
@@ -4145,6 +4469,8 @@ int main(int argc, char** argv) {
             held_steps(argv[3]);
             held_lend(argv[3]);
             held_lend_staged(argv[3]);
+            second_run(argv[3]);
+            second_run_rows(argv[3]);
             for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
             prompts_cross_wide(argv[3]);
             context_takes_no_slots(argv[3]);

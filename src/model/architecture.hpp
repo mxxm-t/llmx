@@ -12,6 +12,7 @@
 
 #include "backends/backend.hpp"
 #include "model/rope.hpp"
+#include "model/route_head.hpp"
 #include "model/weights.hpp"
 
 // The contract between the runtime (model/runtime.hpp) and an architecture: the plan an architecture declares, which the runtime resolves, fits, places and streams from, and the parts of a pass it runs as backend ops.
@@ -225,6 +226,8 @@ struct ModelPlan {
     std::vector<uint8_t> image_streams;
     // Where the model takes image rows at text positions, one position a row and no image streams, the id every row of an image holds (docs/VISION.md, section 4).
     std::optional<uint32_t> text_position_images;
+    // Whether a generated row's layers may run twice in one pass: every state write is a plain store at the row's own place, so the later run leaves the state as if it had run alone (Model::record_again).
+    bool repeats = false;
     // Where the chat format reads a message given as parts as one text, the separator its texts are joined with, an image part being the text of that id (docs/VISION.md, section 6).
     std::optional<std::string> parts_join;
     // Where the model's reference reads the control-token text a request gives as plain text, the texts the assistant's own text keeps as control (chat::LiteralText).
@@ -304,13 +307,6 @@ inline size_t table_floats(const ModelPlan& plan, size_t t, size_t positions) {
     return backend::size_add(plan.tables.at(t), backend::size_mul(step, positions));
 }
 
-// Floats a row takes in arena slot `s` when the tables cover `positions`.
-inline size_t slot_floats(const ModelPlan& plan, size_t s, size_t positions) {
-    for (const auto& [slot, per] : plan.position_slots)
-        if (slot == s) return positions / per;
-    return plan.slots.at(s);
-}
-
 // Narrows the plan's position slots to `positions`, which a model does once its pool is made.
 inline void cover_positions(ModelPlan& plan, size_t positions) {
     for (const auto& [slot, per] : plan.position_slots) plan.slots.at(slot) = positions / per;
@@ -322,6 +318,9 @@ inline const Role& embedding_role(const ModelPlan& plan) {
         if (role.part == Part::embed && role.kind == RoleKind::gather) return role;
     throw std::logic_error("inference: a plan without an embedding");
 }
+
+// Floats in an embedding row, the model's width.
+inline size_t embedding_width(const ModelPlan& plan) { return plan.embed_width ? plan.embed_width : plan.residual / plan.embed_copies; }
 
 // Whether a tensor group splits the embedding by rows, its members' rows summed into the residual (Model::group_embed).
 inline bool embedding_split(const ModelPlan& plan) {
@@ -556,8 +555,10 @@ struct Step {
     size_t state_layer = 0;
     backend::Dtype dtype = backend::Dtype::f16;
     bool normed = false;                // the group's sum before the part wrote its entry norm (blocks::enter)
+    const RouteAhead* head = nullptr;               // a source layer's route head, which forecasts a later layer's experts from its router's input rows (--route-head)
+    backend::HeldStep head_step = backend::HeldStep::none;  // where the step stands in a held pass, for its forecasts, slotted or not
     const backend::ExpertSlots* experts = nullptr;  // a cached layer's device expert slots (Placement::expert_slots), its row's stacks then holding slots
-    backend::HeldStep held = backend::HeldStep::none;  // where a slotted step stands in a held pass, and its prompt pass's number (MoeStep::held, MoeStep::pass)
+    backend::HeldStep held = backend::HeldStep::none;  // where a slotted step stands in a held pass, and its pass's number (MoeStep::held, MoeStep::pass)
     uint64_t pass = 0;
     // Which of the layer's update phases a call of recur runs (LayerPlan::recur_phases), every one when -1, as the mixer runs it.
     int phase = -1;
@@ -575,6 +576,9 @@ struct Step {
     uint32_t* indices = nullptr;
     size_t indices_size = 0;
     const PreparedLookup* lookup = nullptr;
+    // A step of a second run of the pass (ModelPlan::repeats): the record of its picks at a routed layer (MoeStep::again), and at a lookup layer whose rows are still being read, that the layer goes without them.
+    backend::Buffer* again = nullptr;
+    bool no_lookup = false;
     // Under ModelPlan::text_position_images, where the pass holds an image's rows: per row 1 for an image's and 0 for text, and over the whole pass the runs of image rows as (first, count).
     const uint32_t* image_marks = nullptr;
     const std::pair<size_t, size_t>* image_runs = nullptr;
@@ -678,6 +682,8 @@ public:
     // A layer that keeps no state has none, and a rerun reads the saved rows in place, where a plane holds the rows the mark has room for, given as Step::rows, the views giving the rows it runs.
     virtual void recur(const Step&) const {}
     virtual void ffn(const Step& s) const = 0;
+    // What a device needs to guess the experts of `layer` from an earlier point of the pass, the rule that picks them and its weights `w` and tables; false where the architecture has no such guess (backend::ExpertAhead).
+    virtual bool foresee(int, const Weight*, const std::vector<backend::BufferPtr>&, backend::ExpertAhead&) const { return false; }
     // On a tensor group whose partial rows are narrower than the residual (ModelPlan::partial), each member's part after the group's sum: Step::partial holds the summed rows, which it joins into Step::x as one device's part ends.
     // Step::joins names the part the sum closes.
     virtual void join(const Step&) const {}

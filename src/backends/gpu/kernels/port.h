@@ -243,6 +243,7 @@ template <typename P, typename V> __device__ __forceinline__ auto atomic_add_acq
 __device__ __forceinline__ void fence_acquire_device() { __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent"); }
 // An acquire fence at system scope.
 __device__ __forceinline__ void fence_acquire_system() { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
+__device__ __forceinline__ void fence_release_system() { __atomic_thread_fence(__ATOMIC_RELEASE); }
 __device__ __forceinline__ void wave_sync() { __syncthreads(); }   // a barrier where one wave is left, which on AMD is the block's
 // Shared memory one lane of a wave wrote, visible to the wave's other lanes: a wave runs its LDS operations in order, so only the compiler is held.
 __device__ __forceinline__ void lanes_sync() { __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront"); __builtin_amdgcn_wave_barrier(); __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront"); }
@@ -613,6 +614,7 @@ LLMX_PTX_STORE(atomic_store_release_system, "st.release.sys")
 #undef LLMX_PTX_STORE
 __device__ __forceinline__ void fence_acquire_device() { asm volatile("fence.acq_rel.gpu;" ::: "memory"); }
 __device__ __forceinline__ void fence_acquire_system() { asm volatile("fence.acq_rel.sys;" ::: "memory"); }
+__device__ __forceinline__ void fence_release_system() { fence_acquire_system(); }
 // The grid barrier's steps (the HIP section has their contract).
 __device__ __forceinline__ void lds_sync() { __syncthreads(); }
 __device__ __forceinline__ void wave_sync() { __syncwarp(); }   // a barrier where one warp is left; exited warps are no part of __syncthreads' contract

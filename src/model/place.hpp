@@ -23,6 +23,7 @@
 #include "core/notes.hpp"
 #include "model/weights.hpp"
 #include "model/architecture.hpp"
+#include "model/route_head.hpp"
 #include "model/runtime.hpp"
 #include "model/layer_split.hpp"
 #include "model/shard.hpp"
@@ -87,6 +88,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
     std::vector<size_t> last(weights.tensors.size(), 0);
     // At a width above one each distinct shard of a tensor is a copy of its own, as a stack's gate and up runs are (runtime resolve): helds[t] lists those counted.
     std::vector<std::vector<shard::Held>> helds(weights.tensors.size());
+    std::vector<const WeightRows::Threads*> row_threads;   // the lookup tables' shared threads whose windows are counted
     for (size_t l = 0; l < plan.layers.size(); ++l) {
         std::vector<std::pair<size_t, const Role*>> taken;
         const LayerPlan& layer = plan.layers[l];
@@ -99,6 +101,11 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
                 if (source.row_source) {
                     const size_t scales = weight_scale_count(weights, *lookup_role->tensor);
                     fp.lookups[l] = LookupMemory{layer.lookup->rows, staged_row_bytes(*source.row_source, scales != 0), source.row_source->host_bytes()};
+                    const size_t shared = source.row_source->shared_bytes();
+                    if (shared && std::find(row_threads.begin(), row_threads.end(), source.row_source->threads()) == row_threads.end()) {
+                        row_threads.push_back(source.row_source->threads());
+                        fp.lookups[l].io_bytes = backend::size_add(fp.lookups[l].io_bytes, shared);
+                    }
                     if (scales) fp.layers[l].push_back({quant::GGML_TYPE_F32, scales, 1, scales * sizeof(float), false});
                 } else if (lookup_role->shard.axis == Axis::rows) {
                     fp.lookups[l] = LookupMemory{layer.lookup->rows, backend::size_mul(lookup_role->in, sizeof(float)), 0, true};
@@ -392,6 +399,8 @@ inline void store_lookup(TensorView& t, LookupStorage storage, const std::shared
 
 // The tokens whose distinct rows a table's hot-row store holds at most: where LRU met the unbounded hit rate on the measured row trace (docs/CACHE-PLAN.md, section 9).
 inline constexpr size_t kRowStoreTokens = 1500000;
+// The tokens whose rows a store keeps even beside a host tier of experts short of memory, whose next frames save a prompt and a reply more reading than further rows do (docs/CACHE-PLAN.md, section 9).
+inline constexpr size_t kRowStoreTokensBesideExperts = 150000;
 
 // The KV tokens a server's automatic budget keeps at least where it places lookup tables first (PlacementRequest::kv_auto): a table on the devices that leaves fewer goes to its file.
 inline constexpr size_t kLookupKvFloor = 8192;
@@ -426,6 +435,8 @@ struct PlacementRequest {
     bool expert_leftover = false;     // those slots, which plan_placement asks for itself: a layer's hold a token's picks at the least, and an automatic KV budget keeps the model's context beside them
     std::string expert_profile;       // --expert-profile's file, which the loader reads into expert_picks; empty looks for the model's own beside it
     std::vector<std::vector<uint32_t>> expert_picks;   // by layer, how often a routing profile saw each expert picked (expert_homes); empty without a profile
+    std::string route_head;           // --route-head's file, which the loader reads and checks (infer::read_route_head); empty for none
+    std::shared_ptr<const RouteHeadFile> head;   // what it read, whose bytes the fit counts on the source layers' devices and the model copies there
     int ubatch = 0;                   // prompt tokens a pass takes, pass_ubatch's default when 0
     size_t decode_rows = 0;           // generated tokens a pass may carry beside a prompt's: a server's decoding requests
     size_t draft_rows = 0;            // draft rows a pass may carry beside a prompt's and the generated tokens': a server's verifies
@@ -760,8 +771,13 @@ inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const Model
     if (!request.expert_cache || !request.cpu_moe || !expert_slots(weights, plan, request, &expert)) return;
     const std::vector<Matrix> kept = slot_matrices(weights, plan, request, expert, n);
     fp.widths.expert_cache = true;
+    fp.again_rows = plan.repeats && !plan.drafter && request.width <= 1;
     for (size_t l = 0; l < fp.layers.size() && l < plan.layers.size(); ++l)
         if (ffn_on_host(request, plan.layers, l)) fp.layers[l].insert(fp.layers[l].end(), kept.begin(), kept.end());
+    if (!request.head) return;
+    const RouteHeadFile& h = *request.head;
+    for (const RouteHeadLayer& r : h.layers)
+        if (ffn_on_host(request, plan.layers, r.source)) fp.layers.at(r.source).push_back({quant::GGML_TYPE_F16, h.width, h.hidden + h.experts, h.layer_bytes()});
 }
 
 // The held rows take at most one in kHeldShare of what each device of the split has left beyond a slot a cached layer (cached_slots), the slots the rest.
@@ -1524,23 +1540,46 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     return options;
 }
 
+// The feed-forward bytes of the routed layers the host holds, or of every routed layer, in whole pages, each tensor counted once.
+inline size_t routed_ffn_bytes(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, bool host_only) {
+    std::vector<size_t> counted;
+    size_t bytes = 0;
+    for (size_t l = 0; l < plan.layers.size(); ++l)
+        if (host_only ? ffn_on_host(request, plan.layers, l) : plan.layers[l].routed)
+            for (const Role& role : plan.layers[l].roles)
+                if (role.part == Part::ffn && role.tensor && std::find(counted.begin(), counted.end(), *role.tensor) == counted.end()) {
+                    counted.push_back(*role.tensor);
+                    bytes = backend::size_add(bytes, weights.tensors[*role.tensor].bytes);
+                    bytes = backend::size_add(bytes, backend::size_mul(weight_scale_count(weights, *role.tensor), sizeof(float)));
+                }
+    return backend::size_mul(backend::blocks_for(bytes, core::page_size()), core::page_size());
+}
+
 // Gives each table read from its file its share of the rows' budget (host_shares) by its bytes a token, at most the rows of kRowStoreTokens tokens and every row the table has.
-inline void hold_rows(const ModelPlan& plan, const std::vector<LookupCandidate>& candidates, std::optional<size_t> given, std::optional<size_t> host_room) {
+// `tiered` is the bytes of experts a host tier may take, 0 without one: an automatic budget's stores take no more than those leave free, but the rows of kRowStoreTokensBesideExperts tokens at least.
+inline void hold_rows(const ModelPlan& plan, const std::vector<LookupCandidate>& candidates, std::optional<size_t> given, std::optional<size_t> host_room, size_t tiered = 0) {
     std::vector<size_t> per_token(candidates.size(), 0), cap(candidates.size(), 0);
-    size_t caps = 0;
     long double weight = 0;
     for (size_t i = 0; i < candidates.size(); ++i) {
         for (const LayerPlan& layer : plan.layers)
             if (layer.lookup)
                 for (const Role& role : layer.roles)
                     if (role.id == layer.lookup->role && role.tensor == candidates[i].tensor) per_token[i] += layer.lookup->rows;
-        const WeightRows& t = *candidates[i].file;
-        cap[i] = WeightRows::store_bytes_for(std::min(t.rows(), backend::size_mul(per_token[i], kRowStoreTokens)), t.row_bytes());
-        caps = backend::size_add(caps, cap[i]);
-        weight += (long double)per_token[i] * (long double)t.row_bytes();
+        weight += (long double)per_token[i] * (long double)candidates[i].file->row_bytes();
     }
+    const auto capped_at = [&](size_t tokens) {
+        size_t caps = 0;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            const WeightRows& t = *candidates[i].file;
+            cap[i] = WeightRows::store_bytes_for(std::min(t.rows(), backend::size_mul(per_token[i], tokens)), t.row_bytes());
+            caps = backend::size_add(caps, cap[i]);
+        }
+        return host_shares(given, host_room, caps).rows;
+    };
+    const size_t least = capped_at(kRowStoreTokensBesideExperts);
+    size_t left = capped_at(kRowStoreTokens);
+    if (tiered && !given && host_room) left = std::min(left, std::max(least, *host_room - std::min(*host_room, tiered)));
     // A table whose part reaches its cap takes the cap, and what it leaves goes to the others by their bytes a token.
-    size_t left = host_shares(given, host_room, caps).rows;
     std::vector<size_t> give(candidates.size(), 0);
     std::vector<char> capped(candidates.size(), 0);
     for (bool again = true; again && weight > 0;) {
@@ -1575,7 +1614,9 @@ inline bool whole_caches(const PlannedModel& planned, const ModelWeights& weight
 }
 
 // `planned` with its experts line saying why the experts on the CPU took no device slots by default (default_slots_refusal, or the fit's choice in plan_placement).
-inline PlannedModel without_slots(PlannedModel planned, const std::string& why) {
+// A route head of the `request` is refused there with the same reason, since it forecasts for slots.
+inline PlannedModel without_slots(PlannedModel planned, const PlacementRequest& request, const std::string& why) {
+    if (request.head) throw std::runtime_error("route head " + request.route_head + ": the experts it forecasts took no device slots (" + why + "); --expert-cache asks for them");
     const size_t at = planned.plan.find(host_experts_line(planned.placement));
     if (at != std::string::npos) planned.plan.insert(planned.plan.find('\n', at), ", no device slots: " + why);
     return planned;
@@ -1593,7 +1634,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     const std::optional<std::string> no_slots = default_slots_refusal(weights, backends, request);
     if (no_slots && !no_slots->empty()) {
         request.expert_auto = false;
-        return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), *no_slots);
+        return without_slots(plan_placement(weights, std::move(backends), request, options, candidates, experts_mapped, host_room, commit_room, quiet), request, *no_slots);
     }
     if (no_slots) {
         PlacementRequest slots = request, whole = request;
@@ -1618,13 +1659,14 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 cached.reset();
             }
         if (cached && !cached->kv_cut && (!request.kv_auto || pool(*cached) >= cached->architecture.context_length)) return std::move(*cached);
+        std::optional<PlannedModel> on_host;
         try {
-            PlannedModel on_host = plan_placement(weights, backends, whole, options, candidates, false, host_room, commit_room, quiet);
-            if (cached) why = "the slots leave " + std::to_string(pool(*cached)) + " KV tokens, fewer than the " + std::to_string(pool(on_host)) + " without them";
-            if (!cached || pool(on_host) > pool(*cached)) return without_slots(std::move(on_host), why);
+            on_host = plan_placement(weights, backends, whole, options, candidates, false, host_room, commit_room, quiet);
+            if (cached) why = "the slots leave " + std::to_string(pool(*cached)) + " KV tokens, fewer than the " + std::to_string(pool(*on_host)) + " without them";
         } catch (const std::runtime_error&) {
             if (!cached) std::rethrow_exception(refused);
         }
+        if (on_host && (!cached || pool(*on_host) > pool(*cached))) return without_slots(std::move(*on_host), request, why);
         return plan_placement(weights, std::move(backends), slots, options, candidates, experts_mapped, host_room, commit_room, quiet);
     }
     if (backends.empty()) throw std::runtime_error("placement: no device");
@@ -1683,7 +1725,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (request.lookup_storage == LookupStorage::host)
             for (const LookupCandidate& c : candidates) c.file->hold_all();
         else if (request.lookup_storage != LookupStorage::device)
-            hold_rows(plan, candidates, request.host_budget, host_room);
+            hold_rows(plan, candidates, request.host_budget, host_room, experts_mapped ? std::min(routed_ffn_bytes(weights, plan, request, true), request.expert_host.value_or(SIZE_MAX)) : 0);
     };
     hold_tables();
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
@@ -1763,25 +1805,11 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A lookup's host admission counts the expert payload the host holds beside the device as well; experts read from their file under the expert cache count nothing.
     size_t host_experts = 0;
     if (adds_host_for_experts(backends, request) && !experts_mapped) {
-        // The feed-forward bytes of the routed layers the host holds, and of every routed layer, each tensor counted once.
-        const auto ffn_bytes = [&](bool host_only) {
-            std::vector<size_t> counted;
-            size_t bytes = 0;
-            for (size_t l = 0; l < plan.layers.size(); ++l)
-                if (host_only ? ffn_on_host(request, plan.layers, l) : plan.layers[l].routed)
-                    for (const Role& role : plan.layers[l].roles)
-                        if (role.part == Part::ffn && role.tensor && std::find(counted.begin(), counted.end(), *role.tensor) == counted.end()) {
-                            counted.push_back(*role.tensor);
-                            bytes = backend::size_add(bytes, weights.tensors[*role.tensor].bytes);
-                            bytes = backend::size_add(bytes, backend::size_mul(weight_scale_count(weights, *role.tensor), sizeof(float)));
-                        }
-            return backend::size_mul(backend::blocks_for(bytes, core::page_size()), core::page_size());
-        };
-        host_experts = ffn_bytes(true);
+        host_experts = routed_ffn_bytes(weights, plan, request, true);
         // The host's experts and the expert cache's rings stay in host memory for the model's life, so a host without room for both is refused before any split is tried.
         const size_t rings = expert_rings(weights, plan, request, backends.size());
         if (host_room && backend::size_add(host_experts, rings) > *host_room)
-            throw std::runtime_error(experts_flag + ": the host holds " + std::to_string(host_experts) + " of the model's " + std::to_string(ffn_bytes(false)) +
+            throw std::runtime_error(experts_flag + ": the host holds " + std::to_string(host_experts) + " of the model's " + std::to_string(routed_ffn_bytes(weights, plan, request, false)) +
                                      " expert bytes and " + std::to_string(rings) + " bytes of expert-cache rings, but has " + std::to_string(*host_room) +
                                      " bytes free; give the CPU fewer layers or add devices");
     }

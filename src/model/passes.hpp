@@ -568,13 +568,22 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     start_lookups(ctx, p, ctx.slots ? ctx.pass_rows : rows);
     // A pass may pull no expert, and the host may have lost room since the last one that did.
     if (tier_) tier_->refresh();
-    // A held pass's hold goes by its number, and the host's tier follows every prompt pass by its own.
-    p.tier_pass = p.part_rows || (tier_ && pass_kind(p) == kPromptRows) ? ++tier_passes_ : 0;
+    // The host's tier follows every pass by its number, and a held pass's hold goes by it.
+    p.tier_pass = tier_ || p.part_rows ? ++tier_passes_ : 0;
+    p.again = false;
     // Last, once nothing can fail: the checks above left a free slot for each.
     for (size_t e = 0; fresh && e < n_entries; ++e) entries[e].seq->state_.take(slots_);
     for (size_t e = 0; e < n_entries; ++e) entries[e].seq->mark_.ran = entries[e].seq->mark_.held();
     for (size_t e = 0; keeps && e < n_entries; ++e)
         if (entries[e].keep) p.kept[e] = Checkpoint(slots_, slots_.acquire_kept(), p.start[e] + entries[e].n);
+    if (tier_) {
+        std::vector<uint64_t> after;
+        for (size_t e = 0; e < n_entries; ++e)
+            if (const auto& f = entries[e].seq->follow_; f && std::find(after.begin(), after.end(), f->pass()) == after.end()) after.push_back(f->pass());
+        const auto follow = tier_->begin_pass(p.tier_pass, p.part_rows || pass_kind(p) == kPromptRows, after);
+        for (size_t e = 0; e < n_entries; ++e) entries[e].seq->follow_ = follow;
+        if (p.replies() && repeats(ctx, p)) p.again = true, again_of_ = p.tier_pass;
+    }
     // A held pass's first layers' experts are read while its lookups and its first steps are.
     if (p.part_rows && tier_) tier_->expect(p.tier_pass);
 }
@@ -883,7 +892,7 @@ inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
             Pass::Lookup& early = p.lookups[l];
             Step step = part(ctx, group, home_row(devices_[group]->member, l), layer.kind, 0, p.rows, {p.runs.data(), p.runs.size()}, int(l));
             lookup_ids_into(step, l, early.ids, views.data(), n, p.ids.data(), previous.data());
-            source(l)->start(early.ids.data(), backend::size_mul(p.rows, layer.lookup->rows), *early.host);
+            source(l)->start(early.ids.data(), backend::size_mul(p.rows, layer.lookup->rows), *early.host, p.replies());
             early.started = true;
         }
     } catch (const std::exception&) {
@@ -999,11 +1008,12 @@ inline void Model::start_lookup(ExecContext& ctx, Pass& p, size_t group, int l) 
     step.indices_size = prepared.ids.size();
     arch_->lookup_ids(step);
     Pass::Lookup& early = p.lookups[size_t(l)];
+    early.taken = false;
     const size_t count = backend::size_mul(p.rows, lookup->rows);
     const bool same = early.started && std::equal(prepared.ids.begin(), prepared.ids.begin() + std::ptrdiff_t(count), early.ids.begin());
     (same ? lookups_kept_ : early.started ? lookups_restarted_ : lookups_late_).fetch_add(1, std::memory_order_relaxed);
     if (same) return;
-    home_[size_t(l)][lookup->role].row_source->start(prepared.ids.data(), count, *early.host);
+    home_[size_t(l)][lookup->role].row_source->start(prepared.ids.data(), count, *early.host, p.replies());
     early.started = true;
 }
 
@@ -1011,7 +1021,7 @@ inline void Model::start_lookup(ExecContext& ctx, Pass& p, size_t group, int l) 
 // The remapped IDs live in that first member's scratch of the pass's set until the backends consume their gather calls.
 inline void Model::finish_lookup(ExecContext& ctx, const Pass& p, size_t group, size_t width, int l) {
     const auto& lookup = plan_.layers[size_t(l)].lookup;
-    if (!lookup || !home_[size_t(l)][lookup->role].row_source) return;
+    if (!lookup || !home_[size_t(l)][lookup->role].row_source || p.lookups[size_t(l)].taken) return;
     ExecContext::Scratch& owner = scratch(ctx, p, group);
     auto& prepared = owner.lookups[size_t(l)];
     const auto waited = std::chrono::steady_clock::now();
@@ -1038,6 +1048,7 @@ inline void Model::finish_lookup(ExecContext& ctx, const Pass& p, size_t group, 
         target.view.scales = {target.data.get(), at};
         target.view.scale_count = backend::size_mul(rows.unique, per);
     }
+    p.lookups[size_t(l)].taken = true;
 }
 
 // Layer l's lookup role where a tensor group holds its table on the devices split by rows, else null.
@@ -1108,6 +1119,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         p.queued.clear();
         p.spans.clear();
         for (int l = st.first; l < st.end; ++l) start_lookup(ctx, p, st.device, l);
+        if (p.again) record_again(ctx, p, s);
         if (p.part_rows) {
             std::vector<size_t> bases;
             for (size_t b = 0; b < p.rows; b += p.part_rows) bases.push_back(b);
@@ -1198,6 +1210,9 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
                         step.held = h + 1 < steps ? backend::HeldStep::open : backend::HeldStep::last;
                     }
                 }
+                step.pass = p.tier_pass;
+                step.head = c.head.get();
+                if (p.part_rows) step.head_step = h + 1 < steps ? backend::HeldStep::open : backend::HeldStep::last;
                 arch_->ffn(step);
                 if (p.part_rows && !c.whole && h + 1 == steps && steps > 1) lend_layer(step.b, (size_t)l, p.tier_pass, false, true);
                 if (yield(l, h, steps)) return stage_submit(ctx, p, s, cur);
@@ -1264,6 +1279,101 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     if (!p.scratch && !p.stays) close_room(ctx, p, st.device);
     stage_submit(ctx, p, s, cur);
     if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
+}
+
+// Makes what the second runs take where a generated row's layers can run twice in a pass (record_again), or returns why they cannot.
+// The architecture's writes allow it, each stage computes on its own device and hands over on the devices, and some layer's experts may be in a file alone.
+inline const char* Model::plan_again() {
+    if (!plan_.repeats) return "the architecture's rows take none";
+    if (width_ != 1) return "a tensor group takes none";
+    if (plan_.drafter) return "a model with a drafter takes none";
+    if ((size_t)place_.embed_device != stages_[0].device) return "the embedding is on another device than the first layer";
+    int last = -1;
+    for (size_t s = 0; s < stages_.size(); ++s) {
+        const Stage& st = stages_[s];
+        if (st.round) return "a device takes its layers in several runs";
+        if (!devices_[st.device]->b->runs_again()) return "a device's backend takes no step of one";
+        if (s && st.device != stages_[s - 1].device && !served(stages_[s - 1].device, st.device)) return "a crossing goes through the host";
+        for (int l = st.first; l < st.end; ++l) {
+            const ExpertCache& c = caches_[(size_t)l];
+            const bool cached = stream_device_[(size_t)l] == (int)st.device && !c.row.empty();
+            if (cached ? !c.whole && !c.slots.tier : (size_t)place_.ffn_device[(size_t)l] != st.device) return "a layer runs off its stage's device or caches experts without the host's tier";
+            if (cached && c.slots.tier) last = l;
+        }
+    }
+    if (last < 0) return "every expert is in a slot";
+    for (int l = 0; l <= last; ++l) {
+        ExpertCache& c = caches_[(size_t)l];
+        if (!c.slots.tier) continue;
+        c.again = devices_[(size_t)stream_device_[(size_t)l]]->b->alloc(backend::ExpertRecord::kBytes, backend::Memory::host_coherent);
+        std::memset(const_cast<void*>(c.again->host_ptr()), 0, backend::ExpertRecord::kBytes);
+    }
+    ensure(again_ctx_, 1, 0, handoffs(1));
+    again_last_ = last;
+    return nullptr;
+}
+
+// Whether pass `p`, just formed with a generated row, gets a second run: one row alone in flight whose state is read and written in one place, while some expert is in a file alone.
+// One that gets none is counted under its reason (kAgainSkips).
+inline bool Model::repeats(const ExecContext& ctx, const Pass& p) {
+    if (again_last_ < 0) return false;
+    const BatchEntry& e = p.entries[0];
+    const bool beside = again_of_ || p.rows != 1 || p.part_rows || p.image_rows || std::any_of(ctx.passes.begin(), ctx.passes.end(), [&](const Pass& o) { return &o != &p && o.in_flight; });
+    const bool kept = e.keep || e.seq->mark_.held() || std::any_of(e.seq->from_.begin(), e.seq->from_.end(), [](size_t f) { return f != Sequence::kLive; });
+    const size_t why = !tier_->short_of(tier_others_) ? 0 : beside ? 1 : e.fed_slot != SIZE_MAX ? 2 : kept ? 3 : kAgainSkips.size();
+    if (why == kAgainSkips.size()) return true;
+    again_skipped_[why].fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+// The second run's stage s, recorded ahead of the pass's own: its layers over the experts in slots alone, so it waits for none, and each routed layer's picks name that layer's experts for the pass (docs/MOE-OFFLOAD.md).
+// It writes what the pass writes at the row's places in the history, which the pass then writes again before anything reads it.
+inline void Model::record_again(ExecContext& ctx, const Pass& p, size_t s) {
+    const Stage& st = stages_[s];
+    if (st.first > again_last_) return;
+    const auto start = std::chrono::steady_clock::now();
+    Pass& q = again_;
+    if (!s) {
+        q.entries = p.entries, q.rows = 1, q.decodes = p.decodes, q.tier_pass = p.tier_pass;
+        q.ids = p.ids, q.pos = p.pos, q.runs = p.runs;
+        again_runs_.fetch_add(1, std::memory_order_relaxed);
+    }
+    q.views = p.views, q.states = p.states, q.previous_tokens = p.previous_tokens;
+    q.queued.clear(), q.spans.clear();
+    q.before = p.before;
+    const backend::RowRuns all{q.runs.data(), q.runs.size()};
+    const size_t d = st.device;
+    if (!s) arch_->embed(part(again_ctx_, q, d, pass_.data(), 0, 0, 1, all), q.ids.data());
+    else if (q.at != d) receive(again_ctx_, q, q.at, handoff_buffer(again_ctx_, q, s - 1, q.at), q.sent, d, 0, 1, st.first);
+    if (st.first < st.end) arch_->pass_values(mixer_part(again_ctx_, q, d, st.first));
+    const int end = std::min(st.end, again_last_ + 1);
+    for (int l = st.first; l < end; ++l) {
+        Step mixer = mixer_part(again_ctx_, q, d, l);
+        if (const auto& lookup = plan_.layers[(size_t)l].lookup; lookup && home_[(size_t)l][lookup->role].row_source) {
+            // The pass's own rows where they have come; the run never waits for them.
+            const Pass::Lookup& early = p.lookups[(size_t)l];
+            if (home_[(size_t)l][lookup->role].row_source->ready(*early.host)) finish_lookup(ctx, p, d, 1, l);
+            mixer.no_lookup = !early.taken;
+            mixer.lookup = &scratch(ctx, p, d).lookups[(size_t)l].view;
+            again_without_.fetch_add(mixer.no_lookup, std::memory_order_relaxed);
+        }
+        arch_->mixer(mixer);
+        ExpertCache& c = caches_[(size_t)l];
+        const bool cached = stream_device_[(size_t)l] == (int)d && !c.row.empty();
+        Step step = part(again_ctx_, q, d, cached ? c.row.data() : home_[(size_t)l].data(), plan_.layers[(size_t)l].kind, 0, 1, all, l);
+        step.routes = nullptr;
+        step.pass = q.tier_pass;
+        if (cached && !c.whole) step.experts = &c.slots, step.again = c.again.get();
+        if (plan_.layers[(size_t)l].ffn_reads_state) state_views(step, q, d, l);
+        arch_->ffn(step);
+    }
+    if (end > again_last_) q.at = d;
+    else {
+        if (d != stages_[s + 1].device) send(again_ctx_, q, d, handoff_buffer(again_ctx_, q, s, d), 0, 1, stages_[s + 1].first);
+        q.at = d;
+    }
+    stage_submit(again_ctx_, q, s, d);
+    again_us_.fetch_add(uint64_t(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
 }
 
 // What a group's stage takes of its histories and their pool before any device work: each entry's blocks and its views on every member, and its state's slots, the same on every member, each of which keeps the state of its own heads there.
@@ -1749,6 +1859,7 @@ inline void Model::stage_commit(Pass& p, size_t s) {
     if (s + 1 < stages_.size()) return;
     // Every wave the pass takes is recorded, on every path a pass runs.
     if (p.tier_pass && tier_) tier_->end_pass(p.tier_pass);
+    if (p.again) again_of_ = 0;
     for (size_t e = 0; e < p.entries.size(); ++e) release_media(*p.entries[e].seq);
 }
 
@@ -1906,6 +2017,7 @@ inline void Model::take_back(size_t d) noexcept {
 // `ends`, per entry, is the furthest row any pass in flight of its sequence wrote to, where later passes continue it.
 inline void Model::roll_back(Pass& p, const size_t* ends) noexcept {
     p.holds = false;
+    if (std::exchange(p.again, false)) again_of_ = 0;
     end_lends(p);
     retire();
     for (size_t d = 0; d < devices_.size(); ++d) take_back(d);

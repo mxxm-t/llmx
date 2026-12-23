@@ -447,6 +447,7 @@ set(LLMX_VK_MODULES
     matmul_tile_iq4_xs=matmul_tile_q=LLMX_Q8+LLMX_IQ4+LLMX_IQ4_XS+LLMX_PRESERVE_F32
     # The vision encoder's ops (docs/VISION.md, section 3).
     add_bias
+    column_softplus
     gelu
     layer_norm_rows
     mix_rows

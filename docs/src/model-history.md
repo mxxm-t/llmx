@@ -13,6 +13,7 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   `group_positions(sequence, first, n, c, out)` appends the three positions of each group of `c` rows that rows [first, first + n) complete, at the group's first row, which a pass gives its pooled layers and its drafter's context rows and a chain each step's drafter call (`Step::group_pos`) wherever a history holds an image.
   A drafted token's position follows the images below it, and `image_rows` gives a sequence's image rows, which the lookup drafter does not draft from.
 
+- `rest(sequence)`: the history is kept and runs no pass for now, as a finished reply's kept as a donor, so what the host's expert tier forecast for its next token ends ([expert_tier](backends-expert_tier.md), Forecasts); `reset` does the same.
 - `reset(sequence)`: the history returned
   to the pools, its blocks and its state slot, after waiting on its last
   ticket; a sequence in flight is refused.

@@ -39,6 +39,10 @@
 
 namespace format {
 
+// Memory the system reads no file into directly, as a device's mapped memory, though a copy into it works.
+struct MemoryRefused : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 // A file whose file system does not take direct reads.
 struct DirectUnavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -173,7 +177,7 @@ public:
     // Test hook: the most bytes a system read of `bytes` at `offset` gives, as one the system cut short.
     std::function<size_t(uint64_t offset, size_t bytes)> gives;
 
-    // Read up to `bytes` from `offset` into `dst` and return how many were read, fewer only at the end of the file.
+    // Read up to `bytes` from `offset` into `dst` and return how many were read, fewer only at the end of the file, or throw MemoryRefused where the system refuses the read into this memory.
     // A direct read must start and end on granule() and land on a page; one that does not is a caller's error, since some file systems would serve it through their cache instead of refusing it.
     size_t read(uint64_t offset, void* dst, size_t bytes) const {
         if (direct_ && (offset % granule_ || bytes % granule_ || (uintptr_t)dst % core::page_size()))
@@ -244,8 +248,14 @@ private:
 
     // A read the system refused, with its error code: GetLastError's on Windows, errno elsewhere.
     [[noreturn]] void fail(uint64_t offset, size_t bytes, unsigned long code) const {
-        throw std::runtime_error("cannot read file: " + path_ + ": " + std::to_string(bytes) + " bytes at offset " + std::to_string(offset) + ": " +
-                                 std::system_category().message((int)code) + " (error " + std::to_string(code) + ")");
+        const std::string what = "cannot read file: " + path_ + ": " + std::to_string(bytes) + " bytes at offset " + std::to_string(offset) + ": " + std::system_category().message((int)code) + " (error " + std::to_string(code) + ")";
+#if defined(_WIN32)
+        const bool memory = code == ERROR_NOACCESS;
+#else
+        const bool memory = code == EFAULT;
+#endif
+        if (direct_ && memory) throw MemoryRefused(what);
+        throw std::runtime_error(what);
     }
 
     void close() {

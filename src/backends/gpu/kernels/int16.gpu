@@ -2878,7 +2878,12 @@ template <> struct KRaw<rq::Q2_0> {
 };
 // Four MXFP4 nibbles, one a byte, as their doubled E2M1 values in signed bytes: byte selects of the table held in registers, positive and negated, picked by each nibble's sign bit through a byte select of bit 3.
 __device__ inline unsigned mx_signed(unsigned x) {
-    const unsigned idx = x & 0x07070707u, y = x << 4, neg = byte_perm(y, y << 8, 0x0B090A08u);
+    const unsigned idx = x & 0x07070707u;
+#if defined(__HIP__)
+    const unsigned neg = byte_perm(0u, 0x00008000u, x & 0x08080808u);
+#else
+    const unsigned y = (x & 0x0F0F0F0Fu) << 4, neg = byte_perm(y, y << 8, 0x0B090A08u);
+#endif
     const unsigned pos = byte_perm(0x0C080604u, 0x03020100u, idx), minus = byte_perm(0xF4F8FAFCu, 0xFDFEFF00u, idx);
     return (pos & ~neg) | (minus & neg);
 }
@@ -3088,64 +3093,65 @@ __device__ inline void store_cluster_pairs(float (&a)[R][C], float (&b)[R][C], c
     }
 }
 
-// Four lanes a row, lane p taking the four whole blocks (68 aligned bytes) of every fourth group from p, the next group's words loaded ahead, the column's twin and scales staged in shared memory.
-// Lane p's 16 chains are k_rows' canonical chains 16p + 4b + Q at a 32-lane cluster, folded by the same tree, so every row keeps k_rows' bits, and every thread passes the barrier into a workgroup-uniform loop.
+// One 17-byte MXFP4 block from its 5 aligned words W[0..4] (offset off = kb & 3) into a lane's four canonical quarter chains.
+__device__ __forceinline__ void mxfp4_quad_block(const unsigned (&W)[5], unsigned off, unsigned sh, unsigned sc_sh, const int4& xa, const int4& xb, float xd, float (&acc)[4]) {
+    const float ds = rq::e8m0_half((unsigned char)((W[0] >> sc_sh) & 0xffu));
+    unsigned D[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) D[i] = byte_align(W[i + 1], off == 3u ? W[i + 1] : W[i], sh);
+    acc[0] = fmaf(xd, ds * (float)word_dot((int)mx_signed(D[1]), xa.y, word_dot((int)mx_signed(D[0]), xa.x, 0, (signed char)0), (signed char)0), acc[0]);
+    acc[1] = fmaf(xd, ds * (float)word_dot((int)mx_signed(D[3]), xa.w, word_dot((int)mx_signed(D[2]), xa.z, 0, (signed char)0), (signed char)0), acc[1]);
+    acc[2] = fmaf(xd, ds * (float)word_dot((int)mx_signed(D[1] >> 4), xb.y, word_dot((int)mx_signed(D[0] >> 4), xb.x, 0, (signed char)0), (signed char)0), acc[2]);
+    acc[3] = fmaf(xd, ds * (float)word_dot((int)mx_signed(D[3] >> 4), xb.w, word_dot((int)mx_signed(D[2] >> 4), xb.z, 0, (signed char)0), (signed char)0), acc[3]);
+}
+// One lane's part of two output rows, w0 and w1: lane p of 16 takes every 16th block kb from p on (5 aligned words from byte 17*kb - (p & 3)), and returns both rows' sums.
+// Its four chains are k_rows' canonical chains 4p + Q at a 32-lane cluster, folded by the same tree, so both rows keep k_rows' bits.
+__device__ __forceinline__ void mxfp4_quad_pair(const unsigned char* w0, const unsigned char* w1, unsigned p, unsigned kblocks, const int4* xs, const float* xds, float (&sum)[2]) {
+    const unsigned off = p & 3u, sh = (off + 1u) & 3u, sc_sh = 8u * off;
+    float acc0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float acc1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (unsigned kb = p; kb < kblocks; kb += gpu_shape::kQuadLanes) {
+        const unsigned byte_off = 17u * kb - off;
+        unsigned W0[5], W1[5];
+        const unsigned* p0 = (const unsigned*)(w0 + byte_off);
+        const unsigned* p1 = (const unsigned*)(w1 + byte_off);
+#pragma unroll
+        for (int i = 0; i < 5; ++i) W0[i] = p0[i];
+#pragma unroll
+        for (int i = 0; i < 5; ++i) W1[i] = p1[i];
+        const int4 xa = xs[2u * kb], xb = xs[2u * kb + 1u];
+        const float xd = xds[kb];
+        mxfp4_quad_block(W0, off, sh, sc_sh, xa, xb, xd, acc0);
+        mxfp4_quad_block(W1, off, sh, sc_sh, xa, xb, xd, acc1);
+    }
+#pragma unroll
+    for (int d = 8; d > 0; d /= 2)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) acc0[i] += lane_xor(acc0[i], d), acc1[i] += lane_xor(acc1[i], d);
+    acc0[0] += acc0[2], acc0[1] += acc0[3], sum[0] = acc0[0] + acc0[1];
+    acc1[0] += acc1[2], acc1[1] += acc1[3], sum[1] = acc1[0] + acc1[1];
+}
+// Teams of 16 lanes over two output rows each (mxfp4_quad_pair), the column's twin staged in shared memory; every thread passes the barrier into a workgroup-uniform loop.
 template <typename M = Cols>
 __device__ void mxfp4_quad_rows(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const M& m = M{}) {
     __shared__ int4 xs[gpu_shape::kQuadValues / 16];
     __shared__ float xds[gpu_shape::kQuadValues / 32];
-    const unsigned long long kblocks = nin / 32, groups = kblocks / 4, row_bytes = kblocks * 17, col = m.x(0) * kblocks;
-    for (unsigned i = threadIdx.x; i < nin / 16; i += kThreads) xs[i] = ((const int4*)(q + col * 32))[i];
+    const unsigned kblocks = (unsigned)(nin / 32), row_bytes = kblocks * 17u;
+    const unsigned long long col = m.x(0) * (unsigned long long)kblocks;
+    for (unsigned i = threadIdx.x; i < (unsigned)(nin / 16); i += kThreads) xs[i] = ((const int4*)(q + col * 32))[i];
     for (unsigned i = threadIdx.x; i < kblocks; i += kThreads) xds[i] = dx[col + i];
     __syncthreads();
-    constexpr unsigned teams = kThreads / gpu_shape::kQuadLanes;
-    const unsigned p = threadIdx.x % gpu_shape::kQuadLanes;
-    for (unsigned long long base = (unsigned long long)blockIdx.x * teams; base < rc.total; base += (unsigned long long)gridDim.x * teams) {
-        const unsigned long long o = base + threadIdx.x / gpu_shape::kQuadLanes;
-        Row r[1] = {row_of(rc, o < rc.total ? o : rc.total - 1, row_bytes)};
-        float acc[16];
-#pragma unroll
-        for (int i = 0; i < 16; ++i) acc[i] = 0.0f;
-        unsigned Wn[17];
-        if (p < groups)
-#pragma unroll
-            for (int i = 0; i < 17; ++i) Wn[i] = ((const unsigned*)(r[0].w + p * 68))[i];
-        for (unsigned long long g = p; g < groups; g += 4) {
-            unsigned W[17];
-#pragma unroll
-            for (int i = 0; i < 17; ++i) W[i] = Wn[i];
-            if (g + 4 < groups)
-#pragma unroll
-                for (int i = 0; i < 17; ++i) Wn[i] = ((const unsigned*)(r[0].w + (g + 4) * 68))[i];
-#pragma unroll
-            for (int b = 0; b < 4; ++b) {
-                // Block b of the group starts at byte 17b: its scale byte in word SW[b], its 16 nibble bytes the words from A[b] shifted by RS[b] bytes.
-                constexpr int A[4] = {0, 4, 8, 13}, RS[4] = {1, 2, 3, 0}, SW[4] = {0, 4, 8, 12};
-                const unsigned long long kb = 4 * g + b;
-                const int4 xa = xs[2 * kb], xb = xs[2 * kb + 1];
-                const int xv[8] = {xa.x, xa.y, xa.z, xa.w, xb.x, xb.y, xb.z, xb.w};
-                const float xd = xds[kb], ds = rq::e8m0_half((unsigned char)((W[SW[b]] >> (8 * b)) & 0xffu));
-                unsigned D[4];
-#pragma unroll
-                for (int i = 0; i < 4; ++i) D[i] = RS[b] ? byte_align(W[A[b] + i + 1], W[A[b] + i], RS[b]) : W[A[b] + i];
-#pragma unroll
-                for (int Q = 0; Q < 4; ++Q) {
-                    const unsigned sh = Q >= 2 ? 4 : 0;
-                    const unsigned w0 = mx_signed((D[2 * (Q & 1)] >> sh) & 0x0F0F0F0Fu), w1 = mx_signed((D[2 * (Q & 1) + 1] >> sh) & 0x0F0F0F0Fu);
-                    const int is = word_dot((int)w1, xv[2 * Q + 1], word_dot((int)w0, xv[2 * Q], 0, (signed char)0), (signed char)0);
-                    acc[4 * b + Q] = fmaf(xd, ds * (float)is, acc[4 * b + Q]);
-                }
-            }
-        }
-#pragma unroll
-        for (int i = 0; i < 16; ++i) acc[i] += lane_xor(acc[i], 2);
-#pragma unroll
-        for (int i = 0; i < 16; ++i) acc[i] += lane_xor(acc[i], 1);
-#pragma unroll
-        for (int d = 8; d > 0; d /= 2)
-#pragma unroll
-            for (int i = 0; i < d; ++i) acc[i] += acc[i + d];
-        store_sum<1>(r, acc[0], 0, 0, p == 0, o, rc.total, ncols, add, m);
+    constexpr unsigned teams = kThreads / gpu_shape::kQuadLanes, step = teams * gpu_shape::kQuadRows;
+    const unsigned p = threadIdx.x & (gpu_shape::kQuadLanes - 1), team = threadIdx.x / gpu_shape::kQuadLanes;
+    for (unsigned long long base = (unsigned long long)blockIdx.x * step; base < rc.total; base += (unsigned long long)gridDim.x * step) {
+        const unsigned long long o0 = base + (unsigned long long)team * gpu_shape::kQuadRows;
+        const unsigned long long c0 = o0 < rc.total ? o0 : rc.total - 1;
+        const unsigned long long c1 = o0 + 1 < rc.total ? o0 + 1 : rc.total - 1;
+        float sum[2];
+        mxfp4_quad_pair(row_of(rc, c0, row_bytes).w, row_of(rc, c1, row_bytes).w, p, kblocks, xs, xds, sum);
+        Row r[2] = {row_of(rc, c0, row_bytes), row_of(rc, c1, row_bytes)};
+        store_sum<2>(r, sum[0], 0, 0, p == 0, o0, rc.total, ncols, add, m);
+        store_sum<2>(r, sum[1], 1, 0, p == 0, o0, rc.total, ncols, add, m);
     }
 }
 // One lane unit segment's term of a weight row and a twin column, added into the lane's chain or chains: the row kernels' and the fused moe_step's one arithmetic (lane_row).

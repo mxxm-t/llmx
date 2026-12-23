@@ -1809,6 +1809,16 @@ public:
         });
     }
 
+    void column_softplus(Slice dst_s, CSlice src_s, size_t rows, size_t width, bool join) override {
+        if (!rows || !width) throw std::runtime_error("cpu: invalid column softplus dimensions");
+        span(*dst_s.buffer, dst_s.offset * sizeof(float), size_mul(width, sizeof(float)));
+        span(*src_s.buffer, src_s.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
+        float* dst = at(dst_s);
+        const float* src = at(src_s);
+        if (!join) std::fill_n(dst, width, 0.0f);
+        for (size_t i = 0; i < rows * width; ++i) dst[i % width] += std::max(src[i], 0.0f) + std::log1p(std::exp(-std::fabs(src[i])));
+    }
+
     void mix_rows(Slice dst_s, CSlice table_s, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows,
                   size_t taps) override {
         const size_t n = size_mul(rows, taps);
@@ -3451,7 +3461,7 @@ public:
             std::vector<char> taken(n_expert, 0);
             bool finite = true;
             for (size_t e = 0; e < n_expert; ++e) {
-                s[e] = sigmoid ? 1.0f / (1.0f + std::exp(-x[e])) : std::sqrt(x[e] > 20.0f ? x[e] : std::log1p(std::exp(x[e])));
+                s[e] = sigmoid ? RouteRule::sigmoid_of(x[e]) : RouteRule::sqrt_softplus_of(x[e]);
                 b[e] = bias ? (rule.logit_bias ? x[e] : s[e]) + bias[e] : s[e];
                 finite = finite && std::isfinite(b[e]);
             }

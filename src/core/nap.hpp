@@ -1,5 +1,7 @@
 #pragma once
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 #if defined(_WIN32)
@@ -51,6 +53,25 @@ void poll(Done&& done) {
     while (!done()) {
         if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
         else nap(std::chrono::microseconds(50));
+    }
+}
+
+// Waits on `cv` until `pred` holds, `lock` held for it, and meanwhile calls `go_on` without the lock every 50 us for as long as that says there is more to do.
+// `pred` is not asked again once it held, so one that takes its news as it answers loses none.
+template <class Pred, class GoOn>
+void wait_beside(std::condition_variable& cv, std::unique_lock<std::mutex>& lock, const Pred& pred, const GoOn& go_on) {
+    for (bool more = true; !pred();) {
+        if (!more) return cv.wait(lock, pred);
+        lock.unlock();
+        more = go_on();
+#if defined(_WIN32)
+        // A timed wait would last a whole tick.
+        if (more) nap(std::chrono::microseconds(50));
+#endif
+        lock.lock();
+#if !defined(_WIN32)
+        if (more && cv.wait_for(lock, std::chrono::microseconds(50), pred)) return;
+#endif
     }
 }
 

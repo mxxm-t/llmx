@@ -9,10 +9,10 @@ layout(set = 0, binding = 2) buffer S { uint state[]; };
 layout(set = 0, binding = 3) coherent buffer X { uint xchg[]; };
 const uint kPicked = 1u, kDone = 2u, kNone = 0xffffffffu, kAdds = 4u;
 shared uint left_s;
-// What the step added to the picks of view slot v's expert, 0 for a slot it did not pick or a free one.
+// What the step added to the picks of view slot v's expert, 0 for one it did not pick, a free slot or another layer's expert (ExpertLend::stays), which this layer's map does not have there.
 uint added(uint v) {
-    const uint o = state[p.owner + state[p.list + v]];
-    return o != 0u ? state[p.flags + (o & 0xffffu) - 1u] >> kAdds : 0u;
+    const uint u = state[p.list + v], o = state[p.owner + u];
+    return o != 0u && state[o & 0xffffu] == u + 1u ? state[p.flags + (o & 0xffffu) - 1u] >> kAdds : 0u;
 }
 void main() {
     const uint t = gl_LocalInvocationID.x;

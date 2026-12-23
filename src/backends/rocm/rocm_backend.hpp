@@ -41,6 +41,10 @@ void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay);
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout);
 // Takes `shared` as the answer of whether another process has queues on the backend's device, in place of the backend's own reading of it, which then stops: the tests' sharing on a device they hold alone.
 void rocm_device_shared(Backend& backend, bool shared);
+// Bounds the workgroups a ROCm backend takes as resident for the expert guess at `cap` (SIZE_MAX for the device's own): the tests' grid past what the device holds, on any device.
+void rocm_guess_cap(Backend& backend, size_t cap);
+// Records the expert guess that a step of `c` makes for layer c.next, from the residual `x` alone, once a cached step has made the ring.
+void rocm_guess_experts(Backend& backend, const ExpertSlots& c, CSlice x, uint64_t pass, size_t nin, size_t rows);
 // The deadline in device wall-clock ticks the backend's grid barriers wait under once its queued work has run, read back from the device, 0 for none.
 uint64_t rocm_grid_timeout(Backend& backend);
 // Marks the kept twin of the `values` floats at x as their only whole copy, as a striped norm leaves them: the tests' witness that a product missing it throws and that no other twin evicts it.
@@ -51,6 +55,9 @@ void rocm_wait_word(Backend& backend, Buffer& words, size_t word_off, uint64_t v
 void rocm_wait_landed(Backend& backend, Buffer& words, size_t word_off, uint64_t value);
 // The fences the backend recorded behind such waits so far.
 uint64_t rocm_landed_fences(Backend& backend);
+
+// Launches the expert cache's pull over an exchange and stacks the test laid out: the witness of the bytes it takes from a frame, a ring entry and a staging buffer.
+void rocm_pull_experts(Backend& backend, const GpuExpertPull& pull);
 
 // A collective over `members` whose fast sums all take `form` over `transport`, the members possibly backends of one device, never probed: the tests' witness of each form and transport.
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport = GroupTransport::peer_writes);

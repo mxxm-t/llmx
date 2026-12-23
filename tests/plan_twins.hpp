@@ -117,9 +117,10 @@ inline BufferPtr expert_stack(Backend& g, uint32_t type, size_t nin, size_t nout
 }
 
 // A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
-// The router favours 24 experts of the first row by steps of 0.17, and every value of the router and the row gate is a bf16 one.
+// The router favours 24 experts of the first row by steps of 0.17; MXFP4 experts wider than 2560 have no row gate and a clamp of each act's own, as DeepSeek-V4.1's layers.
 inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark, Dtype dt = Dtype::int8, bool pair = false, bool stripe = false) {
     const size_t few = 24, entries = rows * k;
+    const bool gated = up != quant::GGML_TYPE_MXFP4 || nin <= 2560;
     const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared == quant::GGML_TYPE_Q8_0 ? shared : down;
     const auto exact = [](double d) { return bf16_to_f32(f32_to_bf16(float(d))); };
     const Floats h = row_classes::values(rows * nin, 511);
@@ -145,12 +146,14 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     const BufferPtr rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
     std::vector<RowRun> scratch, runs;
     for (size_t r = 0; r < rows; ++r) runs.push_back({r + 1, 1});
-    MoeShared sh{Projection{{shared, {sg.get(), 0}}, {gate.get(), routed}, ff}, Projection{{shared, {su.get(), 0}}, {upo.get(), routed}, ff}, {shared_down, {sd.get(), 0}}, {act.get(), routed}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
-    const MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+    MoeShared sh{Projection{{shared, {sg.get(), 0}}, {gate.get(), routed}, ff}, Projection{{shared, {su.get(), 0}}, {upo.get(), routed}, ff}, {shared_down, {sd.get(), 0}}, {act.get(), routed}, gated ? Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1} : Projection{}};
+    MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                      Projection{{up, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{up, {wu.get(), 0}}, {upo.get(), 0}, ff}, {down, {wd.get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch};
+    if (!gated) st.glu.limit = 0.5f, sh.glu.limit = 0.25f;
     g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs.data(), runs.size()}, dt);
     Floats all = read(g, *y, rows * nin);
-    append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries)), append(all, read(g, *rg, rows));
+    append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries));
+    if (gated) append(all, read(g, *rg, rows));
     return all;
 }
 // A hyper-connection mix of `cols` generated rows of down and up matrices of `type`, with inject gates where `gated`, after an inject the backend may still hold where `inject`: the streams and every output but the gates.
@@ -962,9 +965,11 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::moe_route: return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, rows, nin, 64, 8, nout, marked);
         case Op::moe_up:
             if (t == quant::GGML_TYPE_Q4_K) return step(g, t, quant::GGML_TYPE_Q5_1, uint32_t(c.types[1]), rows, nin, nout, c.cols, 64, false);
+            if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, c.cols, 32, false);
             return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
         case Op::moe_down:
             if (t == quant::GGML_TYPE_Q5_1) return step(g, quant::GGML_TYPE_Q4_K, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 64, false);
+            if (t == quant::GGML_TYPE_MXFP4) return step(g, t, t, uint32_t(c.types[1]), rows, nout, nin, c.cols, 32, false);
             return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
         case Op::moe_grouped: {
             // The route's build over the BF16 copies of a marked router of 256 experts and its row gate runs too.
@@ -1055,7 +1060,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::bf16_columns: return g.emulates_dtype(Dtype::bf16) ? bf16_cols(g, rows, nin, nout, c.cols, compute_units) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // The CPU's decode step, its types the experts', their down's and the shared expert's.
-        case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, 64, false, h.decode);
+        case Op::moe_step: return step(g, t, uint32_t(c.types[1]), uint32_t(c.types[2]), rows, nin, nout, c.cols, t == quant::GGML_TYPE_MXFP4 ? 32 : 64, false, h.decode);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         // Its views' blocks pass the compute units where the call says kPastUnits and stay within them where it does not.
         case Op::delta_step: {
@@ -1185,6 +1190,8 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
                 const size_t space = l.find(' ');
                 if (n && space != std::string::npos) under_rows.insert(l.substr(space + 1));
                 if (n && l.rfind(id + " ", 0) == 0) own.insert(l.substr(id.size() + 1));
+                // A kernel a fused step's row names may launch under the row inside the step that picked it.
+                if (n && f.op == Op::moe_step && space != std::string::npos && kStepInner.count(l.substr(0, l.find(':'))) && named.count(l.substr(space + 1))) own.insert(l.substr(space + 1));
             }
             if (is_live && p == f.rule) require(record[0].took.count(id) != 0, at + ": the row takes the call by default");
             if (is_live && p != f.rule && p != 0xff) require(record[0].took.count(twin_checks::rule_id(f.op, p)) != 0, at + ": the row shadowing it, " + twin_checks::rule_id(f.op, p) + ", takes the call by default");

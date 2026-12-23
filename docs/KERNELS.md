@@ -77,7 +77,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q8_0_rows16_1_walk1` | four output rows a wave, each read in one pass | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width up to 512 | exact | gfx906 |
 | `llmx_q8_0_rows16_1_single` | a whole wave for each output row | Q8_0 weights, not at --dtype int8, at most 8 outputs for each of the card's compute units, input width from 4096 | exact | gfx906 |
 | `llmx_q8_0_rows16_1_walk2`<br>`llmx_q8_0_rows16_1_walk3`<br>`llmx_q8_0_rows16_1_walk5` | four or eight output rows a wave, each read in 2, 3 or 5 passes | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
-| `llmx_mxfp4_quad_rows8_1` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
+| `llmx_mxfp4_quad_rows8_1` | 16 lanes over two output rows, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
 
 ### Matrix product of exact (unquantized) weights, several rows (`rows_staged`)
 
@@ -126,6 +126,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_exp80_up` | reads packed expert weights | Q8_0 weights, at --dtype int8, input rows 1 to 51, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the exp80 layout | exact | gfx906 |
 | `llmx_moe_step_up_q4_k_640` | ten Q4_K experts with 640 gate and up outputs | Q4_K and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, input width 2560, feed-forward width 640, experts picked per row 10 | exact | gfx906 |
 | `llmx_q4pair_up` | reads packed expert weights | Q4_K and Q8_0 weights, at --dtype int8, input rows 1 to 63, input width 2560, feed-forward width 640, experts picked per row 10, paired experts in the four-row Q4_K layout | exact | gfx906 |
+| `llmx_moe_step_up_mxfp4` | gate and up of MXFP4 experts, 16 lanes over two rows, with their GLU, and the Q8_0 shared expert's | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width up to 5120, feed-forward width up to 2304, experts picked per row 1 to 6 | exact | gfx906 |
 
 ### MoE step: the experts' down product and the weighted sum (`moe_down`)
 
@@ -137,6 +138,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_moe_step_down_q8_0_640` | four outputs a block with ten picks | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10 | exact | gfx906 |
 | `llmx_exp20_down` | four outputs a block with ten picks | Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10, expert down weights in the exp20 layout | exact | gfx906 |
 | `llmx_moe_step_down_q5_1_640` | ten Q5_1 experts with 640 values a row | Q5_1 and Q8_0 weights, at --dtype int8, not a shared expert using the routed low-bit kernels, feed-forward width 640, output width 2560, experts picked a row 10 | exact | gfx906 |
+| `llmx_moe_step_down_mxfp4` | the down of MXFP4 experts, 16 lanes over two rows, with the combine and the Q8_0 shared down | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, feed-forward width up to 2304, experts picked a row 1 to 6 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
 
@@ -225,7 +227,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q8_0_routed16_short`<br>`llmx_q8_0_routed16_short_g2`<br>`llmx_q8_0_routed16_short_g4`<br>`llmx_q8_0_routed16_short_g8` | each half of a wave gives one output row | Q8_0 weights, not at --dtype int8, not adding the entries' weighted sum in the launch, input width 256, output width 2048 | exact | gfx906 |
-| `llmx_mxfp4_quad_routed8` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
+| `llmx_mxfp4_quad_routed8` | 16 lanes over two output rows, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
 | `llmx_q8_0_routed16_walk2`<br>`llmx_q8_0_routed16_walk3`<br>`llmx_q8_0_routed16_walk5` | four or eight output rows a wave, each read in 2, 3 or 5 passes | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), not adding the entries' weighted sum in the launch, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
 | `llmx_q8_0_routed_half8s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, fewer blocks than a wave has lanes, not adding the entries' weighted sum in the launch, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
 | `llmx_q8_0_routed16_walk2_add`<br>`llmx_q8_0_routed16_walk3_add`<br>`llmx_q8_0_routed16_walk5_add` | the walk adds the entries' weighted sum in its launch | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), adding the entries' weighted sum in the launch, not a sum a ring convolution reads in its store, input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
@@ -474,6 +476,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_moe_step_route`<br>`llmx_moe_step_down_q8_0`<br>`llmx_moe_step_down_q6_k_c2` | the fused step: the route, gate and up with their GLU, and down with the combine, or the expert-grouped kernels | at --dtype int8, input rows from 1, input width 256 to 2560, feed-forward width 32 to 640, experts picked a row 1 to 10, a width in whole blocks of 256 and a feed-forward width in whole blocks of 32 | exact | gfx906 |
+| `llmx_moe_step_up_mxfp4`<br>`llmx_moe_step_down_mxfp4` | the fused step of a layer without a row gate: gate and up with their GLU, and down with the combine, behind the router's launch | MXFP4 and Q8_0 weights, at --dtype int8, input rows 1, input width 2561 to 5120, feed-forward width 512 to 2304, experts picked a row 1 to 6 | exact | gfx906 |
 
 ### A tensor group's one-shot sum of exactly the rows a held Q8_0 row launch wrote last (`rows_push`)
 
@@ -592,13 +595,13 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_add`<br>`llmx_copy`<br>`llmx_copy_rows`<br>`llmx_add_bias` | own | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | all |
+| `llmx_add`<br>`llmx_copy`<br>`llmx_copy_beside`<br>`llmx_copy_rows`<br>`llmx_add_bias` | own | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | all |
 
 ### Activation functions and gates
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_silu_mul`<br>`llmx_gelu`<br>`llmx_sigmoid_mul`<br>`llmx_silu_scaled`<br>`llmx_softcap`<br>`llmx_clamped_relu_sq`<br>`llmx_tanh_gate_mix`<br>`llmx_tanh_gate_add`<br>`llmx_sigmoid_gate_rows` | own | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU and tanh gates | all |
+| `llmx_silu_mul`<br>`llmx_gelu`<br>`llmx_sigmoid_mul`<br>`llmx_silu_scaled`<br>`llmx_softcap`<br>`llmx_clamped_relu_sq`<br>`llmx_tanh_gate_mix`<br>`llmx_tanh_gate_add`<br>`llmx_sigmoid_gate_rows`<br>`llmx_column_softplus` | own | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU, tanh gates and the join of rows of logits | all |
 
 ### Norms
 
@@ -694,7 +697,14 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round`<br>`llmx_expert_lend`<br>`llmx_expert_keep` | own | marks the experts a step needs, gives them slots, copies them in, opens each round, lends pool slots from one layer to another and keeps a closing layer's most needed experts | all |
+| `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round`<br>`llmx_expert_seated`<br>`llmx_expert_lend`<br>`llmx_expert_keep` | own | marks the experts a step needs, gives them slots, copies them in, opens each round, reads the slots alone for a second run, lends pool slots from one layer to another and keeps a closing layer's most needed experts | all |
+
+### Experts guessed ahead
+
+| Kernel | Kind | What it does, or when it is chosen | Cards |
+|---|---|---|---|
+| `llmx_expert_guess_bf16` | own | a coming layer's router over a row of the pass it has not reached, from BF16 weights and in fixed point, naming the experts whose copies its step will want | all |
+| `llmx_expert_guess_mix` | own | the mix parts of a guess whose grid is not resident at once, before `llmx_expert_guess_bf16` | all |
 
 ### Hyper-connections
 

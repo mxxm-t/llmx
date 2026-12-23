@@ -183,6 +183,29 @@ Reading the 119.62 GiB from disk took 202 s of the load.
 A routing profile (A routing profile, above) gives the experts kept on the CPU slots on the cards, and with one `--cpu-moe` is no longer refused: the slots take the cards' memory left beside the rest of the model, and only the experts left over need the host.
 With `--cpu-moe --expert-profile fn.routes`, a profile made with the flags of this run, the slots held all of the profile's picks, 40 of the 48 layers ran as if no expert had left the cards, and it was the fastest of these setups (How fast, below).
 
+## Experts read from the disk
+
+Where the experts are more than the memory left on the cards and in the host, llmx reads the missing ones from the model file while it runs, and in prompts most of the time can go there.
+The file system decides how much more than an expert each of those reads fetches, since the disk is read in whole blocks of it:
+
+- **ext4, XFS and NTFS** use blocks of 4 KiB, so there is nothing to set.
+- **ZFS** reads whole records, 128 KiB unless the dataset was given larger ones. Records of 1 MiB, often advised for large files, make every expert cost more: a sixth more bytes for DeepSeek-V4.1-Flash, and nearly twice the bytes for a model whose experts are as small as Qwen3.6-35B-A3B's.
+
+`stat -c %o MODEL.gguf` prints the block size of a file on Linux.
+If it prints 1048576 on ZFS, put the model on a dataset of smaller records:
+
+```sh
+zfs create -o recordsize=128K POOL/experts
+cp --reflink=never MODEL.gguf /POOL/experts/
+stat -c %o /POOL/experts/MODEL.gguf
+```
+
+A file keeps the records it was written with, so changing `recordsize` does nothing for a model already there: it has to be copied, or downloaded again into the new dataset, and the last command should print 131072.
+The copy needs the model's size in free space until the old file is removed.
+On a pool of SATA SSDs this cut the disk time of DeepSeek-V4.1-Flash's expert reads by about 10% in a prompt's reads and 5% in a reply's, measured on the reads alone and not yet as tokens a second ([the record](DEVICE-TUNING.md#expert-reads-by-the-size-of-the-file-systems-records-2026-12-22)).
+Spinning disks were not measured.
+A model whose experts all fit in memory gains nothing from this.
+
 ## How fast
 
 | Qwen3.5-35B-A3B UD-Q8_K_XL | Prompt, 512 tokens | Reply, 128 tokens |

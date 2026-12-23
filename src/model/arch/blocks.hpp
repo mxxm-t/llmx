@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "backends/expert_tier.hpp"
+#include "quant/quant.hpp"
 #include "quant/types.hpp"
 #include "backends/backend.hpp"
 #include "model/weights.hpp"
@@ -148,20 +150,91 @@ inline void report_routes(const Step& s, size_t k, backend::Slice ids, backend::
     (*s.routes)(s.layer, s.rows, k, picked.data(), n_expert, logits.data());
 }
 
+// How a layer's router rows turn into the next layer's for the host tier's forecasts.
+// It holds the F32 weights that normed them, how many of a forecast's first experts a guess may take, measured for the model, and the residual as the step finds it, which a device's guess reads.
+struct RouterTurn {
+    const Weight* norm = nullptr;
+    size_t guesses = 0;
+    backend::CSlice residual{};
+};
+
+// Whether the step's device guesses the coming layers for the tier's forecasts (ExpertSlots::tells), so that the host needs only the step's own picks (own_picks).
+inline bool told_by_device(const Step& s, size_t k, const RouterTurn& turn) {
+    const backend::ExpertSlots* c = s.experts;
+    return c && c->tier && c->ahead && turn.residual.buffer && s.held == backend::HeldStep::none && c->foretells && s.pass && backend::ExpertTier::short_step(s.rows, k) && s.rows * k * sizeof(uint32_t) <= c->ahead->size() && !c->tier->wants_rows();
+}
+// After such a step, its picks go to host memory for the tier's shares and its forecast of the next token (ExpertTier::ahead_own).
+inline void own_picks(const Step& s, backend::Slice ids, size_t k, const RouterTurn& turn) {
+    const backend::ExpertSlots* c = s.experts;
+    if (!told_by_device(s, k, turn) || !c->tier->lend(c->tier_layer)) return;
+    s.b.copy(*const_cast<backend::Buffer*>(c->ahead), 0, *ids.buffer, ids.offset * sizeof(uint32_t), s.rows * k * sizeof(uint32_t));
+    backend::Backend* b = &s.b;
+    const backend::Ticket ticket = s.b.submit();
+    c->tier->ahead_own([b, ticket] { b->wait(ticket); }, [b, ticket] { return b->done(ticket); }, s.pass, c->tier_layer, (const uint32_t*)c->ahead->host_ptr(), s.rows, k);
+}
+// A cached layer's step hands the host's tier the rows entering its router, or some of a long step's (ExpertTier::spread), in host-coherent memory under a submission only the tier's planner waits for (ExpertTier::ahead).
+// The tier takes its copy of the layer's router and rule at the layer's first step where the load gave it none (Model::foresee_experts), the one read that pass waits for.
+inline void forecast_experts(const Step& s, const Weight& router, backend::Slice h, size_t k, const backend::RouteRule& rule, const RouterTurn& turn) {
+    const backend::ExpertSlots* c = s.experts;
+    if (!c || !c->tier || !c->ahead) return;
+    backend::ExpertTier& t = *c->tier;
+    if (t.wants_router(c->tier_layer))
+        give_router(t, c->tier_layer, s.b, router.operand(), router.nin, router.nout, rule, turn.norm && turn.norm->type == quant::GGML_TYPE_F32 ? turn.norm->slice() : backend::CSlice{}, turn.guesses);
+    const std::vector<uint32_t> at = backend::ExpertTier::spread(s.rows);
+    const size_t bytes = at.size() * router.nin * sizeof(float);
+    if (told_by_device(s, k, turn) || !s.rows || bytes > c->ahead->size() || !t.lend(c->tier_layer)) return;
+    backend::Buffer& ahead = *const_cast<backend::Buffer*>(c->ahead);
+    if (at.size() == s.rows) s.b.copy(ahead, 0, *h.buffer, h.offset * sizeof(float), bytes);
+    else s.b.gather_rows({&ahead, 0}, h, router.nin, at.data(), at.size());
+    backend::Backend* b = &s.b;
+    const backend::Ticket ticket = s.b.submit();
+    t.ahead([b, ticket] { b->wait(ticket); }, s.pass, c->tier_layer, (const float*)c->ahead->host_ptr(), at.size(), router.nin, k, [b, ticket] { return b->done(ticket); }, s.rows, s.head_step == backend::HeldStep::open);
+}
+
+// A source layer's route head over the rows entering its router: the logits of a later layer's experts, joined over the rows, go to host memory under a submission the tier's planner waits for, so the pass does not (ExpertTier::ahead_head).
+inline void forecast_later(const Step& s, backend::Slice h) {
+    const RouteAhead* a = s.head;
+    if (!a || !s.rows) return;
+    // A held pass's steps at the layer join on the device, so each forecast is of all its rows so far and the last one's of the whole pass.
+    const bool held = s.head_step != backend::HeldStep::none, last = s.head_step == backend::HeldStep::last, more = held && a->summed == s.pass;
+    if (!held && !a->tier->lend_head(a->target)) return;
+    if (held) a->summed = s.pass;
+    // Few rows run in F32, whose kernels split a product's inner sums over a device where an F16 prompt tile runs them in series (docs/DEVICE-TUNING.md, F16 products of few rows); a forecast is no part of a row's result.
+    const backend::Dtype dtype = s.rows <= backend::ExpertTier::kAheadRows ? backend::Dtype::f32 : s.dtype;
+    const size_t experts = a->head.experts;
+    const backend::Slice any = held ? a->sum : s.rows > 1 ? a->any : a->out;
+    for (size_t r = 0; r < s.rows; r += RouteAhead::kRows) {
+        const size_t rows = std::min(RouteAhead::kRows, s.rows - r);
+        s.b.route_head(a->head, {h.buffer, h.offset + r * a->head.width}, a->out, rows, dtype);
+        if (held || s.rows > 1) s.b.column_softplus(any, a->out, rows, experts, more || r > 0);
+    }
+    if (held && !a->tier->lend_head(a->target, last)) return;
+    const size_t at = last ? experts : 0;
+    s.b.copy(*a->host, at * sizeof(float), *any.buffer, any.offset * sizeof(float), experts * sizeof(float));
+    backend::Backend* b = &s.b;
+    const backend::Ticket ticket = s.b.submit();
+    a->tier->ahead_head([b, ticket] { b->wait(ticket); }, s.pass, a->target, (const float*)a->host->host_ptr() + at, held || s.rows > 1, last);
+}
+
 // Routed experts over the normed rows `h` as one backend op (Backend::moe_step), picked by `rule`, through the GLU `glu`, then `shared` gated into `row_gate`, joining the residual or a member's partial rows.
 // `g`, `u` and `act` hold k routed rows a token and the shared expert's after rows * k of them; `zero`, a row of zeros, clears the residual first, and a member's partial rows are cleared from the step's own.
 inline void moe_step(const Step& s, const Weight& router, const Weight& gate, const Weight& up, const Weight& down, size_t k, const backend::RouteRule& rule,
                      backend::Slice h, backend::Slice g, backend::Slice u, backend::Slice act, backend::Slice scores, backend::Slice ids, backend::Slice weights,
-                     const SharedExpert* shared = nullptr, backend::Slice row_gate = {}, const backend::Buffer* zero = nullptr, backend::Glu glu = {}) {
+                     const SharedExpert* shared = nullptr, backend::Slice row_gate = {}, const backend::Buffer* zero = nullptr, backend::Glu glu = {},
+                     const RouterTurn& turn = {}) {
     const size_t routed = s.rows * k * gate.nout;
     const auto past = [&](backend::Slice slot) { return backend::Slice{slot.buffer, slot.offset + routed}; };
     backend::MoeShared sh{};
     if (shared)
         sh = {projection(shared->gate, past(g)), projection(shared->up, past(u)), shared->down.operand(), past(act),
               shared->row_gate ? projection(*shared->row_gate, row_gate) : backend::Projection{}, shared->glu};
-    const backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
-                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts, s.held, s.pass};
+    backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
+                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts, s.held, turn.residual, s.pass};
+    m.again = s.again;
+    if (!s.again) forecast_experts(s, router, h, k, rule, turn), forecast_later(s, h);
     s.b.moe_step(m, h, s.width > 1 ? s.partial : s.x, router.nin, s.rows, s.runs, s.dtype);
+    if (s.again) return;
+    own_picks(s, ids, k, turn);
     report_routes(s, k, ids, scores, router.nout);
 }
 

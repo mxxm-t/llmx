@@ -2,7 +2,8 @@
 // A closing layer's wave (backend.hpp ExpertLend::need, kernels/f32.gpu llmx_expert_keep), one workgroup of 64: up to `ring` experts in lent slots, the most needed first, each take the own slot that is empty or least needed.
 // An expert's need is its word at `need` plus its count of picks, modulo 2^32; a pull's entry word names the slot the expert leaves, and a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
-layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; } p;
+layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; uint base; uint layer_words; } p;
+// The pool's words from its first layer's state: this layer's lie at `base`, and every other offset is from the pool's start.
 layout(set = 0, binding = 0) buffer S { uint state[]; };
 layout(set = 0, binding = 1) coherent buffer X { uint xchg[]; };
 const uint kInSlot = 0x40000000u, kNone = 0xffffffffu;
@@ -44,12 +45,12 @@ void main() {
         const uint from = best_slot[0], want = ~best_hi[0], e = best_lo[0];
         if (from == kNone) break;
         barrier();
-        // An own slot's key is (1, its expert's need, slot), 0 first when empty; a lane with none keeps the largest.
+        // An own slot's key is (0, 0, slot) when empty, (1, age, slot) with another layer's expert and (2, need, slot) with this layer's; a lane with none keeps the largest.
         kh = kNone;
         kl = kNone;
         s = kNone;
         for (uint v = t; v < p.nown; v += 64u) {
-            const uint u = state[p.own + v], o = state[p.owner + u], c = o == 0u ? 0u : 1u, a = o == 0u ? 0u : needed(o);
+            const uint u = state[p.own + v], o = state[p.owner + u], c = o == 0u ? 0u : (o >> 16) != p.tag ? 1u : 2u, a = c == 0u ? 0u : c == 1u ? state[p.age + u] : needed(o);
             if (less(c, a, u, kh, kl, s)) {
                 kh = c;
                 kl = a;
@@ -58,12 +59,12 @@ void main() {
         }
         first(kh, kl, s);
         const uint to = best_slot[0];
-        if (to == kNone || (best_hi[0] == 1u && best_lo[0] >= want)) break;
+        if (to == kNone || (best_hi[0] == 2u && best_lo[0] >= want)) break;
         barrier();
         if (t == 0u) {
             const uint old = state[p.owner + to];
-            if (old != 0u) state[1u + (old & 0xffffu) - 1u] = 0u;
-            state[1u + e] = to + 1u;
+            if (old != 0u) state[(old >> 16) * p.layer_words + (old & 0xffffu)] = 0u;
+            state[p.base + 1u + e] = to + 1u;
             state[p.owner + to] = state[p.owner + from];
             state[p.owner + from] = 0u;
             state[p.age + to] = state[p.age + from];

@@ -4513,6 +4513,51 @@ The A3B row comes from three further rounds rotated with two experiment builds o
 The 128 greedy tokens of each cell are equal in every run.
 On main d4bf33183, before f5ee78ce9's Q8_0 tile and the wave32 halves attention tile, two rounds of `--ubatch 2048` read the same prompts 1% slower at 1963 tokens and 1% faster at 16080 than 512 rows; why the gain came with those tiles is not measured.
 
+## An expert's pull from host memory on one MI50: in place, bounced, by DMA and from card memory (2026-12-20)
+
+`llmx_expert_pull` copies a wave's experts into their slots, and under a host tier each expert was first copied from its frame to a ring entry by the reader.
+The bench times the pull's launch over 1, 2 and 8 experts of 3 stacks of 6.25 MB (DeepSeek-V4.1-Flash's expert is 18.75 MB) from each kind of source, one MI50 (renderD130) on a timed lane, 15 repetitions, medians:
+
+| Source of the pull | GB/s at 1 / 2 / 8 pulls | ms an expert |
+|---|---|---|
+| `hipHostRegister`ed pages, read in place | 12.26 / 12.33 / 12.77 | 1.53 / 1.52 / 1.47 |
+| `hipHostMalloc` coherent, the ring's entries | 12.22 / 12.29 / 12.75 | 1.53 / 1.53 / 1.47 |
+| `hipHostMalloc` default | 12.19 / 12.26 / 12.74 | 1.54 / 1.53 / 1.47 |
+| the bounce: one thread's memcpy to the ring, then the pull | 6.80 / 6.62 / 6.77 | 2.76 / 2.83 / 2.77 |
+| device memory to a slot | 92 / 99 / 143 | 0.20 / 0.19 / 0.13 |
+| `hipMemcpyAsync` from registered pages, no kernel | 14.08 / 14.22 / 14.33 | 1.33 / 1.32 / 1.31 |
+
+- The kernel reads registered frames as fast as the ring's own memory, 1.8 to 1.9 times the bounce, so a pull names its frame and the reader copies nothing (`Backend::pin_frame`, `ExpertTier::pin`, `ExpertRing::kInFrame`).
+- Registering a populated frame takes 0.70 ms for 18.75 MB (1.30 ms for two, 4.68 ms for eight) and dropping the view 0.05 to 0.16 ms, once a frame; the device's address equalled the host's every time, and bytes written after the launch was queued arrived whole (0 differ).
+- The kernel's read stays 10 to 13% under the driver's DMA copy, and a copy inside card memory is 7 to 11 times faster than either, so an expert copied ahead of its wave goes by DMA into card memory and the wave pulls it from there (issue 1977).
+- The compiled `llmx_expert_pull` chooses its source once before its loop: 154 to 173 instructions on gfx906 and 148 to 167 on gfx942, the copy loop's instructions unchanged on both and on gfx1201, 10 VGPRs, no spill and no scratch on any of the 13 targets built.
+
+## F16 products of few rows on one MI50 (2026-12-22, bench at wip/rdtrain27-f16 69ea75bc3)
+
+An F16 matrix's prompt rows run `llmx_f16_tile`, 64 outputs by 64 rows a workgroup, whose every thread walks all inputs in series.
+A product of 384 outputs and up to 64 rows is 6 workgroups on 60 compute units, so its time hardly moves from 2 to 128 rows.
+An F32 call runs `llmx_matmul_cols_few_f16` or `llmx_matmul_rows_f16`, which split a product's inputs over a device and sum the parts, in another order and without rounding the activations, so with other bits.
+Seven small tiles with the prompt tile's bits (8, 16 and 32 outputs and rows, 2 to 8 steps of 32 inputs staged at once) were tried beside both.
+Median of 3 rounds, us a product, default clocks:
+
+| Inputs > outputs | Rows | F16 prompt tile | F32 few rows | Best small tile |
+|---|---:|---:|---:|---:|
+| 5120 > 384 | 2 | 214 | 15 | 75 |
+| 5120 > 384 | 16 | 216 | 33 | 80 |
+| 5120 > 384 | 64 | 225 | 101 | 162 |
+| 5120 > 384 | 128 | 227 | 177 | 271 |
+| 5120 > 384 | 256 | 239 | 333 | 489 |
+| 2048 > 384 | 16 | 89 | 20 | 36 |
+| 5120 > 2048 | 2 | 218 | 46 | 165 |
+| 5120 > 2048 | 16 | 221 | 127 | 210 |
+| 5120 > 2048 | 32 | 228 | 231 | 330 |
+| 2560 > 128 | 2 | 108 | 6 | 38 |
+| 1024 > 151936 | 2 | 1161 | 777 | 2000 |
+
+The route head's steps of up to 16 rows therefore ask for F32 (`blocks::forecast_later`), whose bits may differ since a forecast is no part of a row's result.
+A model's own prompt rows may not: their kernel follows from the row's place in its prompt, never from how many rows ran together.
+The small tiles were not kept: at every shape and row count the faster of the two kernels beats them, and they gain on the prompt tile only below about 64 rows and not at every shape.
+
 
 
 ## Flash-Next resident experts before the GPU source split (2026-12-20)
@@ -5043,3 +5088,51 @@ counted exactly 43 selections per prompt across all devices. A copied
 container label failed the local audit of that rerun. Replay checked
 the exact label in the pinned script and each container ID, exit code
 and affinity. The control used its own label from the start.
+
+## Expert reads by the size of the file system's records (2026-12-22)
+
+A read around the file cache fetches whole blocks of the file system, a record on ZFS, so a matrix that starts and ends inside records costs about one record more than its bytes.
+The model file cannot tell which file system it will lie on, and the reader already asks for no more than the blocks a matrix touches, so what is left is the size of the records.
+
+Measured outside llmx: DeepSeek-V4.1-Flash-1214 MXFP4 experts, three matrices of 5.98 MiB each, direct reads, the shard as it lies on 1 MiB records against a copy of its first 19.9 GB on 128 KiB records, no compression.
+The pool is raidz1 of SATA SSDs with one of its six disks failed, the other readers of the disk locked out and card tests running beside.
+Four rounds of 144 experts in waves of 16 with 12 reads in flight, as a prompt reads, and of 40 single experts with 4 in flight, as a reply does; every arm reads the same experts and stands twice early and twice late in a round.
+"In place" reads into the expert's own memory and only the ends through a buffer, as the product does; "copied" reads all of it through the buffer.
+
+| Median (range) | 1 MiB records | 128 KiB records | Change |
+|---|---|---|---|
+| Prompt, in place, ms a wave of 16 | 157.21 (153.33 to 164.46) | 141.87 (141.09 to 154.55) | -9.8% |
+| Reply, in place, ms an expert | 11.14 (11.07 to 11.61) | 10.53 (10.11 to 11.19) | -5.5% |
+| Prompt, copied, ms a wave of 16 | 156.73 (155.62 to 168.61) | 143.30 (143.15 to 143.71) | -8.6% |
+| Reply, copied, ms an expert | 11.86 (11.42 to 14.74) | 10.72 (10.52 to 10.93) | -9.6% |
+| Bytes fetched over bytes asked, prompt / reply | 1.17 / 1.16 | 1.02 / 1.02 | |
+| The reading process's CPU, in place, ms, prompt wave / reply expert | 90.6 / 5.6 | 128.3 / 7.8 | +42 / +38% |
+
+- The small records are faster in each of the four rounds, in place by 6.0 to 11.2% in a prompt's reads and 3.6 to 8.7% in a reply's.
+- A byte comes 3.5% slower on small records in a prompt's reads and about 8% slower in a reply's, so the 13% of bytes saved do not all arrive.
+- The copy was written at one go and the shard was not; a fresh copy on 1 MiB records was not timed, so a part of the gain could be the fresh copy's. The bytes saved are enough to explain it.
+- This is disk time. No tokens a second were measured, and no spinning disk, no NVMe and no pool with all its disks.
+
+A second bench with the experts of recorded prompts and replies, the same day on the same pool, says what the layout inside the file could give on 1 MiB records, medians of two runs an arm:
+
+| ms an expert | Prompt, 12 reads in flight | Reply, 4 in flight |
+|---|---|---|
+| the file as it is, in place | 9.70 | 10.53 |
+| every matrix starting on a record | 8.13 (-16.2%) | 9.40 (-10.7%) |
+| the two ends of a matrix kept together elsewhere | 8.17 (-15.8%) | 8.96 (-14.9%) |
+
+- Not taken: a file beside the model that keeps those ends. It needs 47.2 GB for all of this model's experts; one of 24.7 GB serves 73.7% of a prompt's reads and 51.6% of a reply's, which leaves 11.6 and 7.7% by calculation, about 2 points more than small records give without a second file or code.
+- More reads in flight in a reply, 6 or 9 for 4, change nothing, and neither does one request for each piece in place of three.
+
+Calculated from the files' headers, what direct reads of all of a model's experts fetch beyond their bytes:
+
+| Model | A matrix, MiB | 128 KiB records | 256 KiB | 1 MiB |
+|---|---|---|---|---|
+| DeepSeek-V4.1-Flash MXFP4 | 5.98 | +2.1% | +4.2% | +16.7% |
+| Qwen3.8-Flash-Next Q8_0 | 1.66 | +7.5% | +15.1% | +60.2% |
+| Qwen3.5-122B-A10B Q8_K_XL | 3.19 and 6.00 | +3.0% | +6.1% | +24.2% |
+| gpt-oss-120b MXFP4 | 4.20 | +3.0% | +6.0% | +23.8% |
+| Qwen3.6-35B-A3B Q8_0 | 1.06 | +11.8% | +23.5% | +94.1% |
+
+With blocks of 4 KiB, as ext4, XFS and NTFS have them, the same sum is under 0.1% for DeepSeek-V4.1-Flash and about 0.4% for the smallest matrix.
+How to set the records is in [MoE offload](EXPERT-OFFLOAD.md#experts-read-from-the-disk).

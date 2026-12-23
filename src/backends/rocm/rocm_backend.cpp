@@ -1,6 +1,8 @@
 // The ROCm backend (docs/ROCM.md): the shared GPU core (gpu/backend_core.hpp) over HIP, its calls through the runtime table opened at run time (rocm_runtime.hpp).
 #include "backends/rocm/rocm_backend.hpp"
 
+#include "backends/gpu/copy_ring.hpp"
+
 #include "backends/rocm/rocm_device.hpp"
 #include "backends/rocm/rocm_runtime.hpp"
 
@@ -8,7 +10,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <mutex>
 #include <string>
 
 // The kernel modules, linked in by llmx_embed_modules (cmake/embed_modules.cmake).
@@ -54,7 +55,7 @@ struct HipApi {
     using Function = hipFunction_t;
     using CopyKind = hipMemcpyKind;
     using Device = RocmDevice;
-    static constexpr Error kSuccess = hipSuccess, kNotReady = hipErrorNotReady, kPeerAlreadyEnabled = hipErrorPeerAccessAlreadyEnabled, kOutOfMemory = hipErrorOutOfMemory;
+    static constexpr Error kSuccess = hipSuccess, kFailed = hipErrorLaunchFailure, kNotReady = hipErrorNotReady, kPeerAlreadyEnabled = hipErrorPeerAccessAlreadyEnabled, kOutOfMemory = hipErrorOutOfMemory;
     // The ROCm loader reports a module without a code object for the device as an invalid image.
     static bool no_binary(Error e) { return e == hipErrorNoBinaryForGpu || e == hipErrorInvalidImage; }
     static constexpr CopyKind kToHost = hipMemcpyDeviceToHost, kToDevice = hipMemcpyHostToDevice, kAnyCopy = hipMemcpyDefault;
@@ -77,75 +78,114 @@ struct HipApi {
     static constexpr bool crossing_words = true;
     static constexpr bool batched_events = false;
     static constexpr bool early_stamps = false;
-    // The device's agent by its PCI domain and bus, device and function, the host's first agent, and a copy engine free between them that no other backend of this process holds, the highest such, as HIP takes the lowest for its own copies.
-    // Id 0 where HSA cannot say, SDMA is turned off, or the link lacks 64-bit atomics, without which ROCr counts a signal down from the host and two copies under way on one signal can strand it (docs/ROCM.md, Streams).
-    static CopyEngine copy_engine(const Device& d) {
-        const HsaFn* h = hsa();
-        unsigned domain = 0, bus = 0, dev = 0, fn = 0;
-        const char* sdma = std::getenv("HSA_ENABLE_SDMA");
-        if (!h || (sdma && std::string(sdma) == "0") || std::sscanf(d.pci_bus.c_str(), "%x:%x:%x.%x", &domain, &bus, &dev, &fn) != 4) return {};
-        struct Find {
-            const HsaFn* h;
-            uint32_t domain, bdf;
-            CopyEngine e;
-        } find{h, domain, (bus << 8) | (dev << 3) | fn, {}};
-        (void)h->hsa_iterate_agents([](hsa_agent_t a, void* p) {
-            Find& f = *static_cast<Find*>(p);
-            hsa_device_type_t type{};
-            uint32_t domain = 0, bdf = 0;
-            if (f.h->hsa_agent_get_info(a, HSA_AGENT_INFO_DEVICE, &type) != HSA_STATUS_SUCCESS) return HSA_STATUS_SUCCESS;
-            if (type == HSA_DEVICE_TYPE_CPU && !f.e.host) f.e.host = a.handle;
-            if (type == HSA_DEVICE_TYPE_GPU && f.h->hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &domain) == HSA_STATUS_SUCCESS &&
-                f.h->hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_BDFID, &bdf) == HSA_STATUS_SUCCESS && domain == f.domain && bdf == f.bdf)
-                f.e.device = a.handle;
-            return HSA_STATUS_SUCCESS;
-        }, &find);
-        uint32_t free = 0;
-        if (!find.e.device || !find.e.host || !atomic_link(*h, {find.e.device}, {find.e.host}) || h->hsa_amd_memory_copy_engine_status({find.e.device}, {find.e.host}, &free) != HSA_STATUS_SUCCESS || !free) return {};
-        std::lock_guard<std::mutex> lock(engines_m());
-        uint32_t& held = engines_held()[find.e.device];
-        // Every free engine taken: share the highest, which land() counts as engine_shared.
-        const uint32_t open = free & ~held;
-        find.e.shared = !open;
-        const uint32_t from = open ? open : free;
-        for (uint32_t b = 1u << 31; b; b >>= 1)
-            if (from & b) {
-                find.e.id = b;
-                break;
+    static constexpr bool partial_expert_caches = true;
+    // The agents of the devices HIP sees, by PCI domain and bus, device and function, with the host's first agent and its fine-grained pool, found once.
+    struct Agents {
+        hsa_agent_t host{};
+        hsa_amd_memory_pool_t fine{};
+        std::vector<hsa_agent_t> devices;   // by HIP's index
+        bool all = false;                   // every device has its agent and the pool is there
+    };
+    static const Agents& agents() {
+        static const Agents found = [] {
+            struct Find {
+                const HsaFn* h;
+                Agents a;
+                std::map<std::pair<uint32_t, uint32_t>, hsa_agent_t> at;
+            } f{hsa(), {}, {}};
+            int n = 0;
+            if (!f.h || hip().hipGetDeviceCount(&n) != hipSuccess) return f.a;
+            (void)f.h->hsa_iterate_agents([](hsa_agent_t a, void* p) {
+                Find& f = *static_cast<Find*>(p);
+                hsa_device_type_t type{};
+                uint32_t domain = 0, bdf = 0;
+                if (f.h->hsa_agent_get_info(a, HSA_AGENT_INFO_DEVICE, &type) != HSA_STATUS_SUCCESS) return HSA_STATUS_SUCCESS;
+                if (type == HSA_DEVICE_TYPE_CPU && !f.a.host.handle) f.a.host = a;
+                if (type == HSA_DEVICE_TYPE_GPU && f.h->hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &domain) == HSA_STATUS_SUCCESS &&
+                    f.h->hsa_agent_get_info(a, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_BDFID, &bdf) == HSA_STATUS_SUCCESS)
+                    f.at[{domain, bdf}] = a;
+                return HSA_STATUS_SUCCESS;
+            }, &f);
+            if (f.a.host.handle)
+                (void)f.h->hsa_amd_agent_iterate_memory_pools(f.a.host, [](hsa_amd_memory_pool_t p, void* out) {
+                    Find& f = *static_cast<Find*>(out);
+                    hsa_amd_segment_t segment{};
+                    uint32_t flags = 0;
+                    if (f.h->hsa_amd_memory_pool_get_info(p, HSA_AMD_MEMORY_POOL_INFO_SEGMENT, &segment) != HSA_STATUS_SUCCESS || segment != HSA_AMD_SEGMENT_GLOBAL ||
+                        f.h->hsa_amd_memory_pool_get_info(p, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &flags) != HSA_STATUS_SUCCESS ||
+                        !(flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED) || (flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT))
+                        return HSA_STATUS_SUCCESS;
+                    f.a.fine = p;
+                    return HSA_STATUS_INFO_BREAK;
+                }, &f);
+            f.a.all = n > 0 && f.a.fine.handle;
+            for (int i = 0; i < n; ++i) {
+                char bus[32] = {};
+                unsigned domain = 0, b = 0, dev = 0, fn = 0;
+                const bool named = hip().hipDeviceGetPCIBusId(bus, sizeof(bus), i) == hipSuccess && std::sscanf(bus, "%x:%x:%x.%x", &domain, &b, &dev, &fn) == 4;
+                const auto at = f.at.find({domain, (b << 8) | (dev << 3) | fn});
+                f.a.devices.push_back(named && at != f.at.end() ? at->second : hsa_agent_t{});
+                f.a.all = f.a.all && f.a.devices.back().handle;
             }
-        held |= find.e.id;
-        return find.e;
+            return f.a;
+        }();
+        return found;
     }
-    // Gives back an engine copy_engine took, so the device's next backend may hold it alone.
-    static void engine_release(const CopyEngine& e) {
-        if (!e.id || e.shared) return;
-        std::lock_guard<std::mutex> lock(engines_m());
-        engines_held()[e.device] &= ~e.id;
+    // Locks host memory for every device's kernels and copy engines at the host's own address, past HIP, whose unregister waits for the device's streams.
+    static bool lock_host(void* p, size_t bytes) {
+        const Agents& a = agents();
+        void* at = nullptr;
+        if (!a.all || hsa()->hsa_amd_memory_lock_to_pool(p, bytes, const_cast<hsa_agent_t*>(a.devices.data()), (int)a.devices.size(), a.fine, 0, &at) != HSA_STATUS_SUCCESS) return false;
+        if (at == p) return true;
+        unlock_host(p);
+        return false;
     }
-    static std::mutex& engines_m() {
-        static std::mutex m;
-        return m;
+    static void unlock_host(void* p) { (void)hsa()->hsa_amd_memory_unlock(p); }
+    // A copy engine for one direction between the device and the host, the one the fewest rings of this process hold and `beside` last (CopyEngines::take); `idle_only` keeps to those the runtime calls idle for it.
+    // Id 0 where SDMA is turned off, the device has none, or the link lacks 64-bit atomics, without which two copies under way on one signal can strand it (docs/ROCM.md, Streams).
+    static CopyEngine copy_engine(const Device& d, bool to_host, uint32_t beside, bool idle_only) {
+        const HsaFn* h = hsa();
+        if (!h) return {};
+        const char* sdma = std::getenv("HSA_ENABLE_SDMA");
+        const Agents& a = agents();
+        if (d.index < 0 || (size_t)d.index >= a.devices.size()) return {};
+        CopyEngine e;
+        e.device = a.devices[(size_t)d.index].handle, e.host = a.host.handle, e.to_host = to_host;
+        const hsa_agent_t to{to_host ? e.host : e.device}, from_agent{to_host ? e.device : e.host};
+        uint32_t idle = 0, count = 0;
+        if (!e.device || !e.host) return {};
+        const auto [atomics, mbps] = host_link(*h, {e.device}, {e.host});
+        e.link = mbps;
+        if ((sdma && std::string(sdma) == "0") || !atomics) return e;
+        // The status is of this moment, so an engine busy now, with the load's or another process's copies, is still one to take.
+        if (h->hsa_amd_memory_copy_engine_status(to, from_agent, &idle) != HSA_STATUS_SUCCESS) idle = 0;
+        if (h->hsa_agent_get_info({e.device}, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_NUM_SDMA_ENG, &count) != HSA_STATUS_SUCCESS) count = 0;
+        engines().take(e, idle_only ? idle : idle | ((uint32_t(1) << std::min<uint32_t>(count, 31)) - 1), idle, beside);
+        return e;
     }
-    static std::map<uint64_t, uint32_t>& engines_held() {
-        static std::map<uint64_t, uint32_t> held;
+    static void engine_release(const CopyEngine& e) { engines().release(e); }
+    static CopyEngines& engines() {
+        static CopyEngines held;
         return held;
     }
-    // Whether every hop of the link from the device to the host's first memory pool has 64-bit atomics.
-    static bool atomic_link(const HsaFn& h, hsa_agent_t device, hsa_agent_t host) {
+    // The link from the device to the host's first memory pool: whether every hop has 64-bit atomics, and the slowest hop's MB/s.
+    static std::pair<bool, uint32_t> host_link(const HsaFn& h, hsa_agent_t device, hsa_agent_t host) {
         hsa_amd_memory_pool_t pool{};
         (void)h.hsa_amd_agent_iterate_memory_pools(host, [](hsa_amd_memory_pool_t p, void* out) {
             *static_cast<hsa_amd_memory_pool_t*>(out) = p;
             return HSA_STATUS_INFO_BREAK;
         }, &pool);
         uint32_t hops = 0;
-        if (!pool.handle || h.hsa_amd_agent_memory_pool_get_info(device, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS, &hops) != HSA_STATUS_SUCCESS || !hops || hops > 8) return false;
+        if (!pool.handle || h.hsa_amd_agent_memory_pool_get_info(device, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS, &hops) != HSA_STATUS_SUCCESS || !hops || hops > 8) return {false, 0};
         hsa_amd_memory_pool_link_info_t links[8] = {};
-        if (h.hsa_amd_agent_memory_pool_get_info(device, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_LINK_INFO, links) != HSA_STATUS_SUCCESS) return false;
-        return std::all_of(links, links + hops, [](const hsa_amd_memory_pool_link_info_t& l) { return l.atomic_support_64bit; });
+        if (h.hsa_amd_agent_memory_pool_get_info(device, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_LINK_INFO, links) != HSA_STATUS_SUCCESS) return {false, 0};
+        return {std::all_of(links, links + hops, [](const hsa_amd_memory_pool_link_info_t& l) { return l.atomic_support_64bit; }),
+                std::min_element(links, links + hops, [](const auto& a, const auto& b) { return a.max_bandwidth < b.max_bandwidth; })->max_bandwidth};
     }
-    // Copies `bytes` from memory the device reads to `dst` on the engine, after every copy issued on it before, and takes 1 from `signal` once done.
+    // Copies `bytes` from `src` to `dst`, both as the device sees them, on the engine, after every copy issued on it before, and takes 1 from `signal` once done.
     static Error engine_copy(const CopyEngine& e, void* dst, const void* src, size_t bytes, uint64_t signal) {
-        const hsa_status_t s = hsa()->hsa_amd_memory_async_copy_on_engine(dst, {e.device}, src, {e.host}, bytes, 0, nullptr, {signal}, (hsa_amd_sdma_engine_id_t)e.id, true);
+        const hsa_agent_t to{e.to_host ? e.host : e.device}, from{e.to_host ? e.device : e.host};
+        const hsa_status_t s = hsa()->hsa_amd_memory_async_copy_on_engine(dst, to, src, from, bytes, 0, nullptr, {signal}, (hsa_amd_sdma_engine_id_t)e.id, true);
         return s == HSA_STATUS_SUCCESS ? hipSuccess : s == HSA_STATUS_ERROR_OUT_OF_RESOURCES ? hipErrorOutOfMemory : hipErrorLaunchFailure;
     }
     static Error signal_create(uint64_t* s) {
@@ -153,11 +193,11 @@ struct HipApi {
         if (hsa()->hsa_signal_create(0, 0, nullptr, &g) != HSA_STATUS_SUCCESS) return hipErrorOutOfMemory;
         return *s = g.handle, hipSuccess;
     }
+    // The count's own word, which a kernel stores to.
+    static int64_t* signal_word(uint64_t s) { return const_cast<int64_t*>(&reinterpret_cast<amd_signal_t*>(s)->value); }
     static void signal_destroy(uint64_t s) { (void)hsa()->hsa_signal_destroy({s}); }
     static void signal_set(uint64_t s, int64_t v) { hsa()->hsa_signal_store_relaxed({s}, v); }
     static int64_t signal_value(uint64_t s) { return hsa()->hsa_signal_load_scacquire({s}); }
-    static constexpr bool partial_expert_caches = true;
-    static void signal_take(uint64_t s, int64_t v) { hsa()->hsa_signal_subtract_screlease({s}, v); }
 #endif
     static constexpr bool dot4_everywhere = false;   // gfx906 alone builds the f32 module's 8-bit dot kernels (GPU_DOT4_TAKEN), which the dot module's load marks
     static inline const std::string prefix = "rocm: ";
@@ -188,10 +228,11 @@ struct HipApi {
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind kind, Stream s) { return hip().hipMemcpyAsync(dst, src, bytes, kind, s); }
     static Error zero_async(void* dst, size_t bytes, Stream s) { return hip().hipMemsetAsync(dst, 0, bytes, s); }
     static Error stream_create(Stream* s) { return hip().hipStreamCreateWithFlags(s, hipStreamNonBlocking); }
-    // At the device's greatest priority, which HIP serves from hardware queues apart from those the other streams share (docs/ROCM.md, Streams).
+    // At the device's greatest priority, which HIP serves from hardware queues apart from those the other streams share (docs/ROCM.md, Streams); refused where the device has one priority, since a waiting stream could share the queue.
     static Error stream_create_high(Stream* s) {
         int least = 0, greatest = 0;
-        if (hip().hipDeviceGetStreamPriorityRange(&least, &greatest) != hipSuccess || least == greatest) return stream_create(s);
+        if (const Error e = hip().hipDeviceGetStreamPriorityRange(&least, &greatest); e != hipSuccess) return e;
+        if (least == greatest) return hipErrorNotSupported;
         return hip().hipStreamCreateWithPriority(s, hipStreamNonBlocking, greatest);
     }
     static Error stream_destroy(Stream s) { return hip().hipStreamDestroy(s); }
@@ -293,8 +334,11 @@ void rocm_route_only(Backend& backend, std::string build) { dynamic_cast<RocmBac
 void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<RocmBackend&>(backend).delay_launches(delay); }
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout) { dynamic_cast<RocmBackend&>(backend).barrier_timeout(unsigned(timeout.count())); }
 void rocm_device_shared(Backend& backend, bool shared) { dynamic_cast<RocmBackend&>(backend).device_shared(shared); }
+void rocm_guess_cap(Backend& backend, size_t cap) { dynamic_cast<RocmBackend&>(backend).guess_cap(cap); }
+void rocm_guess_experts(Backend& backend, const ExpertSlots& c, CSlice x, uint64_t pass, size_t nin, size_t rows) { dynamic_cast<RocmBackend&>(backend).guess_experts(c, x, pass, nin, rows); }
 uint64_t rocm_grid_timeout(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).grid_timeout(); }
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values) { dynamic_cast<RocmBackend&>(backend).sole_twin(x, values); }
+void rocm_pull_experts(Backend& backend, const GpuExpertPull& pull) { dynamic_cast<RocmBackend&>(backend).pull_experts(pull); }
 void rocm_wait_word(Backend& backend, Buffer& words, size_t word_off, uint64_t value) { dynamic_cast<RocmBackend&>(backend).wait_word(words, word_off, value); }
 void rocm_wait_landed(Backend& backend, Buffer& words, size_t word_off, uint64_t value) { dynamic_cast<RocmBackend&>(backend).wait_landed(words, word_off, value); }
 uint64_t rocm_landed_fences(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).landed_fences(); }

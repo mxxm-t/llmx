@@ -2,12 +2,16 @@
 #pragma once
 
 namespace gpu_shape {
+// The threads of a llmx_copy_beside block, one wave of 64.
+constexpr unsigned kCopyBesideThreads = 64;
 
-// MXFP4's quad rows (kernels/int16.gpu, mxfp4_quad_rows): kQuadLanes lanes a row, the column's twin staged in shared memory up to kQuadValues values.
-constexpr unsigned kQuadLanes = 4;
+// MXFP4's quad rows (kernels/int16.gpu, mxfp4_quad_rows): kQuadLanes lanes over kQuadRows output rows, the column's twin staged in shared memory up to kQuadValues values.
+constexpr unsigned kQuadLanes = 16, kQuadRows = 2;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
+// The fused step of MXFP4 experts (kernels/int16_moe_step.h, llmx_moe_step_up_mxfp4 and _down_mxfp4): the widest h its gate and up stage, and the picks and feed-forward values its down stages, whose block leaves room for four a compute unit.
+constexpr unsigned kStepMxIn = 5120, kStepMxPicks = 6, kStepMxFf = 2304, kStepMxDownRows = 16;
 // The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.
 constexpr unsigned walk_passes(unsigned wave, unsigned long long nin) {
@@ -65,5 +69,18 @@ constexpr unsigned kSeenSlots = 24;
 #if defined(LLMX_SEEN_COUNT)
 static_assert(kSeenSlots == LLMX_SEEN_COUNT, "kernels/port.h spells out the slots");
 #endif
+
+// The guess of a coming layer's experts (kernels/f32_expert_guess.h): the most rows, streams and experts of a launch, the ids of a record, the experts a wave holds and the bytes of its scratch.
+constexpr unsigned kGuessRows = 8, kGuessStreams = 4, kGuessExperts = 512, kGuessIds = 8, kGuessHeld = 12, kGuessParts = 256;
+// The record's 64-bit words: 8 of the step, then each row's own first experts where it has several (ExpertRecord).
+constexpr unsigned kGuessHead = 8, kGuessRowWords = kGuessIds / 4, kGuessWords = kGuessHead + kGuessRows * kGuessRowWords;
+constexpr unsigned long long kGuessScratch = 4ull * kGuessRows * kGuessExperts + 8 * kGuessRows + 16 + 4 * kGuessRows * kGuessParts * (kGuessStreams + 1);
+// Its blocks of 256 threads: one for each 8 * `wave` columns of 256 / wave * kGuessHeld experts; and its mix parts, which the blocks take in turn, one for each 1024 values of a row's streams.
+constexpr unsigned guess_blocks(unsigned nin, unsigned experts, unsigned wave) { return (nin + 8 * wave - 1) / (8 * wave) * ((experts + 256 / wave * kGuessHeld - 1) / (256 / wave * kGuessHeld)); }
+constexpr unsigned guess_mix_blocks(unsigned nin, unsigned streams) { return (nin * streams + 1023) / 1024; }
+// Beside a launch's rule in its low two bits: llmx_expert_guess_mix ran before it, for a grid that is not resident at once and so cannot wait for its own mix parts.
+constexpr unsigned kGuessRule = 3, kGuessMixed = 4;
+// The record's word that says which step wrote it (backends/expert_tier.hpp, ExpertRecord): 0 from before its other words change until after they have.
+constexpr unsigned kGuessStamp = 0;
 
 }  // namespace gpu_shape

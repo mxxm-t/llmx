@@ -65,6 +65,38 @@ The file is one line of JSON (`version`, `routers`, `layers`, `experts`, `picks`
 A profile named by `--expert-profile` that fails a check stops the load; the model's own `.routes` that fails one is passed over with a line and the model is placed without it.
 A profile never changes a result, only which experts are in device slots from the start; a poor one costs pulls.
 
+## The route head
+
+A route head is a small network per source layer l that forecasts, from what the pass has at layer l, the experts layer l + lead picks, so the expert tier can read them from the disk into host memory and from host memory onto the cards ahead of the step that needs them.
+It is trained outside llmx on captured routes (the route drafter's harness) and given to a run with `--route-head PATH` (docs/CLI.md, Route head); a forecast moves bytes only, so a run's ids are those of the same run without one.
+
+The head of source layer l computes, for each row, the logits of the experts of layer t = l + lead:
+
+    o = direct x + mix gelu(hidden x + bias) + out_bias
+
+- x is the row's router input at layer l, as layer l's router reads it;
+- direct is one matrix for every linear term of x: layer l's own router and, where a head was trained with it, the target layer's router, folded with the head's scales at export, so they cost one product;
+- p = sigmoid(o) is the forecast of one row.
+
+A step of several rows joins them as independent ones (`Backend::column_softplus`): an expert's chance is 1 - exp(-sum of ln(1 + exp(o))), so an expert that many rows may pick is likelier than its best row says.
+A prompt read in several steps at layer l joins the rows of all its steps so far on the device, and each step's forecast takes the place of the one before.
+The chance runs from the head's layer until the pass's own step at layer l + lead is over; it belongs to that pass, so other requests between them do not use it up ([expert_tier](src/backends-expert_tier.md), A route head's chances).
+
+**How sure a joined chance is** (2026-12-22, calculated by the version 2 head over captured router inputs of one test text of 14483 tokens and three training texts of about 7200, experts below the 8204 most picked, 187 a layer):
+
+| rows | experts above 0.99 | of those picked | exactly 1 in F32 | rank correlation with the picks: sum | mean logit | highest row |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 4.9% | 96.0% | 2.4% | 0.331 | 0.298 | 0.329 |
+| 744 | 26.2% | 94.1% | 12.9% | 0.698 | 0.573 | 0.676 |
+| 2048 | 48.5% | 94.5% | 24.9% | 0.795 | 0.648 | 0.753 |
+| 14483 | 83.5% | 96.2% | 63.6% | 0.840 | 0.720 | 0.746 |
+
+A long prompt's chances stand near 1 because it does pick nearly all those experts, and the sum ranks them better than the mean of the logits or the highest row.
+
+The file is a GGUF: `route_head.version` (2), `route_head.routers` (the model's `route_identity`, as a routing profile names it), `route_head.lead`, `.width`, `.experts` and `.hidden`, and per source layer `rh.<l>.hidden` (F16, hidden x width), `rh.<l>.bias` (F32), `rh.<l>.direct` (F16, experts x width), `rh.<l>.mix` (F16, experts x hidden) and `rh.<l>.out_bias` (F32).
+`tools/route_head_export.py` writes it from the trained head's folded arrays and refuses a value that is not finite or past 65504 before writing; the load refuses the same, another model's routers, widths, experts or layers that do not fit, a source or target layer that is not routed, a run without an expert tier and a tensor group (`infer::read_route_head`).
+`Backend::route_head` computes the logits; its base runs the products, the bias and the gelu as their own ops, and a backend may fuse them where it gives the same bits.
+
 ## Expert homes
 
 **What a load does.** With `--expert-cache SIZE` or a routing profile, the layers `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their mixers' devices through expert slots, the device expert cache's (`Placement::expert_slots`), and each layer's slots hold its homes from the load.
@@ -102,18 +134,26 @@ No backend knows of it.
 **The experts the host keeps.** The host holds one tier of the experts read from their files (`backend::ExpertTier`, `backends/expert_tier.hpp`), which `plans_expert_tier` (`model/place.hpp`) plans wherever a partial layer's stacks are read from the file, and `Model::make_tier` makes beside the slots.
 Its room is what the process may still take (`core::host_memory_available`, which reads the cgroup's limit too) less a reserve and a server's `--host-cache-bytes`, read again at most four times a second, by the ring's reader and as each pass is formed, so a shrink of the host's free memory gives frames back;
 the reserve is a twentieth of what the host had free as the model was made, at most 4 GiB (`tier_reserve_for`), or what the lookup tables' stores of hot rows may take at once as they grow (`WeightRows::store_step`), or what the host's other uses take of it and return within two seconds time after time over the last ten to twenty minutes, where one of these is more, and the tier takes memory only while that much more is free, so what passes take and return moves no expert; `--expert-host SIZE` caps it.
-Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::copy_wave`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
-On ROCm on Linux the device reads a pull of an expert the tier holds from its frame at the frame's host address, the frame registered once for every card and held until the device has read it, so nothing is copied into the ring for it; Vulkan, CUDA, a Windows ROCm module and `--kernels generic` copy it through the ring, and `--verbose` counts each pull by path on the `expert cache` line (docs/src/backends-expert_ring.md, `copy_wave`).
+Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::Copy`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
+On ROCm on Linux the device reads a pull of an expert the tier holds from its frame at the frame's host address, the frame registered once for every card and held until the device has read it, so nothing is copied into the ring for it; Vulkan, CUDA, a Windows ROCm module and `--kernels generic` copy it through the ring, and `--verbose` counts each pull by path on the `expert cache` line (docs/src/backends-expert_ring.md, `Copy`).
 Where the card's copy engine can take such a pull, it goes from its frame into the slot beside the card's work, and the device reads in place only what cannot (docs/src/backends-expert_ring.md, `Landing`).
 One need ranks every expert, the rows that picked it: a reply's row counts 1 and a prompt's rows together the root of their number, on a card or not, halving over 4096 tokens, and the routing profile's share of its layer's picks seeds each need ([expert_tier](src/backends-expert_tier.md), One need).
-Where a device reads frames in place (ROCm on Linux), a wave copies the slot of an expert a pull takes off its card back into a registered frame of lower need by DMA on the slot stream, before the pull overwrites it and with no host wait; elsewhere such an expert is let go and read from its file again (docs/src/backends-expert_tier.md, Copy back).
+Where a device reads frames in place (ROCm on Linux), a wave copies the slot of an expert a pull takes off its card back into a registered frame of lower need by the ring to the host (`CopyRing`, by DMA where a copy engine serves it), before the pull overwrites it and with no host wait; elsewhere such an expert is let go and read from its file again (docs/src/backends-expert_tier.md, Copy back).
 On the real trace of DeepSeek-V4.1-Flash over four cards (cache replay, 4280 frames, least-recently-used slots) a prompt weight of 0 serves 50.1% of decode pulls and 26.2% of prompt pulls from the host, against 40.8% and 20.3% at 0.25 and 27.2% and 18.2% at 1 (issue 1661 has the table).
 Where nothing is copied back a card resident ranks by its need like any other, since it would be read from its file when it leaves its card.
 Where the tier's room holds every expert without a home, the load fills them all, and then the homes, the most picked first, while room is left: a prompt's steps push homes out of their slots, and a home the tier holds is copied from memory by the next pull where it would be read from the file. Where it does not, it fills the routing profile's most picked of them over every layer until the room ends, and without a profile none: `home_stacks` names their runs into the tier's frames beside the slots', so the loader's stream reads a stack once, in file order, an expert that goes to a slot and to a frame too, and a first request reads few of them from the file.
 Elsewhere it starts empty and fills as requests run; the `expert tier:` exit line gives the experts it holds, its memory and budget, those the load filled, the pulls it served, kept and read past it, the experts it let go and the frames it gave back, the frames pinned for devices to read in place and those refused, the steps of a device of another kind than the first to pin them and the steps whose registrar did not start, neither of which reads a frame in place, and the memory of its frames that lies in large pages (docs/src/backends-expert_tier.md).
 An `expert tier's room:` line after it gives what the kept rows of lookup tables read from their files take of the same memory, and the most they may.
-Every file read of an expert goes through one read queue ([read_queue](src/format-read_queue.md)), whose threads serve a pass with a reply's rows before a prompt's alone, read around the file cache where the experts are more than the host's memory, and count on one disk link that the `expert links:` exit lines print.
+A read around the file cache asks for whole blocks of the file system, so large ZFS records make each expert cost more than its bytes ([Experts read from the disk](EXPERT-OFFLOAD.md#experts-read-from-the-disk)).
+Every file read of an expert goes through one read queue ([read_queue](src/format-read_queue.md)), whose threads serve a pass with a reply's rows before a prompt's alone and both before the tier's reads ahead, read around the file cache where the experts are more than the host's memory, and count on one disk link that the `expert links:` exit lines print.
 An expert with a home that a later pull pushed out of its slot is ranked like any other.
+Each step also hands the tier the rows entering its router, a prompt's 16 of them spread over it, from which the tier forecasts the next four layers' picks with their own routers and reads the experts neither a card nor a frame holds ahead of their step, beside the pass (`ExpertTier::plan`, [backends-expert_tier](src/backends-expert_tier.md), Forecasts); the `expert forecast:` exit line counts them.
+A forecast is for one pass's step, and one for the next token only for the pass that goes on from it, so requests served together do not take each other's.
+Where the device copies beside its other work and the model gives a figure for it, the first of those experts for the next layer that is in a frame and off the card is also copied to the card early ([backends-expert_stage](src/backends-expert_stage.md)); the `expert guesses:` exit line counts them. ROCm on Linux offers that copy.
+A generated row that is alone in flight can also run its layers once ahead of itself (a second run, `Model::record_again`): over the experts in slots alone, so it never waits for a read, and with a routed layer's weights raised to the sum they would have with every pick there.
+What it computes is only near the row's true values, so nothing of it is kept: the picks of each layer go to the tier as that layer's names for the pass itself, whose own run then writes every place of the history again and gives the bits it gives without one.
+It takes the lookup rows of an Engram layer where they have come and runs that layer without them where not.
+The model starts none where every expert is in memory, for a pass of several rows or beside another one, behind a mark or a kept state, for a tensor group or a model with a drafter, or on a backend without the step (`Backend::runs_again`, ROCm and CUDA have it); the `expert second runs:` exit line counts them, or gives the reason.
 In a direct load, which has every expert in memory already, there is no tier.
 - Why: one owner for the host's experts, sized from the host and not from a fixed share, serves the most pulled of them from memory whatever the model's size; on DeepSeek-V4.1-Flash's trace a simulation of this policy served 70% of decode pulls from 75 GiB, against 32% for the profile's static choice (docs/DEVICE-TUNING.md).
 
@@ -256,7 +296,8 @@ With a pick outside the slots the output goes back to the copy and the step runs
 An expert's bytes are the same wherever they are and the device computes every product, so both ways give the bits of the step with every expert on the device, and the lookup needs no twin of its own beyond that comparison (`expert_look_bits`, docs/TESTS.md).
 
 A step that is given back runs twice, so the lookup is taken only where a step is expected to find all its picks three times in four: `ExpertSlots::cover`, the share of the layer's own profile picks its homes hold (`Placement::home_cover`), or its slots over its experts without homes, to the power of the step's picks, its rows times the picks of a row, is 0.75 or above.
-That is decided from the model, the profile, the placement and the step's rows, never from what a step finds, and a step below the bound keeps the cache's step.
+That is decided from the model, the profile, the placement and the step's rows, never from what a step finds.
+A step of one row below the bound, or without a lookup row, marks its picks and pulls what is missing as the cache's step does, in one round since its picks fit the slots, and then runs the same fused kernels on the slot ids the round leaves (`pull_slots`); a step of several rows keeps the cache's step.
 So does a step of several rows that the expert-grouped kernels take (2048 wide, Qwen4-35B-A3B), whose group table holds experts and not slots, and every prompt pass, which the fused step does not take.
 The `expert cache` lines at exit end with the steps the lookup found in slots and those it gave back.
 The GPU core has the lookup, so a ROCm or a CUDA device takes it; a Vulkan device runs every cached step as before.
@@ -494,6 +535,7 @@ Direct reads of the DeepSeek-V4.1-Flash expert files from the rig's ZFS pool, me
 | direct, 16 MiB | 1 | 1.66-1.71 | 11.0-11.3 |
 
 - The pool gives 2.0 to 2.2 GB/s once 4 MiB or more are in flight, and depth past 16 MiB adds under 10% and only queues: one expert takes 10.9 ms with 4 MiB in flight and 46 ms with 64.
+- A 4 KiB lookup row read beside 32 to 64 MiB of expert reads in flight takes 31 to 80 ms at p99; with about 8 MiB in flight the expert reads lose under 10% of their rate.
 - Buffered reads spend a quarter to half a core per 1 to 1.5 GB/s copying out of the file cache; direct 4 MiB reads with 4 in flight spend 9% of a core for 2.1 GB/s.
 - A shallow reader beside a deep one got 0.08 GB/s, so a pass's reads go first in one queue rather than beside it.
 

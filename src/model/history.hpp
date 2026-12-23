@@ -45,6 +45,7 @@ inline Sequence Model::fork(const Sequence& src, size_t length) {
 inline void Model::reset(Sequence& s) {
     settle(s, "a reset");
     s.deferred_.reset();
+    rest(s);
     drop_mark(s);
     for (auto& kv : s.kv_) kv.reset();
     s.media_.clear();

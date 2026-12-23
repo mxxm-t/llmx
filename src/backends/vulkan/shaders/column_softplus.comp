@@ -1,0 +1,16 @@
+#version 450
+// dst[j] = the sum of log(1 + exp(src[r * width + j])) over `rows` rows, and of dst[j] too with `join`, an invocation a column, striding where the dispatch has fewer.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform P { uint rows; uint width; uint join; } p;
+layout(set = 0, binding = 0) buffer D { float dst[]; };
+layout(set = 0, binding = 1) readonly buffer S { float src[]; };
+void main() {
+    for (uint j = gl_GlobalInvocationID.x; j < p.width; j += gl_NumWorkGroups.x * 256u) {
+        float v = p.join != 0u ? dst[j] : 0.0;
+        for (uint r = 0u; r < p.rows; ++r) {
+            const float x = src[r * p.width + j];
+            v += max(x, 0.0) + log(1.0 + exp(-abs(x)));
+        }
+        dst[j] = v;
+    }
+}

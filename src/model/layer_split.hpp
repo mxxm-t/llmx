@@ -83,6 +83,7 @@ struct Footprint {
     size_t host_state = 0;                     // model-owned host state, counted once rather than per device
     std::vector<char> host_ffn;                // each layer whose feed-forward block runs on the host beside its device (--n-cpu-moe), its rows crossing through the host inside the layer; empty where none does
     size_t context_rows = 0;                   // the model's own context beside a server's passes, which a mark's rerun and a drafter's chain take (Model::reserve_drafting)
+    size_t again_rows = 0;                     // the second run's context, a row where passes may take one (Model::plan_again)
     size_t host_scratch_per_row = 0;           // host lookup indices for each used stage's execution arena
     backend::PassWidths widths;                // the widest shapes a device's passes run, a member's heads on a tensor group; rows and logits are the fit's (pass_widths)
     EncoderMemory encoder;                     // the caller's encoder, charged with the embedding before the KV is sized (PlacementRequest::encoder)
@@ -132,10 +133,10 @@ inline constexpr int kRunLayers = 4;
 // The most layers a stage may run and still keep the pace of a split whose busiest stage runs `balanced`: one layer more, or 5% more where that is more, the fit's measured residual (docs/MULTI-DEVICE.md, Placement and balance).
 inline int pace_cap(int balanced) { return std::max(balanced + 1, (balanced * 105 + 99) / 100); }
 
-// The activation arenas a device makes (Model::ensure): a pass's `rows`, the model's own context's rows and a server's replies' rows, each a buffer as `allocated` gives what it takes there.
+// The activation arenas a device makes (Model::ensure): a pass's `rows`, the model's own context's rows, a second run's and a server's replies' rows, each a buffer as `allocated` gives what it takes there.
 inline size_t arena_bytes(const Footprint& fp, size_t rows, size_t reply_rows, const std::function<size_t(size_t)>& allocated) {
     size_t n = 0;
-    for (size_t r : {rows, fp.context_rows, reply_rows}) {
+    for (size_t r : {rows, fp.context_rows, fp.again_rows, reply_rows}) {
         if (!r) continue;
         // Each of an arena's slots starts on 64 bytes (arena_offsets).
         const size_t b = backend::size_add(backend::size_mul(r, fp.activations_per_row), backend::size_mul(fp.activation_slots, 64));
@@ -302,8 +303,8 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                                std::optional<size_t> host_free = std::nullopt, size_t slots = 1, std::optional<size_t> logit_rows = std::nullopt, size_t reply_rows = 0,
                                size_t rounds = 0, bool alone = true) {
     if (devices.empty()) throw std::runtime_error("split: no devices");
-    // Every arena a device keeps at once: a pass's, the model's own context's and a server's replies' (Model::reserve_passes), each with its activations, lookup rows and host indices.
-    const size_t arena_rows = backend::size_add(backend::size_add(rows, fp.context_rows), reply_rows);
+    // Every arena a device keeps at once: a pass's, the model's own context's, a second run's and a server's replies' (Model::reserve_passes), each with its activations, lookup rows and host indices.
+    const size_t arena_rows = backend::size_add(backend::size_add(rows, fp.context_rows), backend::size_add(fp.again_rows, reply_rows));
     const size_t L = fp.layers.size(), N = devices.size();
     if (!L) throw std::runtime_error("split: a model without layers");
     check_split(N, shares);
@@ -319,7 +320,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     // Beside each arena a device keeps (arena_bytes), each layer's lookup staging and a group member's sum rows are a buffer of their own (Model::ensure).
     auto arenas = [&](size_t d, size_t per_row) {
         size_t n = 0;
-        for (size_t r : {rows, fp.context_rows, reply_rows}) n = backend::size_add(n, taken(d, backend::size_mul(r, per_row)));
+        for (size_t r : {rows, fp.context_rows, fp.again_rows, reply_rows}) n = backend::size_add(n, taken(d, backend::size_mul(r, per_row)));
         return n;
     };
     std::vector<size_t> lookup_device(L, 0), lookup_host(L, 0), lookup_pass(L, 0);
@@ -410,7 +411,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         // A layer split is pipelined, and every stage but the last sends its residual on; a drafter with stages may send from the head too, to stages the program puts apart from it, so its buffers are counted beside them.
         const size_t senders = used.size() < 2 ? 0 : R > 1 ? used.size() * R : used.size() - (fp.drafter_stages.empty() ? 1 : 0);
         h.handoff_row = handoff_buffers(slots, true) * senders * fp.handoff_per_row;
-        h.passes = logit_rows.value_or(rows) * fp.logits_per_row + rows * h.handoff_row;
+        h.passes = logit_rows.value_or(rows) * fp.logits_per_row + (rows + fp.again_rows) * h.handoff_row;
         h.passes = backend::size_add(h.passes, backend::size_mul(used.size(), backend::size_mul(arena_rows, fp.host_scratch_per_row)));
         // A pipelined prompt keeps a pass in flight a stage, a server its slots.
         const size_t in_flight = std::max(slots, used.size() * R);

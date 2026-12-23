@@ -90,7 +90,7 @@ never sees devices, placements, stages or caches beyond what a call hands it.
     that (the vocabulary rows); the architecture sets it after listing the
     role, and [shard](model-shard.md) turns it into each member's spans.
   - The context length bounds every pass and is the cache
-    budget unless the options give one. The tables and the position slots cover `covered_positions`, the context capped at the budget: `table_floats` and `slot_floats` give their sizes at a number of positions, and `cover_positions` narrows the slots once a model knows its pool. The residual is the width of slot
+    budget unless the options give one. The tables and the position slots cover `covered_positions`, the context capped at the budget: `table_floats` gives a table's size at a number of positions, and `cover_positions` narrows the slots once a model knows its pool. The residual is the width of slot
     0, of a handoff row and of a crossing between devices.
   - `plan_model` holds every plan to slot 0 as wide as the residual and to
     role ids below `role_ids`, and the fit to one of its three pass fields

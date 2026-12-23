@@ -141,17 +141,17 @@ inline void VulkanBackend::ring_pull(const ExpertRing& ring, const ExpertSlots& 
                              whole(c.stack[2].dst), bind(c.state)},
              pc, sizeof(pc), u32(ring.half() * chunks), 3);
 }
-// A closing layer's most needed experts move from the slots it gives back into its own, before the lend that empties those (ExpertLend::need, whose words are in the state).
+// A closing layer's most needed experts move from the slots it gives back into its own, before the lend that returns those (ExpertLend::need, whose words are in the state).
 inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& d) {
     // The ring its steps used, since after a fault no expert is worth keeping and raise() must not run between the tier's return and the lend it stands for.
     if (!expert_ring_ || expert_ring_->faulted()) return;
     ExpertRing& ring = *expert_ring_;
-    const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {}), at = c.lend_at();
+    const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {}), base = c.pool_from(), at = base + c.lend_at();
     const ExpertRing::Source src = ExpertRing::closing(c, d);
     ring.close(c, d, [&](bool) {
         const uint64_t seq = ring.next();
-        const uint32_t kc[13] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), u32(ring.half_at(seq)), c.tag};
-        dispatch(K_EXPERT_KEEP, {bind(c.state), bind(CSlice(&ring.exchange_buffer(), 0))}, kc, sizeof(kc), 1, 1, 0, {c.words(), ExpertRing::words(ring.half())});
+        const uint32_t kc[15] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + c.picks_at()), u32(ring.half_at(seq)), c.tag, u32(base), u32(ExpertSlots::layer_words(c.n_expert))};
+        dispatch(K_EXPERT_KEEP, {bind(CSlice(c.state.buffer, c.state.offset - base)), bind(CSlice(&ring.exchange_buffer(), 0))}, kc, sizeof(kc), 1, 1, 0, {base + c.words(), ExpertRing::words(ring.half())});
         ring.request(submit(), seq, src);
         return seq;
     }, [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); });
@@ -163,7 +163,8 @@ inline void VulkanBackend::expert_lend(const ExpertSlots& c, const ExpertLend& d
     const std::vector<uint32_t> words = d.words(c);
     write(*c.state.buffer, (c.state.offset + c.lend_at()) * sizeof(uint32_t), words.data(), words.size() * sizeof(uint32_t));
     if (!d.need.empty()) keep_experts(c, d);
-    const uint32_t pc[4] = {u32(c.n_expert), u32(ExpertSlots::layer_words(c.n_expert)), u32(c.pool_from() + c.owner_at()), u32(c.pool_from() + c.lend_at())};
+    const size_t base = c.pool_from(), at = base + c.lend_at();
+    const uint32_t pc[8] = {u32(c.n_expert), u32(ExpertSlots::layer_words(c.n_expert)), u32(base + c.owner_at()), u32(at), d.stays() ? u32(at + d.need_at()) : 0u, u32(base + c.age_at()), u32(base + c.picks_at()), c.tag};
     dispatch(K_EXPERT_LEND, {bind(CSlice(c.state.buffer, c.state.offset - c.pool_from()))}, pc, sizeof(pc), 1, 1, 0, {c.pool_from() + c.words()});
 }
 
@@ -205,8 +206,9 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids)}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? n_expert : 0});
     const auto wave = [&](bool land) {
         const uint64_t seq = ring.next();
-        const uint32_t wc[12] = {ne, sl, hw, uint32_t(seq), u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, u32(ring.half_at(seq)), c.tag, src.leaves};
-        dispatch(K_EXPERT_WAVE, {state, xchg}, wc, sizeof(wc), 1, 1, 0, {c.words(), xwords});
+        const size_t base = c.pool_from();
+        const uint32_t wc[14] = {ne, sl, hw, uint32_t(seq), u32(base + c.list_at()), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + fl), u32(ring.half_at(seq)), c.tag, src.leaves, u32(base), u32(ExpertSlots::layer_words(n_expert))};
+        dispatch(K_EXPERT_WAVE, {bind(CSlice(c.state.buffer, c.state.offset - base)), xchg}, wc, sizeof(wc), 1, 1, 0, {base + c.words(), xwords});
         ring.request(submit(), seq, src, --waves_left == 0, land);
         return seq;
     };

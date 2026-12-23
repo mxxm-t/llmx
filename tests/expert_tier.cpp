@@ -1,4 +1,4 @@
-// backend::ExpertTier through ExpertRing::copy_wave: a later pull of a kept expert reads no file bytes, a hot expert outranks a newer cold one, and a device that pins frames reads them in place.
+// backend::ExpertTier through ExpertRing::Copy: a later pull of a kept expert reads no file bytes, a hot expert outranks a newer cold one, and a device that pins frames reads them in place.
 // A shrink frees only frames nothing holds, the load's warm frames serve a first pull, and the load warms the routing profile's most picked, the cards' own only with room past every other.
 #include <algorithm>
 #include <atomic>
@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <future>
 #include <fstream>
 #include <future>
 #include <iomanip>
@@ -15,10 +17,12 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <thread>
 #include <typeinfo>
@@ -36,6 +40,8 @@ void* operator new(std::size_t n) {
     if (void* const p = no_memory ? nullptr : std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
+// std::stable_sort takes its buffer by this one and gives it to the delete below, so an address check needs both from malloc.
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return no_memory ? nullptr : std::malloc(n ? n : 1); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
@@ -50,6 +56,15 @@ void require(bool ok, const std::string& what) {
 
 using Ring = backend::ExpertRing;
 // The tier with each layer's table of picks, as its card would keep it (ExpertSlots::picks): a wave a test takes itself has one row more pick each of its experts, a prompt's or a reply's.
+// One wave's copy from its begin to its end, with no other beside it.
+size_t copy_wave(const Ring::Source& s, uint32_t* pairs, size_t n, uint8_t* const ring[3], size_t base, core::JobThreads& pool, Ring::Held& held, Ring::Paths& paths, Ring::Landing* landing = nullptr) {
+    Ring::Links links;
+    Ring::Copy c(s, pairs, n, ring, base, pool, held, links, landing);
+    c.begin();
+    c.rest();
+    return c.end(paths);
+}
+
 struct Tier : backend::ExpertTier {
     using backend::ExpertTier::ExpertTier;
     std::vector<std::vector<uint32_t>> picked;
@@ -58,6 +73,10 @@ struct Tier : backend::ExpertTier {
         picked.emplace_back(n_expert, 0u);
         heard_from(l, picked.back().data());
         return l;
+    }
+    // A reply's step of `layer` picked `experts`, one a row and place.
+    void count(uint32_t layer, std::initializer_list<uint32_t> experts) {
+        for (uint32_t e : experts) picked.at(layer).at(e) += kPick;
     }
     void pick(uint32_t layer, const uint32_t* pairs, size_t n) {
         for (size_t p = 0; p < n; ++p) picked.at(layer).at(pairs[2 * p] & 0xffffu) += kPick;
@@ -135,7 +154,7 @@ struct Reader {
         const Ring::Source s = source(region, one_row, layer, pass, last);
         if (tier) tier->tick(Tier::kPick), tier->pick(layer, w.pairs.data(), w.n());
         uint8_t* const to[3] = {ring[0].data(), ring[1].data(), ring[2].data()};
-        const size_t host = Ring::copy_wave(s, w.pairs.data(), w.n(), to, base, pool, held, paths);
+        const size_t host = copy_wave(s, w.pairs.data(), w.n(), to, base, pool, held, paths);
         pulls += w.n();
         words.clear();
         for (size_t p = 0; p < w.n(); ++p) words.push_back(w.pairs[2 * p + 1]);
@@ -297,6 +316,29 @@ void need_counts_every_pick() {
         t.take(0, other.pairs.data(), 1, u), t.done(u, 1, true);
         t.picked[0][3] += 2 * Tier::kPick;
         require(!pull(t, 0, 4, true) && t.holds(0, 3), "a count read as it stood before took need away");
+    }
+}
+
+// A step both its device and the planner see counts each pick once, by the device's count, whether the plan or the step's wave hears it first.
+void device_alone_counts_picks() {
+    for (const bool planned_first : {true, false}) {
+        Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
+        tier.add_layer(kExperts, 2, kStride, {}, {});
+        std::vector<float> router(kExperts * kExperts, 0.0f);
+        for (size_t e = 0; e < kExperts; ++e) router[e * kExperts + e] = 1;
+        tier.router(0, router, kExperts, {});
+        const auto pass = tier.begin_pass(1, false);
+        std::vector<float> h(kExperts, 0.0f);
+        h[5] = 1;
+        tier.count(0, {5});
+        const auto plan = [&] { tier.plan(0, h.data(), 1, kExperts, 1, 1), tier.settle(); };
+        const Wave w({{0, 5}}, true);
+        Tier::Use u[1];
+        if (planned_first) plan();
+        tier.backend::ExpertTier::take(0, w.pairs.data(), 1, u), tier.done(u, 1, true);
+        if (!planned_first) plan();
+        // What the need holds past the picks heard, in the device's units: none, as one pick is one count.
+        require(tier.needs(0)[5] == 0, "a pick its device counted was counted again by the tier");
     }
 }
 
@@ -535,7 +577,7 @@ void frames_in_step(const Fixture& f) {
     tier.tick(Tier::kPick);
     Wave w{{0, 3}, {1, 6}};
     uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
-    require(Ring::copy_wave(s, Wave(w).pairs.data(), w.n(), to, 0, r.pool, r.held, r.paths) == 0 && tier.holds(0, 3) && tier.holds(0, 6), "a wave did not fill its experts' frames");
+    require(copy_wave(s, Wave(w).pairs.data(), w.n(), to, 0, r.pool, r.held, r.paths) == 0 && tier.holds(0, 3) && tier.holds(0, 6), "a wave did not fill its experts' frames");
     for (const uint32_t e : {3u, 6u}) {
         const uint8_t* const at = tier.holds(0, e);
         for (int i = 0; i < 3; ++i) {
@@ -544,7 +586,7 @@ void frames_in_step(const Fixture& f) {
             require(std::equal(stack, stack + kStride[i], f.bytes.begin() + (std::ptrdiff_t)(f.at(0, i) + kLead[i] + e * kStride[i])), "a frame in step does not hold its expert's bytes");
         }
     }
-    require(Ring::copy_wave(s, Wave(w).pairs.data(), w.n(), to, 0, r.pool, r.held, r.paths) == 2 && r.ring[2][kStride[2] + 5] == f.bytes[f.at(0, 2) + kLead[2] + 6 * kStride[2] + 5], "a frame in step did not serve its expert");
+    require(copy_wave(s, Wave(w).pairs.data(), w.n(), to, 0, r.pool, r.held, r.paths) == 2 && r.ring[2][kStride[2] + 5] == f.bytes[f.at(0, 2) + kLead[2] + 6 * kStride[2] + 5], "a frame in step did not serve its expert");
     // A stack whose stored expert is not whole pages has its experts at several phases, so it takes none and follows the stack before it.
     c.stack[1].stride = kStride[1] + 16;
     const backend::ExpertShape odd = c.shape();
@@ -557,6 +599,12 @@ constexpr size_t kBytes = kStride[0] + kStride[1] + kStride[2];
 void warm_from(const Fixture& f, Tier& t, uint32_t layer, uint32_t e) {
     uint8_t* to = t.warm(layer, e);
     for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i) std::memcpy(to + off, f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i]);
+}
+bool is_expert(const Fixture& f, const uint8_t* p, size_t e) {
+    for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i)
+        for (size_t k = 0; k < kStride[i]; k += 509)
+            if (p[off + k] != f.byte(0, i, e, k)) return false;
+    return true;
 }
 
 // A prompt's pull takes a free frame and pushes no expert out of the tier, a card resident's neither, while a reply's takes the least needed one's.
@@ -599,6 +647,23 @@ void slot_record_follows_cards() {
     for (uint32_t e = 0; e < kExperts; ++e) require(!t.seated(0, e), "an emptied layer's record still names an expert on a card");
 }
 
+// A slot's expert replaced and pulled back, both ways through the record, then moved by a held pass that ends: the slot keeps what its wave put there, so no rollback takes the record back.
+void slot_record_after_rollback() {
+    Tier t(kBytes, kExperts, 0, [] { return std::optional<size_t>(0); }, reads());
+    t.add_layer(kExperts, 2, kStride, {3, 5}, {});
+    Tier::Use u[1];
+    const Wave to_b({{0, 1}}), back_a({{0, 3}}), held({{1, 7}});
+    t.take(0, to_b.pairs.data(), 1, u);
+    t.done(u, 1, true);
+    t.take(0, back_a.pairs.data(), 1, u);
+    t.done(u, 1, true);
+    require(t.seated(0, 3) == 1u && !t.seated(0, 1) && t.seated(0, 5) == 2u, "a slot's expert replaced and pulled back did not leave the record naming it from its return");
+    t.take(0, held.pairs.data(), 1, u, {9});
+    t.done(u, 1, true);
+    t.end_holds(9);
+    require(t.seated(0, 7) == 1u && !t.seated(0, 5) && t.seated(0, 3) == 2u, "a held pass that ended took back the record of the slot its wave moved");
+}
+
 // A cached step reads first where a run of it continues a reply, from the runs of its call in either order (RowRun::reply), never from their extents, and its mark gives need to the entries of its reply rows alone.
 void reply_from_runs() {
     backend::ExpertSlots c;
@@ -624,15 +689,17 @@ void reply_from_runs() {
 // Each link's busy time is the time at least one transfer was on it: a wave's file reads count on the disk link, the tier's and the wave's own, its copies from memory on the card's copy link, and a wave of both is counted as mixed.
 void links_count_busy_time(const Fixture& f) {
     core::LinkClock c;
+    const auto began = std::chrono::steady_clock::now();
     c.enter(), c.enter();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     c.leave();
     require(c.busy_ns() >= 5000000 && c.peak() == 2 && c.uses() == 2, "a link with two transfers at once did not count their time once");
     c.leave();
+    const std::chrono::nanoseconds passed = std::chrono::steady_clock::now() - began;
     const uint64_t busy = c.busy_ns();
     require(c.sum_ns() > busy && c.sum_ns() <= 2 * busy, "a link's summed time is not its transfers' own times added");
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    require(c.busy_ns() == busy && busy < 2 * 5000000 + 50000000, "an idle link counted time");
+    require(c.busy_ns() == busy && busy <= uint64_t(passed.count()), "an idle link counted time");
 
     format::ReadQueue q;
     Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
@@ -777,10 +844,10 @@ void behind_every_pass(const Fixture& f) {
 struct Streamed {
     Tier tier;
     Reader r;
-    Streamed(const Fixture& f, size_t n_layers, size_t frames, const std::vector<uint32_t>& sourced, uint64_t short_by = 0)
+    Streamed(const Fixture& f, size_t n_layers, size_t frames, const std::vector<uint32_t>& sourced, uint64_t short_by = 0, bool ranked = true)
         : tier(kStride[0] + kStride[1] + kStride[2], n_layers * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, reads()), r(f, &tier) {
         std::vector<double> need(kExperts);
-        for (size_t e = 0; e < kExperts; ++e) need[e] = double(e + 1) / 1000;
+        for (size_t e = 0; e < kExperts; ++e) need[e] = ranked ? double(e + 1) / 1000 : 0;
         for (size_t l = 0; l < n_layers; ++l) tier.add_layer(kExperts, 2, kStride, {0, 1}, need);
         const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
         // `short_by`: how far the file ends before the last expert's last stack does.
@@ -936,6 +1003,7 @@ void stream_ends_with_its_pass(const Fixture& f) {
 void pass_ends_without_memory(const Fixture& f) {
     for (int i = 0; i < 20; ++i) {
         Streamed s(f, 3, 20, {0, 1, 2});
+        s.tier.begin_pass(1, true), s.tier.begin_pass(2, true);
         s.tier.expect(1);
         if (i % 2) s.settle();
         s.tier.wave_queued(1), s.tier.wave_queued(2);
@@ -1024,6 +1092,7 @@ void plan_takes_view(const Fixture&) {
                 src.leaves = leaves;
                 const Ring::Plan got = ring.plan(entries, c, src), want = Ring::plan(entries, 384, view, Ring::kHalf, full, leaves);
                 require(got.rounds == want.rounds && got.waves == want.waves && got.held == want.held, "a step's plan did not come from the layer's view");
+                require(ring.one_round(entries, c) == (got.rounds == 1 && !got.held), "the ring answered for one round what a step's plan does not");
             }
     c.view = 0, c.slots = 133, c.full = false;
     const Ring::Plan whole = ring.plan(4096 * 6, c, {}), want = Ring::plan(4096 * 6, 384, 133, Ring::kHalf, false, false);
@@ -1101,11 +1170,30 @@ void close_keeps_needed_experts(const Fixture& f) {
     uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
     uint32_t pair[2] = {1u << 16 | 10, Tier::kInSlot | 4};
     const std::vector<uint8_t> was(r.ring[0].begin(), r.ring[0].end());
-    Ring::copy_wave(s, pair, 1, to, 0, r.pool, r.held, r.paths);
+    copy_wave(s, pair, 1, to, 0, r.pool, r.held, r.paths);
     require(pair[1] == (Tier::kInSlot | 4) && std::equal(was.begin(), was.end(), r.ring[0].begin()) && !r.paths.no_frame && !r.paths.in_frame && t.seated(A, 10), "a pair that names a slot was read from the host");
     r.held.release();
 }
 
+// A held pass's open layer borrows from layers no held pass has still to run before it borrows from one ahead, whose experts the same prompt would read again.
+void open_layer_spares_layers_ahead(const Fixture&) {
+    Tier t(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(3 * frame()); }, reads());
+    std::vector<double> a(kExperts, 0.0), c(kExperts, 0.0);
+    a[0] = 0.5, a[1] = 0.4, c[0] = 0.2, c[1] = 0.1;
+    const uint32_t A = t.add_layer(kExperts, 2, kStride, {0, 1}, a, 0, {0, 1}), B = t.add_layer(kExperts, 1, kStride, {0}, {}, 0, {2}), C = t.add_layer(kExperts, 2, kStride, {0, 1}, c, 0, {3, 4});
+    const auto took = [&](uint64_t pass, uint32_t layer) {
+        const std::vector<Tier::Lend> l = t.lend_to(pass, layer, 1, 1);
+        t.undo_lend(pass, layer);
+        return l.size() == 1 ? std::optional<std::pair<uint32_t, uint32_t>>({l[0].layer, l[0].expert}) : std::nullopt;
+    };
+    using At = std::pair<uint32_t, uint32_t>;
+    require(took(9, B) == At{C, 1}, "with no prompt held an open layer did not borrow the least needed resident");
+    t.expect(1);
+    require(took(1, B) == At{A, 1}, "an open layer borrowed from a layer its own pass has still to run while a layer behind it had a slot to lend");
+    require(took(1, A) == At{C, 1}, "a pass's first layer did not borrow the least needed resident of the layers ahead");
+    t.expect(2);
+    require(took(1, B) == At{C, 1}, "a layer another held pass has still to run counted as behind");
+}
 // An open layer borrows its pool's empty slots first, then other layers' residents by least need above each lender's floor, never an open layer's or another pool's nor a lender's last slot, and gives them back empty at its last holder.
 void open_layer_lends_by_need(const Fixture&) {
     Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
@@ -1268,6 +1356,102 @@ void close_beside_others(const Fixture&) {
         take(t, A, {lent[1] << 16 | 9, 1}, t.serial(A));
         require(t.seated(A, 9) && t.seated(A, 8) && t.counts().left == left, "a pull into a slot the close had emptied let the kept expert go");
         require(t.give_back(1, A).size() == 2 && t.seated(A, 8) && !t.seated(A, 9) && t.list(A) == V{0, 5}, "the restored open did not give its slots back, or lost the kept expert");
+    }
+}
+
+// A pass's own close leaves its layer's experts in the slots it returns (give_back's `stay`): they count as on the card until something takes their slot, and each way a slot changes hands leaves the record right.
+void close_leaves_experts(const Fixture&) {
+    using V = std::vector<uint32_t>;
+    std::vector<double> a(kExperts, 0.0), b(kExperts, 0.0);
+    a[0] = 0.2, a[1] = 0.6, b[2] = 0.3, b[3] = 0.4, b[4] = 0.5;
+    const auto none = [] { return std::optional<size_t>(0); };
+    // Slots 0 and 5 are A's and 1 to 4 B's, of which A borrows 1 and 4 and pulls its experts 7 and 8 there; the tier has no frame, so each expert that leaves is counted.
+    struct Pool {
+        Tier t;
+        uint32_t A = 0, B = 0;
+        void take(uint32_t layer, V pairs, uint64_t serial) {
+            std::vector<Tier::Use> uses(pairs.size() / 2);
+            t.take(layer, pairs.data(), uses.size(), uses.data(), {0, true, false, false, serial});
+            t.done(uses.data(), uses.size(), false);
+        }
+    };
+    const auto opened = [&] {
+        auto p = std::unique_ptr<Pool>(new Pool{Tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, none, reads())});
+        p->A = p->t.add_layer(kExperts, 2, kStride, {0, 1}, a, 0, {0, 5}), p->B = p->t.add_layer(kExperts, 4, kStride, {2, 3, 4, 5}, b, 0, {1, 2, 3, 4});
+        require(p->t.lend_to(1, p->A, 2, 1).size() == 2 && p->t.list(p->A) == V{0, 1, 4, 5}, "the open layer did not borrow slots 1 and 4");
+        p->take(p->A, {1u << 16 | 7, 1, 4u << 16 | 8, 1}, p->t.serial(p->A));
+        return p;
+    };
+    {
+        // A pull of the lender takes one of them, which is offered a frame then and not before.
+        const auto p = opened();
+        Tier& t = p->t;
+        const uint64_t left = t.counts().left, before = t.serial(p->A);
+        require(t.give_back(1, p->A, false, true).size() == 2 && t.serial(p->A) > before && t.list(p->A) == V{0, 5} && t.list(p->B) == V{1, 2, 3, 4}, "the close did not return its slots");
+        require(t.seated(p->A, 7) && t.seated(p->A, 8) && !t.full(p->B) && t.counts().left == left, "an expert that stayed does not count as on the card, or its slot as the lender's own");
+        p->take(p->B, {1u << 16 | 5, 1}, t.serial(p->B));
+        require(!t.seated(p->A, 7) && t.seated(p->A, 8) && t.seated(p->B, 5) && t.counts().left == left + 1, "the lender's pull left the expert whose slot it took on the card, or offered it no frame");
+        // The layer opens again for all but one of the lender's slots, so over the one its own expert stayed in, and an open the device refused puts that expert back.
+        const std::vector<Tier::Lend> again = t.lend_to(2, p->A, 3, 1);
+        require(again.size() == 3 && again[2].slot == 4 && again[2].owner == p->A && again[2].expert == 8 && again[2].layer == p->B && !t.seated(p->A, 8), "a lend of a slot with another layer's expert does not name it");
+        t.undo_lend(2, p->A);
+        require(t.seated(p->A, 8) && t.seated(p->B, 5) && t.list(p->A) == V{0, 5}, "an open taken back lost the expert that had stayed");
+        // The model puts the layer's slots back as the load filled them: no expert of it stays anywhere else.
+        t.reseat(p->A, {0, 1});
+        require(!t.seated(p->A, 8) && t.seated(p->A, 0) && t.seated(p->A, 1), "a layer put back to its homes still finds an expert in another's slot");
+    }
+    {
+        // A pass's rows take the pool's last slots, one with an expert that stayed.
+        const auto p = opened();
+        Tier& t = p->t;
+        t.give_back(1, p->A, false, true);
+        const uint64_t left = t.counts().left;
+        require(t.lend_room(2, p->A, 2, 1).size() == 2 && !t.seated(p->A, 8) && t.seated(p->A, 7), "rows over a slot left the expert that had stayed there on the card");
+        require(t.give_back(2, p->A, true).size() == 2 && !t.seated(p->A, 8), "the rows' slot came back with an expert");
+        p->take(p->B, {4u << 16 | 9, 1}, t.serial(p->B));
+        require(t.seated(p->B, 9) && t.counts().left == left, "a pull into the rows' slot copied an expert back");
+    }
+    {
+        // A wave of the closing layer the reader has not heard fills a slot after its return: the device has the expert there, and so has the record.
+        const auto p = opened();
+        Tier& t = p->t;
+        const uint64_t before = t.serial(p->A);
+        t.give_back(1, p->A, false, true);
+        p->take(p->A, {4u << 16 | 9, 1}, before);
+        require(t.seated(p->A, 9) && !t.seated(p->A, 8) && t.counts().moved_pulls == 0, "a wave heard after the close did not leave its expert on the card");
+    }
+    {
+        // The device never recorded the return, so the layer has its slots again, with what they held.
+        const auto p = opened();
+        Tier& t = p->t;
+        t.restore(1, p->A, t.give_back(1, p->A, false, true));
+        require(t.seated(p->A, 7) && t.seated(p->A, 8) && t.list(p->A) == V{0, 1, 4, 5} && t.full(p->A), "a refused return lost the experts in the slots");
+        require(t.give_back(1, p->A, false, true).size() == 2 && t.seated(p->A, 7) && t.list(p->A) == V{0, 5}, "the restored open did not give its slots back");
+    }
+    {
+        // The close moves expert 8 from slot 4 over expert 0, then an open is refused: the emptied slot does not name 8 again.
+        const auto p = opened();
+        Tier& t = p->t;
+        const uint64_t before = t.serial(p->A);
+        t.give_back(1, p->A, false, true);
+        const std::vector<Tier::Lend> again = t.lend_to(2, p->A, 3, 1);
+        require(again.size() == 3 && again[2].slot == 4, "the layer did not open again over the slot expert 8 left");
+        p->take(p->A, {0u << 16 | 8, Tier::kInSlot | 4}, before);
+        t.undo_lend(2, p->A);
+        require(t.seated(p->A, 8) && !t.seated(p->A, 0), "the kept expert is not on the card");
+        p->take(p->B, {4u << 16 | 9, 1}, t.serial(p->B));
+        require(t.seated(p->A, 8) && t.seated(p->B, 9), "a pull into the slot the kept expert had left took it off the card");
+    }
+    {
+        // The first layer closes while another opens: an empty slot, which has no expert's layer, still goes before a slot with an expert.
+        Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, none, reads());
+        const uint32_t first = t.add_layer(kExperts, 1, kStride, {0}, a, 0, {0}), open = t.add_layer(kExperts, 1, kStride, {1}, a, 0, {1});
+        t.add_layer(kExperts, 2, kStride, {2, 3}, b, 0, {2, 3});
+        t.reseat(t.add_layer(kExperts, 2, kStride, {4, 5}, b, 0, {4, 5}), {4});
+        t.move_queued(first);
+        const std::vector<Tier::Lend> lent = t.lend_to(1, open, 1, 1);
+        t.move_filled(first);
+        require(lent.size() == 1 && lent[0].slot == 5, "an open took a slot with an expert before an empty one while the pool's first layer closed");
     }
 }
 
@@ -1568,13 +1752,17 @@ void fault_forgets_returned_slot(const Fixture&) {
 struct HeldRing {
     const Fixture& f;
     GateBackend dev;
-    Tier tier{kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads()};
+    const Tier* made = nullptr;
+    // Two frames in all: a room that stays while they fill would grow the tier at the ring's next look, a quarter of a second on in a slow run.
+    Tier tier{kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [this] { return std::optional<size_t>(2 * frame() - (made ? made->counts().filled * frame() : 0)); }, reads()};
     format::FileReader file;
     backend::ExpertSlots::RingCounts counts;
     bool held = true;      // whether the passes hold their layers
     uint64_t past = 0;     // added to where the file is read, so a wave past its end fails
+    uint64_t begun = 0;    // the last pass begun
     Ring ring{dev, Ring::kHalf, kStride};
     explicit HeldRing(const Fixture& fx) : f(fx), file(fx.path.u8string()) {
+        made = &tier;
         for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
     }
     // A wave of `pass` at `layer` handed to the reader, of a step that closes the layer or not, as the step's last wave or not.
@@ -1584,6 +1772,7 @@ struct HeldRing {
         s.shape = kStride;
         for (int i = 0; i < 3; ++i) s.file[i] = &file, s.file_at[i] = f.at(0, i) + past;
         s.tier = &tier, s.tier_layer = layer, s.pass = pass, s.held = pass && held, s.close = close, s.one_row = !pass, s.reply = !pass, s.counts = &counts;
+        if (pass > begun) tier.begin_pass(begun = pass, true);
         const uint64_t seq = ring.next();
         uint32_t* const w = x + ring.half_at(seq);
         // The device writes a half again behind the pull that waited for the half's last ticket.
@@ -1649,6 +1838,25 @@ void faulted_ring_takes_no_wave(const Fixture& f) {
     require(h.decode(1), "a ring that started over takes no wave");
 }
 
+// A drain ends the looks for records whose step never came: what is written at their address later is another owner's, so the reader never reads it, nor names their tier.
+void drain_ends_looks(const Fixture& f) {
+    HeldRing h(f);
+    alignas(64) uint64_t line[2][gpu_shape::kGuessWords] = {};
+    h.tier.begin_pass(1, true);
+    h.ring.look({line[0], &h.tier, 0, 1, 1, 1});
+    h.ring.drain();
+    reinterpret_cast<std::atomic<uint64_t>*>(line[0] + gpu_shape::kGuessStamp)->store(1, std::memory_order_release);
+    // A look of a pass that is over ends as unread, behind every look asked for before it.
+    h.tier.begin_pass(2, true);
+    h.tier.end_pass(2);
+    h.ring.look({line[1], &h.tier, 0, 1, 2, 1});
+    while (!h.tier.counts().told_unread) std::this_thread::yield();
+    const auto c = h.tier.counts();
+    require(c.told_lines + c.told_wrong == 0 && c.told_unread == 1, "a look outlived the ring's drain");
+    h.tier.end_pass(1);
+    h.ring.drain();
+}
+
 // Two held passes at one layer: the first rolls back before its last step, and the second keeps the layer's frames until its own last step's last wave closes it.
 void rolled_back_pass_leaves_other_hold(const Fixture& f) {
     HeldRing h(f);
@@ -1670,6 +1878,7 @@ void ended_pass_by_its_own_waves(const Fixture& f) {
     Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads());
     for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
     Reader r(f, &tier);
+    tier.begin_pass(1, true), tier.begin_pass(2, true);
     tier.wave_queued(1);
     tier.wave_queued(1);
     tier.wave_queued(2);
@@ -1772,7 +1981,7 @@ struct Pins {
     std::atomic<const std::atomic<bool>*> hold{nullptr};   // a registration waits up to 5 s for it, so the pulls of its wave are copied first
     std::atomic<bool> refuse{false}, raise{false};
 };
-struct PinDevice final : backend::CpuBackend {
+struct PinDevice : backend::CpuBackend {
     Pins pins;
     std::atomic<bool> behind{false};  // its submissions have not run yet, so a wait for one goes on
     void wait(backend::Ticket) noexcept override {
@@ -1840,12 +2049,6 @@ Tier::Counts answered(const Tier& tier, uint64_t n) {
 void copy_in(const Fixture& f, uint8_t* to, size_t e) {
     for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i) std::memcpy(to + off, f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i]);
 }
-bool is_expert(const Fixture& f, const uint8_t* p, size_t e) {
-    for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i)
-        for (size_t k = 0; k < kStride[i]; k += 509)
-            if (p[off + k] != f.byte(0, i, e, k)) return false;
-    return true;
-}
 
 // A device whose slots are host memory, which copies a slot back at the offsets it is given.
 struct SlotDevice final : backend::CpuBackend {
@@ -1853,7 +2056,7 @@ struct SlotDevice final : backend::CpuBackend {
     std::shared_ptr<void> pin_frame(void* memory, size_t) override {
         return std::shared_ptr<void>(memory, [](void*) {});
     }
-    bool queue_expert_slots(const backend::ExpertSlots&, const uint32_t* from, uint8_t* const* dst, const backend::ExpertShape* const* shapes, size_t n) override {
+    bool queue_expert_slots(const backend::ExpertSlots&, const uint32_t* from, uint8_t* const* dst, const backend::ExpertShape* const* shapes, size_t n, backend::Ticket) override {
         for (size_t p = 0; p < n; ++p)
             for (int i = 0; i < 3; ++i) std::memcpy(dst[p] + shapes[p]->at[i], slots[i].data() + from[p] * kStride[i], kStride[i]);
         return true;
@@ -1894,7 +2097,7 @@ void moved_slot_keeps_its_expert(const Fixture& f) {
         Ring::Source s = r.source(region, true, layer);
         s.shape = region ? shifted : plain, s.back = &dev, s.slots = &none, s.serial = serial;
         uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
-        Ring::copy_wave(s, Wave({{slot, e}}, false).pairs.data(), 1, to, 0, r.pool, r.held, r.paths);
+        copy_wave(s, Wave({{slot, e}}, false).pairs.data(), 1, to, 0, r.pool, r.held, r.paths);
         put(slot, region, e);
         r.held.release();
     };
@@ -1955,7 +2158,7 @@ void close_copies_needed_experts(const Fixture& f) {
         s.shape = backend::ExpertShape(kStride), s.back = &dev, s.slots = &none, s.serial = serial, s.moves = moves;
         uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
         const std::vector<uint32_t> asked = pairs;
-        Ring::copy_wave(s, pairs.data(), pairs.size() / 2, to, 0, r.pool, r.held, r.paths);
+        copy_wave(s, pairs.data(), pairs.size() / 2, to, 0, r.pool, r.held, r.paths);
         for (size_t p = 0; p < asked.size(); p += 2) put(asked[p] >> 16, 0, asked[p] & 0xffffu);
         r.held.release();
     };
@@ -2081,6 +2284,70 @@ struct BackTier {
     }
 };
 
+// A device whose copy engine fills the frames of a wave's leavers: a copy that fails after it was taken leaves the frame's old bytes and says so to copies_failed alone, as the pull's ticket behind it comes all the same.
+struct BackDevice final : backend::CpuBackend {
+    std::vector<uint8_t> slot;  // what the slot copied back holds, an expert's stacks at their frame offsets
+    bool fails = false;
+    std::atomic<bool> failed{false};
+    std::shared_ptr<void> pin_frame(void* memory, size_t) override { return std::shared_ptr<void>(memory, [](void*) {}); }
+    bool queue_expert_slots(const backend::ExpertSlots&, const uint32_t*, uint8_t* const* dst, const backend::ExpertShape* const*, size_t n, backend::Ticket) override {
+        for (size_t p = 0; p < n && !fails; ++p) std::memcpy(dst[p], slot.data(), slot.size());
+        return true;
+    }
+    bool ticket_expert_slots(const backend::Buffer& words, size_t at, uint64_t value) override {
+        failed = fails;
+        reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words.host_ptr()) + at)->store(value, std::memory_order_release);
+        return true;
+    }
+    void wait_expert_slots() override {
+        if (failed) throw std::runtime_error("a copy back failed");
+    }
+    bool copies_failed() override { return failed; }
+};
+
+// A copy back that fails after its wave took it: the ring asks before it lets the half's frames go, at the half's next wave and at a drain, so no pull is served the frame, while one that landed keeps its expert.
+void late_failed_copy_back(const Fixture& f) {
+    for (const bool fails : {false, true})
+        for (const bool drained_only : {false, true}) {
+            const std::string at = std::string(fails ? "a failed copy back" : "a copy back that landed") + (drained_only ? ", drained" : ", at its half's next wave");
+            BackDevice dev;
+            dev.slot.resize(frame()), dev.fails = fails;
+            copy_in(f, dev.slot.data(), 0);
+            // One registered frame, holding 7, needed less than 0, which slot 0 gives up for 9.
+            std::vector<double> need(kExperts, 0.0);
+            need[0] = 3, need[7] = 2;
+            Tier t(kBytes, kExperts, 0, [] { return std::optional<size_t>(frame()); }, reads());
+            t.add_layer(kExperts, 2, kStride, {0, 1}, need);
+            warm_from(f, t, 0, 7);
+            require(place(t, dev) && answered(t, 1).pinned == 1, "the frame the load filled was not registered");
+            const uint8_t* const of7 = t.holds(0, 7);
+            format::FileReader file(f.path.u8string());
+            Ring ring(dev, Ring::kHalf, kStride);
+            const backend::ExpertSlots slots;
+            Ring::Source s{};
+            s.shape = kStride;
+            for (int i = 0; i < 3; ++i) s.file[i] = &file, s.file_at[i] = f.at(0, i);
+            s.tier = &t, s.back = &dev, s.slots = &slots, s.place = true;
+            uint32_t* const x = (uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr());
+            const auto wave = [&](uint64_t seq, uint32_t pulls) {
+                uint32_t* const w = x + ring.half_at(seq);
+                w[Ring::kPulls] = pulls, w[Ring::kPairs] = 0u << 16 | 9u, w[Ring::kPairs + 1] = 1;
+                reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+                ring.request(dev.submit(), seq, s);
+            };
+            const uint64_t first = ring.next();
+            wave(first, 1);
+            const auto* const ticket = reinterpret_cast<const std::atomic<uint64_t>*>(x + ring.half_at(first));
+            for (int i = 0; i < 10000 && !ticket->load(std::memory_order_acquire); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            require(ticket->load() == first && t.counts().left == 1 && !t.holds(0, 0) && !t.holds(0, 7), at + ": the wave did not queue its leaver, or its frame served an expert under the copy");
+            if (!drained_only) ring.next(), wave(ring.next(), 0);
+            ring.drain();
+            const Tier::Counts c = t.counts();
+            if (fails) require(!t.holds(0, 0) && c.kept == 0 && c.stranded == 1, at + ": its expert counts as good in host memory");
+            else require(t.holds(0, 0) == of7 && is_expert(f, of7, 0) && c.kept == 1 && c.stranded == 0 && c.back_syncs == uint64_t(drained_only), at + ": its expert was not kept, or the host waited for it");
+        }
+}
+
 // Where a wave copies slots back the tier keeps one copy of an expert: a pull takes no other expert's frame, and a leaver takes that of an expert also on a card, the surest to stay there, before any one copy.
 void one_copy(const Fixture& f) {
     {
@@ -2190,14 +2457,14 @@ void prompt_leaves_layers_ahead(const Fixture& f) {
     need[8] = 2, need[9] = 3;
     // One pass alone: its leavers in a layer's first wave leave the layer's own frames to its next wave.
     BackTier own(f, 2, {0, 1}, need, {{0, 8}, {0, 9}});
-    own.t.wave_queued(1);
+    own.t.begin_pass(1, true), own.t.wave_queued(1);
     own.wave(0, Wave({{0, 4}, {1, 5}}, false), 1);
     own.wave(0, Wave({{0, 8}, {1, 9}}, false), 1);
     require(own.t.counts().hits == 2 && own.t.counts().passed == 2, "a prompt's leavers took the frames of experts its next wave of the layer pulled");
 
     // An expert the pass has on the card needs no frame of its own, so its layer's leavers take that one alone.
     BackTier spent(f, 2, {0, 1}, need, {{0, 8}, {0, 9}});
-    spent.t.wave_queued(1);
+    spent.t.begin_pass(1, true), spent.t.wave_queued(1);
     spent.wave(0, Wave({{0, 8}}, false), 1);
     require(!spent.u[0].back && spent.t.counts().ruled == 1, "a prompt's leaver took the frame its own wave reads");
     spent.wave(0, Wave({{1, 4}}, false), 1);
@@ -2205,7 +2472,7 @@ void prompt_leaves_layers_ahead(const Fixture& f) {
 
     BackTier b(f, 2, {0, 1}, need, {{0, 9}, {1, 8}}, 3);
     // Pass 1 is at layer 2, 2 at layer 1, and 3 has a wave no reader has taken.
-    for (const uint64_t pass : {1, 2, 3}) b.t.wave_queued(pass);
+    for (const uint64_t pass : {1, 2, 3}) b.t.begin_pass(pass, true), b.t.wave_queued(pass);
     b.t.wave_filled(1, 2), b.t.wave_filled(2, 1);
     require(b.t.counts().flights == 3, "a prompt pass between two waves was forgotten");
     b.wave(2, Wave({{0, 4}}, false), 1);
@@ -2393,7 +2660,7 @@ void device_reads_frames_in_place(const Fixture& f) {
     bool threw = false;
     tier.tick(Tier::kPick);
     try {
-        Ring::copy_wave(s, w.pairs.data(), w.n(), to, 0, r.pool, held, paths);
+        copy_wave(s, w.pairs.data(), w.n(), to, 0, r.pool, held, paths);
     } catch (const std::exception&) {
         threw = true;
     }
@@ -2415,7 +2682,7 @@ void device_reads_frames_in_place(const Fixture& f) {
 }
 
 // A registration's drop may wait on the devices' streams, which may wait on the reader's next ticket.
-// The reader neither drops nor makes a registration: a shrink leaves the drop to a giver and a new frame's registration to the thread beside it, so the reader's next take runs, also after the tier's first registration threw.
+// The reader neither drops nor makes a registration: a shrink leaves the drop and a new frame's registration to the thread beside it, so the reader's next take runs, also after the tier's first registration threw.
 void drop_waits_beside_the_reader(const Fixture& f) {
     PinDevice dev;
     std::optional<size_t> room = (100 + 8) * frame();
@@ -2457,41 +2724,6 @@ void drop_waits_beside_the_reader(const Fixture& f) {
     const Tier::Counts c = drained(tier);
     require(c.held == 0 && c.pinned == 3 && dev.pins.made == 3 && dev.pins.dropped == 3 && dev.pins.whole, "a frame let go while its registration was queued was registered, or a registration outlived its memory");
     dev.pins.hold = nullptr;
-}
-
-// A drop that waits long holds up neither the drops of later shrinks nor a registration, and its own frame stays out of use until it ends.
-void slow_drop_holds_no_other(const Fixture& f) {
-    PinDevice dev;
-    std::optional<size_t> room = (100 + 8) * frame();
-    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 100 * frame(), [&] { return room; }, reads());
-    tier.add_layer(kExperts, 64, kStride, {}, {});
-    Reader r(f, &tier);
-    r.back = &dev, r.base = 4;
-    const auto shrink = [&] {
-        r.held.release();
-        room = 0;
-        tier.refresh(true);
-        room = (100 + 8) * frame();
-        tier.refresh(true);
-    };
-    r.copy(Wave{{0, 3}}, 0);
-    require(asked(tier).pinned == 1, "a frame asked for was not registered");
-    const uint8_t* const slow = tier.holds(0, 3);
-    std::atomic<bool> end{false};
-    dev.pins.until = &end;
-    shrink();
-    for (int i = 0; i < 5000 && !dev.pins.waiting; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    dev.pins.until = nullptr;
-    r.copy(Wave{{1, 5}, {2, 7}}, 0);
-    for (int i = 0; i < 2000 && tier.counts().pinned < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    require(tier.counts().pinned == 3 && dev.pins.waiting == 1, "a registration waited for another frame's slow drop");
-    require(tier.holds(0, 5) != slow && tier.holds(0, 7) != slow, "a frame whose drop waits was used again");
-    shrink();
-    for (int i = 0; i < 2000 && tier.counts().leaving > 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    const Tier::Counts c = tier.counts();
-    require(c.leaving == 1 && c.held == 1 && dev.pins.dropped == 2 && dev.pins.waiting == 1, "a later shrink's drops waited for an earlier slow one");
-    end = true;
-    require(drained(tier).held == 0 && dev.pins.dropped == 3 && dev.pins.whole && !dev.pins.late, "a slow drop did not end, or a frame's memory went before its registration");
 }
 
 // The registrar's device outlives every registration made through it: the tier drops them as it goes, before its memory, as the runtime declares its tier after its devices.
@@ -2565,7 +2797,7 @@ void ring_holds_frames_a_half(const Fixture& f) {
         for (int pass = 0; pass < 2; ++pass) {
             Wave w(pulls);
             tier.tick(Tier::kPick);
-            Ring::copy_wave(s, w.pairs.data(), w.n(), to, 0, pool, ahead, paths);
+            copy_wave(s, w.pairs.data(), w.n(), to, 0, pool, ahead, paths);
             asked(tier);
         }
         require(paths.in_frame >= pulls.size() && paths.in_frame + paths.late == 2 * pulls.size(), "a wave's frames were not registered ahead of it");
@@ -2599,6 +2831,1709 @@ void ring_holds_frames_a_half(const Fixture& f) {
 }
 
 }  // namespace
+
+// A forecast from a step's router input reads the next layer's named experts into frames beside the pass, leaving one a card holds, and the pull that then picks one reads no file bytes; a second source's experts join.
+void forecast_reads_ahead(const Fixture& f) {
+    struct Names final : backend::ExpertPredictor {
+        void forecast(uint32_t, uint32_t to, const float*, size_t, size_t, size_t, float* p, size_t) override {
+            if (to == 1) p[12] = 1.0f;
+        }
+    };
+    format::ReadQueue q;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(8 * frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {5}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    require(tier.wants_router(1), "a layer without a router did not ask for one");
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[3 * 4 + 0] = 1.0f, router[5 * 4 + 1] = 1.0f, router[7 * 4 + 2] = 0.5f, router[9 * 4 + 3] = 0.25f;
+    tier.router(1, router, 4, {});
+    const float h[4] = {4, 3, 2, 1};
+    const auto follow = tier.begin_pass(1, false);
+    // Before any forecast is measured router-ahead's experts are named at a half; each step of the layer whose router picks them raises the measured share until all are read.
+    tier.plan(0, h, 1, 4, 4, 1);
+    tier.settle();
+    require(tier.counts().ahead_reads >= 1 && tier.counts().picked[0] == 0, "an unmeasured forecast read nothing ahead");
+    for (int i = 0; i < 8; ++i) tier.plan(0, h, 1, 4, 4, 1), tier.plan(1, h, 1, 4, 4, 1);
+    tier.settle();
+    Tier::Counts c = tier.counts();
+    require(c.picked[0] > 0.5f && c.forecasts == 17 && c.told >= 4 && c.ahead_reads == 3, "router-ahead did not name the router's first experts or read those off the cards");
+    require(tier.holds(1, 3) && tier.holds(1, 7) && tier.holds(1, 9) && !tier.holds(1, 5) && !tier.holds(0, 3), "the reads ahead are not the forecast's experts of the next layer");
+    require(r.copy(Wave{{1, 3}}, 1, true, 1) == 1 && r.holds(0, 3, 0), "a pull of an expert read ahead read the file again");
+    c = tier.counts();
+    require(c.ahead_used == 1 && c.misses == 1 && c.foretold == 1 && c.fills == 0, "the pull of a forecast expert was not counted as one");
+    tier.predictor(std::make_unique<Names>());
+    tier.plan(0, h, 1, 4, 4, 1);
+    tier.settle();
+    require(tier.holds(1, 12) && tier.counts().ahead_reads == 4, "a second forecast source's expert was not read ahead");
+    // The pass's own call: the planner thread waits for the rows and plans, and the pass returns at once.
+    bool waited = false;
+    tier.ahead([&] { waited = true; }, 1, 0, h, 1, 4, 4);
+    tier.settle();
+    require(waited && tier.counts().forecasts == 19, "the planner did not wait for a step's rows and forecast from them");
+}
+
+// A long step is forecast from kAheadRows of its rows, spread from its first to its last: an expert more of them name is the surer, no share is measured and no next token forecast, and frames of the layers ahead stay.
+void some_rows_forecast_a_step(const Fixture& f) {
+    require(Tier::spread(3) == std::vector<uint32_t>({0, 1, 2}) && Tier::spread(Tier::kAheadRows).back() == Tier::kAheadRows - 1, "a short step was not read whole");
+    const std::vector<uint32_t> at = Tier::spread(744);
+    require(at.size() == Tier::kAheadRows && at.front() == 0 && at.back() == 743 && std::adjacent_find(at.begin(), at.end(), [](uint32_t a, uint32_t b) { return b < a + 49 || b > a + 50; }) == at.end(), "a long step's rows were not spread evenly");
+    // With one frame to spare only the expert most of the rows name is read.
+    for (const size_t spare : {size_t(2), size_t(1)}) {
+        format::ReadQueue q;
+        Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [spare] { return std::optional<size_t>((2 + spare) * frame()); }, q);
+        for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+        Reader r(f, &tier);
+        const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+        const uint64_t from[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+        tier.source(1, file, from), tier.source(2, file, from);
+        std::vector<float> router(kExperts * 2, 0.0f);
+        router[5 * 2] = 1.0f, router[3 * 2 + 1] = 1.0f;
+        tier.router(0, router, 2, {}), tier.router(1, router, 2, {});
+        warm_from(f, tier, 2, 7), warm_from(f, tier, 2, 8);
+        const auto pass = tier.begin_pass(1, true);
+        // Three of the rows read name expert 5 and one names 3.
+        const float h[8] = {0, 1, 1, 0, 1, 0, 1, 0};
+        tier.plan(0, h, 4, 2, 1, 1, 400);
+        tier.settle();
+        Tier::Counts c = tier.counts();
+        require(tier.holds(1, 5) && !tier.holds(1, 3) == (spare == 1) && c.ahead_reads == spare && c.ahead_full == 2 - spare && tier.holds(2, 7) && tier.holds(2, 8), "a long step's named experts were not read ahead, or took the frames of a layer the pass comes to");
+        require(c.told == 2, "a long step's rows forecast a next token");
+        tier.plan(1, h, 4, 2, 1, 1, 400);
+        tier.settle();
+        require(tier.counts().picked[0] == 0 && tier.holds(1, 5), "some of a step's rows measured a share, or dropped a read its other rows may pull");
+    }
+}
+
+// The share of a long step's names is learned by how many of the rows read name an expert, from the picks the layer's device counts once the pass is past the layer; a held pass's next step adds its names to the last one's.
+void rows_naming_an_expert_weigh(const Fixture& f) {
+    const float h[8] = {0, 1, 1, 0, 1, 0, 1, 0}, first[8] = {1, 0, 1, 0, 1, 0, 1, 0}, second[8] = {0, 1, 0, 1, 0, 1, 0, 1};
+    std::vector<float> router(kExperts * 2, 0.0f);
+    router[5 * 2] = 1.0f, router[3 * 2 + 1] = 1.0f;
+    std::vector<uint32_t> picks(kExperts, 0);
+    const auto run = [&](size_t frames, auto&& body) {
+        format::ReadQueue q;
+        Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q);
+        for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+        Reader r(f, &tier);
+        const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+        const uint64_t from[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+        tier.source(1, file, from);
+        tier.router(0, router, 2, {}), tier.router(1, router, 2, {});
+        tier.heard_from(1, picks.data());
+        body(tier);
+    };
+    // Three rows name expert 5, which every step picks, and one names 3, which none does.
+    run(3, [&](Tier& tier) {
+        for (uint64_t pass = 1; pass <= 60; ++pass) {
+            const auto held = tier.begin_pass(pass, true);
+            tier.plan(0, h, 4, 2, 1, pass, 400);
+            tier.settle();
+            picks[5] += 7;
+            tier.come(pass, 1), tier.come(pass, 2);
+        }
+        const Tier::Counts c = tier.counts();
+        require(c.by_rows[2].named > 50 && c.by_rows[2].picked > 0.99 * c.by_rows[2].named && c.by_rows[0].named > 50 && c.by_rows[0].picked == 0, "the names of a long step were not measured by how many of its rows named them");
+        require(std::abs(c.some_picked[0] - 0.5f) < 0.05f && c.picked[0] == 0, "a long step's names joined the share of whole steps, or not their own");
+    });
+    run(1, [&](Tier& tier) {
+        const auto held = tier.begin_pass(1, true);
+        tier.plan(0, first, 4, 2, 1, 1, 400, true);
+        tier.settle();
+        tier.plan(0, second, 4, 2, 1, 1, 400);
+        tier.settle();
+        require(tier.holds(1, 5) && !tier.holds(1, 3) && tier.counts().ahead_full == 1, "a pass's second step at a layer ended the names of its first");
+    });
+    // The first of two steps at the next layer, and a last step of few rows, leave the reads the other steps named; the last step at the nearer layer ends those that none there named again.
+    for (const size_t rows : {size_t(4), size_t(1)})
+        for (int steps = 1; steps <= 4; ++steps) {
+            format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 3);
+            Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+            for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+            Reader r(f, &tier);
+            const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+            const uint64_t from[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+            tier.source(2, file, from);
+            tier.router(0, router, 2, {}), tier.router(1, router, 2, {}), tier.router(2, router, 2, {});
+            // The queue's three read-ahead threads are each held in a read's end, so what a step names stays queued until all have planned.
+            std::promise<void> go;
+            std::vector<uint8_t> one(3 * 64);
+            const std::shared_future<void> gone = go.get_future().share();
+            std::vector<format::ReadQueue::Id> held_reads;
+            for (size_t i = 0; i < 3; ++i) held_reads.push_back(q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); }));
+            const auto held = tier.begin_pass(1, true);
+            tier.plan(0, first, 4, 2, 1, 1, 400, true);
+            if (steps > 1) tier.plan(0, second, rows, 2, 1, 1, rows == 4 ? 400 : 0);
+            if (steps > 2) tier.plan(1, first, 4, 2, 1, 1, 400, true);
+            if (steps > 3) tier.plan(1, first, 4, 2, 1, 1, 400);
+            go.set_value();
+            for (const format::ReadQueue::Id id : held_reads) q.wait(id);
+            tier.settle();
+            require(tier.holds(2, 5) && (tier.holds(2, 3) != nullptr) == (steps == 2 || steps == 3), "after " + std::to_string(steps) + " steps of a held pass, its last one at a layer of " + std::to_string(rows) + " rows, the reads its steps named were not the ones there");
+        }
+}
+
+// A read ahead answers to its probability alone: names that no pull used do not hold back the next likely one, and a router's own share falls until its names are refused.
+void reads_ahead_by_probability(const Fixture& f) {
+    struct Next final : backend::ExpertPredictor {
+        uint32_t e = 0;
+        void forecast(uint32_t, uint32_t to, const float*, size_t, size_t, size_t, float* p, size_t) override {
+            if (to == 1 && e < kExperts) p[e] = 1.0f;
+        }
+    };
+    format::ReadQueue q;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(16 * frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    auto next = std::make_unique<Next>();
+    Next* const names = next.get();
+    tier.predictor(std::move(next));
+    const float h[4] = {4, 3, 2, 1};
+    tier.begin_pass(1, false);
+    for (uint32_t e = 0; e < 10; ++e) {
+        names->e = e;
+        tier.tick(2 * Tier::kPick);
+        tier.plan(0, h, 1, 4, 1, 1);
+        tier.settle();
+    }
+    require(tier.counts().ahead_reads == 10 && tier.holds(1, 9), "a certain name was not read ahead for the use of those before it");
+    // Layer 0's rows name expert 11 of layer 1 by its router, whose own rows pick expert 10, so the share measured for the router's names falls.
+    names->e = kExperts;
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[11 * 4 + 0] = 1.0f, router[10 * 4 + 3] = 1.0f;
+    tier.router(1, router, 4, {});
+    const float own[4] = {1, 2, 3, 4};
+    for (int i = 0; i < 40; ++i) tier.tick(2 * Tier::kPick), tier.plan(0, h, 1, 4, 1, 1), tier.plan(1, own, 1, 4, 1, 1), tier.settle();
+    const Tier::Counts before = tier.counts();
+    require(before.picked[0] < 0.1f, "the share of names that no step picks did not fall");
+    // With a pull in every piece's time such a share saves nothing.
+    q.expect_pulls(1.0);
+    tier.tick(2 * Tier::kPick), tier.plan(0, h, 1, 4, 1, 1), tier.settle();
+    require(tier.counts().ahead_reads == before.ahead_reads, "a name of a source whose names are not picked was read ahead");
+}
+
+// Of two layers named one layer ahead one picks its names always and the other, named three times as often, never: each layer's chance is its own, so the first's names are read where only a chance above a half saves time.
+void chance_follows_layer(const Fixture& f) {
+    format::ReadQueue q;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(8 * frame()); }, q);
+    for (int l = 0; l < 4; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at), tier.source(3, file, at);
+    std::vector<float> wrong(kExperts * 4, 0.0f), right(kExperts * 4, 0.0f);
+    wrong[11 * 4 + 0] = 1.0f, wrong[10 * 4 + 3] = 1.0f, wrong[5 * 4 + 2] = 1.0f;
+    right[11 * 4 + 0] = 1.0f, right[5 * 4 + 2] = 1.0f;
+    tier.router(1, wrong, 4, {}), tier.router(3, right, 4, {});
+    const float h[4] = {8, 0, 0, 0}, own[4] = {0, 0, 0, 8}, later[4] = {0, 0, 8, 0};
+    const auto follow = tier.begin_pass(1, false);
+    for (int i = 0; i < 40; ++i) {
+        tier.tick(4 * Tier::kPick);
+        for (int j = 0; j < 3; ++j) tier.plan(0, h, 1, 4, 1, 1), tier.plan(1, own, 1, 4, 1, 1);
+        tier.plan(2, h, 1, 4, 1, 1), tier.plan(3, h, 1, 4, 1, 1), tier.settle();
+    }
+    // With a pull in every piece's time a read has to be likelier than not.
+    q.expect_pulls(1.0);
+    tier.plan(2, later, 1, 4, 1, 1), tier.settle();
+    require(tier.holds(3, 5), "a layer that picks its names had the chance of one that does not");
+    tier.plan(0, later, 1, 4, 1, 1), tier.settle();
+    require(!tier.holds(1, 5), "a layer that never picks its names had the chance of one that does");
+}
+
+// Of a forecast's names the first of a row is picked and the second never, so the first's chance rises and the second's falls: where one frame may be taken, a later forecast's first name gets it, though its second has the lower number.
+void chance_follows_place(const Fixture& f) {
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(3 * frame()); }, reads());
+    // A frame for each of the two experts the layer picks at every step, and one more.
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[11 * 4 + 0] = 1.0f, router[10 * 4 + 0] = 0.5f;  // the forecast's names, 11 before 10
+    router[11 * 4 + 1] = 1.0f, router[12 * 4 + 1] = 0.5f;  // the layer's own picks
+    router[5 * 4 + 2] = 1.0f, router[4 * 4 + 2] = 0.5f;    // the later forecast's names, 5 before 4
+    tier.router(1, router, 4, {});
+    const float h[4] = {8, 0, 0, 0}, own[4] = {0, 8, 0, 0}, later[4] = {0, 0, 8, 0};
+    const auto follow = tier.begin_pass(1, false);
+    for (int i = 0; i < 80; ++i) tier.tick(2 * Tier::kPick), tier.plan(0, h, 1, 4, 2, 1), tier.plan(1, own, 1, 4, 2, 1), tier.settle();
+    require(std::abs(tier.counts().picked[0] - 0.5f) < 0.05f, "half the names were picked, but their distance's share is " + std::to_string(tier.counts().picked[0]));
+    tier.tick(2 * Tier::kPick), tier.plan(0, later, 1, 4, 2, 1), tier.settle();
+    require(tier.holds(1, 5) && !tier.holds(1, 4), "a forecast's names were not read by the share of their places");
+}
+
+// Layers may hold different counts of experts, so no source hands on the places of another layer's forecast: a build with an address check fails where one does.
+void places_fit_their_layer() {
+    constexpr size_t wide = 8 * kExperts;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], wide + kExperts, 0, [] { return std::optional<size_t>(16 * frame()); }, reads());
+    tier.add_layer(wide, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[3 * 4 + 0] = 1.0f;
+    tier.router(1, router, 4, {});
+    const float h[4] = {8, 0, 0, 0};
+    const auto pass = tier.begin_pass(1, false);
+    for (uint32_t layer = 0; layer < 2; ++layer) tier.tick(Tier::kPick), tier.plan(layer, h, 1, 4, 1, 1), tier.settle();
+    require(tier.counts().forecasts == 2, "a step of a layer with another count of experts was not forecast");
+}
+
+// A decode pull that finds every frame taken by reads ahead not yet started cancels the least needed one below its need, so its next pull has the frame.
+void higher_need_cancels_read_ahead(const Fixture& f) {
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 3);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(0, file, at), tier.source(1, file, at);
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[3 * 4 + 0] = 1.0f;
+    tier.router(1, router, 4, {});
+    const float h[4] = {4, 3, 2, 1};
+    // The queue's three read-ahead threads are each held in a read's end, so the read ahead stays queued.
+    std::promise<void> go;
+    std::vector<uint8_t> one(3 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[3];
+    for (size_t i = 0; i < 3; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    tier.begin_pass(1, false);
+    tier.plan(0, h, 1, 4, 1, 1);
+    require(tier.counts().ahead_reads == 1 && tier.counts().used == 1, "the forecast's expert was not queued to be read ahead into the tier's one frame");
+    Tier::Use u[1];
+    const Wave in2{{0, 2}};
+    tier.take(0, in2.pairs.data(), 1, u);
+    require(!u[0].frame, "a pull was given a frame a read ahead holds");
+    tier.done(u, 1, true);
+    require(q.counts().dropped == kStride[0] + kStride[1] + kStride[2] && tier.counts().used == 0, "a read ahead below the pull's need was not cancelled, or kept its frame");
+    tier.take(0, in2.pairs.data(), 1, u);
+    require(u[0].frame && u[0].fill, "the pull after a cancelled read ahead did not get its frame");
+    tier.done(u, 1, false);
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+}
+
+// A read ahead goes by what it saves: one of a small chance is read while no pull waits for the disk, and not once pulls come in every piece's time; a likely one is read all the same, and one queued is dropped where that came later.
+void reads_ahead_by_saving(const Fixture& f) {
+    format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, true, 1);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(16 * frame()); }, q);
+    for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(2, file, at);
+    tier.begin_pass(1, false);
+    const auto name = [&](uint32_t e, float p) {
+        std::vector<float> all(kExperts, 0.0f);
+        all[e] = p;
+        tier.foresee(2, {1}, {{0, all}});
+    };
+    name(3, 0.1f);
+    tier.settle();
+    require(tier.counts().ahead_reads == 1 && tier.holds(2, 3), "a read ahead that holds up no pull was refused for its small chance");
+    std::promise<void> go;
+    const std::shared_future<void> gone = go.get_future().share();
+    std::vector<uint8_t> one(64);
+    const format::ReadQueue::Id held = q.submit(format::ReadQueue::Class::forecast, r.file, 0, one.data(), 64, [gone](bool) { gone.wait(); });
+    name(4, 0.3f);
+    require(tier.counts().ahead_reads == 2, "a read ahead was not queued");
+    q.expect_pulls(1.0);
+    tier.come(1, 0);
+    require(tier.counts().ahead_cut == 1 && !tier.holds(2, 4), "a queued read ahead that would no longer save time kept its frame");
+    name(5, 0.3f);
+    require(tier.counts().ahead_reads == 2 && tier.counts().ahead_vain == 1, "a read ahead was begun against the pulls it would hold up");
+    go.set_value();
+    q.wait(held);
+    name(6, 0.9f);
+    tier.settle();
+    require(tier.counts().ahead_reads == 3 && tier.holds(2, 6), "a likely read ahead was refused");
+}
+// Whether the tier's registrar, `dev`, has registered the frame of `layer`'s expert `e`, which a guess for it asks for where the load's sweep has passed it.
+bool registered(Tier& tier, backend::Backend& dev, uint32_t layer, uint32_t e) {
+    if (!place(tier, dev)) return false;
+    asked(tier);
+    const uint8_t* const at = tier.holds(layer, e);
+    if (at && tier.pinned(at) != Tier::Pinned::yes) {
+        tier.begin_pass(~uint64_t(0), false);
+        (void)tier.guess(layer, e, ~uint64_t(0), 1), asked(tier);
+        tier.end_pass(~uint64_t(0));
+    }
+    return at && tier.pinned(at) == Tier::Pinned::yes;
+}
+
+// A guess holds a frame only where it is ready and pinned and its expert is off the card, and moves no slot, need or count of a pull.
+// While it is held no demand, held pass or shrink takes the frame, and it goes at the hold's end, however the guess ends.
+void guess_holds_ready_frame(const Fixture& f) {
+    PinDevice dev;
+    std::optional<size_t> room = (100 + 4) * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 100 * frame(), [&] { return room; }, reads());
+    tier.add_layer(kExperts, 2, kStride, {5}, {});
+    Reader r(f, &tier);
+    Ring::Source s{};
+    for (int i = 0; i < 3; ++i) s.file[i] = &r.file, s.file_at[i] = f.at(0, i);
+    s.shape = kStride, s.tier = &tier, s.one_row = true, s.counts = &r.counts;
+    tier.source(0, s.file, s.file_at);
+    uint8_t* const to[3] = {r.ring[0].data(), r.ring[1].data(), r.ring[2].data()};
+    const auto pull = [&](uint32_t slot, uint32_t e, uint64_t pass = 0) {
+        Wave w{{slot, e}};
+        Ring::Source q = s;
+        q.pass = pass, q.one_row = !pass;
+        tier.tick(Tier::kPick);
+        copy_wave(q, w.pairs.data(), 1, to, 0, r.pool, r.held, r.paths);
+        r.held.release();
+        asked(tier);
+    };
+    warm_from(f, tier, 0, 3);
+    tier.begin_pass(1, false);
+    require(!tier.guess(0, 3, 1, 1) && tier.counts().guess_unpinned == 1, "a guess held a frame no device has pinned");
+    require(!tier.guess(0, 9, 1, 1) && !tier.guess(0, 5, 1, 1) && tier.counts().guess_absent == 1 && tier.counts().guess_resident == 1, "a guess held an expert without a frame, or one on the card");
+    s.place = place(tier, dev);
+    require(s.place && registered(tier, dev, 0, 3), "a frame was not registered");
+    pull(0, 3), pull(0, 4), pull(1, 6);
+    const Tier::Counts before = tier.counts();
+    require(tier.holds(0, 4) && !tier.guess(0, 4, 1, 1), "an expert the wave put in a slot was guessed");
+    pull(0, 7);
+    // Expert 4 has left its slot and keeps its frame.
+    const uint32_t kept = 4;
+    const Tier::Counts was = tier.counts();
+    Tier::Guess g = tier.guess(0, kept, 1, 2);
+    require(g && g.expert() == kept && g.layer() == 0 && g.pass() == 1 && g.rank() == 2 && is_expert(f, g.frame(), kept), "a ready pinned frame was not held, or it holds other bytes");
+    const Tier::Counts now = tier.counts();
+    require(now.guesses == before.guesses + 1 && now.hits == was.hits && now.misses == was.misses && now.fills == was.fills && now.ahead_used == was.ahead_used && now.evicted == was.evicted, "a guess counted as a pull");
+    for (uint32_t e = 8; e < 16; ++e) pull(e & 1, e), pull(e & 1, e, 77);
+    tier.end_holds(77);
+    room = 0;
+    tier.refresh(true);
+    require(tier.holds(0, kept) == g.frame() && is_expert(f, g.frame(), kept) && drained(tier).held == 1, "a held frame was given away or shrunk");
+    Tier::Guess moved = std::move(g);
+    require(!g && moved, "a moved guess held its frame twice");
+    // A copy that failed and may still run keeps the frame's pin and bytes past the guess and a shrink (Backend::Piece::hold).
+    std::shared_ptr<void> hold = moved.hold();
+    const uint8_t* const read = moved.frame();
+    drained(tier);
+    const int dropped = dev.pins.dropped;
+    moved = {};
+    tier.refresh(true);
+    require(!tier.holds(0, kept) && drained(tier).held == 0 && dev.pins.dropped == dropped && is_expert(f, read, kept), "a frame a failed copy may read was unpinned or its memory given back");
+    hold.reset();
+    require(dev.pins.dropped == dropped + 1 && dev.pins.whole, "a guess that ended kept its frame");
+    // A guess is for one pass's step of its layer: that pass's coming there makes a held one late, and no later one is held for it.
+    room = (100 + 4) * frame();
+    tier.refresh(true);
+    warm_from(f, tier, 0, 11);
+    require(registered(tier, dev, 0, 11), "a frame was not pinned");
+    tier.begin_pass(2, false);
+    const Tier::Guess next = tier.guess(0, 11, 2, 1);
+    tier.come(1, 0);
+    require(next && !next.late() && !tier.guess(0, 11, 1, 1) && tier.counts().guess_late == 1, "a guess was held for a pass that has come to the layer, or another pass's was late");
+    tier.come(2, 0);
+    require(next.late(), "a guess outlived the first wave of its step");
+    tier.begin_pass(3, false);
+    const Tier::Guess last = tier.guess(0, 11, 3, 1);
+    tier.end_pass(3);
+    require(last && last.late(), "a guess outlived its pass");
+}
+
+// A router's copy is in BF16 only where that holds every weight, and a product's bits are those of the weights widened, an odd length and signed zeros too.
+void router_copy_keeps_bits() {
+    const size_t nin = 77, nout = 9;
+    std::vector<float> w(nout * nin), h(nin);
+    for (size_t i = 0; i < w.size(); ++i) w[i] = bf16_to_f32(uint16_t((i * 40503u) & 0xbfffu));
+    w[5] = -0.0f, w[6] = bf16_to_f32(1);
+    for (size_t i = 0; i < nin; ++i) h[i] = std::sin(float(i) * 1.7f) * 3.1f;
+    const Tier::Router half(w);
+    // The sum over the F32 weights in the product's order: its lanes, their tail, then the lanes together.
+    const auto sum = [&](const std::vector<float>& a, size_t e) {
+        float acc[16] = {}, v[8];
+        for (size_t i = 0; i < nin / 16 * 16; ++i) acc[i % 16] = std::fma(a[e * nin + i], h[i], acc[i % 16]);
+        for (size_t j = 0; j < 8; ++j) v[j] = acc[j] + acc[j + 8];
+        float s = (v[0] + v[4]) + (v[1] + v[5]) + (v[2] + v[6]) + (v[3] + v[7]);
+        for (size_t i = nin / 16 * 16; i < nin; ++i) s += a[e * nin + i] * h[i];
+        return s;
+    };
+    const auto equal = [&](const Tier::Router& r, const std::vector<float>& a) {
+        std::vector<float> got(nout);
+        r.products(h.data(), nin, got.data());
+        for (size_t e = 0; e < nout; ++e) {
+            const float want = sum(a, e);
+            if (std::memcmp(&got[e], &want, sizeof want)) return false;
+        }
+        return r.size() == a.size();
+    };
+    require(half.halved() && equal(half, w), "a router of BF16 weights was not kept in BF16, or its products changed");
+    w[40] = std::nextafter(w[40], 9.0f);
+    const Tier::Router full(w);
+    require(!full.halved() && equal(full, w), "a router with one weight past BF16 was rounded");
+}
+
+// The planner guesses the next layer's best expert off the card in as many of the forecast's first as the layer's Rank allows, ranked as the layer's own router ranks: the rows times the layers' norm weights' ratio, its score and its bias.
+void guess_follows_router(const Fixture& f) {
+    PinDevice dev;
+    std::optional<size_t> room = (100 + 64) * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 100 * frame(), [&] { return room; }, reads());
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {5}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    for (uint32_t e = 0; e < kExperts; ++e) warm_from(f, tier, 1, e);
+    require(registered(tier, dev, 1, 0), "a frame was not registered");
+    // Without norms the first input leads and picks expert 1; the ratio turns the second input up, where 5 leads, then 2 by its bias, then 4.
+    std::vector<float> gate(kExperts * 2, 0.0f), bias(kExperts, 0.0f);
+    gate[2 * 1] = 9, gate[2 * 5 + 1] = 3, gate[2 * 4 + 1] = 2, gate[2 * 2 + 1] = 1.9f, bias[2] = 1;
+    const auto half = [](float x) { return x / 2; };
+    tier.router(0, std::vector<float>(kExperts * 2, 0.0f), 2, {{2, 0.5f}, {}, half});
+    tier.router(1, gate, 2, {{0.2f, 2}, bias, half, 2});
+    std::vector<uint32_t> got;
+    const auto follow = tier.begin_pass(1, false);
+    const float h[2] = {1, 1};
+    tier.plan(0, h, 1, 2, 2, 1);
+    require(tier.counts().guesses == 0, "a layer nothing copies for was guessed");
+    tier.guesses_to(1, [&](Tier::Guess g) { got.push_back(g.expert()); });
+    tier.plan(0, h, 1, 2, 2, 1);
+    require(got == std::vector<uint32_t>{2}, "the guess was not the best expert off the card by the layer's own rule");
+    const float rows[4] = {1, 1, 1, 1};
+    tier.plan(0, rows, 2, 2, 2, 1);
+    require(got.size() == 1, "a step of several rows was guessed");
+    // Expert 2 has come to the card: 4 is the forecast's third, past the two the layer may guess.
+    tier.reseat(1, {5, 2});
+    tier.plan(0, h, 1, 2, 2, 1);
+    require(got.size() == 1, "an expert past the ranks a layer may guess was guessed");
+    tier.reseat(1, {5});
+    // The guess and the forecast of its step share one ranking, of which the forecast names as many experts as the step picks: one of layer 1, and the one layer 0 picked for its next token.
+    const uint64_t told = tier.counts().told;
+    tier.plan(0, h, 1, 2, 1, 1);
+    require(tier.counts().told == told + 2 && got.size() == 2 && got.back() == 2, "a ranking shared with a guess named another number of experts than the step picks");
+    // A receiver that throws ends its guess, hold and all, and the next guess comes as before.
+    tier.guesses_to(1, [](Tier::Guess) { throw std::runtime_error("no room"); });
+    tier.plan(0, h, 1, 2, 2, 1);
+    require(tier.counts().guess_failed == 1 && tier.counts().guesses == 3, "a receiver's throw left the planner, or was not counted");
+    tier.guesses_to(1, {});
+    tier.plan(0, h, 1, 2, 2, 1);
+    require(got.size() == 2, "a guess came after its layer's copies ended");
+    got.clear();
+    room = 0;
+    tier.refresh(true);
+    require(drained(tier).held == 0, "a guess whose receiver threw kept its frame from a shrink");
+}
+
+// A planner behind the pass guesses from the newest step whose rows have come, before it goes on with an older one's forecasts, and passes over the steps in between.
+void newest_step_guessed_first(const Fixture& f) {
+    struct Hold final : backend::ExpertPredictor {
+        std::promise<void> entered, resume;
+        bool held = false;
+        void forecast(uint32_t from, uint32_t to, const float*, size_t, size_t, size_t, float*, size_t) override {
+            if (held || from != 0 || to != 1) return;
+            held = true, entered.set_value(), resume.get_future().wait();
+        }
+    };
+    PinDevice dev;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 5, 0, [] { return std::optional<size_t>(64 * frame()); }, reads());
+    for (int l = 0; l < 5; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    std::vector<std::pair<uint32_t, uint64_t>> got;
+    std::vector<float> gate(kExperts, 0.0f);
+    gate[3] = 1;
+    for (uint32_t l = 0; l < 5; ++l) {
+        warm_from(f, tier, l, 3);
+        require(registered(tier, dev, l, 3), "a frame was not registered");
+        tier.router(l, gate, 1, {{1.0f}, {}, [](float x) { return x; }, 1});
+        tier.guesses_to(l, [&](Tier::Guess g) { got.push_back({g.layer(), g.pass()}); });
+    }
+    auto owned = std::make_unique<Hold>();
+    Hold& hold = *owned;
+    std::future<void> entered = hold.entered.get_future();
+    tier.predictor(std::move(owned));
+    // Layer 3's step is another pass's, so the guess from it is for that one.
+    tier.begin_pass(1, false), tier.begin_pass(2, false);
+    const float h[1] = {1};
+    tier.ahead([] {}, 1, 0, h, 1, 1, 1);
+    entered.wait();
+    // Layer 3's rows never say they are there, so its step is guessed from only once it is waited for.
+    for (uint32_t l = 1; l < 3; ++l) tier.ahead([] {}, 1, l, h, 1, 1, 1, [] { return true; });
+    tier.ahead([] {}, 2, 3, h, 1, 1, 1, [] { return false; });
+    hold.resume.set_value();
+    tier.settle();
+    const std::vector<std::pair<uint32_t, uint64_t>> want = {{1, 1}, {3, 1}, {4, 2}};
+    require(got == want, "the newest step whose rows had come was not guessed from first, or an older one after it");
+    require(tier.counts().guess_passed == 1 && tier.counts().guesses == 3, "a step passed over for a newer one was not counted");
+    for (uint32_t l = 0; l < 5; ++l) tier.guesses_to(l, {});
+}
+
+// Two requests' passes in flight at once, the later one ahead at layer 1: a guess is for the pass whose rows it comes from, and ends as that pass comes to the layer, whatever the other does.
+void guesses_follow_their_pass(const Fixture& f) {
+    PinDevice dev;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 5, 0, [] { return std::optional<size_t>(64 * frame()); }, reads());
+    std::vector<float> gate(kExperts, 0.0f);
+    gate[3] = 1;
+    std::vector<Tier::Guess> got;
+    for (uint32_t l = 0; l < 2; ++l) {
+        tier.add_layer(kExperts, 2, kStride, {}, {});
+        warm_from(f, tier, l, 3);
+        require(registered(tier, dev, l, 3), "a frame was not registered");
+        tier.router(l, gate, 1, {{1.0f}, {}, [](float x) { return x; }, 1});
+    }
+    tier.guesses_to(1, [&](Tier::Guess g) { got.push_back(std::move(g)); });
+    const float h[1] = {1};
+    const uint64_t a = 1, b = 2;
+    tier.begin_pass(a, false), tier.begin_pass(b, false);
+    tier.come(a, 0), tier.come(b, 0);
+    tier.come(b, 1);
+    tier.plan(0, h, 1, 1, 1, b);
+    require(got.empty(), "a guess was made for a pass that has come to the layer");
+    tier.plan(0, h, 1, 1, 1, a);
+    require(got.size() == 1 && got[0].is_for(tier, 1, a) && !got[0].late(), "a guess was for the other request's step, or ended with it");
+    tier.come(a, 1);
+    require(got[0].late(), "a guess outlived its own pass's coming to the layer");
+    got.clear();
+    tier.end_pass(a), tier.end_pass(b);
+    require(!tier.counts().flights, "a reply's pass stayed in flight after its end");
+    tier.guesses_to(1, {});
+}
+
+// A step's forecast covers the next layers that have a tier: one whose experts are all on a card neither ends it nor takes a place.
+void forecast_covers_tiered_layers() {
+    const std::vector<bool> tiers{true, false, true, true, false, false, true, true, true};
+    const auto covered = [&](size_t from) { return backend::ExpertTier::covered(from, tiers.size(), [&](size_t l) { return tiers[l]; }); };
+    require(covered(0) == std::vector<size_t>{2, 3, 6, 7}, "a layer with no tier behind a step's ended its forecast or took a place in it");
+    require(covered(3) == std::vector<size_t>{6, 7, 8}, "two layers with no tier ended a step's forecast");
+    require(covered(8).empty(), "the last layer forecasts none");
+}
+// A record as a device's step `from` of `layer` writes it: the stamp cleared, the words, then the stamp.
+void write_record(std::atomic<uint64_t>* line, uint64_t from, uint32_t target, const std::vector<uint32_t>& ids, size_t distance = 1, size_t rows = 1, const std::vector<std::vector<uint32_t>>& own = {}) {
+    uint64_t w[8] = {0, 0, ~0ull, ~0ull, 0, 0, 0, 0};
+    for (size_t i = 0; i < ids.size(); ++i) w[2 + i / 4] = (w[2 + i / 4] & ~(0xffffull << i % 4 * 16)) | uint64_t(ids[i]) << i % 4 * 16;
+    w[6] = ids.size() | rows << 8 | distance << 16 | uint64_t(target) << 32, w[7] = from;
+    line[0].exchange(0);
+    for (size_t i = 1; i < 8; ++i) line[i].store(w[i], std::memory_order_release);
+    for (size_t r = 0; r < own.size(); ++r)
+        for (size_t j = 0; j < 2; ++j) {
+            uint64_t word = 0;
+            for (size_t i = 0; i < 4; ++i) word |= uint64_t(own[r].size() > 4 * j + i ? own[r][4 * j + i] : 0xffffu) << i * 16;
+            line[8 + 2 * r + j].store(word, std::memory_order_release);
+        }
+    line[0].store(from, std::memory_order_release);
+}
+// A reader takes a record whole or not at all, also while the next step's is written over it, and takes none of another step's.
+void record_is_one_steps() {
+    alignas(64) std::atomic<uint64_t> line[gpu_shape::kGuessWords]{};
+    const uint64_t* const at = reinterpret_cast<const uint64_t*>(line);
+    require(!backend::ExpertRecord::read(at, 0) && !backend::ExpertRecord::read(at, 1), "a line nothing wrote was read as a record");
+    write_record(line, 7, 3, {4, 5, 6, 300, 8}, 2, 3);
+    const auto r = backend::ExpertRecord::read(at, 7);
+    require(r && r->from() == 7 && r->target() == 3 && r->distance() == 2 && r->rows() == 3 && r->n() == 5 && r->id(3) == 300 && r->id(4) == 8, "a record's words were not what was written");
+    require(!backend::ExpertRecord::read(at, 6) && !backend::ExpertRecord::read(at, 8), "another step's record was taken");
+    line[0].store(0);
+    require(!backend::ExpertRecord::read(at, 7), "a record being written was taken");
+    constexpr uint64_t kSteps = 200000;
+    std::atomic<uint64_t> now{1};
+    std::thread writer([&] {
+        for (uint64_t s = 1; s <= kSteps; ++s) now.store(s, std::memory_order_relaxed), write_record(line, s, uint32_t(s % 97), {uint32_t(s % 384)});
+    });
+    uint64_t taken = 0, mixed = 0;
+    for (uint64_t s = 0; s < kSteps;) {
+        s = now.load(std::memory_order_relaxed);
+        if (const auto got = backend::ExpertRecord::read(at, s)) ++taken, mixed += got->target() != s % 97 || got->id(0) != s % 384 || got->word[7] != s;
+    }
+    writer.join();
+    require(backend::ExpertRecord::read(at, kSteps) && !mixed, "words of two steps' records were taken for one's");
+    (void)taken;
+}
+// The records of a device give the planner what its own router products give it: the same names, shares and reads, for one row and for several, the step's picks from their list; and a record that comes after its step counts as late.
+void records_forecast_as_rows(const Fixture& f) {
+    std::vector<float> router(kExperts * 4, 0.0f);
+    router[3 * 4 + 0] = 1.0f, router[5 * 4 + 1] = 1.0f, router[7 * 4 + 2] = 0.5f, router[9 * 4 + 3] = 0.25f;
+    const auto picks = [&](const float* h, size_t rows) {
+        std::vector<std::vector<uint32_t>> out(rows);
+        for (size_t r = 0; r < rows; ++r) {
+            std::vector<std::pair<float, uint32_t>> order;
+            for (uint32_t e = 0; e < kExperts; ++e) order.push_back({-(router[e * 4] * h[r * 4] + router[e * 4 + 1] * h[r * 4 + 1] + router[e * 4 + 2] * h[r * 4 + 2] + router[e * 4 + 3] * h[r * 4 + 3]), e});
+            std::sort(order.begin(), order.end());
+            for (size_t i = 0; i < 4; ++i) out[r].push_back(order[i].second);
+        }
+        return out;
+    };
+    for (const size_t rows : {size_t(1), size_t(2)}) {
+        const float h[8] = {4, 3, 2, 1, 1, 0, 0, 9};
+        Tier::Counts got[2];
+        std::vector<bool> held[2];
+        for (int device = 0; device < 2; ++device) {
+            format::ReadQueue q;
+            Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(12 * frame()); }, q);
+            for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+            Reader r(f, &tier);
+            const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+            const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+            for (uint32_t l = 0; l < 3; ++l) tier.source(l, file, at), tier.router(l, router, 4, {});
+            const auto mine = picks(h, rows);
+            std::vector<uint32_t> all;
+            for (const auto& row : mine) all.insert(all.end(), row.begin(), row.end());
+            alignas(64) std::atomic<uint64_t> line[2][gpu_shape::kGuessWords]{};
+            uint64_t jobs = 0;  // the planner's, each awaited, so that the steps' forecasts and picks come in one order
+            const auto step = [&](uint64_t pass, uint32_t layer) {
+                if (!device) return tier.plan(layer, h, rows, 4, 4, pass);
+                std::vector<Tier::Line> lines;
+                for (uint32_t to = layer + 1; to < 3; ++to) {
+                    write_record(line[to - layer - 1], pass, to, mine[0], to - layer, rows, rows > 1 ? mine : std::vector<std::vector<uint32_t>>{});
+                    lines.push_back({to, reinterpret_cast<const uint64_t*>(line[to - layer - 1])});
+                }
+                if (!lines.empty()) tier.ahead_told([] {}, [] { return true; }, [] { return true; }, pass, layer, lines, 4);
+                require(tier.lend(layer), "the picks' buffer was not lent");
+                tier.ahead_own([] {}, [] { return true; }, pass, layer, all.data(), rows, 4);
+                jobs += 1 + !lines.empty();
+                while (tier.counts().plans < jobs) std::this_thread::yield();
+            };
+            uint64_t pass = 0;
+            for (; pass < 6; ++pass) {
+                const auto follow = tier.begin_pass(pass + 1, false, pass ? std::vector<uint64_t>{pass} : std::vector<uint64_t>{});
+                for (uint32_t l = 0; l < 3; ++l) step(pass + 1, l);
+                tier.end_pass(pass + 1);
+                tier.settle();
+            }
+            got[device] = tier.counts();
+            for (uint32_t l = 0; l < 3; ++l)
+                for (uint32_t e = 0; e < kExperts; ++e) held[device].push_back(tier.holds(l, e));
+            if (!device) continue;
+            require(got[1].told_plans == 12 && !got[1].told_lost && !got[1].product_ns, "the planner made products for a step a device forecast, or lost a record");
+            // One whose step has come is late, and one that was never written is lost.
+            const auto follow = tier.begin_pass(++pass, false);
+            tier.come(pass, 1);
+            step(pass, 0);
+            Tier::Counts c = tier.counts();
+            require(c.timely[1].named - c.timely[1].in_time == got[1].timely[1].named - got[1].timely[1].in_time + std::set<uint32_t>(all.begin(), all.end()).size() && c.timely[2].in_time > got[1].timely[2].in_time, "a record read after its step had come did not count as late");
+            tier.ahead_told([] {}, [] { return true; }, [] { return true; }, pass + 1, 0, {{1, reinterpret_cast<const uint64_t*>(line[0])}}, 4);
+            while (tier.counts().plans < jobs + 1) std::this_thread::yield();
+            require(tier.counts().told_lost == 1, "a record of another pass was taken");
+        }
+        require(got[0].told == got[1].told && got[0].ahead_reads == got[1].ahead_reads && held[0] == held[1] && got[0].timely[1].in_time == got[1].timely[1].in_time, "a device's records gave other names or reads than the host's products");
+        for (size_t d = 0; d < 2; ++d) require(got[0].picked[d] == got[1].picked[d], "a device's records measured another share");
+        require(got[0].next_share == got[1].next_share && got[0].product_ns, "a device's picks measured another share of the next token's names");
+    }
+}
+// A device's record gives its target's receiver the first expert that can be held of those a guess may take; one of another step, layer or expert count gives nothing.
+// A second record for the step keeps the first's guess while it still names that expert, and else gives its own.
+void record_makes_guess(const Fixture& f) {
+    PinDevice dev;
+    std::optional<size_t> room = (100 + 64) * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 100 * frame(), [&] { return room; }, reads());
+    for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, l == 2 ? std::vector<uint32_t>{5} : std::vector<uint32_t>{}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(2, file, at);
+    for (uint32_t e = 0; e < kExperts; ++e) warm_from(f, tier, 2, e);
+    require(registered(tier, dev, 2, 0), "a frame was not registered");
+    std::vector<std::pair<uint32_t, uint64_t>> got;
+    tier.guesses_to(2, [&](Tier::Guess g) { got.push_back({g.expert(), g.pass()}); });
+    alignas(64) std::atomic<uint64_t> line[gpu_shape::kGuessWords]{};
+    const auto tell = [&](uint32_t layer, uint64_t from, uint64_t claimed, uint32_t target, const std::vector<uint32_t>& ids, size_t distance, size_t most, size_t rows = 1) {
+        write_record(line, from, target, ids, distance, rows);
+        return tier.foretell(*backend::ExpertRecord::read(reinterpret_cast<const uint64_t*>(line), from), layer, claimed, most);
+    };
+    tier.begin_pass(1, false), tier.begin_pass(2, false), tier.begin_pass(3, false);
+    require(tell(0, 1, 1, 2, {5, 3, 4}, 2, 5) && got == std::vector<std::pair<uint32_t, uint64_t>>{{3, 1}}, "a record did not give its first expert off the card");
+    require(tell(1, 1, 1, 2, {4, 3}, 1, 5) && got.size() == 1 && tier.counts().told_kept == 1, "a later record that still names the guessed expert replaced it");
+    require(tell(1, 1, 1, 2, {6, 7}, 1, 5) && got.size() == 2 && got.back().first == 6, "a later record without the guessed expert did not replace it");
+    const uint64_t wrong = tier.counts().told_wrong;
+    require(!tell(1, 1, 2, 2, {6}, 1, 5) && !tell(1, 1, 1, 1, {6}, 1, 5) && !tell(1, 1, 1, 2, {uint32_t(kExperts)}, 1, 5) && !tell(2, 1, 1, 2, {6}, 0, 5) && !tell(2, 1, 1, 3, {6}, 1, 5) && !tell(1, 1, 1, 2, {6}, 1, 5, 9),
+            "a record of another pass, layer, expert or row count was taken");
+    require(tier.counts().told_wrong == wrong + 6 && got.size() == 2, "a refused record was not counted, or guessed");
+    require(tell(1, 2, 2, 2, {5, 3}, 1, 1) && got.size() == 2, "an expert past those a guess may take was guessed");
+    require(!tier.over(2, 2), "a layer its pass has not come to was over");
+    tier.come(2, 2);
+    require(tier.over(2, 2) && tell(1, 2, 2, 2, {}, 1, 5) && got.size() == 2, "a record without experts gave a guess");
+    tier.guesses_to(2, [](Tier::Guess) { throw std::runtime_error("no room"); });
+    require(tell(1, 3, 3, 2, {3}, 1, 5) && tier.counts().guess_failed == 1, "a receiver's throw left the reader, or was not counted");
+    tier.guesses_to(2, {});
+}
+
+// A device whose copies beside its other work land one at a time when the test says so, and whose tickets from `gate` on retire when it says so.
+struct LandBackend : PinDevice {
+    struct Flight {
+        std::vector<Piece> pieces;
+        std::atomic<uint64_t>* word;
+        uint64_t value;
+    };
+    std::mutex m;
+    std::deque<Flight> flying;
+    std::vector<uint64_t> values;
+    bool refuse = false;
+    std::atomic<uint64_t> given{0}, retired{0};
+    bool lands() const override { return true; }
+    bool land(const Piece* pieces, size_t n, backend::Ticket after, backend::Buffer& words, size_t word_off, uint64_t value) override {
+        if (!done(after)) return false;
+        std::lock_guard<std::mutex> lock(m);
+        if (refuse) return false;
+        flying.push_back({std::vector<Piece>(pieces, pieces + n), reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words.host_ptr()) + word_off), value});
+        values.push_back(value);
+        return true;
+    }
+    size_t sent() {
+        std::lock_guard<std::mutex> lock(m);
+        return values.size();
+    }
+    bool idle() {
+        std::lock_guard<std::mutex> lock(m);
+        return flying.empty();
+    }
+    // The oldest copy under way lands, or fails with the device.
+    void arrive(bool failed = false) {
+        std::lock_guard<std::mutex> lock(m);
+        if (flying.empty()) throw std::runtime_error("no copy was under way");
+        if (failed) refuse = true;
+        else for (const Piece& p : flying.front().pieces) std::memcpy((uint8_t*)const_cast<void*>(p.dst->host_ptr()) + p.dst_off, p.from, p.bytes);
+        flying.front().word->store(flying.front().value | (failed ? kLandFailed : 0), std::memory_order_release);
+        flying.pop_front();
+    }
+    backend::Ticket submit() override { return ++given; }
+    bool done(backend::Ticket t) noexcept override { return retired.load() >= t; }
+    void wait(backend::Ticket t) noexcept override {
+        while (!done(t)) std::this_thread::yield();
+    }
+};
+
+// The stage sends a guess for the step waited for in pieces, one under way at a time; at the step's wave the landed ones count, the one under way does not and keeps the frame until it lands.
+void stage_counts_what_landed(const Fixture& f) {
+    using Stage = backend::ExpertStage;
+    LandBackend dev;
+    const size_t bytes = kStride[0] + kStride[1] + kStride[2], piece = 4096;
+    std::optional<size_t> room = (100 + 8) * frame();
+    Tier tier(bytes, 2 * kExperts, 100 * frame(), [&] { return room; }, reads());
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(0, file, at);
+    for (uint32_t e = 3; e < 6; ++e) {
+        warm_from(f, tier, 0, e);
+        require(registered(tier, dev, 0, e), "a frame was not pinned");
+    }
+    backend::BufferPtr words = dev.alloc(64, backend::Memory::host_coherent);
+    std::memset(const_cast<void*>(words->host_ptr()), 0, 64);
+    backend::ExpertSlots::RingCounts n;
+    Stage stage(dev, bytes, *words, 32, piece);
+    for (uint64_t pass = 1; pass <= 8; ++pass) tier.begin_pass(pass, false);
+    const auto send = [&](uint64_t step) { return stage.send(tier, 0, step, step & 1, bytes, 0, &n); };
+    const auto meet = [&](uint64_t step, bool pulls) {
+        size_t there = 0;
+        tier.come(step, 0);
+        stage.meet(tier, 0, step, &n, [&](const uint8_t* frame, size_t landed, size_t) { return there = landed, pulls && frame ? landed : 0; });
+        return there;
+    };
+    require(!send(1), "a piece was sent without a guess");
+    stage.mail()->give(tier.guess(0, 3, 1, 1));
+    require(!send(2) && dev.sent() == 0, "a guess was sent for another step than its own");
+    require(send(1) && !send(1) && dev.sent() == 1, "a piece was not sent, or a second one beside it");
+    dev.arrive();
+    require(send(1), "no second piece followed the first");
+    dev.arrive();
+    require(send(1) && meet(1, true) == 2 * piece, "a step did not get the pieces that had landed, and only those");
+    const uint8_t* const staged = (const uint8_t*)stage.buffer(1).host_ptr();
+    require(std::equal(staged, staged + 2 * piece, tier.holds(0, 3)), "the landed pieces are not the expert's first bytes");
+    require(n.ahead == 1 && n.ahead_part == 1 && n.ahead_used == 2 * piece && n.ahead_late == piece && n.ahead_unused == 0, "a guess used in part was not counted so");
+    require(meet(1, true) == 0, "a guess met its step twice before its last piece landed");
+    // The frame stays while a piece reads it, though its step is over and nothing else holds it.
+    room = 0;
+    tier.refresh(true);
+    require(tier.holds(0, 3) && !tier.holds(0, 4), "a frame went while a copy read it, or one nothing holds stayed");
+    dev.arrive();
+    require(meet(1, true) == 0 && n.ahead_part == 1, "a guess met its step twice");
+    require(!send(2), "a piece was sent without a guess");
+    tier.refresh(true);
+    require(!tier.holds(0, 3) && drained(tier).held == 0 && dev.pins.whole, "a frame stayed held after its last piece landed");
+    room = (100 + 8) * frame();
+    tier.refresh(true);
+    for (uint32_t e = 3; e < 6; ++e) warm_from(f, tier, 0, e), require(registered(tier, dev, 0, e), "a frame was not registered");
+    // A wrong guess stops at the wave; the next step's guess waits for its last piece, and a whole copy counts as one.
+    stage.mail()->give(tier.guess(0, 4, 2, 1));
+    require(send(2), "a guess's first piece was not sent");
+    dev.arrive();
+    require(send(2) && meet(2, false) == piece && !send(2) && n.ahead_wrong == 1 && n.ahead_unused == piece, "a wrong guess went on after its step's wave, or was not counted");
+    stage.mail()->give(tier.guess(0, 5, 3, 1));
+    require(!send(3), "a new guess was sent beside a wrong one's last piece");
+    dev.arrive();
+    size_t sent = 0;
+    for (; send(3); ++sent) dev.arrive();
+    require(sent == bytes / piece && meet(3, true) == bytes && n.ahead_whole == 1, "a guess copied whole was not used whole");
+    require(std::equal(staged, staged + bytes, tier.holds(0, 5)), "a whole copy is not the expert's bytes");
+    // A newer guess for the step waited for ends the one being sent once its piece has landed, whose bytes were for nothing.
+    stage.mail()->give(tier.guess(0, 5, 4, 2));
+    require(send(4), "a guess's first piece was not sent");
+    stage.mail()->give(tier.guess(0, 4, 4, 1));
+    require(!send(4), "a newer guess was sent beside the older one's piece");
+    dev.arrive();
+    const uint64_t unused4 = n.ahead_unused, wrong4 = n.ahead_wrong;
+    // A refused copy ends its guess with what had landed, and is not tried again.
+    require(send(4) && n.ahead_unused == unused4 + piece && n.ahead_wrong == wrong4 + 1, "a guess's first piece was not sent");
+    dev.arrive();
+    dev.refuse = true;
+    require(!send(4) && !send(4) && n.ahead_refused == 1, "a refused copy was tried again");
+    dev.refuse = false;
+    require(!send(4) && meet(4, true) == piece && n.ahead_whole == 1 && n.ahead_part == 2, "a guess cut short by a refusal did not count what had landed as a part");
+    // A copy that fails takes the pieces before it along, so no byte of the guess counts as there.
+    stage.mail()->give(tier.guess(0, 5, 5, 1));
+    require(send(5), "a guess's first piece was not sent");
+    dev.arrive();
+    require(send(5), "no second piece followed the first");
+    dev.arrive(true);
+    dev.refuse = false;
+    const uint64_t whole = n.ahead_whole, part = n.ahead_part;
+    require(!send(5) && meet(5, true) == 0 && n.ahead_whole == whole && n.ahead_part == part, "a failed copy's guess was used or went on");
+    require(std::adjacent_find(dev.values.begin(), dev.values.end(), std::greater_equal<uint64_t>()) == dev.values.end(), "a word's value was used twice");
+    // A newer guess of another expert stops the copy under way after its piece and goes out from its first byte; one of the same expert changes nothing.
+    const uint64_t begun = n.ahead, wrong = n.ahead_wrong, unused = n.ahead_unused;
+    stage.mail()->give(tier.guess(0, 4, 6, 1));
+    require(send(6), "a guess's first piece was not sent");
+    stage.mail()->give(tier.guess(0, 4, 6, 1));
+    dev.arrive();
+    require(send(6) && n.ahead == begun + 1, "the same guess given again began its copy anew");
+    stage.mail()->give(tier.guess(0, 5, 6, 1));
+    require(!send(6), "a newer guess was sent beside the one it replaces");
+    dev.arrive();
+    for (sent = 0; send(6); ++sent) dev.arrive();
+    const uint8_t* const newer = (const uint8_t*)stage.buffer(0).host_ptr();
+    require(sent == bytes / piece && n.ahead == begun + 2 && n.ahead_wrong == wrong + 1 && n.ahead_unused == unused + 2 * piece, "a guess a newer one replaced went on, or its bytes were not counted as wrong");
+    require(meet(6, true) == bytes && std::equal(newer, newer + bytes, tier.holds(0, 5)), "a newer guess's bytes are not its expert's");
+    // Settling waits for the piece under way and lets go of what is held and what is in the mail.
+    stage.mail()->give(tier.guess(0, 4, 7, 1));
+    require(send(7), "a guess's first piece was not sent");
+    stage.mail()->give(tier.guess(0, 5, 8, 1));
+    std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(20)), dev.arrive(); });
+    stage.settle();
+    later.join();
+    room = 0;
+    tier.refresh(true);
+    require(drained(tier).held == 0 && dev.pins.whole, "a settled stage held a frame");
+}
+
+// A ring over a device that copies ahead, with a tier of two layers whose second one's experts 0 to 3 are in registered frames, each stack where its file's page phase `lead` puts it; layer 1's router picks expert 2.
+struct GuessRing {
+    LandBackend dev;
+    std::optional<size_t> room = (100 + 64) * 2 * frame();
+    format::FileReader reader;
+    backend::ExpertSlots::RingCounts counts;
+    backend::ExpertSlots c;
+    backend::ExpertShape shape;
+    size_t span = 0;  // from the first stack's start to the last one's end
+    backend::BufferPtr state;
+    std::unique_ptr<Tier> tier;
+    std::unique_ptr<Ring> ring;
+    bool by_tag = false;
+    GuessRing(const Fixture& f, const size_t (&lead)[3]) : reader(f.path.u8string()) {
+        const format::FileReader* const file[3] = {&reader, &reader, &reader};
+        uint64_t at[3];
+        for (int i = 0; i < 3; ++i) at[i] = f.at(0, i) + lead[i], c.stack[i].stride = kStride[i], c.stack[i].file = &reader, c.stack[i].file_at = at[i];
+        c.slots = 4, c.n_expert = kExperts, c.tier_layer = 1, c.counts = &counts;
+        shape = c.shape(), span = shape.at[2] + kStride[2] - shape.at[0];
+        tier = std::make_unique<Tier>(shape.end, 2 * kExperts, 100 * frame(), [this] { return room; }, reads());
+        for (int l = 0; l < 2; ++l) tier->add_layer(kExperts, 4, shape, {}, {});
+        tier->source(1, file, at);
+        c.tier = tier.get();
+        for (uint32_t e = 0; e < 4; ++e) {
+            uint8_t* const to = tier->warm(1, e);
+            for (int i = 0; i < 3; ++i) std::memcpy(to + shape.at[i], f.bytes.data() + at[i] + e * kStride[i], kStride[i]);
+        }
+        require(registered(*tier, dev, 1, 2) && registered(*tier, dev, 1, 3), "a frame was not registered");
+        std::vector<float> gate(kExperts, 0.0f);
+        gate[2] = 1;
+        for (uint32_t l = 0; l < 2; ++l) tier->router(l, gate, 1, {{1.0f}, {}, [](float x) { return x; }, 1});
+        state = dev.alloc(c.words() * sizeof(uint32_t), backend::Memory::device);
+        c.state = {state.get(), 0}, c.state_owner = state;
+        Ring::of(ring, dev, c, "test: ");
+    }
+    template <class So>
+    static void soon(So&& so, const char* what) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!so())
+            if (std::chrono::steady_clock::now() > until) throw std::runtime_error(what);
+            else std::this_thread::yield();
+    }
+    uint64_t pass = 0;
+    // A pass begins, whose layer 0 is planned from.
+    void plan() {
+        const float h[1] = {1};
+        tier->begin_pass(++pass, false);
+        tier->plan(0, h, 1, 1, 1, pass);
+    }
+    uint32_t* half(uint64_t seq) { return (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()) + ring->half_at(seq); }
+    static uint64_t ticket(const uint32_t* w) { return reinterpret_cast<const std::atomic<uint64_t>*>(w)->load(std::memory_order_acquire); }
+    uint32_t entry(uint32_t e) const { return Ring::kInFrame | uint32_t(tier->index(tier->holds(1, e))); }
+    // A step of layer 1 up to its guess: layer 0's rows are forecast and the wave is requested behind a pull not yet ended; its seq and its submission.
+    std::pair<uint64_t, backend::Ticket> begin(size_t rows) {
+        const size_t before = dev.sent();
+        const backend::Ticket pull = dev.submit();
+        ring->pulled(pull);
+        plan();
+        Ring::Source s = Ring::source(c, rows, {}, 0, backend::HeldStep::none, pass);
+        s.place = place(*tier, dev), s.by_tag = by_tag;
+        const uint64_t seq = ring->next();
+        const backend::Ticket t = dev.submit();
+        ring->request(t, seq, s);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(dev.sent() == before, "a guess was copied beside the pull before it");
+        dev.retired = pull;
+        soon([&] { return dev.sent() == before + 1; }, "the ring's reader sent no guess while it waited");
+        dev.arrive();
+        return {seq, t};
+    }
+    // The whole step, whose wave asks for `expert`: its entry word and its half's staged units as the reader leaves them.
+    std::pair<uint32_t, uint32_t> step(uint32_t expert, size_t rows = 1) {
+        const auto [seq, t] = begin(rows);
+        uint32_t* const w = half(seq);
+        w[Ring::kPairs] = expert, w[Ring::kPulls] = 1;
+        reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+        // A ticket by tag retires only once the reader has filled the wave.
+        if (!by_tag) dev.retired = t;
+        const uint64_t want = seq;
+        soon([&] { return ticket(w) == want; }, "the ring's reader did not fill a wave");
+        dev.retired = t;
+        const auto* const staged = (const uint8_t*)ring->stage(seq)->host_ptr();
+        for (int i = 0; i < 3; ++i)
+            require(std::equal(staged + shape.at[i] - shape.at[0], staged + shape.at[i] - shape.at[0] + kStride[i], tier->holds(1, 2) + shape.at[i]), "the staging buffer does not hold the guessed expert's stacks as far apart as its frame");
+        return {w[Ring::kPairs + 1], w[Ring::staged(ring->half())]};
+    }
+};
+
+constexpr size_t kNoLead[3] = {0, 0, 0}, kGapLead[3] = {48, 2048, 1024};
+
+// The planner's guess goes out while the reader waits for its step's wave, after the pull before it, and the wave's pull of that expert names the staged bytes.
+// With `gaps` the stacks lie at page phases of their own, so the staging buffer holds the pages between them too and still takes the whole expert.
+void ring_copies_guess_ahead(const Fixture& f, bool gaps) {
+    GuessRing g(f, gaps ? kGapLead : kNoLead);
+    require(gaps == (g.span > kStride[0] + kStride[1] + kStride[2]), "the stacks' phases did not leave the gaps the test needs");
+    const auto right = g.step(2);
+    require(right.first == (g.entry(2) | Ring::kInStage) && right.second == g.span / 16 && g.counts.ahead_whole == 1 && g.counts.ahead_used == g.span, "the pull of a guessed expert did not name its staged bytes, or not all of them");
+    g.tier->reseat(1, {});
+    const auto wrong = g.step(3);
+    require(wrong.first == g.entry(3) && g.counts.ahead_wrong == 1 && g.counts.ahead_unused == g.span, "a pull of another expert than the guessed one named the staged bytes");
+    g.tier->reseat(1, {});
+    require(g.step(2, 8).first == (g.entry(2) | Ring::kInStage) && g.counts.ahead_whole == 2, "a guess for a step of 8 rows was not copied ahead");
+    // The tier goes with a guess in the mail, then the ring; and a ring that goes first leaves the tier's planner a receiver that takes nothing.
+    g.plan();
+    g.ring->drain();
+    g.plan();
+    g.tier.reset();
+    require(g.dev.pins.dropped == g.dev.pins.made && g.dev.pins.whole, "a guess outlived its tier");
+    g.ring.reset();
+}
+
+// A wave that lands its frames while the stage holds part of its guessed expert: the landing takes what the stage has not, from the edge of the pull's own chunk on, and the pull the rest, so the slot is whole.
+// With `flying` the guess's second piece is still under way at the wave and counts, since the landing's word comes behind it; with `refuse` the landing is refused and the pull reads the frame past the bytes that are there.
+void landing_joins_part_of_a_guess(const std::filesystem::path& dir, bool flying, bool refuse) {
+    constexpr size_t kWide[3] = {576 << 10, (832 << 10) + 4096, 1 << 20};
+    constexpr size_t kPiece = backend::ExpertStage::kPiece, kWhole = kWide[0] + kWide[1] + kWide[2];
+    static_assert(kWhole > 2 * kPiece && 2 * kPiece > kWide[0] + kWide[1] && kPiece > kWide[0], "a guess whose first two pieces end inside its second and third stacks");
+    std::vector<uint8_t> bytes(2 * kWhole);
+    uint32_t x = 7;
+    for (uint8_t& b : bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
+    const std::filesystem::path path = dir / "wide.bin";
+    std::ofstream(path, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    const uint64_t at[3] = {0, 2 * kWide[0], 2 * (kWide[0] + kWide[1])};
+    LandBackend dev;
+    format::FileReader file(path.u8string());
+    const format::FileReader* const files[3] = {&file, &file, &file};
+    backend::ExpertSlots::RingCounts counts;
+    backend::ExpertSlots c;
+    backend::BufferPtr dst[3];
+    for (int i = 0; i < 3; ++i) {
+        dst[i] = static_cast<backend::Backend&>(dev).alloc(2 * kWide[i]);
+        c.stack[i].dst = dst[i].get(), c.stack[i].stride = kWide[i], c.stack[i].file = &file, c.stack[i].file_at = at[i];
+    }
+    c.slots = 2, c.n_expert = 2, c.tier_layer = 1, c.counts = &counts;
+    const backend::ExpertShape shape = c.shape();
+    Tier tier(shape.end, 4, 0, [] { return std::optional<size_t>(size_t(64) << 20); }, reads());
+    for (int l = 0; l < 2; ++l) tier.add_layer(2, 2, shape, {}, {});
+    tier.source(1, files, at);
+    c.tier = &tier;
+    uint8_t* const frame = tier.warm(1, 1);
+    for (int i = 0; i < 3; ++i) std::memcpy(frame + shape.at[i], bytes.data() + at[i] + kWide[i], kWide[i]);
+    require(registered(tier, dev, 1, 1), "a frame was not registered");
+    for (uint32_t l = 0; l < 2; ++l) tier.router(l, {0.0f, 1.0f}, 1, {{1.0f}, {}, [](float v) { return v; }, 1});
+    const backend::BufferPtr state = dev.alloc(c.words() * sizeof(uint32_t), backend::Memory::device);
+    c.state = {state.get(), 0}, c.state_owner = state;
+    std::unique_ptr<Ring> ring;
+    Ring::of(ring, dev, c, "test: ");
+    const float h[1] = {1};
+    tier.begin_pass(1, false);
+    tier.plan(0, h, 1, 1, 1, 1);
+    Ring::Source s = Ring::source(c, 1, {}, 0, backend::HeldStep::none, 1);
+    s.place = place(tier, dev);
+    const uint64_t seq = ring->next();
+    const backend::Ticket t = dev.submit();
+    ring->request(t, seq, s, true, true);
+    GuessRing::soon([&] { return dev.sent() == 1; }, "the ring's reader sent no guess while it waited");
+    dev.arrive();
+    GuessRing::soon([&] { return dev.sent() == 2; }, "a guess's second piece did not follow its first");
+    if (!flying) {
+        dev.arrive();
+        GuessRing::soon([&] { return dev.sent() == 3; }, "a guess's last piece did not follow its second");
+    }
+    // Every piece of the guess is sent by now but where one is still flying; a refusal from here on is the landing's.
+    if (refuse) {
+        std::lock_guard<std::mutex> lock(dev.m);
+        dev.refuse = true;
+    }
+    uint32_t* const w = (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()) + ring->half_at(seq);
+    w[Ring::kPairs] = 1, w[Ring::kPulls] = 1;
+    reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+    const size_t before = dev.sent();
+    dev.retired = t;
+    const auto ticket = [&] { return GuessRing::ticket(w); };
+    if (refuse) GuessRing::soon([&] { return ticket() == seq; }, "a refused landing left its wave without a ticket");
+    else GuessRing::soon([&] { return dev.sent() == before + 1; }, "the wave's frame was not landed");
+    size_t landed = 0;
+    if (!refuse) {
+        std::lock_guard<std::mutex> lock(dev.m);
+        for (const auto& p : dev.flying.back().pieces) landed += p.bytes;
+    }
+    require(refuse || ticket() != seq, "a wave's ticket came before its landing");
+    while (!dev.idle()) dev.arrive();
+    GuessRing::soon([&] { return ticket() == seq; }, "a landing's word is not its wave's ticket");
+    // The device's pull, chunk by chunk (kernels/f32.gpu, llmx_expert_pull).
+    const uint32_t entry = w[Ring::kPairs + 1];
+    const size_t staged = size_t(w[Ring::staged(ring->half())]) * 16;
+    size_t from_stage = 0;
+    for (int i = 0; i < 3 && entry != Ring::kLanded; ++i)
+        for (size_t first = 0; first < kWide[i]; first += Ring::kChunk) {
+            const size_t last = std::min(first + Ring::kChunk, kWide[i]), in = shape.at[i] - shape.at[0];
+            const bool there = (entry & Ring::kInStage) && in + last <= staged;
+            if (!there && !(entry & Ring::kInFrame)) continue;
+            from_stage += there ? last - first : 0;
+            std::memcpy((uint8_t*)const_cast<void*>(dst[i]->host_ptr()) + first, there ? (const uint8_t*)ring->stage(seq)->host_ptr() + in + first : frame + shape.at[i] + first, last - first);
+        }
+    for (int i = 0; i < 3; ++i) require(!std::memcmp(dst[i]->host_ptr(), bytes.data() + at[i] + kWide[i], kWide[i]), "a slot taken from the stage and a landing together does not hold its expert");
+    require((entry & Ring::kInStage) && bool(entry & Ring::kInFrame) == refuse, "a partly staged pull named the wrong path for its rest");
+    if (refuse) require(staged >= (flying ? 1 : 2) * kPiece && from_stage + Ring::kChunk > staged && from_stage <= staged, "a refused landing's pull did not take from the stage what had landed there");
+    else if (flying) require(landed + from_stage == kWhole && from_stage > kPiece && landed > 0, "a landing beside a flying piece copied the stage's bytes again, or left some out");
+    ring->drain();
+}
+
+// A wave that waits for a read ahead it joined lands its other frames meanwhile, and of the joined expert each stack that is whole while a later one is read.
+// With `fails` the last stack's read fails, and the frame is held until the copies of the stacks before it have ended.
+void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
+    struct Waited final : LandBackend {
+        std::atomic<bool> waits{false};
+        void wait_landings() noexcept override {
+            waits = true;
+            while (!idle()) std::this_thread::yield();
+        }
+    };
+    constexpr size_t kWide = 1 << 20;
+    std::vector<uint8_t> bytes(9 * kWide);
+    uint32_t x = 11;
+    for (uint8_t& b : bytes) x = x * 1664525u + 1013904223u, b = uint8_t(x >> 24);
+    const std::filesystem::path path = dir / "joined.bin";
+    std::ofstream(path, std::ios::binary).write((const char*)bytes.data(), (std::streamsize)bytes.size());
+    const uint64_t at[3] = {0, 3 * kWide, 6 * kWide}, ahead[3] = {0, 3 * kWide, (fails ? 9 : 6) * kWide};
+    size_t by_stack = 0;
+    for (int run = 0; run < 200 && !by_stack; ++run) {
+        Waited dev;
+        format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 1);
+        format::FileReader file(path.u8string());
+        const format::FileReader* const files[3] = {&file, &file, &file};
+        backend::ExpertSlots::RingCounts counts;
+        backend::ExpertSlots c;
+        backend::BufferPtr dst[3];
+        for (int i = 0; i < 3; ++i) {
+            dst[i] = static_cast<backend::Backend&>(dev).alloc(3 * kWide);
+            c.stack[i].dst = dst[i].get(), c.stack[i].stride = kWide, c.stack[i].file = &file, c.stack[i].file_at = at[i];
+        }
+        c.slots = 3, c.n_expert = 3, c.tier_layer = 1, c.counts = &counts;
+        const backend::ExpertShape shape = c.shape();
+        Tier tier(shape.end, 2, 0, [] { return std::optional<size_t>(size_t(64) << 20); }, q);
+        for (int l = 0; l < 2; ++l) tier.add_layer(3, 3, shape, {}, {});
+        tier.source(1, files, ahead);
+        c.tier = &tier;
+        uint8_t* const frame = tier.warm(1, 1);
+        for (int i = 0; i < 3; ++i) std::memcpy(frame + shape.at[i], bytes.data() + at[i] + kWide, kWide);
+        require(registered(tier, dev, 1, 1), "a frame was not registered");
+        const backend::BufferPtr state = dev.alloc(c.words() * sizeof(uint32_t), backend::Memory::device);
+        c.state = {state.get(), 0}, c.state_owner = state;
+        std::unique_ptr<Ring> ring;
+        Ring::of(ring, dev, c, "test: ");
+        // Each class's one thread is held in a read's end, so the read ahead of expert 2 is still whole ahead of it as the wave comes.
+        std::promise<void> go;
+        const std::shared_future<void> gone = go.get_future().share();
+        std::vector<uint8_t> one(128);
+        std::atomic<int> held{0};
+        q.submit(format::ReadQueue::Class::forecast, file, 0, one.data(), 64, [gone, &held](bool) { ++held, gone.wait(); });
+        GuessRing::soon([&] { return held == 1; }, "a read's end did not run");
+        const auto pass = tier.begin_pass(1, false);
+        tier.foresee(1, {1}, {{7, {0.0f, 0.0f, 1.0f}}});
+        q.submit(format::ReadQueue::Class::demand, file, 64, one.data() + 64, 64, [gone, &held](bool) { ++held, gone.wait(); });
+        GuessRing::soon([&] { return held == 2; }, "a read's end did not run");
+        Ring::Source s = Ring::source(c, 1, {}, 0, backend::HeldStep::none, 1);
+        s.place = place(tier, dev);
+        const uint64_t seq = ring->next();
+        const backend::Ticket t = dev.submit();
+        ring->request(t, seq, s, true, true);
+        uint32_t* const w = (uint32_t*)const_cast<void*>(ring->exchange_buffer().host_ptr()) + ring->half_at(seq);
+        w[Ring::kPairs] = 1, w[Ring::kPairs + 2] = 2 | 1 << 16, w[Ring::kPulls] = 2;
+        reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+        dev.retired = t;
+        try {
+            GuessRing::soon([&] { return dev.sent() == 3; }, "a wave's frames did not land while it waited for a read ahead it joined");
+        } catch (...) {
+            go.set_value();
+            throw;
+        }
+        go.set_value();
+        std::string fault;
+        if (fails) {
+            GuessRing::soon([&] { return dev.waits || counts.landed == 1; }, "a wave whose joined read failed did not end");
+            if (counts.land_early > 3 && !dev.waits) fault = "a frame was given up while copies of it were under way";
+            if (dev.waits && !dev.idle() && tier.warm(0, 0)) fault = "a frame was free while copies of it were under way";
+        }
+        while (GuessRing::ticket(w) != seq)
+            if (!dev.idle()) dev.arrive();
+        ring->drain();
+        require(fault.empty(), fault);
+        require(tier.counts().ahead_joined == 1 && (fails ? counts.landed + counts.in_frame == 1 : counts.landed == 2), "the wave did not join the read ahead, or did not land its experts");
+        require(tier.counts().ahead_failed == uint64_t(fails), "a read ahead that failed was not counted");
+        require(counts.kept == 1 && tier.counts().hits == 1, "a pull that waited for a read ahead was counted as served from host memory");
+        for (int i = 0; i < 3; ++i)
+            require(!std::memcmp(dst[i]->host_ptr(), bytes.data() + at[i] + kWide, kWide) && (fails || !std::memcmp((const uint8_t*)dst[i]->host_ptr() + kWide, bytes.data() + at[i] + 2 * kWide, kWide)), "a slot does not hold its expert");
+        by_stack += counts.land_early - 3;
+    }
+    require(by_stack, "no stack of a joined read ahead landed before the whole expert was read");
+}
+
+// On a device whose ticket retires only behind the pull that waits for the reader, the wait that sends a guess ends on the half's tag, and on an empty wave's own ticket.
+void guess_wait_ends_on_tag(const Fixture& f) {
+    GuessRing g(f, kNoLead);
+    g.by_tag = true;
+    require(g.step(2).first == (g.entry(2) | Ring::kInStage), "a guess under a late ticket was not copied ahead");
+    g.tier->reseat(1, {});
+    const auto [seq, t] = g.begin(1);
+    const uint64_t waves = g.counts.waves;
+    reinterpret_cast<std::atomic<uint64_t>*>(g.half(seq))->store(seq, std::memory_order_release);
+    GuessRing::soon([&] { return g.counts.waves == waves + 1; }, "the wait that sends a guess did not end on an empty wave's own ticket");
+    g.dev.retired = t;
+    g.ring->drain();
+    g.ring.reset();
+}
+
+// A layer's rows buffer is lent to one forecast at a time: while the planner has yet to read a step's rows the layer's next step is not forecast and counts as busy, and a forecast dropped unread gives its buffer back.
+void forecast_rows_lent() {
+    struct Probe final : backend::ExpertPredictor {
+        std::promise<void> entered, resume;
+        std::vector<uint32_t> seen;
+        void forecast(uint32_t, uint32_t, const float*, size_t, size_t, size_t, float*, size_t) override {}
+        void forecast_next(uint32_t layer, const float*, size_t, size_t, size_t, float*, size_t) override {
+            if (seen.empty()) entered.set_value(), resume.get_future().wait();
+            seen.push_back(layer);
+        }
+    };
+    Tier t(4096, 1, 0, [] { return std::optional<size_t>(size_t(1) << 20); }, reads());
+    const size_t stride[3] = {256, 256, 256};
+    for (size_t l = 0; l < Tier::kBacklog + 2; ++l) t.add_layer(8, 1, stride, {}, {});
+    auto owned = std::make_unique<Probe>();
+    Probe& probe = *owned;
+    std::future<void> entered = probe.entered.get_future();
+    t.predictor(std::move(owned));
+    float rows[1] = {11};
+    // The checks while the planner waits are kept until it is let go, since a throw there would leave it waiting.
+    const bool first = t.lend(0);
+    t.ahead([] {}, 1, 0, rows, 1, 1, 1);
+    entered.wait();
+    const bool refused = !t.lend(0) && t.counts().lent_busy == 1;
+    bool others = true;
+    for (uint32_t l = 1; l <= Tier::kBacklog + 1; ++l) {
+        others = others && t.lend(l);
+        t.ahead([] {}, 1, l, rows, 1, 1, 1);
+    }
+    const bool dropped = t.counts().stale == 1 && t.lend(1);
+    probe.resume.set_value();
+    t.settle();
+    require(first && others, "a layer's rows buffer was not lent to its first forecast");
+    require(refused, "a layer's rows buffer was lent again while the planner had yet to read it");
+    require(dropped, "a forecast dropped unread kept its layer's rows buffer lent");
+    require(probe.seen.size() == Tier::kBacklog + 1 && t.lend(0), "the planner's forecast did not give its layer's rows buffer back");
+}
+
+// Names one expert of layer 1 at a probability of the test's.
+struct OneName final : backend::ExpertPredictor {
+    uint32_t e = 0;
+    float q = 0;
+    void forecast(uint32_t, uint32_t to, const float*, size_t, size_t, size_t, float* p, size_t) override {
+        if (to == 1) p[e] = q;
+    }
+};
+
+// A forecast's probability is weighed as the picks it would have brought: an expert picked at an eighth of 800 tokens gives its frame to one forecast at a half and not to one forecast at a tenth.
+// A forecast below an expert's own picks leaves its need as it is, and one above keeps its frame until its step.
+void forecast_weighs_as_picks(const Fixture& f) {
+    format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, true, 16);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 1, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {0}, {});
+    std::vector<float> router(kExperts * kExperts, 0.0f);
+    for (size_t e = 0; e < kExperts; ++e) router[e * kExperts + e] = 1;
+    tier.router(1, router, kExperts, {});
+    warm_from(f, tier, 1, 3);
+    // Two passes in flight that never come to layer 1, so what each forecast for it counts until its next forecast or its step there.
+    tier.begin_pass(1, false), tier.begin_pass(2, false);
+    const auto step = [&](uint32_t layer, uint32_t e, uint64_t pass = 1) {
+        std::vector<float> h(kExperts, 0.0f);
+        h[e] = 1;
+        tier.count(layer, {e});
+        tier.plan(layer, h.data(), 1, kExperts, 1, pass);
+        tier.settle();
+    };
+    // Without a source nothing is read ahead, so these tokens only count picks.
+    for (int t = 0; t < 800; ++t) tier.tick(2 * Tier::kPick), step(1, t % 8 ? 0 : 3);
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    auto owned = std::make_unique<OneName>();
+    OneName& name = *owned;
+    tier.predictor(std::move(owned));
+    const auto forecast = [&](uint32_t e, float p, uint64_t pass) { name.e = e, name.q = p, step(0, 0, pass); };
+    forecast(9, 0.1f, 2);
+    require(tier.holds(1, 3) && tier.counts().ahead_reads == 0, "a forecast at a tenth took the frame of an expert picked at an eighth of the tokens");
+    forecast(3, 0.01f, 1), forecast(9, 0.1f, 2);
+    require(tier.holds(1, 3) && tier.counts().ahead_reads == 0, "a low forecast lowered its expert's need");
+    forecast(3, 0.9f, 1), forecast(9, 0.5f, 2);
+    require(tier.holds(1, 3) && tier.counts().ahead_reads == 0, "a forecast expert lost its frame to a less probable one");
+    step(1, 0);
+    forecast(9, 0.5f, 2);
+    require(tier.holds(1, 9) && !tier.holds(1, 3) && tier.counts().ahead_reads == 1, "a forecast at a half did not outweigh an eighth of the tokens' picks");
+}
+
+// A frame read ahead that no pull has used ranks by its need like any other: a likelier forecast takes it, not the frame of an expert picked more often than either is likely.
+void unread_frame_ranks_by_need(const Fixture& f) {
+    format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, true, 16);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 16, 0, [] { return std::optional<size_t>(16 * frame()); }, q);
+    std::vector<float> router(kExperts * kExperts, 0.0f);
+    for (size_t e = 0; e < kExperts; ++e) router[e * kExperts + e] = 1;
+    for (uint32_t l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    for (uint32_t l = 1; l < 3; ++l) tier.router(l, router, kExperts, {});
+    for (uint32_t e = 0; e < 15; ++e) warm_from(f, tier, 1 + e / 8, e % 8);
+    tier.begin_pass(1, false), tier.begin_pass(2, false);
+    const auto step = [&](uint32_t layer, uint32_t e, uint64_t pass) {
+        std::vector<float> h(kExperts, 0.0f);
+        h[e] = 1;
+        tier.count(layer, {e});
+        tier.plan(layer, h.data(), 1, kExperts, 1, pass);
+        tier.settle();
+    };
+    // Without a source nothing is read ahead, so these tokens only count picks, about an eighth and a seventh of them an expert.
+    for (uint32_t t = 0; t < 700; ++t) tier.tick(Tier::kPick), step(1, t % 8, 1), step(2, t % 7, 1);
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    auto owned = std::make_unique<OneName>();
+    OneName& name = *owned;
+    tier.predictor(std::move(owned));
+    name.e = 9, name.q = 0.03f, step(0, 0, 1);
+    require(tier.holds(1, 9) && tier.counts().ahead_reads == 1, "a forecast was not read into the free frame");
+    name.e = 10, name.q = 0.08f, step(0, 0, 2);
+    require(tier.holds(1, 10) && !tier.holds(1, 9) && tier.counts().ahead_outbid == 1, "a frame read ahead kept its place before a likelier forecast");
+    for (uint32_t e = 0; e < 15; ++e) require(tier.holds(1 + e / 8, e % 8), "a forecast took the frame of an expert picked more often than it is likely");
+}
+
+// At its layer's step a read ahead of an expert the step picked keeps its frame until the pull, so the forecasts made from that step take those of experts picked far more often; one the step did not pick goes first.
+void picked_read_ahead_waits_for_its_pull(const Fixture& f, bool picked) {
+    struct Name final : backend::ExpertPredictor {
+        uint32_t layer = 0, e = 0;
+        void forecast(uint32_t, uint32_t to, const float*, size_t, size_t, size_t, float* p, size_t) override {
+            if (to == layer) p[e] = 0.9f;
+        }
+    };
+    format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, true, 16);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 16, 0, [] { return std::optional<size_t>(16 * frame()); }, q);
+    std::vector<float> router(kExperts * kExperts, 0.0f);
+    for (size_t e = 0; e < kExperts; ++e) router[e * kExperts + e] = 1;
+    for (uint32_t l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    for (uint32_t l = 1; l < 3; ++l) tier.router(l, router, kExperts, {});
+    for (uint32_t e = 0; e < 15; ++e) warm_from(f, tier, 1 + e / 8, e % 8);
+    tier.begin_pass(1, false);
+    const auto step = [&](uint32_t layer, uint32_t e) {
+        std::vector<float> h(kExperts, 0.0f);
+        h[e] = 1;
+        tier.count(layer, {e});
+        tier.plan(layer, h.data(), 1, kExperts, 1, 1);
+        tier.settle();
+    };
+    // Without a source nothing is read ahead, so these tokens only count picks.
+    for (uint32_t t = 0; t < 700; ++t) tier.tick(Tier::kPick), step(1, t % 8), step(2, t % 7);
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at), tier.source(2, file, at);
+    auto owned = std::make_unique<Name>();
+    Name& name = *owned;
+    tier.predictor(std::move(owned));
+    // Expert 6 is what the routers name from these rows, and both layers hold it.
+    name.layer = 1, name.e = 9, step(0, 6);
+    require(tier.holds(1, 9) && tier.counts().ahead_reads == 1 && tier.counts().evicted == 0, "a likely forecast was not read into the free frame");
+    // Layer 1's step comes and its own forecast reads expert 10 of layer 2, before the pull of what layer 1 picked.
+    name.layer = 2, name.e = 10, step(1, picked ? 9 : 6);
+    require(tier.holds(2, 10) && (tier.holds(1, 9) != nullptr) == picked, picked ? "a read ahead that its step picked lost its frame before its pull" : "a read ahead that its step did not pick kept its frame");
+}
+
+// Where waves copy slots back, a forecast's read takes the frame of an expert also on a card before any one copy, however needed, a one copy only below its own need, and none of a layer a prompt pass comes to.
+void forecast_takes_second_copy_first(const Fixture& f) {
+    format::ReadQueue q(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, true, 32);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {0}, {});
+    std::vector<float> router(kExperts * kExperts, 0.0f);
+    for (size_t e = 0; e < kExperts; ++e) router[e * kExperts + e] = 1;
+    tier.router(1, router, kExperts, {});
+    warm_from(f, tier, 1, 0), warm_from(f, tier, 1, 3);
+    Tier::Use none[1];
+    tier.take(1, nullptr, 0, none, {0, true});
+    tier.begin_pass(1, false), tier.begin_pass(2, false);
+    const auto step = [&](uint32_t layer, uint32_t e, uint64_t pass = 1) {
+        std::vector<float> h(kExperts, 0.0f);
+        h[e] = 1;
+        tier.count(layer, {e});
+        tier.plan(layer, h.data(), 1, kExperts, 1, pass);
+        tier.settle();
+    };
+    for (int t = 0; t < 800; ++t) tier.tick(2 * Tier::kPick), step(1, t % 8 ? 0 : 3);
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    auto owned = std::make_unique<OneName>();
+    OneName& name = *owned;
+    tier.predictor(std::move(owned));
+    const auto forecast = [&](uint32_t e, float p, uint64_t pass) { name.e = e, name.q = p, step(0, 0, pass); };
+    tier.begin_pass(7, true), tier.wave_queued(7);
+    forecast(9, 0.1f, 1);
+    require(tier.holds(1, 0) && tier.holds(1, 3) && tier.counts().ahead_reads == 0 && tier.counts().ahead_full == 1, "a forecast's read took a frame of a layer a prompt pass comes to");
+    tier.wave_filled(7, 0), tier.end_pass(7);
+    forecast(9, 0.1f, 1);
+    require(tier.holds(1, 9) && tier.holds(1, 3) && !tier.holds(1, 0) && tier.counts().ahead_reads == 1, "a forecast's read did not take the frame of the expert on a card first");
+    forecast(10, 0.1f, 2);
+    require(tier.holds(1, 3) && tier.counts().ahead_reads == 1 && tier.counts().ahead_full == 2, "a forecast at a tenth took a one copy picked at an eighth of the tokens");
+    forecast(10, 0.12f, 2);
+    require(tier.holds(1, 10) && tier.holds(1, 3) && !tier.holds(1, 9), "a more probable forecast did not take the least needed frame");
+    // The read ahead of 9 went unused, so a reply's pull of 0, which it pushed out, counts against it, once.
+    const auto pull = [&](uint32_t e, uint32_t reply) {
+        uint32_t pairs[2] = {1u << 16 | e, reply};
+        Tier::Use u[1];
+        tier.take(1, pairs, 1, u, {0, true});
+        tier.done(u, 1, true);
+        for (uint8_t* b : {u[0].back})
+            if (b) tier.release(&b, 1);
+        return tier.counts().ahead_regret;
+    };
+    require(pull(0, 0) == 0 && pull(0, 1) == 1 && pull(0, 1) == 1, "a pull of an expert that an unused read ahead pushed out was not counted once");
+}
+
+// A layer's step ends the forecasts made for it: a read ahead of an expert it did not pick is dropped before its pieces start, and its frame is free again.
+void step_ends_its_forecasts(const Fixture& f) {
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 2);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 2, kStride, {0}, {});
+    tier.router(1, std::vector<float>(kExperts, 0.0f), 1, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    auto owned = std::make_unique<OneName>();
+    owned->e = 9, owned->q = 1.0f;
+    tier.predictor(std::move(owned));
+    // Both threads of the reads ahead are held in a read's end, so the forecast's read stays queued.
+    std::promise<void> go;
+    std::vector<uint8_t> one(2 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[2];
+    for (size_t i = 0; i < 2; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    const float h[1] = {1};
+    tier.begin_pass(1, false);
+    tier.plan(0, h, 1, 1, 1, 1);
+    const bool queued = tier.counts().ahead_reads == 1 && tier.counts().used == 1;
+    // Layer 1's router picks expert 0, which its card holds.
+    tier.plan(1, h, 1, 1, 1, 1);
+    const bool dropped = q.counts().dropped == kStride[0] + kStride[1] + kStride[2] && tier.counts().used == 0;
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+    tier.settle();
+    require(queued, "a certain forecast's expert was not queued to be read ahead");
+    require(dropped, "a read ahead of an expert its step did not pick went on");
+}
+
+// A forecast's sources are joined before a read is given up: an expert that one source names no more and another names in its place keeps its read, whichever source comes first.
+void sources_join_before_a_cancel(const Fixture& f, bool first) {
+    struct Turn final : backend::ExpertPredictor {
+        bool named = false;
+        void forecast(uint32_t, uint32_t to, const float*, size_t, size_t, size_t, float* p, size_t) override {
+            if (to == 1 && named) p[9] = 1.0f;
+        }
+    };
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 2);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+    for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {0}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    Turn* turn[2];
+    for (Turn*& t : turn) {
+        auto owned = std::make_unique<Turn>();
+        t = owned.get();
+        tier.predictor(std::move(owned));
+    }
+    std::promise<void> go;
+    std::vector<uint8_t> one(2 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[2];
+    for (size_t i = 0; i < 2; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    const float h[1] = {1};
+    const auto follow = tier.begin_pass(1, false);
+    turn[!first]->named = true;
+    tier.plan(0, h, 1, 1, 1, 1);
+    const bool queued = tier.counts().ahead_reads == 1;
+    turn[!first]->named = false, turn[first]->named = true;
+    tier.plan(0, h, 1, 1, 1, 1);
+    const bool kept = !q.counts().dropped && tier.counts().ahead_reads == 1;
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+    tier.settle();
+    require(queued, "a certain forecast's expert was not queued to be read ahead");
+    require(kept && tier.holds(1, 9), "an expert that another source of the same forecast names lost its read");
+}
+
+// An expert named again while its cancelled read still ends is read ahead after all, wherever in the read the cancel fell.
+void named_again_while_cancelled(const Fixture& f) {
+    format::ReadQueue q(1, 1, 256, true, 2);
+    const std::vector<float> none(kExperts, 0.0f);
+    std::vector<float> p = none;
+    p[9] = 1;
+    size_t lost = 0, again = 0;
+    uint64_t bytes = 0, vain = 0;
+    for (uint64_t pass = 1; pass <= 400; ++pass) {
+        Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+        for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {0}, {});
+        Reader r(f, &tier);
+        const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+        const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+        tier.source(1, file, at);
+        const auto follow = tier.begin_pass(pass, false);
+        tier.foresee(1, {pass}, {{7, p}});
+        // Half of the passes drop the name once the first stack and some of the second have landed.
+        const uint64_t until = pass % 2 ? 0 : bytes + kStride[0] + 256;
+        for (uint64_t i = 0; i < pass % 40; ++i) std::this_thread::yield();
+        while (q.counts().bytes[size_t(format::ReadQueue::Class::forecast)] < until) {}
+        tier.foresee(1, {pass}, {{7, none}});
+        tier.foresee(1, {pass}, {{7, p}});
+        tier.settle();
+        bytes = q.counts().bytes[size_t(format::ReadQueue::Class::forecast)];
+        lost += !tier.holds(1, 9), again += tier.counts().ahead_again, vain += tier.counts().landed_vain;
+    }
+    // A stack that had landed is not read again, so only the pieces of a stack given up part way are read twice.
+    const format::ReadQueue::Counts n = q.counts();
+    const uint64_t whole = 400 * uint64_t(kStride[0] + kStride[1] + kStride[2]), read = n.bytes[size_t(format::ReadQueue::Class::forecast)];
+    vain += n.vain;
+    require(again && read == whole + vain, "a read begun again read a stack that had landed: " + std::to_string(read) + " bytes for " + std::to_string(whole) + " and " + std::to_string(vain) + " in vain, " + std::to_string(again) + " begun again");
+    require(!lost, "an expert named again as its cancelled read ended was not read in " + std::to_string(lost) + " of 400 passes");
+}
+
+// A read ahead that is cancelled has pushed an expert out in vain: a pull that reads that one again counts it, and a later forecast in the same frame is not charged with it.
+void cancelled_read_settles_what_it_pushed_out(const Fixture& f) {
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 2);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(1 * frame()); }, q);
+    for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {0}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    const auto follow = tier.begin_pass(1, false);
+    r.copy(Wave{{1, 5}}, 0, true, 1);
+    require(tier.holds(1, 5), "a reply's pull kept no frame");
+    std::promise<void> go;
+    std::vector<uint8_t> one(2 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[2];
+    for (size_t i = 0; i < 2; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    const float h[1] = {1};
+    const auto next = tier.begin_pass(2, false, {1});
+    std::vector<float> p(kExperts, 0.0f);
+    // The layer's one step so far picked expert 5 for certain, so only a step more lets a name outrank it.
+    tier.tick(Tier::kPick);
+    tier.plan(1, h, 1, 1, 1, 1);
+    p[9] = 1;
+    tier.foresee(1, {2}, {{7, p}});
+    const bool pushed = tier.counts().ahead_reads == 1 && !tier.holds(1, 5);
+    tier.foresee(1, {2}, {{7, std::vector<float>(kExperts, 0.0f)}});
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+    tier.settle();
+    require(pushed, "a certain name did not take the frame of a less needed expert");
+    require(tier.counts().ahead_cut == 1 && !tier.counts().ahead_regret, "a read ahead nothing names went on");
+    r.copy(Wave{{1, 5}}, 0, true, 1);
+    require(tier.counts().ahead_regret == 1, "an expert that a cancelled read pushed out was read again uncounted");
+}
+
+// What is forecast for the next token of a pass goes to every pass that goes on from it, whatever steps other requests take in between, and ends once no reply of it is still to go on.
+// A read ahead that no name keeps any more is cancelled, which is what the frames in use show, since the queue's threads are held.
+void next_names_follow_their_replies(const Fixture& f) {
+    format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 2);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, q);
+    for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {0}, {});
+    tier.router(1, std::vector<float>(kExperts, 0.0f), 1, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    tier.source(1, file, at);
+    std::promise<void> go;
+    std::vector<uint8_t> one(2 * 64);
+    const std::shared_future<void> gone = go.get_future().share();
+    format::ReadQueue::Id held[2];
+    for (size_t i = 0; i < 2; ++i) held[i] = q.submit(format::ReadQueue::Class::forecast, r.file, 64 * i, one.data() + 64 * i, 64, [gone](bool) { gone.wait(); });
+    std::string failed;
+    const auto reads = [&](size_t n, const char* what) {
+        if (failed.empty() && tier.counts().used != n) failed = what;
+    };
+    const auto next = [&](uint64_t pass) {
+        std::vector<float> p(kExperts, 0.0f);
+        p[9] = 1;
+        tier.foresee(1, {pass, true}, {{7, p}});
+    };
+    // Layer 1's step of a pass, whose router picks expert 0, which its card holds.
+    const float h[1] = {1};
+    const auto step = [&](uint64_t pass) { tier.come(pass, 1), tier.plan(1, h, 1, 1, 1, pass), tier.end_pass(pass); };
+    std::shared_ptr<const Tier::Follow> x = tier.begin_pass(1, false), y = x;
+    next(1), reads(1, "a name for the next token was not read ahead");
+    tier.begin_pass(2, false), step(2), reads(1, "another request's step ended the names of a pass's next token");
+    tier.end_pass(1), reads(1, "a pass's end ended the names of its next token");
+    // The two replies of pass 1 part: x goes on in pass 3 and y later in pass 4.
+    x = tier.begin_pass(3, false, {1});
+    step(3), reads(1, "the names ended with the first of two replies that part");
+    y = tier.begin_pass(4, false, {1}), reads(1, "the names ended as the last reply went on");
+    step(4), reads(0, "the names outlived the step of the last pass that went on");
+    next(3), reads(1, "a name for the next token of a parted reply was not read ahead");
+    x.reset(), reads(0, "the names outlived the one reply that could go on");
+    const uint64_t late = tier.counts().told_late;
+    next(3), reads(0, "an ended reply's next token was read for");
+    if (failed.empty() && tier.counts().told_late != late + 1) failed = "a name for no step was not counted";
+    // Pass 5 begins before the planner has forecast from pass 4, so the names go straight to it.
+    y = tier.begin_pass(5, false, {4});
+    next(4), reads(1, "names made after the next pass began did not reach it");
+    step(5), reads(0, "late names outlived their step");
+    y = tier.begin_pass(6, false, {5}), next(6), reads(1, "a name of the last pass was not read ahead");
+    tier.end_holds(6), reads(0, "a cancelled pass's names for its next token went on");
+    go.set_value();
+    for (const format::ReadQueue::Id id : held) q.wait(id);
+    tier.settle();
+    require(failed.empty(), failed);
+}
+
+// Three layers whose last two a route head forecasts, none of their experts on a card, with frames for `frames` experts.
+struct Headed {
+    Streamed s;
+    std::vector<float> o = std::vector<float>(kExperts);
+    Headed(const Fixture& f, size_t frames, bool ranked = false) : s(f, 3, frames, {0, 1, 2}, 0, ranked) {
+        for (uint32_t l = 0; l < 3; ++l) s.tier.reseat(l, {});
+    }
+    // The head's logits of `layer` for pass `pass`: those named, and no other expert.
+    void name(uint32_t layer, uint64_t pass, std::initializer_list<std::pair<uint32_t, float>> named, bool joined = false) {
+        std::fill(o.begin(), o.end(), -20.0f);
+        for (const auto& [e, v] : named) o[e] = v;
+        require(s.tier.lend_head(layer), "a layer's logits buffer was not lent");
+        s.tier.ahead_head([] {}, pass, layer, o.data(), joined);
+        s.tier.settle();
+    }
+    // A pull of one expert by a wave of `pass`, and whether a frame served it.
+    bool pull(uint32_t layer, uint64_t pass, uint32_t e, bool reply = true) {
+        const Wave w({{0, e}}, reply);
+        Tier::Use u[1];
+        s.tier.tick(Tier::kPick);
+        s.tier.take(layer, w.pairs.data(), 1, u, {pass});
+        while (s.tier.await(u, 1, [] { return false; })) {}
+        const bool there = u[0].frame && !u[0].fill;
+        s.tier.done(u, 1, true);
+        s.tier.reseat(layer, {});
+        return there;
+    }
+};
+
+// A route head's logits of a coming step read its likely experts from the file, for a reply's row and a prompt's rows, with one logits buffer lent at a time and none read for a step already come.
+void route_head_reads_ahead(const Fixture& f) {
+    for (const bool prompt : {false, true}) {
+        Headed h(f, 8);
+        Tier& tier = h.s.tier;
+        const auto one = tier.begin_pass(1, prompt), two = tier.begin_pass(2, prompt);
+        h.name(1, 1, {{3, 20.0f}, {5, 20.0f}}, prompt);
+        Tier::Counts c = tier.counts();
+        require(c.head_forecasts == 1 && c.head_reads == 2 && c.ahead_reads == 2 && c.head_late == 0, "a route head's two named experts were not read ahead");
+        require(tier.holds(1, 3) && tier.holds(1, 5) && !tier.holds(1, 4) && !tier.holds(0, 3), "a route head's reads ahead are not its layer's named experts");
+        require(h.pull(1, 1, 3, !prompt) && tier.counts().head_used == 1, "the step's pull did not use the route head's read");
+        require(!h.pull(1, 1, 4, !prompt), "an expert the head had not named was in a frame");
+        const uint64_t* const served = (c = tier.counts()).head_served[prompt];
+        require(served[0] == 1 && served[1] == 0 && served[2] == 0 && served[3] == 1, "what served the pulls of named and other experts was not counted");
+        require(tier.lend_head(1) && tier.lend_head(1, true), "the planner did not give the logits buffer back, or a held pass's last step had none of its own");
+        require(!tier.lend_head(1) && tier.counts().head_busy == 1, "a logits buffer was lent twice");
+        // The pass comes to the layer before the logits do.
+        tier.ahead_head([&] { tier.come(2, 1); }, 2, 1, h.o.data(), prompt);
+        tier.settle();
+        require(tier.counts().head_late == 1 && tier.counts().head_reads == 2, "a route head's logits after their step were read ahead for");
+    }
+}
+
+// For a pass the prompt's stream serves a route head orders the stream and starts no read of its own.
+void route_head_orders_stream(const Fixture& f) {
+    Headed h(f, 1, true);
+    Tier& tier = h.s.tier;
+    const auto follow = tier.begin_pass(7, true);
+    // The one frame is taken by a pull until the names are there; by need alone the last expert would be the stream's first.
+    const Wave w{{0, 0}};
+    Tier::Use u[1];
+    tier.take(0, w.pairs.data(), 1, u, {7});
+    tier.expect(7);
+    h.name(0, 7, {{2, 20.0f}}, true);
+    require(tier.counts().head_late == 1, "a layer the pass had come to took names");
+    h.name(1, 7, {{2, 20.0f}}, true);
+    const Tier::Counts c = tier.counts();
+    require(c.head_streamed == 1 && c.head_reads == 0 && c.ahead_reads == 0, "a route head read ahead itself for a pass the prompt's stream serves");
+    tier.done(u, 1, true);
+    tier.close(7, 0);
+    h.s.settle();
+    require(tier.holds(1, 2) && !tier.holds(1, kExperts - 1), "the stream did not read first what the route head named");
+}
+
+// Two passes past a route head's layer before either comes to the layer it forecasts keep their own names there until their own steps, whichever comes first, and an ended pass's names go with it.
+void route_head_two_passes(const Fixture& f) {
+    for (const bool overtaken : {false, true}) {
+        const std::string what = overtaken ? "a pass that overtook another" : "the first of two passes";
+        Headed h(f, 3);
+        Tier& tier = h.s.tier;
+        const auto one = tier.begin_pass(1, false), two = tier.begin_pass(2, false);
+        h.name(1, 1, {{3, 20.0f}}), h.name(1, 2, {{5, 20.0f}});
+        const uint64_t first = overtaken ? 2 : 1, second = 3 - first;
+        const uint32_t names[3] = {0, 3, 5};
+        require(h.pull(1, first, names[first]), what + " did not find the expert named for it");
+        tier.come(first, 2);
+        // The step of the first is over; another layer's pulls want every frame the tier has.
+        for (uint32_t i = 0; i < 6; ++i) h.pull(0, 0, 9 + i % 3);
+        require(tier.holds(1, names[second]) != nullptr, what + " ended the wait of the other's expert with its own step");
+        require(h.pull(1, second, names[second]), "the later pass did not find the expert named for it");
+        tier.come(second, 2);
+        const Tier::Counts c = tier.counts();
+        require(c.head_served[0][0] == 2 && c.head_used == 2 && c.head_served[0][3] == 0, "the two passes' pulls were not served by their own names");
+        const auto three = tier.begin_pass(3, false);
+        h.name(1, 3, {{7, 20.0f}});
+        require(tier.holds(1, 7) != nullptr, "a third pass's name was not read ahead");
+        tier.end_holds(3);
+        for (uint32_t i = 0; i < 6; ++i) h.pull(0, 0, 9 + i % 3);
+        require(!tier.holds(1, 7), "an ended pass's name still kept its frame");
+    }
+}
 
 // A group's members' shares of one expert (backend::ExpertShape): a down matrix cut by columns and a gate and an up cut by rows, at widths 1, 2 and 4, against the bytes picked one by one.
 void shares_cover_an_expert() {
@@ -2648,7 +4583,7 @@ void shares_cover_an_expert() {
             Wave w({{0, 1}, {1, 0}});
             Ring::Held held;
             Ring::Paths paths;
-            Ring::copy_wave(source, w.pairs.data(), w.n(), to, 0, pool, held, paths);
+            copy_wave(source, w.pairs.data(), w.n(), to, 0, pool, held, paths);
             bool same = true;
             for (int i = 0; i < 3; ++i)
                 for (size_t b = 0; b < s.stride[i]; ++b) same = same && to[i][b] == byte(i, 1, b) && to[i][s.stride[i] + b] == byte(i, 0, b);
@@ -2681,31 +4616,96 @@ void shares_cover_an_expert() {
     require(calls == 0 && outside(2, 0, 0) && outside(0, 65, 0) && outside(0, 1, 64) && outside(1, 8, SIZE_MAX - 4) && !outside(1, 40, 0) && calls == 0, "a stack's runs called for no bytes, or took bytes outside its entry");
 }
 
+// A queued copy of LandDevice, which sends a few bytes a turn.
+struct backend::Backend::Behind {
+    Piece piece;
+    size_t sent = 0;
+    bool cut = false;
+    bool wants() const { return !cut && sent < piece.bytes; }
+};
+
 // A PinDevice that lands (Backend::land), after `look` has seen the exchange: at once, or with `slow` on a thread that much later, where `late` counts the copies that found `over` true.
 // A copy back runs as it is queued, and its word comes only where `words` is set.
 struct LandDevice final : backend::CpuBackend {
     PinDevice pins;
-    bool refuse = false, words = false;
+    bool refuse = false, words = false, runs_later = false;  // runs_later: a submission has not retired as the reader asks, so a wave shows by its tag alone
+    bool done(backend::Ticket) noexcept override { return !runs_later; }
     size_t calls = 0, landed = 0, backs = 0;
     std::chrono::milliseconds slow{0};
     std::atomic<size_t> late{0};
     std::function<void()> look;
     std::function<bool()> over;
-    std::vector<std::thread> running;
+    std::shared_future<void> last;  // the slow copies run one after another, as an engine's do
     ~LandDevice() { ended(); }
     void ended() {
-        for (std::thread& t : running) t.join();
-        running.clear();
+        if (last.valid()) last.wait();
+        last = {};
     }
     // The words looked at until wait_landings, with their values: one set back below its value before then reads as a call still under way, so the next is refused (GpuBackend::land).
     std::map<const void*, uint64_t> looked;
     void wait_landings() noexcept override { ended(), looked.clear(); }
     std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override { return pins.pin_frame(memory, bytes); }
-    bool lands() const override { return true; }
+    bool engine = true;
+    bool lands() const override { return engine; }
+    std::function<bool()> beside;   // copies_go_on's answer, for a test that calls copy_wave itself
+    std::function<void()> before_queue;   // runs as a copy is asked for, before it stands in the queue
+    // The ring's idle reader asks for copies too, so while a ring stands the two are set and the queue is looked at under its lock.
+    void hooks(std::function<void()> queue, std::function<bool()> answer) {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        before_queue = std::move(queue), beside = std::move(answer);
+    }
+    bool sends() {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        return std::any_of(queued.begin(), queued.end(), [](const BehindPtr& b) { return b->wants(); });
+    }
+    void forget() {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        queued.clear();
+    }
+    // The queued copies: a turn sends up to 24 bytes of the first one left, no more than `most` in all, and none of one that was cut.
+    std::vector<backend::Backend::BehindPtr> queued;
+    std::atomic<size_t> most{SIZE_MAX}, sent{0}, asked{0};
+    std::mutex queue_m;
+    bool turn() {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        for (const auto& b : queued) {
+            const size_t n = std::min({b->wants() ? b->piece.bytes - b->sent : 0, size_t(24), most - sent});
+            if (!n) continue;
+            std::memcpy((uint8_t*)const_cast<void*>(b->piece.dst->host_ptr()) + b->piece.dst_off + b->sent, (const uint8_t*)b->piece.from + b->sent, n);
+            b->sent += n, sent += n;
+            if (!b->wants()) b->piece.hold = nullptr;
+            return true;
+        }
+        return false;
+    }
+    BehindPtr copy_behind(const Piece* p, size_t n, backend::Ticket, bool) override {
+        if (n != 1 || !p->hold) throw std::runtime_error("a queued copy names more than one stack, or a frame without its registration");
+        std::unique_lock<std::mutex> lock(queue_m);
+        if (const auto first = before_queue) lock.unlock(), first(), lock.lock();
+        ++asked;
+        return queued.emplace_back(new Behind{*p});
+    }
+    void copy_cut(const BehindPtr& b) override {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        b->cut = true, b->piece.hold = nullptr;
+    }
+    BehindAt copy_at(const BehindPtr& b) override {
+        const std::lock_guard<std::mutex> lock(queue_m);
+        return {b->sent == b->piece.bytes ? BehindAt::State::landed : b->cut ? BehindAt::State::cut : BehindAt::State::waiting, b->sent, b->sent};
+    }
+    bool copies_go_on() override {
+        const bool more = turn();
+        std::unique_lock<std::mutex> lock(queue_m);
+        const auto answer = beside;
+        lock.unlock();
+        return (answer && answer()) || more;
+    }
+    size_t bytes = 0;   // of land()'s pieces
     bool land(const Piece* p, size_t n, backend::Ticket, backend::Buffer& to, size_t at, uint64_t value) override {
         ++calls;
         if (look) look();
         if (refuse) return false;
+        for (size_t i = 0; i < n; ++i) bytes += p[i].bytes;
         for (size_t i = 0; i < n; ++i, ++landed)
             if (!p[i].hold) throw std::runtime_error("a landing names a frame without its registration");
         std::atomic<uint64_t>* const word = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(to.host_ptr()) + at);
@@ -2718,11 +4718,14 @@ struct LandDevice final : backend::CpuBackend {
         const auto was = looked.find(word);
         if (was != looked.end() && word->load(std::memory_order_acquire) < was->second) return false;
         looked[word] = value;
-        if (slow.count()) running.emplace_back(copy);
+        if (slow.count()) last = std::async(std::launch::async, [copy, before = last] {
+            if (before.valid()) before.wait();
+            copy();
+        }).share();
         else copy();
         return true;
     }
-    bool queue_expert_slots(const backend::ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const backend::ExpertShape* const* shapes, size_t n) override {
+    bool queue_expert_slots(const backend::ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const backend::ExpertShape* const* shapes, size_t n, backend::Ticket) override {
         for (size_t p = 0; p < n; ++p, ++backs)
             for (size_t i = 0; i < shapes[p]->stacks; ++i) std::memcpy(dst[p] + shapes[p]->at[i], (const uint8_t*)c.stack[i].dst->host_ptr() + slots[p] * shapes[p]->stride[i], shapes[p]->stride[i]);
         return true;
@@ -2737,10 +4740,20 @@ struct LandDevice final : backend::CpuBackend {
 void ring_lands_frames(const Fixture& f) {
     constexpr size_t kSlots = 12;
     LandDevice dev;
+    std::atomic<bool> landing{false};
+    std::vector<uint8_t> spare(64);
+    format::ReadQueue q(1, 1);
     std::optional<size_t> room = 108 * frame();
-    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 100 * frame(), [&] { return room; }, reads());
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 100 * frame(), [&] { return room; }, q);
     tier.add_layer(kExperts, 64, kStride, {}, {});
     format::FileReader file(f.path.u8string());
+    // Holds the one thread the waves' reads run on until a landing is asked for, 10 s at most, so a wave's reads never end before its frames in memory are looked at.
+    const auto hold = [&] {
+        landing = false;
+        q.submit(format::ReadQueue::Class::prompt, file, 0, spare.data(), spare.size(), [&](bool) {
+            for (int i = 0; i < 10000 && !landing; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+    };
     backend::ExpertSlots::RingCounts counts;
     backend::ExpertSlots slots;
     slots.slots = kSlots, slots.n_expert = kExperts;
@@ -2768,7 +4781,7 @@ void ring_lands_frames(const Fixture& f) {
         size_t n = 0;
         for (const auto& [slot, e] : pulls) w[Ring::kPairs + 2 * n] = slot << 16 | e, w[Ring::kPairs + 2 * n++ + 1] = 1;
         w[Ring::kPulls] = uint32_t(n), w[Ring::kTag] = uint32_t(seq);
-        tier.tick(1);
+        tier.tick(Tier::kPick);
         ring.request(dev.submit(), seq, s, true, land);
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (reinterpret_cast<const std::atomic<uint64_t>*>(w)->load(std::memory_order_acquire) != (seq | (fails ? backend::Backend::kLandFailed : 0)))
@@ -2798,16 +4811,21 @@ void ring_lands_frames(const Fixture& f) {
     dev.pins.pins.refuse = true;
     bool entry = false;
     dev.look = [&] {
+        landing = true;
         const uint32_t* const h = x + ring.half_at(3);
         const uint32_t at = h[Ring::kPairs + 3];
         entry = !(at & Ring::kInFrame) && h[Ring::kPairs + 1] == Ring::kLanded && !std::memcmp((const uint8_t*)ring.entries(0).host_ptr() + at * kStride[0], f.bytes.data() + f.at(0, 0) + 9 * kStride[0], kStride[0]);
     };
+    hold();
     wave({{6, 7}, {7, 9}}, true);
     require(entry && dev.calls == 5 && counts.land_early == 3 && counts.landed == 3 && in_slot(6, 7) && !in_slot(7, 9) && counts.late + counts.unpinned >= 1, "a frame in memory did not land while its wave read another expert, or the ticket came before the ring entry was filled");
     dev.look = nullptr, dev.refuse = true;
     w = wave({{8, 3}, {9, 5}}, true);
     require(dev.calls == 6 && counts.landed == 3 && counts.land_refused == 2 && in_frame(w, 0) && in_frame(w, 1) && !in_slot(8, 3), "a refused landing did not leave its pulls to be read in place, or was not counted");
-    dev.refuse = false;
+    dev.refuse = false, dev.engine = false;
+    w = wave({{8, 3}, {9, 5}}, true);
+    require(dev.calls == 6 && counts.land_engine == 2 && in_frame(w, 0) && in_frame(w, 1), "a device without a copy engine was asked to land, or its pulls were not left to it and counted");
+    dev.engine = true;
     // With room for no further frame expert 11 is read past the tier, so as it leaves slot 4 it is copied back, and nothing may be written over it before.
     room = 100 * frame();
     tier.refresh(true);
@@ -2860,13 +4878,602 @@ void ring_lands_frames(const Fixture& f) {
             tier.refresh(true);
             return !tier.holds(0, kept) || reinterpret_cast<const std::atomic<uint64_t>*>(half)->load(std::memory_order_acquire) >= backend::Backend::kLandFailed;
         };
+        dev.look = [&] { landing = true; };
+        hold();
         wave({{10, kept}, {11, 13}}, true, false, true);
         dev.ended();
+        dev.look = nullptr;
         require(counts.land_early >= begun + 3 && counts.landed == before_cut, "no frame in memory was landing as its wave failed");
         require(dev.late == 0, "a failed wave gave its frame back or its ticket while a copy it began still ran");
     }
     std::filesystem::remove(cut);
 #endif
+}
+
+// The picks a second run of a pass made at a layer (ExpertTier::again) name that layer's experts for the pass itself, under a source and a measured share of their own.
+void second_run_names(const Fixture& f) {
+    format::ReadQueue q;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(12 * frame()); }, q);
+    for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    Reader r(f, &tier);
+    const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    for (uint32_t l = 0; l < 3; ++l) tier.source(l, file, at);
+    alignas(64) std::atomic<uint64_t> line[gpu_shape::kGuessWords]{};
+    const auto again = [&](uint64_t pass, uint32_t layer, const std::vector<uint32_t>& ids, size_t distance = 0, uint64_t of = 0) {
+        write_record(line, of ? of : pass, layer, ids, distance);
+        return tier.again(*backend::ExpertRecord::read(reinterpret_cast<const uint64_t*>(line), of ? of : pass), layer, pass);
+    };
+    const std::vector<uint32_t> own{1, 3};
+    const auto step = [&](uint64_t pass, uint32_t layer) {
+        const uint64_t before = tier.counts().plans;
+        require(tier.lend(layer), "the picks' buffer was not lent");
+        tier.ahead_own([] {}, [] { return true; }, pass, layer, own.data(), 1, 2);
+        while (tier.counts().plans == before) std::this_thread::yield();
+    };
+    auto follow = tier.begin_pass(1, false);
+    require(again(1, 1, {1, 2}), "the picks of the pass's second run were refused");
+    tier.settle();
+    Tier::Counts c = tier.counts();
+    require(c.again_lines == 1 && c.timely[Tier::kAgain].named == 2 && c.timely[Tier::kAgain].in_time == 2 && !c.timely[0].named && !c.timely[1].named, "a second run's names were counted as another distance's, or late");
+    require(tier.holds(1, 1) && tier.holds(1, 2) && !tier.holds(1, 3), "a second run's names were not read ahead");
+    require(!again(1, 1, {1, 2}, 1) && !again(1, 1, {1, 2}, 0, 2) && !again(1, 1, {1, uint32_t(kExperts)}) && tier.counts().told_wrong == 3, "a record that is no second run's of the pass was taken");
+    // Its first place is always picked and its second never, which the shares of its own kind learn: the second alone soon starts no read.
+    for (uint64_t pass = 1; pass < 200; ++pass) {
+        if (pass > 1) follow = tier.begin_pass(pass, false, {pass - 1}), require(again(pass, 1, {1, 2}), "a later pass's record was refused");
+        step(pass, 1);
+        tier.end_pass(pass);
+    }
+    tier.settle();
+    c = tier.counts();
+    require(c.again_picked[0] > 0.9f && c.again_picked[1] < 0.1f, "the places of a second run's picks did not learn their own shares: " + std::to_string(c.again_picked[0]) + " and " + std::to_string(c.again_picked[1]));
+    // A step that has come takes no name.
+    follow = tier.begin_pass(200, false, {199});
+    tier.come(200, 1);
+    require(again(200, 1, {1, 2}), "a sound record that is late was refused");
+    c = tier.counts();
+    require(c.timely[Tier::kAgain].named - c.timely[Tier::kAgain].in_time == 2, "a second run's names for a step that had come were not counted late");
+}
+
+// A ring whose reads run on a queue the test holds back: one read of each class at a time, the first behind the gate `shut` closes.
+struct Overlap {
+    const Fixture& f;
+    LandDevice dev;
+    format::ReadQueue q;
+    Tier tier;
+    format::FileReader file;
+    backend::ExpertSlots::RingCounts counts;
+    backend::ExpertSlots slots;
+    backend::BufferPtr dst[3];
+    Ring::Source s{};
+    Ring ring;
+    uint32_t* const x;
+    std::mutex m;
+    std::condition_variable cv;
+    bool holding[format::ReadQueue::kClasses] = {}, held[format::ReadQueue::kClasses] = {};
+    std::vector<std::pair<format::ReadQueue::Id, std::vector<uint8_t>>> holds;   // each held read with its bytes
+    Overlap(const Fixture& fx, size_t n_slots, size_t frames, size_t half, size_t demand = 1, size_t prompt = 1) : f(fx), q(demand, prompt, format::ReadQueue::kPiece, true, 1), tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q), file(fx.path.u8string()), ring(dev, half, kStride), x((uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr())) {
+        dev.words = true;
+        tier.add_layer(kExperts, n_slots, kStride, {}, {});
+        slots.slots = n_slots, slots.n_expert = kExperts;
+        s.shape = kStride;
+        for (int i = 0; i < 3; ++i) {
+            dst[i] = static_cast<backend::Backend&>(dev).alloc(n_slots * kStride[i]);
+            slots.stack[i].dst = dst[i].get(), slots.stack[i].stride = kStride[i];
+            s.file[i] = &file, s.file_at[i] = f.at(0, i);
+        }
+        s.tier = &tier, s.one_row = s.reply = true, s.counts = &counts, s.slots = &slots;
+    }
+    ~Overlap() {
+        for (size_t c = 0; c < format::ReadQueue::kClasses; ++c) let((format::ReadQueue::Class)c);
+        for (const auto& h : holds) q.wait(h.first);
+        try {
+            ring.drain();
+        } catch (const std::exception&) {
+        }
+        // A copy left over by a failed check holds a registration of the tier's.
+        dev.forget();
+    }
+    // Holds the thread of class `c` with a read whose `done` waits for let.
+    void hold(format::ReadQueue::Class c) {
+        queue_hold(c);
+        std::unique_lock<std::mutex> lock(m);
+        if (!cv.wait_for(lock, std::chrono::seconds(30), [&] { return held[size_t(c)]; })) throw std::runtime_error("the queue took no read of a class");
+    }
+    // The same without waiting for it, where reads of a higher class go first.
+    void queue_hold(format::ReadQueue::Class c) {
+        const size_t i = size_t(c);
+        std::vector<uint8_t> bytes(64);
+        uint8_t* const to = bytes.data();
+        {
+            std::lock_guard<std::mutex> lock(m);
+            holding[i] = true, held[i] = false;
+        }
+        const format::ReadQueue::Id id = q.submit(c, file, 0, to, 64, [this, i](bool) {
+            std::unique_lock<std::mutex> in(m);
+            held[i] = true;
+            cv.notify_all();
+            cv.wait(in, [&] { return !holding[i]; });
+        });
+        holds.emplace_back(id, std::move(bytes));
+    }
+    void let(format::ReadQueue::Class c) {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            holding[size_t(c)] = false;
+        }
+        cv.notify_all();
+    }
+    uint32_t* half(uint64_t seq) { return x + ring.half_at(seq); }
+    uint64_t ticket(uint64_t seq) { return reinterpret_cast<const std::atomic<uint64_t>*>(half(seq) + Ring::kTicket)->load(std::memory_order_acquire); }
+    // The device's part of wave `seq`: its pulls, then its tag; `nothing` writes the ticket of a wave that took none.
+    void gives(uint64_t seq, const std::vector<std::pair<uint32_t, uint32_t>>& pulls, bool nothing = false) {
+        uint32_t* const w = half(seq);
+        size_t n = 0;
+        for (const auto& [slot, e] : pulls) w[Ring::kPairs + 2 * n] = slot << 16 | e, w[Ring::kPairs + 2 * n++ + 1] = s.reply ? 1 : 0;
+        w[Ring::kPulls] = uint32_t(n);
+        if (nothing) reinterpret_cast<std::atomic<uint64_t>*>(w + Ring::kTicket)->store(seq, std::memory_order_release);
+        reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+    }
+    // A wave the device has run by the time the reader comes to it.
+    uint64_t wave(const std::vector<std::pair<uint32_t, uint32_t>>& pulls, bool last, bool land = true, bool nothing = false) {
+        const uint64_t seq = ring.next();
+        gives(seq, pulls, nothing);
+        ring.request(dev.submit(), seq, s, last, land);
+        return seq;
+    }
+    bool in_slot(size_t slot, size_t e) const {
+        for (int i = 0; i < 3; ++i)
+            if (std::memcmp((const uint8_t*)dst[i]->host_ptr() + slot * kStride[i], f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i])) return false;
+        return true;
+    }
+    // The device's pull of wave `seq`, which waits for its ticket: each pull not landed copied from its frame or its entry.
+    void pull(uint64_t seq) {
+        until([&] { return (ticket(seq) & ~backend::Backend::kLandFailed) >= seq; }, "a wave's ticket");
+        const uint32_t* const w = half(seq);
+        for (size_t p = 0; p < w[Ring::kPulls]; ++p) {
+            const uint32_t at = w[Ring::kPairs + 2 * p + 1], slot = w[Ring::kPairs + 2 * p] >> 16;
+            for (int i = 0; i < 3 && at != Ring::kLanded; ++i)
+                std::memcpy((uint8_t*)const_cast<void*>(dst[i]->host_ptr()) + slot * kStride[i], at & Ring::kInFrame ? tier.data() + (at & ~Ring::kInFrame) * tier.pitch() + s.shape.at[i] : (const uint8_t*)ring.entries(i).host_ptr() + at * kStride[i], kStride[i]);
+        }
+    }
+    template <class Is>
+    static void until(Is&& is, const std::string& what) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!is()) {
+            if (std::chrono::steady_clock::now() > end) throw std::runtime_error("the ring's reader came to no end of " + what);
+            std::this_thread::yield();
+        }
+    }
+};
+
+using ReadClass = format::ReadQueue::Class;
+
+// While a wave still reads the reader takes the step's next one and queues its reads, behind every read a card waits for; they are raised as the first ends, whose ticket waits for none of them.
+void waves_overlap(const Fixture& f) {
+    Overlap o(f, 12, 8, Ring::kHalf);
+    o.hold(ReadClass::demand);
+    const uint64_t g = o.wave({{0, 1}, {1, 2}}, false), h = o.wave({{2, 3}, {3, 4}}, true);
+    Overlap::until([&] { return o.counts.waves == 2; }, "a second wave beside one that reads");
+    Overlap::until([&] { return o.tier.counts().fills == 4; }, "the second wave's frames");
+    require(o.ticket(g) == 0 && o.ticket(h) == 0, "a wave had its ticket before its reads ended");
+    // A prompt's read of another card, queued after them, goes before the second wave's; it holds the one place they could take.
+    o.queue_hold(ReadClass::prompt);
+    o.let(ReadClass::demand);
+    Overlap::until([&] { return o.ticket(g) == g; }, "the first wave");
+    // Raised to a reply's class the second wave's reads run while the prompt's still holds its place.
+    Overlap::until([&] { return o.ticket(h) == h; }, "the second wave, whose reads were not raised");
+    o.let(ReadClass::prompt);
+    o.pull(g), o.pull(h);
+    require(o.in_slot(0, 1) && o.in_slot(1, 2) && o.in_slot(2, 3) && o.in_slot(3, 4), "two waves at once left other bytes in their slots");
+    const format::ReadQueue::Counts n = o.q.counts();
+    require(n.started[size_t(ReadClass::demand)] == 13 && o.counts.pulled == 4, "the second wave's reads began before the card waited for them");
+    // A step's last wave has none beside it, though the device shows the next step's.
+    o.ring.drain();
+    o.hold(ReadClass::demand);
+    o.wave({{4, 5}}, true);
+    const uint64_t later = o.wave({{5, 6}}, true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    require(o.counts.waves == 3 && o.ticket(later) != later, "a wave of the next step began while a step's last one read");
+    o.let(ReadClass::demand);
+    o.ring.drain();
+}
+
+// A wave whose misses are all reads ahead under way still reads, so the next one begins beside it, and the reads it joins itself rank with its own.
+void joined_wave_has_one_beside(const Fixture& f) {
+    Overlap o(f, 2, 32, Ring::kHalf);
+    const format::FileReader* const file[3] = {&o.file, &o.file, &o.file};
+    const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+    o.tier.source(0, file, at);
+    o.s.pass = 1, o.s.held = true, o.s.one_row = o.s.reply = false;
+    o.hold(ReadClass::prompt);
+    o.hold(ReadClass::forecast);
+    o.tier.expect(1);
+    const size_t reads = o.tier.counts().streaming;
+    require(reads != 0, "the pass read nothing ahead");
+    const uint64_t g = o.wave({{0, 14}, {1, 15}}, false), h = o.wave({{0, 12}, {1, 13}}, true);
+    Overlap::until([&] { return o.counts.waves == 2; }, "a second wave beside one that joined its reads");
+    require(o.tier.counts().stream_joined >= 2 && o.ticket(g) == 0, "a wave read what was under way for it");
+    o.let(ReadClass::prompt);
+    Overlap::until([&] { return o.ticket(g) == g && o.ticket(h) == h; }, "waves of joined reads");
+    o.let(ReadClass::forecast);
+    o.tier.end_holds(1);
+}
+
+// Joined reads that ended before the wave asks for them are news once, each use whole or failed as its read was, and then none is joined.
+void ended_joins_are_news_once(const Fixture& f) {
+    for (const bool more : {true, false}) {
+        Overlap o(f, 2, 32, Ring::kHalf);
+        // The last expert's last stack lies past the file's end.
+        const format::FileReader* const file[3] = {&o.file, &o.file, &o.file};
+        const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.bytes.size() + 1 - kExperts * kStride[2]};
+        o.tier.source(0, file, at);
+        o.hold(ReadClass::prompt);
+        o.hold(ReadClass::forecast);
+        o.tier.expect(1);
+        const Wave w{{{0, uint32_t(kExperts - 2)}, {1, uint32_t(kExperts - 1)}}, false};
+        Tier::Use uses[2];
+        o.tier.take(0, w.pairs.data(), 2, uses, {1, false, true});
+        require(uses[0].joined && uses[1].joined, "a pull did not join the read ahead under way for it");
+        o.let(ReadClass::prompt);
+        o.let(ReadClass::forecast);
+        Overlap::until([&] { return o.tier.landed(uses[0]) && o.tier.landed(uses[1]); }, "the joined reads");
+        const auto go_on = [&] { return more; };
+        require(o.tier.await(uses, 2, go_on), "joined reads that had ended were no news");
+        require(!uses[0].joined && !uses[0].failed && !uses[1].joined && uses[1].failed, "an ended read left its use joined, or its failure untold");
+        require(!o.tier.await(uses, 2, go_on), "a joined read was news twice");
+        o.tier.give_up(uses[1]);
+        o.tier.done(uses, 2, true);
+        o.tier.end_holds(1);
+    }
+}
+
+// While a wave reads, the next one's experts in memory go to their slots by copies nobody waits for; once the card waits for it only the bytes they have not sent land, and a wave that fails leaves none that still sends.
+void next_wave_lands_beside_a_read(const Fixture& f) {
+    const size_t both = 2 * (kStride[0] + kStride[1] + kStride[2]);
+    for (const size_t most : {SIZE_MAX, size_t(50), size_t(0)})
+        for (const bool fails : {false, true}) {
+            Overlap o(f, 12, 8, Ring::kHalf);
+            o.s.place = place(o.tier, o.dev);
+            for (int i = 0; i < 2; ++i) {
+                o.pull(o.wave({{0, 3}, {1, 4}}, true));
+                o.ring.drain();
+                asked(o.tier);
+            }
+            o.dev.most = most;
+            o.hold(ReadClass::demand);
+            const uint64_t g = o.wave({{4, 1}}, false), h = o.wave({{2, 3}, {3, 4}}, true);
+            const size_t sent = std::min(most, both);
+            Overlap::until([&] { return o.counts.waves == 4 && o.dev.asked == 6 && o.dev.sent == sent; }, "the next wave's queued copies");
+            require(o.ticket(g) < g && o.ticket(h) < h, "a wave had its ticket while the read before it was held");
+            require(most != SIZE_MAX || (o.in_slot(2, 3) && o.in_slot(3, 4)), "the next wave's experts in memory were not in their slots while the wave before it read");
+            const size_t before = o.dev.bytes;
+            if (fails) reinterpret_cast<std::atomic<uint32_t>*>(o.x + Ring::kFault)->store(1);
+            o.dev.most = SIZE_MAX;
+            // The turns go on until the card waits for the wave, so what they send is read once it has.
+            asked(o.tier);
+            o.let(ReadClass::demand);
+            if (fails) {
+                Overlap::until([&] { return o.ticket(h) == (h | backend::Backend::kLandFailed); }, "a wave beside one that failed");
+                require(!o.dev.sends(), "a wave that failed left a copy that still sends");
+                continue;
+            }
+            o.pull(g), o.pull(h);
+            o.ring.drain();
+            require(o.in_slot(4, 1) && o.in_slot(2, 3) && o.in_slot(3, 4), "queued copies left other bytes in their slots");
+            require(!o.dev.sends(), "a wave ended with a copy that still sends");
+            // The wave that read lands its one expert; one whose queued copies took all lands a stack again, for its ticket's word.
+            const size_t rest = o.dev.bytes - before - both / 2, left = both - o.dev.sent;
+            require(left ? rest == left : rest <= kStride[0], "bytes a queued copy had sent landed again, or some never did");
+        }
+}
+
+// A wave begun beside another queues nothing into its slots while its own copies back read them, and once the card waits for it only the bytes left land, here from the middle of a stack.
+void queued_landing_waits_for_backs(const Fixture& f) {
+    Overlap o(f, 12, 8, Ring::kHalf);
+    o.s.place = place(o.tier, o.dev);
+    for (int i = 0; i < 2; ++i) {
+        o.pull(o.wave({{0, 3}}, true));
+        o.ring.drain();
+        asked(o.tier);
+    }
+    const backend::BufferPtr words = static_cast<backend::Backend&>(o.dev).alloc((Ring::Landing::kWords + 1) * sizeof(uint64_t));
+    auto* const word = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + Ring::Landing::kWords * sizeof(uint64_t));
+    word->store(0);
+    Ring::Held held;
+    held.backs = true, held.words = words.get(), held.back_at = Ring::Landing::kWords * sizeof(uint64_t), held.seq = 7;
+    Tier::Use u{};
+    u.frame = const_cast<uint8_t*>(o.tier.holds(0, 3));
+    const uint32_t pair[2] = {5u << 16 | 3, 0};
+    o.dev.most = 10;
+    const size_t before = o.dev.bytes;
+    const uint64_t queued = o.counts.land_queued, ahead = o.counts.land_ahead;
+    {
+        Ring::Landing landing(o.dev, o.s, pair, 0, 7, true, *words, 0, true);
+        landing.behind(held);
+        require(!landing.early(0, 0, u) && o.dev.asked == 0, "a wave queued a copy into a slot its copy back still reads");
+        word->store(7);
+        for (size_t i = 0; i < 3; ++i) require(landing.early(0, i, u) && landing.early(0, i, u), "a stack in memory did not queue once the copies back had ended");
+        require(o.dev.asked == 3 && o.dev.bytes == before, "a stack queued twice, or landed while nobody waits for it");
+        while (landing.go_on()) {}
+        require(o.counts.land_queued == queued && o.counts.land_ahead == ahead, "a queued copy was counted before the card waited for its wave");
+        landing.front();
+        require(o.counts.land_queued == queued + kStride[0] + kStride[1] + kStride[2] && o.counts.land_ahead == ahead + 10, "the bytes queued, and those of them sent before the card waited, were not counted");
+        o.dev.most = SIZE_MAX;
+        for (size_t i = 0; i < 3; ++i) require(landing.early(0, i, u), "a stack did not land once the card waited");
+    }
+    require(!o.dev.turn() && o.dev.sent == 10 && o.dev.bytes - before == kStride[0] + kStride[1] + kStride[2] - 10 && o.in_slot(5, 3), "the bytes a queued copy had not sent did not land alone");
+}
+
+// The reader looks at the next wave for as long as it may queue a stack, though nothing is queued as the first look comes: its copies back end late, or its own reads do, while the one read before it is held.
+// Its last read also ends between a look at the empty queue and the question whether more comes, with the stacks its reads brought still on their way into the queue as that look begins.
+void next_wave_is_looked_at_while_a_read_is_held(const Fixture& f) {
+    enum class Late { backs, reads, look };
+    for (const Late late : {Late::backs, Late::reads, Late::look}) {
+        const bool backs = late == Late::backs, races = late == Late::look;
+        const int places = races ? 8 : 4;   // of the class of a wave's reads behind another
+        Overlap o(f, 12, 8, Ring::kHalf, 3, places);
+        o.s.place = place(o.tier, o.dev);
+        for (int i = 0; i < 2; ++i) {
+            o.pull(o.wave({{0, 3}}, true));
+            o.ring.drain();
+            asked(o.tier);
+        }
+        const backend::BufferPtr words = static_cast<backend::Backend&>(o.dev).alloc((2 * Ring::Landing::kWords + 1) * sizeof(uint64_t));
+        constexpr size_t kAt = 2 * Ring::Landing::kWords * sizeof(uint64_t);
+        auto* const word = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + kAt);
+        word->store(0);
+        Ring::Held held[2];
+        if (backs) held[1].backs = true, held[1].words = words.get(), held[1].back_at = kAt, held[1].seq = 9;
+        uint32_t pairs[2][2] = {{4u << 16 | 1, 1}, {5u << 16 | (backs ? 3u : 2u), 1}};
+        uint8_t* to[3];
+        for (int i = 0; i < 3; ++i) to[i] = (uint8_t*)const_cast<void*>(o.ring.entries(i).host_ptr());
+        core::JobThreads pool(1);
+        Ring::Links links;
+        Ring::Paths paths[2];
+        // The last read of a wave stays for its ticket, so a wave that reads sends two of its three stacks.
+        const size_t want = kStride[0] + kStride[1] + (backs ? kStride[2] : 0);
+        // All reads of the first wave are under way, the one that lands first held in its landing; the next wave's stand behind held ones that would take every place of their class.
+        std::atomic<bool> held_read{true};
+        o.dev.look = [&] { while (held_read) std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+        // Fewer would let one through as the first wave's reads leave their places, before its frame is registered.
+        if (!backs) o.hold(ReadClass::next);
+        for (int i = 1; !backs && i < places; ++i) o.queue_hold(ReadClass::next);
+        // The first wave's reads wait until its frame is registered, else they would end with nothing to land.
+        for (int i = 0; i < 3; ++i) o.hold(ReadClass::demand);
+        bool came = false;
+        std::atomic<bool> queueing{false}, seen{false};
+        {
+            Ring::Landing before(o.dev, o.s, pairs[0], 0, 8, true, *words, 0), after(o.dev, o.s, pairs[1], 0, 9, true, *words, Ring::Landing::kWords * sizeof(uint64_t), true);
+            before.behind(held[0]), after.behind(held[1]);
+            Ring::Copy g(o.s, pairs[0], 1, to, 0, pool, held[0], links, &before), h(o.s, pairs[1], 1, to, 1, pool, held[1], links, &after);
+            g.begin();
+            asked(o.tier);
+            g.rest(), h.begin(true), g.beside(h);
+            if (races) {
+                const auto queues = [&] {
+                    Overlap::until([&] { return !h.reading(); }, "the end of the next wave's reads");
+                    queueing = true;
+                    Overlap::until([&] { return seen.load(); }, "a look at the empty queue");
+                };
+                // This thread's turn has found the queue empty, and its answer comes only once the last stack is queued.
+                o.dev.hooks(queues, [&, waits = std::this_thread::get_id()] {
+                    if (std::this_thread::get_id() != waits || !queueing || seen.exchange(true)) return false;
+                    Overlap::until([&] { return o.dev.asked == 2; }, "the next wave's last stack in the queue");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    return false;
+                });
+            }
+            // Not before rest, which would wait for the landing held in `look`.
+            o.let(ReadClass::demand);
+            std::thread later([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                asked(o.tier);  // the frames being filled are registered before their reads end
+                word->store(9);
+                if (!backs) o.let(ReadClass::next);
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (!(came = o.dev.sent >= want) && std::chrono::steady_clock::now() < end) std::this_thread::yield();
+                held_read = false;
+            });
+            g.end(paths[0]);
+            later.join();
+            h.rest(), h.end(paths[1]);
+        }
+        for (Ring::Held& x : held) x.backs = false, x.release();
+        o.dev.hooks(nullptr, nullptr);
+        require(came, backs ? "the next wave's experts in memory waited for a read of another wave after their slots were free" :
+                      races ? "a stack queued after a look at the empty queue waited for a read of another wave" : "what the next wave read waited for a read of another wave");
+    }
+}
+
+// Where the first of two open waves fails, in its last read or by the device's fault, the second fails too, each with its ticket only once its own reads have ended, and the frames go back.
+void failure_ends_both_waves(const Fixture& f) {
+    for (const bool cut : {false, true}) {
+#if defined(_WIN32)
+        if (cut) continue;  // Windows cuts no file that is open
+#endif
+        std::atomic<bool> waits{false};
+        Overlap o(f, 12, 8, Ring::kHalf);
+        const std::filesystem::path path = f.path.parent_path() / "experts-short.bin";
+        std::filesystem::copy_file(f.path, path, std::filesystem::copy_options::overwrite_existing);
+        format::FileReader part(path.u8string());
+        o.hold(ReadClass::demand);
+        const format::FileReader* const whole = o.s.file[2];
+        if (cut) o.s.file[2] = &part;
+        // The reader asks what may go on beside the first wave's reads once it waits for them, past its look at the fault.
+        o.dev.hooks(nullptr, [&] { return (waits = waits || (o.counts.waves == 2 && o.tier.counts().fills == 4)), false; });
+        const uint64_t g = o.wave({{0, 1}, {1, 2}}, false);
+        o.s.file[2] = whole;
+        const uint64_t h = o.wave({{2, 3}, {3, 4}}, true);
+        Overlap::until([&] { return o.counts.waves == 2 && o.tier.counts().fills == 4; }, "two open waves");
+        if (cut) std::filesystem::resize_file(path, f.at(0, 2));
+        Overlap::until([&] { return waits.load(); }, "the first wave's wait for its reads");
+        // The first wave's bytes are right, so it ends whole.
+        if (!cut) reinterpret_cast<std::atomic<uint32_t>*>(o.x + Ring::kFault)->store(1);
+        require(o.ticket(g) == 0 && o.ticket(h) == 0, "a wave had its ticket while its reads were held");
+        o.let(ReadClass::demand);
+        o.ring.drain();
+        require(o.ticket(g) == (cut ? g | backend::Backend::kLandFailed : g) && o.counts.pulled == (cut ? 0u : 2u), "the first of two open waves ended otherwise than its reads");
+        o.dev.hooks(nullptr, nullptr);
+        require(o.ticket(h) == (h | backend::Backend::kLandFailed), "a wave ended whole beside one that failed");
+        for (uint32_t e = cut ? 1 : 3; e < 5; ++e) require(!o.tier.holds(0, e), "a failed wave's frame stayed in its tier");
+        o.ring.reset();
+        const uint64_t next = o.wave({{0, 5}}, true);
+        o.pull(next);
+        require(o.in_slot(0, 5), "a ring that started over after two open waves fills no slot");
+    }
+    std::filesystem::remove(f.path.parent_path() / "experts-short.bin");
+}
+
+// The queue refuses a second wave's second read, past its file's end, while its first is queued and the wave before it reads: the first ends whole, and the second fails once its own read has ended.
+void refused_read_fails_its_wave(const Fixture& f) {
+    Overlap o(f, 12, 8, Ring::kHalf);
+    o.hold(ReadClass::demand);
+    const uint64_t g = o.wave({{0, 1}}, false);
+    o.s.file_at[1] = f.bytes.size();
+    const uint64_t h = o.wave({{1, 2}}, true);
+    Overlap::until([&] { return o.counts.waves == 2; }, "a second wave");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    require(o.ticket(g) == 0 && o.ticket(h) == 0, "a wave with a refused read had its ticket while its first read was queued");
+    o.let(ReadClass::demand);
+    o.ring.drain();
+    require(o.ticket(g) == g && o.ticket(h) == (h | backend::Backend::kLandFailed) && o.counts.pulled == 1, "a refused read failed the wave before its own, or not its own");
+    o.pull(g);
+    require(o.in_slot(0, 1) && !o.tier.holds(0, 2), "the wave before a failed one left other bytes, or the failed one kept its frame");
+}
+
+// A wave that took nothing beside one that reads: it has nothing to end, and its ticket, the device's own, stays.
+void empty_wave_beside_a_read(const Fixture& f) {
+    Overlap o(f, 12, 8, Ring::kHalf);
+    o.hold(ReadClass::demand);
+    const uint64_t g = o.wave({{0, 1}}, false), h = o.wave({}, true, true, true);
+    Overlap::until([&] { return o.counts.waves == 2; }, "an empty wave beside one that reads");
+    require(o.ticket(g) == 0 && o.ticket(h) == h, "an empty wave's ticket was written over");
+    o.let(ReadClass::demand);
+    o.ring.drain();
+    require(o.ticket(g) == g && o.ticket(h) == h && o.counts.pulled == 1, "an empty wave changed the one before it");
+}
+
+// Two cards' rings over one tier and one queue, each through steps of four waves that take every slot of the step before, in a backend's order (Ring::run).
+// After each step every slot holds its expert's bytes, however far one card is ahead.
+void overlapped_waves_evict(const Fixture& f) {
+    constexpr size_t kSlots = 8, kHalf = 2;
+    for (const size_t frames : {size_t(0), size_t(6), size_t(20)}) {
+        LandDevice devs[2];  // before the tier, which gives its registrations back to them as it ends
+        format::ReadQueue q(2, 2, 4096, true, 1);
+        Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q);
+        for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, kSlots, kStride, {}, {});
+        std::atomic<size_t> wrong{0}, failed{0}, pulled{0};
+        const auto card = [&](uint32_t layer) {
+            LandDevice& dev = devs[layer];
+            dev.words = dev.runs_later = true, dev.slow = std::chrono::milliseconds(layer ? 0 : 1);
+            format::FileReader file(f.path.u8string());
+            backend::ExpertSlots::RingCounts counts;
+            backend::ExpertSlots slots;
+            slots.slots = kSlots, slots.n_expert = kExperts;
+            backend::BufferPtr dst[3];
+            Ring::Source s{};
+            s.shape = kStride;
+            for (int i = 0; i < 3; ++i) {
+                dst[i] = static_cast<backend::Backend&>(dev).alloc(kSlots * kStride[i]);
+                slots.stack[i].dst = dst[i].get(), slots.stack[i].stride = kStride[i];
+                s.file[i] = &file, s.file_at[i] = f.at(0, i);
+            }
+            s.tier = &tier, s.tier_layer = layer, s.one_row = s.reply = true, s.counts = &counts, s.slots = &slots, s.back = &dev, s.place = frames && place(tier, dev);
+            Ring ring(dev, kHalf, kStride);
+            uint32_t* const x = (uint32_t*)const_cast<void*>(ring.exchange_buffer().host_ptr());
+            // The device's stream: every wave and pull in the order they are recorded, beside the thread that records them.
+            for (size_t step = 0; step < 12; ++step) {
+                std::vector<std::function<void()>> stream;
+                size_t given = 0;
+                // One step takes experts 0 to 7 and the next 8 to 15, each at a slot that turns with the step.
+                const auto of = [&](size_t k) { return std::pair<uint32_t, uint32_t>(uint32_t((k + step) % kSlots), uint32_t(k + step % 2 * kSlots)); };
+                Ring::run({1, kSlots / kHalf}, [&](bool land) {
+                    const uint64_t seq = ring.next();
+                    const size_t from = given;
+                    given += kHalf;
+                    stream.push_back([&, seq, from] {
+                        uint32_t* const w = x + ring.half_at(seq);
+                        for (size_t p = 0; p < kHalf; ++p) {
+                            const auto [slot, e] = of(from + p);
+                            w[Ring::kPairs + 2 * p] = slot << 16 | e, w[Ring::kPairs + 2 * p + 1] = 1;
+                        }
+                        w[Ring::kPulls] = uint32_t(kHalf);
+                        reinterpret_cast<std::atomic<uint32_t>*>(w + Ring::kTag)->store(uint32_t(seq), std::memory_order_release);
+                    });
+                    s.by_tag = true;
+                    ring.request(dev.submit(), seq, s, given == kSlots, land);
+                    return seq;
+                }, [&](uint64_t seq) {
+                    stream.push_back([&, seq] {
+                        uint32_t* const w = x + ring.half_at(seq);
+                        const auto* const ticket = reinterpret_cast<const std::atomic<uint64_t>*>(w + Ring::kTicket);
+                        Overlap::until([&] { return (ticket->load(std::memory_order_acquire) & ~backend::Backend::kLandFailed) >= seq; }, "a step's wave");
+                        failed += ticket->load() != seq;
+                        for (size_t p = 0; p < kHalf; ++p) {
+                            const uint32_t at = w[Ring::kPairs + 2 * p + 1], slot = w[Ring::kPairs + 2 * p] >> 16;
+                            for (int i = 0; i < 3 && at != Ring::kLanded; ++i)
+                                std::memcpy((uint8_t*)const_cast<void*>(dst[i]->host_ptr()) + slot * kStride[i], at & Ring::kInFrame ? tier.data() + (at & ~Ring::kInFrame) * tier.pitch() + s.shape.at[i] : (const uint8_t*)ring.entries(i).host_ptr() + at * kStride[i], kStride[i]);
+                        }
+                    });
+                }, [](size_t, bool) {}, [] {});
+                for (const auto& op : stream) op();
+                for (size_t k = 0; k < kSlots; ++k)
+                    for (int i = 0; i < 3; ++i) {
+                        const auto [slot, e] = of(k);
+                        wrong += std::memcmp((const uint8_t*)dst[i]->host_ptr() + slot * kStride[i], f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i]) != 0;
+                    }
+            }
+            ring.drain();
+            dev.ended();  // its last copy gives up its hold on the frames before the tier frees them
+            pulled += counts.pulled;
+        };
+        std::thread other([&] { card(1); });
+        card(0);
+        other.join();
+        const std::string at = " with " + std::to_string(frames) + " frames";
+        require(failed == 0 && pulled == 2 * 12 * kSlots, "a wave of an evicting step failed" + at);
+        require(wrong == 0, "a slot does not hold its expert's bytes after a step of overlapped waves" + at);
+        for (uint32_t l = 0; l < 2; ++l)
+            for (uint32_t e = 0; e < kExperts; ++e)
+                if (const uint8_t* const at_e = tier.holds(l, e))
+                    for (int i = 0, off = 0; i < 3; off += int(kStride[i]), ++i) wrong += std::memcmp(at_e + off, f.bytes.data() + f.at(0, i) + e * kStride[i], kStride[i]) != 0;
+        require(wrong == 0, "a kept frame holds other bytes than its expert's" + at);
+    }
+}
+
+// While a wave waits for the disk the copies nobody waits for yet go on: its read stands behind others that end only once three turns were asked for.
+void disk_wait_goes_on(const Fixture& f) {
+    LandDevice dev;
+    format::ReadQueue queue(1, 1);
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 4 * frame(), [] { return std::optional<size_t>(4 * frame()); }, queue);
+    tier.add_layer(kExperts, 4, kStride, {}, {});
+    format::FileReader file(f.path.u8string());
+    Ring::Source s{};
+    s.shape = kStride, s.tier = &tier, s.reply = true;
+    for (int i = 0; i < 3; ++i) s.file[i] = &file, s.file_at[i] = f.at(0, i);
+    std::vector<uint8_t> ring[3], first(16);
+    uint8_t* to[3];
+    for (int i = 0; i < 3; ++i) ring[i].resize(kStride[i]), to[i] = ring[i].data();
+    std::atomic<int> turns{0};
+    dev.beside = [&] { return ++turns < 3; };
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const format::ReadQueue::Id before = queue.submit(format::ReadQueue::Class::demand, file, 0, first.data(), first.size(), [&](bool) {
+        while (turns < 3 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    });
+    uint32_t pair[2] = {5, 1};
+    core::JobThreads pool(1);
+    Ring::Held held;
+    Ring::Paths paths;
+    const backend::BufferPtr words = static_cast<backend::Backend&>(dev).alloc(Ring::Landing::kWords * sizeof(uint64_t));
+    {
+        Ring::Landing landing(dev, s, pair, 0, 1, true, *words, 0);
+        copy_wave(s, pair, 1, to, 0, pool, held, paths, &landing);
+    }
+    queue.wait(before);
+    held.release();
+    require(turns >= 3, "the copies nobody waits for stood still while a wave waited for the disk");
+    require(!std::memcmp(ring[0].data(), f.bytes.data() + f.at(0, 0) + 5 * kStride[0], kStride[0]), "a wave that let copies go on read other bytes");
 }
 
 int main(int argc, char** argv) {
@@ -2879,6 +5486,7 @@ int main(int argc, char** argv) {
         reuse_reads_no_file(f);
         hot_outranks_cold(f);
         need_counts_every_pick();
+        device_alone_counts_picks();
         shrink_frees_idle(f);
         swing_returns();
         growth_is_no_swing(f);
@@ -2888,9 +5496,33 @@ int main(int argc, char** argv) {
         frames_ask_large_pages();
         warm_serves_first_pull(f);
         warm_ranked_takes_profile_top();
+        forecast_reads_ahead(f);
+        records_forecast_as_rows(f);
+        some_rows_forecast_a_step(f);
+        rows_naming_an_expert_weigh(f);
+        reads_ahead_by_saving(f);
+        forecast_rows_lent();
+        reads_ahead_by_probability(f);
+        chance_follows_place(f);
+        chance_follows_layer(f);
+        places_fit_their_layer();
+        for (const bool picked : {true, false}) picked_read_ahead_waits_for_its_pull(f, picked);
+        higher_need_cancels_read_ahead(f);
+        forecast_weighs_as_picks(f);
+        unread_frame_ranks_by_need(f);
+        forecast_takes_second_copy_first(f);
+        step_ends_its_forecasts(f);
+        next_names_follow_their_replies(f);
+        route_head_reads_ahead(f);
+        route_head_orders_stream(f);
+        route_head_two_passes(f);
+        for (bool first : {false, true}) sources_join_before_a_cancel(f, first);
+        cancelled_read_settles_what_it_pushed_out(f);
+        named_again_while_cancelled(f);
         frames_in_step(f);
         prompt_displaces_none(f);
         slot_record_follows_cards();
+        slot_record_after_rollback();
         reply_from_runs();
         links_count_busy_time(f);
         held_layer_reads_once(f);
@@ -2910,9 +5542,11 @@ int main(int argc, char** argv) {
         plan_takes_view(f);
         plan_follows_the_tier(f);
         open_layer_lends_by_need(f);
+        open_layer_spares_layers_ahead(f);
         close_keeps_needed_experts(f);
         close_copies_needed_experts(f);
         close_beside_others(f);
+        close_leaves_experts(f);
         room_names_nothing(f);
         uneven_layers_lend_room(f);
         fault_keeps_lent_lists(f);
@@ -2921,6 +5555,7 @@ int main(int argc, char** argv) {
         fault_empties_lent_room(f);
         fault_during_reset(f);
         fault_between_pools(f);
+        drain_ends_looks(f);
         faulted_ring_takes_no_wave(f);
         ring_closes_and_ends_holds(f);
         rolled_back_pass_leaves_other_hold(f);
@@ -2930,11 +5565,22 @@ int main(int argc, char** argv) {
         device_reads_frames_in_place(f);
         registrar_counts_a_throw();
         drop_waits_beside_the_reader(f);
-        slow_drop_holds_no_other(f);
         registrar_outlives_tier(f);
         ring_holds_frames_a_half(f);
+        disk_wait_goes_on(f);
         ring_lands_frames(f);
+        waves_overlap(f);
+        joined_wave_has_one_beside(f);
+        ended_joins_are_news_once(f);
+        next_wave_lands_beside_a_read(f);
+        queued_landing_waits_for_backs(f);
+        next_wave_is_looked_at_while_a_read_is_held(f);
+        failure_ends_both_waves(f);
+        refused_read_fails_its_wave(f);
+        empty_wave_beside_a_read(f);
+        overlapped_waves_evict(f);
         leaver_takes_registered_frame(f);
+        late_failed_copy_back(f);
         one_copy(f);
         load_registers_after(f);
         leaver_causes(f);
@@ -2944,6 +5590,22 @@ int main(int argc, char** argv) {
         prompt_pass_ends(f);
         one_reader_a_layer();
         moved_slot_keeps_its_expert(f);
+        guess_holds_ready_frame(f);
+        router_copy_keeps_bits();
+        stage_counts_what_landed(f);
+        ring_copies_guess_ahead(f, false);
+        ring_copies_guess_ahead(f, true);
+        for (const bool flying : {true, false})
+            for (const bool refuse : {false, true}) landing_joins_part_of_a_guess(dir, flying, refuse);
+        for (const bool fails : {false, true}) joined_read_lands_by_stack(dir, fails);
+        guess_wait_ends_on_tag(f);
+        guess_follows_router(f);
+        newest_step_guessed_first(f);
+        guesses_follow_their_pass(f);
+        forecast_covers_tiered_layers();
+        record_is_one_steps();
+        record_makes_guess(f);
+        second_run_names(f);
         std::cout << "expert tier: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

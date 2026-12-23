@@ -10,9 +10,15 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- DeepSeek-V4.1-Flash on a 40 GB host replies 1.4 to 1.9 times as fast, a 17k-token prompt reads 5 times as fast ([figures](docs/STATUS.md)).
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
 - `generate --verbose` shows where each card's time went in the prompt and the reply ([model runtime](docs/src/model-runtime.md)).
+- A model's lookup rows are read from its file in the order its layers need them ([lookup rows](docs/src/model-weight_rows.md)).
 - DeepSeek-V4.1 with `--expert-cache` keeps more experts on the card beside its prompt rows ([MoE offload](docs/MOE-OFFLOAD.md)).
+- Experts on disk are read ahead of their step from a forecast, prompt and reply ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- `--route-head PATH` adds a trained forecast of the experts to read ahead ([CLI](docs/CLI.md#route-head---route-head-path)).
+- Experts read from disk go through one queue of direct reads, a waiting pass first ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- A ROCm card on Linux copies DeepSeek-V4.1-Flash's likely next expert from host memory ahead of its step ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
 - Replies keep running beside a long held prompt read in several slices, and its slices follow each other without a pause ([server](docs/SERVER.md)).
 - A reply that joins a long held prompt waits for one feed-forward step, not for all of a layer's steps ([server](docs/SERVER.md)).
@@ -24,6 +30,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - On ROCm a DeepSeek-V4.1 reply runs its hyper-connections between two sublayers as one launch in place of three ([GPU backends](docs/src/backends-gpu.md)).
+- On ROCm a DeepSeek-V4.1 MXFP4 reply at `--dtype int8` runs a layer's experts as two launches behind the router's ([GPU backends](docs/src/backends-gpu.md)).
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
 - Mistral 5 runs on tensor groups and stages of groups, its MTP drafter included ([NEMOCHONK](docs/NEMOCHONK.md#10-tensor-split)).
@@ -63,6 +70,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- On a host too small for a model's experts, a server's lookup rows leave them more memory ([cache plan](docs/CACHE-PLAN.md)).
 - Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Hosts with little memory keep more offloaded experts in RAM: a twentieth of what is free is left over, not 4 GiB ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).

@@ -184,6 +184,11 @@ struct RouteRule {
     float eps = 0.0f;
     // Whether a sigmoid rule's bias joins the logit rather than the score in the pick, nemochonk Flash's router (Op::logit_bias_routing); the weights are the scores either way.
     bool logit_bias = false;
+    // The score a biased rule ranks by for one router product, before its bias; softmax ranks as the product itself.
+    static float sigmoid_of(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+    static float sqrt_softplus_of(float x) { return std::sqrt(x > 20.0f ? x : std::log1p(std::exp(x))); }
+    static float product_of(float x) { return x; }
+    float (*ranks_by() const)(float) { return score == Score::softmax || logit_bias ? product_of : score == Score::sigmoid ? sigmoid_of : sqrt_softplus_of; }
     static RouteRule softmax(bool normalize) { return {Score::softmax, normalize, {}, 1.0f, 0, 0.0f}; }
     static RouteRule sqrt_softplus(CSlice bias, float scale, bool normalize) { return {Score::sqrt_softplus, normalize, bias, scale, 0, 1e-20f}; }
     static RouteRule sigmoid(CSlice bias, float scale, bool normalize, float eps = 0.0f) { return {Score::sigmoid, normalize, bias, scale, 0, eps}; }
@@ -312,6 +317,19 @@ struct MoeShared {
     Glu glu;
 };
 class ExpertTier;
+// What a step on this device needs to guess the experts of a coming layer from the residual it routes (kernels/f32_expert_guess.h): that layer's routing weights here, and the record's line in host memory.
+struct ExpertAhead {
+    WeightView router;
+    size_t experts = 0, streams = 1;
+    CSlice norm, bias, fn, base, scale;      // the layer's norm weights, and where they have data its router's bias and, with four streams, its mixer's rows, their bases and their one scale
+    RouteRule::Score score = RouteRule::Score::softmax;
+    float eps = 0, mix_eps = 0;
+    uint32_t layer = 0;                      // the layer's number in the tier
+    size_t guesses = 0;                      // how many of a record's first experts a guess may take
+    std::shared_ptr<Buffer> line;            // host-coherent, the record's (ExpertRecord::kBytes)
+    std::vector<std::shared_ptr<Buffer>> keep;
+};
+
 // Deals a pool's slots to its layers of `counts` slots each, ascending by layer: the first `floor` of each lie first, the others so that any last slots of the pool are of every layer in the share it holds.
 inline std::vector<std::vector<uint32_t>> deal_slots(const std::vector<size_t>& counts, size_t floor) {
     struct Turn {
@@ -422,6 +440,10 @@ struct ExpertSlots {
     }
     ExpertTier* tier = nullptr;  // where given, the host's tier that keeps experts read from the file (backends/expert_tier.hpp), and the layer's number there
     uint32_t tier_layer = 0;
+    const ExpertAhead* next = nullptr;    // where given, the `coming` layers after it, ascending, whose experts the layer's step guesses beside its first wave, from the residual that step reads
+    size_t coming = 0;
+    bool foretells = false;               // whether the tier forecasts from those guesses' records, and from the step's own picks, in place of the rows of its short steps (ExpertTier::short_step)
+    const Buffer* ahead = nullptr;  // host-coherent memory on the layer's device that a decode step copies its router's input rows into for the tier's forecast (ExpertTier::ahead)
     // The ring's work for the layer, which its reader adds to: waves, the experts they pulled, the time it waited for a wave to retire and then read its experts, and the bytes it read.
     // Of those, one-row steps' (decode) alone: the steps, the experts their waves pulled and the reads, during which the step's pull holds the device.
     struct RingCounts {
@@ -432,13 +454,16 @@ struct ExpertSlots {
         std::atomic<uint64_t> copy_ns{0}, disk_ns{0}, mixed{0}, held_ns{0};
         // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
         std::atomic<uint64_t> look_steps{0}, look_back{0};
+        // Guesses copied ahead (ExpertStage): those begun, those refused, those whose landed bytes a pull used in whole or in part or not at all, and the bytes used, landed in vain and still under way at the step's wave.
+        std::atomic<uint64_t> ahead{0}, ahead_refused{0}, ahead_whole{0}, ahead_part{0}, ahead_wrong{0}, ahead_used{0}, ahead_unused{0}, ahead_late{0};
         // The steps whose reply rows lay in more stretches than the mark takes (ExpertRing::kStretches), whose last stretches count as a prompt's.
         std::atomic<uint64_t> reply_cut{0};
         // Of those pulled, by the path the device read them on: in place from a frame of the host's tier, or from the ring with no frame, a frame not registered yet, one refused, or a device that reads none in place.
         std::atomic<uint64_t> in_frame{0}, no_frame{0}, late{0}, unpinned{0}, no_place{0};
-        // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: products still read the wave's slots, the wave copies slots back, or land() refused.
-        std::atomic<uint64_t> landed{0}, land_order{0}, land_back{0}, land_refused{0};
+        // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: the backend has no copy engine for it, products still read the wave's slots, the wave copies slots back, or land() refused.
+        std::atomic<uint64_t> landed{0}, land_engine{0}, land_order{0}, land_back{0}, land_refused{0};
         std::atomic<uint64_t> land_early{0};  // the stacks landed while their wave's other reads still ran
+        std::atomic<uint64_t> land_queued{0}, land_ahead{0};  // the bytes queued by Backend::copy_behind while the wave before still read, and those of them issued before the card waited for their wave
         // The pulls of the first and the last kEnds one-row steps, and of them those the tier served; a last step's entry counts where `at` names it, its number from 1 (ExpertRing::Source::nth).
         static constexpr size_t kEnds = 32;
         std::atomic<uint64_t> first_pulled{0}, first_kept{0}, at[kEnds]{}, last_pulled[kEnds]{}, last_kept[kEnds]{};
@@ -454,8 +479,8 @@ struct ExpertSlots {
         std::atomic<uint64_t> rest_pulled{0};  // of those pulled, whose copies ran beside a step's products or behind its last wave, in no wait counted above
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
-            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &reply_cut, &in_frame, &no_frame, &late, &unpinned,
-                       &no_place, &landed, &land_order, &land_back, &land_refused, &land_early, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
+            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &reply_cut, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
+                       &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
     };
@@ -479,6 +504,8 @@ struct ExpertLend {
     // `serial` is the pool's from before the return, which those moves' waves carry (ExpertRing::Source).
     std::vector<uint32_t> need;
     uint64_t serial = 0;
+    // With needs, the experts still in `slots` then stay there, found by the closing layer until a wave of the slot's lister takes it.
+    bool stays() const { return !need.empty(); }
     // The closing layer's own list, which a close names.
     const std::vector<uint32_t>& own(const ExpertSlots& c) const {
         for (const List& l : lists)
@@ -544,7 +571,11 @@ struct MoeStep {
     const MoeInput* input = nullptr;
     const ExpertSlots* slots = nullptr;  // the layer's device expert cache, or none
     HeldStep held = HeldStep::none;      // with slots under a host tier: the layer's experts keep their frames until its last step (ExpertTier::take)
-    uint64_t pass = 0;                   // a prompt pass's number under a host tier, not 0 on a held step, which the tier follows from layer to layer
+    CSlice residual{};                   // the pass's residual as the step finds it, which a guess for the next layer reads (ExpertSlots::next)
+    uint64_t pass = 0;                   // the pass's number under a host tier, not 0 on a held step, which the tier follows from layer to layer
+    // Set, the step belongs to a second run of the pass, which waits for no expert (docs/MOE-OFFLOAD.md): one row whose experts outside the slots add nothing, the others' weights raised to the sum of all.
+    // It leaves the cache as it was and writes its picks to this host-coherent record (ExpertRecord), which the tier takes as names for the pass itself.
+    Buffer* again = nullptr;
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
@@ -854,7 +885,7 @@ enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, no
                           sqrt_softplus_routing, silu_mul_clamp, rope_forms, sigmoid_routing, glu_quick_gelu, raw_index_scores, sparse_attention_blocks, attention_window,
                           unit_rows, sigmoid_gate_rows, matmul_at_ids, chain_pick, tap_weighted_rows,
                           l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add, gate_mix_sigmoid_lerp,
-                          delta_product, norm_gate_first, clamped_relu_sq, logit_bias_routing };
+                          delta_product, norm_gate_first, clamped_relu_sq, logit_bias_routing, column_softplus };
 inline const char* op_name(Op op) {
     switch (op) {
         case Op::causal_conv_silu: return "causal_conv_silu";
@@ -877,6 +908,7 @@ inline const char* op_name(Op op) {
         case Op::layer_norm: return "layer_norm";
         case Op::gelu: return "gelu";
         case Op::add_bias: return "add_bias";
+        case Op::column_softplus: return "column_softplus";
         case Op::mix_rows: return "mix_rows";
         case Op::rope_streams: return "rope_streams";
         case Op::attention_full: return "attention_full";
@@ -1662,6 +1694,11 @@ public:
         (void)dst; (void)bias; (void)rows; (void)width; (void)scale;
         lacks(Op::add_bias);
     }
+    // dst[j] = the sum of log(1 + exp(src[r * width + j])) over `rows` rows, one or more, and of dst[j] too with `join`: 1 - exp(-dst[j]) is then the chance that any row takes j where src holds logits of independent rows.
+    virtual void column_softplus(Slice dst, CSlice src, size_t rows, size_t width, bool join) {
+        (void)dst; (void)src; (void)rows; (void)width; (void)join;
+        lacks(Op::column_softplus);
+    }
     // dst row r += the sum over k of weight[r*taps + k] times table row idx[r*taps + k], the taps taken in order; a row past `table_rows` is refused.
     virtual void mix_rows(Slice dst, CSlice table, size_t width, size_t table_rows, const uint32_t* idx, const float* weight, size_t rows, size_t taps) {
         (void)dst; (void)table; (void)width; (void)table_rows; (void)idx; (void)weight; (void)rows; (void)taps;
@@ -1769,12 +1806,12 @@ public:
         return nullptr;
     }
     // At load, for each tiered layer of this device's expert cache, before the tier's frames are filled: makes the device's ring, whose host memory the tier then leaves.
-    // A backend that reads the frames in place also becomes the tier's registrar and makes the stream it copies slots back on.
+    // A backend that reads the frames in place also becomes the tier's registrar and opens the engine it copies slots back on, once.
     virtual void ready_frames(const ExpertSlots&) {}
     // Queues copies of slots[p] of a cached layer's pool into the frame dst[p], each stack at its offset in shapes[p], the shape of the held expert's own layer; false on a backend that cannot.
-    // A reader's thread calls it while the step that gives the slots away waits for its wave.
-    virtual bool queue_expert_slots(const ExpertSlots&, const uint32_t*, uint8_t* const*, const ExpertShape* const*, size_t) { return false; }
-    // Writes `value` to the 64-bit word `at` bytes into the host-mapped buffer `words` on the stream of those copies, behind every one queued before; false on a backend that cannot.
+    // A reader's thread calls it while the step that gives the slots away waits for its wave, once the submission `after` that last wrote them is done.
+    virtual bool queue_expert_slots(const ExpertSlots&, const uint32_t*, uint8_t* const*, const ExpertShape* const*, size_t, Ticket) { return false; }
+    // Writes `value` to the 64-bit word `at` bytes into the host-mapped buffer `words` through the device's own alias of it, behind every one queued before; false on a backend that cannot.
     // A pull that waits for the word on the device thus overwrites no slot before its copy back.
     virtual bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) {
         (void)words, (void)at, (void)value;
@@ -1782,6 +1819,11 @@ public:
     }
     // One host wait for every copy queue_expert_slots queued, which throws where one failed: a wave's failure and the ring's drain take it, a wave that goes on does not.
     virtual void wait_expert_slots() {}
+    // A hint: nothing the pass computes reads it, and a backend or a shape without the kernels makes none.
+    // Whether a cached step guesses coming layer `a` of `nin` values a stream on this device, constant for the loaded model; where it does not, the host's planner guesses for the layer.
+    virtual bool takes_guess(const ExpertAhead& /*a*/, size_t /*nin*/) { return false; }
+    // Whether a copy of queue_expert_slots failed after its call took it, which no ticket says; the backend then fails too. land() has its own look (wait_landings).
+    virtual bool copies_failed() { return false; }
     // One copy of land(): `bytes` of this process's memory at `from` to device memory at dst_off of `dst`, of which no twin or repack is made.
     struct Piece {
         const void* from;
@@ -1791,6 +1833,8 @@ public:
     };
     // Set in a word beside the value where what it speaks for failed, a land() call's copy or an expert wave's fill: above every value, and not the top bit, since a stream's wait may compare as signed and would never pass it.
     static constexpr uint64_t kLandFailed = uint64_t(1) << 62;
+    // Whether moe_step takes a step of a second run of a pass (MoeStep::again).
+    virtual bool runs_again() const { return false; }
     // Whether land() copies beside the device's other work, fixed for the backend's life.
     virtual bool lands() const { return false; }
     // Copies the pieces beside the device's other work, behind the calls made before, then stores `value` in the word at word_off of `words` (docs/src/backends-backend.md, Copies beside the work).
@@ -1799,6 +1843,25 @@ public:
     // A host wait until every land() call made before has ended and the backend looks at none of their words again, which their owner may then set back.
     // A copy that failed, or none ending for 10 s, is the backend's failure, and the words that have not come get kLandFailed.
     virtual void wait_landings() noexcept {}
+    // A copy to the device nobody waits for yet, which goes in pieces behind every land() (docs/src/backends-backend.md, Copies nobody waits for yet); its caller keeps the handle, and any thread may make the calls below.
+    struct Behind;
+    using BehindPtr = std::shared_ptr<Behind>;
+    // What became of one: `sent` bytes were issued and `there` have landed, counted from its first piece on.
+    // Only landed and cut say that its memory and its destination are free; a failed one fails the backend, which keeps both until it goes, since another copy may still run.
+    struct BehindAt {
+        enum class State : uint8_t { waiting, going, landed, cut, failed } state = State::cut;
+        size_t sent = 0, there = 0;
+    };
+    // Queues one behind those `needed` before it, or behind every guess; null with nothing queued where land() would refuse the pieces.
+    virtual BehindPtr copy_behind(const Piece* /*pieces*/, size_t /*n*/, Ticket /*after*/, bool /*needed*/) { return nullptr; }
+    // A guess that turned out right goes on ahead of every guess.
+    virtual void copy_needed(const BehindPtr&) {}
+    // No further byte of it is issued.
+    virtual void copy_cut(const BehindPtr&) {}
+    virtual BehindAt copy_at(const BehindPtr&) { return {}; }
+    // Issues what has room, as every call here and land() do; true while a queued copy has not ended, whose later pieces need such calls.
+    // The expert ring's reader makes them wherever it waits for a wave, so a copy queued on another thread while no wave comes is that thread's to drive.
+    virtual bool copies_go_on() { return false; }
     // Whether a fit may give this device, with no --expert-cache named, a cache that holds only part of a layer's experts: not where misses are measured slower than the CPU's experts (issue 2129).
     virtual bool partial_expert_caches() const { return true; }
 
@@ -2028,6 +2091,24 @@ public:
     virtual void mix_streams(Slice /*dst*/, CSlice /*src*/, CSlice /*gate*/, size_t /*rows*/, size_t /*streams*/, size_t /*dim*/,
                              RowRuns /*runs*/ = {}) {
         lacks(Op::mix_streams);
+    }
+
+    // A route head's weights on its device and its hidden rows' scratch (docs/MOE-OFFLOAD.md, The route head).
+    struct RouteHead {
+        WeightView hidden, direct, mix;
+        CSlice bias, out_bias;
+        size_t width = 0, hidden_rows = 0, experts = 0;
+        Slice h;   // rows * hidden_rows floats
+    };
+    // The logits of a route head over `rows` rows into out: mix gelu(hidden x + bias) + out_bias + direct x.
+    // x is rows of width router inputs of the source layer; a backend may fuse the steps where it gives the same bits.
+    virtual void route_head(const RouteHead& head, CSlice x, Slice out, size_t rows, Dtype dtype) {
+        matmul(head.hidden, x, head.h, head.width, head.hidden_rows, rows, {}, dtype);
+        add_bias(head.h, head.bias, rows, head.hidden_rows);
+        gelu(head.h, head.h, size_mul(rows, head.hidden_rows), GeluForm::erf);
+        matmul(head.mix, head.h, out, head.hidden_rows, head.experts, rows, {}, dtype);
+        add_bias(out, head.out_bias, rows, head.experts);
+        matmul_add(head.direct, x, out, head.width, head.experts, rows, {}, dtype);
     }
 
     // The weights and slots of a hyper-connection mix (hyper_mix): norm, down and up weights, optional inject gate weights, and the slots the steps write.

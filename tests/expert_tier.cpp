@@ -4059,6 +4059,40 @@ void forecast_rows_lent() {
     require(probe.seen.size() == Tier::kBacklog + 1 && t.lend(0), "the planner's forecast did not give its layer's rows buffer back");
 }
 
+// A step is forecast only where that can serve: not while every expert is on a card or in host memory, but once one is in its file alone again, or where the planner guesses experts of the next layer for a copy ahead.
+void forecast_only_where_it_serves(const Fixture& f) {
+    std::optional<size_t> room = (100 + 64) * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 100 * frame(), [&] { return room; }, reads());
+    for (int l = 0; l < 2; ++l) tier.add_layer(kExperts, 2, kStride, {3}, {});
+    const auto lent = [&](uint32_t layer) {
+        if (!tier.lend(layer)) return false;
+        const float h[4] = {4, 3, 2, 1};
+        tier.ahead([] {}, 1, layer, h, 1, 4, 4);
+        tier.settle();
+        return true;
+    };
+    for (uint32_t l = 0; l < 2; ++l)
+        for (uint32_t e = 0; e < kExperts; ++e) {
+            if (e == 3) continue;
+            require(lent(0), "a step was not forecast while an expert was in its file alone");
+            warm_from(f, tier, l, e);
+        }
+    require(!lent(0) && !lent(1) && tier.counts().lent_busy == 0, "a step was forecast with every expert on a card or in host memory");
+    tier.reseat(1, {});
+    require(lent(0) && lent(1), "a step was not forecast once an expert had left the card for its file alone");
+    warm_from(f, tier, 1, 3);
+    require(!lent(0) && !lent(1), "a step was forecast with every expert on a card or in host memory again");
+    // The planner's guess for the next layer comes from the same rows, and the last layer has none after it.
+    tier.router(1, std::vector<float>(kExperts * 4, 0.0f), 4, {{}, {}, nullptr, 1});
+    tier.guesses_to(1, [](Tier::Guess) {});
+    require(lent(0) && !lent(1), "a step whose next layer is guessed was not forecast, or one with none after it was");
+    tier.guesses_to(1, {});
+    require(!lent(0), "a step was forecast for a layer nothing copies for any more");
+    room = 90 * frame();
+    tier.refresh(true);
+    require(tier.counts().filled < 2 * kExperts - 1 && lent(0), "a tier that gave frames back forecast no step");
+}
+
 // Names one expert of layer 1 at a probability of the test's.
 struct OneName final : backend::ExpertPredictor {
     uint32_t e = 0;
@@ -5502,6 +5536,7 @@ int main(int argc, char** argv) {
         rows_naming_an_expert_weigh(f);
         reads_ahead_by_saving(f);
         forecast_rows_lent();
+        forecast_only_where_it_serves(f);
         reads_ahead_by_probability(f);
         chance_follows_place(f);
         chance_follows_layer(f);

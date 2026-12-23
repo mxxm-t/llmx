@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -187,7 +188,7 @@ void file_checks() {
     refused("which a route head has not", [](gguf::GGUFModel& f) { f.tensors[tensor(f, "rh.3.mix")].name = "blk.3.mix"; });
 }
 
-// The forecasts of a held pass's steps (blocks::forecast_later): each is of every row so far at the source layer, across a product's rows, a reply between two steps and a step whose forecast finds no buffer, and the next pass starts anew.
+// The forecasts of a held pass's steps (blocks::forecast_later): each is of every row so far at the source layer, the rows of steps that forecast nothing included, and the next pass starts anew (docs/TESTS.md).
 void held_steps(backend::Backend& b, const std::string& device) {
     using route_head_checks::Case;
     using backend::HeldStep;
@@ -197,7 +198,9 @@ void held_steps(backend::Backend& b, const std::string& device) {
     format::ReadQueue reads(1);
     backend::ExpertTier tier(64, c.experts, 0, [] { return std::optional<size_t>(size_t(1) << 20); }, reads);
     const size_t stride[3] = {64, 0, 0};
-    const uint32_t target = tier.add_layer(c.experts, 2, stride, {}, {});
+    std::vector<uint32_t> every(c.experts);
+    std::iota(every.begin(), every.end(), 0u);
+    const uint32_t target = tier.add_layer(c.experts, c.experts, stride, {}, {});
     const size_t row = c.experts * sizeof(float);
     const backend::BufferPtr out = b.alloc((infer::RouteAhead::kRows + 1) * row), sum = b.alloc(row);
     infer::RouteAhead a;
@@ -207,11 +210,13 @@ void held_steps(backend::Backend& b, const std::string& device) {
     a.tier = &tier, a.target = target;
     float* const host = (float*)const_cast<void*>(a.host->host_ptr());
     // One step of rows [from, from + rows), whose forecast must be the join of the rows from `first` on, or must not come.
-    const auto step = [&](size_t first, size_t from, size_t rows, HeldStep held, uint64_t pass, bool lent = true) {
+    const auto step = [&](size_t first, size_t from, size_t rows, HeldStep held, uint64_t pass, bool lent = true, bool resident = false) {
         const std::string what = device + " route head, rows " + std::to_string(from) + " to " + std::to_string(from + rows) + " of pass " + std::to_string(pass);
         const bool last = held == HeldStep::last;
         std::fill_n(host, 2 * c.experts, -1.0f);
-        if (!lent) require(tier.lend_head(target, last), what + ": the buffer was in use before the step");
+        if (resident) tier.reseat(target, every);
+        const bool busy = !lent && !resident;
+        if (busy) require(tier.lend_head(target, last), what + ": the buffer was in use before the step");
         const uint64_t before = tier.counts().head_forecasts;
         infer::Step s{b, nullptr, nullptr, {}, rows, {}, nullptr, 0, nullptr, 0, 0, nullptr, nullptr, nullptr};
         s.dtype = backend::Dtype::f32;
@@ -228,7 +233,8 @@ void held_steps(backend::Backend& b, const std::string& device) {
             require(other == -1.0f, what + ": the other step's buffer was written");
             require(lent ? std::fabs(got - want) <= 1e-4 * (1.0 + std::fabs(want)) : got == -1.0f, what + ": expert " + std::to_string(e) + " has " + std::to_string(got) + ", not " + std::to_string(want));
         }
-        if (!lent) tier.ahead_head([] {}, pass, target, host, true), tier.settle();
+        if (busy) tier.ahead_head([] {}, pass, target, host, true), tier.settle();
+        if (resident) tier.reseat(target, {});
     };
     step(0, 0, 40, HeldStep::open, 1);
     step(400, 400, 1, HeldStep::none, 4);
@@ -239,6 +245,14 @@ void held_steps(backend::Backend& b, const std::string& device) {
     step(100, 100, 3, HeldStep::open, 2);
     step(100, 103, 1, HeldStep::last, 2);
     step(9, 9, 1, HeldStep::last, 3);
+    // A step while every expert of the target is on the card makes no forecast, and the forecasts behind it in its pass still hold its rows.
+    step(20, 20, 30, HeldStep::open, 7);
+    step(20, 50, 40, HeldStep::open, 7, false, true);
+    step(20, 90, 5, HeldStep::open, 7);
+    step(20, 95, 1, HeldStep::last, 7);
+    step(200, 200, 4, HeldStep::open, 8, false, true);
+    step(200, 204, 2, HeldStep::last, 8);
+    step(300, 300, 1, HeldStep::none, 9, false, true);
     step(0, 0, 300, HeldStep::none, 6);
 }
 

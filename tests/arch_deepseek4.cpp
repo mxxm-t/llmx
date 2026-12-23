@@ -1825,18 +1825,20 @@ void held_lend(const std::string& path) {
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
     require(expert_bytes > 0 && X >= 4 && L >= 2, "the file's routed experts over two layers");
-    const auto load = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d) {
+    const auto load = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d, std::optional<size_t> host = {}) {
         d->room = room;
         d->per_row = per_row;
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_tokens = 1024;
+        // The host states this much free memory on every machine, macOS too, which states none, so the tier holds what `host` allows.
+        options.host_memory = [] { return std::optional<size_t>(size_t(64) << 30); };
         infer::PlacementRequest request;
         request.names = {"device"};
         request.dtype = backend::Dtype::f32;
         request.ubatch = (int)ubatch;
         request.cpu_moe = -1;
-        request.expert_cache = cache;
+        request.expert_cache = cache, request.expert_host = host;
         return infer::load_model(path, std::vector<backend::BackendPtr>{d}, request, options, {}, infer::LoadMode::mapped);
     };
     const auto use = [&](infer::LoadedModel* loaded, LendCache& d) {
@@ -1906,7 +1908,7 @@ void held_lend(const std::string& path) {
     for (const auto& [tag, seen] : o->views) require(seen.back().usable == d->views.at(tag).back().usable, "layer " + std::to_string(tag) + " decodes over another view after a failed open");
     std::cout << "arch-deepseek4: a " << rows << "-row held pass opens " << opened << " of " << L << " layers to " << grown << " of " << d->pool << " pool slots in " << d->lends.size()
               << " lends, with the bits of every expert resident\n";
-    // The planner has every router at the first pass's first step, and forecasts from some rows of its steps.
+    // The planner has every router at the first pass's first step, and forecasts from some rows of its steps while host memory holds a quarter of the experts; with all of them there a prompt's forecast can start nothing and none is made.
     struct Foreseen final : LendCache {
         size_t layers = 0, lacked = 0, steps = 0, whole = 0;  // whole: the steps of so few rows that a forecast takes them all, as a prompt's remainder is
         backend::ExpertTier* tier = nullptr;
@@ -1917,12 +1919,22 @@ void held_lend(const std::string& path) {
             LendCache::moe_step(m, h, y, nin, rows, runs, dtype);
         }
     };
+    const auto prompted = [&](const std::shared_ptr<Foreseen>& f, std::optional<size_t> host) {
+        f->layers = L;
+        auto model = load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), f, host);
+        model->model->prefill(ids);
+        require(f->tier && !f->lacked, "the first prompt of a load ran a layer without every router the planner forecasts by");
+        f->tier->settle();
+        return model;
+    };
+    {
+        const auto full = std::make_shared<Foreseen>();
+        const auto held = prompted(full, {});
+        const backend::ExpertTier::Counts c = full->tier->counts();
+        require(c.filled == L * X && !c.forecasts && !c.lent_busy && full->steps, "a prompt with " + std::to_string(c.filled) + " of " + std::to_string(L * X) + " experts in host memory made " + std::to_string(c.forecasts) + " forecasts over " + std::to_string(full->steps) + " steps");
+    }
     const auto first = std::make_shared<Foreseen>();
-    first->layers = L;
-    const auto loaded = load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), first);
-    loaded->model->prefill(ids);
-    require(first->tier && !first->lacked, "the first prompt of a load ran a layer without every router the planner forecasts by");
-    first->tier->settle();
+    const auto loaded = prompted(first, L * X * expert_bytes / 4);
     const backend::ExpertTier::Counts told = first->tier->counts();
     require(first->steps > first->whole && told.forecasts > first->whole && told.told + told.told_late > 0 && (first->whole || !told.picked[0]), "the first prompt's steps of more than " + std::to_string(backend::ExpertTier::kAheadRows) + " rows were not forecast from some of them: " + std::to_string(told.forecasts) + " forecasts of " + std::to_string(first->steps) + " steps, " + std::to_string(first->whole) + " of them short, " + std::to_string(told.told) + " experts named and " + std::to_string(told.told_late) +
                                                                                                " too late, " + std::to_string(told.picked[0]) + " of whole steps' picked");

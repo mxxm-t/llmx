@@ -4414,8 +4414,18 @@ void read_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer
     server::Scheduler::Stats st;
     size_t reused = 0;
     {
-        auto model = on(weights, [stages] { return cpus(stages); }, 8, 0, 0, 0, false, 1, []() -> std::optional<size_t> { return (size_t)1 << 20; })(arm == GrowthRead::pausing ? 3840 : 2048, 16);
+        const std::vector<std::shared_ptr<Hooked>> devices = hooked(stages);
+        auto model = on(weights, [&devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); }, 8, 0, 0, 0, false, 1,
+                        []() -> std::optional<size_t> { return (size_t)1 << 20; })(arm == GrowthRead::pausing ? 3840 : 2048, 16);
         server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 16, nullptr, 0, false, options);
+        // The prompt with the fewest rows left reads first, so the later request comes after `lead` of the first's slices, and the first's step falls due first.
+        std::vector<std::shared_ptr<server::Request>> handles(running.size());
+        std::atomic<size_t> lead{0};
+        devices[0]->hook = [&] {
+            if (!lead) return;
+            if (lead == 1) handles[1] = sched.submit(running[1].prompt, params_of(running[1]));
+            --lead;
+        };
         std::thread runner([&] { sched.run(); });
         try {
             within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
@@ -4428,9 +4438,11 @@ void read_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer
                 sched.follow(h, ids, true);
             }
             within_a_minute([&] { return sched.stats().moves[(size_t)server::Move::read_started] >= 1; }, what + ": the read started");
-            std::vector<std::shared_ptr<server::Request>> handles;
-            for (const Req& r : running) handles.push_back(sched.submit(r.prompt, params_of(r)));
+            const size_t at_once = arm == GrowthRead::pausing ? 1 : running.size();
+            if (arm == GrowthRead::pausing) lead = 32;
+            for (size_t i = 0; i < at_once; ++i) handles[i] = sched.submit(running[i].prompt, params_of(running[i]));
             got.push_back(drain(*handles[0]));
+            require(!lead, what + ": the later request was never submitted");
             st = sched.stats();
             for (size_t i = 1; i < handles.size(); ++i) got.push_back(drain(*handles[i]));
             if (waits) {

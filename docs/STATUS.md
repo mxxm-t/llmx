@@ -161,6 +161,18 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** passes with real images are neither held nor cut, so only the id as text reaches it.
   Inkling2's plan names an image id too, but no layer of it reads the marks.
 
+### A disk read holding the last blocks ends no request (2026-12-23, branch fix/growth-waits-for-room on the stack 762faa9d8, issue 2305)
+
+**Goal:** a reply that grows while a read from disk straight into the devices holds the last free blocks waits for them. Until now the round formed no pass, took that for a broken rule and ended every active request with an error.
+
+**Done:** the read stops for the step, a waiting request's too where nothing else gives the room; the round waits for blocks that come back with no pass, a stopped read's or an evicted donor's copy; past the wait's bound the one request ends alone (docs/SERVER.md, What it needs). The new `server-resume` cases fail on main.
+
+**Gates:** CTest (135 of 135) and every suite component on the CPU pass, and Qwen3-0.6B Q8_0's replies equal main's; reviewed.
+
+**Left:** the server component on an MI50, on Vulkan and ROCm, and the hosted run of the stack that lands it.
+
+**Gotchas:** it needs a stored conversation larger than the host cache or a device that copies beside its passes, a reply without `max_tokens`, a full pool and nothing else in flight. A step that only waits for a request in flight to be paused keeps a waiting request's read.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

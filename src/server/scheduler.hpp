@@ -726,7 +726,7 @@ public:
                 // A pass being recorded gives the round nothing to do until its recorder is done, which wakes it.
                 const auto due = [&] {
                     return stopping_ || ended() || acting() || (warm_ended_ && active.empty() && !flying()) || Cache::ready(queue_) || Cache::ready(paused_) || cache_.due(active.size() < max_seqs_) ||
-                           std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) { return working(*r) && !cache_.encoder().waits(r.get()) && !(r->job_ && replying(active)) && (!r->seq_.in_flight() || continues(*r)); });
+                           std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& r) { return working(*r) && !(room_awaited_ && r->stalled_) && !cache_.encoder().waits(r.get()) && !(r->job_ && replying(active)) && (!r->seq_.in_flight() || continues(*r)); });
                 };
                 // Under --disk-cache-keep a server with nothing to do for kDiskIdle writes ahead (disk_round), and the loop wakes for it.
                 cache_.idle_moment(!active.empty() || flying() || !queue_.empty() || !paused_.empty());
@@ -796,7 +796,8 @@ public:
                 // Growth steps that fall due take their room before anything is admitted, so a request admitted now never holds what an older request's step needs in this pass.
                 grow(active);
                 // A request that could not grow makes the jobs give way and takes its step from what they held, in this round: with no other request ready, a round later nothing would be in flight.
-                if (std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; }) && cache_.yield_jobs(active, lines())) grow(active, true);
+                // Where no plan gave the room, not even one that waits for a pass to retire, a queued request's read stops too.
+                if (std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; }) && cache_.yield_jobs(active, lines(), nullptr, short_)) grow(active, true);
                 stalled_now_ = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
                 jobs_yield_ = waiter || stalled_now_ || replying(active);
                 {
@@ -836,8 +837,10 @@ public:
                     form_round(active, host);
                     form_fed(active);
                     // A request in flight outside a pass, its chain on the head stage's thread, comes back when the chain reports.
-                    const auto left = std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->seq_.in_flight() && Cache::image_stop(*r) > r->seq_.length(); });
-                    if (!flying() && chains_.empty() && !encoded_ && left != active.end()) throw std::logic_error("server: a round with active requests formed an empty pass: " + left_out(active, **left, requests(active)));
+                    const bool nothing = !flying() && chains_.empty() && !encoded_;
+                    const auto left = std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return !r->job_ && !r->stalled_ && !r->seq_.in_flight() && Cache::image_stop(*r) > r->seq_.length(); });
+                    if (nothing && left != active.end()) throw std::logic_error("server: a round with active requests formed an empty pass: " + left_out(active, **left, requests(active)));
+                    await_room(active, nothing && stalled_now_);
                 } catch (const std::exception& e) {
                     fail_all(active, e.what());
                     host.clear();
@@ -3047,6 +3050,7 @@ private:
     // A request make_room cannot give it to, or whose plan would pause a request in flight, sits the pass out with its cache as it is (a stall) and asks again before the next; it is never paused for its own growth.
     void grow(std::vector<std::shared_ptr<Request>>& active, bool again = false) {
         // `again` is a round's second call, once the jobs gave way: only the stalled ask, and a stall is counted after the last call that could lift it.
+        if (!again) short_ = false;
         const bool last = again || std::none_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& j) { return j->job_ && !j->seq_.in_flight(); });
         for (size_t i = 0; i < active.size(); ++i) {
             Request& r = *active[i];
@@ -3064,7 +3068,8 @@ private:
             const Taken t = make_room(cache_.room(active), cache_.ranked(), npos, false, holders(active), r.admission_, true, step, cache_.gain_of(active));
             if (!t.enough || t.wait) {
                 r.stalled_ = true;
-                if (!last) continue;
+                short_ = short_ || !t.enough;
+                if (!last || room_awaited_) continue;
                 ++r.stalls_;
                 std::lock_guard<std::mutex> lk(m_);
                 ++stalls_;
@@ -3079,7 +3084,24 @@ private:
         }
     }
 
-    // What the empty-pass error says of the request left without a pass: its history, whether it could not grow, how many requests are active, and each pool's free blocks.
+    // After a round that formed nothing because its one request could not grow (`alone`), a second out of flight being paused for the first: it waits while blocks are on their way back with no pass, at most the wait's bound.
+    // Past it, or where none come back, that request ends alone, and those paused or queued go on.
+    void await_room(std::vector<std::shared_ptr<Request>>& active, bool alone) {
+        room_awaited_ = false;
+        if (!alone) {
+            room_since_.reset();
+            return;
+        }
+        const Clock::time_point now = Clock::now();
+        if (!room_since_) room_since_ = now;
+        room_awaited_ = cache_.room_returns() && now - *room_since_ < wait_bound_;
+        if (room_awaited_) return;
+        room_since_.reset();
+        const size_t i = (size_t)(std::find_if(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; }) - active.begin());
+        finish(active, i, "error", "server: the cache has no room for the reply to go on: " + left_out(active, *active[i], requests(active)));
+    }
+
+    // What the error says of a request left without a pass: its history, whether it could not grow, how many requests are active, and each pool's free blocks.
     std::string left_out(const std::vector<std::shared_ptr<Request>>& active, const Request& r, size_t requests) const {
         std::string s = "a request of " + std::to_string(r.seq_.length()) + " tokens" + (r.stalled_ ? " could not grow" : " was not ready") + ", " + std::to_string(requests) + " active, blocks free";
         const std::vector<size_t> free = cache_.room(active);
@@ -3408,6 +3430,9 @@ private:
     const std::optional<std::chrono::milliseconds> read_wait_;   // DiskOptions::read_wait
     const std::optional<double> recompute_row_ms_;   // DiskOptions::recompute_row_ms
     bool jobs_yield_ = false;             // this round a request waits for a job's seat or room, or could not grow, so no job continues (continues)
+    bool room_awaited_ = false;           // the last round left a request that could not grow waiting for blocks that come back with no pass (await_room)
+    std::optional<Clock::time_point> room_since_;   // since when it waits
+    bool short_ = false;                  // this round's growth found no plan at all for a request's step (grow)
     bool stalled_now_ = false;            // this round a request could not grow, so nothing continues and the request its plan waits on leaves flight
     uint64_t formed_before_ = 0;          // the passes formed before this round's steps: a deferred host stage is for one of them, and a continuation follows one of them
     const Clock::time_point epoch_ = Clock::now();   // the stages' clocks count from here

@@ -247,7 +247,7 @@ void scenario(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const std
     const size_t bt = kBlock;
     auto model = make(kPool, 64);
     const bool state = model->keeps_state();
-    server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30);
+    server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30, nullptr, 0, true, {}, 0, {}, nullptr, true);
     Watch watch(sched);
     auto& handles = watch.handles;
     auto& known = watch.known;
@@ -487,7 +487,7 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
     const bool state = model->keeps_state();
     // A host tier a byte short of the copy of any history, which host memory takes in whole slabs: the disk is every donor's only save, as it is a long chat's on production.
     const size_t host = model->host_bytes(kBlock) - 1;
-    auto sched = std::make_unique<server::Scheduler>(*model, tok, 4, 64, 0, false, host, nullptr, 0, true, options);
+    auto sched = std::make_unique<server::Scheduler>(*model, tok, 4, 64, 0, false, host, nullptr, 0, true, options, 0, infer::spec::DraftPolicy::Clock{}, nullptr, true);
     auto watch = std::make_unique<Watch>(*sched);
     std::thread runner([&] { sched->run(); });
     Ledger book;
@@ -591,7 +591,7 @@ void production(const Make& make, const bpe::Tokenizer& tok, uint32_t v, const s
                 watch.reset();
                 sched.reset();
                 model = make(kPool, 64);
-                sched = std::make_unique<server::Scheduler>(*model, tok, 4, 64, 0, false, host, nullptr, 0, true, options);
+                sched = std::make_unique<server::Scheduler>(*model, tok, 4, 64, 0, false, host, nullptr, 0, true, options, 0, infer::spec::DraftPolicy::Clock{}, nullptr, true);
                 watch = std::make_unique<Watch>(*sched);
                 watch->losses = std::move(losses);
                 runner = std::thread([&] { sched->run(); });

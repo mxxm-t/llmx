@@ -717,7 +717,8 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
 
         # Refusals: a bad body, and a request past the context.
         assert srv.post("/v1/generate", {"prompt": ""})[0] == 400
-        assert srv.post("/v1/generate", {"prompt": "a", "max_tokens": 10 ** 9})[0] == 413
+        limit = srv.get("/v1/health")["server"]["request_tokens"]
+        assert srv.post("/v1/generate", {"prompt": " the" * (limit + 1), "max_tokens": 1})[0] == 413
         # A number its field cannot hold is refused before any cast, and -1, no cap or no seed on the compatible routes, is refused on the native route as a cap or a seed.
         for field, value in (("max_tokens", 3e9), ("top_k", 1e10), ("seed", -1)):
             status, err = srv.post("/v1/generate", dict({"prompt": "a", "max_tokens": 2}, **{field: value}))
@@ -1543,7 +1544,7 @@ def check_ctx_past_context(model):
 
 def check_context_overflow(model):
     """A prompt that does not fit what a request may hold (docs/SERVER.md, A prompt larger than the context), on the synthetic chat model under a template without end tokens and a request limit of 128 tokens (--ctx-size, then a pool of 128, --kv-tokens), so a cut drops in steps of 64.
-    By default every route refuses it with a 413 that gives the prompt's tokens, the limit and the flag; with --context-overflow shift a conversation that grows past the pool keeps answering, each cut dropping whole messages after the system message so that the kept window starts at a user message, at the same place while the conversation grows within a step, the reply and its prompt those of a client that sent the kept messages itself; and a text prompt keeps its first rows and loses whole steps after them, saying the cut was not at a turn's end."""
+    By default a prompt that leaves a token of room is served and its reply ends at the limit, whatever cap it names, and every route refuses one that leaves none with a 413 that gives the prompt's tokens, the limit and the flag; with --context-overflow shift a conversation that grows past the pool keeps answering, each cut dropping whole messages after the system message so that the kept window starts at a user message, at the same place while the conversation grows within a step, the reply and its prompt those of a client that sent the kept messages itself; and a text prompt keeps its first rows and loses whole steps after them, saying the cut was not at a turn's end."""
     f32.write_model(model, reasoning_tensors(), PLAIN_TEMPLATE, f32.VOCAB - 1, config=REASONING_CONFIG)
     system = {"role": "system", "content": "s"}
     reply = REASONING_REPLY.decode()
@@ -1568,10 +1569,10 @@ def check_context_overflow(model):
             status, err = srv.post(path, body)
             message = err["error"]["message"] if isinstance(err.get("error"), dict) else err.get("error", "")
             count = 150 if "prompt" in body else len(reasoning_render(conversation(3)))
-            assert status == 413 and "%d tokens" % count in message and "128" in message and "--context-overflow shift" in message, (path, status, err)
+            assert status == 413 and "%d tokens" % count in message and "128" in message and "--context-overflow shift" in message and "max_tokens" not in message, (path, status, err)
     finally:
         srv.close()
-    # A reply without a cap is given room for an eighth of what a request may hold, 16 of 128: a chat of 119 rows fits and leaves 9, fewer than the reply's 12 tokens.
+    # Under shift a reply without a cap is given room for an eighth of what a request may hold, 16 of 128: a chat of 119 rows fits and leaves 9, fewer than the reply's 12 tokens.
     # Its first turn ends a step of 64 rows past the system message, so a cut keeps the system message and the last user message.
     def near_edge(rows):
         messages = [system, {"role": "user", "content": "abcde"}, {"role": "assistant", "content": reply}, {"role": "user", "content": "e"}]
@@ -1588,14 +1589,29 @@ def check_context_overflow(model):
         info = srv.get("/v1/health")["server"]
         listed = srv.get("/v1/models")["data"][0]["context_length"]
         assert listed == info["request_tokens"] == 128 and info["context_tokens"] == 512, (listed, info)
-        # Without the flag it is refused with its numbers and the way out, where it was answered with a clipped reply; a cap that fits is served as before.
-        status, err = srv.post("/v1/chat/completions", {"messages": edge, "temperature": 0})
-        message = err["error"]["message"] if isinstance(err.get("error"), dict) else ""
-        assert status == 413 and "119 tokens" in message and "leaves 9 for its reply" in message and "the 16 a request without max_tokens is given" in message and "max_tokens" in message, (status, err)
+        # Without the flag it is served, and its reply ends at the limit with length, whether it names no cap, -1 or one past the 9 tokens left; a cap within them holds.
+        for cap, made in ({}, 9), ({"max_tokens": -1}, 9), ({"max_completion_tokens": 4000}, 9), ({"max_tokens": 10}, 9), ({"max_tokens": 9}, 9), ({"max_tokens": 8}, 8):
+            status, got = srv.post("/v1/chat/completions", dict({"messages": edge, "temperature": 0}, **cap))
+            assert status == 200 and got["choices"][0]["finish_reason"] == "length" and got["usage"]["prompt_tokens"] == 119 and got["usage"]["completion_tokens"] == made, (cap, status, got)
+            assert got["context"] == {"tokens": 119 + made, "limit": 128}, (cap, got["context"])
+        status, got = srv.post("/v1/chat", {"messages": edge, "temperature": 0})
+        assert status == 200 and got["prompt_tokens"] == 119 and got["tokens"] == 9 and got["context"] == {"tokens": 128, "limit": 128}, (status, got)
+        events = srv.stream("/v1/chat/completions", {"messages": edge, "temperature": 0, "stream": True, "stream_options": {"include_usage": True}})
+        assert events[-1] is None and events[-2]["context"] == {"tokens": 128, "limit": 128} and events[-2]["usage"]["completion_tokens"] == 9, events
+        assert [e["choices"][0]["finish_reason"] for e in events if e and e.get("choices")][-1] == "length", events
+        # A prompt of 127 rows leaves one token, and one of 128 is refused on every route with its numbers and the flag, never with advice to cap it.
+        for path, body in (("/v1/generate", {}), ("/v1/generate", {"max_tokens": 10 ** 9}), ("/v1/completions", {}), ("/v1/completions", {"max_tokens": 1})):
+            status, got = srv.post(path, dict({"prompt": text[:127], "temperature": 0, "ignore_eos": True}, **body))
+            assert status == 200 and got["context"] == {"tokens": 128, "limit": 128}, (path, body, status, got)
+            assert path == "/v1/generate" or got["choices"][0]["finish_reason"] == "length", (path, body, got)
+            status, err = srv.post(path, dict({"prompt": text[:128]}, **body))
+            message = err["error"]["message"] if isinstance(err.get("error"), dict) else err.get("error", "")
+            assert status == 413 and "128 tokens and leaves no room" in message and "--context-overflow shift" in message and "max_tokens" not in message, (path, body, status, err)
+        # The native routes keep their refusal of a cap below 1.
+        for cap in (0, -1):
+            assert srv.post("/v1/generate", {"prompt": "a", "max_tokens": cap})[0] == 400, cap
         health = srv.get("/v1/health")["requests"]
         assert health["now"]["active"] == 0 and health["since_start"]["shifts"] == 0, health
-        status, got = srv.post("/v1/chat/completions", {"messages": edge, "max_tokens": 8, "temperature": 0})
-        assert status == 200 and got["usage"]["prompt_tokens"] == 119 and "dropped_tokens" not in got["context"], (status, got)
         status, got = srv.post("/v1/chat/completions", {"messages": near_edge(110), "temperature": 0})
         assert status == 200 and got["choices"][0]["finish_reason"] == "stop" and "dropped_tokens" not in got["context"], (status, got)
     finally:
@@ -1766,6 +1782,15 @@ def check_reply_shift(model):
         assert status == 200 and got["choices"][0]["finish_reason"] == "length" and got["choices"][0]["text"] == text[:bounds[0]] and "reply_shifts" not in got["context"], (status, got)
     finally:
         srv.close()
+    # The CLI's reply ends at the model's context of 512 as the server's does there, a -n past it cut to the room.
+    srv = Server(model)
+    try:
+        limit = srv.get("/v1/health")["server"]["request_tokens"]
+        got = post_ok(srv, "/v1/generate", {"prompt": prompt * 31, "max_tokens": 1000, "temperature": 0, "ignore_eos": True})
+        assert limit == 512 and got["prompt_tokens"] + got["tokens"] == limit, (limit, got)
+    finally:
+        srv.close()
+    assert cli_greedy_text(model, prompt * 31, 1000, ["--ignore-eos"]) == got["text"], got
     return shifts
 
 
@@ -2512,10 +2537,10 @@ def check_limits(model):
     prompt = {"prompt": "The capital of France is", "temperature": 0}
     waiter = threading.Thread(target=lambda: queued.update(reply=srv.post("/v1/generate", dict(prompt, max_tokens=4))))
     try:
-        assert srv.post("/v1/generate", {"prompt": "a", "max_tokens": 5000})[0] == 413
         long_text = " ".join(["the"] * 4200)
         long_ids = cli_tokenize(model, long_text)
         assert len(long_ids) > 4096, len(long_ids)
+        assert srv.post("/v1/generate", {"prompt": long_text, "max_tokens": 1})[0] == 413
         # The one slot is held by a stream thousands of tokens long, which this check ends by leaving it, and the one queue place by the request after it.
         held.request("POST", "/v1/generate", json.dumps(dict(prompt, max_tokens=4000, ignore_eos=True, stream=True)), {"Content-Type": "application/json"})
         srv.wait(lambda h: h["requests"]["now"]["active"] == 1, "the held stream did not start", 60)
@@ -3693,7 +3718,7 @@ def run(require=False):
         froms = check_agent_turn_cut(os.path.join(directory, "overflow.gguf"))
         print("server: with --context-overflow shift, an agent turn past the pool cut at its exchanges, kept from messages %s as it grows, its calls and results together and its reply that of the kept messages, "
               "and refused where its system and user messages or its newest exchange alone do not fit  [ok]" % froms)
-        print("server: a prompt past the pool refused with its numbers on the four routes, and with --context-overflow shift a chat of six turns cut by %s messages, "
+        print("server: a prompt that leaves a token of the pool served to the limit and one past it refused with its numbers on the four routes, and with --context-overflow shift a chat of six turns cut by %s messages, "
               "each reply and prompt those of the kept messages sent alone, and a text prompt cut by a step after its first rows  [ok]" % cuts)
         plain, runs, renders, count = check_message_ends(os.path.join(directory, "overflow.gguf"))
         print("server: with --context-overflow shift, message ends placed by the end tokens and one render under a template with a system block of its own, "

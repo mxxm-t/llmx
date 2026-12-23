@@ -5,6 +5,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
+#include <limits>
 #include <iostream>
 #include <map>
 #include <condition_variable>
@@ -1486,17 +1488,12 @@ void ahead_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
         }
 }
 
-// The room rule at its owner: the scheduler refuses, without a route before it, a prompt that leaves its reply less than the room, and admits one at the edge.
+// The room rule at its owner (docs/SERVER.md, A prompt larger than the context), with no route before the scheduler.
+// Under refuse a prompt may take all but one row and a reply ends at the limit; under shift a prompt leaves an eighth or its cap.
 void reply_room(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
-    auto model = on(weights, [] { return cpus(1); })(8 * kBlock, kUbatch);
-    server::Scheduler sched(*model, tok, kSeqs, 64);
-    const size_t limit = sched.token_limit(), room = limit - limit / server::Scheduler::kReplyRoom;
-    server::SampleParams open, capped;
-    open.until_limit = true;
-    capped.max_tokens = 100;
-    require(sched.prompt_room(open) == room && sched.prompt_room(capped) == limit - 100, "the rows a prompt may take beside its reply: " + std::to_string(sched.prompt_room(open)) + " of " + std::to_string(limit));
-    const auto refused = [&](size_t n, const server::SampleParams& p) {
+    const auto pool_of = [&](size_t blocks) { return on(weights, [] { return cpus(1); })(blocks * kBlock, kUbatch); };
+    const auto refused = [&](server::Scheduler& sched, size_t n, const server::SampleParams& p) {
         try {
             sched.submit(prompt_of(71, n, vocab), p);
         } catch (const server::TooLong& e) {
@@ -1504,11 +1501,89 @@ void reply_room(const gguf::GGUFModel& weights, uint32_t vocab) {
         }
         return std::string();
     };
-    const std::string why = refused(room + 1, open);
-    require(!why.empty() && why.find(std::to_string(room + 1) + " tokens") != std::string::npos && why.find("leaves " + std::to_string(limit - room - 1) + " for its reply") != std::string::npos &&
-                why.find(std::to_string(limit - room)) != std::string::npos,
-            "an uncapped prompt a row past its room was admitted, or refused without its numbers: " + why);
-    require(refused(room, open).empty() && refused(limit - 100, capped).empty() && !refused(limit - 99, capped).empty(), "the room's edge, uncapped and capped, was not held at submit");
+    const auto has = [](const std::string& why, const std::string& part) { return why.find(part) != std::string::npos; };
+    server::SampleParams open, capped, huge;
+    open.until_limit = true;
+    capped.max_tokens = 100;
+    huge.max_tokens = std::numeric_limits<int>::max();
+    {
+        auto model = pool_of(8);
+        server::Scheduler sched(*model, tok, kSeqs, 64, 0, false, 0, nullptr, 0, true, {}, 0, {}, nullptr, true);
+        const size_t limit = sched.token_limit(), room = limit - limit / server::Scheduler::kReplyRoom;
+        require(sched.prompt_room(open) == room && sched.prompt_room(capped) == limit - 100 && sched.prompt_room(huge) == 0,
+                "under shift, the rows a prompt may take beside its reply: " + std::to_string(sched.prompt_room(open)) + " of " + std::to_string(limit));
+        const std::string why = refused(sched, room + 1, open);
+        require(has(why, std::to_string(room + 1) + " tokens") && has(why, "leaves " + std::to_string(limit - room - 1) + " for its reply") && has(why, std::to_string(limit - room)),
+                "under shift, an uncapped prompt a row past its room was admitted, or refused without its numbers: " + why);
+        require(refused(sched, room, open).empty() && refused(sched, limit - 100, capped).empty() && !refused(sched, limit - 99, capped).empty() && !refused(sched, 1, huge).empty(),
+                "under shift, the room's edge, uncapped and capped, was not held at submit");
+    }
+    const size_t limit = 4 * kBlock;
+    {
+        auto model = pool_of(4);
+        server::Scheduler sched(*model, tok, kSeqs, 64);
+        require(sched.token_limit() == limit, "a pool of " + std::to_string(limit) + " tokens gave requests " + std::to_string(sched.token_limit()));
+        for (const auto* p : {&open, &capped, &huge}) {
+            const std::string at = refused(sched, limit, *p), past = refused(sched, limit + 1, *p);
+            require(sched.prompt_room(*p) == limit - 1 && refused(sched, limit - 1, *p).empty(), "under refuse, a prompt that leaves one token of room was not taken");
+            require(has(at, std::to_string(limit) + " tokens") && has(past, std::to_string(limit + 1) + " tokens") && has(past, std::to_string(limit)) && !has(at + past, "max_tokens"),
+                    "under refuse, a prompt that fills the limit was admitted, or refused without its numbers: " + at + "; " + past);
+        }
+    }
+    // Replies up to the limit, on a pool of one request's limit and on one of three, plain and with lookup drafts: each is its reply on a model with more room, cut at the limit.
+    const size_t lengths[] = {limit - 1, limit - 2, limit - 9, limit - 60, limit - 200};
+    std::vector<Req> asked, wide;
+    for (size_t i = 0; i < std::size(lengths); ++i)
+        for (const int cap : {0, 100, std::numeric_limits<int>::max()}) {
+            const std::vector<uint32_t> prompt = prompt_of((uint32_t)(5 + i), lengths[i], vocab);
+            asked.push_back(Req{prompt, cap});
+            wide.push_back(Req{prompt, (int)std::min<size_t>(cap ? (size_t)cap : limit, limit - lengths[i])});
+        }
+    std::vector<Reply> alone;
+    for (const Req& r : wide) {
+        auto model = pool_of(8);
+        alone.push_back(serve(*model, tok, 1, {{r}})[0]);
+        require(alone.back().size() == (size_t)r.cap, "a reply with room beside it did not run to its cap");
+    }
+    for (const size_t blocks : {4, 12})
+        for (const size_t draft_max : {0, 7}) {
+            const std::string what = "on " + std::to_string(blocks) + " blocks with " + std::to_string(draft_max) + " drafts, ";
+            auto model = on(weights, [] { return cpus(1); }, 8, 0, 3, draft_max + 1)(blocks * kBlock, kUbatch);
+            infer::spec::Lookup lookup;
+            server::Scheduler sched(*model, tok, 3, 64, 0, false, 0, draft_max ? &lookup : nullptr, draft_max, false, {}, limit);
+            require(sched.token_limit() == limit, what + "a request may hold " + std::to_string(sched.token_limit()));
+            std::vector<std::shared_ptr<server::Request>> handles;
+            for (const Req& r : asked) handles.push_back(sched.submit(r.prompt, params_of(r)));
+            std::thread runner([&] { sched.run(); });
+            try {
+                for (size_t i = 0; i < asked.size(); ++i) {
+                    const std::string one = what + "a prompt of " + std::to_string(asked[i].prompt.size()) + " with a cap of " + std::to_string(asked[i].cap);
+                    same(alone[i], drain(*handles[i]), one);
+                    require(handles[i]->finish() == "length", one + " ended with " + handles[i]->finish());
+                }
+                uint64_t verifies = 0;
+                for (const auto& h : handles) verifies += h->passes().verifies;
+                require((verifies > 0) == (draft_max > 0), what + std::to_string(verifies) + " verifies ran");
+                ledger(sched.stats(), *model, what + "after the replies to the limit");
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+        }
+    // The CLI's reply ends at the same row, whatever -n asks past it.
+    auto model = pool_of(4);
+    infer::Sampling gp;
+    gp.temp = 0;
+    gp.max_tokens = 1000;
+    infer::RNG rng;
+    bpe::Tokenizer t(weights);
+    const std::vector<uint32_t> gen = infer::generate(*model, t, gp, rng, model->prefill(prompt_of(5 + 3, limit - 60, vocab)));
+    std::vector<uint32_t> want;
+    for (const auto& token : alone[9]) want.push_back(token.id);
+    require(gen == want, "generate past the context gave " + std::to_string(gen.size()) + " tokens, or others than a served reply");
 }
 
 // A backend whose queue a submission holds for its whole nap, as a Vulkan member's is between prepare() and queued(): a copy, a write or a submission on it from another thread meanwhile is counted.

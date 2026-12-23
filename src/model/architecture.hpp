@@ -228,6 +228,8 @@ struct ModelPlan {
     std::vector<size_t> table_steps;    // floats each covered position adds to each table, none past its end; a table without any is fixed
     // Per rotated pair, which of an image row's three positions turns it (backend::RopeStreams, docs/VISION.md, section 4); empty where the model takes no image rows.
     std::vector<uint8_t> image_streams;
+    // The same for the drafter's context rows where its rope is its own, a pair of its own head each; empty where it turns as the model does.
+    std::vector<uint8_t> draft_image_streams;
     // Where the model takes image rows at text positions, one position a row and no image streams, the id every row of an image holds (docs/VISION.md, section 4).
     std::optional<uint32_t> text_position_images;
     // Whether a generated row's layers may run twice in one pass: every state write is a plain store at the row's own place, so the later run leaves the state as if it had run alone (Model::record_again).

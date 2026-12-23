@@ -1911,7 +1911,8 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
             step.state_layer = drafter_state_[d];
         }
         step.pos = p.pos.data();
-        if (p.image_rows && !plan_.image_streams.empty()) step.streams = backend::RopeStreams{3, plan_.image_streams.data()};
+        const std::vector<uint8_t>& turned = plan_.draft_image_streams.empty() ? plan_.image_streams : plan_.draft_image_streams;
+        if (p.image_rows && !turned.empty()) step.streams = backend::RopeStreams{3, turned.data()};
         for (const auto& [key, gp] : p.group_pos)
             if (key == std::pair<size_t, size_t>{plan_.drafter->kv_pool, plan_.draft_first}) step.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
         arch_->draft_rows(step);

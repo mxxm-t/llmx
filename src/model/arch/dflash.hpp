@@ -406,6 +406,8 @@ struct Drafter {
         p.tables.resize(rope_table + 2, 0);
         p.table_steps.resize(rope_table, 0);
         p.table_steps.resize(rope_table + 2, size_t(D / 2));
+        // Its rope sections turn every pair of its head by an image row's start (Config).
+        if (!p.image_streams.empty()) p.draft_image_streams.assign(size_t(D / 2), 0);
         p.role_ids = role(size_t(d.layers), df_norm);
         plan_cache(p, d, p.kv_heads, p.head_dim);
         p.widths.dense_attention = true;

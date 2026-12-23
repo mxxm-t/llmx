@@ -165,6 +165,7 @@ struct RowRun {
     bool reply = false;
     size_t prompt = 0;  // the rows its prompt runs in all, those of other passes too and a reused prefix not (BatchEntry::prompt); zero for the run's own
     bool ends = false;  // its last row is its prompt's last, after which the reply starts
+    uint32_t turn = 0;  // the request whose picks its rows add to (ExpertTier::Turn), 0 for the row requests share
 };
 struct RowRuns {
     const RowRun* runs = nullptr;
@@ -388,11 +389,13 @@ struct ExpertSlots {
     size_t home(size_t s) const { return dealt.empty() ? s : dealt[s]; }
     uint32_t tag = 0;
     size_t pool_at = 0;  // words from the state to the pool's owner words, 0 for a pool of this layer alone
-    // A layer's state words: the step clock, map[n_expert] (pool slot + 1, 0 none), list[n_expert] (the view's pool slots), the counts, flags[n_expert] and picks[n_expert], padded to kStateAlign; an owner word is tag << 16 | expert + 1, 0 none.
+    // A layer's state words: the step clock, map[n_expert] (pool slot + 1, 0 none), list[n_expert] (the view's pool slots), the counts, flags[n_expert] and picks[turn_words], padded to kStateAlign; an owner word is tag << 16 | expert + 1, 0 none.
     // The counts are the picked experts found in slots, the experts the waves pulled and each ring half's last wave's pulls, which its pull reads from device memory; faults and unplaced experts are the ring's (ExpertRing::faulted).
     static constexpr size_t kStateAlign = 16;
     // The picks are the rows that picked each expert since the load, modulo 2^32, a card's hits among them; nothing sets them back, so a reader adds what they grew by.
-    static size_t layer_words(size_t n_expert) { return (1 + 4 * n_expert + 4 + kStateAlign - 1) / kStateAlign * kStateAlign; }
+    // Each request has a row of n_expert of its own (kExpertTurns).
+    static size_t turn_words(size_t n_expert) { return (1 + kExpertTurns) * n_expert; }
+    static size_t layer_words(size_t n_expert) { return (1 + 3 * n_expert + 4 + turn_words(n_expert) + kStateAlign - 1) / kStateAlign * kStateAlign; }
     size_t list_at() const { return 1 + n_expert; }
     size_t counts_at() const { return list_at() + n_expert; }
     size_t flags_at() const { return counts_at() + 4; }
@@ -402,7 +405,7 @@ struct ExpertSlots {
     // The words of the pool's last lend (ExpertLend::words), at most as many as its slots and layers give, since its lists share no slot.
     size_t lend_at() const { return age_at() + slots; }
     // A close's needs follow them (ExpertLend::need).
-    size_t lend_words() const { return 2 + 2 * slots + 2 * pool_layers() + n_expert; }
+    size_t lend_words() const { return 2 + 2 * slots + 2 * pool_layers() + ExpertNeed::most(n_expert); }
     size_t words() const { return lend_at() + lend_words(); }  // from the state to the pool's end, the words its kernels may touch
     // The words() a load gives: the view's own slots listed (home), every slot empty and every count 0.
     std::vector<uint32_t> fresh() const {
@@ -410,7 +413,7 @@ struct ExpertSlots {
         for (size_t i = 0; i < usable() && i < n_expert; ++i) w[list_at() + i] = uint32_t(home(i));
         return w;
     }
-    Slice picks;  // where given, n_expert words of host-coherent memory the step stores the new picks of each expert it picked into, for the host's tier (ExpertTier::heard_from)
+    Slice picks;  // where given, turn_words of host-coherent memory the step stores the new picks by request of each expert it picked into, for the host's tier (ExpertTier::heard_from)
     struct Stack {
         Buffer* dst = nullptr;
         const uint8_t* host = nullptr;  // the first expert in host memory
@@ -456,8 +459,6 @@ struct ExpertSlots {
         std::atomic<uint64_t> look_steps{0}, look_back{0};
         // Guesses copied ahead (ExpertStage): those begun, those refused, those whose landed bytes a pull used in whole or in part or not at all, and the bytes used, landed in vain and still under way at the step's wave.
         std::atomic<uint64_t> ahead{0}, ahead_refused{0}, ahead_whole{0}, ahead_part{0}, ahead_wrong{0}, ahead_used{0}, ahead_unused{0}, ahead_late{0};
-        // The steps whose reply rows lay in more stretches than the mark takes (ExpertRing::kStretches), whose last stretches count as a prompt's.
-        std::atomic<uint64_t> reply_cut{0};
         // Of those pulled, by the path the device read them on: in place from a frame of the host's tier, or from the ring with no frame, a frame not registered yet, one refused, or a device that reads none in place.
         std::atomic<uint64_t> in_frame{0}, no_frame{0}, late{0}, unpinned{0}, no_place{0};
         // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: the backend has no copy engine for it, products still read the wave's slots, the wave copies slots back, or land() refused.
@@ -479,7 +480,7 @@ struct ExpertSlots {
         std::atomic<uint64_t> rest_pulled{0};  // of those pulled, whose copies ran beside a step's products or behind its last wave, in no wait counted above
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
-            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &reply_cut, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
+            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &ahead, &ahead_refused, &ahead_whole, &ahead_part, &ahead_wrong, &ahead_used, &ahead_unused, &ahead_late, &in_frame, &no_frame, &late, &unpinned,
                        &no_place, &landed, &land_engine, &land_order, &land_back, &land_refused, &land_early, &land_queued, &land_ahead, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
@@ -500,9 +501,9 @@ struct ExpertLend {
         std::vector<uint32_t> slots;
     };
     std::vector<List> lists;
-    // At a layer's close, a word an expert that its card count of picks is added to for its need (ExpertTier::needs), or empty: the layer's most needed experts then move from `slots` over less needed ones in its own list first.
+    // At a layer's close, the need of its experts (ExpertTier::needs), or empty: the layer's most needed experts then move from `slots` over less needed ones in its own list first.
     // `serial` is the pool's from before the return, which those moves' waves carry (ExpertRing::Source).
-    std::vector<uint32_t> need;
+    ExpertNeed need;
     uint64_t serial = 0;
     // With needs, the experts still in `slots` then stay there, found by the closing layer until a wave of the slot's lister takes it.
     bool stays() const { return !need.empty(); }
@@ -526,7 +527,8 @@ struct ExpertLend {
         for (const List& l : lists) at += 2 + l.slots.size();
         return at;
     }
-    // The words the device reads: the count of slots and the slots, the count of lists, then each list's tag, length and slots; a slot, tag or list outside the pool of `c` is refused.
+    // The words the device reads: the count of slots and the slots, the count of lists, then each list's tag, length and slots, and at a close the needs and the open requests.
+    // A slot, tag or list outside the pool of `c` is refused.
     std::vector<uint32_t> words(const ExpertSlots& c) const {
         const auto bad = [](const char* what) { throw std::logic_error(std::string("expert lend: ") + what); };
         std::vector<uint32_t> w{uint32_t(slots.size())};
@@ -541,8 +543,11 @@ struct ExpertLend {
             w.push_back(l.tag), w.push_back(uint32_t(l.slots.size()));
             w.insert(w.end(), l.slots.begin(), l.slots.end());
         }
-        if (!need.empty() && need.size() != c.n_expert) bad("needs of another expert count");
-        w.insert(w.end(), need.begin(), need.end());
+        if (need.empty()) return w;
+        if (need.words.size() != c.n_expert || need.open.size() > 1 + kExpertTurns) bad("needs of another expert count or of more requests than are counted");
+        w.insert(w.end(), need.words.begin(), need.words.end());
+        w.push_back(uint32_t(need.open.size()));
+        for (const ExpertNeed::Open& o : need.open) w.push_back(o.turn), w.push_back(o.weight);
         if (w.size() > c.lend_words()) bad("more words than its pool holds for one");
         return w;
     }

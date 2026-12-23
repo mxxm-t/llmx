@@ -435,6 +435,7 @@ struct PlacementRequest {
     bool expert_leftover = false;     // those slots, which plan_placement asks for itself: a layer's hold a token's picks at the least, and an automatic KV budget keeps the model's context beside them
     std::string expert_profile;       // --expert-profile's file, which the loader reads into expert_picks; empty looks for the model's own beside it
     std::vector<std::vector<uint32_t>> expert_picks;   // by layer, how often a routing profile saw each expert picked (expert_homes); empty without a profile
+    std::vector<std::vector<double>> expert_seen;      // by layer, each expert's chance that a request picks it, as that profile gives it (infer::route_chances)
     std::string route_head;           // --route-head's file, which the loader reads and checks (infer::read_route_head); empty for none
     std::shared_ptr<const RouteHeadFile> head;   // what it read, whose bytes the fit counts on the source layers' devices and the model copies there
     int ubatch = 0;                   // prompt tokens a pass takes, pass_ubatch's default when 0
@@ -1013,6 +1014,7 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
         uint64_t loss;                  // the picks of its `gives` least picked
     };
     struct Pick {
+        double seen;
         uint32_t count;
         size_t layer;
         uint32_t expert;
@@ -1047,7 +1049,7 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
                 const uint32_t n = picked(l, e);
                 all += n;
                 if (i < partial) {
-                    ranked.push_back({n, l, e});
+                    ranked.push_back({l < request.expert_seen.size() && e < request.expert_seen[l].size() ? request.expert_seen[l][e] : 0.0, n, l, e});
                     continue;
                 }
                 homes[l].push_back(e);
@@ -1055,9 +1057,9 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
             }
             if (i >= partial && !picks.empty()) cover[l] = 1.0;
         }
-        // The partial layers' most picked experts take the slots left, one a layer at the least; a tie goes to the lower expert and then the earlier layer, so equal counts spread evenly.
+        // The partial layers' experts the most requests pick, and of equal ones the most picked, take the slots left, one a layer at the least; a tie goes to the lower expert and then the earlier layer, so equal counts spread evenly.
         std::sort(ranked.begin(), ranked.end(), [](const Pick& a, const Pick& b) {
-            return a.count != b.count ? a.count > b.count : a.expert != b.expert ? a.expert < b.expert : a.layer < b.layer;
+            return a.seen != b.seen ? a.seen > b.seen : a.count != b.count ? a.count > b.count : a.expert != b.expert ? a.expert < b.expert : a.layer < b.layer;
         });
         std::vector<char> taken(ranked.size(), 0);
         for (size_t i = 0; i < ranked.size() && left; ++i)
@@ -1155,18 +1157,13 @@ inline bool cut_slots(const ModelWeights& weights, PlannedModel& planned, const 
     return true;
 }
 
-// The host's tier of the experts read from the file (backends/expert_tier.hpp), seeded by each expert's share of its layer's profile picks.
+// The host's tier of the experts read from the file (backends/expert_tier.hpp), seeded by each expert's chance that a request picks it (PlacementRequest::expert_seen).
 // It leaves the host budget beside its own reserve (tier_reserve_for), and holds at most --expert-host.
 inline void plans_expert_tier(const PlacementRequest& request, Placement& place) {
     place.expert_tier = true;
     place.host_budget = request.host_budget.value_or(0);
     place.tier_limit = request.expert_host.value_or(SIZE_MAX);
-    place.expert_share.assign(request.expert_picks.size(), {});
-    for (size_t l = 0; l < request.expert_picks.size(); ++l) {
-        double sum = 0;
-        for (const uint32_t n : request.expert_picks[l]) sum += n;
-        for (const uint32_t n : request.expert_picks[l]) place.expert_share[l].push_back(sum > 0 ? n / sum : 0.0);
-    }
+    place.expert_seen = request.expert_seen;
 }
 
 // The cached layers' slots and homes of a split (cached_slots, expert_homes), with the rows its passes hold and the devices whose slots hold them.

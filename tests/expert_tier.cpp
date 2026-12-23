@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <new>
 #include <optional>
 #include <sstream>
@@ -55,7 +56,9 @@ void require(bool ok, const std::string& what) {
 }
 
 using Ring = backend::ExpertRing;
-// The tier with each layer's table of picks, as its card would keep it (ExpertSlots::picks): a wave a test takes itself has one row more pick each of its experts, a prompt's or a reply's.
+// The source of a step of `rows` rows of one prompt.
+Ring::Source source(const backend::ExpertSlots& c, size_t rows, backend::HeldStep held = backend::HeldStep::none, uint64_t pass = 0) { return Ring::source(c, rows, Ring::adds_of(rows, {}), held, pass); }
+
 // One wave's copy from its begin to its end, with no other beside it.
 size_t copy_wave(const Ring::Source& s, uint32_t* pairs, size_t n, uint8_t* const ring[3], size_t base, core::JobThreads& pool, Ring::Held& held, Ring::Paths& paths, Ring::Landing* landing = nullptr) {
     Ring::Links links;
@@ -65,21 +68,40 @@ size_t copy_wave(const Ring::Source& s, uint32_t* pairs, size_t n, uint8_t* cons
     return c.end(paths);
 }
 
+// Picks before a check starts, by expert, of `rows` rows in all, the rest of them the last expert's: a layer's needs are shares of its picks, so layers of as many rows compare by the rows that picked an expert.
+std::vector<double> of_rows(std::vector<double> before, double rows = 64) {
+    before.back() += rows - std::accumulate(before.begin(), before.end(), 0.0);
+    return before;
+}
+
+// The tier with each layer's table of picks, as its card would keep it (ExpertSlots::picks): a wave a test takes itself is a step of one more row of the shared request picking each of its experts.
 struct Tier : backend::ExpertTier {
     using backend::ExpertTier::ExpertTier;
     std::vector<std::vector<uint32_t>> picked;
-    uint32_t add_layer(size_t n_expert, size_t slots, const backend::ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& seed, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}) {
-        const uint32_t l = backend::ExpertTier::add_layer(n_expert, slots, shape, cards, seed, pool, dealt);
-        picked.emplace_back(n_expert, 0u);
+    uint32_t add_layer(size_t n_expert, size_t slots, const backend::ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& before, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}) {
+        const uint32_t l = backend::ExpertTier::add_layer(n_expert, slots, shape, cards, {}, pool, dealt);
+        picked.emplace_back(backend::ExpertSlots::turn_words(n_expert), 0u);
         heard_from(l, picked.back().data());
+        // `before`: the rows that picked each expert before the test starts.
+        for (size_t e = 0; e < before.size(); ++e) add(l, 0, uint32_t(e), before[e], false);
+        if (!before.empty()) needs(l);
         return l;
+    }
+    // `rows` rows of request `row` picked expert `e`, a reply's unless `reply` is false, told as their step is recorded and then counted.
+    void add(uint32_t layer, uint32_t row, uint32_t e, double rows, bool reply = true) {
+        Rows of[1 + backend::kExpertTurns];
+        const uint32_t adds = uint32_t(std::lround(rows * kPick));
+        of[row] = {adds, reply ? uint64_t(std::lround(rows)) : 0};
+        if (adds) tell(layer, uint64_t(1) << row, of);
+        std::vector<uint32_t>& p = picked.at(layer);
+        p.at(row * (p.size() / (1 + backend::kExpertTurns)) + e) += adds;
     }
     // A reply's step of `layer` picked `experts`, one a row and place.
     void count(uint32_t layer, std::initializer_list<uint32_t> experts) {
-        for (uint32_t e : experts) picked.at(layer).at(e) += kPick;
+        for (uint32_t e : experts) add(layer, 0, e, 1);
     }
     void pick(uint32_t layer, const uint32_t* pairs, size_t n) {
-        for (size_t p = 0; p < n; ++p) picked.at(layer).at(pairs[2 * p] & 0xffffu) += kPick;
+        for (size_t p = 0; p < n; ++p) add(layer, 0, pairs[2 * p] & 0xffffu, 1, pairs[2 * p + 1] != 0);
     }
     void take(uint32_t layer, const uint32_t* pairs, size_t n, Use* uses, const backend::ExpertWave& wave = {}) {
         pick(layer, pairs, n);
@@ -208,7 +230,7 @@ size_t frame() { return Tier::whole_pages(kStride[0] + kStride[1] + kStride[2]);
 // With room for 4 experts, a second use of each kept expert reads no file bytes: its source pointing at other bytes still gives the first read's.
 void reuse_reads_no_file(const Fixture& f) {
     Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
-    tier.add_layer(kExperts, 64, kStride, {}, {});
+    tier.add_layer(kExperts, 0, kStride, {}, {});
     Reader r(f, &tier);
     const Wave first{{0, 3}, {1, 5}, {2, 7}, {3, 9}};
     require(r.copy(first, 0) == 0, "a first read was served from host memory");
@@ -223,17 +245,18 @@ void reuse_reads_no_file(const Fixture& f) {
     require(plain.copy(first, 1) == 0 && plain.holds(0, 3, 1), "the reader without a tier did not read the file");
 }
 
-// Eviction by decayed pulls keeps the hot expert over newer cold ones, which take the stalest cold one's frame.
-// A card resident ranks by its need like any other, since no wave copies it back when it leaves its card.
+// Of the experts no card holds the frames go to those more rows picked, and one picked as often as those there takes none; a card's expert that is picked often keeps its frame too, since no wave copies it back when it leaves its card.
 void hot_outranks_cold(const Fixture& f) {
     Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
-    tier.add_layer(kExperts, 64, kStride, {}, {});
+    tier.add_layer(kExperts, 0, kStride, {}, {});
     Reader r(f, &tier);
     r.copy(Wave{{0, 0}}, 0), r.copy(Wave{{1, 1}}, 0), r.copy(Wave{{2, 2}}, 0), r.copy(Wave{{3, 3}}, 0);
     for (int i = 0; i < 3; ++i) r.copy(Wave{{0, 0}}, 1);
     for (uint32_t e = 4; e < 10; ++e) r.copy(Wave{{e, e}}, 0);
     require(tier.holds(0, 0), "the hot expert went for newer cold ones");
-    require(tier.holds(0, 9) && !tier.holds(0, 1) && tier.counts().evicted == 6, "a newer cold expert did not take the stalest cold one's frame");
+    require(tier.holds(0, 1) && tier.holds(0, 2) && tier.holds(0, 3) && tier.counts().evicted == 0, "an expert one row picked took the frame of another one row picked");
+    r.copy(Wave{{9, 9}}, 0);
+    require(tier.holds(0, 9) && tier.holds(0, 0) && tier.counts().evicted == 1, "an expert a second row picked took no frame of one picked once");
 
     Tier card(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads());
     card.add_layer(kExperts, 2, kStride, {}, {});
@@ -247,7 +270,7 @@ void hot_outranks_cold(const Fixture& f) {
     for (int i = 0; i < 4; ++i) pull(0, 6);
     pull(1, 7);
     require(card.holds(0, 6) && card.holds(0, 7), "the tier did not keep its first two experts");
-    pull(1, 8);
+    pull(1, 8), pull(1, 8);
     require(card.holds(0, 6) && !card.holds(0, 7) && card.holds(0, 8), "the hot expert a card has held through its slots' pulls lost its frame to a lower need");
 }
 
@@ -300,7 +323,7 @@ void need_counts_every_pick() {
     {
         // Two frames: 6 is picked on its card with no pull of its own, 7 is only pulled, twice.
         Tier t(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(2 * frame()); }, reads());
-        t.add_layer(kExperts, 2, kStride, {}, {});
+        t.add_layer(kExperts, 0, kStride, {}, {});
         pull(t, 0, 6, true), pull(t, 1, 7, true), pull(t, 1, 7, true);
         t.picked[0][6] += 5 * Tier::kPick;
         require(pull(t, 1, 8, true) == false && t.holds(0, 6) && t.holds(0, 7), "an expert one row picked took the frame of one more rows picked");
@@ -313,7 +336,7 @@ void need_counts_every_pick() {
     {
         // A count about to wrap, heard from its value at the start, and one read as it stood before.
         Tier t(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(frame()); }, reads());
-        t.add_layer(kExperts, 2, kStride, {}, {});
+        t.add_layer(kExperts, 0, kStride, {}, {});
         t.picked[0][3] = 0xfffffffeu, t.picked[0][4] = 100;
         t.heard_from(0, t.picked[0].data());
         pull(t, 0, 4, true), pull(t, 0, 4, true);
@@ -347,9 +370,421 @@ void device_alone_counts_picks() {
         if (planned_first) plan();
         tier.backend::ExpertTier::take(0, w.pairs.data(), 1, u), tier.done(u, 1, true);
         if (!planned_first) plan();
-        // What the need holds past the picks heard, in the device's units: none, as one pick is one count.
-        require(tier.needs(0)[5] == 0, "a pick its device counted was counted again by the tier");
+        // One row picked it and none anything else, so it is all of that request's need, beside the chance that the next one's are those; a second count of the row would leave a request open.
+        const backend::ExpertNeed need = tier.needs(0);
+        require(need.open.empty() && std::fabs(need.words[5] / double(1u << 29) - 1 - 1 / Tier::kLength) < 1e-6, "a pick its device counted was counted again by the tier");
     }
+}
+
+// A tier of one layer whose requests' steps a check records and counts by hand.
+struct Asked {
+    Tier t;
+    explicit Asked(size_t frames, const std::vector<double>& chances = {}, size_t slots = 2) : t(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, reads()) {
+        t.backend::ExpertTier::add_layer(kExperts, slots, kStride, {}, chances);
+        t.picked.emplace_back(backend::ExpertSlots::turn_words(kExperts), 0u);
+        t.heard_from(0, t.picked[0].data());
+    }
+    Tier::Turn start() {
+        Tier::Turn turn;
+        t.start_turn(turn);
+        return turn;
+    }
+    void step(const Tier::Turn& turn, uint32_t e, uint32_t rows = 1, bool reply = true) { t.tick(rows * Tier::kPick), t.add(0, turn.row(), e, rows, reply); }
+    // A wave of expert `e` whose rows picked nothing the table does not say, into a slot the pool does not have, so no card holds it after, and whether it has a frame then.
+    bool pull(uint32_t e) {
+        const Wave w({{99, e}});
+        Tier::Use u[1];
+        t.backend::ExpertTier::take(0, w.pairs.data(), 1, u), t.done(u, 1, true);
+        return t.holds(0, e) != nullptr;
+    }
+    // Each expert's need in picks a row, as the card finds it at a close with the counts it then has.
+    std::vector<double> needs(const backend::ExpertNeed& need, double live) const {
+        std::vector<double> out;
+        for (uint32_t e = 0; e < kExperts; ++e) {
+            uint32_t n = need.words[e];
+            for (const auto& o : need.open) n += o.weight * t.picked[0][o.turn * kExperts + e];
+            out.push_back(double(int32_t(n)) / double(1u << 30) * live);
+        }
+        return out;
+    }
+    std::vector<double> needs(double live) { return needs(t.needs(0), live); }
+};
+
+bool is_near(double a, double b) { return std::fabs(a - b) < 1e-4; }
+
+// A running request's need for an expert is its share of the request's picks, so a long request weighs no more than one just started.
+// An ended one's leaves, and what is left is the chance that a request picks the expert, over the rows of replies between two ends.
+void ended_request_leaves() {
+    Asked s(2);
+    Tier::Turn a = s.start();
+    s.step(a, 1, 180), s.step(a, 2, 120), s.pull(1), s.pull(2);
+    require(s.t.holds(0, 1) && s.t.holds(0, 2), "a request's experts took no free frames");
+    Tier::Turn b = s.start();
+    require(a.row() && b.row() && a.row() != b.row(), "two live requests share a row of picks");
+    s.step(b, 5), s.step(b, 6, 9);
+    require(!s.pull(5) && s.t.holds(0, 1) && s.t.holds(0, 2), "an expert a tenth of a request's picks chose took the frame of one two fifths of another's did");
+    std::vector<double> n = s.needs(3);
+    require(is_near(n[1], 0.6 + 1.0 / 310) && is_near(n[2], 0.4 + 1.0 / 310) && is_near(n[5], 0.1 + 1.0 / 310) && is_near(n[6], 0.9 + 1.0 / 310) && is_near(n[7], 0), "two running requests' needs are not their shares, but " + std::to_string(n[1]) + " and " + std::to_string(n[6]));
+    a.end();
+    // It is the one request that ended, after 310 rows of the two replies, so with the 150 at the start another comes once in 230 rows, and picks what this one or the one still running picked.
+    n = s.needs(2);
+    require(is_near(n[1], 0.5 / 230) && is_near(n[2], 0.5 / 230) && is_near(n[5], 0.1 + 0.5 / 230) && is_near(n[7], 0), "an ended request left a need of " + std::to_string(n[1]));
+    require(s.pull(5), "an ended request's experts keep a live request's off the host");
+    // The next history gets the row free longest, one never used, and what a late step counted for the ended request is nobody's.
+    Tier::Turn c = s.start();
+    require(c.row() != a.row() && c.row() != b.row() && s.t.counts().turns == 3 && s.t.counts().turns_on == 0, "a request took a row in use, or the one freed last");
+    s.t.picked[0][a.row() * kExperts + 9] += 5000 * Tier::kPick;
+    // The first history goes on: its picks weigh again as they did, and the late ones do not.
+    const uint32_t was = a.row();
+    s.t.start_turn(a);
+    n = s.needs(4);
+    require(a.row() == was && s.t.counts().turns_on == 1 && is_near(n[1], 0.6 + 0.5 / 230) && is_near(n[9], 0), "a history that goes on finds not its picks but a need of " + std::to_string(n[1]) + ", or a late step's picks of an ended request rank an expert");
+    // Its second end counts the expert picked since then alone, so of the three ended requests with rows one picked expert 1, one 3 and one 5.
+    s.step(a, 3, 100), a.end(), b.end(), c.end();
+    n = s.needs(1);
+    require(n[3] > 0.002 && is_near(n[1], n[3]) && is_near(n[5], n[3]) && is_near(n[9], 0), "an ended request's experts do not join what every request starts from");
+    // The same history without its association is a new request: no picks of its own, only what every request starts from.
+    a = Tier::Turn{};
+    s.t.start_turn(a);
+    const std::vector<double> fresh = s.needs(2);
+    require(s.t.counts().turns_on == 1, "a new history went on with an ended request's picks");
+    for (uint32_t e = 0; e < kExperts; ++e) require(is_near(fresh[e], n[e]), "a new history needs expert " + std::to_string(e) + " by " + std::to_string(fresh[e]) + " and not by what every request starts from, " + std::to_string(n[e]));
+}
+
+// The next request's chance counts a running one's picks as its end will: an expert the chat picked once in 300 rows keeps its frame from one a profile alone likes, since the chat's next message reads its rows again.
+void running_request_counts() {
+    std::vector<double> chances(kExperts, 0.0);
+    chances[3] = 1;
+    Asked s(2, chances);
+    Tier::Turn a = s.start();
+    s.step(a, 1), s.step(a, 2, 300), s.pull(1), s.pull(2);
+    require(s.t.holds(0, 1) && s.t.holds(0, 2), "a request's experts took no free frames");
+    const std::vector<double> n = s.needs(2);
+    // Half of the chance is the profile's and half this request's, over the 301 rows since the start.
+    require(is_near(n[1], 1.5 / 301) && is_near(n[3], 0.5 / 301), "a running request's rare expert has a need of " + std::to_string(n[1]) + " and the profile's one of " + std::to_string(n[3]));
+    require(!s.pull(3) && s.t.holds(0, 1), "an expert the profile alone likes took the frame of one the chat picked");
+    // Its end changes nothing for the next one but that its own share goes.
+    a.end();
+    const std::vector<double> after = s.needs(1);
+    require(std::fabs(after[1] - after[3]) < 1e-6, "an ended request does not count as it did while it ran");
+    // Of two that run either may end first, so each counts half as much.
+    Asked t(2, chances);
+    Tier::Turn b = t.start(), c = t.start();
+    t.step(b, 1, 10), t.step(c, 2, 10);
+    const std::vector<double> two = t.needs(3);
+    require(is_near(two[1], 1 + 2.0 / 150 / 4) && is_near(two[2], two[1]) && is_near(two[3], 2.0 / 150 / 2), "two running requests' picks count as " + std::to_string(two[1]) + " and the profile's as " + std::to_string(two[3]));
+}
+
+// A history's next request starts with a quarter of its last one's picks and with no expert counted as picked, and so does each other that goes on from it, while it runs too.
+void next_request_carries() {
+    Asked s(4);
+    Tier::Turn a = s.start();
+    s.step(a, 1, 300), s.step(a, 2, 100);
+    Tier::Turn b = a.past();
+    require(!b.live() && b.picked() && !b.row(), "a running request gives no picks, or its own row");
+    a.end();
+    Tier::Turn c = a.past(), d = a.past();
+    double ends = 1;
+    for (Tier::Turn* t : {&b, &c, &d}) {
+        s.t.start_turn(*t);
+        // A quarter of 400 picks beside 100 of its own, and the next request's chance, in which expert 5 counts as picked by this one and expert 1 only by the first.
+        s.step(*t, 5, 100);
+        const std::vector<double> n = s.needs(2);
+        const double first = n[1] - 0.375, own = n[5] - 0.5;
+        require(first > 1e-4 && first < 0.01 && std::fabs(own / first - ends) < 1e-3, "what a request picked and what it carried have needs of " + std::to_string(n[5]) + " and " + std::to_string(n[1]));
+        ++ends;
+        require(std::fabs((n[1] - n[2]) - 0.25) < 1e-4, "a request carries its history's picks at other shares");
+        t->end();
+    }
+    require(s.t.counts().turns_on == 3 && b.row() != c.row() && c.row() == a.row() && d.row() != c.row(), "three requests that go on from one do not each have a row");
+    // Four ended: the first picked 1 and 2, the others 5 alone, so what they only carried counts as picked once.
+    const std::vector<double> left = s.needs(1);
+    require(left[1] > 0 && std::fabs(left[5] / left[1] - 3) < 1e-3, "what a request carried counts as picked by it: " + std::to_string(left[5] / left[1]));
+}
+
+// A request's end takes no memory, so its row comes back where none is left, and a look at a running one's picks leaves the ranking to follow them.
+void turns_without_memory() {
+    Asked s(4);
+    Tier::Turn a = s.start();
+    s.step(a, 1, 2);
+    no_memory = true;
+    a.end();
+    no_memory = false;
+    require(a.picked(), "a request that ended without memory kept no picks");
+    std::vector<Tier::Turn> all(backend::kExpertTurns);
+    for (Tier::Turn& t : all) s.t.start_turn(t), require(t.row(), "a request's end without memory lost its row");
+    for (const bool looked : {false, true}) {
+        Asked o(1);
+        Tier::Turn r = o.start();
+        o.step(r, 1, 10), o.pull(1), o.step(r, 2, 100);
+        const Tier::Turn copy = looked ? r.past() : Tier::Turn{};
+        require(o.pull(2) && !o.t.holds(0, 1), std::string("a request's newest picks do not rank its experts") + (looked ? " once another took a copy of them" : ""));
+    }
+}
+
+// Another request comes as often as one ends, whatever it ran: the rows of replies between two ends, averaged, are the rows until the next one's picks.
+void ends_time_the_next_request() {
+    {
+        // The first prompt alone of a fresh server is one sample beside the 150 rows at the start, so what it picked ranks below what a running request picks as rarely as once in 50.
+        Asked s(4);
+        Tier::Turn p = s.start();
+        s.step(p, 1, 100, false), p.end(), p = s.start();
+        s.step(p, 5, 1, false), s.step(p, 6, 49, false);
+        const std::vector<double> n = s.needs(2);
+        require(is_near(n[1], 0.5 / 75) && is_near(n[5], 1.0 / 50 + 0.5 / 75), "one prompt alone on a fresh server leaves what it picked a need of " + std::to_string(n[1]));
+    }
+    {
+        // Prompts alone, each read in one step, whose every one picks expert 1: that ranks above what one row in 512 of a running one picks.
+        Asked s(1);
+        for (int i = 0; i < 100; ++i) {
+            Tier::Turn p = s.start();
+            s.step(p, 1, 100, false);
+        }
+        require(s.pull(1), "an ended request's expert took no free frame");
+        Tier::Turn p = s.start();
+        s.step(p, 5, 1, false), s.step(p, 6, 511, false);
+        const std::vector<double> n = s.needs(2);
+        require(is_near(n[1], 7.0 / 8) && is_near(n[5], 1.0 / 512 + 1.0 / 8), "where every request is a prompt alone, what each of them picks has a need of " + std::to_string(n[1]));
+        require(!s.pull(5) && s.t.holds(0, 1), "one row's pick of a prompt took the frame of an expert every prompt picks");
+    }
+    {
+        // A prompt ends at every tenth row of a chat beside it, then none does: what the prompts pick fades with the rows since the last.
+        Asked s(4);
+        Tier::Turn b = s.start();
+        for (int i = 0; i < 100; ++i) {
+            s.step(b, 5, 10);
+            Tier::Turn p = s.start();
+            s.step(p, 1, 100, false);
+        }
+        std::vector<double> n = s.needs(2);
+        require(is_near(n[1], 0.1 * 7 / 8) && is_near(n[5], 1 + 0.1 / 8), "a prompt in ten rows of a chat leaves what it picks a need of " + std::to_string(n[1]));
+        s.step(b, 5, 200), n = s.needs(2);
+        require(is_near(n[1], 7.0 / 8 / 200), "200 rows after the last prompt what it picked has a need of " + std::to_string(n[1]));
+    }
+    {
+        // A chat that ends after ten rows, behind a hundred prompts alone, brings the mean to ten rows' eighth, and the next request is as near until more rows pass without one.
+        Asked s(4);
+        for (int i = 0; i < 100; ++i) {
+            Tier::Turn p = s.start();
+            s.step(p, 1, 100, false);
+        }
+        Tier::Turn b = s.start();
+        s.step(b, 1, 10), b.end();
+        const Tier::Turn c = s.start();
+        s.step(c, 5);
+        std::vector<double> n = s.needs(2);
+        require(is_near(n[1], 7.0 / 8 / 1.25), "a chat's end behind a hundred prompts leaves a need of " + std::to_string(n[1]));
+        s.step(c, 5, 49), n = s.needs(2);
+        require(is_near(n[1], 7.0 / 8 / 50), "a hundred prompts still rank high 50 rows after the last end, a need of " + std::to_string(n[1]));
+    }
+    // Eight replies of one row that end together count as eight one after another: a row a request.
+    for (const bool together : {true, false}) {
+        Asked s(4);
+        std::vector<Tier::Turn> t;
+        for (int i = 0; i < 160; ++i) {
+            t.push_back(s.start()), s.step(t.back(), 1);
+            if (!together || i % 8 == 7) t.clear();
+        }
+        const double n = s.needs(1)[1];
+        require(is_near(n, 1), std::string("replies of a row, eight at a time, ") + (together ? "ending together" : "one after another") + " leave a need of " + std::to_string(n));
+    }
+    {
+        // Two chats of 100 rows beside each other end every 100 rounds each, so another request comes every 50; one still in its prompt ends none of them.
+        Asked s(4);
+        for (int i = 0; i < 20; ++i) {
+            Tier::Turn a = s.start(), b = s.start();
+            s.step(a, 1, 50), s.step(b, 1, 100), a.end();
+            a = s.start(), s.step(a, 1, 50), b.end();
+        }
+        const Tier::Turn a = s.start(), b = s.start(), p = s.start();
+        s.step(p, 7, 95, false), s.step(p, 8, 5, false), s.step(a, 5), s.step(b, 5);
+        const std::vector<double> n = s.needs(4);
+        const double mean = 2 * 7.0 / 8 / n[1], own = (n[5] - 2) / 2;
+        require(mean > 60 && mean < 120, "two chats beside each other and a prompt expect another request's rows " + std::to_string(mean) + " apart");
+        require(is_near(n[7], 0.95 + own) && is_near(n[8], 0.05 + own) && n[8] > n[1], "a new question beside two replies loses what it picks to what every ended request picked, a need of " + std::to_string(n[8]) + " against " + std::to_string(n[1]));
+    }
+}
+
+// Before any request a tier ranks by the profile's chances over a reply's rows; an ended request joins them as one more, and a layer put back to its homes starts from the profile again.
+void profile_starts_needs() {
+    std::vector<double> chance(kExperts, 0.0);
+    chance[1] = 1, chance[2] = 0.5;
+    Asked s(4, chance);
+    std::vector<double> n = s.needs(1);
+    require(is_near(n[1], 1 / Tier::kLength) && is_near(n[2], 0.5 / Tier::kLength) && is_near(n[3], 0), "a profile's chances are not the needs at the load");
+    Tier::Turn a = s.start();
+    s.step(a, 3, 50), a.end();
+    n = s.needs(1);
+    require(is_near(n[1], 0.5 / 100) && is_near(n[2], 0.25 / 100) && is_near(n[3], 0.5 / 100), "an ended request does not count as one beside the profile");
+    s.t.reseat(0, {});
+    n = s.needs(1);
+    require(is_near(n[1], 1 / Tier::kLength) && is_near(n[3], 0), "the needs of a layer put back to its load keep old picks");
+    // The rows of replies before it was put back are not among those since the last end.
+    a = s.start(), s.step(a, 3, 200);
+    s.t.reseat(0, {});
+    n = s.needs(2);
+    require(is_near(n[1], 1 / Tier::kLength), "a layer put back to its load counts the rows before, a need of " + std::to_string(n[1]));
+}
+
+// The requests past the rows share row 0: an equal part of its picks leaves with each that ends, and the rest with the last request of all.
+void shared_row_fades() {
+    Asked s(4);
+    std::vector<Tier::Turn> live;
+    for (uint32_t i = 0; i < backend::kExpertTurns; ++i) live.push_back(s.start());
+    std::vector<bool> rows(1 + backend::kExpertTurns);
+    for (const Tier::Turn& t : live) rows[t.row()] = true;
+    require(!rows[0] && std::count(rows.begin(), rows.end(), true) == std::ptrdiff_t(backend::kExpertTurns) && s.t.counts().turns_shared == 0, "the requests that have rows do not have one each");
+    Tier::Turn x = s.start(), y = s.start();
+    require(x.row() == 0 && y.row() == 0 && s.t.counts().turns_shared == 2 && s.t.counts().turns == backend::kExpertTurns + 2, "a request past the rows of picks does not share row 0, or is not counted");
+    s.step(x, 3, 60), s.step(y, 4, 20), s.step(live[0], 5, 100);
+    const double all = backend::kExpertTurns + 2;
+    std::vector<double> n = s.needs(all + 1);
+    require(is_near(n[3], 1.5 + 2.0 / 180) && is_near(n[4], 0.5 + 2.0 / 180) && is_near(n[5], 1 + 1.0 / 180), "the shared row does not weigh as its two requests, but " + std::to_string(n[3]) + " and " + std::to_string(n[4]));
+    x.end();
+    n = s.needs(all);
+    require(is_near(n[3], 0.75 + 1.0 / 165) && is_near(n[4], 0.25 + 1.0 / 165), "a shared request left all its picks, or took the others', a need of " + std::to_string(n[3]));
+    // What left took its rows along, so the next picks of the one that stays weigh against its own half alone.
+    s.step(y, 4, 40);
+    n = s.needs(all);
+    require(is_near(n[3], 0.375 + 1.0 / 165) && is_near(n[4], 0.625 + 1.0 / 165), "an ended shared request's rows still weigh against new picks, a need of " + std::to_string(n[4]));
+    y.end();
+    // With its last request row 0 no longer runs: its experts are those an ended request picked, and its two requests ended after 180 and 40 rows of replies, with the 150 at the start 370 in three.
+    n = s.needs(all - 1);
+    require(is_near(n[3], 0.5 * 3.0 / 370) && is_near(n[4], n[3]) && is_near(n[7], 0), "the shared row runs on after its last request, a need of " + std::to_string(n[3]));
+    live.clear();
+    n = s.needs(1);
+    require(is_near(n[3], 0.5 / (370.0 / 4)) && is_near(n[5], n[3]), "the shared picks did not join what every request starts from with the last request");
+    // A turn may outlive its tier.
+    Tier::Turn late;
+    {
+        Asked gone(2);
+        late = gone.start();
+    }
+}
+
+// Two prompts are recorded before the card counts either: the needs of a close hold what each request's picks will then be, whichever is counted and heard first.
+void open_requests_need_alike() {
+    std::vector<double> want;
+    for (const int first : {0, 1, 2, 3}) {
+        Asked s(4);
+        Tier::Turn turn[2] = {s.start(), s.start()};
+        // The first reads 1024 rows of a prompt that adds 32 a row, all of expert 1; the second 16 rows at 256, half of expert 1 and half of 2; both have 3 picks heard of before.
+        s.step(turn[0], 4, 3), s.step(turn[1], 5, 3);
+        s.needs(3);
+        Tier::Rows of[1 + backend::kExpertTurns];
+        of[turn[0].row()].adds = 1024 * 32, of[turn[1].row()].adds = 16 * 256;
+        s.t.tell(0, uint64_t(1) << turn[0].row() | uint64_t(1) << turn[1].row(), of);
+        const auto count = [&](int i) {
+            uint32_t* const row = s.t.picked[0].data() + turn[i].row() * kExperts;
+            if (i) row[1] += 8 * 256, row[2] += 8 * 256;
+            else row[1] += 1024 * 32;
+        };
+        if (first < 2) count(first);
+        if (first == 2) count(0), count(1);
+        const backend::ExpertNeed need = s.t.needs(0);
+        require(need.open.size() == (first == 3 ? 2u : first == 2 ? 0u : 1u), "a close names " + std::to_string(need.open.size()) + " requests open");
+        if (first < 2) count(1 - first);
+        if (first == 3) count(0), count(1);
+        const std::vector<double> n = s.needs(need, 3);
+        if (want.empty()) want = n, require(is_near(n[1], 32.0 / 35 + 2.0 / 7 + 1.0 / 150) && is_near(n[2], 2.0 / 7) && is_near(n[4], 3.0 / 35 + 1.0 / 150) && is_near(n[5], 3.0 / 7 + 1.0 / 150), "a close's needs are not the shares of the picks its requests will have, but " + std::to_string(n[1]));
+        // A pick no wave has heard yet adds its share alone, and the chance that the next request makes it too, half of one in 150 rows, once it is heard.
+        for (size_t e = 0; e < kExperts; ++e) require(std::fabs(n[e] - want[e]) < 1.0 / Tier::kLength + 1e-4, "a close's need of expert " + std::to_string(e) + " is " + std::to_string(n[e]) + " with the picks heard in another order, against " + std::to_string(want[e]));
+    }
+}
+
+// Where no slot is copied back, a card's expert is read from its frame only after the card has let it go, so its frame goes before one of an expert the card does not hold and picks less.
+void card_expert_needs_less() {
+    Asked s(2);
+    const auto pull = [&](uint32_t slot, uint32_t e) {
+        const Wave w({{slot, e}});
+        Tier::Use u[1];
+        s.t.backend::ExpertTier::take(0, w.pairs.data(), 1, u), s.t.done(u, 1, true);
+    };
+    Tier::Turn a = s.start();
+    // Expert 1 stays in slot 0 while 2 and 3 pass through slot 1; 2 is picked half as often as 1.
+    s.step(a, 1, 8), pull(0, 1), s.step(a, 2, 4), pull(1, 2);
+    require(s.t.holds(0, 1) && s.t.holds(0, 2), "the first experts took no free frames");
+    s.step(a, 3, 3), pull(1, 3);
+    require(!s.t.holds(0, 1) && s.t.holds(0, 2) && s.t.holds(0, 3), "a card's expert kept its frame from one that is read from there sooner");
+    const std::vector<double> n = s.needs(2);
+    require(is_near(n[1], 8.0 / 15 + 1.0 / 150) && is_near(n[2], 4.0 / 15 + 1.0 / 150), "a close's needs leave out what the card holds");
+}
+
+// Once the layer's waves cease to copy back, a card's expert ranks by what it needs after its card lets it go, though no pick was heard since: one still needed most of all keeps its frame.
+void card_expert_ranks_as_copies_cease() {
+    Asked s(2);
+    const auto wave = [&](uint32_t slot, uint32_t e, size_t n, bool backs) {
+        const Wave w({{slot, e}});
+        Tier::Use u[1];
+        backend::ExpertWave how;
+        how.backs = backs;
+        s.t.backend::ExpertTier::take(0, w.pairs.data(), n, u, how);
+        if (n) s.t.done(u, n, true);
+    };
+    const Tier::Turn a = s.start();
+    s.step(a, 1, 8, false), wave(0, 1, 1, true), s.step(a, 2, 1, false), wave(1, 2, 1, true);
+    require(s.t.holds(0, 1) && s.t.holds(0, 2), "the first experts took no free frames beside copies back");
+    s.step(a, 3, 3, false), wave(0, 0, 0, true), wave(1, 3, 1, false);
+    require(s.t.holds(0, 1) && !s.t.holds(0, 2) && s.t.holds(0, 3), "a card's expert ranked by a need from before the copies back ceased");
+}
+
+// How long a card keeps an expert follows a reply's pulls a row, so a prompt read between two replies, which pulls nothing row by row, leaves a card's expert its frame.
+void prompt_turns_no_slots() {
+    Asked s(2);
+    const Tier::Turn a = s.start(), b = s.start();
+    const auto row = [&](uint32_t slot, uint32_t e) {
+        const Wave w({{slot, e}});
+        Tier::Use u[1];
+        s.step(a, e), s.t.backend::ExpertTier::take(0, w.pairs.data(), 1, u), s.t.done(u, 1, true);
+    };
+    // Each row of the reply pulls, so an expert stays for two rows: expert 1, picked in most of them, is read again before 2 is.
+    for (int i = 0; i < 5; ++i) row(0, 1);
+    row(1, 2);
+    s.step(b, 9, 64, false);
+    for (int i = 0; i < 4; ++i) row(1, 3);
+    require(s.t.holds(0, 1) && !s.t.holds(0, 2) && s.t.holds(0, 3), "a prompt's rows took the frame of a card's expert that is read again first");
+}
+
+// A reply whose card has every expert it picks pulls nothing for so many rows that the mean of pulls falls to 0: the needs stay numbers, and the frame that goes is still the least needed one's.
+void long_reply_without_pulls() {
+    Asked s(2);
+    const Tier::Turn a = s.start();
+    Tier::Use u[1];
+    s.step(a, 2), s.pull(2);
+    const Wave in5({{0, 5}});
+    s.t.backend::ExpertTier::take(0, in5.pairs.data(), 1, u), s.t.done(u, 1, true);
+    require(s.t.holds(0, 2) && s.t.holds(0, 5), "the first experts took no free frames");
+    s.step(a, 3, 40000);
+    s.t.backend::ExpertTier::take(0, nullptr, 0, u);
+    require(s.pull(3) && s.t.holds(0, 2) && !s.t.holds(0, 5), "after a long reply without pulls a card's expert no row picked kept its frame over a needed one's");
+}
+
+// Rows without a pull weigh the same in the mean of pulls whether one wave tells of all of them or each has its own, so the reply after them has its experts in frames as soon either way.
+void silent_rows_fade_alike() {
+    const auto rows_to_a_frame = [](uint32_t silent, uint32_t a_wave) {
+        Asked s(4, {}, 8);
+        const auto wave = [&](uint32_t slot, uint32_t e) {
+            const Wave w({{slot, e}});
+            Tier::Use u[1];
+            s.t.backend::ExpertTier::take(0, w.pairs.data(), 1, u), s.t.done(u, 1, true);
+        };
+        {
+            const Tier::Turn a = s.start();
+            for (uint32_t e = 0; e < 4; ++e) s.step(a, e, 1, false), wave(e, e);
+            Tier::Use none[1];
+            for (uint32_t i = 0; i < silent; i += a_wave) s.step(a, 0, a_wave), s.t.backend::ExpertTier::take(0, nullptr, 0, none);
+        }
+        // Each row of the next reply pulls one of 12 experts in turn.
+        const Tier::Turn b = s.start();
+        for (uint32_t i = 0; i < 1000; ++i) {
+            const uint32_t e = 4 + i % 12;
+            s.step(b, e), wave(i % 8, e);
+            if (s.t.holds(0, e)) return i + 1;
+        }
+        return 0u;
+    };
+    const uint32_t each = rows_to_a_frame(1000, 1), once = rows_to_a_frame(1000, 1000);
+    require(each && once == each, "after 1000 rows without a pull a reply's expert has a frame at row " + std::to_string(once) + " where one wave told of them, at row " + std::to_string(each) + " where each had its own");
 }
 
 // Memory taken and returned within two seconds is a swing once it comes a second time, until two periods have passed without two as large; a peak alone, memory taken for good and one returned later are none.
@@ -449,7 +884,7 @@ void failed_fill_takes_nothing() {
     const Tier* held = nullptr;
     Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [&] { return std::optional<size_t>(3 * frame() - (held ? held->counts().filled * frame() : 0)); }, reads());
     held = &tier;
-    tier.add_layer(kExperts, 64, kStride, {}, {});
+    tier.add_layer(kExperts, 0, kStride, {}, {});
     const auto fill = [&](std::initializer_list<uint32_t> experts, bool ok) {
         Wave wave{};
         for (const uint32_t e : experts) wave.pairs.insert(wave.pairs.end(), {e << 16 | e, 1u});
@@ -519,7 +954,7 @@ void shrink_frees_idle(const Fixture& f) {
 // The load fills warm frames inside the budget and none past it, and the first pull of a warmed expert reads no file bytes; a tier of no frames serves nothing.
 void warm_serves_first_pull(const Fixture& f) {
     Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(3 * frame()); }, reads());
-    tier.add_layer(kExperts, 64, kStride, {}, {});
+    tier.add_layer(kExperts, 0, kStride, {}, {});
     for (uint32_t e = 0; e < 4; ++e) {
         uint8_t* to = tier.warm(0, e);
         require((to != nullptr) == (e < 3), "a warm frame was refused inside the budget or given past it");
@@ -529,8 +964,9 @@ void warm_serves_first_pull(const Fixture& f) {
     require(size_t(tier.holds(0, 2)) % (size_t(2) << 20) == 0 && tier.pitch() % (size_t(2) << 20) == 0 && tier.pitch() >= tier.frame() && tier.counts().held == 3, "a frame does not start a 2 MiB block of its own");
     Reader r(f, &tier);
     require(r.copy(Wave{{0, 0}, {1, 1}, {2, 2}}, 1) == 3 && r.holds(0, 0, 0) && r.holds(2, 2, 0), "a warmed expert's first pull read the file");
-    // Past the warm budget an expert is read from the file, and its newer pull outranks the warm frames' older ones of the same count.
-    require(r.copy(Wave{{3, 3}}, 1) == 0 && r.holds(0, 3, 1) && tier.counts().fills == 1 && tier.counts().evicted == 1, "an expert past the warm budget was served, or did not take the stalest frame");
+    // Past the warm budget an expert is read from the file, and takes a warm frame once more rows picked it than that frame's.
+    require(r.copy(Wave{{3, 3}}, 1) == 0 && r.holds(0, 3, 1) && tier.counts().evicted == 0, "an expert past the warm budget was served, or took a frame of one picked as often");
+    require(r.copy(Wave{{3, 3}}, 1) == 0 && tier.counts().fills == 1 && tier.counts().evicted == 1, "an expert past the warm budget did not take the frame of one picked less");
 
     Tier none(kStride[0] + kStride[1] + kStride[2], 0, 0, [] { return std::optional<size_t>(64 * frame()); }, reads());
     none.add_layer(kExperts, 64, kStride, {}, {});
@@ -674,26 +1110,42 @@ void slot_record_after_rollback() {
     require(t.seated(0, 7) == 1u && !t.seated(0, 5) && t.seated(0, 3) == 2u, "a held pass that ended took back the record of the slot its wave moved");
 }
 
-// A cached step reads first where a run of it continues a reply, from the runs of its call in either order (RowRun::reply), never from their extents, and its mark gives need to the entries of its reply rows alone.
-void reply_from_runs() {
-    backend::ExpertSlots c;
-    backend::ExpertSlots::RingCounts counts;
-    c.counts = &counts;
+// What the rows of a cached step add, from the runs of its call in either order (RowRun::reply), never from their extents: each row its own prompt's or reply's and its own request's, however many the step has.
+// A step reads first where a row continues a reply.
+void adds_from_runs() {
     using R = backend::RowRun;
-    const R mixed[2] = {{3, 3, false}, {4, 1, true}}, switched[3] = {{1, 1, true}, {2, 1, true}, {5, 4, false}}, replies[2] = {{1, 1, true}, {3, 1, true}}, one_prompt[1] = {{1, 1, false}};
-    const R many[10] = {{1, 1, true}, {2, 2, false}, {3, 1, true}, {4, 2, false}, {5, 1, true}, {6, 2, false}, {7, 1, true}, {8, 2, false}, {9, 1, true}, {10, 2, false}};
-    // Two entries a row; each stretch's end in entries and whether it continues replies.
-    const auto is = [&](const R* runs, size_t n, bool reply, std::vector<std::pair<uint32_t, bool>> stretches) {
-        const Ring::Source s = Ring::source(c, runs ? runs[n - 1].end : 1, {runs, n}, 2);
-        bool ok = s.reply == reply && s.stretches.n == stretches.size();
-        for (size_t i = 0; ok && i < stretches.size(); ++i) ok = s.stretches.end[i] == stretches[i].first && bool(s.stretches.reply >> i & 1) == stretches[i].second;
-        return ok;
-    };
-    require(is(mixed, 2, true, {{6, false}, {8, true}}) && is(switched, 3, true, {{4, true}, {10, false}}), "a mixed step does not read first, or marks other entries than its reply rows', in one of its run orders");
-    require(is(replies, 2, true, {{6, true}}), "a step of replies alone does not read first and mark every entry");
-    require(is(one_prompt, 1, false, {{2, false}}) && is(nullptr, 0, false, {{2, false}}), "a one-token prompt's step, or one without runs, reads as a reply's");
-    require(counts.reply_cut.load() == 0 && is(many, 10, true, {{2, true}, {4, false}, {6, true}, {8, false}, {10, true}, {12, false}, {14, true}, {20, false}}) && counts.reply_cut.load() == 1,
-            "a step of more stretches than the mark takes is not counted, or loses its first ones");
+    using Adds = Ring::Adds;
+    constexpr uint32_t one = backend::ExpertTier::kPick, reply = one | Adds::kReplyBit;
+    const auto of = [](const std::vector<R>& runs) { return Ring::adds_of(runs.empty() ? 1 : runs.back().end, {runs.data(), runs.size()}); };
+    using W = std::vector<uint32_t>;
+    const uint32_t three = backend::ExpertTier::prompt_pick(3);
+    const Adds mixed = of({{3, 3, false}, {4, 1, true}}), switched = of({{1, 1, true}, {2, 1, true}, {5, 4, false}});
+    require(mixed.reply && mixed.rows == W{three, three, three, reply} && mixed.all == 3 * three + one && switched.reply && switched.rows == W{reply, reply, three, three, three}, "a mixed step does not read first, or marks other rows than its reply's, in one of its run orders");
+    const Adds replies = of({{1, 1, true}, {3, 1, true}}), prompt = of({{1, 1, false}}), none = of({});
+    require(replies.reply && replies.rows.empty() && replies.word == reply && replies.all == 3 * one, "a step of replies alone does not read first, or not every row adds alike");
+    require(!prompt.reply && prompt.word == one && !none.reply && none.word == one && none.rows.empty(), "a one-token prompt's step, or one without runs, reads as a reply's");
+    // A kernel finds entry j's row by the high word of a product, which must be the division's at both ends of a row, up to the last entry it is exact for.
+    for (uint64_t k = 1; k <= 64; ++k)
+        for (const uint64_t row : {uint64_t(1), uint64_t(2), uint64_t(3), uint64_t(4095), (uint64_t(1) << 31) / k / k})
+            for (const uint64_t j : {row * k - 1, row * k}) require(j * k >= uint64_t(1) << 31 || (2 * j * Adds::by_row(k)) >> 32 == j / k, "entry " + std::to_string(j) + " of rows of " + std::to_string(k) + " has another row by the factor than by the division");
+    // Every request the tier counts apart in one step, each with two rows of a prompt and one of a reply.
+    std::vector<R> runs;
+    for (uint32_t r = 0; r <= backend::kExpertTurns; ++r) runs.push_back({3 * r + 2, 9, false, 4, false, r}), runs.push_back({3 * r + 3, 1, true, 0, false, r});
+    const Adds all = of(runs);
+    require(all.rows.size() == 3 * runs.size() / 2 && all.turns == ~uint64_t(0), "a step of every request leaves some out");
+    for (uint32_t r = 0; r <= backend::kExpertTurns; ++r)
+        require(all.rows[3 * r] == (one / 2 | r << Adds::kTurnAt) && all.rows[3 * r + 1] == all.rows[3 * r] && all.rows[3 * r + 2] == (reply | r << Adds::kTurnAt), "a row of request " + std::to_string(r) + " adds to another's picks");
+    for (const uint32_t r : {31u, 32u, backend::kExpertTurns}) {
+        const Adds a = of({{2, 1, true, 0, false, r}});
+        require(a.rows.empty() && a.word == (reply | r << Adds::kTurnAt) && a.turns == uint64_t(1) << r, "a step of request " + std::to_string(r) + " alone names another");
+    }
+    bool refused = false;
+    try {
+        of({{1, 1, true, 0, false, backend::kExpertTurns + 1}});
+    } catch (const std::logic_error&) {
+        refused = true;
+    }
+    require(refused, "a request past the rows of picks is taken for another");
 }
 
 // Each link's busy time is the time at least one transfer was on it: a wave's file reads count on the disk link, the tier's and the wave's own, its copies from memory on the card's copy link, and a wave of both is counted as mixed.
@@ -729,7 +1181,7 @@ void links_count_busy_time(const Fixture& f) {
 
 void held_layer_reads_once(const Fixture& f) {
     Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
-    for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, 2, kStride, {}, {});
+    for (int l = 0; l < 3; ++l) tier.add_layer(kExperts, l ? 2 : 0, kStride, {}, {});
     Reader r(f, &tier);
     // Decode pulls of layer 0 fill the four frames.
     for (uint32_t e = 0; e < 4; ++e) r.copy(Wave{{e % 2, e}}, 0);
@@ -751,8 +1203,8 @@ void held_layer_reads_once(const Fixture& f) {
     require(r.copy(Wave{{{0, 7}, {1, 8}}, false}, 0, false, 2, 1) == 0 && tier.holds(2, 7) && tier.holds(2, 8) && tier.counts().used == 4, "a closed layer's frames did not go to the next held layer");
     // A pass that ends before its layer's last step, cancelled or faulted, ends its holds itself: a decode pull then ranks against those frames by need again.
     tier.end_holds(1);
-    for (const uint32_t e : {9u, 10u, 11u}) r.copy(Wave{{0, e}}, 0);
-    require(tier.holds(0, 11) && !(tier.holds(2, 7) && tier.holds(2, 8)), "a held layer outlived its pass");
+    for (const uint32_t e : {9u, 9u, 10u, 10u}) r.copy(Wave{{0, e}}, 0);
+    require(tier.holds(0, 10) && !(tier.holds(2, 7) && tier.holds(2, 8)), "a held layer outlived its pass");
 }
 
 // A hold belongs to a pass and a layer: two passes at two layers, and one pass at two layers, each keep their frames until their own close or their pass's end, and a wave of no pass closes nothing.
@@ -1032,14 +1484,14 @@ void pass_ends_without_memory(const Fixture& f) {
 // A cached step's source: a held step carries its pass and closes with its last step, a short prompt's carries its pass and holds nothing, and a held step without a pass is refused.
 void step_names_its_pass() {
     const backend::ExpertSlots c;
-    const Ring::Source none = Ring::source(c, 1, {}, 1), open = Ring::source(c, 1, {}, 1, backend::HeldStep::open, 5), last = Ring::source(c, 1, {}, 1, backend::HeldStep::last, 5);
-    const Ring::Source prompt = Ring::source(c, 1, {}, 1, backend::HeldStep::none, 5);
+    const Ring::Source none = source(c, 1), open = source(c, 1, backend::HeldStep::open, 5), last = source(c, 1, backend::HeldStep::last, 5);
+    const Ring::Source prompt = source(c, 1, backend::HeldStep::none, 5);
     require(!none.pass && !none.held && !none.close && none.one_row, "a step of no pass was held");
     require(prompt.pass == 5 && !prompt.held && !prompt.close && prompt.one_row, "a short prompt's step did not carry its pass, or was held");
     require(open.pass == 5 && open.held && !open.close && !open.one_row && last.pass == 5 && last.held && last.close && !last.one_row, "a held step did not carry its pass, or its last step did not close");
     const auto refused = [&](backend::HeldStep held, uint64_t pass) {
         try {
-            Ring::source(c, 1, {}, 1, held, pass);
+            source(c, 1, held, pass);
         } catch (const std::runtime_error&) {
             return true;
         }
@@ -1065,7 +1517,7 @@ void plan_follows_the_tier(const Fixture&) {
     backend::ExpertSlots c;
     c.n_expert = kExperts, c.slots = 5, c.view = 3, c.tier = &t, c.tier_layer = B;
     const auto held = [&](bool want, const char* what) {
-        const Ring::Plan got = ring.plan(kExperts, c, Ring::source(c, kExperts, {}, 1)), as = Ring::plan(kExperts, kExperts, 3, Ring::kHalf, want, false);
+        const Ring::Plan got = ring.plan(kExperts, c, source(c, kExperts)), as = Ring::plan(kExperts, kExperts, 3, Ring::kHalf, want, false);
         require(got.held == want && got.rounds == as.rounds && got.waves == as.waves, what);
     };
     const auto pull = [&](const Wave& w) {
@@ -1144,11 +1596,10 @@ void close_keeps_needed_experts(const Fixture& f) {
         t.done(uses.data(), uses.size(), true);
         return uses;
     };
-    // The card adds its count of picks to a need's word modulo 2^32, so what the host has heard comes off it.
-    const V at_load = t.needs(A);
-    t.picked[A][7] = 3 * Tier::kPick, t.picked[A][8] = 5 * Tier::kPick;
-    const V heard = t.needs(A);
-    require(at_load[1] > at_load[0] && uint32_t(heard[8] + t.picked[A][8]) >= 5 * Tier::kPick - 1 && uint32_t(heard[8] + t.picked[A][8]) > uint32_t(heard[7] + t.picked[A][7]) && heard[8] + 5 * Tier::kPick <= 5 * Tier::kPick + 1, "a need's word and the card's picks do not give the expert's need");
+    const V at_load = t.needs(A).words;
+    t.add(A, 0, 7, 3), t.add(A, 0, 8, 5);
+    const V heard = t.needs(A).words;
+    require(at_load[1] > at_load[0] && heard[8] > heard[7] && heard[7] > heard[1] && heard[1] > heard[0], "the needs of a close do not follow the picks");
     const auto lent = t.lend_to(1, A, 2, 1);
     require(lent.size() == 2 && lent[0].layer == B && lent[1].layer == B, "the open layer borrowed other slots");
     const uint32_t x = lent[0].slot, y = lent[1].slot;
@@ -1209,8 +1660,8 @@ void open_layer_lends_by_need(const Fixture&) {
     Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, [] { return std::optional<size_t>(4 * frame()); }, reads());
     std::vector<double> b(kExperts, 0.0), c(kExperts, 0.0), d(kExperts, 0.0);
     b[0] = 0.5, b[1] = 0.1, b[2] = 0.3, c[0] = 0.2, c[1] = 0.05;
-    const uint32_t A = t.add_layer(kExperts, 2, kStride, {0, 1}, {}, 0), B = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, b, 0, {2, 3, 4});
-    const uint32_t C = t.add_layer(kExperts, 3, kStride, {0, 1}, c, 0, {5, 6, 7}), D = t.add_layer(kExperts, 2, kStride, {0, 1}, d, 1);
+    const uint32_t A = t.add_layer(kExperts, 2, kStride, {0, 1}, {}, 0), B = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, of_rows(b), 0, {2, 3, 4});
+    const uint32_t C = t.add_layer(kExperts, 3, kStride, {0, 1}, of_rows(c), 0, {5, 6, 7}), D = t.add_layer(kExperts, 2, kStride, {0, 1}, d, 1);
     using V = std::vector<uint32_t>;
     const auto same = [](const std::vector<Tier::Lend>& got, const std::vector<Tier::Lend>& want) {
         if (got.size() != want.size()) return false;
@@ -1793,9 +2244,9 @@ struct HeldRing {
         tier.tick(Tier::kPick);
         ring.request(dev.submit(), seq, s, last);
     }
-    // Whether a decode pull of layer 0's expert e, which more rows pick than any other, gets a frame, which it does unless both are kept.
+    // Whether a decode pull of layer 0's expert e, which the last row picked, gets a frame, which it does unless both are kept.
     bool decode(uint32_t e) {
-        tier.picked[0][e] += 100;
+        tier.count(0, {e});
         wave(0, 0, false, true, {{0, e}});
         ring.drain();
         return tier.holds(0, e);
@@ -2083,7 +2534,7 @@ void moved_slot_keeps_its_expert(const Fixture& f) {
     lender[0] = 3, lender[1] = 5, lender[2] = 4, borrower[9] = 0.5;
     Tier t(shifted.end, 3 * kExperts, 0, [&] { return std::optional<size_t>(5 * Tier::whole_pages(shifted.end)); }, reads());
     // Slots 0 and 1 are A's, 2 to 4 are B's with its experts 0, 1 and 2; a layer with no slot in the pool holds the frames.
-    const uint32_t A = t.add_layer(kExperts, 2, plain, {0, 1}, borrower, 0), B = t.add_layer(kExperts, 3, shifted, {0, 1, 2}, lender, 0, {2, 3, 4}), W = t.add_layer(kExperts, 1, plain, {}, warm, 1);
+    const uint32_t A = t.add_layer(kExperts, 2, plain, {0, 1}, of_rows(borrower), 0), B = t.add_layer(kExperts, 3, shifted, {0, 1, 2}, of_rows(lender), 0, {2, 3, 4}), W = t.add_layer(kExperts, 1, plain, {}, of_rows(warm), 1);
     for (uint32_t e = 4; e < 9; ++e) copy_in(f, t.warm(W, e), e);
     SlotDevice dev;
     require(place(t, dev) && answered(t, 5).pinned == 5, "the device did not register the load's frames");
@@ -2144,7 +2595,7 @@ void close_copies_needed_experts(const Fixture& f) {
     warm[4] = 1, warm[5] = 1.5, warm[6] = 2, warm[7] = 2.5, coming[8] = 0.1;
     lender[0] = 3, lender[1] = 5, lender[2] = 4, borrower[0] = 0.5, borrower[1] = 3.5;
     Tier t(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [&] { return std::optional<size_t>(5 * frame()); }, reads());
-    const uint32_t A = t.add_layer(kExperts, 2, kStride, {0, 1}, borrower, 0), B = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, lender, 0, {2, 3, 4}), W = t.add_layer(kExperts, 1, kStride, {}, warm, 1), H = t.add_layer(kExperts, 1, kStride, {}, coming, 1);
+    const uint32_t A = t.add_layer(kExperts, 2, kStride, {0, 1}, of_rows(borrower), 0), B = t.add_layer(kExperts, 3, kStride, {0, 1, 2}, of_rows(lender), 0, {2, 3, 4}), W = t.add_layer(kExperts, 1, kStride, {}, of_rows(warm), 1), H = t.add_layer(kExperts, 1, kStride, {}, of_rows(coming), 1);
     for (uint32_t e = 4; e < 8; ++e) copy_in(f, t.warm(W, e), e);
     copy_in(f, t.warm(H, 8), 8);
     SlotDevice dev;
@@ -2527,13 +2978,15 @@ void prompt_rows_weigh(const Fixture&) {
     backend::ExpertSlots c;
     c.n_expert = kExperts, c.slots = 2;
     using backend::HeldStep;
-    const auto of = [&](std::vector<backend::RowRun> runs, HeldStep held = HeldStep::none) { return Ring::source(c, runs.back().end, {runs.data(), runs.size()}, 6, held, held == HeldStep::none ? 0 : 1); };
+    const auto adds = [&](const std::vector<backend::RowRun>& runs) { return Ring::adds_of(runs.back().end, {runs.data(), runs.size()}); };
+    const auto of = [&](const std::vector<backend::RowRun>& runs, HeldStep held = HeldStep::none) { return Ring::source(c, runs.back().end, adds(runs), held, held == HeldStep::none ? 0 : 1); };
     const uint32_t one = Tier::kPick;
     for (const size_t step : {size_t(64), size_t(1024)})
-        require(of({{step, 4096, false, 4096}}).stretches.pick[0] == one / 64, "a long prompt's row does not weigh by its prompt's rows alone");
-    require(of({{64, 17200, false, 256}}).stretches.pick[0] == one / 16 && of({{64, 17200}}).stretches.pick[0] == one / 8, "a new turn's row weighs by the prefix it reuses");
-    const Ring::Source mixed = of({{1, 1, true}, {65, 4096, false, 4096}, {129, 256, false, 256, true}});
-    require(mixed.stretches.n == 3 && mixed.stretches.pick[0] == one && mixed.stretches.pick[1] == one / 64 && mixed.stretches.pick[2] == one / 16 && mixed.leaves, "a step's prompts do not each weigh by their own rows beside a reply's");
+        require(adds({{step, 4096, false, 4096}}).word == one / 64, "a long prompt's row does not weigh by its prompt's rows alone");
+    require(adds({{64, 17200, false, 256}}).word == one / 16 && adds({{64, 17200}}).word == one / 8, "a new turn's row weighs by the prefix it reuses");
+    const std::vector<backend::RowRun> three{{1, 1, true}, {65, 4096, false, 4096}, {129, 256, false, 256, true}};
+    const std::vector<uint32_t> mixed = adds(three).rows;
+    require(mixed.size() == 129 && mixed[0] == (one | Ring::Adds::kReplyBit) && mixed[1] == one / 64 && mixed[64] == one / 64 && mixed[65] == one / 16 && mixed[128] == one / 16 && of(three).leaves, "a step's prompts do not each weigh by their own rows beside a reply's");
     require(of({{64, 64, false, 64, true}}, HeldStep::last).leaves && !of({{64, 128, false, 128}}, HeldStep::last).leaves && !of({{2, 1, true}}).leaves, "a step but one that ends a prompt leaves its slots to a reply, or that one does not");
     for (const size_t rows : {size_t(1), size_t(131072), size_t(131073), size_t(1) << 22}) require(Tier::prompt_pick(rows) >= 1 && std::abs(double(Tier::prompt_pick(rows)) - Tier::kPick / std::sqrt(double(rows))) <= 0.5, "a prompt's row is not rounded to nearest");
 }
@@ -2956,7 +3409,7 @@ void rows_naming_an_expert_weigh(const Fixture& f) {
     const float h[8] = {0, 1, 1, 0, 1, 0, 1, 0}, first[8] = {1, 0, 1, 0, 1, 0, 1, 0}, second[8] = {0, 1, 0, 1, 0, 1, 0, 1};
     std::vector<float> router(kExperts * 2, 0.0f);
     router[5 * 2] = 1.0f, router[3 * 2 + 1] = 1.0f;
-    std::vector<uint32_t> picks(kExperts, 0);
+    std::vector<uint32_t> picks(backend::ExpertSlots::turn_words(kExperts), 0);
     const auto run = [&](size_t frames, auto&& body) {
         format::ReadQueue q;
         Tier tier(kStride[0] + kStride[1] + kStride[2], 3 * kExperts, 0, [frames] { return std::optional<size_t>(frames * frame()); }, q);
@@ -3132,7 +3585,7 @@ void places_fit_their_layer() {
 void higher_need_cancels_read_ahead(const Fixture& f) {
     format::ReadQueue q(1, 1, format::ReadQueue::kPiece, true, 3);
     Tier tier(kStride[0] + kStride[1] + kStride[2], 2 * kExperts, 0, [] { return std::optional<size_t>(frame()); }, q);
-    tier.add_layer(kExperts, 2, kStride, {}, {});
+    tier.add_layer(kExperts, 0, kStride, {}, {});
     tier.add_layer(kExperts, 2, kStride, {}, {});
     Reader r(f, &tier);
     const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
@@ -3815,7 +4268,7 @@ struct GuessRing {
         const backend::Ticket pull = dev.submit();
         ring->pulled(pull);
         plan();
-        Ring::Source s = Ring::source(c, rows, {}, 0, backend::HeldStep::none, pass);
+        Ring::Source s = source(c, rows, backend::HeldStep::none, pass);
         s.place = place(*tier, dev), s.by_tag = by_tag;
         const uint64_t seq = ring->next();
         const backend::Ticket t = dev.submit();
@@ -3907,7 +4360,7 @@ void landing_joins_part_of_a_guess(const std::filesystem::path& dir, bool flying
     const float h[1] = {1};
     tier.begin_pass(1, false);
     tier.plan(0, h, 1, 1, 1, 1);
-    Ring::Source s = Ring::source(c, 1, {}, 0, backend::HeldStep::none, 1);
+    Ring::Source s = source(c, 1, backend::HeldStep::none, 1);
     s.place = place(tier, dev);
     const uint64_t seq = ring->next();
     const backend::Ticket t = dev.submit();
@@ -4013,7 +4466,7 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
         tier.foresee(1, {1}, {{7, {0.0f, 0.0f, 1.0f}}});
         q.submit(format::ReadQueue::Class::demand, file, 64, one.data() + 64, 64, [gone, &held](bool) { ++held, gone.wait(); });
         GuessRing::soon([&] { return held == 2; }, "a read's end did not run");
-        Ring::Source s = Ring::source(c, 1, {}, 0, backend::HeldStep::none, 1);
+        Ring::Source s = source(c, 1, backend::HeldStep::none, 1);
         s.place = place(tier, dev);
         const uint64_t seq = ring->next();
         const backend::Ticket t = dev.submit();
@@ -4645,14 +5098,14 @@ void shares_cover_an_expert() {
                 const size_t col = kRow / width;
                 return stored[i][e * whole[i] + (i < 2 ? m * s.stride[i] + at : at / col * kRow + m * col + at % col)];
             };
-            const Ring::Source source = Ring::source(c, 2, {}, 1);
+            const Ring::Source two = source(c, 2);
             // Pieces that start and end inside a run.
             for (int i = 0; i < 3; ++i)
                 for (const size_t len : {size_t(0), size_t(1), size_t(305), size_t(306), size_t(307), size_t(1000), s.stride[i]})
                     for (const size_t from : {size_t(0), size_t(305), size_t(306), size_t(307), size_t(917), s.stride[i]}) {
                         const size_t at = std::min(from, s.stride[i] - len);
                         std::vector<uint8_t> got(len);
-                        Ring::copy_expert(source, size_t(i), 1, at, got.data(), len);
+                        Ring::copy_expert(two, size_t(i), 1, at, got.data(), len);
                         bool same = true;
                         for (size_t b = 0; b < len; ++b) same = same && got[b] == byte(i, 1, at + b);
                         require(same, "a piece of a member's share is not its bytes of the expert");
@@ -4663,7 +5116,7 @@ void shares_cover_an_expert() {
             Wave w({{0, 1}, {1, 0}});
             Ring::Held held;
             Ring::Paths paths;
-            copy_wave(source, w.pairs.data(), w.n(), to, 0, pool, held, paths);
+            copy_wave(two, w.pairs.data(), w.n(), to, 0, pool, held, paths);
             bool same = true;
             for (int i = 0; i < 3; ++i)
                 for (size_t b = 0; b < s.stride[i]; ++b) same = same && to[i][b] == byte(i, 1, b) && to[i][s.stride[i] + b] == byte(i, 0, b);
@@ -4918,8 +5371,8 @@ void ring_lands_frames(const Fixture& f) {
     // Once the word of its copy back has come a wave lands over that slot: expert 12 is on the card alone, so it is copied back as 5 takes its slot, and it lands from that frame after.
     dev.words = true;
     wave({{4, 12}}, false, true);
-    const uint32_t twelve = 12;
-    tier.pick(0, &twelve, 1);  // needed more than 11, whose frame it takes
+    const uint32_t twelve[2] = {12, 1};
+    tier.pick(0, twelve, 1);  // needed more than 11, whose frame it takes
     const size_t back = dev.backs;
     whole = true, dev.slow = std::chrono::milliseconds(50);
     wave({{4, 5}}, true, true);
@@ -5568,6 +6021,19 @@ int main(int argc, char** argv) {
         need_counts_every_pick();
         device_alone_counts_picks();
         shrink_frees_idle(f);
+        running_request_counts();
+        next_request_carries();
+        turns_without_memory();
+        ended_request_leaves();
+        ends_time_the_next_request();
+        profile_starts_needs();
+        shared_row_fades();
+        open_requests_need_alike();
+        card_expert_needs_less();
+        card_expert_ranks_as_copies_cease();
+        prompt_turns_no_slots();
+        long_reply_without_pulls();
+        silent_rows_fade_alike();
         swing_returns();
         growth_is_no_swing(f);
         swing_moves_no_expert(f);
@@ -5605,7 +6071,7 @@ int main(int argc, char** argv) {
         prompt_displaces_none(f);
         slot_record_follows_cards();
         slot_record_after_rollback();
-        reply_from_runs();
+        adds_from_runs();
         links_count_busy_time(f);
         held_layer_reads_once(f);
         held_layers_by_pass(f);

@@ -58,6 +58,41 @@ inline std::vector<uint64_t> block_hashes(const uint32_t* t, size_t n, size_t bt
     return h;
 }
 
+// Whether the runs of images that begin among the first `n` rows of two prompts are the same.
+inline bool same_images(const std::vector<infer::MediaRun>& a, const std::vector<infer::MediaRun>& b, size_t n) {
+    for (size_t i = 0, j = 0;; ++i, ++j) {
+        while (i < a.size() && a[i].first >= n) ++i;
+        while (j < b.size() && b[j].first >= n) ++j;
+        if (i == a.size() || j == b.size()) return i == a.size() && j == b.size();
+        if (a[i].first != b[j].first || a[i].rows != b[j].rows || a[i].digest != b[j].digest) return false;
+    }
+}
+
+// The rows a conversation's next request begins with: their number, the hash of their whole blocks (block_hashes), the tokens past those and the images among them.
+// A prompt's hashes, made once, answer for any number of openings of any lengths.
+struct Opening {
+    size_t rows = 0;
+    uint64_t hash = 0;
+    std::vector<uint32_t> tail;
+    std::vector<infer::MediaRun> images;
+
+    static Opening of(const std::vector<uint32_t>& prompt, size_t rows, const std::vector<infer::MediaRun>& media, size_t bt) {
+        Opening o;
+        o.rows = rows;
+        if (rows >= bt) o.hash = block_hashes(prompt.data(), rows, bt).back();
+        o.tail.assign(prompt.begin() + (std::ptrdiff_t)(rows / bt * bt), prompt.begin() + (std::ptrdiff_t)rows);
+        for (const infer::MediaRun& m : media)
+            if (m.first < rows) o.images.push_back({m.first, m.rows, 0, 0, m.digest});
+        return o;
+    }
+    bool same(const Opening& o) const { return rows == o.rows && hash == o.hash && tail == o.tail && same_images(images, o.images, rows); }
+    // Whether `prompt` begins with these rows, `hashes` those of its whole blocks up to them at least.
+    bool begins(const std::vector<uint32_t>& prompt, const std::vector<uint64_t>& hashes, const std::vector<infer::MediaRun>& media, size_t bt) const {
+        return rows <= prompt.size() && (rows < bt || hashes[rows / bt - 1] == hash) &&
+               std::equal(tail.begin(), tail.end(), prompt.begin() + (std::ptrdiff_t)(rows / bt * bt)) && same_images(images, media, rows);
+    }
+};
+
 // A holder's tokens, with a generation no change reuses and their whole blocks' hashes, so the reuse question compares blocks and remembers what two holders share (Cache::served).
 // Every change goes through a member here, which takes a new generation and drops the hashes.
 class HeldTokens {
@@ -439,7 +474,8 @@ public:
             if (donors_[i].id == id) return drop_donor(i, true);
     }
     // A waiting request whose client left: its own donor goes with it when it holds less than a block, which no fork can share, and so does its proof; under the lock.
-    void leave(const Lines& lines, const Request& r) {
+    void leave(const Lines& lines, Request& r) {
+        r.cache_state_.turn.end();
         const size_t d = own_donor(r);
         if (d < donors_.size() && donors_[d].tokens.size() < model_.kv_block_tokens()) drop_donor(d);
         if (r.proof_) end_proof(lines, r.proof_);
@@ -714,12 +750,16 @@ public:
             if (i < d) --d;
         }
         Boundary* bound = pinned_bound_ ? find_bound(pinned_bound_) : nullptr;
+        const bool first = r->classes_.empty();
         admit(*r, d, shared, take, from, bound ? &bound->state : nullptr);
         if (bound) {
             bound->used = std::filesystem::file_time_type::clock::now();
             // A tail boundary a request forks ranks as any boundary from now on.
             bound->tail = false;
         }
+        // One paused before its first pass holds the picks it goes on from, though it is not live yet.
+        if (r->cache_state_.turn.live() || r->cache_state_.turn.picked()) model_.give_turn(r->seq_, std::move(r->cache_state_.turn));
+        else if (first && !r->job_) follow_turn(*r, active);
         // A cut's uncut history (step 9 of docs/CACHE-PLAN.md): every holder of the first row it dropped is superseded, so it ranks first to go; the turn says the re-read it pays (P5).
         if (!r->cut_.empty()) {
             const size_t again = history_tokens(*r) - shared;
@@ -793,6 +833,8 @@ public:
         encoder_.drop(r.get());
         boundary_out(*r, !r->cancel_.load());
         if (r->proof_) unprove(lines, *r);
+        if (least) r->cache_state_.turn = model_.take_turn(r->seq_);
+        else keep_turn(*r);
         size_t held = r->seq_.length();
         if (model_.keeps_state() && held && !(least && model_.keep(r->seq_))) {
             const std::optional<size_t> kept = model_.checkpoint(r->seq_);
@@ -1249,7 +1291,7 @@ public:
     // Where that fails the sequence may lack rows or images r needs, so r alone ends with the error.
     void read_again(Request& r) {
         try {
-            model_.reset(r.seq_);
+            model_.reread(r.seq_);
             give_media(r);
         } catch (const std::exception& e) {
             not_restored(r, "a history given up could not be read again", e);
@@ -1470,6 +1512,36 @@ private:
     // Defined below, out of the class.
     void write_ahead();
     bool promote(const std::vector<std::shared_ptr<Request>>& active, size_t i, bool spare = false, bool* room = nullptr, const std::shared_ptr<Request>& r = nullptr);
+    static size_t lasting(const Request& r) { return r.job_ ? 0 : std::min(r.spans_.lasting, r.prompt_.size()); }
+    // A request ends: its picks are kept for the conversation's next one, which finds them whether or not its history can be forked (docs/src/server.md); a job's are nobody's.
+    void keep_turn(Request& r) {
+        backend::ExpertTier::Turn turn = model_.take_turn(r.seq_);
+        turn.end();
+        const size_t n = lasting(r);
+        if (!n || !turn.picked()) return;
+        KeptTurn k{Opening::of(r.prompt_, n, r.media_, model_.kv_block_tokens()), std::move(turn)};
+        turns_.erase(std::remove_if(turns_.begin(), turns_.end(), [&](const KeptTurn& o) { return o.opening.same(k.opening); }), turns_.end());
+        if (turns_.size() == backend::kExpertTurns) turns_.pop_front();
+        turns_.push_back(std::move(k));
+    }
+    // r starts from the picks of the request it goes on from, the one whose rows it begins with that has most of them, ended or still running.
+    void follow_turn(Request& r, const std::vector<std::shared_ptr<Request>>& active) {
+        if (!model_.keeps_turns()) return;
+        const size_t bt = model_.kv_block_tokens();
+        size_t most = 0, longest = 0;
+        for (const KeptTurn& k : turns_)
+            if (k.opening.rows <= r.prompt_.size()) longest = std::max(longest, k.opening.rows);
+        const std::vector<uint64_t> hashes = block_hashes(r.prompt_.data(), longest, bt);
+        backend::ExpertTier::Turn from;
+        for (auto k = turns_.rbegin(); k != turns_.rend(); ++k)
+            if (k->opening.rows > most && k->opening.begins(r.prompt_, hashes, r.media_, bt)) most = k->opening.rows, from = k->turn.past();
+        for (const std::shared_ptr<Request>& a : active) {
+            const size_t n = lasting(*a);
+            if (a.get() == &r || n <= most || n > r.prompt_.size() || common_prefix(a->prompt_.data(), r.prompt_.data(), n) < n || !same_images(a->media_, r.media_, n)) continue;
+            if (backend::ExpertTier::Turn t = infer::Model::past_turn(a->seq_); t.picked()) most = n, from = std::move(t);
+        }
+        if (most) model_.give_turn(r.seq_, std::move(from));
+    }
     // A history for an admitted request: its own donor `d` taken back whole (`take`), a fork at `shared` tokens of donor `d` or of the running request `from`, or a fresh sequence.
     // A first admission records its rows: a forked prefix as its source recorded it, the rest of the prompt at the prompt's extent, then the generated tokens at extent 1 (a job's all at its prompt's extent); under the lock.
     void admit(Request& r, size_t d, size_t shared, bool take = false, const Request* from = nullptr, infer::HostHistory* state = nullptr) {
@@ -1729,6 +1801,12 @@ private:
     Clock::time_point host_run_since_{};
     size_t host_alive_ = 0, host_yielded_ = 0;   // the pool's slabs alive at the last look and the bytes given back since the start, under the lock
     static constexpr size_t kHostGrow = 4;   // the fresh slabs an idle round takes, more only where the shortest copy needs more; a slab took about 21 ms on an MI50 host (docs/STATUS.md)
+    // An ended request's picks and the rows its conversation's next request begins with.
+    struct KeptTurn {
+        Opening opening;
+        backend::ExpertTier::Turn turn;
+    };
+    std::deque<KeptTurn> turns_;                  // the scheduler thread's, oldest first, at most kExpertTurns
     std::deque<Donor> donors_;
     std::deque<HostDonor> host_;                  // under the lock, oldest first
     std::deque<Boundary> bounds_;                 // under the lock, oldest first, in host_held_
@@ -3041,11 +3119,13 @@ inline void Cache::prove(const Lines& lines, Request& r) {
         if (!p || !p->read || !room) return unprove(lines, r);
         const size_t at = r.seq_.length(), stop = p->first ? p->first : p->end;
         if (!p->first && p->base && at < p->fork) {
-            try { model_.reset(r.seq_); } catch (const std::exception&) {}
+            try { model_.reread(r.seq_); } catch (const std::exception&) {}
             // Set before the restore, so one that fails has unprove read r's prompt again.
             r.unproved_ = true;
             try {
-                r.seq_ = model_.restore_host(*p->base, defer_);
+                infer::Sequence base = model_.restore_host(*p->base, defer_);
+                model_.give_turn(base, model_.take_turn(r.seq_));
+                r.seq_ = std::move(base);
                 give_media(r);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "server: another build's history of %zu tokens was not restored to prove it (%s)\n", p->fork, e.what());

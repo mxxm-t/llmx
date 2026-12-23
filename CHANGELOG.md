@@ -28,6 +28,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On Linux the experts kept in host memory ask for large pages, so several GPUs can read them sooner after the load ([MoE offload](docs/MOE-OFFLOAD.md)).
 - On ROCm on Linux an expert that leaves its card is copied back to host memory, which saves a later disk read ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A prompt leaves its most used experts on the card, so with `--expert-cache` its reply starts with fewer reads ([MoE offload](docs/MOE-OFFLOAD.md)).
+- Experts stay on the cards and in host memory by what the running requests pick, at level speed with no file given ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A chat's next message keeps the experts that chat used, in `chat` and `serve` ([Server](docs/SERVER.md)).
+- A routing profile now holds how many texts picked each expert; older files still load, but `llmx route-profile` makes a better one.
 - A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - On ROCm a DeepSeek-V4.1 reply runs its hyper-connections between two sublayers as one launch in place of three ([GPU backends](docs/src/backends-gpu.md)).

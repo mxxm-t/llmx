@@ -6711,7 +6711,7 @@ size_t check_wave_twins(backend::Backend& vk) {
     size_t steps = 0;
     for (size_t view : {size_t(200), size_t(256), size_t(257), size_t(300)})
         for (bool pool : {false, true})
-            for (size_t rows : {size_t(1), size_t(32)}) steps += wave_twin::run(vk, rows, view, pool, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
+            for (size_t rows : {size_t(1), wave_twin::kReplying, size_t(32)}) steps += wave_twin::run(vk, rows, view, pool, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
     for (bool keep : {false, true}) steps += wave_twin::lend_run(vk, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); }, keep);
     return steps;
 }

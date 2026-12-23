@@ -233,13 +233,34 @@ Until the reader has those waves (`move_queued`, `move_filled`) the tier does no
 
 ## One need
 
-Each expert has one need, the decayed weight of the rows that picked it, and it alone ranks where an expert is kept: on a card, in host memory or only in its file.
-The device counts them: a cached step's mark, or its lookup, adds each entry to a running count by expert in the layer's state, a card's hits and a prompt's rows too, and stores the counts it changed in a table in host memory (`ExpertSlots::picks`, which `heard_from(layer, table)` names).
-A reply's row adds `kPick` (1024), which is a need of 1, and a row of a prompt that runs n rows `prompt_pick(n)`, `kPick / sqrt(n)` rounded to nearest and at least 1, so a prompt's rows together weigh as the root of their number: a long prompt says what its own reply will pick without pushing out the experts of the replies beside it.
+Each expert has one need, the picks of it the next step is expected to make, and it alone ranks where an expert is kept: on a card, in host memory or only in its file.
+It is the sum of two parts (`weigh`).
+- **Each running request's share.** Of the picks the request has made in the layer, the part that chose the expert, times the picks of a row: what its next row picks of it if it goes on as it has.
+  A share does not grow with the length of a request, so a long chat does not outrank one that has just started, and it goes when the request ends.
+- **The next request.** The share of the ended requests that picked the expert (`seen`), times the requests a step brings: another comes as often as one ends, whatever it ran, so a prompt alone or one stopped in its prompt counts as a chat does.
+  Those are counted in rows of replies, all requests' together: the mean number between two ends (`count_end`; it starts at `kLength`, 150, which counts as one, so a single prompt on a fresh server does not make requests seem to come at every step) or the number since the last end, whichever is more, so what a burst of prompts picked fades once they stop.
+  A step has one such row of each request that replies (`replying`), so with n of them n such rows pass a step; where only prompts run, it counts as one.
+  Requests that end together leave no row between them, so the mean may fall below a row and only what it divides is held at one row.
+  A running request counts in it as its end will leave it, each as likely to be the next to end: a chat's next message reads its rows again, so an expert it picked once is worth a frame more than one that only the profile or earlier requests like.
+  A pick a close has not heard yet adds its share alone until it is heard.
+  A routing profile starts `seen` with the share of its texts that picked each expert and counts as one ended request; the last `kRecent` (8) ended requests weigh alike and older ones fade.
+
+The device counts the picks by request: a cached step's mark, or its lookup, adds each row's to its request's row of counts in the layer's state, a card's hits and a prompt's rows too, and stores the counts it changed in a table in host memory (`ExpertSlots::picks`, which `heard_from(layer, table)` names).
+There are `kExpertTurns` (63) rows for requests and row 0, which the requests past them share.
+`start_turn(turn)` gives a history's request its row at its prompt's first row, the one its last request had where no other has taken it since, else the row free longest; `Turn::end` gives it back, and `Turn` does so itself as its history goes or is reset, after which the sequence's next request is a new history's (`Model::reset`).
+A request that goes on with an earlier one starts from a quarter of that one's picks (`kCarried`), with its shares unchanged and no expert counted as picked, so its own rows soon outweigh them.
+`Turn::end` writes the picks to room its start made, so an end allocates nothing, and `Turn::past` gives a copy to each request that goes on, of a running one too.
+The `chat` command's next message goes on this way, and so does `serve`'s, which finds the earlier request by the rows both begin with, whether or not its history can be forked ([server](server.md)).
+An equal part of the shared row's picks leaves with each of its requests but the last, since nothing says whose they are, and what is left joins the ended ones with the last.
+What a step still counts for a request that has ended belongs to nobody.
+A reply's row adds `kPick` (1024) and a row of a prompt that runs n rows `prompt_pick(n)`, `kPick / sqrt(n)` rounded to nearest and at least 1, so a prompt's rows together weigh as the root of their number beside its reply's.
 n is what the prompt really runs (`RowRun::prompt`), so a short new turn on a long chat weighs by its new rows and not by the prefix it reuses, and a prompt read in several passes weighs the same in each.
-The root holds one user's reply after a prompt and a reply beside another's prompt at once: rows at full weight cost the reply beside a prompt reads, a fixed cap needs a number no text gives (calculated by replay of recorded routes, 2026-12-22).
 `take` adds what each count grew by since the last wave of the layer, modulo 2^32, so a table read late loses nothing and one read twice adds nothing.
-A need of 1 adds `2^(t / kHalfLife)` at clock t, which `tick` moves by the weight of each step's rows, so a count read at any time is the sum of its picks each halved every `kHalfLife` (4096) tokens since, scaled by the same factor for every expert; past `2^512` every need is scaled down at once, which keeps their order.
+`needs(layer)` gives a close the needs as the steps recorded so far will leave them, though their picks are still to be counted: `tell` says what each step adds as it is recorded, so the size of a request's whole is known, and the device adds its own counts at the weight that whole gives (`ExpertNeed`, [expert_shape](backends-expert_shape.md)).
+Where the waves copy nothing back, a card's expert is read from its frame only after the card has let it go: its need counts by `exp(-need x turn)`, with `turn` the steps in which the layer's slots turn over once: the slots over the mean pulls a row of a reply, by the requests that reply now (`turn_over`).
+  The mean halves every `kTurnover` (32) rows of replies and starts from one row whose every pick was pulled; a prompt's rows and pulls are none of it, so a card's experts keep their frames past one.
+  Rows that one wave tells of together fade as if each had its own, so a long reply without a pull leaves the mean at no more than its last 47 rows' weight; the next reply's experts then get frames after some ten rows of pulls, not at its first, since the mean has not yet seen the new pulls.
+- `kLength`, `kTurnover` and `kRecent`, which bounds this mean too, are guesses that no measurement has tuned; the first two only stand in until requests have ended and pulls have come.
 The planner hears the same table before it plans a layer's next step (`calibrate`), so its guesses do not wait for a wave.
 A reply's pull that gets no frame names the least needed read ahead below its need that no pull has joined, and `take` cancels that read in the queue once it has let its lock go (`ReadQueue::cancel`, whose end takes the lock): the pieces not started are dropped and the frame is free for the next pull.
 The victim is the lowest need, a card resident's included, except where the layer's waves copy back (One copy, below).
@@ -282,7 +303,7 @@ Where a layer's waves copy slots back, an expert has one copy off its file, on i
 - With no second copy to take, a leaver is let go where the least needed one copy is needed as much as it.
 - A frame a held pass keeps is no victim, on a card or not, and `room_held` takes frames in the same order within a closed layer and outside one.
 `Counts::seated` is the frames whose expert is on a card too, those still filling left out.
-A layer whose waves copy nothing back ranks a card's expert by its need alone, since it would be read from its file when it leaves.
+A layer whose waves copy nothing back ranks a card's expert by its need after the card has let it go (One need, above), since it would be read from its file then.
 
 ## Prompt passes
 

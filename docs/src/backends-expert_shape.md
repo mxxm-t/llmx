@@ -10,6 +10,11 @@
 - `part[i]`: the bytes of a stored expert of `whole` that the slots hold, as runs of `run` bytes, the r-th from byte `from + r * pitch`. A gate or an up cut by rows is one run, a down cut by columns is a run a row. Without a part (`whole` 0) it is the stored expert.
 - `runs(i, pos, len, f)` calls `f(byte of the stored expert, byte of the entry, bytes)` for any piece of an entry, in order; a piece may start and end inside a run. An entry of one run is one call.
 
+`kExpertTurns` (63) is the most requests whose picks a layer counts apart, each in a row behind the shared row 0 ([expert_tier](backends-expert_tier.md), One need).
+`ExpertNeed` carries the needs of a layer's experts to the device at a close: `words`, one an expert, and `open`, the requests with rows recorded and not yet heard, each with the weight that its own count of an expert adds to that word, modulo 2^32.
+The close's first kernel adds what those requests count to the words and leaves none open, so its waves and its lend read one word an expert however many requests run.
+The device then ranks by the same needs whichever of its counts the tier had heard; `most(n_expert)` is the words it takes at most.
+
 The constructor refuses a run of 0 bytes, a stride that is not a whole number of runs, a pitch below the run, a last run past the stored expert, a start off the 16 bytes and a share past the last address.
 The file queue reads an entry as one run, so `ExpertRing::stacks` refuses a stack read from its file whose part has several.
 CTest `expert-tier` checks it (`shares_cover_an_expert`).

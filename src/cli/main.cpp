@@ -1292,6 +1292,7 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, co
     const std::vector<uint32_t> ids = loaded->tok->encode(text);
     if (ids.empty()) throw std::runtime_error("route-profile: the text has no tokens");
     const size_t window = std::min<size_t>(context_size > 0 ? (size_t)context_size : infer::kRouteWindow, (size_t)loaded->model->context_length());
+    counter.texts(infer::route_texts(ids, window, [&](uint32_t id) { return loaded->tok->is_eos(id); }));
     infer::route_windows(*loaded->model, ids, window);
     core::Sha digest(true);
     digest.update(text.data(), text.size());
@@ -1301,6 +1302,7 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, co
         console.section("Routing profile");
         console.field("Output", path);
         console.field("Tokens", profile.tokens);
+        console.field("Texts", profile.texts);
         console.field("Routed layers", profile.counts.size());
         console.field("Experts/layer", profile.experts);
         console.field("Picks / token", profile.picks);
@@ -1310,6 +1312,7 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, co
         std::cout << "experts a layer: " << profile.experts << "\n";
         std::cout << "picks a token: " << profile.picks << "\n";
         std::cout << "tokens: " << profile.tokens << "\n";
+        std::cout << "texts: " << profile.texts << "\n";
         std::cout << "routers: " << profile.routers << "\n";
         std::cout << "profile: " << path << "\n";
     }
@@ -2532,7 +2535,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << (ppl ? "--file corpus.txt --ctx-size 512 --chunks 4\n"
                     : "\"The capital of France is\" --top 10\n");
     } else if (command == "route-profile") {
-        page << "Count how often each expert of each routed layer is picked over a text.\n\n"
+        page << "Count how often each expert of each routed layer is picked, and by how many texts.\n"
+            << "A text ends at the model's end token, or after " << infer::kRouteText << " tokens.\n\n"
             << "Usage: llmx route-profile <model.gguf> \"<text>\" [options]\n"
             << "       llmx route-profile <model.gguf> --file <path> [options]\n"
             << "\nOptions:\n"

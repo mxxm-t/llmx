@@ -1030,6 +1030,8 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         const std::string why = route_profile_refusal(profile, shape);
         if (!why.empty()) throw std::runtime_error("route profile " + path + ": " + why);
         placing.expert_picks = route_picks(profile, shape, plan.layers.size());
+        placing.expert_seen = route_chances(profile, shape, plan.layers.size());
+        if (!profile.texts) core::note("route profile %s: it does not say how many texts picked each expert, so new requests start from a poorer guess; llmx route-profile makes it anew", path.c_str());
         placing.expert_profile = path;
         if (!placing.expert_cache && !placing.expert_auto) throw std::runtime_error("--expert-profile: --expert-cache 0 leaves its experts no slots");
         if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;

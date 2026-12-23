@@ -1,15 +1,30 @@
 #version 450
 // A closing layer's wave (backend.hpp ExpertLend::need, kernels/f32.gpu llmx_expert_keep), one workgroup of 64: up to `ring` experts in lent slots, the most needed first, each take the own slot that is empty or least needed.
-// An expert's need is its word at `need` plus its count of picks, modulo 2^32; a pull's entry word names the slot the expert leaves, and a wave of none writes its ticket itself.
+// A pull's entry word names the slot the expert leaves, and a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
-layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; uint base; uint layer_words; } p;
+layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; uint base; uint layer_words; uint n_expert; } p;
 // The pool's words from its first layer's state: this layer's lie at `base`, and every other offset is from the pool's start.
 layout(set = 0, binding = 0) buffer S { uint state[]; };
 layout(set = 0, binding = 1) coherent buffer X { uint xchg[]; };
 const uint kInSlot = 0x40000000u, kNone = 0xffffffffu;
 shared uint best_hi[64], best_lo[64], best_slot[64];
 bool less(uint ah, uint al, uint as, uint bh, uint bl, uint bs) { return ah < bh || (ah == bh && (al < bl || (al == bl && as < bs))); }
-uint needed(uint o) { return state[p.need + (o & 0xffffu) - 1u] + state[p.picks + (o & 0xffffu) - 1u]; }
+// Adds to every expert's word what a close's open requests count of it (ExpertNeed) and leaves no request open, so the close's first shader sums once for all of them.
+void sum_needs() {
+    const uint open = p.need + p.n_expert + 1u, n = state[open - 1u];
+    if (n != 0u)
+        for (uint e = gl_LocalInvocationID.x; e < p.n_expert; e += 64u) {
+            uint all = state[p.need + e];
+            for (uint i = 0u; i < n; ++i) all += state[open + 2u * i + 1u] * state[p.picks + state[open + 2u * i] * p.n_expert + e];
+            state[p.need + e] = all;
+        }
+    memoryBarrierBuffer();
+    barrier();
+    if (gl_LocalInvocationID.x == 0u) state[open - 1u] = 0u;
+    memoryBarrierBuffer();
+    barrier();
+}
+uint needed(uint o) { return state[p.need + (o & 0xffffu) - 1u]; }
 // The least (kh, kl, s) of the workgroup's lanes, in lane 0's words.
 void first(uint kh, uint kl, uint s) {
     const uint t = gl_LocalInvocationID.x;
@@ -29,6 +44,7 @@ void first(uint kh, uint kl, uint s) {
 void main() {
     const uint t = gl_LocalInvocationID.x, h = p.half_at;
     uint taken = 0u;
+    sum_needs();
     for (; taken < p.ring; ++taken) {
         uint kh = kNone, kl = kNone, s = kNone;
         for (uint v = t; v < p.nlent; v += 64u) {

@@ -17,12 +17,6 @@ namespace {
 using Stats = server::Scheduler::Stats;
 using Handle = std::shared_ptr<server::Request>;
 
-std::vector<uint32_t> ids_of(const Reply& r) {
-    std::vector<uint32_t> ids;
-    for (const auto& t : r) ids.push_back(t.id);
-    return ids;
-}
-
 // One turn's line of the report: its logical rows by kind, which add up to the prompt, and what the server counted while it ran.
 struct Row {
     std::string leg;

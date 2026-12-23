@@ -843,7 +843,10 @@ void expert_cache_room() {
         for (infer::LayerPlan& layer : settled.layers)
             for (infer::Role& role : layer.roles)
                 if (role.stream == infer::Stream::window) role.tensor.reset();
-        const infer::LayerSplit split = infer::split_layers(infer::footprint(w, settled, planned.options), infer::budgets_for(device(room), {"device"}), rows, {}, std::nullopt, request.slots,
+        infer::Footprint beside = infer::footprint(w, settled, planned.options);
+        // The device's buffers are those of a model with an expert cache, as reserve_slot has them for the placement.
+        beside.widths.expert_cache = true, beside.again_rows = settled.repeats && !settled.drafter && request.width <= 1;
+        const infer::LayerSplit split = infer::split_layers(beside, infer::budgets_for(device(room), {"device"}), rows, {}, std::nullopt, request.slots,
                                                             std::nullopt, 0);
         const infer::LayerSplit::Stage& st = split.stages[0];
         const size_t used = st.weights + st.cache + st.other;
@@ -1919,6 +1922,48 @@ void held_lend(const std::string& path) {
     const backend::ExpertTier::Counts told = first->tier->counts();
     require(first->steps > first->whole && told.forecasts > first->whole && told.told + told.told_late > 0 && (first->whole || !told.picked[0]), "the first prompt's steps of more than " + std::to_string(backend::ExpertTier::kAheadRows) + " rows were not forecast from some of them: " + std::to_string(told.forecasts) + " forecasts of " + std::to_string(first->steps) + " steps, " + std::to_string(first->whole) + " of them short, " + std::to_string(told.told) + " experts named and " + std::to_string(told.told_late) +
                                                                                                " too late, " + std::to_string(told.picked[0]) + " of whole steps' picked");
+    // A second prompt on the same sequence starts from no request's picks after a reset, and from the last one's where its history was kept.
+    infer::Model& m = *loaded->model;
+    const std::vector<uint32_t> next(ids.rbegin(), ids.rbegin() + 40);
+    const auto turns = [&](size_t all, size_t on, const std::string& what) {
+        const backend::ExpertTier::Counts c = first->tier->counts();
+        require(c.turns == all && c.turns_on == on, what + ": " + std::to_string(c.turns) + " requests started and " + std::to_string(c.turns_on) + " of them went on with the last one's picks, not " + std::to_string(all) + " and " + std::to_string(on));
+    };
+    turns(1, 0, "the first prompt");
+    m.reset();
+    m.prefill(next);
+    turns(2, 0, "another prompt after a reset");
+    m.reset();
+    infer::Sequence chat = m.make_sequence();
+    m.prefill(chat, ids);
+    m.end_turn(chat);
+    m.prefill(chat, next);
+    turns(4, 1, "a chat's second request");
+    m.reset(chat);
+    m.prefill(chat, next);
+    turns(5, 1, "another prompt on the chat's sequence after a reset");
+    m.prefill(chat, next);
+    turns(6, 2, "a chat's next prompt whose last request nobody ended");
+    infer::ExecContext ctx;
+    // A running request reads its history again on another sequence and on its own, 48 rows in pieces of 16 whose first rows it once reused, and stays one request.
+    for (const size_t reused : {0, 16}) {
+        const auto pieces = [&](infer::Sequence& s) {
+            for (size_t at = 0; at < 48; at += 16) {
+                infer::BatchEntry piece{&s, ids.data() + at, 16, at == 32};
+                piece.extent = at < reused ? reused : 48, piece.prompt = 48 - reused;
+                m.forward(ctx, &piece, 1);
+            }
+        };
+        infer::Sequence other = m.make_sequence();
+        infer::Model::give_turn(other, m.take_turn(chat));
+        m.reset(chat);   // the fixture has no state slot for both
+        pieces(other);
+        turns(6, 2, "a running request's rows read again behind " + std::to_string(reused) + " reused ones");
+        m.reread(other);
+        pieces(other);
+        turns(6, 2, "a running request's history lost and read again");
+        infer::Model::give_turn(chat, m.take_turn(other));
+    }
 }
 
 // A SteppedCache whose crossings a Handoff orders and whose host-visible buffers are host memory: it keeps the largest such buffer it made, its takes, and whether each buffer went begin, sent, take, taken in turn.
@@ -2428,6 +2473,156 @@ void context_takes_no_slots(const std::string& path) {
     require(at_64.expert_slots == at_budget.expert_slots && at_64.held_rows == at_budget.held_rows && at_64.join_rows == at_budget.join_rows,
             "a context of 65536 at a budget of 1024 tokens holds " + std::to_string(slots(at_64)) + " slots, " + std::to_string(at_64.held_rows) + " held and " + std::to_string(at_64.join_rows) +
                 " joined rows, against " + std::to_string(slots(at_budget)) + ", " + std::to_string(at_budget.held_rows) + " and " + std::to_string(at_budget.join_rows) + " at a context of 1024");
+}
+
+// A chat's next message through the server's scheduler goes on with the picks of the request before it, ended or still running, as does each other request that begins with that one's rows.
+// One that shares only a system prompt sent ahead does not, nor one whose image is another; an idle job neither takes picks nor keeps any, and a request that pauses stays one request.
+void server_follow(const std::string& fork) {
+    const VisionFile file(fork);
+    const gguf::GGUFModel read = gguf::read_gguf(file.path);
+    const infer::ModelWeights w = infer::gguf_weights(read);
+    const uint32_t V = uint32_t((size_t)golden["vocab_size"]), image_id = V - 1;
+    const size_t L = golden["n_layers"], X = golden["n_routed_experts"], D = golden["dim"];
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    // Each prompt length is a row class of its own, as a short prompt's is on a card, so no request forks another's rows unless `alike`.
+    struct TierCache final : LendCache {
+        backend::ExpertTier* tier = nullptr;
+        bool alike = false;
+        size_t row_class(size_t extent) const override { return alike ? 1 : extent; }
+        void moe_step(const backend::MoeStep& s, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+            if (s.slots) tier = s.slots->tier;
+            LendCache::moe_step(s, h, y, nin, rows, runs, dtype);
+        }
+    };
+    const bpe::Tokenizer tok(with_tokens({}, int(V)));
+    // A server over a model of its own, its counts taken from its start.
+    struct Server {
+        std::shared_ptr<TierCache> d = std::make_shared<TierCache>();
+        std::unique_ptr<infer::LoadedModel> loaded;
+        std::unique_ptr<server::Scheduler> sched;
+        std::thread runs;
+        Server(const std::string& path, const bpe::Tokenizer& tok, bool alike, size_t kv_tokens, size_t expert_cache) {
+            d->room = size_t(1) << 30, d->alike = alike;
+            infer::ModelOptions options;
+            options.dtype = backend::Dtype::f32;
+            options.kv_tokens = kv_tokens;
+            options.state_slots = 6, options.checkpoint_slots = 4;
+            infer::PlacementRequest request;
+            request.names = {"device"};
+            request.dtype = backend::Dtype::f32;
+            request.ubatch = 16;
+            request.cpu_moe = -1;
+            request.expert_cache = expert_cache;
+            loaded = infer::load_model(path, std::vector<backend::BackendPtr>{d}, request, options, {}, infer::LoadMode::mapped);
+            sched = std::make_unique<server::Scheduler>(*loaded->model, tok, 4, 64, 0, false, 0);
+            runs = std::thread([this] { sched->run(); });
+        }
+        ~Server() { sched->stop(), runs.join(); }
+        // A request of at most `cap` tokens, 0 for no cap, whose conversation is named by its first `lasting` rows.
+        std::shared_ptr<server::Request> send(std::vector<uint32_t> prompt, size_t lasting, int cap = 4, server::Scheduler::Images images = {}) {
+            server::SampleParams p;
+            p.max_tokens = cap, p.until_limit = !cap;
+            server::MessageSpans spans;
+            spans.lasting = lasting;
+            return sched->submit(std::move(prompt), p, SIZE_MAX, 0, server::Request::Clock::now(), {}, std::move(images), spans);
+        }
+        std::vector<uint32_t> ask(std::vector<uint32_t> prompt, size_t lasting, server::Scheduler::Images images = {}) { return ids_of(drain(*send(std::move(prompt), lasting, 4, std::move(images)))); }
+        void on(size_t want, const std::string& what) const {
+            const uint64_t got = d->tier->counts().turns_on;
+            require(got == want, what + (d->alike ? " that forks" : "") + ": " + std::to_string(got) + " requests went on with their conversation's picks, not " + std::to_string(want));
+        }
+    };
+    const size_t cache = L * (X - 1) * expert_bytes;
+    const auto text = [&](uint32_t seed, size_t n) {
+        std::vector<uint32_t> t;
+        for (uint32_t i = 0; i < n; ++i) t.push_back(uint32_t(((i + 1) * 2654435761u * (2 * seed + 1) >> 9) % image_id));
+        return t;
+    };
+    const auto join = [](std::vector<uint32_t> a, const std::vector<uint32_t>& b) { return a.insert(a.end(), b.begin(), b.end()), a; };
+    for (const bool alike : {false, true}) {
+        Server s(file.path, tok, alike, 4096, cache);
+        const size_t block = s.loaded->model->kv_block_tokens();
+        // The header's last token is another once the reply is there.
+        const std::vector<uint32_t> first = text(1, block + 22);
+        const std::vector<uint32_t> reply = s.ask(first, first.size() - 1);
+        s.on(0, "a first message");
+        std::vector<uint32_t> second = first;
+        second.back() = (second.back() + 1) % image_id;
+        second = join(join(second, reply), text(3, 16));
+        const auto r = s.send(second, second.size() - 1);
+        drain(*r);
+        require(r->reused() == (alike ? block : 0), "the second message reused " + std::to_string(r->reused()) + " rows");
+        s.on(1, "a second message");
+        s.ask(second, second.size() - 1);
+        s.on(2, "a message sent again");
+        s.ask(join(join(first, reply), text(4, 16)), SIZE_MAX);
+        s.on(3, "a second chat from one request");
+        const std::vector<uint32_t> system = text(5, block + 10);
+        s.ask(system, 0);
+        for (const uint32_t chat : {6u, 7u}) {
+            s.ask(join(system, text(chat, 20)), SIZE_MAX);
+            s.on(3, "a chat of a known system prompt");
+        }
+        // The first request still writes its reply when the one that begins with its rows comes.
+        const std::vector<uint32_t> long_one = text(8, 40);
+        const auto writes = s.send(long_one, SIZE_MAX, 300);
+        server::Request::Token t;
+        require(writes->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, "a long reply gave no token in 60 seconds");
+        s.ask(join(long_one, text(9, 16)), SIZE_MAX);
+        require(writes->finish().empty(), "the long reply ended before the request beside it did");
+        writes->cancel();
+        collect(*writes);
+        s.on(4, "a request that begins with a running one's rows");
+        if (!alike) {
+            // One text around two images of one size: only the message with the first one's own image goes on with it.
+            const auto with = [&](uint8_t seed) {
+                infer::MediaRun run;
+                run.first = 6, run.rows = 4, run.grid_h = run.grid_w = 2;
+                run.encoded = std::make_shared<const std::vector<float>>(run.rows * D, float(seed) / 8);
+                run.digest.fill(seed);
+                Req q;
+                q.images = {run};
+                return images_of(q);
+            };
+            std::vector<uint32_t> shown = text(10, 40);
+            std::fill_n(shown.begin() + 6, 4, image_id);
+            s.ask(shown, SIZE_MAX, with(1));
+            s.ask(join(shown, text(11, 16)), SIZE_MAX, with(2));
+            s.on(4, "a chat about another image");
+            s.ask(join(shown, text(12, 16)), SIZE_MAX, with(1));
+            s.on(5, "a chat's next message about its image");
+            continue;
+        }
+        // The idle job reads on from a chat's request, whose picks it does not take, then from one that names no conversation, whose next message finds no picks of the job's.
+        for (const bool named : {true, false}) {
+            const std::vector<uint32_t> turn = text(13 + named, block + 22);
+            const auto h = s.send(turn, named ? SIZE_MAX : 0);
+            const std::vector<uint32_t> next = join(join(turn, ids_of(drain(*h))), text(15, 2 * block));
+            const size_t jobs = s.sched->stats().reprefills;
+            s.sched->follow(h, next, true);
+            within_a_minute([&] { return s.sched->stats().reprefills == jobs + 1; }, "arch-deepseek4: the idle job done");
+            s.on(named ? 4 : 5, "an idle job");
+            s.ask(next, SIZE_MAX);
+            s.on(5, named ? "a message whose rows an idle job read" : "a message behind an idle job of no conversation");
+        }
+    }
+    // Three requests without a cap outgrow the pool, so one pauses and goes on, still one request to the ranking; its next message goes on with it.
+    {
+        Server s(file.path, tok, false, 1024, cache);
+        std::vector<std::shared_ptr<server::Request>> all;
+        for (const uint32_t chat : {16u, 17u, 18u}) all.push_back(s.send(text(chat, 100), SIZE_MAX, 0));
+        for (const auto& r : all) drain(*r);
+        const auto stats = s.sched->stats();
+        const backend::ExpertTier::Counts c = s.d->tier->counts();
+        require(stats.pauses > 0, "three requests without a cap on a small pool never paused");
+        require(c.turns == all.size() && c.turns_on == 0, std::to_string(all.size()) + " requests with " + std::to_string(stats.pauses) + " pauses count as " + std::to_string(c.turns) + ", " + std::to_string(c.turns_on) + " of them going on with another's picks");
+        size_t on = 0;
+        for (const uint32_t chat : {16u, 17u, 18u}) s.ask(join(text(chat, 100), text(19, 16)), SIZE_MAX), s.on(++on, "a message after a request that may have paused");
+        std::cout << "arch-deepseek4: a chat's next message goes on with its last one's picks in the server, whether or not it forks a row and also while that one runs, chats of one system prompt or with another image do not, an idle job neither takes nor keeps any, and "
+                  << all.size() << " requests with " << stats.pauses << " pauses, " << stats.recomputed << " rows read again, stay " << c.turns << "\n";
+    }
 }
 
 // A prompt that fails over two stages leaves no layer open on either device: every slot its steps had borrowed goes back, and the next prompt has every expert's bits over each layer's own view.
@@ -4494,6 +4689,7 @@ int main(int argc, char** argv) {
             native_cache(argv[3]);
             held_steps(argv[3]);
             held_lend(argv[3]);
+            server_follow(argv[3]);
             held_lend_staged(argv[3]);
             second_run(argv[3]);
             second_run_rows(argv[3]);

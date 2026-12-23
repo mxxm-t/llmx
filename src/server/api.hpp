@@ -1070,10 +1070,10 @@ private:
         vars.push_back({"reasoning_effort", chat::jj::Value::str(effort.asString())});
     }
 
-    // How much of a request's prompt a follow-up turn begins with, where the model keeps a state a follow-up could fork (chat::stable_prefix for a chat route, a text's whole prompt); a model that keeps none is not asked to render again.
+    // How much of a request's prompt a follow-up turn begins with, where the model keeps a state to fork or its requests' expert picks (chat::stable_prefix for a chat route, a text's whole prompt); another does not render again.
     // The render holds one pad an image, so the prompt is compared with its runs made one pad and the count taken back through them.
     size_t stable_of(const jmini::Value& body, Route route, const std::vector<uint32_t>& prompt) const {
-        if (!model_.checkpoint_slots() || (route != Route::chat && route != Route::chat_completions)) return prompt.size();
+        if ((!model_.checkpoint_slots() && !model_.keeps_turns()) || (route != Route::chat && route != Route::chat_completions)) return prompt.size();
         return through_runs(prompt, chat::stable_prefix(format_, tok_, messages_of(body, route), one_pad(prompt), template_vars(body)));
     }
 
@@ -1614,7 +1614,11 @@ private:
             p.stable = stable_of(body, route, history);
             p.start = message_start_of(body, route, prompt.text, history);
             p.given = images_given(body, prompt, images);
-            if (route == Route::chat || route == Route::chat_completions) p.spans = message_spans(messages_of(body, route), history);
+            if (route == Route::chat || route == Route::chat_completions) {
+                const std::vector<chat::Message> messages = messages_of(body, route);
+                p.spans = message_spans(messages, history);
+                p.spans.lasting = chat::lasting(messages, p.stable, history.size());
+            }
             return p;
         };
         const std::vector<size_t> image_rows = image_rows_of(body, images);

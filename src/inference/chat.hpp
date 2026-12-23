@@ -963,6 +963,13 @@ inline size_t stable_prefix(const ChatFormat& format, const bpe::Tokenizer& tok,
     return n;
 }
 
+// How many of a prompt's `rows` say whose conversation it is, `stable` of them its messages' (stable_prefix): those, with the first of the reply's header after a user's message, which a longer message beginning alike has not.
+// The rest of the header may change once the reply is there, as an opened thought; 0 where no user or tool speaks, as in a system prompt sent ahead.
+inline size_t lasting(const std::vector<Message>& messages, size_t stable, size_t rows) {
+    if (std::none_of(messages.begin(), messages.end(), [](const Message& m) { return m.role == "user" || m.role == "tool"; })) return 0;
+    return std::min(rows, stable + (stable && messages.back().role == "user"));
+}
+
 // The ids a next turn begins with after `messages`, which end with the reply: what the conversation shares with two different user messages after it, or tool results after calls (docs/SPECULATIVE.md, section 2, Idle re-prefill).
 // With `writing` the reply is still being written, so a token the rest of it could still join to another is left out; a refused render gives none.
 inline std::vector<uint32_t> stable_prefix(const ChatFormat& format, const bpe::Tokenizer& tok, const std::vector<Message>& messages, bool writing,

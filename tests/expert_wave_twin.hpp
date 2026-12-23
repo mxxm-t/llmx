@@ -1,6 +1,7 @@
 #pragma once
 // A device expert cache's waves (kernels/f32.gpu llmx_expert_wave, vulkan expert_wave.comp) against a host reference wave over the same state, word for word.
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -16,15 +17,20 @@ namespace wave_twin {
 
 constexpr uint32_t kPicked = 1u, kDone = 2u, kPulled = 4u, kAdds = 4u;
 
+// What an entry adds to the count of its expert that its row's request has.
+struct Add {
+    uint32_t pick, turn = 0;
+};
+
 // The state after a step's mark, waves and rounds in the ring's order, as the device computes them: the wants in id order, each over the view's slot of least key and then least slot.
-// With `leaves` wants and slots go by what the step added to their picks, the least first, and so do the ages it leaves; entry i adds adds[i] to its expert's count.
-inline void reference_step(std::vector<uint32_t>& pool, const backend::ExpertSlots& c, const std::vector<uint32_t>& picks, const backend::ExpertRing::Plan& plan, bool leaves, const std::vector<uint32_t>& adds) {
+// With `leaves` wants and slots go by what the step added to their picks, the least first, and so do the ages it leaves; entry i adds adds[i].
+inline void reference_step(std::vector<uint32_t>& pool, const backend::ExpertSlots& c, const std::vector<uint32_t>& picks, const backend::ExpertRing::Plan& plan, bool leaves, const std::vector<Add>& adds) {
     // `pool` starts at the pool's first layer's state; another layer's expert goes right after the empty slots, the oldest first (ExpertLend::stays).
     const size_t ne = c.n_expert, view = c.usable(), list = c.list_at(), owner = c.owner_at(), age = c.age_at();
     uint32_t* const w = pool.data() + c.pool_from();
     std::vector<uint32_t> f(ne, 0);
     const uint32_t clock = ++w[0];
-    for (size_t i = 0; i < picks.size(); ++i) f[picks[i]] = (f[picks[i]] | kPicked) + (adds[i] << kAdds), w[c.picks_at() + picks[i]] += adds[i];
+    for (size_t i = 0; i < picks.size(); ++i) f[picks[i]] = (f[picks[i]] | kPicked) + (adds[i].pick << kAdds), w[c.picks_at() + adds[i].turn * ne + picks[i]] += adds[i].pick;
     for (size_t e = 0; e < ne; ++e)
         if (f[e] && w[1 + e]) w[age + w[1 + e] - 1] = clock;
     const auto key = [&](uint32_t u) -> uint64_t {
@@ -99,8 +105,9 @@ struct Router {
     }
 };
 
-// Steps of `rows` rows, one generated or a prompt's whose picks take several rounds, picked by a sigmoid route, on a layer of `view` slots alone or as a pool's second layer, whose state after each step equals the reference's.
+// Steps of `rows` rows, one a request (kReplying or fewer) or a prompt's whose picks take several rounds, on a layer of `view` slots alone or as a pool's second layer; the state after each step equals the reference's.
 // The load has two empty slots, equal ages at list entries 0, 64 and 130 and across lanes, the last slot and picked experts at the least ages; a view above 256 (64 * kWaveHeld) scans at every take.
+constexpr size_t kReplying = 3;
 inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, backend::Dtype dtype, const std::function<void(bool, const std::string&)>& require) {
     using backend::ExpertSlots;
     const size_t nin = 256, ff = 64, ne = 512, k = 12, steps = 6;
@@ -161,11 +168,18 @@ inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, back
                              {ids.get(), 0}, {wts.get(), 0}, backend::Projection{{q8, {dst[0].get(), 0}}, {gate.get(), 0}, ff},
                              backend::Projection{{q8, {dst[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, &c};
     // A prompt's rows end a longer prompt, whose rows add less than a reply's; a wide step holds rows of another prompt and of a reply before them.
-    const bool leaves = rows > 1;
-    std::vector<backend::RowRun> runs{{rows, 1, true}};
-    if (leaves) runs = {{rows / 4, 100, false, 100}, {rows / 4 + 3, 1, true}, {rows, 4096, false, 4096, true}};
-    std::vector<uint32_t> adds;
-    for (const backend::RowRun& r : runs) adds.resize(r.end * k, r.reply ? backend::ExpertTier::kPick : backend::ExpertTier::prompt_pick(r.prompt));
+    // Each run's picks count for its request: the wide step's first and last run are one's, and of three replies one has the shared row and one the last row.
+    const bool leaves = rows > kReplying;
+    std::vector<backend::RowRun> runs;
+    for (size_t r = 0; !leaves && r < rows; ++r) runs.push_back({r + 1, 1, true, 0, false, std::array<uint32_t, kReplying>{2, 0, backend::kExpertTurns}[r]});
+    if (leaves) runs = {{rows / 4, 100, false, 100, false, 3}, {rows / 4 + 3, 1, true, 0, false, 16}, {rows, 4096, false, 4096, true, 3}};
+    const size_t turn_words = backend::ExpertSlots::turn_words(ne);
+    const backend::BufferPtr table = g.alloc(turn_words * 4, backend::Memory::host_coherent);
+    std::vector<Add> adds;
+    std::vector<uint32_t> by_turn(turn_words, 0), heard(turn_words, 0);
+    g.write(*table, 0, heard.data(), turn_words * 4);
+    c.picks = {table.get(), 0};
+    for (const backend::RowRun& r : runs) adds.resize(r.end * k, {r.reply ? backend::ExpertTier::kPick : backend::ExpertTier::prompt_pick(r.prompt), r.turn});
     const backend::ExpertRing::Plan plan = backend::ExpertRing::plan(n, ne, view, backend::ExpertRing::kHalf, false, leaves);
     require(leaves == (plan.rounds > 1), "an expert cache wave twin's prompt takes one round, or its row several");
     std::mt19937 rng(20261221);
@@ -192,16 +206,19 @@ inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, back
         g.write(*rb, 0, router.data(), router.size() * 4);
         g.moe_step(m, {hb.get(), 0}, {out.get(), 0}, nin, rows, {runs.data(), runs.size()}, dtype);
         reference_step(state_words, c, picks, plan, leaves, adds);
+        for (size_t i = 0; i < picks.size(); ++i) by_turn[adds[i].turn * ne + picks[i]] += adds[i].pick;
         std::vector<uint32_t> got(own_words);
         g.read(*state, first * 4, got.data(), got.size() * 4);
-        const std::string at = "an expert cache wave over a view of " + std::to_string(view) + (pool ? " pool slots after another layer's" : " slots") + (rows > 1 ? ", a prompt" : "") + ", step " + std::to_string(s);
+        const std::string at = "an expert cache wave over a view of " + std::to_string(view) + (pool ? " pool slots after another layer's" : " slots") + (leaves ? ", a prompt" : rows > 1 ? ", three requests" : "") + ", step " + std::to_string(s);
         const auto same = [&](size_t from, size_t n, const char* what) {
             size_t i = from;
             while (i < from + n && got[i] == w[i]) ++i;
             require(i == from + n, at + ": " + what + " word " + std::to_string(i - from) + (i < from + n ? " is " + std::to_string(got[i]) + ", the reference's " + std::to_string(w[i]) : std::string()));
         };
         same(0, 1, "the clock");
-        same(c.picks_at(), ne, "the picks");
+        same(c.picks_at(), turn_words, "the picks by request");
+        g.read(*table, 0, heard.data(), turn_words * 4);
+        require(heard == by_turn, at + ": the host's table holds each request's picks");
         same(1, ne, "the map");
         same(c.list_at(), ne, "the list");
         same(c.owner_at(), c.slots, "the owner");
@@ -210,13 +227,20 @@ inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, back
     return steps;
 }
 
+// The need of expert e of the layer whose words start at w[at], from a close's words and the picks its open requests count (ExpertNeed).
+inline uint32_t reference_need(const std::vector<uint32_t>& w, size_t at, const backend::ExpertSlots& c, const backend::ExpertNeed& need, size_t e) {
+    uint32_t all = need.words[e];
+    for (const backend::ExpertNeed::Open& o : need.open) all += o.weight * w[at + c.picks_at() + o.turn * c.n_expert + e];
+    return all;
+}
+
 // A lend over pool words `w` from the first layer's state, as the device writes it (backend.hpp ExpertLend).
 inline void reference_lend(std::vector<uint32_t>& w, const backend::ExpertSlots& c, const backend::ExpertLend& d) {
     const size_t layer = backend::ExpertSlots::layer_words(c.n_expert), owner = c.pool_from() + c.owner_at();
     if (d.stays()) {
         // The closing layer's experts stay, the least needed first in age.
         const size_t age = c.pool_from() + c.age_at();
-        const auto need = [&](uint32_t u) { const uint32_t e = (w[owner + u] & 0xffffu) - 1; return uint32_t(d.need[e] + w[c.pool_from() + c.picks_at() + e]); };
+        const auto need = [&](uint32_t u) { const uint32_t e = (w[owner + u] & 0xffffu) - 1; return reference_need(w, c.pool_from(), c, d.need, e); };
         std::vector<uint32_t> stay;
         for (const uint32_t u : d.slots)
             if (w[owner + u] && w[owner + u] >> 16 == c.tag) stay.push_back(u);
@@ -238,7 +262,7 @@ inline void reference_lend(std::vector<uint32_t>& w, const backend::ExpertSlots&
 // A close's waves over pool words `w` before its lend, as the device writes them (ExpertLend::need): each lent slot's expert and the own slot it moves to, in order.
 inline std::vector<std::pair<uint32_t, uint32_t>> reference_keep(std::vector<uint32_t>& w, const backend::ExpertSlots& c, const backend::ExpertLend& d) {
     const size_t at = c.pool_from(), owner = at + c.owner_at(), age = at + c.age_at();
-    const auto need = [&](uint32_t u) { const uint32_t e = (w[owner + u] & 0xffffu) - 1; return uint32_t(d.need[e] + w[at + c.picks_at() + e]); };
+    const auto need = [&](uint32_t u) { const uint32_t e = (w[owner + u] & 0xffffu) - 1; return reference_need(w, at, c, d.need, e); };
     std::vector<uint32_t> from, to = d.own(c);
     for (const uint32_t u : d.slots)
         if (w[owner + u] && w[owner + u] >> 16 == c.tag) from.push_back(u);
@@ -328,7 +352,7 @@ inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::fun
         if (w[layer + 1 + e] == 0 && std::find(picks.begin(), picks.end(), e) == picks.end()) picks.push_back(e);
     Router route(g, b, dst, nin, ff, k);
     route.step(picks, dtype);
-    reference_step(w, b, picks, backend::ExpertRing::plan(k, ne, b.view, backend::ExpertRing::kHalf, false, false), false, std::vector<uint32_t>(k, backend::ExpertTier::kPick));
+    reference_step(w, b, picks, backend::ExpertRing::plan(k, ne, b.view, backend::ExpertRing::kHalf, false, false), false, std::vector<Add>(k, {backend::ExpertTier::kPick}));
     same("after a step over the grown view");
     for (const uint32_t u : lent) require(w[2 * layer + u] >> 16 == 1, "an expert lend: the step over the grown view took lent slot " + std::to_string(u));
     backend::ExpertLend back{lent, lists(0)};
@@ -343,12 +367,20 @@ inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::fun
         while (w[1 + other]) ++other;
         require(w[2 * layer + 201] >> 16 == 1 && w[2 * layer + 202] == 0 && w[2 * layer + 270] == 0, "a close: the second layer's own slots are not as the check needs them");
         for (const auto& [at, x] : {std::pair<size_t, uint32_t>{layer + (w[2 * layer + 201] & 0xffffu), 0}, {1 + other, 202}, {2 * layer + 201, other + 1}}) g.write(*state, at * 4, &x, 4), w[at] = x;
+        // Three requests are open, each at a weight of its own, two of them with counts that no step here made and one of those about to wrap.
+        back.need.open = {{0, 1}, {31, 5}, {63, 0x10001}};
+        for (size_t e = 0; e < ne; ++e) got[layer + b.picks_at() + 31 * ne + e] = uint32_t(e * 7907 % 4096), got[layer + b.picks_at() + 63 * ne + e] = 0xffffff00u + uint32_t(e * 7901 % 512);
+        for (const size_t row : {31, 63}) g.write(*state, (layer + b.picks_at() + row * ne) * 4, got.data() + layer + b.picks_at() + row * ne, ne * 4);
         // The needs of the three left out are 2, 0 and 1, so their order is not their slots'.
         const auto left = [&](uint32_t e) { return std::find(least.begin(), least.end(), e) - least.begin(); };
         for (size_t e = 0; e < ne; ++e) {
-            const uint32_t heard = w[layer + b.picks_at() + e] = got[layer + b.picks_at() + e];
+            uint32_t heard = 0;
+            for (const backend::ExpertNeed::Open& o : back.need.open) {
+                const size_t at = layer + b.picks_at() + o.turn * ne + e;
+                heard += o.weight * (w[at] = got[at]);
+            }
             const bool in_lent = std::any_of(lent.begin(), lent.end(), [&](uint32_t u) { return w[layer + 1 + e] == u + 1; });
-            back.need.push_back(left(uint32_t(e)) < 3 ? uint32_t((left(uint32_t(e)) + 2) % 3) - heard : uint32_t(e * 7919 % 41) * 8 + (in_lent ? 4096 : 0) - (e % 3 ? heard : 0));
+            back.need.words.push_back(left(uint32_t(e)) < 3 ? uint32_t((left(uint32_t(e)) + 2) % 3) - heard : uint32_t(e * 7919 % 41) * 8 + (in_lent ? 4096 : 0) - (e % 3 ? heard : 0));
         }
         for (uint32_t u = 0; u < b.slots; ++u)
             for (int i = 0; i < 3; ++i) {
@@ -378,7 +410,7 @@ inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::fun
             return in;
         };
         const backend::ExpertRing::Plan one_row = backend::ExpertRing::plan(k, ne, view, backend::ExpertRing::kHalf, false, false);
-        const std::vector<uint32_t> adds(k, backend::ExpertTier::kPick);
+        const std::vector<Add> adds(k, {backend::ExpertTier::kPick});
         // The lender's prompt ends on a row that picks its own copy of an expert that stayed: one empty slot takes it, and the copy that stayed keeps its rank.
         {
             const std::vector<uint32_t> before = w;
@@ -388,7 +420,7 @@ inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::fun
             require(w[1 + least[0]] == 0, "a close: the lender already holds the expert that stayed");
             Router re(g, a, dst, nin, ff, k);
             re.step(pe, dtype, {1, 1, false, 1, true});
-            reference_step(w, a, pe, backend::ExpertRing::plan(k, ne, view, backend::ExpertRing::kHalf, false, true), true, std::vector<uint32_t>(k, backend::ExpertTier::prompt_pick(1)));
+            reference_step(w, a, pe, backend::ExpertRing::plan(k, ne, view, backend::ExpertRing::kHalf, false, true), true, std::vector<Add>(k, {backend::ExpertTier::prompt_pick(1)}));
             require(w[1 + least[0]] != 0 && w[1 + least[0]] != lent[4] + 1 && w[2 * layer + 2 * view + lent[4]] == before[2 * layer + 2 * view + lent[4]], "a prompt's end: the reference ranks another layer's expert");
             same("after the lender's prompt ends on an expert whose other copy stayed");
             w = before;

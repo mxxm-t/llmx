@@ -148,7 +148,10 @@ public:
     static constexpr size_t kAgainSource = 6;   // the forecast source number of a second run's picks
     static constexpr size_t kBacklog = 128;     // the steps the planner may fall behind
     static constexpr uint64_t kRegret = 256;    // tokens in which a disk read of an expert that an unused forecast's read pushed out counts as its fault (Counts::ahead_regret)
-    static constexpr double kHalfLife = 4096;   // tokens over which a pull's weight halves
+    static constexpr double kHalfLife = 4096;   // tokens over which what the forecasts' names proved right halves
+    static constexpr double kLength = 150;      // the rows of replies taken to pass from one request's end to the next, which counts as one such distance
+    static constexpr double kTurnover = 32;     // the rows over which the mean of a layer's pulls a row halves
+    static constexpr uint32_t kRecent = 8;      // the ended requests that weigh alike in what they left, so the older ones fade
     static constexpr uint32_t kPick = 1024;     // what a reply's row adds to the count of an expert it picks (ExpertSlots::picks)
     using Room = std::function<std::optional<size_t>()>;
 
@@ -222,9 +225,9 @@ public:
     // Expires as the tier goes, so a holder that may outlive it, a ring's record of a state it served, reaches it only while this has not expired; the tier never goes during a call of a backend that holds it.
     std::weak_ptr<const void> alive() const { return alive_; }
 
-    // A cached layer of `n_expert` experts laid in a frame as `shape` gives them, with `slots` slots starting with `cards` by slot, and each expert's share of a routing profile's picks `seed` (empty: none); its number.
+    // A cached layer of `n_expert` experts laid in a frame as `shape` gives them: `slots` slots starting with `cards`, `seen` by expert a routing profile's chance that a request picks it (or empty), and `width` picks a row; its number.
     // Layers of one `pool` share its slots, each with those `dealt` names, ascending, or the first; without a pool a layer has its own.
-    uint32_t add_layer(size_t n_expert, size_t slots, const ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& seed, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}) {
+    uint32_t add_layer(size_t n_expert, size_t slots, const ExpertShape& shape, const std::vector<uint32_t>& cards, const std::vector<double>& seen, size_t pool = ~size_t(0), const std::vector<uint32_t>& dealt = {}, size_t width = 1) {
         const auto home = [&](size_t s) { return dealt.empty() ? s : size_t(dealt[s]); };
         const size_t end = slots ? home(slots - 1) + 1 : 0;
         if (shape.end > frame_ || n_expert > 0xffff || end > 0xffff) throw std::runtime_error("expert tier: a layer wider than its frame");
@@ -239,14 +242,19 @@ public:
         for (size_t s = 0; s < slots; ++s) L.list.push_back(uint32_t(home(s)));
         L.frame.assign(n_expert, 0);
         L.since.assign(n_expert, kOff);
-        L.score.assign(n_expert, 0.0);
+        L.score.assign(n_expert, 0.0), L.outlasts.assign(n_expert, 0.0);
+        L.first = seen, L.width = double(std::max<size_t>(width, 1));
+        // Until replies have run, one row stands for them, each of whose picks the card lacked.
+        L.turned = L.width, L.turned_rows = 1;
+        L.made.assign(kTurnRows * n_expert, 0.0f), L.picked.assign(kTurnRows * n_expert, 0);
+        L.heard_all.assign(n_expert, 0);
         L.let.assign(n_expert, 0);
         L.told.assign(n_expert, 0);
         L.ousted.assign(n_expert, 0);
         L.dropped.assign(n_expert, 0);
         L.chance.assign(n_expert, 0.0f);
         L.own.assign(n_expert, 0);
-        for (size_t e = 0; e < n_expert && e < seed.size(); ++e) L.score[e] = seed[e] * std::exp2((clock() - t0_) / kHalfLife);
+        start_over(L);
         for (size_t s = 0; s < cards.size() && s < slots; ++s)
             if (cards[s] < n_expert) slot[home(s)] = {id, cards[s], true}, L.since[cards[s]] = 0;
         layers_.push_back(std::move(L));
@@ -264,14 +272,81 @@ public:
     }
 
     // The layer's running count by expert of what its picks add, a prompt's, a reply's and those its card served (ExpertSlots::picks), which outlives the layer's waves; the picks so far count from here.
+    // `picks` holds ExpertSlots::turn_words, a row of the layer's experts for each request, row 0 the shared one.
     void heard_from(uint32_t layer, const uint32_t* picks) {
         std::lock_guard<std::mutex> lock(m_);
         Layer& L = layers_.at(layer);
         L.picks = picks;
-        L.heard.assign(picks, picks + L.score.size());
+        L.heard.assign(picks, picks + L.made.size());
+        std::fill(L.heard_all.begin(), L.heard_all.end(), 0u);
+        for (size_t i = 0; i < L.heard.size(); ++i) L.heard_all[i % L.score.size()] += L.heard[i];
     }
 
-    // The layer's slots were put back to `cards` by slot outside a wave, with none in flight (Model::restore_homes): its record of who holds each slot follows.
+    // A request's picks as it ended, an expert of each layer after the other, and each layer's sum.
+    struct Picks {
+        std::vector<float> made;
+        std::vector<size_t> at;   // where each layer's end
+        std::vector<double> sum;
+    };
+    // A request whose picks count apart, from its prompt's first row to its end, for the history it runs: at rest it keeps them, and the history's next request starts from them.
+    class Turn {
+    public:
+        Turn() = default;
+        Turn(Turn&& o) noexcept { *this = std::move(o); }
+        Turn& operator=(Turn&& o) noexcept {
+            if (this != &o) end(), tier_ = o.tier_, alive_ = std::move(o.alive_), row_ = o.row_, use_ = o.use_, live_ = std::exchange(o.live_, false), picks_ = std::move(o.picks_);
+            return *this;
+        }
+        ~Turn() { end(); }
+        // The row of picks the request's steps add to (RowRun::turn), 0 the shared one.
+        uint32_t row() const { return row_; }
+        bool live() const { return live_; }
+        // The request has ended: its picks join what every request starts from.
+        void end() {
+            if (std::exchange(live_, false) && !alive_.expired()) tier_->end_turn(row_, picks_.get());
+        }
+        // Whether it ended with picks of its own, which the shared row's requests have not.
+        bool picked() const { return !live_ && picks_; }
+        // A place for another request that goes on with this one's history, from its picks as it ended or as they are; of an ended one the first to go on also has its row.
+        Turn past() const {
+            Turn t;
+            if (!tier_ || alive_.expired()) return t;
+            t.tier_ = tier_, t.alive_ = alive_, t.picks_ = live_ && picks_ ? tier_->picks_of(row_) : picks_;
+            if (!live_) t.row_ = row_, t.use_ = use_;
+            return t;
+        }
+
+    private:
+        friend class ExpertTier;
+        ExpertTier* tier_ = nullptr;
+        std::weak_ptr<const void> alive_;
+        uint32_t row_ = 0;
+        uint64_t use_ = 0;  // the row's use it was given, over once another request starts on the row
+        bool live_ = false;
+        std::shared_ptr<Picks> picks_;  // at rest, the picks the next request of its history starts from; while it runs, the room its end writes them to, none on the shared row
+    };
+    // `turn`'s history starts a request from its last one's picks, on that one's row where no other request started there since, else on the row free longest, or without them on row 0 where kExpertTurns others run.
+    void start_turn(Turn& turn) {
+        turn.end();
+        std::lock_guard<std::mutex> lock(m_);
+        const bool same = turn.row_ && turn.tier_ == this && turn.use_ == rows_[turn.row_].use && !rows_[turn.row_].live;
+        uint32_t row = same ? turn.row_ : 0;
+        for (uint32_t r = 1; !same && r < kTurnRows; ++r)
+            if (!rows_[r].live && (!row || rows_[r].freed < rows_[row].freed)) row = r;
+        TurnRow& R = rows_[row];
+        // Its end allocates nothing, so what may fail comes before anything has changed.
+        std::shared_ptr<Picks> from = row ? room_for_picks() : nullptr;
+        std::swap(from, turn.picks_);
+        if (!row || turn.tier_ != this) from = nullptr;
+        // What a step still counted after the row's last request belongs to nobody.
+        if (row)
+            for (Layer& L : layers_) hear(L, row, false), begin(L, row, from.get());
+        R.use += row != 0, ++R.live;
+        ++counts_.turns, counts_.turns_shared += !row, counts_.turns_on += from != nullptr;
+        turn.tier_ = this, turn.alive_ = alive_, turn.row_ = row, turn.use_ = R.use, turn.live_ = true;
+    }
+
+    // The layer's slots were put back to `cards` by slot outside a wave, with none in flight (Model::restore_homes): its record of who holds each slot follows, and its needs are the profile's again.
     void reseat(uint32_t layer, const std::vector<uint32_t>& cards) {
         std::lock_guard<std::mutex> lock(m_);
         Layer& L = layers_.at(layer);
@@ -281,6 +356,8 @@ public:
             if (S.layer == layer) unseat(S);
         for (size_t s = 0; s < cards.size() && s < L.list.size(); ++s)
             if (Slot& S = slot[L.list[s]]; cards[s] < L.frame.size()) S.layer = layer, S.expert = cards[s], S.seated = true, L.since[cards[s]] = L.pulls;
+        for (uint32_t r = 0; r < kTurnRows; ++r) hear(L, r, false);
+        start_over(L);
     }
     // A ring's fault emptied every slot of `layer`'s pool: no layer of it, run or not, has an expert in one, a slot already back with its lender included.
     void empty_pool(uint32_t layer) {
@@ -459,14 +536,30 @@ public:
         if (o.short_open) --counts_.short_lends, o.short_open = false;
         o.borrowed.clear();
     }
-    // By expert of `layer`, what its card count of picks is added to, modulo 2^32, for its need now in picks: the need the tier has less the picks that need has heard.
-    std::vector<uint32_t> needs(uint32_t layer) {
+    // The need of `layer`'s experts as the steps recorded so far leave it, on one scale for the card: what was heard as words, and for each request with rows still to be heard what one of its card's counts adds, by the picks it will then have.
+    ExpertNeed needs(uint32_t layer) {
         std::lock_guard<std::mutex> lock(m_);
         Layer& L = layers_.at(layer);
         hear(L);
-        const double w = weight() / kPick;
-        std::vector<uint32_t> out(L.score.size());
-        for (size_t e = 0; e < out.size(); ++e) out[e] = uint32_t(std::min(L.score[e] / w, double(1u << 30))) - (e < L.heard.size() ? L.heard[e] : 0);
+        const size_t n = L.score.size();
+        std::array<double, kTurnRows> all{};
+        double live = 1;
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (runs(L, r)) all[r] = std::max(L.sum[r], L.sent[r] * L.width), live += requests(r);
+        std::vector<double> need(n);
+        weigh(L, all, need);
+        // A request picks an expert at most once a row and the chance of the next one's pick is at most as much, so no need passes the word.
+        const double unit = double(1u << 30) / live;
+        ExpertNeed out;
+        out.words.resize(n);
+        for (size_t e = 0; e < n; ++e) out.words[e] = uint32_t(need[e] * unit);
+        for (uint32_t r = 0; r < kTurnRows; ++r) {
+            if (!(all[r] > L.sum[r])) continue;
+            // Whole, so coarse for a very long request, but it weighs only the picks still to be heard.
+            const uint32_t weight = uint32_t(std::lround(unit * L.width * requests(r) / (all[r] * kPick)));
+            out.open.push_back({r, weight});
+            for (size_t e = 0; e < n && !L.heard.empty(); ++e) out.words[e] -= weight * L.heard[r * n + e];
+        }
         return out;
     }
     // A wave that moves `layer`'s experts between slots as it closes is queued, or its reader is done with it: until then the tier does not know which experts its slots hold, so lend_to takes them last.
@@ -538,6 +631,17 @@ public:
 
     // What a step's rows add to their picks, kPick a reply's row, which moves the clock as far through every layer; one relaxed add.
     void tick(uint64_t adds) { adds_.fetch_add(adds, std::memory_order_relaxed); }
+    // A request's rows in a step: what they add to each place of a row's picks, and how many continue its reply.
+    struct Rows {
+        uint64_t adds = 0, replies = 0;
+    };
+    // A recorded step of `layer` has the rows `of[r]` of each request r whose bit is in `turns`, which count for `needs` and for the rows between two ends before their picks are heard.
+    void tell(uint32_t layer, uint64_t turns, const Rows* of) {
+        std::lock_guard<std::mutex> lock(m_);
+        Layer& L = layers_.at(layer);
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (turns >> r & 1) L.sent[r] = std::max(L.sent[r], L.sum[r] / L.width) + double(of[r].adds) / kPick, L.replied += double(of[r].replies), L.ran[r] = true, L.replies[r] = L.replies[r] || of[r].replies;
+    }
     // That a history's last pass was `pass()`: while one is held, a pass may still go on from that one, so what is forecast for the step after it counts (foresee).
     // A history drops its own as its next pass begins, as it rests and as it goes, which may be after the tier.
     class Follow {
@@ -610,10 +714,11 @@ public:
         const bool held = holds && !stopped(pass), early = held && open(pass, layer, wave.last);
         counts_.held_late += holds && !held;
         reach(pass, layer, cut);
-        hear(L);
         // Where the devices refused every frame asked so far no leaver could have one, so the pulls keep what they read.
         const bool backs = wave.backs && (counts_.pinned || !counts_.refused);
-        L.backs = backs;
+        L.stale = L.stale || L.backs != backs, L.backs = backs;
+        turn_over(L, pairs, n);
+        hear(L);
         for (size_t p = 0; p < n; ++p) {
             const uint32_t e = pairs[2 * p] & 0xffffu, s = pairs[2 * p] >> 16;
             const bool need = pairs[2 * p + 1] != 0, stays = pairs[2 * p + 1] & kInSlot;
@@ -662,13 +767,13 @@ public:
             if (uint64_t& o = L.ousted[e]; need && o) counts_.ahead_regret += token() + 1 - o <= kRegret, o = 0;
             // A prompt's other pull takes only a free frame, as does a reply's where the layer copies back; another below every need held takes one the stream read before it reads past the tier.
             const bool takes = need && !held && !backs;
-            size_t g = held ? room_held(layer, early) : takes ? room_for(L.score[e]) : fresh();
+            size_t g = held ? room_held(layer, early) : takes ? room_for(needed(L, e)) : fresh();
             const bool reply = takes && g == kNone;
             if (reply) g = room_streamed();
             if (held) ++counts_.held_reads, again(L, e);
             if (g == kNone) {
                 counts_.held_passed += held;
-                if (takes) outrank(L.score[e], cut);
+                if (takes) outrank(needed(L, e), cut);
                 ++counts_.passed;
                 continue;
             }
@@ -1267,8 +1372,8 @@ public:
         }
         std::stable_sort(reads.begin(), reads.end(), [](const Read& x, const Read& y) { return std::tie(x.saves, x.rows) > std::tie(y.saves, y.rows); });
         for (const auto& [saves, n, e, value] : reads) {
-            // The share of a read it saves, times the need of an expert picked at every token, is the need that saves as much.
-            const size_t f = room_ahead(std::max(L.score[e], saves * seen()));
+            // The share of a read it saves is the need that saves as much.
+            const size_t f = room_ahead(std::max(L.score[e], saves));
             if (f == kNone) {
                 ++counts_.ahead_full;
                 continue;
@@ -1376,6 +1481,7 @@ public:
         uint64_t again_lines = 0;                                                 // the steps of second runs whose picks were taken (again)
         uint64_t told_lines = 0, told_wrong = 0, told_unread = 0, told_kept = 0;  // a device's records taken, refused by a check, not there before the step they were for, and those that still named the expert of the guess before
         uint64_t guess_late = 0, guess_passed = 0, guess_failed = 0;         // guesses that came after their step's wave, steps passed over for a newer one, and guesses that threw
+        uint64_t turns = 0, turns_shared = 0, turns_on = 0;  // requests started, those that found every row of picks taken and share row 0, and those that went on with their history's picks
         uint64_t warmed = 0, hits = 0, fills = 0, passed = 0, evicted = 0, dropped = 0;  // experts the load filled, pulls served, pulls kept as read, pulls read past it, experts it let go for another, frames a shrink gave back
         uint64_t held_reads = 0, held_hits = 0, held_passed = 0;             // a held pass's pulls: experts read from a file, pulls served from a frame, and of the reads those that got no frame
         uint64_t met_filling = 0;                                            // pulls that met their expert's frame still filling, from a read or a copy back, so the ring served them
@@ -1489,6 +1595,8 @@ public:
 
 private:
     static constexpr size_t kNone = ~size_t(0);
+    static constexpr uint32_t kTurnRows = 1 + kExpertTurns;
+    static constexpr float kCarried = 0.25f;  // the part of its last request's picks a history's next one starts with (docs/src/backends-expert_tier.md, One need)
     static constexpr uint64_t kOff = ~uint64_t(0);
     // Who holds slots lent out of their layers' lists: the held passes, the first of which borrowed `borrowed`, and whether it found fewer than it asked for, counted in short_lends.
     struct Open {
@@ -1506,9 +1614,23 @@ private:
         std::vector<uint64_t> since;        // by expert the layer's pulls when it came into a slot, kOff while no slot holds it
         uint64_t pulls = 0;                 // the layer's pulls so far
         bool backs = false;                 // its waves copy a slot back to host memory (Backend::queue_expert_slots)
-        std::vector<double> score;          // by expert its need, its decayed picks, scaled by 2^(t0_ / kHalfLife)
-        const uint32_t* picks = nullptr;    // by expert the rows that picked it, which the layer's device adds to (heard_from), and those the needs have
-        std::vector<uint32_t> heard;
+        bool stale = false;                 // a request started or ended, or its waves began or ceased to copy back, since the needs were weighed
+        std::vector<double> score;          // by expert its need, the picks of it that the next step is expected to make (weigh)
+        std::vector<double> outlasts;       // by expert the part of its need that comes after its card has let it go (weigh), kept where nothing is copied back
+        std::vector<double> first, seen;    // by expert the profile's chance that a request picks it, and the share of the ended requests that did, the profile as the first of them
+        uint32_t ended = 0;                 // those requests
+        double between = kLength;           // the mean rows of replies from one request's end to the next's (count_end)
+        uint32_t ends = 1;                  // the distances in it, kLength as the first
+        double end_at = 0;                  // `replied` at the last one
+        double width = 1;                   // picks a row
+        std::vector<float> made;            // by request and expert its picks, row 0 the shared ones, in a reply's rows: exact up to 2^14 of one expert, and small, as each step goes over all of it
+        std::vector<uint8_t> picked;        // the same, whether it picked the expert since it started
+        std::array<double, kTurnRows> sum{}, sent{};  // by request the sum of `made`, and all it has once every recorded row is heard, in a reply's rows
+        std::array<bool, kTurnRows> ran{}, replies{};  // whether a step had a row of it since it started, and a row of its reply
+        double replied = 0;                 // the rows of replies its recorded steps had
+        double turned = 0, turned_rows = 0, turned_at = 0;  // a reply's pulls and the rows they came in, both halving every kTurnover rows, and `replied` then (turn_over)
+        const uint32_t* picks = nullptr;    // by request and expert the rows that picked it, which the layer's device adds to (heard_from), and those the needs have
+        std::vector<uint32_t> heard, heard_all;  // heard_all: by expert over every request
         std::vector<uint8_t> let;           // by expert whether a held pass's read took its frame while one had still to come to it
         const format::FileReader* file[ExpertShape::kMost]{};  // with file_at, each stack's file and first expert (source)
         uint64_t file_at[ExpertShape::kMost]{};
@@ -1955,7 +2077,27 @@ private:
         for (size_t i = 0; !more && i < names.size(); ++i)
             if (names[i].from == from && names[i].source == source) names[i].p = names[i].best_at == at_distance ? names[i].best : 0;
     }
-    static uint32_t picks_now(const Layer& L, size_t e) { return reinterpret_cast<const std::atomic<uint32_t>*>(L.picks + e)->load(std::memory_order_relaxed); }
+    static uint32_t picked_now(const Layer& L, size_t at) { return reinterpret_cast<const std::atomic<uint32_t>*>(L.picks + at)->load(std::memory_order_relaxed); }
+    // Whether the kHeardAlike counts from `at` on are all heard: a request's step picks few of a layer's experts, so most of its row is, and it is read two counts at a time.
+    static constexpr size_t kHeardAlike = 8;
+    static bool heard_alike(const Layer& L, size_t at) {
+        const uint32_t* const now = L.picks + at;
+        if (reinterpret_cast<uintptr_t>(now) % sizeof(uint64_t)) return false;
+        uint64_t differ = 0;
+        for (size_t i = 0; i < kHeardAlike; i += 2) {
+            uint64_t was;
+            std::memcpy(&was, L.heard.data() + at + i, sizeof(was));
+            differ |= reinterpret_cast<const std::atomic<uint64_t>*>(now + i)->load(std::memory_order_relaxed) ^ was;
+        }
+        return !differ;
+    }
+    // Every request's picks of expert e, as its device counted them so far: those heard, and what the running ones' and the shared row have since.
+    uint32_t picks_now(const Layer& L, size_t e) const {
+        uint32_t all = L.heard_all[e];
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (const size_t at = r * L.score.size() + e; !r || rows_[r].live) all += picked_now(L, at) - L.heard[at];
+        return all;
+    }
     // A pass has run all its rows at `layer`: whether any of them picked the experts some of its rows named joins the shares measured by how many named them, one name a distance; with m_ held.
     // The device's own count tells it, so another pass's pick there since counts too (docs/src/backends-expert_tier.md, Forecasts).
     void learn(uint32_t layer, std::vector<Name>& names) {
@@ -2128,37 +2270,177 @@ private:
     }
     double clock() const { return layers_.empty() ? 0.0 : double(adds_.load(std::memory_order_relaxed)) / kPick / double(layers_.size()); }
     uint64_t token() const { return uint64_t(clock()); }
-    // Adds to each expert's need the picks its layer's device counted since the last call; the count only grows, modulo 2^32, so one read late or before another is added by the next call.
+    // Whether the request of a row of picks ranks experts; row 0 also takes the picks of steps that name none.
+    bool runs(const Layer& L, uint32_t row) const { return rows_[row].live || (!row && L.ran[0]); }
+    double requests(uint32_t row) const { return std::max<uint32_t>(rows_[row].live, 1); }
+    // The layer's pulls a row of a reply join their mean; a prompt's pulls and rows are none of it, since they come in one step.
+    // Rows told of at once count as faded one by one, or a long stretch without a pull would outweigh the rows after it.
+    void turn_over(Layer& L, const uint32_t* pairs, size_t n) {
+        const double now = L.replied, rows = now - L.turned_at, keep = std::exp2(-rows / kTurnover);
+        size_t pulls = 0;
+        for (size_t p = 0; p < n; ++p) pulls += pairs[2 * p + 1] == 1;
+        L.turned = L.turned * keep + double(pulls), L.turned_rows = L.turned_rows * keep + (1 - keep) / (1 - std::exp2(-1 / kTurnover)), L.turned_at = now;
+    }
+    // Adds the picks its layer's device counted since the last call; a count only grows, modulo 2^32, so one read late or before another is added by the next call.
     void hear(Layer& L) {
-        const double w = weight() / kPick;
-        for (size_t e = 0; e < L.heard.size(); ++e) {
-            const uint32_t now = picks_now(L, e);
-            const int32_t more = int32_t(now - L.heard[e]);
-            if (more > 0) L.score[e] += double(more) * w, L.heard[e] = now;
+        bool more = false;
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (!r || rows_[r].live) more = hear(L, r, true) || more;
+        if (more || L.stale) weigh(L);
+    }
+    // The same of one request's row, and whether there were any; without `counts` they are nobody's.
+    bool hear(Layer& L, uint32_t row, bool counts) {
+        if (L.heard.empty()) return false;
+        const size_t n = L.score.size(), from = row * n;
+        uint64_t all = 0;
+        for (size_t b = 0; b < n; b += kHeardAlike) {
+            const size_t end = std::min(b + kHeardAlike, n);
+            if (end - b == kHeardAlike && heard_alike(L, from + b)) continue;
+            for (size_t e = b; e < end; ++e) {
+                const uint32_t now = picked_now(L, from + e);
+                const int32_t more = int32_t(now - L.heard[from + e]);
+                if (more <= 0) continue;
+                L.heard[from + e] = now, L.heard_all[e] += uint32_t(more);
+                if (counts) L.made[from + e] += float(more) / kPick, L.picked[from + e] = 1, all += uint32_t(more);
+            }
+        }
+        L.sum[row] += double(all) / kPick;
+        return all > 0;
+    }
+    // The need of every expert (docs/src/backends-expert_tier.md, One need): of each running request its share of the request's picks, times the picks of a row, and the chance that the request after it picks the expert, over the rows until then.
+    // Those are a row of each request that replies, against the rows of replies from one end to the next in the mean or those since the last end, whichever are more.
+    void weigh(Layer& L) {
+        weigh(L, L.sum, L.score);
+        L.stale = false;
+        // Where a card's expert is copied back its frame ranks by the need itself (needed).
+        if (L.backs) return;
+        // A card's expert stays while the layer's slots turn over once from its last pick, so it is read again only where the next pick comes later than that.
+        // The mean of pulls falls to 0 over many rows without one, and an infinite turn would make no need not a number.
+        const double turn = double(L.list.size()) * L.turned_rows / std::max(L.turned, 1e-9) / replying(L);
+        for (size_t e = 0; e < L.score.size(); ++e) L.outlasts[e] = L.score[e] * std::exp(-L.score[e] * turn);
+    }
+    // The rows of replies in a step, one of each request that replies, those still in their prompt left out, and 1 where none does.
+    double replying(const Layer& L) const {
+        double all = 0;
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (rows_[r].live && L.replies[r]) all += requests(r);
+        return std::max(all, 1.0);
+    }
+    void weigh(const Layer& L, const std::array<double, kTurnRows>& sum, std::vector<double>& need) const {
+        const size_t n = need.size();
+        std::fill(need.begin(), need.end(), 0.0);
+        for (uint32_t r = 0; r < kTurnRows; ++r) {
+            if (!runs(L, r) || !(sum[r] > 0)) continue;
+            const double share = L.width * requests(r) / sum[r];
+            const float* const made = L.made.data() + r * n;
+            for (size_t e = 0; e < n; ++e) need[e] += share * made[e];
+        }
+        // The mean is floored and not each distance, since requests that end together leave no row between them.
+        const double next = replying(L) / std::max({L.between, L.replied - L.end_at, 1.0});
+        // By then one of the running requests has ended, any as likely, so `seen` counts here as that end will leave it (leave).
+        double ran = 0;
+        for (uint32_t r = 0; r < kTurnRows; ++r)
+            if (runs(L, r) && L.ran[r]) ran += requests(r);
+        const double part = ran ? 1.0 / std::min(L.ended + 1, kRecent) : 0.0;
+        for (size_t e = 0; e < n; ++e) need[e] += next * (1 - part) * L.seen[e];
+        for (uint32_t r = 0; r < kTurnRows; ++r) {
+            if (!runs(L, r) || !L.ran[r]) continue;
+            const double share = next * part * requests(r) / ran;
+            const uint8_t* const picked = L.picked.data() + r * n;
+            for (size_t e = 0; e < n; ++e) need[e] += share * picked[e];
         }
     }
-    // A pick's weight now on the scores' scale; past 2^512 every score is scaled down, which keeps their order.
+    // The layer's needs are the profile's alone.
+    void start_over(Layer& L) {
+        L.seen = L.first, L.seen.resize(L.score.size(), 0.0);
+        L.ended = !L.first.empty(), L.ends = 1, L.between = kLength, L.end_at = L.replied;
+        std::fill(L.made.begin(), L.made.end(), 0.0f), std::fill(L.picked.begin(), L.picked.end(), uint8_t(0));
+        L.sum = L.sent = {}, L.ran = L.replies = {};
+        weigh(L);
+    }
+    // A request starts on `row`, with a part of its history's last picks (`from`) or without any.
+    void begin(Layer& L, uint32_t row, const Picks* from = nullptr) {
+        const size_t n = L.score.size();
+        std::fill_n(L.picked.begin() + std::ptrdiff_t(row * n), n, uint8_t(0));
+        const size_t l = size_t(&L - layers_.data());
+        for (size_t e = 0; e < n; ++e) L.made[row * n + e] = from ? from->made[from->at[l] - n + e] * kCarried : 0.0f;
+        L.sum[row] = from ? from->sum[l] * kCarried : 0.0;
+        L.ran[row] = L.replies[row] = false, L.sent[row] = L.sum[row] / L.width, L.stale = true;
+    }
+    // A request ends: its picks leave the need, `kept` taking a copy, and the experts it picked join what every request starts from.
+    // The shared row keeps no copy and gives up an equal part of its picks with each of its requests, since nothing says whose they are, and the rest with the last.
+    void end_turn(uint32_t row, Picks* kept) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (Layer& L : layers_) hear(L, row, true);
+        if (kept) copy_picks(row, *kept);
+        for (Layer& L : layers_) {
+            if (L.ran[row]) count_end(L);
+            if (row) leave(L, row);
+            else if (rows_[0].live > 1) share_out(L);
+            else leave(L, 0), begin(L, 0);
+        }
+        --rows_[row].live, rows_[row].freed = ++freed_;
+        // Row 0 also has the picks of steps that name no request, which go once none runs.
+        if (std::all_of(rows_.begin(), rows_.end(), [](const TurnRow& r) { return !r.live; }))
+            for (Layer& L : layers_) hear(L, 0, true), leave(L, 0), begin(L, 0);
+        for (Layer& L : layers_) L.stale = true;
+    }
+    std::shared_ptr<Picks> room_for_picks() const {
+        const auto p = std::make_shared<Picks>();
+        size_t n = 0;
+        for (const Layer& L : layers_) p->at.push_back(n += L.score.size());
+        p->made.resize(n), p->sum.resize(layers_.size());
+        return p;
+    }
+    void copy_picks(uint32_t row, Picks& to) const {
+        for (size_t l = 0; l < layers_.size(); ++l) {
+            const Layer& L = layers_[l];
+            const size_t n = L.score.size();
+            std::copy_n(L.made.begin() + std::ptrdiff_t(row * n), n, to.made.begin() + std::ptrdiff_t(to.at[l] - n)), to.sum[l] = L.sum[row];
+        }
+    }
+    // A copy of a running request's picks, those its layers' devices counted by now with them.
+    std::shared_ptr<Picks> picks_of(uint32_t row) {
+        std::lock_guard<std::mutex> lock(m_);
+        std::shared_ptr<Picks> p = room_for_picks();
+        for (Layer& L : layers_) L.stale = hear(L, row, true) || L.stale;
+        copy_picks(row, *p);
+        return p;
+    }
+    void share_out(Layer& L) {
+        const double left = 1 - 1 / requests(0);
+        for (size_t e = 0; e < L.score.size(); ++e) L.made[e] = float(L.made[e] * left);
+        L.sum[0] *= left, L.sent[0] *= left;
+    }
+    // Another request comes as often as one ends, a prompt alone too.
+    static void count_end(Layer& L) {
+        L.between += (L.replied - L.end_at - L.between) / std::min(++L.ends, kRecent), L.end_at = L.replied;
+    }
+    void leave(Layer& L, uint32_t row) {
+        if (!L.ran[row]) return;
+        const size_t n = L.score.size();
+        const double part = 1.0 / std::min(++L.ended, kRecent);
+        for (size_t e = 0; e < n; ++e) L.seen[e] += part * (double(L.picked[row * n + e] != 0) - L.seen[e]);
+    }
+    // A step's weight now in what the forecasts' names proved right; past 2^512 every count is scaled down, which keeps their shares.
     double weight() {
         const double t = clock();
         if (t - t0_ > 512 * kHalfLife) {
             const double down = std::exp2(-(t - t0_) / kHalfLife);
-            for (Layer& L : layers_) {
-                for (double& s : L.score) s *= down;
+            for (Layer& L : layers_)
                 for (Tally& x : L.tallies) x.named *= down, x.picked *= down;
-            }
             for (Tally& x : tallies_) x.named *= down, x.picked *= down;
             t0_ = t;
         }
         return scale();
     }
     double scale() const { return std::exp2((clock() - t0_) / kHalfLife); }
-    // Frame F's need: its expert's picks, raised and never lowered by its forecasts, whose chance is worth the picks it would have brought over the tokens the picks were counted in.
-    double worth(const Frame& F) const { return need(layers_[F.layer], F.expert); }
-    double need(const Layer& L, size_t e) const { return L.chance[e] > 0 ? std::max(L.score[e], double(L.chance[e]) * seen()) : L.score[e]; }
-    // The need of an expert picked at every token so far, the profile's shares counting as one, on the scores' scale: a probability times it is a need.
-    double seen() const {
-        const double first = std::exp2(-t0_ / kHalfLife);
-        return first + kHalfLife / std::log(2.0) * (scale() - first);
+    // Frame F's need: its expert's, raised and never lowered by its forecasts' chance that a step picks it, both in picks a step.
+    double worth(const Frame& F) const { return needed(layers_[F.layer], F.expert); }
+    // Where nothing is copied back, a card's expert is read from its frame only once the card has let it go (weigh).
+    double needed(const Layer& L, size_t e) const {
+        if (!L.backs && L.since[e] != kOff) return L.outlasts[e];
+        return L.chance[e] > 0 ? std::max(L.score[e], double(L.chance[e])) : L.score[e];
     }
     // How early a frame goes, the greater first: a card's expert before one whose frame is its one copy off the file, of the card's the surest to stay there, then the lowest need (worth).
     struct Rank {
@@ -2166,7 +2448,7 @@ private:
         bool before(const Rank& o) const { return stays > o.stays || (stays == o.stays && score < o.score); }
     };
     // `stays`: the share of its layer's slots of pulls a card's expert is still sure to stay, as the slots give up the least recently used, which starts over once the card must have used it again.
-    // It is -1 for a frame that is the one copy: of an expert no card holds, or of a layer whose waves copy no slot back, where a card's expert ranks by its need like any other.
+    // It is -1 for a frame that is the one copy: of an expert no card holds, or of a layer whose waves copy no slot back, where a card's expert ranks by its need too (need).
     Rank rank(const Frame& F) const {
         const Layer& L = layers_[F.layer];
         const uint64_t since = L.since[F.expert], slots = L.list.size();
@@ -2669,7 +2951,7 @@ private:
                 if (!missing(L, e)) continue;
                 owed += begun || !t.away;
                 if (std::any_of(holds_.begin(), holds_.end(), [&](const Hold& h) { return h.layer == l && std::find(h.failed.begin(), h.failed.end(), e) != h.failed.end(); })) continue;
-                if (!t.left++ || need(L, e) > need(L, t.expert)) t.expert = e;
+                if (!t.left++ || needed(L, e) > needed(L, t.expert)) t.expert = e;
             }
             if (t.left && L.sourced) targets_.push_back(t);
         }
@@ -2870,6 +3152,12 @@ private:
     bool stop_ = false;
     double t0_ = 0;
     std::atomic<uint64_t> adds_{0};
+    struct TurnRow {
+        uint32_t live = 0;                // the requests that add to it, more than one in row 0 alone
+        uint64_t use = 0, freed = 0;      // the request it was last given to, and when that ended, in ended requests
+    };
+    std::array<TurnRow, kTurnRows> rows_{};
+    uint64_t freed_ = 0;
     std::chrono::steady_clock::time_point checked_{};
     Counts counts_;
     std::vector<std::unique_ptr<ExpertPredictor>> predictors_;

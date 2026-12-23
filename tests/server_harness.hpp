@@ -278,6 +278,13 @@ inline Reply collect(server::Request& r) {
     return out;
 }
 
+// A reply's token ids.
+inline std::vector<uint32_t> ids_of(const Reply& r) {
+    std::vector<uint32_t> ids;
+    for (const auto& t : r) ids.push_back(t.id);
+    return ids;
+}
+
 // A request's reply, which must run to its length or its stop string.
 inline Reply drain(server::Request& r) {
     Reply out = collect(r);

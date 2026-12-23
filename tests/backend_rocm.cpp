@@ -3605,13 +3605,13 @@ void moe_step_bits(Backend& g) {
     }
 }
 
-// The cache's waves against the host reference wave (expert_wave_twin.hpp): views whose keys stay in registers and views scanned at every take, alone and as a pool's second layer, with one row and with a prompt's.
+// The cache's waves against the host reference wave (expert_wave_twin.hpp): views whose keys stay in registers and views scanned at every take, alone and as a pool's second layer, with one row, with three requests' and with a prompt's.
 // Then a lend and its return over a pool of two layers, word for word, with a step over the grown view between them.
 void expert_wave_twins(Backend& g) {
     if (!g.caches_experts()) return;
     for (size_t view : {size_t(200), size_t(256), size_t(257), size_t(300)})
         for (bool pool : {false, true})
-            for (size_t rows : {size_t(1), size_t(32)}) {
+            for (size_t rows : {size_t(1), wave_twin::kReplying, size_t(32)}) {
                 rocm_take_launches(g);
                 wave_twin::run(g, rows, view, pool, Dtype::int8, require);
                 require(rocm_take_launches(g).count("llmx_expert_wave") == 1, "an expert cache wave twin step did not run llmx_expert_wave");
@@ -3930,6 +3930,9 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         return m;
     };
     const RowRun decode[1] = {{rows, 1, true}};
+    // The cache's step has two requests, whose picks count apart (ExpertSlots::picks).
+    std::vector<RowRun> asks{{1, 1, true}};
+    if (rows > 1) asks.push_back({rows, 1, true, 0, false, 5});
     Out ref = outs();
     MoeShared ref_sh;
     if (mx) {
@@ -4047,10 +4050,10 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             std::vector<uint32_t> cards(few);
             for (size_t e = 0; e < c.loaded; ++e) cards[few - 1 - e] = (uint32_t)(c.first + e);
             slots.tier = tier.get();
-            // An expert no step picks starts with a need, which falls with the tier's clock alone.
+            // An expert no step picks starts with the need of one every text of a profile picked.
             std::vector<double> seed(ne, 0.0);
-            seed[ne - 1] = 1024;
-            slots.tier_layer = tier->add_layer(ne, few, slots.shape(), cards, seed);
+            seed[ne - 1] = 1;
+            slots.tier_layer = tier->add_layer(ne, few, slots.shape(), cards, seed, ~size_t(0), {}, k);
             g.ready_frames(slots);
             // The step guesses a layer after it, whose experts have no file to be read from.
             tier->add_layer(ne, few, slots.shape(), {}, {});
@@ -4068,17 +4071,19 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         g.write(*state, first * 4, words.data(), words.size() * 4);
         slots.state = {state.get(), first};
         slots.state_owner = state;
-        BufferPtr table = g.alloc(ne * 4, backend::Memory::host_coherent);
+        const size_t turn_words = backend::ExpertSlots::turn_words(ne);
+        BufferPtr table = g.alloc(turn_words * 4, backend::Memory::host_coherent);
         uint32_t* const heard = (uint32_t*)const_cast<void*>(table->host_ptr());
-        std::fill(heard, heard + ne, 0u);
+        std::fill(heard, heard + turn_words, 0u);
         slots.picks = {table.get(), 0};
+        if (tier) tier->heard_from(slots.tier_layer, heard);
         Out o = outs();
         MoeShared sh;
         MoeStep m = step(o, sh, dst);
         m.slots = &slots;
         if (c.tier) m.residual = {hb.get(), 0}, m.pass = 1;
         rocm_take_launches(g);
-        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {asks.data(), asks.size()}, Dtype::int8);
         const std::vector<float> got = read(g, *o.y, rows * nin);
         const auto ran = rocm_take_launches(g);
         const std::string at = "an expert cache's step of " + std::to_string(rows) + " generated rows" + (mx ? " of MXFP4 experts, ff " + std::to_string(ff) : "") + ", " + c.what;
@@ -4088,16 +4093,17 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         require(ran.count(up_name) + ran.count(up_name + "_w") == (fused ? 1u : 0u), at + ": the fused kernels " + (fused ? "run" : "do not run"));
         require(ran.count("llmx_expert_wave") == (c.wave ? 1u : 0u), at + ": the cache's waves " + (c.wave ? "run" : "do not run"));
         require(std::memcmp(got.data(), want.data(), rows * nin * 4) == 0, at + ": the bits of the experts all on the device");
-        std::vector<uint32_t> ids(rows * k), picked(ne, 0);
+        std::vector<uint32_t> ids(rows * k), picked(turn_words, 0);
         g.read(*o.ids, 0, ids.data(), ids.size() * 4);
-        for (const uint32_t e : ids) picked.at(e) += ExpertTier::kPick;
-        require(std::equal(picked.begin(), picked.end(), heard), at + ": the host's table holds each expert's picks");
+        for (size_t i = 0; i < ids.size(); ++i) picked.at((i / k ? 5 : 0) * ne + ids[i]) += ExpertTier::kPick;
+        require(std::equal(picked.begin(), picked.end(), heard), at + ": the host's table holds each request's picks");
         require(counts.look_steps.load() == (c.look && !c.wave ? 1u : 0u) && counts.look_back.load() == (c.look && c.wave ? 1u : 0u), at + ": counted as served from slots or given back");
         require(counts.one_steps.load() == (rows == 1 ? 1u : 0u), at + ": counted once as a step of one row, got " + std::to_string(counts.one_steps.load()));
         if (c.tier) {
-            // The tier's clock is the picks over its layers, so a token's step at one of the two moves it by half a token.
-            const double need = double(tier->needs(slots.tier_layer)[ne - 1]), once = 1024.0 * ExpertTier::kPick * std::exp2(-0.5 / ExpertTier::kHalfLife);
-            require(std::fabs(need - once) < 2, at + ": the tier's clock moves by the one token of the step at one of its two layers, a need of " + std::to_string(need) + " against " + std::to_string(once));
+            // The step was told to the tier once and heard once, so no request is open. An expert no step picked has the profile's need alone, and half of it, since the end of the request that ran will count beside the profile as the second of two.
+            const backend::ExpertNeed need = tier->needs(slots.tier_layer);
+            const double first = double(1u << 29) / ExpertTier::kLength / 2;
+            require(need.open.empty() && std::fabs(double(need.words[ne - 1]) - first) < 2, at + ": the needs have " + std::to_string(need.open.size()) + " requests open and " + std::to_string(need.words[ne - 1]) + " for an expert no step picked, against " + std::to_string(first));
             g.read(*state, 0, words.data(), words.size() * 4);
             const auto counted = [](const backend::ExpertTier::Counts& t) { return t.kept + t.unneeded + t.unregistered + t.ruled + t.busy + t.outranked + t.lost; };
             // The step's second wave may copy a leaver back into a frame of the first that was registered in between: it has left already and is kept, and in the tier, once the ring lets the frame go, which the sync's drain does.
@@ -4145,7 +4151,7 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
     }
     if (rows != 1 || k > gpu_shape::kGuessIds) return;
     // A second run of the step (MoeStep::again) with all, half or none of the experts in slots, with the bits of its twin in the base's ops.
-    // No wave, no lookup, the state as it was, the weights of the entries in slots raised to the sum of all, and the picks in the tier.
+    // No wave, no lookup, the state as it was, the weights of the entries in slots raised to the sum of all, and the picks in the tier's record alone: the pass's own steps count them for the needs.
     std::vector<float> all_w = read(g, *ref.weights, k);
     std::vector<uint32_t> picks(k);
     g.read(*ref.ids, 0, picks.data(), k * 4);
@@ -4171,6 +4177,12 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
         format::ReadQueue reads;
         backend::ExpertTier tier(frame, 2 * few, 0, [=] { return std::optional<size_t>(2 * few * frame); }, reads);
         slots.tier = &tier, slots.tier_layer = tier.add_layer(ne, few, slots.shape(), {}, {});
+        const std::vector<uint32_t> counted(backend::ExpertSlots::turn_words(ne), 0u);
+        BufferPtr table = g.alloc(counted.size() * 4, Memory::host_coherent);
+        uint32_t* const heard = (uint32_t*)const_cast<void*>(table->host_ptr());
+        std::copy(counted.begin(), counted.end(), heard);
+        slots.picks = {table.get(), 0};
+        tier.heard_from(slots.tier_layer, heard);
         float all = 0, in = 0;
         for (size_t j = 0; j < k; ++j) all += all_w[j], in += picks[j] < loaded ? all_w[j] : 0.0f;
         const float by = in > 0 ? all / in : 0.0f;
@@ -4196,6 +4208,8 @@ void expert_look_bits(Backend& g, size_t rows, size_t k, const MxStep* mx = null
             std::vector<uint32_t> after(words.size());
             g.read(*state, 0, after.data(), after.size() * 4);
             require(after == words, at + ": the cache's state is as it was");
+            const backend::ExpertNeed need = tier.needs(slots.tier_layer);
+            require(std::equal(counted.begin(), counted.end(), heard) && need.open.empty() && std::all_of(need.words.begin(), need.words.end(), [](uint32_t w) { return !w; }), at + ": it adds nothing to the needs");
             const auto t0 = std::chrono::steady_clock::now();
             while (tier.counts().again_lines < pass && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) std::this_thread::yield();
             require(tier.counts().again_lines == pass && !tier.counts().told_wrong, at + ": the tier takes the record of its picks");

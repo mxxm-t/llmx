@@ -150,7 +150,7 @@ inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& 
     const ExpertRing::Source src = ExpertRing::closing(c, d);
     ring.close(c, d, [&](bool) {
         const uint64_t seq = ring.next();
-        const uint32_t kc[15] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + c.picks_at()), u32(ring.half_at(seq)), c.tag, u32(base), u32(ExpertSlots::layer_words(c.n_expert))};
+        const uint32_t kc[16] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(base + c.owner_at()), u32(base + c.age_at()), u32(base + c.counts_at()), u32(base + c.picks_at()), u32(ring.half_at(seq)), c.tag, u32(base), u32(ExpertSlots::layer_words(c.n_expert)), u32(c.n_expert)};
         dispatch(K_EXPERT_KEEP, {bind(CSlice(c.state.buffer, c.state.offset - base)), bind(CSlice(&ring.exchange_buffer(), 0))}, kc, sizeof(kc), 1, 1, 0, {base + c.words(), ExpertRing::words(ring.half())});
         ring.request(submit(), seq, src);
         return seq;
@@ -178,7 +178,8 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {});
-    const ExpertRing::Source src = ExpertRing::source(c, rows, runs, m.k, m.held, m.pass);
+    const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
+    const ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
     const ExpertRing::Plan planned = ring.plan(entries, c, src);
     size_t waves_left = planned.all();
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
@@ -199,11 +200,10 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const VkDescriptorBufferInfo state = bind(c.state), xchg = bind(CSlice(&ring.exchange_buffer(), 0)), round_ids = bind(CSlice(expert_ids_.get(), 0));
     const size_t xwords = ExpertRing::words(ring.half());
     const bool heard = c.picks.buffer != nullptr;
-    uint32_t mc[25] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl};
-    std::memcpy(mc + 5, &src.stretches, sizeof(src.stretches));
-    mc[23] = u32(c.picks_at()), mc[24] = heard;
-    // A step whose host hears no picks binds the ids in the table's place, which it does not write.
-    dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids)}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? n_expert : 0});
+    const bool alike = adds.rows.empty();
+    const uint32_t mc[11] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl, adds.word, alike ? 0 : ExpertRing::Adds::by_row(m.k), uint32_t(adds.turns), uint32_t(adds.turns >> 32), u32(c.picks_at()), heard};
+    // A step whose host hears no picks binds the ids in the table's place, which it does not write, and one whose rows add alike in that of their words, which it does not read.
+    dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids), alike ? bind(m.ids) : args(adds.rows.data(), adds.bytes())}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? ExpertSlots::turn_words(n_expert) : 0});
     const auto wave = [&](bool land) {
         const uint64_t seq = ring.next();
         const size_t base = c.pool_from();

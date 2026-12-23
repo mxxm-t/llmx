@@ -91,13 +91,6 @@ void device_classes(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab)
     three_uncapped(make, tok, vocab, "on a device, three uncapped requests");
 }
 
-// The ids of a reply.
-std::vector<uint32_t> ids_of(const Reply& r) {
-    std::vector<uint32_t> ids;
-    for (const auto& t : r) ids.push_back(t.id);
-    return ids;
-}
-
 // A first admission forks only rows computed as it would compute them (Model::row_class): the reply after `setup` must equal the same request on a fresh model with no donor, and `forked` tokens must have been reused.
 void as_on_fresh(const Make& make, const bpe::Tokenizer& tok, const std::vector<Req>& setup, const Req& r, size_t forked, const std::string& what) {
     auto fresh = make(1024, 0);
@@ -793,6 +786,65 @@ void pair_memo() {
     require(scans.load() - scans_live == 20000, "the live pair was compared again " + std::to_string(scans.load() - scans_live - 20000) + " times past the memo's cap");
     require(memo.size() <= 8192, "the pair memo holds " + std::to_string(memo.size()) + " pairs, dead ones not dropped");
     std::cout << "server-resume: the pair memo follows a trimmed donor and keeps its live pair past its cap, holding " << memo.size() << " pairs" << std::endl;
+}
+
+// A prompt's hashes, made once, find the openings it begins with among 63 of equal or mixed lengths, where a compare of tokens and images finds them.
+// The one it begins with is the oldest, the newest or none, and one image's digest or place is another in some.
+void openings() {
+    constexpr size_t bt = 16;
+    std::mt19937 rng(17);
+    const auto pick = [&](size_t n) { return (size_t)(rng() % n); };
+    size_t hits = 0, misses = 0, repeats = 0;
+    for (size_t trial = 0; trial < 600; ++trial) {
+        const bool equal = trial % 2 == 0;
+        const size_t at = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 62 : 63, length = 1 + pick(5 * bt);
+        std::vector<uint32_t> asked(length + pick(2 * bt));
+        for (uint32_t& t : asked) t = (uint32_t)pick(1000);
+        std::vector<infer::MediaRun> media(1);
+        media[0].first = pick(length), media[0].rows = 2, media[0].digest.fill(7);
+        const std::vector<uint64_t> hashes = server::block_hashes(asked.data(), asked.size(), bt);
+        std::vector<server::Opening> kept;
+        for (size_t k = 0; k < 63; ++k) {
+            const size_t n = equal || k == at ? length : 1 + pick(8 * bt);
+            std::vector<uint32_t> t = asked;
+            t.resize(std::max(t.size(), n), 1);
+            std::vector<infer::MediaRun> m = media;
+            if (k != at) switch (pick(4)) {
+                case 0: t[0] ^= 1; break;
+                case 1: t[n - 1] ^= 1; break;
+                case 2: m[0].digest[31] ^= 1; break;
+                default: m[0].first += 1; break;
+            }
+            kept.push_back(server::Opening::of(t, n, m, bt));
+            const bool want = n <= asked.size() && std::equal(t.begin(), t.begin() + (std::ptrdiff_t)n, asked.begin()) && server::same_images(m, media, n);
+            require(kept.back().begins(asked, hashes, media, bt) == want, "an opening of " + std::to_string(n) + " rows was " + (want ? "not found" : "found") + " in a prompt of " + std::to_string(asked.size()) + " (trial " + std::to_string(trial) + ")");
+            require(k != at || want, "the opening a prompt begins with is not one by its tokens");
+            ++(want ? hits : misses);
+        }
+        // The same request again replaces its own opening and no other.
+        const server::Opening again = server::Opening::of(asked, length, media, bt);
+        for (size_t k = 0; k < kept.size(); ++k) {
+            const bool same = again.same(kept[k]);
+            require(same == (kept[k].rows == length && kept[k].begins(asked, hashes, media, bt)), "an opening's compare with another gave what its tokens do not");
+            repeats += same;
+        }
+    }
+    // Two images, the second beginning at the last row of the opening or right behind it, with its own digest or another: only an image within the opening counts.
+    const std::vector<uint32_t> text(40, 3);
+    const std::vector<uint64_t> text_hashes = server::block_hashes(text.data(), text.size(), bt);
+    const auto shown = [](size_t second, uint8_t digest) {
+        std::vector<infer::MediaRun> m(2);
+        m[0].first = 4, m[0].rows = 2, m[0].digest.fill(1);
+        m[1].first = second, m[1].rows = 2, m[1].digest.fill(digest);
+        return m;
+    };
+    const auto found = [&](size_t second, uint8_t digest) { return server::Opening::of(text, 20, shown(second, 2), bt).begins(text, text_hashes, shown(second, digest), bt); };
+    require(found(19, 2), "an opening was not found by its own two images");
+    require(!found(19, 3), "an opening was found though the image at its last row is another");
+    require(found(20, 3), "an image behind an opening kept it from being found");
+    require(!server::Opening::of(text, 20, shown(19, 2), bt).begins(text, text_hashes, {shown(19, 2)[0]}, bt), "an opening of two images was found in a prompt with the first alone");
+    require(hits >= 400 && misses > 10000 && repeats >= 400, "the openings' trials hit " + std::to_string(hits) + ", missed " + std::to_string(misses) + " and repeated " + std::to_string(repeats) + " times, too few to test");
+    std::cout << "server-resume: a prompt's hashes made once found the " << hits << " openings of 37800 it begins with" << std::endl;
 }
 
 // Paused requests wait apart from the queue, so they do not fill the queue --max-queue bounds: with a queue of one, A's growth pauses B as in three_uncapped and a request submitted meanwhile is queued, not refused.
@@ -6701,6 +6753,7 @@ int main(int argc, char** argv) {
             refused_evicts_nothing(one, tok, vocab);
             reuse_question_by_hashes();
             pair_memo();
+            openings();
             waiting_round_cost(one, tok, vocab);
             paused_outside_queue(weights, tok, vocab);
             growth_before_admission(one, tok, vocab);

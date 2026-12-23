@@ -348,7 +348,7 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
                         const backend::RowRun prompt{most, most};
                         g.moe_step(m, {pb.get(), 0}, {y.get(), 0}, nin, most, {&prompt, 1}, dtype);
                         lend.lists[0].slots.assign(scattered, scattered + view);
-                        lend.need.assign(ne, 0);
+                        lend.need.words.assign(ne, 0);
                         slots.view = view;
                         g.expert_lend(slots, lend);
                         g.write(*y, 0, zero.data(), zero.size() * 4);   // a step adds to y
@@ -475,10 +475,10 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
         for (int i = 0; i < 3; ++i) g.write(*dst[i], at * stride[i], host[i].data() + e * stride[i], stride[i]);
     }
     // The state's counts begin where a tier made late would find them, the last expert's about to wrap.
-    std::vector<uint32_t> picked(ne, 7);
-    picked[picks[9][3]] = 0xffffffffu;
+    std::vector<uint32_t> picked(backend::ExpertSlots::turn_words(ne), 7);
+    for (size_t at = picks[9][3]; at < picked.size(); at += ne) picked[at] = 0xffffffffu;
     std::copy(picked.begin(), picked.end(), words.begin() + (std::ptrdiff_t)slots.picks_at());
-    backend::BufferPtr table = g.alloc(ne * 4, backend::Memory::host_coherent);
+    backend::BufferPtr table = g.alloc(picked.size() * 4, backend::Memory::host_coherent);
     uint32_t* const heard = (uint32_t*)const_cast<void*>(table->host_ptr());
     std::copy(picked.begin(), picked.end(), heard);
     slots.picks = {table.get(), 0};
@@ -490,8 +490,17 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
     format::ReadQueue reads;
     backend::ExpertTier tier(frame, frames, 0, [=] { return std::optional<size_t>(frames * frame); }, reads);
     slots.tier = &tier;
-    slots.tier_layer = tier.add_layer(ne, few, slots.shape(), cards, {});
+    slots.tier_layer = tier.add_layer(ne, few, slots.shape(), cards, {}, ~size_t(0), {}, k);
     tier.heard_from(slots.tier_layer, heard);
+    // The prompts that end here without a reply rank what they picked below what a running request did, on a fresh server as after a reply of 1000 rows that has ended.
+    // Without copy back that reply, which pulls nothing, leaves a mean that has not yet seen the new pulls, so the first row after it fills no frame (expert-tier's silent_rows_fade_alike).
+    if (backs) {
+        backend::ExpertTier::Turn chat;
+        tier.start_turn(chat);
+        backend::ExpertTier::Rows of[1 + backend::kExpertTurns];
+        of[chat.row()].replies = 1000;
+        tier.tell(slots.tier_layer, uint64_t(1) << chat.row(), of);
+    }
     // The tier's registrar is this device's by the load's call, or one of another kind, whose frames no pull reads in place and no wave copies back into.
     if (backs) g.ready_frames(slots);
     else tier.registrar(typeid(tier), [](void*, size_t) { return std::shared_ptr<void>(); });
@@ -506,19 +515,23 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
               backend::Projection{{q8, {dst[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{q8, {dst[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {act.get(), 0}, &sh, zb.get(), &scratch};
     m.slots = &slots;
     backend::ExpertTier::Counts was = tier.counts();
+    // The requests of the last step's rows, one for both of a prompt step's, and those of the step before, which end as the next step starts: what they picked is then needed less than what a running one did.
+    backend::ExpertTier::Turn asks[2], before[2];
     // One step of row 0 reading column c0 and row 1 column c1, row `reply` (or none) a reply's; the tier's fills, passes and evictions for its pulls it adds.
     const auto run = [&](size_t c0, size_t c1, int reply, const std::string& what) {
         std::vector<float> h(rows * nin, 0.0f);
         h[c0] = 1.0f, h[nin + c1] = 1.0f;
         auto hb = g.adopt(h.data(), h.size() * 4);
-        const backend::RowRun runs[2] = {{1, reply == 0 ? 1u : 9u, reply == 0}, {2, reply == 1 ? 1u : 9u, reply == 1}};
-        tier.tick(rows * backend::ExpertTier::kPick);
+        for (int r = 0; r < 2; ++r) before[r].end(), before[r] = std::move(asks[r]), asks[r] = backend::ExpertTier::Turn();
+        for (int r = 0; r < (reply < 0 ? 1 : 2); ++r) tier.start_turn(asks[r]);
+        const uint32_t of[2] = {asks[0].row(), reply < 0 ? asks[0].row() : asks[1].row()};
+        const backend::RowRun runs[2] = {{1, reply == 0 ? 1u : 9u, reply == 0, 0, false, of[0]}, {2, reply == 1 ? 1u : 9u, reply == 1, 0, false, of[1]}};
         g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs, 2}, backend::Dtype::f16);
         std::vector<float> out(rows * nin);
         g.read(*y, 0, out.data(), out.size() * 4);
         g.sync();
-        for (const size_t c : {c0, c1})
-            for (uint32_t e : picks[c]) picked[e] += backend::ExpertTier::kPick;
+        for (int r = 0; r < 2; ++r)
+            for (uint32_t e : picks[r ? c1 : c0]) picked[of[r] * ne + e] += backend::ExpertTier::kPick;
         require(std::equal(picked.begin(), picked.end(), heard), what + ": the host's table does not hold every row's picks");
         const backend::ExpertTier::Counts n = tier.counts();
         const uint64_t d[3] = {n.fills - was.fills, n.passed - was.passed, n.evicted - was.evicted};
@@ -568,11 +581,28 @@ inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::fun
         held("prompt step 2", from(8, 16), {});
         require(run(4, 5, -1, "copy back, prompt step 3") == std::vector<uint64_t>{0, 8, 8}, "copy back: the 8 experts a prompt step's pulls push off the slots do not take the frames of the 8 picked longer ago");
         held("prompt step 3", from(16, 24), {});
-        // 7 experts leave the slots of 24 to 31, and one of 16 to 23 stays in its frame.
-        require(run(6, 7, 1, "copy back, mixed step, prompt row first") == std::vector<uint64_t>{0, 7, 7}, "copy back: the 7 experts a mixed step's pulls push off the slots do not take 7 frames, prompt row first");
-        held("mixed step, prompt row first", {}, from(16, 32));
-        require(run(8, 9, 0, "copy back, mixed step, reply row first") == std::vector<uint64_t>{0, 7, 7}, "copy back: the 7 experts a mixed step's pulls push off the slots do not take 7 frames, reply row first");
-        held("mixed step, reply row first", {}, from(24, 39));
+        // A mixed step's 7 pulls push 7 experts off the slots, and each that a request still running picked takes a frame; one that only ended requests picked, below `running`, is needed as little as the frames' and may or may not.
+        const auto owners = [&] {
+            std::vector<uint32_t> v(few);
+            g.read(*state, slots.owner_at() * 4, v.data(), few * 4);
+            g.sync();
+            return v;
+        };
+        const auto mixed = [&](size_t c0, size_t c1, int reply, uint32_t running, size_t least, const std::string& what) {
+            std::vector<uint32_t> old = owners(), may, left, sure;
+            for (uint32_t e = 0; e < ne; ++e)
+                if (tier.holds(slots.tier_layer, e)) may.push_back(e);
+            const std::vector<uint64_t> did = run(c0, c1, reply, "copy back, " + what);
+            const std::vector<uint32_t> now = owners();
+            for (uint32_t o : old)
+                if (o && std::find(now.begin(), now.end(), o) == now.end()) left.push_back(o - 1);
+            for (uint32_t e : left) (e >= running ? sure : may).push_back(e);
+            require(left.size() == 7 && sure.size() >= least, "copy back, " + what + ": " + std::to_string(left.size()) + " experts left the slots, not 7, or " + std::to_string(sure.size()) + " of a running request");
+            require(did[0] == 0 && did[1] == 7 && did[2] >= sure.size() && did[2] <= 7, "copy back: the experts of running requests that a mixed step's pulls push off the slots do not each take a frame, " + what);
+            held(what, sure, may);
+        };
+        mixed(6, 7, 1, 24, 7, "mixed step, prompt row first");
+        mixed(8, 9, 0, 32, 6, "mixed step, reply row first");
         const backend::ExpertTier::Counts n = tier.counts();
         require(n.kept + n.unneeded + n.unregistered + n.ruled + n.busy + n.outranked + n.lost == n.left && n.unregistered == 0 && n.lost == 0 && n.stranded == 0, "copy back: a leaver is not counted once, or one found no registered frame");
     }

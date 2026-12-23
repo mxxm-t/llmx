@@ -1,12 +1,14 @@
 #version 450
 // The device expert cache's first kernel of a step (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_mark): clear the flags, advance the clock, mark each picked expert, and count and refresh the picked experts already in slots.
-// Each entry adds its stretch's `pick` to its expert's count at `picks`, and one lane an expert picked stores the new count to the host's table, where `heard` (ExpertSlots::picks).
+// Each entry adds what its row does to its request's count of its expert at `picks`, whose new count goes to the host's table, where `heard` (ExpertSlots::picks).
 layout(local_size_x = 256) in;
-// The step's entries in `n` stretches: stretch i ends before end[i], continues replies where bit i of `reply` is set, and each of its entries adds pick[i] (ExpertRing::Stretches).
-layout(push_constant) uniform P { uint n_expert; uint entries; uint age; uint counts; uint flags; uint n; uint reply; uint end[8]; uint pick[8]; uint picks; uint heard; } p;
+// `word` is every row's where by_row is 0, else each row has its own in rows[], found by that factor: what it adds, whether it continues a reply, and its request's row of picks (ExpertRing::Adds).
+// The bits of `of` are the requests among them.
+layout(push_constant) uniform P { uint n_expert; uint entries; uint age; uint counts; uint flags; uint word; uint by_row; uint of[2]; uint picks; uint heard; } p;
 layout(set = 0, binding = 0) readonly buffer I { uint ids[]; };
 layout(set = 0, binding = 1) buffer S { uint state[]; };
 layout(set = 0, binding = 2) coherent buffer T { uint table[]; };
+layout(set = 0, binding = 3) readonly buffer R { uint rows[]; };
 // An expert's flag word sums what the step's entries that picked it add to its count of picks, from bit kAdds up.
 const uint kPicked = 1u, kReply = 8u, kAdds = 4u;
 shared uint clock_s;
@@ -19,33 +21,49 @@ void main() {
     }
     memoryBarrierBuffer();
     barrier();
-    // One stretch, as most steps are, marks each expert once it is summed; more OR in the reply mark of their entries.
-    const bool one = p.n == 1u;
-    // Each stretch in its own turn, since Vulkan reads a push constant array only at an index every lane has.
-    for (uint i = 0u, from = 0u; i < p.n; ++i) {
-        const uint end = min(p.end[i], p.entries), add = p.pick[i] << kAdds;
-        const bool reply = !one && (p.reply >> i & 1u) != 0u;
-        for (uint j = from + ((t - from) & 255u); j < end; j += 256u) {
-            if (ids[j] >= p.n_expert) continue;
-            atomicAdd(state[p.flags + ids[j]], add);
-            if (reply) atomicOr(state[p.flags + ids[j]], kReply);
+    // Rows that add alike, as most steps' do, are marked and counted by expert once they are summed.
+    const bool one = p.by_row == 0u;
+    for (uint j = t; j < p.entries; j += 256u) {
+        const uint e = ids[j];
+        if (e >= p.n_expert) continue;
+        if (one) {
+            atomicAdd(state[p.flags + e], (p.word & 0x7fffu) << kAdds);
+            continue;
         }
-        from = end;
+        uint row, low;
+        umulExtended(2u * j, p.by_row, row, low);
+        const uint w = rows[row], add = w & 0x7fffu;
+        atomicAdd(state[p.flags + e], add << kAdds);
+        atomicAdd(state[p.picks + (w >> 16) * p.n_expert + e], add);
+        if ((w & 0x8000u) != 0u) atomicOr(state[p.flags + e], kReply);
     }
     memoryBarrierBuffer();
     barrier();
-    const uint mark = one && p.reply != 0u ? kPicked | kReply : kPicked;
+    const uint mark = one && (p.word & 0x8000u) != 0u ? kPicked | kReply : kPicked;
     uint hits = 0u;
     for (uint e = t; e < p.n_expert; e += 256u) {
         const uint f = state[p.flags + e];
         if (f == 0u) continue;
         state[p.flags + e] = f | mark;
-        state[p.picks + e] += f >> kAdds;
-        if (p.heard != 0u) table[e] = state[p.picks + e];
+        if (one) {
+            const uint at = (p.word >> 16) * p.n_expert + e;
+            state[p.picks + at] += f >> kAdds;
+            if (p.heard != 0u) table[at] = state[p.picks + at];
+        }
         if (state[1u + e] != 0u) {
             state[p.age + state[1u + e] - 1u] = clock_s;
             ++hits;
         }
     }
     if (hits != 0u) atomicAdd(state[p.counts], hits);
+    if (one || p.heard == 0u) return;
+    // Rows of several requests store each one's counts of the experts the step picked, at most n_expert a request however many rows it has.
+    for (uint word = 0u; word < 2u; ++word) {
+        const uint of = word == 0u ? p.of[0] : p.of[1];
+        for (uint left = of; left != 0u; left &= left - 1u) {
+            const uint from = (32u * word + uint(findLSB(left))) * p.n_expert;
+            for (uint e = t; e < p.n_expert; e += 256u)
+                if (state[p.flags + e] != 0u) table[from + e] = state[p.picks + from + e];
+        }
+    }
 }

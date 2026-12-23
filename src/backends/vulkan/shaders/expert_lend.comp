@@ -3,9 +3,25 @@
 layout(local_size_x = 256) in;
 layout(push_constant) uniform P { uint n_expert; uint layer_words; uint owner; uint lend; uint need; uint age; uint picks; uint tag; } p;
 layout(set = 0, binding = 0) buffer S { uint pool[]; };
-uint needed(uint o) { return pool[p.need + (o & 0xffffu) - 1u] + pool[p.picks + (o & 0xffffu) - 1u]; }
+// Adds to every expert's word what a close's open requests count of it (ExpertNeed) and leaves no request open, so the close's first shader sums once for all of them.
+void sum_needs() {
+    const uint open = p.need + p.n_expert + 1u, n = pool[open - 1u];
+    if (n != 0u)
+        for (uint e = gl_LocalInvocationID.x; e < p.n_expert; e += 256u) {
+            uint all = pool[p.need + e];
+            for (uint i = 0u; i < n; ++i) all += pool[open + 2u * i + 1u] * pool[p.picks + pool[open + 2u * i] * p.n_expert + e];
+            pool[p.need + e] = all;
+        }
+    memoryBarrierBuffer();
+    barrier();
+    if (gl_LocalInvocationID.x == 0u) pool[open - 1u] = 0u;
+    memoryBarrierBuffer();
+    barrier();
+}
+uint needed(uint o) { return pool[p.need + (o & 0xffffu) - 1u]; }
 void main() {
     const uint t = gl_LocalInvocationID.x, n = pool[p.lend];
+    if (p.need != 0u) sum_needs();
     // A close's slots keep the experts of layer `tag` (ExpertLend::stays), whose ages become their ranks by need, the least needed 0.
     for (uint i = t; i < n; i += 256u) {
         const uint u = pool[p.lend + 1u + i], o = pool[p.owner + u];

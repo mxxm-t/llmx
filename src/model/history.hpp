@@ -43,6 +43,11 @@ inline Sequence Model::fork(const Sequence& src, size_t length) {
 // Start a new history, its blocks and state slot returned to their pools and their storage retained.
 // Every pass ends in a submit or, on failure, a sync, so the sequence's last tickets cover everything that could still touch a block or slot: this waits for those and no more.
 inline void Model::reset(Sequence& s) {
+    reread(s);
+    s.turn_ = {};   // the request ends, and the next one on the sequence is no follow-up of it
+}
+
+inline void Model::reread(Sequence& s) {
     settle(s, "a reset");
     s.deferred_.reset();
     rest(s);

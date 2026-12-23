@@ -194,7 +194,7 @@ namespace {
     X(K_MOE_STEP_DOWN_K, "moe_step_down_k", kSpvMoeStepDownK, sizeof(kSpvMoeStepDownK), 14, kMoeStepDownCounts, kSpvMoeStepDownKPreserve, sizeof(kSpvMoeStepDownKPreserve), 0, kPreserve32) \
     X(K_MOE_STEP_DOWN_K_I8, "moe_step_down_k_i8", kSpvMoeStepDownKI8, sizeof(kSpvMoeStepDownKI8), 14, kMoeStepDownCounts, kSpvMoeStepDownKI8Preserve, sizeof(kSpvMoeStepDownKI8Preserve), 0, kPreserve32) \
     X(K_MOE_STEP_ACT, "moe_step_act", kSpvMoeStepAct, sizeof(kSpvMoeStepAct), 5, nullptr) \
-    X(K_EXPERT_MARK, "expert_mark", kSpvExpertMark, sizeof(kSpvExpertMark), 3, nullptr) \
+    X(K_EXPERT_MARK, "expert_mark", kSpvExpertMark, sizeof(kSpvExpertMark), 4, nullptr) \
     X(K_EXPERT_WAVE, "expert_wave", kSpvExpertWave, sizeof(kSpvExpertWave), 2, nullptr) \
     X(K_EXPERT_PULL, "expert_pull", kSpvExpertPull, sizeof(kSpvExpertPull), 4, kExpertPullCounts) \
     X(K_EXPERT_ROUND, "expert_round", kSpvExpertRound, sizeof(kSpvExpertRound), 4, nullptr) \

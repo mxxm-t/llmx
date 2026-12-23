@@ -876,6 +876,35 @@ void check_stable_prefix(Tally& tally) {
     ++tally.cases;
     if (chat::stable_prefix(plain, tok, { { "user", "caf\xc3\xa9", std::nullopt } }, prompt) != 0) tally.fail("a text the tokenizer refuses gives a stable prefix");
 
+    // The rows that say whose conversation a prompt is (chat::lasting) begin its next message's prompt, also where the reply's thought is left out of it, and not that of a longer first message.
+    const std::string open = "{% for m in messages %}<{{ m.role }}>{{ m.content }}{% endfor %}{% if add_generation_prompt %}<assistant>[{% endif %}";
+    for (const std::string& text : { turns + "{% if add_generation_prompt %}<assistant>\n{% endif %}", open }) {
+        const chat::ChatFormat f = chat::chat_format(text, "", "");
+        const auto lasting = [&](const std::vector<chat::Message>& m) {
+            std::vector<uint32_t> ids = tok.encode(f.render(m, true));
+            ids.resize(chat::lasting(m, chat::stable_prefix(f, tok, m, ids), ids.size()));
+            return ids;
+        };
+        const auto begins = [&](const std::vector<uint32_t>& a, const std::vector<chat::Message>& m) {
+            const std::vector<uint32_t> b = tok.encode(f.render(m, true));
+            return a.size() <= b.size() && std::equal(a.begin(), a.end(), b.begin());
+        };
+        const std::vector<chat::Message> hi = { { "system", "Be brief.", std::nullopt }, { "user", "hi", std::nullopt } };
+        std::vector<chat::Message> longer = hi, next = hi;
+        longer.back().content = "hi there";
+        next.push_back({ "assistant", "Hello.", std::string("A greeting.") }), next.push_back({ "user", "Go on.", std::nullopt });
+        const std::vector<uint32_t> ids = lasting(hi);
+        ++tally.cases;
+        if (ids.empty() || !begins(ids, next)) tally.fail("a conversation's next message does not begin with the rows that name it");
+        ++tally.cases;
+        if (begins(ids, longer)) tally.fail("a longer first message is taken for the next message of a shorter one's conversation");
+        ++tally.cases;
+        if (!lasting({ hi[0] }).empty()) tally.fail("a system prompt alone names a conversation");
+        next.back() = { "tool", "42", std::nullopt };
+        ++tally.cases;
+        if (lasting(next) != tok.encode(f.render(next, false))) tally.fail("a tool result's conversation is named by more or less than its messages");
+    }
+
     // After a reply, the ids a next turn begins with: up to the next user turn's text, or up to the reply's end while it is written, and without the reasoning where the template renders it only for the last turn.
     std::vector<chat::Message> replied = messages;
     replied.push_back({ "assistant", "Sure thing.", std::string("Thinking.") });

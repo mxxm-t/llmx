@@ -28,6 +28,7 @@
 #include "model/place.hpp"
 #include "model/arch/registry.hpp"
 #include "model/layer_split.hpp"
+#include "inference/route_profile.hpp"
 #include "core/host_memory.hpp"
 #include "backends/device_profile.hpp"
 #include "tiny_qwen.hpp"
@@ -45,6 +46,12 @@ void require(bool ok, const char* message) {
 
 // Two layers, so a layer boundary and a within-layer boundary can both be placed, and a context of two CPU blocks so a prompt can cross one.
 gguf::GGUFModel fixture() { return tiny_qwen(2, 2 * 128, true); }
+
+// A routing profile of four layers whose first experts are picked most, by most texts too.
+void take_profile(infer::PlacementRequest& req) {
+    req.expert_picks.assign(4, {5, 4, 3, 2});
+    req.expert_seen.assign(4, {1.0, 0.8, 0.6, 0.4});
+}
 
 // A lookup table's source over `bytes` written to a file of its own, which main removes once every source and its reader are gone.
 std::vector<std::filesystem::path> table_files;
@@ -3354,6 +3361,8 @@ struct PagedDevice : SizedDevice {
     size_t memory_kept(size_t) const override { return taken(size_t(64) << 10); }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
         started = started || (late ? where == backend::Memory::host_visible : bytes >= (size_t(1) << 20));
+        // Coherent memory is the host's, as on a GPU.
+        if (where == backend::Memory::host_coherent) return SizedDevice::alloc(bytes, where);
         if (held() + taken(bytes) > room) throw std::bad_alloc();
         backend::BufferPtr b = SizedDevice::alloc(bytes, where);
         live.emplace_back(b, taken(bytes));
@@ -5295,7 +5304,8 @@ void slots_cut_on_the_short_device() {
 // A device whose layers keep recurrent state and no KV gives slots up as any other: a built model whose prompt arena leaves it a byte below its reserve is built again with fewer.
 // At a token's picks a layer the build is kept as it is, since a smaller KV budget would free nothing there.
 void slots_cut_without_kv() {
-    const gguf::GGUFModel file = tiny35::routed(tiny35::tiny());
+    // Experts of 3072 bytes: a layer cut below all its experts takes a state, 1732 bytes at three slots, which a slot has to outweigh as in any real model.
+    const gguf::GGUFModel file = tiny35::routed(tiny35::tiny(), 32);
     const infer::ModelWeights weights = infer::gguf_weights(file);
     size_t expert = 0;
     for (const infer::TensorView& t : weights.tensors)
@@ -5400,7 +5410,7 @@ void slots_cut_when_short() {
         const auto plan = [&](size_t room) { return infer::plan_placement(weights, {make(room)}, request, {}, {}, from_file, size_t(1) << 40); };
         // The least room whose slots hold half of the experts.
         const size_t room = least_room(size_t(1) << 28, [&](size_t n) { return held(plan(n).placement) >= L * E / 2; });
-        for (const size_t unstated : {size_t(3), size_t(5)}) {
+        for (const size_t unstated : {size_t(3), size_t(6)}) {
             auto device = make(room);
             infer::PlannedModel planned = infer::plan_placement(weights, {device}, request, {}, {}, from_file, size_t(1) << 40);
             const size_t planned_slots = held(planned.placement), tokens = planned.options.kv_tokens, planned_rows = planned.placement.held_rows;
@@ -5554,7 +5564,7 @@ void cached_experts_pipeline() {
         req.ubatch = 5;
         req.cpu_moe = -1;
         req.expert_cache = 4 * 2 * expert_bytes;
-        if (profiled) req.expert_picks.assign(4, {5, 4, 3, 2});
+        if (profiled) take_profile(req);
         infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
         require(placed.model->pipelined(), profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache filled without a routing profile is not pipelined");
         placed.model->fill_homes(placed.model->home_stacks());
@@ -5572,7 +5582,7 @@ void cached_experts_pipeline() {
         req.ubatch = 5;
         req.cpu_moe = -1;
         req.expert_cache = c.partial ? 4 * 2 * expert_bytes : size_t(1) << 24;
-        if (c.partial) req.expert_picks.assign(4, {5, 4, 3, 2});
+        if (c.partial) take_profile(req);
         const infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
         require(placed.model->pipelined(), "a cached split for the default passes is not pipelined");
         require(placed.model->default_passes() == c.passes,
@@ -5605,7 +5615,7 @@ void tier_sized_as_filled() {
     req.ubatch = 5;
     req.cpu_moe = -1;
     req.expert_cache = 4 * 2 * expert;
-    req.expert_picks.assign(4, {5, 4, 3, 2});
+    take_profile(req);
     auto device = std::make_shared<RingDevice>();
     device->set_threads(1);
     infer::PlacedModel placed = infer::place_model(weights, {device}, req, options, [&](size_t i, backend::Backend& b, const infer::shard::Held*) { return file.adopt(weights, i, b); }, {}, true);
@@ -5665,7 +5675,7 @@ void tier_beside_growing_store(size_t budget, size_t host = size_t(8) << 30) {
     req.ubatch = 5;
     req.cpu_moe = -1;
     req.expert_cache = 4 * 2 * expert;
-    req.expert_picks.assign(4, {5, 4, 3, 2});
+    take_profile(req);
     if (budget) req.host_budget = budget;
     auto device = std::make_shared<CachedDevice>();
     device->set_threads(1);
@@ -5734,7 +5744,7 @@ void prompt_moe_step_per_layer() {
             req.ubatch = (int)ubatch;
             req.cpu_moe = -1;
             req.expert_cache = cache;
-            req.expert_picks.assign(4, {5, 4, 3, 2});
+            take_profile(req);
             infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), v, req, options);
             placed.model->fill_homes(placed.model->home_stacks());
             for (auto& d : held) d->steps.clear(), d->device_allocs = 0;
@@ -5849,7 +5859,7 @@ void held_rows_take_priced_scratch() {
         req.ubatch = 2;
         req.cpu_moe = -1;
         req.expert_cache = 4 * 2 * expert_bytes;
-        req.expert_picks.assign(4, {5, 4, 3, 2});
+        take_profile(req);
         const infer::PlannedModel planned = infer::plan_placement(infer::gguf_weights(moe), std::vector<backend::BackendPtr>{d}, req, options);
         infer::reserve_scratch(infer::gguf_weights(moe), planned, req);
         const size_t step = planned.placement.step_rows;
@@ -6015,7 +6025,7 @@ void held_rows_leave_host_buffers() {
         req.rounds = rounds;
         req.cpu_moe = -1;
         req.expert_cache = 4 * 2 * expert_bytes;
-        req.expert_picks.assign(4, {5, 4, 3, 2});
+        take_profile(req);
         return infer::plan_placement(infer::gguf_weights(moe), devices, req, options).placement;
     };
     const infer::Placement card = place(false), pinned = place(true);
@@ -6054,7 +6064,7 @@ void held_rows_leave_host_buffers() {
         req.slots = slots;
         req.cpu_moe = -1;
         req.expert_cache = 4 * 2 * expert_bytes;
-        req.expert_picks.assign(4, {5, 4, 3, 2});
+        take_profile(req);
         fitted = infer::fitted_rows(req);
         if (crossing) req.crossing_bytes = crossing * width * sizeof(float);
         const infer::PlannedModel planned = infer::plan_placement(infer::gguf_weights(moe), devices, req, options);
@@ -6424,6 +6434,26 @@ void expert_schedule() {
     }
 }
 
+// Where a routing profile's texts end, and the chance it gives that a request picks an expert: the share of its texts that did, or without texts what the picks a token come to over a reply of the usual length.
+void routing_texts() {
+    std::vector<uint32_t> ids(3000, 1);
+    ids[9] = 2;
+    const auto ends = [&](size_t n, size_t window) { return infer::route_texts(std::vector<uint32_t>(ids.begin(), ids.begin() + (std::ptrdiff_t)n), window, [](uint32_t id) { return id == 2; }); };
+    using Ends = std::vector<uint64_t>;
+    require(ends(3000, 4096) == Ends{10, 1034, 2058, 3000}, "routing texts: an end token or the most tokens of a text do not end one");
+    require(ends(1034, 4096) == Ends{10, 1034} && ends(10, 4096) == Ends{10} && ends(0, 4096).empty(), "routing texts: the last token gives an empty text or ends none");
+    require(ends(1200, 500) == Ends{10, 500, 1000, 1200} && ends(20, 10) == Ends{10, 20}, "routing texts: a window's end does not end a text once");
+    infer::RouteProfile p;
+    p.experts = 3, p.picks = 1, p.tokens = 300, p.texts = 4, p.counts = {{0, 2, 298}}, p.seen = {{0, 1, 4}};
+    infer::RouteShape shape;
+    shape.layers = {1}, shape.experts = 3;
+    const auto with = infer::route_chances(p, shape, 2);
+    require(with.size() == 2 && with[0].empty() && with[1] == std::vector<double>{0.0, 0.25, 1.0}, "routing texts: a chance is not the share of the texts");
+    p.texts = 0, p.seen.clear();
+    const auto without = infer::route_chances(p, shape, 2)[1];
+    require(without[0] == 0.0 && std::abs(without[1] - (1 - std::exp(-1.0))) < 1e-12 && without[2] > without[1] && without[2] <= 1.0, "routing texts: a chance without texts is not that of the picks a token over a reply's rows");
+}
+
 int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
@@ -6481,6 +6511,7 @@ int main() {
         held_rows_take_priced_scratch();
         rows_lie_in_lent_slots();
         lent_rows_leave_slots();
+        routing_texts();
         held_rows_leave_host_buffers();
         held_rows_price_lookups();
         held_lookups_priced_as_allocated();

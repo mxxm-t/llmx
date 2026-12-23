@@ -548,6 +548,12 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         for (auto& [key, gp] : p.group_pos) group_positions(*en.seq, len, en.n, key.first, key.second, gp);
         const size_t extent = en.extent ? en.extent : en.n;
         p.runs[e] = backend::RowRun{r + en.n, extent, en.reply, en.prompt, en.want_logits && !en.every_logits && !en.reply};
+        if (tier_) {
+            // A request goes on until its caller ends it (Model::end_turn), also where it reads its history again.
+            backend::ExpertTier::Turn& turn = en.seq->turn_;
+            if (!turn.live()) tier_->start_turn(turn);
+            p.runs[e].turn = turn.row();
+        }
         // The head reads one row per entry as a generated token's, or every row of a scored text as its prompt's.
         if (en.want_logits && en.every_logits) {
             for (size_t b = 0; b < en.n; ++b) p.pick[w++] = (uint32_t)(r + b);
@@ -1651,7 +1657,7 @@ inline void Model::cut_parts(ExecContext& ctx, const Pass& p, size_t g, const st
             }
             if (r.end <= q.base || start >= end) continue;
             const size_t before = q.base > start ? q.base - start : 0;   // the entry's rows in the first part, where the cut falls in it
-            q.runs.push_back({std::min(r.end, end) - q.base, r.extent, r.reply, r.prompt ? r.prompt : r.end - start, r.ends && r.end <= end});
+            q.runs.push_back({std::min(r.end, end) - q.base, r.extent, r.reply, r.prompt ? r.prompt : r.end - start, r.ends && r.end <= end, r.turn});
             const size_t rows = std::min(r.end, end) - std::max(start, q.base);
             for (size_t m = 0; m < width_; ++m) {
                 const Device& d = *devices_[g + m];

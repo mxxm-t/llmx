@@ -46,21 +46,26 @@ So the plan is the three parts above, in the order their gains were measured or 
 
 ## The routing profile
 
-**What it is.** For each routed layer, how often each expert was picked over a calibration run, with the tokens counted and the picks a token.
+**What it is.** For each routed layer, how often each expert was picked over a calibration run and by how many of its texts, with the tokens and texts counted and the picks a token.
+A text ends at the model's end token, at a window's end or after 1024 tokens; the share of the texts that picked an expert is the chance that a new request does, which the host's tier starts from.
 Nothing else: no prompt text and no ids.
 
 **Who makes it.** `llmx route-profile <model> --file TEXT [--out PATH]` ([CLI](CLI.md)): it runs the text in windows through the batched passes a prompt takes with `ModelOptions::routes` set and adds the picks up.
 One owner, `inference/route_profile.hpp` ([route_profile](src/inference-route_profile.md)), holds the counting, the file's writer and its reader and the checks, so the command, the loader and the tests share them.
 A profile is made once per model file, on the CPU or on devices.
+`llmx route-profile` writes version 2, which also holds how many of the text's parts picked each expert; the start of every new request is weighed by them.
+A file of version 1, made by an older llmx, still loads: it fills the cards the same way, new requests start from its pick counts alone, and the load says in one line that a file made anew is better.
+Without a file nothing is asked of the user: the experts start unranked and the requests' own picks rank them.
+Few texts are enough: on DeepSeek-V4.1-Flash, one model and by replay alone, 16 texts of about 7000 tokens together bring most of what 1278 do ([route_profile](src/inference-route_profile.md)).
 
 **Where it is stored.** Outside the model file, beside it as `<model file>.routes`, or where `--out` and `--expert-profile PATH` say.
-The file is one line of JSON (`version`, `routers`, `layers`, `experts`, `picks`, `tokens`, `text`, the calibration text's SHA-256) followed by each routed layer's counts as little-endian u32, written whole through `format::OutputFile`.
+The file is one line of JSON (`version`, `routers`, `layers`, `experts`, `picks`, `tokens`, `texts`, `text`, the calibration text's SHA-256) followed by each routed layer's counts and then each one's texts by expert, as little-endian u32, written whole through `format::OutputFile`.
 
 **How it is verified at load.** A profile is used only when all of these hold, and the refusal names the one that failed:
-- its version is the reader's;
+- its version is the reader's, 2, or 1, which has no texts and gives each expert's chance from its picks a token, a poorer guess that the load names in one line;
 - its `routers` is the model's: the SHA-256 over the stored bytes of the tensors each routed layer keeps beside its expert stacks, its router among them, in layer order (`route_identity`), which ties the profile to the routing and not to a file name, so a file with other routers refuses and a renamed file is accepted;
 - its layers and experts a layer are the plan's;
-- each layer's counts sum to its tokens times the picks a token.
+- each layer's counts sum to its tokens times the picks a token, and no expert is in more texts than there are or than its picks allow.
 
 A profile named by `--expert-profile` that fails a check stops the load; the model's own `.routes` that fails one is passed over with a line and the model is placed without it.
 A profile never changes a result, only which experts are in device slots from the start; a poor one costs pulls.
@@ -109,8 +114,8 @@ Without a profile every expert counts the same, and the layers that go without a
 One stage with a routing profile is the exception and keeps the most picked experts of every layer: a layer short of experts costs little where no other device waits for it, and there the pulls decide (One stage with a profile keeps the spread, below).
 
 **Owner.** `expert_homes` (`model/place.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
-For each device it makes the whole layers and then ranks the other cached layers' experts by the profile's picks, a tie to the lower expert and then the earlier layer, so that equal counts spread evenly; every such layer gets its first, and the most picked take the rest of the device's slots.
-An expert's bytes are one size in a model, so the most picked a byte is the most picked.
+For each device it makes the whole layers and then ranks the other cached layers' experts by the share of the profile's texts that picked them and then by its picks, a tie to the lower expert and then the earlier layer, so that equal ones spread evenly; every such layer gets its first, and the first ranked take the rest of the device's slots.
+An expert's bytes are one size in a model, so the order is the same a byte.
 `Placement::homes` lists each layer's experts and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
 `warn_few_homes` (inference/load.hpp) prints a warning at the load where that share is under half, and `/v1/health` gives the share and the pulls since the start under `experts` ([SERVER](SERVER.md), Protocol).
 
@@ -137,10 +142,10 @@ the reserve is a twentieth of what the host had free as the model was made, at m
 Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::Copy`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
 On ROCm on Linux the device reads a pull of an expert the tier holds from its frame at the frame's host address, the frame registered once for every card and held until the device has read it, so nothing is copied into the ring for it; Vulkan, CUDA, a Windows ROCm module and `--kernels generic` copy it through the ring, and `--verbose` counts each pull by path on the `expert cache` line (docs/src/backends-expert_ring.md, `Copy`).
 Where the card's copy engine can take such a pull, it goes from its frame into the slot beside the card's work, and the device reads in place only what cannot (docs/src/backends-expert_ring.md, `Landing`).
-One need ranks every expert, the rows that picked it: a reply's row counts 1 and a prompt's rows together the root of their number, on a card or not, halving over 4096 tokens, and the routing profile's share of its layer's picks seeds each need ([expert_tier](src/backends-expert_tier.md), One need).
+One need ranks every expert, the picks of it the next step is expected to make: each running request's share of its own picks, and beside them the chance that the request after it picks the expert, which starts from the routing profile's texts and learns from each request that ends ([expert_tier](src/backends-expert_tier.md), One need).
 Where a device reads frames in place (ROCm on Linux), a wave copies the slot of an expert a pull takes off its card back into a registered frame of lower need by the ring to the host (`CopyRing`, by DMA where a copy engine serves it), before the pull overwrites it and with no host wait; elsewhere such an expert is let go and read from its file again (docs/src/backends-expert_tier.md, Copy back).
 On the real trace of DeepSeek-V4.1-Flash over four cards (cache replay, 4280 frames, least-recently-used slots) a prompt weight of 0 serves 50.1% of decode pulls and 26.2% of prompt pulls from the host, against 40.8% and 20.3% at 0.25 and 27.2% and 18.2% at 1 (issue 1661 has the table).
-Where nothing is copied back a card resident ranks by its need like any other, since it would be read from its file when it leaves its card.
+Where nothing is copied back a card resident's need counts only what comes after its card has let it go, since it is read from its frame no sooner.
 Where the tier's room holds every expert without a home, the load fills them all, and then the homes, the most picked first, while room is left: a prompt's steps push homes out of their slots, and a home the tier holds is copied from memory by the next pull where it would be read from the file. Where it does not, it fills the routing profile's most picked of them over every layer until the room ends, and without a profile none: `home_stacks` names their runs into the tier's frames beside the slots', so the loader's stream reads a stack once, in file order, an expert that goes to a slot and to a frame too, and a first request reads few of them from the file.
 Elsewhere it starts empty and fills as requests run; the `expert tier:` exit line gives the experts it holds, its memory and budget, those the load filled, the pulls it served, kept and read past it, the experts it let go and the frames it gave back, the frames pinned for devices to read in place and those refused, the steps of a device of another kind than the first to pin them and the steps whose registrar did not start, neither of which reads a frame in place, and the memory of its frames that lies in large pages (docs/src/backends-expert_tier.md).
 An `expert tier's room:` line after it gives what the kept rows of lookup tables read from their files take of the same memory, and the most they may.

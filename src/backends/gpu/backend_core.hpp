@@ -5211,12 +5211,12 @@ public:
         // An expert that loses its slot is copied back as a step's waves do.
         if (in_frames(c) && back_.ring) src.back = this;
         unsigned* state = (unsigned*)f32(c.state);
-        const unsigned* words = state + c.lend_at();
+        unsigned* words = state + c.lend_at();
         ring.close(c, d, [&](bool) {
             const uint64_t seq = ring.next();
             launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertKeep, 1, 1,
                            Args(state, r.xchg + ring.half_at(seq), words + 1, u32(d.slots.size()), words + d.own_at(c), u32(d.own(c).size()), words + d.need_at(), u32(ring.half()), (unsigned long long)seq,
-                                u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), c.tag, u32(ExpertSlots::layer_words(c.n_expert))), 1, 64);
+                                u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), c.tag, u32(ExpertSlots::layer_words(c.n_expert)), u32(c.n_expert)), 1, 64);
             ring.request(submit(), seq, src);
             return seq;
         }, [&](uint64_t seq) { ring_pull(ring, c, r, seq); });
@@ -5229,7 +5229,7 @@ public:
         unsigned* pool = (unsigned*)f32(c.state) - c.pool_from();
         const size_t lw = ExpertSlots::layer_words(c.n_expert);
         launch_writing({{pool, c.pool_from() + c.words()}}, kExpertLend, 1, 1,
-                       Args(pool, (const unsigned*)f32(c.state) + c.lend_at(), u32(c.n_expert), u32(lw), u32(c.pool_from() + c.owner_at()), d.stays() ? u32(d.need_at()) : 0u,
+                       Args(pool, (unsigned*)f32(c.state) + c.lend_at(), u32(c.n_expert), u32(lw), u32(c.pool_from() + c.owner_at()), d.stays() ? u32(d.need_at()) : 0u,
                             u32(c.pool_from() + c.age_at()), u32(c.pool_from() + c.picks_at()), c.tag));
     }
     // A frame locked for every device at the host's own address, so one base and a frame's number reach every frame (kernels/f32.gpu, ExpertStacks).
@@ -5315,10 +5315,22 @@ public:
     void copy_cut(const BehindPtr& b) override;
     BehindAt copy_at(const BehindPtr& b) override;
     bool copies_go_on() override;
+    // The host's copy of the kernels' ExpertAdds (kernels/f32.gpu), field for field.
+    struct ExpertAdds {
+        const unsigned* rows;
+        unsigned long long turns;
+        unsigned word, by_row;
+        unsigned* table;
+    };
+    static_assert(sizeof(ExpertAdds) == 32 && offsetof(ExpertAdds, turns) == 8 && offsetof(ExpertAdds, word) == 16 && offsetof(ExpertAdds, by_row) == 20 && offsetof(ExpertAdds, table) == 24);
+    // What a step of layer `c` adds, of rows of `k` entries, as its first kernel reads it.
+    ExpertAdds expert_adds(const ExpertSlots& c, const ExpertRing::Adds& a, size_t k) {
+        return {a.rows.empty() ? nullptr : (const unsigned*)pass_arg(a.rows.data(), a.bytes()), a.turns, a.word, ExpertRing::Adds::by_row(k), picks_table(c)};
+    }
     // Where a layer's steps store the picks they counted for the host (ExpertSlots::picks), as the device addresses it, or null.
     static unsigned* picks_table(const ExpertSlots& c) {
         if (!c.picks.buffer) return nullptr;
-        span(*c.picks.buffer, c.picks.offset * sizeof(uint32_t), c.n_expert * sizeof(uint32_t));
+        span(*c.picks.buffer, c.picks.offset * sizeof(uint32_t), ExpertSlots::turn_words(c.n_expert) * sizeof(uint32_t));
         return (unsigned*)as_gpu<Api>(*c.picks.buffer).device_ptr() + c.picks.offset;
     }
     bool partial_expert_caches() const override { return Api::partial_expert_caches; }
@@ -5343,7 +5355,8 @@ public:
         has_ring_.store(true, std::memory_order_relaxed);
         RingSlots slots = ring_slots(ring, c);
         ExpertStacks& st = slots.st;
-        ExpertRing::Source src = ExpertRing::source(c, rows, runs, m.k, m.held, m.pass);
+        const ExpertRing::Adds adds = ExpertRing::adds_of(rows, runs);
+        ExpertRing::Source src = ExpertRing::source(c, rows, adds, m.held, m.pass);
         const ExpertRing::Plan planned = ring.plan(entries, c, src);
         size_t waves_left = planned.all();
         // A held pass runs its layer more than once, so no step of it guesses.
@@ -5364,7 +5377,7 @@ public:
         unsigned* round_ids = (unsigned*)as_gpu<Api>(*expert_ids_).data();
         uint32_t* const xchg = slots.xchg;
         const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
-        launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl, src.stretches, u32(c.picks_at()), picks_table(c)));
+        launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl, u32(c.picks_at()), expert_adds(c, adds, m.k)));
         const auto wave = [&](bool land) {
             const uint64_t seq = ring.next();
             launch_writing({{state - c.pool_from(), c.pool_from() + c.words()}}, kExpertWave, 1, 1,
@@ -5491,7 +5504,7 @@ public:
     }
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.
-    const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width) {
+    const unsigned* look_slots(const Ruled& rule, const ExpertSlots& c, const unsigned* ids, size_t entries, size_t n_expert, const float* y, size_t width, size_t k, const ExpertRing::Adds& adds) {
         if (!look_hand_) look_hand_ = alloc(sizeof(uint64_t), Memory::host_coherent);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
         if (!look_y_ || look_y_->size() < width * sizeof(float)) look_y_ = alloc(width * sizeof(float), Memory::device);
@@ -5499,12 +5512,12 @@ public:
         unsigned* state = (unsigned*)f32(c.state);
         float* save = (float*)as_gpu<Api>(*look_y_).data();
         launch_writing(rule, {{out, entries}, {save, width}, {state, c.words()}}, kExpertLook, 1, 1,
-                       Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at(), (unsigned)c.picks_at(), ExpertTier::kPick, picks_table(c)));
+                       Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at(), (unsigned)c.picks_at(), expert_adds(c, adds, k)));
         return out;
     }
     // Whether the latest lookup found every pick in a slot, counted for the layer either way: the host reads the word from host memory once the device wrote it, with no call of the device.
     // A lookup that does not answer in kGridTimeoutMs fails the step.
-    bool look_hit(const MoeStep& m, size_t entries, bool one_row) {
+    bool look_hit(const MoeStep& m, size_t entries, size_t rows, const ExpertRing::Adds& adds) {
         raise_failed();
         flush();
         Api::before_host_poll(stream_);
@@ -5517,10 +5530,10 @@ public:
         if ((uint32_t)word > entries) throw std::runtime_error(Api::prefix + "an expert cache step whose lookup counts more entries than it has");
         const bool hit = !(uint32_t)word;
         // A step without a wave ends the guesses for it here, one that is given back by its first wave.
-        if (ExpertTier* t = hit ? m.slots->tier : nullptr) t->come(m.pass, m.slots->tier_layer);
+        if (ExpertTier* t = hit ? m.slots->tier : nullptr) t->come(m.pass, m.slots->tier_layer), ExpertRing::tell(*m.slots, adds, rows);
         if (ExpertSlots::RingCounts* r = m.slots->counts) {
             (hit ? r->look_steps : r->look_back).fetch_add(1, std::memory_order_relaxed);
-            if (hit && one_row) r->one_steps.fetch_add(1, std::memory_order_relaxed);
+            if (hit && rows == 1) r->one_steps.fetch_add(1, std::memory_order_relaxed);
         }
         return hit;
     }
@@ -5548,6 +5561,7 @@ public:
         const bool again = cached && m.again;
         if (again && !fused.id) return again_step(m, h, y, nin, rows, runs, dtype);
         const Ruled look = cached && !again ? lookup_step(m, fused, nin, rows, dtype) : Ruled{};
+        const ExpertRing::Adds adds = look.id ? ExpertRing::adds_of(rows, runs) : ExpertRing::Adds{};
         // Without the lookup one row whose picks fit the slots pulls what it misses and then takes the fused kernels too.
         const bool pulls = cached && !again && !look.id && fused.id && rows == 1 && m.held == HeldStep::none && ExpertRing::of(ring_, *this, *m.slots, Api::prefix).one_round(m.k, *m.slots);
         if (cached && !look.id && !pulls && !again) return cached_step(m, h, y, nin, rows, runs, dtype);
@@ -5664,7 +5678,7 @@ public:
             launch_step(route.id ? route : fused, bf16 ? kMoeStepRouteJ4BF16 : j4 ? kMoeStepRouteJ4 : step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
         }
         // A cache's products read each entry's slot, and the step is given back if an entry had none (look_slots).
-        const unsigned* pick = again ? seated(m, rows) : pulls ? pull_slots(m, nin, runs) : cached ? look_slots(took(look), *m.slots, ids, entries, ne, f32(y), rows * nin) : ids;
+        const unsigned* pick = again ? seated(m, rows) : pulls ? pull_slots(m, nin, runs) : cached ? look_slots(took(look), *m.slots, ids, entries, ne, f32(y), rows * nin, k, adds) : ids;
         // The guesses read the residual before the step writes it; a step that pulls recorded them behind its first wave.
         const bool told = cached && !pulls && !again && m.slots->foretells;
         if (told) foretell(ExpertRing::of(ring_, *this, *m.slots, Api::prefix), *m.slots, m.residual, m.pass, nin, rows, k);
@@ -5723,7 +5737,7 @@ public:
                                                            {f32(s.act), rows * ff}, {f32(y), rows * nin}};
         for (const auto& [p, n] : written)
             if (p) forget_written(p, n);
-        if (!cached || pulls || again || look_hit(m, entries, rows == 1)) return;
+        if (!cached || pulls || again || look_hit(m, entries, rows, adds)) return;
         // An entry without a slot: the step's output goes back to what it was, and the cache's step runs in its place, counted as a fallback (look_miss).
         fell_back(Fallback::look_miss, [] { return std::string(); });
         copy(*y.buffer, y.offset * sizeof(float), *look_y_, 0, rows * nin * sizeof(float));
@@ -7222,8 +7236,6 @@ private:
         unsigned n, pad;
     };
     static_assert(sizeof(ClipItem) == 48 && offsetof(ClipItem, threshold) == 40 && offsetof(ClipArgs, n) == 48 * kClipItems, "ClipArgs is the kernel's layout");
-    static_assert(sizeof(ExpertRing::Stretches) == 72 && offsetof(ExpertRing::Stretches, n) == 0 && offsetof(ExpertRing::Stretches, reply) == 4 && offsetof(ExpertRing::Stretches, end) == 8 && offsetof(ExpertRing::Stretches, pick) == 40 && ExpertRing::kStretches == 8,
-                  "kernels/f32.gpu's ExpertStretches and shaders/expert_mark.comp's push constants");
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
     static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << 62,
                   "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");

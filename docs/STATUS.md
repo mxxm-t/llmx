@@ -180,7 +180,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:**
   - The queue's depth, piece size and room beside a reply learned from the disk in place of constants measured on one pool (issue 2207).
   - A tensor group's members hold their own share of an expert and land it (`ExpertSlots::Stack::part` and `frame_at` have no other caller until then, PR 1648).
-  - Copies of the likely next expert ahead of a step free their place sooner, and experts are ranked by one need for prompt and reply (issue 2223).
+  - Copies of the likely next expert ahead of a step free their place sooner (issue 2223).
   - A log line for a device that can give nothing up (issue 2230); a `.routes` file found beside a model must not ask for every slot (issue 2241).
   - A server's pass that fills the lent slots to the last one with a held prompt and its replies has run on the small file alone (`held_beside`, on the CPU): 136 held rows and one reply took 233792 bytes where the plan counted 43072 until `lends_rows` asked for both, which lends for up to 132 rows there.
   - ROCm `frames_in_place` and `lands` are measured on gfx906 alone and on for every AMD card; nothing has run the pulls on an NVIDIA card.
@@ -194,6 +194,41 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
 - **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
 - **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`); the kernels still write the fault word `fault_[0]`, which nothing reads.
+
+### Experts ranked by what the running requests pick (2026-12-22, issue 2223, PR 2287)
+
+- **Goal:** the experts on the cards and in host memory are those the next steps need, so a mixture larger than both reads fewer from the disk, prompt and reply alike.
+- **Done:** each running request's picks count apart (`ExpertTier::Turn`), from its prompt to its end, on the host and in the cards' tables; an expert's need is each request's share of its picks plus the chance that the next request picks it, over the rows of replies that pass between two requests' ends, which starts from a routing profile's texts (version 2 of the file) and learns from each request that ends, one without a reply too ([expert_tier](src/backends-expert_tier.md), One need).
+  A profile of version 1 is still read, and the load says in one line that it lacks its texts.
+  A chat's next message in `chat` and `serve` starts from a quarter of the picks of the request it goes on from, ended or running (issue 2314), and a running request counts in the next request's chance as its end will leave it, so a reply leaves the frames of its chat's rare experts alone.
+- **Checked:** expert-tier and placement on the CPU, and `backend-rocm`'s step, expert-frames, twins and land on one MI50; every one of 24 faults planted in the ranking on the host, and those planted in the cards' tables on Vulkan and ROCm, fails a test.
+  The device test passes on one MI50 under Vulkan too.
+  Of the compiled `f32` kernels only `llmx_expert_mark`, `llmx_expert_look`, `llmx_expert_lend` and `llmx_expert_keep` differ from main's, and none spills or takes scratch (PR 2287 gives the instruction counts).
+  `placement` runs its short build with 6 unstated slots a layer in place of 5: with each request's row of picks in a layer's state the plan that holds half of the experts takes 207744 bytes in place of 179552, and the build 5 slots a layer short keeps 15 slots instead of 8, too many to cut a held pass's rows (measured).
+  On NVIDIA targets sm_70 to sm_120 the four keep no local memory and spill nothing, where `llmx_expert_mark` had a stack of 72 bytes.
+  `Model::reset` lets the ended request's picks go, so a repeat of `bench`, a window of `perplexity` or a new prompt on a used sequence starts as a new history (`arch-deepseek4`, which failed before it).
+  In the server a request that pauses and reads its history again stays the one request it was; before that repair three requests with one pause counted as four (`arch-deepseek4`, measured).
+  A request ends only by its caller and starts where its history runs none; no row says any more that one begins (`Model::begin`, `Model::reread`). The server's three callers of `Model::reread`, a failed restore and a disk proof that fails or restores its base, are covered by reading only (issue 2330).
+  That test fails with any one of its rules taken out: the picks of a running request, of a paused one, the same images, and an idle job that takes and keeps none; `chat-template` fails where a first message "hi" would name the chat of "hi there".
+- **By replay alone (calculated, DeepSeek-V4.1-Flash, 923 experts in host memory, four cards, no card has run it), a chat's second message, main -> this change with a profile of version 2:** 28 prose texts read their prompt from disk with 247 -> 165 experts and reply at 6.27 -> 6.78 tok/s, 68 chat texts 368 -> 271 and 4.24 -> 4.60, 39 code texts 449 -> 401 and 5.13 -> 5.28; a profile of version 1 is level with main.
+  One case is slower: on a fresh server, chat A, then chat B, then A again. That prompt reads 3025 -> 3192 experts (+5.5%, at worst +21%; one card +3.0%) and replies 10% faster.
+  Prompt and reply together, 31 chats on four cards at 9.5 ms a prompt read and 11.5 ms a reply read: a reply of 64 tokens 41.4 -> 41.9 s (worst chat +9.5%), of 128 tokens 54.1 -> 53.4 s (+4.6%), of 256 tokens 79.5 -> 76.5 s (+2.0%, 1.3 s, 3 of 31 chats slower). On one card at 11.5 ms a read 256 tokens take 259 -> 234 s and no chat is slower.
+- **With no file given it is level with main** (measured, DeepSeek-V4.1-Flash-1214 MXFP4 at int8, four MI50s over ROCm as a layer split, a 20 GiB container beside 16 GiB of ZFS cache, `llmx serve`, three new texts one after another, two rounds each, 24 December), main -> this ranking alone:
+
+  | text (prompt, reply tokens) | prompt tok/s | reply tok/s | first word s |
+  |---|---|---|---|
+  | code chat (311, 128) | 5.32 -> 5.27 | 4.43 -> 4.43 | 58.4 -> 59.0 |
+  | German prose (666, 64) | 12.20 -> 12.28 | 4.82 -> 4.98 | 54.6 -> 54.2 |
+  | long chat (3944, 64) | 24.75 -> 25.53 | 3.85 -> 3.69 | 159.3 -> 154.6 |
+  | all three, seconds | 272.3 -> 267.8 | 58.1 -> 58.4 | |
+
+  Up to 2048 rows a prompt is one step, which leaves the experts it picked most on the card in both, so both pull the same experts, 6196 and 5974 in the prompts and 2915 and 1139 in the replies.
+  The long chat's reply is a small real loss: its cards pull 1572 and 1570 experts on main and 1617 and 1637 here, while its prompt pulls 16898 and 16896 against 16293 and 16281.
+  Main's counts outlast a request, so a reply like the ones before it finds its experts still there; here a request that ended leaves only its part of the next one's chance.
+- **Left:** a chat with a long prompt after other texts, with no file given, against main on the cards, which decides whether this ranking is the default there; the speed on one card and a second mixture; a rule without a fitted number for a chat that comes back after another (issue 2323).
+- **Gotchas:** requests past the 63 with a row of picks of their own share row 0; a held prompt's picks count from its first row.
+  At a close the picks the host has not heard yet (issue 2324) add their request's share but not their part of the next request's chance, which needs a kernel change.
+  Without copy back, the mean of pulls has not seen the next reply's after a long reply that pulled nothing, so that one's experts get frames only after some ten rows of pulls.
 
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 

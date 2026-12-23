@@ -414,7 +414,7 @@ def check_profile_versions(directory, model, head, counts, seen, devices):
         assert run.returncode == 0, "profile versions: " + err
         says[0] = "how many texts picked each expert" in err
         ranked = [line for line in err.splitlines() if line.startswith("expert requests: ")]
-        assert os.environ.get("LLMX_LOAD_MODE") == "direct" or ranked == ["expert requests: 1 ranked the host's experts, 0 of them without a row of picks of their own"], "profile versions: a prompt in two passes and its reply are not one request (%s)" % ranked
+        assert os.environ.get("LLMX_LOAD_MODE") == "direct" or ranked == ["expert requests: 1 ranked the host's experts, 0 of them without a row of picks of their own and 0 from their conversation's last ones"], "profile versions: a prompt in two passes and its reply are not one request (%s)" % ranked
         return next(line for line in err.splitlines() if line.startswith("expert homes: "))
 
     first = share(dict(old, version=1), counts)

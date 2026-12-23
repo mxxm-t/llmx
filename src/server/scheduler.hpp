@@ -289,6 +289,7 @@ private:
     // What of the request only the cache reads and writes (Cache), kept apart from the scheduler's fields.
     struct CacheState {
         std::vector<ImageTail> tails;   // its images' last rows, its own encodes' and those of the history it forked
+        backend::ExpertTier::Turn turn;   // while it is paused, its place in the experts' ranking, which no loss of its history ends
         bool boundary_tail = false;     // its boundary (boundary_kept_) is kTailTokens before its prompt's end rather than at its last user message's start, so it takes only room that loses nothing
         infer::Sequence boundary_seq;   // a fork holding that boundary's checkpoint slot until its first token, when it goes to host memory (Cache::boundary_out)
         // The disk entry whose read it waits for before admission, which requests behind it that fit may pass (docs/design/DISK-TIER.md, Restore).

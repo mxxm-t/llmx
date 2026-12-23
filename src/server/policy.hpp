@@ -108,6 +108,8 @@ inline std::vector<RowClass> clip(const std::vector<RowClass>& rows, size_t n) {
 struct MessageSpans {
     std::vector<size_t> ends;
     std::vector<std::string> roles;
+    // How many of the prompt's rows the conversation's next request begins with (chat::lasting), a text's all; 0 where it asks nothing, as a system prompt sent ahead.
+    size_t lasting = std::numeric_limits<size_t>::max();
 };
 
 // A history the cache holds, as reuse_miss reads it: its tokens, how far below `n` its row classes agree with the request's, and on a model that keeps a state the furthest state it can be forked at, at or below `n`.

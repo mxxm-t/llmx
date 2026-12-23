@@ -4517,7 +4517,7 @@ int main(int argc, char** argv) {
             return names;
         };
         {
-            close.slots = {1}, close.lists = {{0, {0}}}, close.need.assign(ne, 0), close.serial = tier.serial(0);
+            close.slots = {1}, close.lists = {{0, {0}}}, close.need.words.assign(ne, 0), close.serial = tier.serial(0);
             size_t from = fake.issued.size();
             fake.refuse_lend = true;
             bool threw = false;

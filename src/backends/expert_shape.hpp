@@ -4,8 +4,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 #include "core/host_memory.hpp"
 namespace backend {
+
+// The requests whose picks of a layer's experts are counted apart, each in a row of its own behind row 0, which those past them share (ExpertSlots::picks_at, ExpertTier::Turn).
+constexpr uint32_t kExpertTurns = 63;
+// The need of a layer's experts as the device finds it at a close (ExpertTier::needs): expert e's is words[e] plus, for each row of `open`, `weight` for every one it counts at e, modulo 2^32.
+struct ExpertNeed {
+    struct Open {
+        uint32_t turn, weight;
+    };
+    std::vector<uint32_t> words;
+    std::vector<Open> open;  // the requests with rows recorded and not yet heard
+    static constexpr size_t most(size_t n_expert) { return n_expert + 1 + 2 * (1 + kExpertTurns); }
+    bool empty() const { return words.empty(); }
+};
 
 // One device's share of an expert: up to three stacks, in order the gate, the up and the down matrix.
 // A stack's entry takes stride[i] bytes in a slot and in the ring, and starts at byte at[i] of the expert's host frame, which starts on a page.

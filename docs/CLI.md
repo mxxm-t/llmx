@@ -589,12 +589,12 @@ Other flags: `--file`, `--ctx-size`, `--per-token`, `--chunks`.
 llmx route-profile <model.gguf> --file <path> [--out PATH] [--ctx-size N] [options]
 ```
 
-Counts how often each expert of each routed layer is picked over a text and writes the counts as the model's routing profile, `<model>.routes` beside it or the file `--out` names.
+Counts how often each expert of each routed layer is picked over a text, and by how many of the texts in it, and writes the counts as the model's routing profile, `<model>.routes` beside it or the file `--out` names.
 The text is read in windows of `--ctx-size` tokens (default 4096, at most the model's context), each from an empty history, through the batched passes a prompt takes, on the devices the shared execution options name.
-The file holds one line of JSON (the version, the SHA-256 of the model's router tensors, the routed layers, the experts a layer, the picks a token, the tokens counted and the text's SHA-256) and then each routed layer's counts as little-endian u32; it holds no text and no token ids.
+A text ends at the model's end token, at a window's end or after 1024 tokens, so a file of many short texts, each closed by that token, tells best which experts a new request picks.
+The file holds one line of JSON (the version, the SHA-256 of the model's router tensors, the routed layers, the experts a layer, the picks a token, the tokens and texts counted and the text's SHA-256) and then each routed layer's counts and its texts by expert as little-endian u32; it holds no text and no token ids.
 An output that is one of the model's files, the text's file or the `--route-head` file, by whatever path or link, is refused before the text is read through the model.
-`--verbose` shows the worker count and a split's plan.
-A load reads it for Expert homes, below, and [MOE-OFFLOAD](MOE-OFFLOAD.md) describes the format and its checks.
+`--verbose` shows the worker count and a split's plan; a load reads the profile for Expert homes, below, and [MOE-OFFLOAD](MOE-OFFLOAD.md) describes the format and its checks.
 
 Flags ([Option reference](#option-reference)): `--verbose`.
 Model execution and placement flags: `--device`, `--dtype`, `--yarn`, `--yarn-original-ctx`, `--layer-shares`, `--tensor-width`, `--threads`, `--threads-batch`, `--ubatch`, `--kv-tokens`, `--cache-type-k`, `--cache-type-v`.

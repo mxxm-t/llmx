@@ -100,9 +100,9 @@ inline void rename(gguf::GGUFModel& m, const std::string& name, const std::strin
         if (t.name == name) t.name = to;
 }
 
-// The tiny model as a qwen35moe file: every key under the qwen35moe prefix, no dense width, and each layer's dense block replaced by X = 4 experts of FE, K = 2 a token, and a shared expert of FS with its gate.
+// The tiny model as a qwen35moe file: every key under the qwen35moe prefix, no dense width, and each layer's dense block replaced by X = 4 experts of `fe`, K = 2 a token, and a shared expert of FS with its gate.
 constexpr uint64_t X = 4, K = 2, FE = 5, FS = 7;
-inline gguf::GGUFModel routed(gguf::GGUFModel m) {
+inline gguf::GGUFModel routed(gguf::GGUFModel m, uint64_t fe = FE) {
     for (auto& kv : m.kv) {
         if (kv.first.rfind("qwen35.", 0) == 0) kv.first = "qwen35moe." + kv.first.substr(7);
         if (kv.first == "general.architecture") kv.second.s = "qwen35moe";
@@ -110,7 +110,7 @@ inline gguf::GGUFModel routed(gguf::GGUFModel m) {
     for (size_t i = 0; i < m.kv.size(); ++i)
         if (m.kv[i].first == "qwen35moe.feed_forward_length") m.kv.erase(m.kv.begin() + (long)i);
     for (const auto& kv : std::vector<std::pair<std::string, uint64_t>>{
-             {"expert_count", X}, {"expert_used_count", K}, {"expert_feed_forward_length", FE}, {"expert_shared_feed_forward_length", FS}}) {
+             {"expert_count", X}, {"expert_used_count", K}, {"expert_feed_forward_length", fe}, {"expert_shared_feed_forward_length", FS}}) {
         gguf::MetaValue v;
         v.vtype = gguf::V_UINT32;
         v.u = kv.second;
@@ -135,9 +135,9 @@ inline gguf::GGUFModel routed(gguf::GGUFModel m) {
         const std::string pre = "blk." + std::to_string(l) + ".";
         for (const char* dense : {"ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"}) rename(m, pre + dense, "unused." + pre + dense);
         add(pre + "ffn_gate_inp.weight", {E, X}, 4.0f);
-        add(pre + "ffn_gate_exps.weight", {E, FE, X}, 1.0f);
-        add(pre + "ffn_up_exps.weight", {E, FE, X}, 1.0f);
-        add(pre + "ffn_down_exps.weight", {FE, E, X}, 1.0f);
+        add(pre + "ffn_gate_exps.weight", {E, fe, X}, 1.0f);
+        add(pre + "ffn_up_exps.weight", {E, fe, X}, 1.0f);
+        add(pre + "ffn_down_exps.weight", {fe, E, X}, 1.0f);
         add(pre + "ffn_gate_inp_shexp.weight", {E}, 2.0f);
         add(pre + "ffn_gate_shexp.weight", {E, FS}, 1.0f);
         add(pre + "ffn_up_shexp.weight", {E, FS}, 1.0f);

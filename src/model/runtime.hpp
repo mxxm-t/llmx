@@ -132,10 +132,10 @@ struct Placement {
     // By layer, the share of the layer's own profile picks its homes hold; empty without a profile.
     std::vector<double> home_cover;
     std::string homes_file;   // that profile's file
-    // Where those layers' other experts are read from their file: the host's tier keeps what it reads (plans_expert_tier), starting from each expert's share of its layer's profile picks, by layer.
+    // Where those layers' other experts are read from their file: the host's tier keeps what it reads (plans_expert_tier), starting from `expert_seen`, by layer each expert's chance that a request picks it (PlacementRequest).
     // It leaves host_budget, a server's for evicted prefixes and the lookup tables' hot rows (--host-cache-bytes), beside its own reserve (tier_reserve_for) and holds at most tier_limit bytes (--expert-host).
     bool expert_tier = false;
-    std::vector<std::vector<double>> expert_share;
+    std::vector<std::vector<double>> expert_seen;
     size_t host_budget = 0, tier_limit = SIZE_MAX;
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
@@ -262,6 +262,7 @@ private:
         std::vector<backend::BufferPtr> on;
     };
     std::vector<Media> media_;
+    backend::ExpertTier::Turn turn_;       // whose request's picks its rows add to under a host tier, from its first pass to its end (Model::end_turn)
 };
 
 class Model;
@@ -1281,12 +1282,13 @@ public:
         for (size_t l = 0; l < caches_.size(); ++l) {
             ExpertCache& c = caches_[l];
             if (!tiered(c)) continue;
-            c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.usable(), c.slots.shape(), homes_of(l), l < place_.expert_share.size() ? place_.expert_share[l] : std::vector<double>{}, c.pool, c.slots.dealt);
+            c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.usable(), c.slots.shape(), homes_of(l), l < place_.expert_seen.size() ? place_.expert_seen[l] : std::vector<double>{}, c.pool, c.slots.dealt, plan_.widths.routed);
             c.slots.tier = tier_.get();
             backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
-            const backend::BufferPtr picks = b.alloc(c.slots.n_expert * sizeof(uint32_t), backend::Memory::host_coherent);
+            const size_t words = backend::ExpertSlots::turn_words(c.slots.n_expert);
+            const backend::BufferPtr picks = b.alloc(words * sizeof(uint32_t), backend::Memory::host_coherent);
             uint32_t* const heard = (uint32_t*)const_cast<void*>(picks->host_ptr());
-            std::fill(heard, heard + c.slots.n_expert, 0u);
+            std::fill(heard, heard + words, 0u);
             c.keep.push_back(picks);
             c.slots.picks = {picks.get(), 0};
             tier_->heard_from(c.slots.tier_layer, heard);
@@ -1520,7 +1522,7 @@ public:
             // Guesses copied ahead over all layers, in the order the line gives them.
             uint64_t ahead[8] = {};
             size_t slots = 0, whole = 0;
-            uint64_t cut = 0, queued = 0, sent = 0;
+            uint64_t queued = 0, sent = 0;
             uint64_t ends[4]{};  // the first one-row steps' pulls and those the tier served, then the last ones' (RingCounts::add_ends)
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
@@ -1546,7 +1548,7 @@ public:
                     s.look += r.look_steps.load(), s.back += r.look_back.load();
                     size_t i = 0;
                     for (const auto* n : {&r.ahead, &r.ahead_whole, &r.ahead_part, &r.ahead_wrong, &r.ahead_refused, &r.ahead_used, &r.ahead_unused, &r.ahead_late}) ahead[i++] += n->load();
-                    cut += r.reply_cut.load(), queued += r.land_queued.load(), sent += r.land_ahead.load();
+                    queued += r.land_queued.load(), sent += r.land_ahead.load();
                     ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
                     for (size_t i = 0; i < r.kEnds; ++i)
                         if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
@@ -1568,7 +1570,6 @@ public:
             }
             if (queued) core::note("expert cache: %.1f MiB queued to slots while the wave before still read, %.1f MiB of it sent before the card waited", double(queued) / 1048576.0, double(sent) / 1048576.0);
             if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
-            if (cut) core::note("expert cache: %llu layer steps had rows of replies and prompts in more than %zu stretches, so the last of them counted as a prompt's", (unsigned long long)cut, backend::ExpertRing::kStretches);
             if (tier_) {
                 const backend::ExpertTier::Counts t = tier_counts();
                 const double tokens = double(std::max<uint64_t>(1, all.steps));
@@ -1578,6 +1579,7 @@ public:
                            (unsigned long long)t.lost, (unsigned long long)t.back_syncs, (unsigned long long)t.stranded, (unsigned long long)t.dropped, (unsigned long long)t.pinned, (unsigned long long)t.refused, (unsigned long long)t.other_kind, (unsigned long long)t.unstarted, t.registering_ms, t.giving_back_ms, double(tier_->large_page_bytes().value_or(0)) / double(size_t(1) << 30));
                 core::note("expert tier's room: %.2f GiB left to the host, whose other uses take and return %.0f MiB of it; the lookup rows kept take %.2f GiB, at most %.2f", double(t.reserve) / double(size_t(1) << 30),
                            double(t.swing) / 1048576.0, double(over_lookup_tables([](const WeightRows& r) { return r.store_taken(); })) / double(size_t(1) << 30), double(lookup_store_bytes()) / double(size_t(1) << 30));
+                if (t.turns) core::note("expert requests: %llu ranked the host's experts, %llu of them without a row of picks of their own and %llu from their conversation's last ones", (unsigned long long)t.turns, (unsigned long long)t.turns_shared, (unsigned long long)t.turns_on);
                 if (const std::optional<Experts> e = experts()) {
                     const format::ReadQueue::Counts read = reads_->counts();
                     core::note("expert links: disk busy %.1f ms in %llu reads, at most %zu at once, %.2f on average; %.1f MiB read around the file cache, %.1f MiB of it copied", double(e->disk_ns) * 1e-6, (unsigned long long)e->disk_reads, (size_t)e->disk_peak, e->disk_ns ? double(e->disk_sum_ns) / double(e->disk_ns) : 0.0,
@@ -1926,8 +1928,18 @@ public:
 
     // Defined in model/history.hpp, the owner of a sequence's history (docs/SPECULATIVE.md, section 1).
     void reset(Sequence& s);
+    // The same for a request that goes on and reads its history again: it keeps its place in the ranking of the host's experts.
+    void reread(Sequence& s);
     // The history is kept and runs no pass for now, so nothing the host's tier forecast for its next token is waited for.
     static void rest(Sequence& s) { s.follow_.reset(); }
+    // The request `s` runs has ended, its history kept: its picks stop ranking the host's experts as a live request's (ExpertTier::Turn).
+    void end_turn(Sequence& s) { s.turn_.end(); }
+    // The request's place in the ranking apart from its history, for a caller whose request outlives the sequence it runs on or goes on with another's conversation: taken out of `s`, and given to a sequence before its pass.
+    static backend::ExpertTier::Turn take_turn(Sequence& s) { return std::move(s.turn_); }
+    static backend::ExpertTier::Turn past_turn(const Sequence& s) { return s.turn_.past(); }
+    static void give_turn(Sequence& s, backend::ExpertTier::Turn turn) { s.turn_ = std::move(turn); }
+    // Whether requests have picks of their own, which a conversation's next request can start from.
+    bool keeps_turns() const { return tier_ != nullptr; }
     size_t retract(Sequence& s, size_t length);
     // One device's part of a history's work outside a pass, run by the caller on the thread that records that stage's passes; it throws as the work did, the history settling either way.
     // `restore`, where given, is the history a part copies into: its failure is reported with it, so its caller finds every holder of that history (Sequence::restoring).
@@ -1952,7 +1964,7 @@ public:
                 const size_t own = c.slots.owner_at();
                 std::vector<uint32_t> owner(c.slots.slots);
                 b.read(*c.slots.state.buffer, (c.slots.state.offset + own) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
-                const backend::ExpertRing::Source source = backend::ExpertRing::source(c.slots, 0, {}, 0);
+                const backend::ExpertRing::Source source = backend::ExpertRing::layer(c.slots);
                 std::vector<uint8_t> bytes;
                 for (size_t h = 0; h < c.slots.usable(); ++h) {
                     const size_t s = c.slots.home(h);
@@ -2226,6 +2238,7 @@ public:
         if (ids.empty()) throw std::runtime_error("inference: empty prompt");
         // The prompt is one transaction across its microbatches: a failure in any of them restores the history from before the call.
         const size_t start = s.length();
+        end_turn(s);   // a prompt is a request of its own
         auto work = [&] {
             for (MediaRun run : media) {
                 run.first += start;

@@ -10453,10 +10453,34 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_row_oc
 // The device expert cache (backend.hpp ExpertSlots, ExpertRing), the Vulkan backend's expert_mark, expert_wave, expert_pull and expert_round in the same layout and order (docs/src/backends-gpu.md).
 // An expert's flag word sums what the step's entries that picked it add to its count of picks, from bit kExpertAdds up.
 constexpr unsigned kExpertPicked = 1u, kExpertDone = 2u, kExpertPulled = 4u, kExpertReply = 8u, kExpertAdds = 4u;
-// A step's entries in `n` stretches: stretch i ends before end[i], continues replies where bit i of `reply` is set, and each of its entries adds pick[i] (ExpertRing::Stretches).
-struct ExpertStretches {
-    unsigned n, reply, end[8], pick[8];
+// What the rows of a step add to the counts of the experts they pick (ExpertRing::Adds): `word` where all add alike, else a word a row of entries (expert_word).
+// Each word is the count, whether the row continues a reply, and its request's row of picks.
+struct ExpertAdds {
+    const unsigned* rows;
+    unsigned long long turns;  // bit r: a row of request r is among them
+    unsigned word, by_row;  // ExpertRing::Adds::by_row of a row's entries
+    unsigned* table;  // the host's copy of the state's picks, or null
 };
+// What the row of entry j adds, where the rows differ.
+__device__ __forceinline__ unsigned expert_word(const ExpertAdds& a, unsigned j) { return a.rows[__umulhi(2 * j, a.by_row)]; }
+__device__ __forceinline__ unsigned expert_add(unsigned word) { return word & 0x7fffu; }
+__device__ __forceinline__ bool expert_replies(unsigned word) { return word & 0x8000u; }
+// The request's own count of expert e, from the state's picks.
+__device__ __forceinline__ unsigned expert_turn(unsigned word, unsigned n_expert, unsigned e) { return (word >> 16) * n_expert + e; }
+// Adds to every expert's word at `need` what a close's open requests count of it (ExpertNeed), by the `lanes` lanes of a block, and leaves no request open, so the close's first kernel sums once for all of them.
+__device__ __forceinline__ void expert_needs(unsigned* need, const unsigned* picks, unsigned n_expert, unsigned lanes) {
+    unsigned* const open = need + n_expert + 1;
+    const unsigned n = open[-1];
+    if (n == 0) return;
+    for (unsigned e = threadIdx.x; e < n_expert; e += lanes) {
+        unsigned all = need[e];
+        for (unsigned i = 0; i < n; ++i) all += open[2 * i + 1] * picks[open[2 * i] * n_expert + e];
+        need[e] = all;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) open[-1] = 0;
+    __syncthreads();
+}
 // The slots a wave lane keeps keys for in registers: a view of at most 64 times this is scanned once a wave, not once a take.
 constexpr unsigned kWaveHeld = 4;
 // The map word of the expert an owner word names, in its own layer's state, from the state of the pool's layer `tag` (ExpertSlots::layer_words).
@@ -10476,36 +10500,48 @@ __device__ __forceinline__ unsigned long long expert_wave_key(const unsigned* st
 }
 
 // A step's first kernel, one block: clear the flags, advance the clock, mark each picked expert, and count and refresh the picked experts already in slots.
-// Each entry adds its stretch's pick to its expert's count at `picks`, and one lane an expert picked stores the new count to the host's `table`, where given (ExpertSlots::picks).
-extern "C" __global__ void llmx_expert_mark(const unsigned* ids, unsigned* state, unsigned n_expert, unsigned entries, unsigned age, unsigned counts, unsigned flags, ExpertStretches st,
-                                            unsigned picks, unsigned* table) {
+// Each entry adds what its row does to its request's count of its expert at `picks`, whose new count goes to the host's table, where given (ExpertSlots::picks).
+extern "C" __global__ void llmx_expert_mark(const unsigned* ids, unsigned* state, unsigned n_expert, unsigned entries, unsigned age, unsigned counts, unsigned flags, unsigned picks, ExpertAdds a LLMX_SEEN) {
     __shared__ unsigned clock_s;
     const unsigned t = threadIdx.x;
     for (unsigned e = t; e < n_expert; e += kThreads) state[flags + e] = 0;
     if (t == 0) clock_s = state[0] = state[0] + 1;
     __syncthreads();
-    // One stretch, as most steps are, marks each expert once it is summed; more OR in the reply mark of their entries.
-    const bool one = st.n == 1;
+    // Rows that add alike, as most steps' do, are marked and counted by expert once they are summed.
+    const bool one = !a.rows;
     for (unsigned j = t; j < entries; j += kThreads) {
-        if (ids[j] >= n_expert) continue;
-        unsigned i = 0;
-        while (i + 1 < st.n && j >= st.end[i]) ++i;
-        atomicAdd(state + flags + ids[j], st.pick[i] << kExpertAdds);
-        if (!one && (st.reply >> i & 1)) atomicOr(state + flags + ids[j], kExpertReply);
+        const unsigned e = ids[j];
+        if (e >= n_expert) continue;
+        if (one) {
+            atomicAdd(state + flags + e, expert_add(a.word) << kExpertAdds);
+            continue;
+        }
+        const unsigned w = expert_word(a, j);
+        atomicAdd(state + flags + e, expert_add(w) << kExpertAdds);
+        atomicAdd(state + picks + expert_turn(w, n_expert, e), expert_add(w));
+        if (expert_replies(w)) atomicOr(state + flags + e, kExpertReply);
     }
     __syncthreads();
-    const unsigned mark = one && st.reply ? kExpertPicked | kExpertReply : kExpertPicked;
+    const unsigned mark = one && expert_replies(a.word) ? kExpertPicked | kExpertReply : kExpertPicked;
     unsigned hits = 0;
     for (unsigned e = t; e < n_expert; e += kThreads) {
         const unsigned f = state[flags + e];
         if (!f) continue;
-        state[flags + e] = f | mark, state[picks + e] += f >> kExpertAdds;
-        if (table) atomic_store_relaxed_system(table + e, state[picks + e]);
+        state[flags + e] = f | mark;
+        if (one) {
+            const unsigned at = expert_turn(a.word, n_expert, e), now = state[picks + at] += f >> kExpertAdds;
+            if (a.table) atomic_store_relaxed_system(a.table + at, now);
+        }
         if (state[1 + e]) {
             state[age + state[1 + e] - 1] = clock_s;
             ++hits;
         }
     }
+    // Rows of several requests store each one's counts of the experts the step picked, at most n_expert a request however many rows it has.
+    if (!one && a.table)
+        for (unsigned long long left = a.turns; left; left &= left - 1)
+            for (unsigned e = t, from = (__ffsll(left) - 1) * n_expert; e < n_expert; e += kThreads)
+                if (state[flags + e]) atomic_store_relaxed_system(a.table + from + e, state[picks + from + e]);
     if (hits) atomicAdd(state + counts, hits);
 }
 
@@ -10627,13 +10663,14 @@ extern "C" __global__ void __launch_bounds__(64) llmx_expert_wave(unsigned* stat
 }
 
 // A closing layer's wave, one block of 64: up to `ring` experts in its `lent` slots, the most needed first, then the lowest id, each take the layer's `own` slot that is empty or least needed, while it is needed less.
-// An expert's need is its word at `need` plus its count of picks, modulo 2^32 (ExpertTier::needs); each pull's entry word names the slot the expert leaves, which goes empty (ExpertLend::need).
-extern "C" __global__ void __launch_bounds__(64) llmx_expert_keep(unsigned* state, unsigned* xchg, const unsigned* lent, unsigned nlent, const unsigned* own, unsigned nown, const unsigned* need, unsigned ring,
-                                                                  unsigned long long seq, unsigned owner, unsigned age, unsigned counts, unsigned picks, unsigned tag, unsigned layer_words) {
+// An expert's need is its word at `need` once expert_needs has summed them; each pull's entry word names the slot the expert leaves, which goes empty (ExpertLend::need).
+extern "C" __global__ void __launch_bounds__(64) llmx_expert_keep(unsigned* state, unsigned* xchg, const unsigned* lent, unsigned nlent, const unsigned* own, unsigned nown, unsigned* need, unsigned ring,
+                                                                  unsigned long long seq, unsigned owner, unsigned age, unsigned counts, unsigned picks, unsigned tag, unsigned layer_words, unsigned n_expert) {
     __shared__ unsigned long long best_key[64];
     __shared__ unsigned best_slot[64];
     const unsigned t = threadIdx.x;
-    const auto needed = [&](unsigned o) { return need[(o & 0xffffu) - 1] + state[picks + (o & 0xffffu) - 1]; };
+    const auto needed = [&](unsigned o) { return need[(o & 0xffffu) - 1]; };
+    expert_needs(need, state + picks, n_expert, 64);
     unsigned taken = 0;
     for (; taken < ring; ++taken) {
         unsigned long long k = ~0ull;
@@ -10728,7 +10765,7 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
 // A step's lookup in place of its waves, one block: each entry's slot, or none, for the products, and the step's output copied aside for a step that is given back.
 // One store gives the host the step's number above the count of entries without a slot; a step with none moves the clock, ages, hits and picks as the cache's step does (llmx_expert_mark).
 extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, unsigned* state, unsigned long long* hand, const float* y, float* save, unsigned entries, unsigned n_expert, unsigned width,
-                                            unsigned seq, unsigned age, unsigned counts, unsigned picks, unsigned pick, unsigned* table) {
+                                            unsigned seq, unsigned age, unsigned counts, unsigned picks, ExpertAdds a LLMX_SEEN) {
     __shared__ unsigned miss_s, clock_s;
     const unsigned t = threadIdx.x;
     if (t == 0) miss_s = 0;
@@ -10746,14 +10783,18 @@ extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, 
     if (miss_s) return;
     if (t == 0) clock_s = state[0] = state[0] + 1;
     for (unsigned j = t; j < entries; j += kThreads)
-        if (out[j] != kNoExpert) atomicAdd(state + picks + ids[j], pick);
+        if (out[j] != kNoExpert) {
+            const unsigned w = a.rows ? expert_word(a, j) : a.word;
+            atomicAdd(state + picks + expert_turn(w, n_expert, ids[j]), expert_add(w));
+        }
     __syncthreads();
-    // The first entry of an expert to take the clock counts the hit and stores the expert's picks for the host.
+    // Each entry stores its request's picks of its expert for the host, and the first of an expert to take the clock counts the hit.
     unsigned hits = 0;
     for (unsigned j = t; j < entries; j += kThreads)
-        if (out[j] != kNoExpert && atomicExch(state + age + out[j], clock_s) != clock_s) {
-            if (table) atomic_store_relaxed_system(table + ids[j], state[picks + ids[j]]);
-            ++hits;
+        if (out[j] != kNoExpert) {
+            const unsigned at = expert_turn(a.rows ? expert_word(a, j) : a.word, n_expert, ids[j]);
+            if (a.table) atomic_store_relaxed_system(a.table + at, state[picks + at]);
+            hits += atomicExch(state + age + out[j], clock_s) != clock_s;
         }
     if (hits) atomicAdd(state + counts, hits);
 }
@@ -10823,13 +10864,14 @@ extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out,
 
 // A lend, one block over pool words from the first layer's state (backend.hpp ExpertLend::words): each slot goes empty, its owner's map entry cleared where it names the slot, and each list takes its layer's place.
 // The slots' owners are distinct layers' experts and the lists other words, so no thread's write meets another's.
-extern "C" __global__ void llmx_expert_lend(unsigned* pool, const unsigned* lend, unsigned n_expert, unsigned layer_words, unsigned owner, unsigned need, unsigned age, unsigned picks, unsigned tag) {
+extern "C" __global__ void llmx_expert_lend(unsigned* pool, unsigned* lend, unsigned n_expert, unsigned layer_words, unsigned owner, unsigned need, unsigned age, unsigned picks, unsigned tag) {
     const unsigned t = threadIdx.x, n = lend[0];
+    if (need) expert_needs(lend + need, pool + picks, n_expert, kThreads);
     for (unsigned i = t; i < n; i += kThreads) {
         const unsigned u = lend[1 + i], o = pool[owner + u];
         // At `need` lie a close's words of need (ExpertLend::stays): the slots keep the experts of layer `tag`, whose ages become their ranks by need, the least needed 0, below any age a step gives.
         if (need) {
-            const auto needed = [&](unsigned v) { return lend[need + (v & 0xffffu) - 1] + pool[picks + (v & 0xffffu) - 1]; };
+            const auto needed = [&](unsigned v) { return lend[need + (v & 0xffffu) - 1]; };
             if (o == 0 || o >> 16 != tag) continue;
             const unsigned a = needed(o);
             unsigned rank = 0;

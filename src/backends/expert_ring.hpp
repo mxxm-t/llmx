@@ -38,11 +38,52 @@ public:
     static constexpr uint64_t kSeqLimit = uint64_t(1) << 31;
     static constexpr size_t kAlign = 16;  // words a header or half is rounded up to
     static constexpr size_t kChunk = 65536;  // bytes of a stack's entry one pull workgroup copies
-    static constexpr size_t kStretches = 8;  // stretches of a step's entries the mark takes; a step of more counts its last ones as one of a prompt and is counted (RingCounts::reply_cut)
-    // A cached step's entries as llmx_expert_mark reads them, `n` stretches in order: stretch i ends before entry end[i], continues replies where bit i of `reply` is set, and each of its entries adds pick[i] to its expert's count.
-    struct Stretches {
-        uint32_t n = 0, reply = 0, end[kStretches] = {}, pick[kStretches] = {};
+    // What a cached step's rows add to the counts of the experts they pick, as llmx_expert_mark and llmx_expert_look read it: a word holds what a row adds, kReplyBit where it continues a reply, and its request's row of picks from bit kTurnAt.
+    struct Adds {
+        static constexpr uint32_t kReplyBit = 1u << 15, kTurnAt = 16;
+        static_assert(ExpertTier::kPick < kReplyBit && kExpertTurns < 64);
+        uint32_t word = 0;            // every row's, where `rows` is empty
+        std::vector<uint32_t> rows;   // a word a row, where they differ
+        uint64_t turns = 0;           // bit r: a row of request r is among them
+        uint64_t all = 0;             // what the rows add together
+        bool reply = false, ends = false;  // whether a row continues a reply, and whether one is its prompt's last
+        size_t bytes() const { return rows.size() * sizeof(uint32_t); }
+        // What gives a kernel entry j's row of `k` entries without a division, the high word of 2 j times it: exact while j k is below 2^31.
+        static constexpr uint32_t by_row(size_t k) { return uint32_t((uint64_t(1) << 31) / k + 1); }
     };
+    static Adds adds_of(size_t rows, RowRuns runs) {
+        Adds a;
+        const RowRun whole{rows, rows};
+        const size_t n = runs.n ? runs.n : 1;
+        bool first = true;
+        for (size_t i = 0, from = 0; i < n; ++i) {
+            const RowRun& r = runs.n ? runs.runs[i] : whole;
+            const size_t own = r.end - from;
+            if (!own) continue;
+            if (r.turn > kExpertTurns) throw std::logic_error("expert ring: rows of a request past those counted");
+            const uint32_t pick = r.reply ? ExpertTier::kPick : ExpertTier::prompt_pick(r.prompt ? r.prompt : own), word = pick | (r.reply ? Adds::kReplyBit : 0) | r.turn << Adds::kTurnAt;
+            if (first) a.word = word, first = false;
+            if (word != a.word && a.rows.empty()) a.rows.assign(from, a.word), a.rows.reserve(rows);
+            if (word != a.word || !a.rows.empty()) a.rows.resize(r.end, word);
+            a.turns |= uint64_t(1) << r.turn, a.all += uint64_t(own) * pick;
+            a.reply = a.reply || r.reply, a.ends = a.ends || r.ends;
+            from = r.end;
+        }
+        return a;
+    }
+    // The tier of layer `c` hears what a recorded step will add, which moves its clock, and what of it is each request's, before the device has counted it.
+    static void tell(const ExpertSlots& c, const Adds& a, size_t rows) {
+        if (!c.tier) return;
+        c.tier->tick(a.all);
+        ExpertTier::Rows of[1 + kExpertTurns];
+        const auto count = [&](uint32_t w, size_t n) {
+            ExpertTier::Rows& r = of[w >> Adds::kTurnAt];
+            r.adds += n * (w & (Adds::kReplyBit - 1)), r.replies += w & Adds::kReplyBit ? n : 0;
+        };
+        if (a.rows.empty()) count(a.word, rows);
+        for (const uint32_t w : a.rows) count(w, 1);
+        c.tier->tell(c.tier_layer, a.turns, of);
+    }
     static constexpr uint32_t kInFrame = 0x80000000u;  // a pull's entry word naming a frame of the host's tier, which the device reads in place (kernels/f32.gpu, kExpertInFrame)
     static constexpr uint32_t kLanded = 0xffffffffu;   // a pull whose bytes Backend::land copies into its slot before the ticket, which the device's pull skips (kernels/f32.gpu, kExpertLanded)
     static constexpr uint32_t kInStage = 0x20000000u;  // a pull whose expert's first bytes, as many 16-byte units as the half's staged word says, are in the half's staging buffer: beside kInFrame the rest is read in the frame, alone Backend::land copies it (kernels/f32.gpu, kExpertInStage)
@@ -91,7 +132,6 @@ public:
         const ExpertSlots* slots; // the layer's cache, whose slots a copy back reads and a landing writes
         Ticket after;             // the wave's submission, which the reader waited for and a copy back names, since only its end proves the slots' bytes are in memory
         bool one_row, reply;      // a one-row step, counted as decode's; a step a run of which continues a reply, read first (RowRun::reply)
-        Stretches stretches;      // whose entries they are and what each adds
         bool few_rows;            // a step a guess may be made for (ExpertStage::kRows), no held pass's
         uint64_t pass;            // the step's pass under a tier, by its number, which the tier follows from layer to layer (ExpertTier::come, take), 0 without one
         bool held;                // the pass is held: its pulls keep frames in the tier until it closes the layer
@@ -314,8 +354,8 @@ public:
         s.moves = true, s.serial = d.serial;
         return s;
     }
-    // The source of a cached step over layer `c`, its rows' runs and `k` entries a row, with the layer's counts, in which a one-row step is counted; `held` and `pass` place it in a prompt pass.
-    static Source source(const ExpertSlots& c, size_t rows, RowRuns runs, size_t k, HeldStep held = HeldStep::none, uint64_t pass = 0) {
+    // The source of a cached step of `rows` rows over layer `c`, what they add, with the layer's counts, in which a one-row step is counted; `held` and `pass` place it in a prompt pass.
+    static Source source(const ExpertSlots& c, size_t rows, const Adds& adds, HeldStep held = HeldStep::none, uint64_t pass = 0) {
         Source s = layer(c);
         s.counts = c.counts;
         // A held step that names no pass would lose its hold with nothing to show it.
@@ -323,33 +363,10 @@ public:
         if (s.held && !pass) throw std::runtime_error("expert ring: a held step without its pass");
         s.one_row = rows == 1 && !s.held;
         s.few_rows = rows <= ExpertStage::kRows && !s.held;
-        // Neighbours of one kind and weight are one stretch; those past the last the mark takes join it as a prompt's, at their mean weight.
-        bool cut = false;
-        Stretches& t = s.stretches;
-        const RowRun whole{rows, rows};
-        const size_t n = runs.n ? runs.n : 1;
-        uint64_t adds = 0, tail = 0;
-        for (size_t i = 0, from = 0; i < n; ++i) {
-            const RowRun& r = runs.n ? runs.runs[i] : whole;
-            const size_t own = r.end - from;
-            if (!own) continue;
-            const uint32_t pick = r.reply ? ExpertTier::kPick : ExpertTier::prompt_pick(r.prompt ? r.prompt : own);
-            s.reply = s.reply || r.reply, s.leaves = s.leaves || r.ends;
-            adds += uint64_t(own) * pick;
-            const bool joins = t.n && t.pick[t.n - 1] == pick && bool(t.reply >> (t.n - 1) & 1) == r.reply;
-            if (!joins && t.n < kStretches) t.reply |= uint32_t(r.reply) << t.n, t.pick[t.n++] = pick, tail = 0;
-            else if (!joins) cut = true;
-            tail += uint64_t(own) * pick;
-            t.end[t.n - 1] = uint32_t(r.end * k);
-            from = r.end;
-        }
-        if (cut) {
-            const size_t from = t.end[t.n - 2] / k;
-            t.reply &= ~(1u << (t.n - 1)), t.pick[t.n - 1] = uint32_t(std::max<uint64_t>(1, tail / (rows - from)));
-            if (s.counts) s.counts->reply_cut.fetch_add(1, std::memory_order_relaxed);
-        }
+        s.reply = adds.reply, s.leaves = adds.ends;
+        tell(c, adds, rows);
         if (s.counts && s.one_row) s.nth = s.counts->one_steps.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (s.tier) s.tier->tick(adds), s.serial = s.tier->serial(s.tier_layer), s.full = s.tier->full(s.tier_layer);
+        if (s.tier) s.serial = s.tier->serial(s.tier_layer), s.full = s.tier->full(s.tier_layer);
         return s;
     }
 

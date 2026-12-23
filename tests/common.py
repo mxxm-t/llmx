@@ -811,6 +811,16 @@ TREE_DIRS = ("src", "tests", "tools", "docs", "cmake", "docker", ".github")
 TEXT_SUFFIXES = (".hpp", ".cpp", ".h", ".gpu", ".comp", ".glsl", ".py", ".md", ".txt", ".yml", ".yaml", ".cmake", ".in", ".bat")
 
 
+def cmake_programs(cmake):
+    """The build's executables, {target: source}, and its CTests, {name: the program each runs}, read from the text of the CMake files."""
+    targets = dict(re.findall(r"(?:add_executable|llmx_program)\(([\w-]+)\s+([\w/.]+)", cmake))
+    ctests = dict(re.findall(r"add_test\(NAME ([\w-]+) COMMAND (?:\$\{Python3_EXECUTABLE\} \S*/)?([\w.-]+)", cmake))
+    for name, source in re.findall(r"llmx_test\(([\w-]+)\s+([\w/.]+)", cmake):
+        ctests[name] = "llmx-%s-test" % name
+        targets[ctests[name]] = source
+    return targets, ctests
+
+
 def tree_files():
     """The paths from the root, with '/' separators, of the files a commit of this tree would hold: git's tracked files still on disk and the new ones it does not ignore.
     A copy without .git, such as an export, is walked instead, build output and caches left out."""

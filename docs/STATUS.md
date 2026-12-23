@@ -163,6 +163,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### One call registers a native test (2026-12-23, branch refactor/llmx-test-cmake, issue 1360)
+
+- **Goal:** `cmake/tests.cmake` says once how a test program is built and registered.
+- **Done:** `llmx_program` and `llmx_test` stand for the four to five calls each program took, 963 lines to 483, and the four tests compiled as one unit name it with `GROUP`; `cmake_programs` in `tests/common.py` reads them for the `docs` and `dead-code` components.
+  Configured with the ROCm, the CUDA and the Vulkan backend, the old and the new file give the same CTests with the same commands, time limits and skip rules, and the same compile and link lines, but for the header directory `llmx-twin-quotients-test` gains and does not use.
+- **Left:** the CTest and suite run of the head that lands.
+- **Gotchas:** a program a Vulkan build links further says so in a plain `target_link_libraries` after its call.
+
 ### The GPU core's test hooks written once for ROCm and CUDA (2026-12-23, branch refactor/gpu-test-hooks, issue 1370)
 
 - **Goal:** the tests read and set a ROCm and a CUDA backend through one set of hooks, not through a `rocm_` and a `cuda_` twin of each.

@@ -1468,7 +1468,7 @@ def linked_findings(texts, build):
     Functions are their demangled signatures without template arguments; lambdas, function-local classes, special members nobody wrote or that are defaulted, constexpr functions and functions whose name only code a Linux build leaves out calls are left out, as are functions the name check already reports."""
     cmake = cmake_text(texts)
     kinds = dict({"llmx": "product"}, **{exe: "product" for exe in HAND_BUILT.values()})
-    for target, source in re.findall(r"add_executable\(([\w-]+)\s+([\w/.]+)", cmake):
+    for target, source in common.cmake_programs(cmake)[0].items():
         kinds[target] = "product" if source.startswith(("src/", "tools/")) else "test"
     universe = set()
     for path in product_objects(build):

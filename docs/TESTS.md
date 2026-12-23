@@ -20,6 +20,9 @@ after returning to Chat with a draft and an existing attachment.
 
 What each native test (CTest) and each suite component checks, and the real-model checks run by hand.
 
+A native test is registered in `cmake/tests.cmake` by one call, `llmx_test(NAME SOURCE)`, which builds the program `llmx-NAME-test` from that source and adds the CTest NAME; `LINK`, `INCLUDE`, `ARGS` and `PROPERTIES` (its `TIMEOUT` among them) follow where it needs them.
+A tool, or a program whose CTests all have other names, is registered by `llmx_program(TARGET SOURCE)`, and a further run of a program by a plain `add_test`.
+
 The standalone [health dashboard](../tools/health_dashboard/README.md) runs with
 `python -X utf8 -m unittest discover -s tools/health_dashboard -v`. Its local HTTP
 fixtures cover health collection, startup, recovery, shared history and streams.
@@ -2033,7 +2036,7 @@ It passes where that is one thread, so no thread of the server's front can map m
 
 Most of a heavy test's compile time goes into the runtime and the server harness it includes, which the next test compiles again.
 `tests/group_drafting.cpp` includes four such tests, each in a namespace of its own, so that code is compiled once.
-Each stays a program and a CTest of its own: `tests/group_main.cpp` is compiled once per program and calls the `main` of the namespace `LLMX_GROUP_TEST` names, so `--target llmx-spec-test`, `ctest -R spec` and a run of the program by hand work as before.
+Each stays a program and a CTest of its own: `tests/group_main.cpp` is compiled once per program and calls the `main` of the namespace `LLMX_GROUP_TEST` names, which `llmx_test` sets from the source's name where `GROUP` gives it the group's library, so `--target llmx-spec-test`, `ctest -R spec` and a run of the program by hand work as before.
 A failed compile stops all four programs, and errors name the test's own file and line.
 
 A test goes into a group only when all of these hold:

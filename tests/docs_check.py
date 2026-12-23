@@ -169,10 +169,7 @@ class Tree:
             if p.endswith(".py") and p.startswith(("tests/", "tools/")):
                 self.members[os.path.splitext(p.rsplit("/", 1)[-1])[0]] |= set(ID.findall(bare[p]))
         cmake = texts["CMakeLists.txt"] + "\n" + texts.get("cmake/tests.cmake", "")
-        self.ctests = dict(re.findall(r"add_test\(NAME ([\w-]+) COMMAND (?:\$\{Python3_EXECUTABLE\} \S*/)?([\w.-]+)", cmake))
-        self.targets = dict(re.findall(r"add_executable\(([\w-]+)\s+([\w/.]+)", cmake))
-        # A test compiled in a group names its own source by the namespace that holds it, since its program's first source is the shared main.
-        self.targets.update((t, "tests/%s.cpp" % n) for t, n in re.findall(r"target_compile_definitions\(([\w-]+) PRIVATE LLMX_GROUP_TEST=test_(\w+)\)", cmake))
+        self.targets, self.ctests = common.cmake_programs(cmake)
         runner = texts["tests/run_tests.py"]
         self.components = dict(re.findall(r'\("([\w-]+)",\s*(?:lambda:\s*)?(\w+)\.run', runner))
         self.build_text = "\n".join(t for p, t in texts.items() if p in ("CMakeLists.txt", "build.bat") or p.startswith(("cmake/", ".github/", "docker/")))
@@ -1379,7 +1376,7 @@ def self_test(tree, found, listed):
         ("src/core/utf8.hpp", None, "\n// The rules are in docs/PLANTED.md.\n"),
         ("src/core/utf8.hpp", None, '\nstruct PlantedHolder { const char* note = "planted_member"; };\n'),
         ("docs/ARCHITECTURE.md", None, "\nThe note is `PlantedHolder::planted_member`.\n"),
-        ("cmake/tests.cmake", None, "\nadd_executable(llmx-planted-test tests/group_main.cpp)\ntarget_compile_definitions(llmx-planted-test PRIVATE LLMX_GROUP_TEST=test_planted)\nadd_test(NAME planted-group COMMAND llmx-planted-test)\n"),
+        ("cmake/tests.cmake", None, "\nllmx_test(planted-group tests/planted.cpp GROUP llmx-group-drafting)\n"),
         (page, None, "\nThe route's parser is at `src/server/api.hpp:64` at 4e00bc9.\n"),
     ]
     four = "\n// One. Two. Three. Four.\n"

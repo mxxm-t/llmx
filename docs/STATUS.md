@@ -129,6 +129,7 @@ The records, each change's block as it landed or was measured and each landing s
 | Vulkan finite activation repair | On main at `99020607`; its block records the exact-head hosted run as still owed |
 | Dead-code and stale-docs checks in every job | Done (merged at `75450ea`, record in [STATUS-2026-09](STATUS-2026-09.md)); the listed findings cleaned up on `cleanup/known-findings` (2026-10-06, its record in [STATUS-2026-10](STATUS-2026-10.md)) |
 | Grid barriers end at a deadline instead of hanging | Gated, lands by fast-forward (block "Grid barriers end at a deadline" in [STATUS-2026-12](STATUS-2026-12.md)) |
+| `moe`'s five-frame check holds in every order of a step's reads (issue 2345) | Done, tests only: main's check failed in 10 of 50 runs on an MI50, as it asked that the forecast's reads came before the step's own. The repaired one passed 100 of 100 there under ROCm, half of them beside 8 busy processes and over the programs of main and of PR 2292. The whole component passed 3 of 3 under ROCm and 3 of 3 under Vulkan with PR 2292's programs, and once on the CPU with a build of this change; `expert-tier`, whose new case forces the three orders, `docs` and `dead-code` pass. The change lands by fast-forward |
 | `--cpu-moe` slots in free card memory (issues 2071, 2072) | Ready to stack on fix/cpu-moe-auto-slots, PR 2078 (block below) |
 
 `Done` denotes implemented and validated functionality in this release tree.

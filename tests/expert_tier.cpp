@@ -2876,6 +2876,39 @@ void forecast_reads_ahead(const Fixture& f) {
     require(waited && tier.counts().forecasts == 19, "the planner did not wait for a step's rows and forecast from them");
 }
 
+// A step of 8 picks over 3 slots runs in waves, and its forecast of the next token names the same 8, so both want the 5 free frames.
+// Whether the forecast comes before its two waves or while the first or the second reads, 5 experts are held and a pull reads its expert only where no frame holds it.
+void step_and_its_forecast_share_frames(const Fixture& f) {
+    for (int during = 0; during < 3; ++during) {
+        format::ReadQueue q;
+        Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [] { return std::optional<size_t>(5 * frame()); }, q);
+        tier.add_layer(kExperts, 3, kStride, {0, 1, 2}, {});
+        Reader r(f, &tier);
+        const format::FileReader* const file[3] = {&r.file, &r.file, &r.file};
+        const uint64_t at[3] = {f.at(0, 0), f.at(0, 1), f.at(0, 2)};
+        tier.source(0, file, at);
+        std::vector<float> router(kExperts, 0.0f);
+        for (size_t e = 0; e < 8; ++e) router[e] = float(8 - e);
+        tier.router(0, router, 1, {});
+        const float h = 1;
+        const auto follow = tier.begin_pass(1, false);
+        const Wave waves[2] = {Wave{{0, 3}, {1, 4}, {2, 5}}, Wave{{0, 6}, {1, 7}}};
+        // The device reads the frames in place, so none a wave uses is let go before the step ends.
+        Tier::Use u[2][3];
+        for (int w = 0; w < 3; ++w) {
+            if (w) tier.take(0, waves[w - 1].pairs.data(), waves[w - 1].n(), u[w - 1], {1, true});
+            if (w == during) tier.plan(0, &h, 1, 1, 8, 1), tier.settle();
+        }
+        for (int w = 0; w < 2; ++w) tier.done(u[w], waves[w].n(), true);
+        const Tier::Counts c = tier.counts();
+        const std::string when = " with the forecast " + (during ? "during wave " + std::to_string(during) : "before the waves");
+        require(c.fills == uint64_t(during == 0 ? 0 : during == 1 ? 3 : 5), "the waves did not take the frames that were free" + when);
+        require(c.used == 5 && c.hits + c.fills + c.passed == 5, "five frames did not hold five experts, or a pull was counted twice" + when);
+        // Only a forecast during the first wave reads more than the 5 pulled: 2 experts that just left their slots, into the frames the second wave then lacks.
+        require(c.ahead_reads + c.fills + c.passed == uint64_t(during == 1 ? 7 : 5), "an expert was read while a frame or a slot held it" + when);
+    }
+}
+
 // A long step is forecast from kAheadRows of its rows, spread from its first to its last: an expert more of them name is the surer, no share is measured and no next token forecast, and frames of the layers ahead stay.
 void some_rows_forecast_a_step(const Fixture& f) {
     require(Tier::spread(3) == std::vector<uint32_t>({0, 1, 2}) && Tier::spread(Tier::kAheadRows).back() == Tier::kAheadRows - 1, "a short step was not read whole");
@@ -5531,6 +5564,7 @@ int main(int argc, char** argv) {
         warm_serves_first_pull(f);
         warm_ranked_takes_profile_top();
         forecast_reads_ahead(f);
+        step_and_its_forecast_share_frames(f);
         records_forecast_as_rows(f);
         some_rows_forecast_a_step(f);
         rows_naming_an_expert_weigh(f);

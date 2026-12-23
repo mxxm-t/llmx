@@ -203,6 +203,8 @@ CACHE_CONFIG = dict(CONFIG, embedding_length=64, expert_feed_forward_length=16, 
 # The expert cache's line where both routed layers have a slot for every expert.
 WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their device"
 TIER = re.compile(r"expert tier: (\d+) experts \(\d+ also on a card\) in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, \d+ met their frame still filling, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, \d+ of \d+ that left a card kept, \d+ needed less than every frame's, \d+ of no need, \d+ whose frames waves held, \d+ let go by the prompt rule, \d+ with no registered frame, \d+ copies back lost, \d+ host waits for copies back, \d+ that threw, (\d+) frames given back, (\d+) frames pinned for devices to read in place, (\d+) refused, (\d+) steps of a device of another kind refused, (\d+) steps whose registrar did not start, [\d.]+ ms registering them and [\d.]+ ms giving frames back, [\d.]+ GiB of the frames in large pages$")
+# The reads ahead begun, those a pull used, those it joined while they were read, and those cancelled and begun again.
+AHEAD = re.compile(r"expert reads ahead: (\d+) begun, [\d.]+ GiB landed, (\d+) used by a pull, (\d+) of these joined while read, \d+ cancelled and (\d+) of them begun again, ")
 # The cache line's pulls, of them those the tier served, and the pulls by the path the device read them on.
 CACHE_PULLS = re.compile(r"expert cache: .*, (\d+) pulled, hit rate .*, (\d+) pulled from the experts the host keeps, (\d+) read in place from a frame, (\d+) with no frame, (\d+) from a frame not pinned yet, "
                          r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) for want of a copy engine, (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
@@ -285,7 +287,7 @@ def tier_frame(model, n_expert=8):
 
 def check_expert_tier(args, expected, frame):
     """Three slots a layer of eight read the other ten experts of the two layers through the host's tier, whose room changes where a pull's bytes come from and never the logits.
-    With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads; with room for all the load fills the ten and then the six homes, and the prompt reads none from the file."""
+    With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads, for a pull or ahead of one as either comes first; with room for all the load fills the ten and then the six homes, and the prompt reads none from the file."""
     for host, label in ((0, "no room"), (5 * frame, "five frames"), (None, "room for all")):
         run = common.run_process(args + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
         assert run.returncode == 0, "expert tier: " + run.stderr.decode("utf-8", "replace")
@@ -306,13 +308,23 @@ def check_expert_tier(args, expected, frame):
         assert in_frame == no_engine + order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, no_engine, order, leavers, refused))
         assert host != 0 or no_frame == pulled, "expert tier: a tier with no room gave a pull a frame (%s)" % ((pulled, no_frame),)
         assert tier_counts(said)[-2:] == (0, 0), "expert tier: one device's steps were refused as another kind's, or its registrar did not start (%s)" % (tier_counts(said),)
+        # A pull reads its expert only where no frame holds it or has it on the way, and the file is read for nothing but those pulls and the reads ahead, a read a stack.
+        ahead = [AHEAD.match(line) for line in said if line.startswith("expert reads ahead: ")]
+        assert len(ahead) <= 1 and all(ahead), "expert tier: a line not of the reads ahead's form (%s)" % [line for line in said if line.startswith("expert reads ahead: ")]
+        begun, used, joined, again = (int(x) for x in ahead[0].groups()) if ahead else (0, 0, 0, 0)
+        met = int(re.search(r", (\d+) met their frame still filling, ", [line for line in said if line.startswith("expert tier: ")][0])[1])
+        assert served + joined + met + fills + passed == pulled, "expert tier: with %s the pulls served, joined, met filling, kept and read past are not those pulled (%s)" % (label, (served, joined, met, fills, passed, pulled))
+        reads = int(re.search(r" ms in (\d+) reads, ", [line for line in said if line.startswith("expert links: disk busy")][0])[1])
+        assert 3 * (met + fills + passed + used) <= reads <= 3 * (met + fills + passed + begun + again), \
+            "expert tier: with %s the file was read %d times, not a stack for each pull that found no frame and each read ahead (%s)" % (label, reads, (met, fills, passed, begun, used, again))
         # The host's memory holds this model's experts many times over, so the pulls read past the tier come through the file cache.
         disk = [line for line in said if line.startswith("expert links: disk busy")][0]
         assert host is None or (passed > 0 and disk.split("; ")[1].startswith("0.0 MiB read around the file cache")), "expert tier: experts the file cache can hold were read around it (%s)" % disk
         if host == 0:
             assert held == 0 and served == 0 and fills == 0 and passed > 0, "expert tier: a tier with no room served or kept a pull (%s)" % ((held, served, fills, passed),)
         elif host:
-            assert held == 5 and fills == 0 and warmed == 0 and passed > 0, "expert tier: five frames did not keep five of the experts that left a slot (%s)" % ((held, fills, warmed, passed, evicted),)
+            # The step's waves and its forecast of the next token want the same free frames, so how many experts either reads into them goes by which comes first.
+            assert held == 5 and warmed == 0 and passed > 0, "expert tier: five frames did not keep five experts, or no pull was read past them (%s)" % ((held, warmed, passed, evicted),)
         else:
             assert held == warmed == 16 and fills == 0 and passed == 0 and served > 0, "expert tier: the load did not fill every expert, the homes after the others (%s)" % ((held, warmed, fills, passed, served),)
         assert served_cache == served, "expert tier: the cache counts %d pulls from host memory and the tier %d" % (served_cache, served)

@@ -76,6 +76,7 @@ struct FakeState {
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
+    int sums_met = 0, sums_lost = 0;   // the group-sum launches that still meet their peers, and those after them whose kernel gives up, setting its member's status and fault words
     bool q51_stream = false;   // the loaded module offers one Q5_1 stream through sixteen entries
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
@@ -680,6 +681,15 @@ struct FakeApi {
         const std::string name = f;
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
             fake.groups.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
+        if (fake.sums_lost && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain") && --fake.sums_met < 0) {
+            const GroupPeers* p;
+            int rank;
+            std::memcpy(&p, (const uint8_t*)args, 8);
+            std::memcpy(&rank, (const uint8_t*)args + 44, 4);
+            host_store(&p->status[rank], 1u);
+            host_store(p->fault, 1u);
+            --fake.sums_lost;
+        }
         if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size), threads});
         if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
@@ -2670,6 +2680,23 @@ int main(int argc, char** argv) {
         require(maxima.empty(), "every sum's blocks are within the kernel's: a block a multiprocessor for the one-shot and the shares, an even number up to 32 for the chain" + (maxima.empty() ? "" : ": " + maxima));
         require(deadline.empty(), "every serving sum gives up after at least a second of its device's clock, so a member whose peer's card is gone does not wait for ever" + (deadline.empty() ? "" : ": " + deadline));
         require(probe.empty(), "a probe sum gives up after kProbeTimeoutMs" + (probe.empty() ? "" : ": " + probe));
+    }
+
+    // A sum that gives up while a group times its forms ends the timing alone: no member's later call throws a fault of sums that held nobody's values.
+    // The first sum of the first form, and one of a later form with only its second member's kernel giving up.
+    for (const auto& [met, lost] : {std::pair<int, int>{0, 2}, std::pair<int, int>{31, 1}}) {
+        FakeGroup g(2);
+        GpuCollective<FakeApi> c(g.members, 16, 520, {GroupTransport::peer_writes});
+        std::map<size_t, GpuSumPick> forms;
+        fake.sums_met = met;
+        fake.sums_lost = lost;
+        bool threw = false;
+        const auto call = [&](const auto& f) { try { f(); } catch (const std::exception&) { threw = true; } };
+        call([&] { (void)c.time_forms(forms, 0); });
+        require(!fake.sums_lost && !c.fast(), "a timing whose sum gave up after " + std::to_string(met) + " launches left the collective on its fast path");
+        for (GpuBackend<FakeApi>* b : g.members) call([&] { b->raise(0); });
+        fake.sums_met = fake.sums_lost = 0;
+        require(!threw, "a sum that gave up in a group's timing after " + std::to_string(met) + " launches threw past it");
     }
 
     // The blocks of a cut pass's lane sum beside its members' work: 8 at four or more members where it adds to the residual, else 4, each lane on every member.

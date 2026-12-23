@@ -440,7 +440,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     size_t fresh = 0, keeps = 0;
     for (size_t e = 0; state_layers_ && e < n_entries; ++e) {
         fresh += !entries[e].seq->state_.held();
-        keeps += entries[e].keep;
+        keeps += entries[e].keep + (entries[e].bound_rows > 0);
     }
     if (fresh > slots_.available()) throw std::runtime_error("inference: every recurrent state slot is held");
     if (keeps > slots_.kept_available()) throw std::runtime_error("inference: every checkpoint slot is held");
@@ -451,9 +451,15 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         if (entries[e].n > options_.mark_rows) throw std::logic_error("inference: a pass after a mark beyond the rows a mark saves");
         if (entries[e].keep) throw std::logic_error("inference: a checkpoint in a pass after a mark");
     }
+    const auto keep_rows = [&](size_t e) { return entries[e].keep_rows ? entries[e].keep_rows : entries[e].n; };
+    bool inside = false;   // some state is kept before its entry's last row, so each layer's mixer runs in parts
     for (size_t e = 0; keeps && e < n_entries; ++e) {
-        if (entries[e].keep && !whole_blocks(history(*entries[e].seq) + entries[e].n))
+        const BatchEntry& en = entries[e];
+        const size_t len = history(*en.seq), k = keep_rows(e);
+        if ((en.keep_rows || en.bound_rows) && (!en.keep || k > en.n || en.bound_rows >= k)) throw std::logic_error("inference: a state kept outside its entry's rows");
+        if (en.keep && (!whole_blocks(len + k) || (en.bound_rows && !whole_blocks(len + en.bound_rows))))
             throw std::logic_error("inference: a checkpoint at a position of whole blocks in every storage");
+        inside = inside || (en.keep && (k < en.n || en.bound_rows));
     }
     // A pass holding an image's rows gives every row the plan's three position streams where the plan places images on a grid; any other keeps one.
     bool image_rows = false;
@@ -466,6 +472,8 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
                 image_rows = true;
             }
     }
+    if (inside && (!keeps_inside() || image_rows || std::any_of(entries, entries + n_entries, [](const BatchEntry& en) { return en.seq->mark_.held(); })))
+        throw std::logic_error("inference: a state kept inside a pass that takes none there");
     // Images' device rows whose last reading submission has retired are freed.
     retiring_.erase(std::remove_if(retiring_.begin(), retiring_.end(), [&](const Retiring& r) { return devices_[r.device]->b->done(r.ticket); }), retiring_.end());
     // A pass of more rows than the ubatch on one device a stage holds its rows: each layer's mixer runs over them in parts of the ubatch and its feed-forward step once over all, so its slots pull each expert once.
@@ -537,6 +545,9 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     }
     p.kept.clear();
     p.kept.resize(n_entries);
+    p.bound.clear();
+    p.bound.resize(n_entries);
+    p.stops = inside;
     size_t r = 0, w = 0;
     for (size_t e = 0; e < n_entries; ++e) {
         const BatchEntry& en = entries[e];
@@ -591,8 +602,10 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     // Last, once nothing can fail: the checks above left a free slot for each.
     for (size_t e = 0; fresh && e < n_entries; ++e) entries[e].seq->state_.take(slots_);
     for (size_t e = 0; e < n_entries; ++e) entries[e].seq->mark_.ran = entries[e].seq->mark_.held();
-    for (size_t e = 0; keeps && e < n_entries; ++e)
-        if (entries[e].keep) p.kept[e] = Checkpoint(slots_, slots_.acquire_kept(), p.start[e] + entries[e].n);
+    for (size_t e = 0; keeps && e < n_entries; ++e) {
+        if (entries[e].keep) p.kept[e] = Checkpoint(slots_, slots_.acquire_kept(), p.start[e] + keep_rows(e));
+        if (entries[e].bound_rows) p.bound[e] = Checkpoint(slots_, slots_.acquire_kept(), p.start[e] + entries[e].bound_rows);
+    }
     if (tier_) {
         std::vector<uint64_t> after;
         for (size_t e = 0; e < n_entries; ++e)
@@ -843,11 +856,11 @@ inline void Model::single_prepare(Pass& p, size_t s) {
         p.views[(size_t)storage][e] = kv.view(home.storage.get());
         p.views[(size_t)storage][e].extent = p.runs[e].extent;
     }
-    // A state is read from where the history this stage has committed left it, the live slot or a checkpoint, and written to the live slot, or for a keep entry to its checkpoint's.
+    // A state is read from where the history this stage has committed left it, the live slot or a checkpoint, and written to the live slot, or for an entry that keeps its last row's to its checkpoint's.
     for (size_t e = 0; home.states && e < p.entries.size(); ++e) {
         const Sequence& q = *p.entries[e].seq;
         const size_t src = q.from_[s] == Sequence::kLive ? q.state_.slot() : q.from_[s];
-        const size_t dst = p.kept[e].held() ? p.kept[e].slot() : q.state_.slot();
+        const size_t dst = p.state_slot(e, p.entries[e].n, q.state_.slot());
         p.states[st.device][e] = backend::StateView{home.states.get(), src, dst, q.stage_length(s), p.entries[e].n};
     }
     prepare_tokens(p, s);
@@ -1140,10 +1153,19 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         p.spans.clear();
         for (int l = st.first; l < st.end; ++l) start_lookup(ctx, p, st.device, l);
         if (p.again) record_again(ctx, p, s);
-        if (p.part_rows) {
-            std::vector<size_t> bases;
-            for (size_t b = 0; b < p.rows; b += p.part_rows) bases.push_back(b);
+        p.parts.clear();
+        std::vector<size_t> bases;
+        if (p.part_rows || p.stops) {
+            for (size_t b = 0; b < p.rows; b += p.part_rows ? p.part_rows : p.rows) bases.push_back(b);
+            // And at each row inside an entry whose state is kept, which the part ending there writes.
+            for (size_t e = 0; p.stops && e < p.entries.size(); ++e)
+                for (const Checkpoint* c : {&p.bound[e], &p.kept[e]})
+                    if (const size_t row = c->held() ? p.runs[e].end - p.entries[e].n + c->pos() - p.start[e] : p.rows; row < p.rows) bases.push_back(row);
+            std::sort(bases.begin(), bases.end());
+            bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
             cut_parts(ctx, p, st.device, bases, p.parts);
+        }
+        if (p.part_rows) {
             // The steps of a pass whose rows lie in several pieces are the pieces (lay_rows).
             const std::vector<ExecContext::Scratch::Piece>& pieces = scratch(ctx, p, st.device).pieces;
             bases.clear();
@@ -1199,9 +1221,9 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         if (!p.step) {
             if (st.device != cur) { cross(ctx, p, cur, st.device, 0, p.rows, l); cur = st.device; }
             finish_lookup(ctx, p, cur, 1, l);
-            // A held pass's parts run in order, each reading the cache and state the parts before it wrote.
-            for (size_t h = 0; h < (p.part_rows ? p.parts.size() : 1); ++h) {
-                Step mixer = p.part_rows ? narrow(p, mixer_part(ctx, p, cur, l), p.parts[h], 0, l) : mixer_part(ctx, p, cur, l);
+            // The parts of a held pass and of one that keeps a state inside it run in order, each reading the cache and state the parts before it wrote.
+            for (size_t h = 0; h < std::max<size_t>(p.parts.size(), 1); ++h) {
+                Step mixer = !p.parts.empty() ? narrow(p, mixer_part(ctx, p, cur, l), p.parts[h], 0, l) : mixer_part(ctx, p, cur, l);
                 if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixer, ctx, p, cur, l);
                 stream_rows(mixer);
                 arch_->mixer(mixer);
@@ -1682,9 +1704,10 @@ inline void Model::cut_parts(ExecContext& ctx, const Pass& p, size_t g, const st
                 if (d.states) {
                     backend::StateView v = p.states[g + m][e];
                     if (before) {
-                        v.src = v.dst;
+                        v.src = p.state_slot(e, before, v.dst);
                         v.length += before;
                     }
+                    v.dst = p.state_slot(e, before + rows, v.dst);
                     v.nq = rows;
                     q.states[m].push_back(v);
                 }
@@ -1871,6 +1894,9 @@ inline void Model::stage_commit(Pass& p, size_t s) {
             const size_t first = e ? p.runs[e - 1].end : 0;
             advance_tokens(token_tails_.data() + view.dst * token_width_, p.previous_tokens.data() + e * token_width_,
                            view.length, p.ids.data() + first, p.entries[e].n);
+            for (const Checkpoint* c : {&p.bound[e], &p.kept[e]})
+                if (c->held() && c->slot() != view.dst)
+                    advance_tokens(token_tails_.data() + c->slot() * token_width_, p.previous_tokens.data() + e * token_width_, view.length, p.ids.data() + first, c->pos() - p.start[e]);
             if (q.mark_.held()) std::copy_n(p.ids.data() + first, p.entries[e].n, marked_tokens_.data() + q.mark_.hold.buffer() * options_.mark_rows);
         }
         if (storage >= 0) q.kv_[(size_t)storage].commit();
@@ -1879,9 +1905,9 @@ inline void Model::stage_commit(Pass& p, size_t s) {
             for (size_t m = d; m < d + width_; ++m) q.last_[m] = p.tickets[m];
         for (size_t m = 0; s + 1 == stages_.size() && m < p.draft_tickets.size(); ++m) q.last_[m] = std::max(q.last_[m], p.draft_tickets[m]);
         if (!state_layers_) continue;
-        q.from_[s] = p.kept[e].held() ? p.kept[e].slot() : Sequence::kLive;
+        q.from_[s] = p.kept[e].held() && p.kept[e].pos() == p.start[e] + p.entries[e].n ? p.kept[e].slot() : Sequence::kLive;
         // Once every stage holds it, the checkpoint is the sequence's, and the one it replaces goes: a later write of that slot is enqueued after every read of it on each device's stream.
-        if (s + 1 == stages_.size() && p.kept[e].held()) q.kept_ = std::move(p.kept[e]);
+        if (s + 1 == stages_.size() && p.kept[e].held()) q.kept_ = std::move(p.kept[e]), q.bound_ = std::move(p.bound[e]);
     }
     p.committed = s + 1;
     if (s + 1 < stages_.size()) return;
@@ -2058,7 +2084,7 @@ inline void Model::roll_back(Pass& p, const size_t* ends) noexcept {
         const bool carried = p.carried && !(e < p.kept.size() && p.kept[e].held());
         if (!rewind_by_length(*p.entries[e].seq, p.start[e], rows, tail, carried)) rewind(*p.entries[e].seq, p.start[e]);
     }
-    p.kept.clear();
+    p.kept.clear(), p.bound.clear();
 }
 
 inline bool Model::feeds() const {

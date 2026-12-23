@@ -19,7 +19,8 @@ inline Sequence Model::fork(const Sequence& src, size_t length) {
     if (src.owner_ != this) throw std::runtime_error("inference: sequence of another model");
     if (src.flights_) throw std::logic_error("inference: a fork of a sequence in flight");
     if (src.mark_.held()) throw std::logic_error("inference: a fork of a marked sequence");
-    if (state_layers_ && (!src.kept_.held() || src.kept_.pos() != length))
+    const Checkpoint& kept = src.bound_.held() && src.bound_.pos() == length ? src.bound_ : src.kept_;
+    if (state_layers_ && (!kept.held() || kept.pos() != length))
         throw std::logic_error("inference: a fork of a model whose layers keep a recurrent state takes its source's checkpoint");
     if (length > src.length()) throw std::logic_error("KV cache: a fork takes whole blocks of the history");
     Sequence f;
@@ -34,7 +35,7 @@ inline Sequence Model::fork(const Sequence& src, size_t length) {
     if (src.deferred_ && src.deferred_->restore) f.deferred_ = src.deferred_;
     f.from_.assign(stages_.size(), Sequence::kLive);
     if (state_layers_) {
-        f.kept_ = src.kept_;
+        f.kept_ = kept;
         std::fill(f.from_.begin(), f.from_.end(), f.kept_.slot());
     }
     return f;
@@ -57,6 +58,7 @@ inline void Model::reread(Sequence& s) {
     std::fill(s.length_.begin(), s.length_.end(), 0);
     std::fill(s.from_.begin(), s.from_.end(), Sequence::kLive);
     s.kept_.release();
+    s.bound_.release();
     s.state_.release();
 }
 
@@ -168,6 +170,11 @@ inline Model::Freed Model::freed(const std::vector<const Sequence*>& set, const 
 inline std::optional<size_t> Model::checkpoint(const Sequence& s) const {
     if (!s.kept_.held()) return std::nullopt;
     return s.kept_.pos();
+}
+
+inline std::optional<size_t> Model::boundary(const Sequence& s) const {
+    if (!s.bound_.held()) return std::nullopt;
+    return s.bound_.pos();
 }
 
 // The host memory a copy of `length` tokens takes (HostHistory::held): per device, whole blocks of K, V and auxiliary rows, and one slot of state, in whole slabs.
@@ -1191,6 +1198,7 @@ inline size_t Model::rewind(Sequence& s, size_t length, const Defer* defer) noex
     drop_mark(s);
     size_t to = length;
     if (state_layers_) {
+        s.bound_.release();
         if (s.kept_.held() && s.kept_.pos() > length) s.kept_.release();
         to = s.kept_.held() ? s.kept_.pos() : 0;
         std::fill(s.from_.begin(), s.from_.end(), s.kept_.held() ? s.kept_.slot() : Sequence::kLive);
@@ -1222,6 +1230,9 @@ inline bool Model::rewind_by_length(Sequence& s, size_t length, size_t rows, con
     if (tail) std::copy_n(tail, token_width_, token_tails_.data() + s.state_.slot() * token_width_);
     for (size_t& n : s.length_) n = std::min(n, length);
     for (auto& kv : s.kv_) kv.truncate(length);
+    // A state the failed pass kept once its last stage committed lies past the history.
+    for (Checkpoint* c : {&s.kept_, &s.bound_})
+        if (c->held() && c->pos() > length) c->release();
     drop_media(s, length, nullptr);
     return true;
 }

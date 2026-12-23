@@ -2149,14 +2149,22 @@ inline void Cache::keep_boundary(Donor& d) { keep_boundary(d.seq, d.tokens, d.cl
 
 // The boundary request r asked for, its pass retired: held in its checkpoint slot by a fork until the first token (boundary_out), or kept now, or said not kept; under the lock.
 inline void Cache::asked_boundary(Request& r) {
-    const std::optional<size_t> kept = model_.keeps_state() ? model_.checkpoint(r.seq_) : std::nullopt;
+    // A pass that kept the checkpoint too holds the boundary beside it, in a slot of its own.
+    const std::optional<size_t> beside = model_.boundary(r.seq_), kept = beside ? beside : model_.keeps_state() ? model_.checkpoint(r.seq_) : std::nullopt;
     const size_t bt = model_.kv_block_tokens();
-    if (host_cap_ && kept && *kept && *kept % bt == 0 && *kept <= r.prompt_.size() && !r.job_ && r.first_at_ == Clock::time_point{} && !r.seq_.in_flight() &&
-        model_.checkpoints_free() > 0 && !model_.checkpoint(r.cache_state_.boundary_seq)) {
+    if (host_cap_ && kept && *kept && *kept % bt == 0 && *kept <= r.prompt_.size() && !r.job_ && (beside || r.first_at_ == Clock::time_point{}) && !r.seq_.in_flight() &&
+        (beside || model_.checkpoints_free() > 0) && !model_.checkpoint(r.cache_state_.boundary_seq)) {
         try {
             r.cache_state_.boundary_seq = model_.fork(r.seq_, *kept);
+            model_.drop_boundary(r.seq_);
             return;
         } catch (const std::exception&) {}
+    }
+    if (beside) {
+        model_.drop_boundary(r.seq_);
+        // A prompt read again finds its boundary held from the first reading.
+        if (model_.checkpoint(r.cache_state_.boundary_seq) == beside) return;
+        return moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no fork to hold it)\n", *beside);
     }
     keep_boundary_of(r, r.seq_, kept);
 }

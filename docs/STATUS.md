@@ -375,6 +375,38 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Open, on main too (issue 2893):** `ExpertStage` gives the first guess after a load ticket 0, so the zeros of its staging buffers could go over that guess (read, not seen in a run); this change does not widen it, and PR 2278 replaces the stage.
 - **Gotchas:** a block that copies must read the ticket in the exchange before its pair, or a failed ticket beside fresh words copies; `land` refuses a piece in any pinned allocation other than its word's, since only registered memory is in the table it asks.
 
+### A chat prompt is read in one pass (2026-12-24, issue 2362, PR 2375)
+
+- **Goal:** a prompt whose state is kept inside it, as a chat's is at its tail, loads each expert outside the card once and not once a pass.
+- **Done:** each layer's mixer is cut at the kept rows and its feed-forward runs once over all of them ([Passes](src/model-passes.md)).
+- **Measured (2026-12-25), one user's chat:** Qwen3.6-35B-A3B Q4_K_M at int8 under ROCm on one MI50, 8 GB of expert slots and the other experts in host memory, 256 reply tokens a turn, main bbef1d333 -> 81533f27d, this change with PR 2321 on it.
+  Each figure is the mean of two chats' medians, over 4 runs of main and 3 of the change.
+
+  | turn, new rows | prompt tok/s | first token s | reply tok/s | whole request s |
+  |---|---|---|---|---|
+  | 1, 8000 | 1311 -> 1656 | 6.13 -> 4.84 | 69.2 -> 70.6 | 9.83 -> 8.45 |
+  | 2, 1500 | 607 -> 901 | 2.73 -> 1.83 | 67.8 -> 68.7 | 6.55 -> 5.60 |
+  | 3, 1000 | 482 -> 766 | 2.48 -> 1.55 | 66.6 -> 72.2 | 6.34 -> 5.13 |
+  | 4, 2000 | 653 -> 870 | 3.34 -> 2.50 | 63.5 -> 67.9 | 7.42 -> 6.27 |
+
+- **Slower (2026-12-25, issue 2722):** one user's reply after a long prompt loses 0.06 to 0.19 s once, in its first 16 tokens, on documents as on joined texts.
+  The same model, card and slots, 256 reply tokens, main bbef1d333 -> 76f92cea4, which holds this change with PRs 2321, 2533 and 2534 on it, medians of 6 rounds with equal text:
+
+  | prompt | rows | prompt tok/s | first token s | tokens 2 to 17, ms | reply tok/s | whole request s |
+  |---|---|---|---|---|---|---|
+  | notes on a server | 11700 | 1412 -> 1670 | 8.29 -> 7.01 | 256 -> 373 | 69.6 -> 66.3 | 11.94 -> 10.84 |
+  | a source file | 10707 | 1364 -> 1633 | 7.85 -> 6.56 | 299 -> 359 | 66.7 -> 65.6 | 11.67 -> 10.44 |
+  | notes on tuning | 16022 | 1410 -> 1596 | 11.37 -> 10.04 | 318 -> 389 | 69.2 -> 67.3 | 15.07 -> 13.81 |
+  | an article | 13395 | 1395 -> 1627 | 9.60 -> 8.23 | 288 -> 394 | 61.8 -> 59.4 | 13.74 -> 12.53 |
+  | joined texts | 16000 | 1390 -> 1591 | 11.51 -> 10.06 | 283 -> 468 | 67.6 -> 65.0 | 15.27 -> 13.97 |
+
+  The first token comes 1.3 to 1.5 s sooner and the whole request ends 1.1 to 1.3 s sooner by the medians, and sooner in every round; tokens 2 to 17 and the reply's rate are worse in every round.
+  The loss is this change's and not PR 2533's: joined texts of 16000 rows reply at 67.8 tok/s on main, 64.3 at 81533f27d and 64.5 at 76f92cea4, medians of 6 runs each.
+  Main reads such a prompt in two passes, and its last pass of 1024 rows fills every layer's slots again; the one pass gives the slots its rows lay in back empty (read in the code), so the reply pulls 350 to 1020 experts more.
+- **Slower for several users without PR 2533 (issue 2382):** four prompts sent in the same moment gave their first token after 5.8 s at the mean, not 4.2, and were all done after 15.2 s, not 14.7 (2026-12-23, main 1d8771f2d, the same model and card, 3 runs each); a prompt that comes just too late is read in small pieces beside the replies that began sooner.
+- **Left:** lands together with PR 2533, which repairs that; the gates of the head that lands; DeepSeek-V4.1-Flash's 16965-token prompt on four MI50s; issue 2722, the experts a reply finds on the card after a long prompt.
+- **Gotchas:** a prompt under `--tensor-width` 2 or 4, or of a model whose own drafter is loaded, is still read in two or three passes (issue 2373).
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

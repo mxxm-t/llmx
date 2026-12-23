@@ -231,6 +231,7 @@ private:
     std::vector<KVSequence> kv_;          // per KV storage
     StateSlot state_;                     // its live slot in every state storage, from its first pass to its reset
     Checkpoint kept_;                     // its state kept at a position, which a fork or a retract continues from; one at most, a newer replacing it
+    Checkpoint bound_;                    // the earlier state its last pass kept beside that one (BatchEntry::bound_rows), until a fork has taken it (Model::drop_boundary)
     static constexpr size_t kLive = SIZE_MAX;
     std::vector<size_t> from_;            // per stage, the slot its state is read from: the live slot (kLive) or a checkpoint's
     // A mark (Model::mark): its hold on a buffer and maybe a slot, the history at `pos`, whose state is read from `from` on each stage while one pass runs past it, and whether that pass has been planned.
@@ -341,6 +342,9 @@ struct BatchEntry {
     size_t prompt = 0;
     // Keep the state after the entry's last token as its sequence's checkpoint (Model::checkpoint), at a position of whole blocks in every storage; the pass takes a checkpoint slot for it.
     bool keep = false;
+    // With keep, the entry's rows after which that state is kept, 0 for all of them, and the fewer rows after which a second one is (Model::boundary), 0 for none.
+    // A pass keeps a state before an entry's last row only where Model::keeps_inside.
+    size_t keep_rows = 0, bound_rows = 0;
     // Its rows are read only as the id of their largest logit, as a greedy draw reads them (ExecContext::argmax_id): with want_logits.
     // A pass all of whose wanting entries say so keeps their logits on the output device and copies only the ids to the host.
     bool argmax = false;
@@ -381,7 +385,8 @@ struct Pass {
     bool long_runs = false;                            // some entry takes its streamed layers on the device
     size_t cut = 0;                                    // the row every group stage cuts the pass at, which stage 0 decides (Model::cut_row), else 0
     size_t part_rows = 0;                              // a held pass's rows a mixer part takes, below `rows`, else 0 (Model::begin)
-    std::vector<PassPart> parts;                       // a held pass's parts on the stage being recorded
+    std::vector<PassPart> parts;                       // a held pass's parts, or those cut at a kept state (stops), on the stage being recorded
+    bool stops = false;                                // some entry keeps a state before its last row (BatchEntry::keep_rows), so every layer's mixer runs in parts cut there
     size_t step_rows = 0;                              // a held pass's rows a feed-forward step takes where they are below `rows`, else 0 (Model::begin)
     std::vector<PassPart> steps;                       // a held pass's feed-forward steps on the stage being recorded
     bool decodes = false;                              // every row is a decode row, extent 1
@@ -396,6 +401,13 @@ struct Pass {
     std::vector<uint32_t> previous_tokens;             // the token-history layer's preceding IDs, a fixed-width row per entry
     std::vector<std::vector<backend::KVView>> views;   // per storage, per entry
     std::vector<std::vector<backend::StateView>> states;   // per device, per entry, on a device whose layers keep a state
+    std::vector<Checkpoint> bound;                     // per entry, the second state it keeps (BatchEntry::bound_rows)
+    // The slot entry e's state is in once `n` of its rows ran: that of the first kept state at or past them, so rows up to it are read and written in one place, else `live`.
+    size_t state_slot(size_t e, size_t n, size_t live) const {
+        for (const Checkpoint* c : {&bound[e], &kept[e]})
+            if (c->held() && c->pos() >= start[e] + n) return c->slot();
+        return live;
+    }
     std::vector<Checkpoint> kept;                      // per entry, the checkpoint a keep entry writes, its sequence's once the last stage commits it
     std::vector<backend::RowRun> runs, head_runs;      // the pass's rows and the head's, by entry
     // Whether a row of it continues a reply.
@@ -2073,6 +2085,13 @@ public:
     size_t draft_block() const { return plan_.draft_block ? plan_.draft_block : SIZE_MAX; }
     bool keep(Sequence& s);
     std::optional<size_t> checkpoint(const Sequence& s) const;
+    // The position of the second state its last pass kept (BatchEntry::bound_rows), which a fork takes and drop_boundary gives back.
+    std::optional<size_t> boundary(const Sequence& s) const;
+    void drop_boundary(Sequence& s) const { s.bound_.release(); }
+    // Whether a pass keeps a state after any of its rows (BatchEntry::keep_rows), each layer's mixer cut there: one device a stage, no embedded drafter and no feed-forward part that reads the state, and in the pass no image and no mark.
+    bool keeps_inside() const {
+        return state_layers_ && width_ == 1 && !plan_.drafter && std::none_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.ffn_reads_state; });
+    }
     size_t host_bytes(size_t length, bool blocks = true, size_t first = 0, bool state = true) const;
     std::string host_identity() const;
     void alloc_host(size_t length, HostHistory& out, size_t limit, bool blocks = true, size_t first = 0, bool state = true, std::vector<size_t>* deferred = nullptr,
@@ -2315,7 +2334,7 @@ public:
     bool draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& out, bool argmax);
 
     // Process a whole prompt with matrix-matrix matmuls instead of one token at a time, so each weight row is reused across the batch and only the last pass asks for the final token's logits.
-    // A `keep_at` inside the prompt keeps the state there as the sequence's checkpoint, the chunk before it cut to end there; `media` are the prompt's images, counted from its first token.
+    // A `keep_at` inside the prompt keeps the state there as the sequence's checkpoint; `media` are the prompt's images, counted from its first token.
     std::vector<float> prefill(const std::vector<uint32_t>& ids, size_t keep_at = 0, const std::vector<MediaRun>& media = {}) { return prefill(seq_, ids, keep_at, media); }
     // The same on sequence `s`, in the model's own context, as a bench feeds each of its batched sequences its prompt.
     std::vector<float> prefill(Sequence& s, const std::vector<uint32_t>& ids, size_t keep_at = 0, const std::vector<MediaRun>& media = {}) {
@@ -2334,18 +2353,19 @@ public:
             // Sized before any chunk runs, so nothing in flight loses its storage.
             const size_t most = std::min(cap, ids.size());
             ensure(ctx_, most, 1, handoffs(1), 0, most > (size_t)ubatch() ? (size_t)ubatch() : 0, most > (size_t)ubatch() ? step_rows() : 0);
-            // Slices of at most the cap, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at`.
+            // Slices of at most the cap, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at` where a pass cannot keep a state inside it.
             // Where any cached layer holds fewer slots than experts, keep minimal full slices so extra cuts do not re-pull evicted experts, still pipelining them across stages.
             const size_t cut = keep_at > start ? keep_at - start : 0;
             std::vector<double> finish;
-            const auto parts = slice_cut(start, ids.size(), cap, cut, finish);
+            const auto parts = slice_cut(start, ids.size(), cap, keeps_inside() && (s.media_.empty() || s.media_.back().run.first + s.media_.back().run.rows <= start) ? 0 : cut, finish);
             const size_t chunks = parts.size();
             prefill_slices_ = chunks;
             auto chunk = [&](size_t c) {
                 const size_t i = parts[c].first, n = parts[c].second;
                 BatchEntry entry{&s, ids.data() + i, n, i + n == ids.size()};
                 entry.extent = start + ids.size(), entry.prompt = ids.size();
-                entry.keep = cut && i + n == cut;
+                entry.keep = cut > i && cut <= i + n;
+                entry.keep_rows = entry.keep ? cut - i : 0;
                 // Under a window-reading drafter, only slices reaching the last draft_window positions before the end or the kept state carry its context rows.
                 const size_t W = plan_.draft_window, end = ids.size();
                 entry.context = !W || i + n + W > end || (cut && i < cut && i + n + W > cut);

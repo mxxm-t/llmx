@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -222,6 +223,60 @@ inline void check_cut_fork(infer::Model& model, const std::shared_ptr<size_t>& b
         model.reset(b);
         model.reset(a);
     }
+}
+
+// A prompt read in one pass that keeps its state after two of its rows (BatchEntry::keep_rows, bound_rows), against a pass ended at each, at `ubatch` and at one whose parts of a held pass end beside the kept rows.
+// Compared are the last logits, both kept histories' KV and state bytes, the decode after and the end read again from each; `before` reads a history first; the first kept row fills a ring of two blocks, whose unwritten rows are any.
+inline void check_kept_inside(infer::Model& model, int ubatch = 512, const std::function<size_t(infer::Sequence&)>& before = {}) {
+    const size_t bt = model.kv_block_tokens(), V = model.n_vocab(), at = 2 * bt, n = 3 * bt + bt / 2;
+    std::vector<uint32_t> ids(n + 1);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 2654435761u >> 7) % V);
+    if (!model.keeps_inside()) throw std::runtime_error("a model of one device a stage takes no kept state inside a pass");
+    std::vector<uint8_t> want;
+    for (int arm = 0; arm < 4; ++arm) {
+        const bool once = arm % 2;
+        model.set_ubatch(arm < 2 ? ubatch : int(bt / 2 + 3));
+        infer::Sequence s = model.make_sequence(), at_bound = model.make_sequence();
+        const size_t from = before ? before(s) : 0;
+        infer::ExecContext x;
+        std::vector<uint8_t> got;
+        const auto add = [&](const void* from, size_t bytes) { got.insert(got.end(), (const uint8_t*)from, (const uint8_t*)from + bytes); };
+        const auto pass = [&](infer::Sequence& q, size_t first, size_t to, size_t keep, size_t bound) {
+            infer::BatchEntry e{&q, ids.data() + first, to - first, to >= n};
+            e.extent = to > n ? 1 : n;
+            e.keep = keep > 0;
+            e.keep_rows = keep;
+            e.bound_rows = bound;
+            model.forward(x, &e, 1);
+            if (to >= n) add(x.logits(0), V * sizeof(float));
+        };
+        if (once) {
+            pass(s, from, n, 3 * bt - from, at - from);
+            if (model.boundary(s) != std::optional<size_t>(at)) throw std::runtime_error("a pass kept no second state at its row");
+            at_bound = model.fork(s, at);
+            model.drop_boundary(s);
+        } else {
+            pass(s, from, at, at - from, 0);
+            at_bound = model.fork(s, at);
+            pass(s, at, 3 * bt, 3 * bt - at, 0);
+            pass(s, 3 * bt, n, 0, 0);
+        }
+        if (model.checkpoint(s) != std::optional<size_t>(3 * bt)) throw std::runtime_error("a pass kept no state at its row");
+        infer::Sequence at_keep = model.fork(s, 3 * bt);
+        for (infer::Sequence* q : {&at_bound, &at_keep}) {
+            const std::vector<uint8_t> bytes = history_bytes(model, *q);
+            add(bytes.data(), bytes.size());
+        }
+        pass(s, n, n + 1, 0, 0);
+        model.reset(s);
+        pass(at_keep, 3 * bt, n, 0, 0);
+        model.reset(at_keep);
+        pass(at_bound, at, n, 0, 0);
+        model.reset(at_bound);
+        if (!once) want = got;
+        else if (want != got) throw std::runtime_error("a prompt that keeps its states inside one pass differs from passes ended at them, at ubatch " + std::to_string(arm < 2 ? ubatch : int(bt / 2 + 3)));
+    }
+    model.set_ubatch(ubatch);
 }
 
 // Sums fused with the next entry norm (Striping): a whole pass of `rows` rows gives the bits without them, fusing `fused` sums and gathering once, also with every second request refused, and a cut 256-row pass fuses none.

@@ -498,4 +498,4 @@ if(TARGET llmx-fake-hip)
 endif()
 add_custom_target(llmx-suite)
 add_dependencies(llmx-suite llmx llmx-cpu-f32-check llmx-split-check llmx-encode-image llmx-decode-probe llmx-route-probe llmx-drafter-pack llmx-model-logits
-    llmx-arch-deepseek4-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)
+    llmx-arch-deepseek4-test llmx-arch-nemochonk-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)

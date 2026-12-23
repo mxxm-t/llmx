@@ -24,6 +24,7 @@
 #include "model/arch/registry.hpp"
 #include "tiny_qwen.hpp"
 #include "tiny_qwen35.hpp"
+#include "cut_passes.hpp"
 #include "moe_step.hpp"
 
 // Fails the calling thread's Nth allocation after arming, once, so a case can fail each allocation of one call in turn.
@@ -829,6 +830,29 @@ void split_restore_into() {
     require(!std::memcmp(ctx.logits(0), want.data(), VOCAB * sizeof(float)), "a hybrid history restored piece by piece over two stages differs from the prompt in one");
     model.reset(into.seq);
     model.release_host(host);
+}
+
+// States kept inside a prompt's pass on one CPU and over two CPU stages (check_kept_inside), and a prefill's kept state inside its one slice.
+void kept_inside() {
+    const gguf::GGUFModel file = tiny([](gguf::GGUFModel& g) { set(g, "context_length", 512); });
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    infer::ModelOptions options;
+    options.state_slots = options.checkpoint_slots = 2;
+    infer::Model one(weights, backend::make_cpu_backend(), options);
+    check_kept_inside(one);
+    infer::Placement placement;
+    placement.mixer_device = placement.ffn_device = {0, 0, 1, 1};
+    infer::Model two(weights, {backend::make_cpu_backend(), backend::make_cpu_backend()}, placement, options);
+    check_kept_inside(two);
+    std::vector<uint32_t> ids(200);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 7 + 3) % VOCAB);
+    one.set_ubatch(256);
+    one.prefill(ids, one.block_floor(150));
+    require(one.prefill_slices() == 1, "a prefill that keeps a state inside the prompt reads it in " + std::to_string(one.prefill_slices()) + " slices, not one");
+    infer::Sequence seq = one.make_sequence();
+    one.prefill(seq, ids, one.block_floor(150));
+    require(one.checkpoint(seq) == std::optional<size_t>(one.block_floor(150)), "a prefill keeps its state at the row asked for");
+    one.reset(seq);
 }
 
 // Restore copies borrow their host buffers until retirement; a failed submit leaves its open copies pending too.
@@ -3227,6 +3251,7 @@ int main(int argc, char** argv) {
             host_restore_submit_failure();
             fork_submit_failure();
             split_restore_into();
+            kept_inside();
             failed_split_rerun(false);
             failed_split_rerun(true);
             refused_host_parts();

@@ -154,6 +154,19 @@ def _groups(name, path, directory, golden, require):
     return worst
 
 
+def _kept_inside(name, path, require):
+    """llmx-arch-nemochonk-test on the trunk file: a prompt that keeps two states in one pass against passes ended at them, on the CPU."""
+    if os.environ.get("LLMX_DEVICE") or common.tensor_width() > 1:
+        return
+    tool = os.path.join(os.path.dirname(common.exe_path()), "llmx-arch-nemochonk-test" + (".exe" if os.name == "nt" else ""))
+    if not os.path.exists(tool):
+        assert not require, "nemochonk: llmx-arch-nemochonk-test is not beside the executable, and --require-tools asks for it"
+        print("%s: SKIP the states kept inside a pass - llmx-arch-nemochonk-test is not beside the executable" % name)
+        return
+    p = subprocess.run([tool, path], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    assert p.returncode == 0, "%s: the states kept inside a pass failed: %s" % (name, p.stderr[-800:])
+
+
 def _fixture(variant, golden, margin_floor, directory, require):
     """The largest logit and NLL errors over every run of one fixture, after its digests, mean NLL and greedy ids are checked."""
     name = "nemochonk %s" % variant
@@ -187,6 +200,7 @@ def _fixture(variant, golden, margin_floor, directory, require):
     picks = [max(row, key=row.get) for row in rows[len(prompt) - 1:]]
     assert picks == greedy, "%s: teacher-forced greedy ids %s, the reference's %s" % (name, picks, greedy)
     mtp = _drafter(name, golden, paths, directory, require)
+    _kept_inside(name, paths["trunk"], require)
     print("nemochonk %s: %d runs from 1 to %d tokens%s, every logit within %.3g of the reference's (bound %g), each target's NLL within %.3g (bound %g), "
           "mean NLL %.9f against %.9f, %d teacher-forced greedy ids the reference's, no pick nearer a tie than %.3g"
           % (variant, len(runs), len(sequence), " and on CPU groups of two, one stage and two" if grouped else "", worst[0], LOGIT_BOUND, worst[1], NLL_BOUND, mean, golden["mean_nll"], len(greedy), golden["greedy_margin"]))

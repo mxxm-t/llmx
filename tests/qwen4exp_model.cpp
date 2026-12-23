@@ -1682,6 +1682,29 @@ bool split_lookup_cut_checks(const std::string& gguf_path, const std::string& de
     return true;
 }
 
+// States kept inside a prompt's pass on one CPU and over two CPU stages (check_kept_inside), the fixture's 32-token context lengthened, and each kept history's lookups read on from its own last tokens.
+void kept_inside_checks(const std::string& path) {
+    gguf::GGUFModel longer = gguf::read_gguf(path);
+    gguf::map_payload(longer);
+    for (auto& [key, value] : longer.kv)
+        if (key == "qwen4exp.context_length") value.u = 2048;
+    const infer::ModelWeights weights = views(longer);
+    infer::Model one(weights, backend::make_cpu_backend(), model_options(2, 2));
+    check_kept_inside(one);
+    infer::Placement placement;
+    placement.mixer_device = placement.ffn_device = {0, 1};
+    infer::Model two(weights, {backend::make_cpu_backend(), backend::make_cpu_backend()}, placement, model_options(2, 2));
+    check_kept_inside(two);
+    // Text after an image, whose groups pool at positions of their own.
+    infer::Model pictured(weights, std::make_shared<ImageProbe<backend::CpuBackend>>(), model_options(2, 2));
+    check_kept_inside(pictured, 512, [&](infer::Sequence& s) {
+        const auto [prompt, runs] = image_prompt(pictured, {{3, 0, 0}, {0, 2, 3}, {1, 0, 0}});
+        pictured.prefill(s, prompt, 0, runs);
+        return prompt.size();
+    });
+    std::cout << "qwen4exp: a prompt that keeps two states inside its one pass gives the bits of passes ended at them, on one CPU and over two stages\n";
+}
+
 int main(int argc, char** argv) {
     try {
         const char* usage = "usage: qwen4exp-model-test --gguf FILE --reference FILE [--device cpu|vulkan:N[,vulkan:M]] [--tensor-width 2]; qwen4exp-model-test --gguf FILE --split-lookup [--device A,B]";
@@ -1780,6 +1803,7 @@ int main(int argc, char** argv) {
         if (device == "cpu") {
             image_checks(weights);
             held_image_checks(gguf_path);
+            kept_inside_checks(gguf_path);
         }
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;

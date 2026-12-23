@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "backends/cpu/cpu_backend.hpp"
+#include "cut_passes.hpp"
+#include "format/gguf.hpp"
 #include "model/arch/nemochonk/model.hpp"
 #include "model/arch/registry.hpp"
 #include "model/shard.hpp"
@@ -370,7 +372,40 @@ void plans_images() {
     }
 }
 
-int main() {
+// The fixture file `path` with its context lengthened reads a prompt that keeps two states in one pass, on one CPU and over two CPU stages (check_kept_inside).
+void kept_inside(const char* path) {
+    gguf::GGUFModel m = gguf::read_gguf(path);
+    gguf::map_payload(m);
+    size_t layers = 0;
+    for (auto& [key, value] : m.kv) {
+        if (key == "nemochonk.context_length") value.u = 2048;
+        if (key == "nemochonk.block_count") layers = size_t(value.u);
+    }
+    const infer::ModelWeights weights = infer::gguf_weights(m);
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    options.state_slots = options.checkpoint_slots = 2;
+    infer::Model one(weights, backend::make_cpu_backend(), options);
+    check_kept_inside(one);
+    infer::Placement placement;
+    for (size_t l = 0; l < layers; ++l) placement.mixer_device.push_back(l >= layers / 2);
+    placement.ffn_device = placement.mixer_device;
+    placement.output_device = 1;
+    infer::Model two(weights, {backend::make_cpu_backend(), backend::make_cpu_backend()}, placement, options);
+    check_kept_inside(two);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        try {
+            kept_inside(argv[1]);
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "arch-nemochonk: states kept inside a pass give the bits of passes ended at them\n";
+        return 0;
+    }
     reads_fixtures();
     every_key_required();
     held_values();

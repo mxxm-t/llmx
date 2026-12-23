@@ -271,7 +271,7 @@ private:
     std::atomic<uint64_t> steps_taken_{0}, verifies_{0}, drafted_{0}, kept_{0};   // its steps, those that verified drafts and the drafts fed and kept, for the live view
     Clock::time_point first_before_{};   // first_ as that promotion found it: unset where the pass gives the first token, so the pass is in prompt_ms
     size_t boundary_at_ = 0;       // on a model that keeps a state, where the slice that reaches it keeps the state as a message boundary, again where the prompt is read again; 0 for none
-    size_t boundary_kept_ = 0;     // where its pass in flight keeps that state, the end of that pass's slice, which goes to host memory once that pass retires; 0 for none
+    size_t boundary_kept_ = 0;     // where its pass in flight keeps that state, inside that pass's slice or at its end, which goes to host memory once that pass retires; 0 for none
     // What of the request only the cache reads and writes (Cache), kept apart from the scheduler's fields.
     struct CacheState {
         std::vector<ImageTail> tails;   // its images' last rows, its own encodes' and those of the history it forked

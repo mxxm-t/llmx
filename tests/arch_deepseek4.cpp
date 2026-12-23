@@ -1887,6 +1887,7 @@ void held_steps(const std::string& path) {
         d->per_row = per_row;
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
+        options.state_slots = options.checkpoint_slots = 2;
         infer::PlacementRequest request;
         request.names = {"device"};
         request.ubatch = (int)ubatch;
@@ -1894,6 +1895,7 @@ void held_steps(const std::string& path) {
         request.expert_cache = cache;
         infer::PlacedModel placed = infer::place_model(w, std::vector<backend::BackendPtr>{d}, request, options);
         placed.model->fill_homes(placed.model->home_stacks());
+        check_kept_inside(*placed.model, (int)ubatch);
         d->steps.clear();
         d->marks.clear();
         std::vector<float> out = placed.model->prefill(ids);
@@ -3421,6 +3423,40 @@ void rollback(const std::string& path) {
         }
         std::cout << "arch-deepseek4: " << what << ": back to " << back << ", " << differ << " of 8 steps differ from a fresh sequence's\n";
         require(differ == 0, what + ": the steps after it are a fresh sequence's bits");
+    }
+    // A follow-up that keeps its state halfway, aborted once its one stage has committed: undone by lengths, and the state it kept, past the history then, goes with it.
+    {
+        const size_t at = W / 2;
+        const auto after = fresh(at);
+        auto cpu = backend::make_cpu_backend();
+        cpu->set_threads(1);
+        infer::Model model(w, std::move(cpu), options(1, 2));
+        infer::Sequence seq = model.make_sequence();
+        infer::ExecContext prompt, ctx;
+        infer::BatchEntry head{&seq, ids.data(), at, false};
+        head.extent = at;
+        model.forward(prompt, &head, 1);
+        model.reserve_passes(ctx, 1, W, 1);
+        infer::BatchEntry follow{&seq, &ids[at], W, false};
+        follow.extent = W;
+        follow.keep = true;
+        follow.keep_rows = W - at;
+        const size_t free = model.checkpoints_free();
+        model.begin_pass(ctx, 0, &follow, 1, 0);
+        model.run_pass_stage(ctx, 0, 0);
+        require(model.checkpoint(seq) == std::optional<size_t>(W), "a committed pass keeps its state at row " + std::to_string(W));
+        model.abort_pass(ctx, 0);
+        require(seq.length() == at, "an abort after the commit of a pass that kept a state leaves the history at " + std::to_string(at) + ", not " + std::to_string(seq.length()));
+        require(!model.checkpoint(seq) && model.checkpoints_free() == free, "an abort after the commit leaves no state kept past the history, nor its slot held");
+        size_t differ = 0;
+        for (size_t p = at; p < at + 8; ++p) {
+            infer::BatchEntry step{&seq, &ids[p], 1, true};
+            step.extent = 1;
+            model.forward(prompt, &step, 1);
+            differ += std::memcmp(row(prompt, 0).data(), after[p].data(), V * sizeof(float)) != 0;
+        }
+        require(differ == 0, "the steps after a pass that kept a state was aborted are a fresh sequence's bits");
+        std::cout << "arch-deepseek4: a pass that kept a state inside, aborted after its commit, leaves the history at " << at << " and no state past it\n";
     }
 }
 

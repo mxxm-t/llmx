@@ -14,6 +14,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` reads Mistral 5's tool calls, and gives its reasoning apart from the reply ([server](docs/SERVER.md#tool-calls)).
 - DeepSeek-V4.1-Flash with most experts on disk replies 1.6 to 1.8 times as fast on a 40 GB host with four MI50s ([figures](docs/STATUS.md)).
 - Qwen3.6-35B-A3B with its experts in host memory (`--cpu-moe --expert-cache 6G`) reads and replies 1.4 times as fast on one MI50 ([figures](docs/STATUS.md)).
+- `serve` reads a chat prompt on DeepSeek-V4.1 and Qwen 3.5 and 3.6 in one pass where it fits, not two or three ([server](docs/SERVER.md)).
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
 - `generate --verbose` shows where each card's time went in the prompt and the reply ([model runtime](docs/src/model-runtime.md)).
 - A model's lookup rows are read from its file in the order its layers need them ([lookup rows](docs/src/model-weight_rows.md)).
@@ -85,6 +86,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - An expert cache fault now says what caused it, such as the error of the read that failed ([ring](docs/src/backends-expert_ring.md)).
 - One MI50, ROCm, f16, Q4_K_M: Qwen3.6-35B-A3B replies at 142.9 tok/s, was 118.6, Qwen4-35B-A3B at 90.2, was 79.7 ([tuning](docs/DEVICE-TUNING.md)).
 - Two MI50s, ROCm, f16, Qwen4-35B-A3B Q8_0: one user's reply 107.5 tok/s, was 97.3, 8 users' 350.4, was 324.6 ([tuning](docs/DEVICE-TUNING.md)).
+- `--expert-cache`: a long prompt's answer ends 1.1 to 1.3 s sooner, its first 16 tokens up to 0.19 s later (Qwen3.6-35B-A3B, MI50, [figures](docs/STATUS.md)).
 - DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - `--tensor-width` starts faster and with less host memory: one short request on four MI50s took 29 s in all, not 188 ([Several GPUs](docs/SEVERAL-GPUS.md)).
 - Vulkan says which capability a card lacks when a tensor group sums by fences ([Vulkan](docs/src/backends-vulkan.md)).

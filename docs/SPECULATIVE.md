@@ -81,7 +81,7 @@ A host tier behind it keeps what the device slots cannot (Host tier, below, step
 - c = the largest position that is whole blocks in every storage at or below min(S, E - 1), E the prompt's length and S its stable prefix: the tokens of the conversation rendered without the generation prompt (`chat::ChatFormat::render` with `add_generation_prompt` false, taken only as far as those ids really prefix the prompt's ids after rendering and tokenization) for a chat request, the whole prompt for a text.
 - On the Qwen 3.5 and 3.6 templates the next turn drops the reply's reasoning and diverges right after the assistant header, so its prompt starts with S; on the 3.8 templates with `reasoning_content` passed back it keeps the whole reply, still after S, and the reply's rows are decode rows, which the new prompt's class does not share anyway.
 - No checkpoint when c is 0 or at or below the fork the request started from.
-- The slice that reaches c ends at c and carries `keep`, so a request pays at most one pass boundary for it; the prompt goes on in the next pass.
+- The slice that reaches c carries `keep` with c's row (`BatchEntry::keep_rows`) and goes on past it in the same pass; where a pass keeps no state inside a slice (`Model::keeps_inside`) it ends at c, and the prompt goes on in the next pass.
 - Message-boundary checkpoints come with the host tier (below); every-N checkpoints stay a later option, kept only on a measured gain.
 - The reference server cuts a prompt 4 + ubatch and 4 tokens before its end and keeps up to 32 host copies a slot, 256 tokens apart (section 4, lesson 23); S is where the next turn actually diverges, whatever the template, and eviction goes by donor age, never by spacing (lesson 17).
 

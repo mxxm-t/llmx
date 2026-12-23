@@ -1310,6 +1310,9 @@ private:
         const size_t join_room = room - std::min(room, std::accumulate(f.rows.begin(), f.rows.end(), size_t(0)));
         const bool behind = room && first_stage_held();
         bool joined = false;
+        // Whether the pass may keep a state inside a slice, which one that verifies drafts or holds an image's rows cannot (infer::BatchEntry::keep_rows), and whether an entry so far holds an image's rows or keeps a state inside its slice.
+        const bool inside = model_.keeps_inside() && std::none_of(entries_.begin(), entries_.end(), [](const infer::BatchEntry& e) { return e.every_logits; });
+        bool imaged = false, parted = false;
         // What r's cache lacks, one stretch's slice of at most `most` rows within the budget.
         const auto slice = [&](const std::shared_ptr<Request>& r, size_t most) {
             const size_t at = r->seq_.length(), end = history_tokens(*r), stop = Cache::image_stop(*r);
@@ -1319,9 +1322,16 @@ private:
             // A job's slice ends on a whole block where it can, so what it has read can be forked there.
             const size_t bt = model_.kv_block_tokens();
             if (r->job_ && (at + n) / bt * bt > at) n = (at + n) / bt * bt - at;
-            // A slice that would pass the request's checkpoint or its message boundary ends there, so its state can be kept there.
-            if (r->keep_at_ > at && r->keep_at_ < at + n) n = r->keep_at_ - at;
-            if (r->boundary_at_ > at && r->boundary_at_ < at + n) n = r->boundary_at_ - at;
+            // Where the pass takes no state inside a slice, one that would pass the request's checkpoint or its message boundary ends there; a slice that proves restored rows does too, and one ends at a checkpoint before the boundary it also reaches.
+            const auto image = std::find_if(r->media_.begin(), r->media_.end(), [&](const auto& m) { return m.first + m.rows > at; });
+            const auto shows = [&] { return image != r->media_.end() && image->first < at + n; };
+            // Behind an entry that keeps a state inside its slice an image's rows take a later pass, which this prompt leads at the latest once the wait bound makes it due (next_prompt).
+            if (parted && shows()) n = image->first > at ? image->first - at : 0;
+            if (!n) return;
+            const bool within = inside && !imaged && !shows() && !r->unproved_ && !r->prove_at_;
+            const auto passes = [&](size_t stop) { return stop > at && stop < at + n; };
+            if (passes(r->keep_at_) && (!within || (r->boundary_at_ > r->keep_at_ && r->boundary_at_ <= at + n))) n = r->keep_at_ - at;
+            if (!within && passes(r->boundary_at_)) n = r->boundary_at_ - at;
             // And at the next position its proof compares at (prove).
             if (r->prove_at_ > at && r->prove_at_ < at + n) n = r->prove_at_ - at;
             if (c.extent == 1 && at < r->reached_) {
@@ -1335,22 +1345,33 @@ private:
                 n = std::min(n, budget);
                 budget -= n;
             }
+            const auto reaches = [&](size_t stop) { return stop > at && stop <= at + n; };
+            bool keep = false, bound = false;   // the checkpoint slots found for the request's checkpoint, or for its boundary alone, and for a boundary before that checkpoint
+            const bool both = reaches(r->keep_at_) && reaches(r->boundary_at_) && r->boundary_at_ < r->keep_at_;
+            if (reaches(r->keep_at_) || reaches(r->boundary_at_)) {
+                keep = cache_.checkpoint_room(keeps, r->source_);
+                keeps += keep;
+                if (both && keep) {
+                    bound = cache_.checkpoint_room(keeps, r->source_);
+                    keeps += bound;
+                    // With one slot for two states the slice ends at the boundary, whose state leaves the slot before the checkpoint takes it.
+                    if (!bound) budget += at + n - r->boundary_at_, n = r->boundary_at_ - at;
+                }
+            }
             // The entry that ends a request's history wants the logits the next token is sampled from, a job's none, and every entry carries its stretch's extent, so its rows take the kernels and the streamed path that first computed them.
             infer::BatchEntry e{&r->seq_, token_ptr(*r, at), n, at + n == end && !r->job_};
             e.extent = c.extent;
             if (c.extent != 1) e.prompt = r->prompt_.size() - std::min(r->reused(), r->prompt_.size() - 1);
-            if (r->keep_at_ && r->keep_at_ == at + n) {
-                e.keep = cache_.checkpoint_room(keeps, r->source_);
-                keeps += e.keep;
-            }
-            // The boundary's checkpoint goes to host memory once its pass retires (keep_boundary), and the request's own at keep_at_ then takes its place, a sequence holding one; where the two are one position, one checkpoint is both.
-            if (r->boundary_at_ && r->boundary_at_ == at + n) {
-                if (!e.keep) {
-                    e.keep = cache_.checkpoint_room(keeps, r->source_);
-                    keeps += e.keep;
-                }
-                if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)\n", at + n);
-                r->boundary_kept_ = e.keep ? at + n : 0;
+            e.keep = keep;
+            if (keep) e.keep_rows = (reaches(r->keep_at_) ? r->keep_at_ : r->boundary_at_) - at;
+            if (bound) e.bound_rows = r->boundary_at_ - at;
+            imaged = imaged || shows();
+            parted = parted || (keep && (e.keep_rows < n || bound));
+            const bool boundary = reaches(r->boundary_at_);
+            // The boundary's state goes to host memory once its pass retires (keep_boundary); where it and the checkpoint are one position, one state is both.
+            if (boundary) {
+                if (!e.keep) cache_.moved(Move::boundary_not_kept, "server: cache: the message boundary asked at %zu tokens was not kept (no checkpoint slot for it)\n", r->boundary_at_);
+                r->boundary_kept_ = e.keep ? r->boundary_at_ : 0;
             }
             // The slice that ends a proof's path keeps its state there, which the proof compares.
             if (r->prove_state_ && r->prove_at_ == at + n && !e.keep) {
@@ -1956,11 +1977,12 @@ private:
             if (r.job_) job_rows += f.rows[e];
             if (e >= f.decoders) r.rows_at_ = Clock::now();
             // Only the pass whose rows reach the boundary holds its state: an earlier slice of a continued prompt retires first.
-            if (r.boundary_kept_ && f.from[e] + f.rows[e] == r.boundary_kept_) {
+            if (r.boundary_kept_ && f.from[e] + f.rows[e] >= r.boundary_kept_) {
                 // A state computed over rows restored from unproved files is kept by no one: prove keeps the one at its path's end once the proof has ended equal.
                 if (!r.unproved_ || to != r.prove_at_) r.boundary_kept_ = 0;
                 std::lock_guard<std::mutex> lk(m_);
                 if (!r.cancel_.load() && !r.unproved_) cache_.asked_boundary(r);
+                else model_.drop_boundary(r.seq_);
             }
             // A boundary held in a checkpoint slot goes to host memory once the first token is out.
             if (r.first_at_ != Clock::time_point{}) cache_.boundary_out(r, !r.cancel_.load());

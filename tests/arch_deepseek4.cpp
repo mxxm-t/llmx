@@ -2475,6 +2475,83 @@ void context_takes_no_slots(const std::string& path) {
                 " joined rows, against " + std::to_string(slots(at_budget)) + ", " + std::to_string(at_budget.held_rows) + " and " + std::to_string(at_budget.join_rows) + " at a context of 1024");
 }
 
+// Each prompt length is a row class of its own, as a short prompt's is on a card, so no request forks another's rows unless `alike`.
+struct TierCache final : LendCache {
+    backend::ExpertTier* tier = nullptr;
+    bool alike = false;
+    size_t row_class(size_t extent) const override { return alike ? 1 : extent; }
+    void moe_step(const backend::MoeStep& s, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (s.slots) tier = s.slots->tier;
+        LendCache::moe_step(s, h, y, nin, rows, runs, dtype);
+    }
+    // Copies out of host memory's slabs fail while `failing`, as a restore's do on a stage's thread.
+    std::atomic<bool> failing{false};
+    std::atomic<size_t> failures{0};
+    std::mutex m;
+    std::set<const backend::Buffer*> slabs;   // under m
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
+        backend::BufferPtr b = LendCache::alloc(bytes, where);
+        std::lock_guard<std::mutex> lock(m);
+        if (bytes == infer::Model::host_slab_bytes()) slabs.insert(b.get());
+        return b;
+    }
+    void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
+        bool out = false;
+        if (failing) {
+            std::lock_guard<std::mutex> lock(m);
+            out = slabs.count(&src);
+        }
+        if (out) {
+            ++failures;
+            throw std::runtime_error("injected restore failure");
+        }
+        LendCache::copy(dst, dst_off, src, src_off, bytes);
+    }
+};
+
+// A server over a model of its own, its counts taken from its start.
+struct TierServer {
+    std::vector<std::shared_ptr<TierCache>> devices;
+    std::shared_ptr<TierCache> d;   // the last device
+    std::unique_ptr<infer::LoadedModel> loaded;
+    std::unique_ptr<server::Scheduler> sched;
+    std::thread runs;
+    TierServer(const std::string& path, const bpe::Tokenizer& tok, bool alike, size_t kv_tokens, size_t expert_cache, size_t cards = 1, size_t host = 0, const server::DiskOptions& disk = {}) {
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = kv_tokens;
+        options.state_slots = 6, options.checkpoint_slots = 4;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < cards; ++i) {
+            devices.push_back(d = std::make_shared<TierCache>());
+            d->room = size_t(1) << 30, d->alike = alike;
+            request.names.push_back("device" + std::to_string(i));
+            if (cards > 1) request.shares.push_back(1);
+        }
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = 16;
+        request.cpu_moe = -1;
+        request.expert_cache = expert_cache;
+        loaded = infer::load_model(path, std::vector<backend::BackendPtr>(devices.begin(), devices.end()), request, options, {}, infer::LoadMode::mapped);
+        sched = std::make_unique<server::Scheduler>(*loaded->model, tok, 4, 64, 0, false, host, nullptr, 0, false, disk);
+        runs = std::thread([this] { sched->run(); });
+    }
+    ~TierServer() { sched->stop(), runs.join(); }
+    // A request of at most `cap` tokens, 0 for no cap, whose conversation is named by its first `lasting` rows.
+    std::shared_ptr<server::Request> send(std::vector<uint32_t> prompt, size_t lasting, int cap = 4, server::Scheduler::Images images = {}) {
+        server::SampleParams p;
+        p.max_tokens = cap, p.until_limit = !cap;
+        server::MessageSpans spans;
+        spans.lasting = lasting;
+        return sched->submit(std::move(prompt), p, SIZE_MAX, 0, server::Request::Clock::now(), {}, std::move(images), spans);
+    }
+    std::vector<uint32_t> ask(std::vector<uint32_t> prompt, size_t lasting, server::Scheduler::Images images = {}) { return ids_of(drain(*send(std::move(prompt), lasting, 4, std::move(images)))); }
+    void on(size_t want, const std::string& what) const {
+        const uint64_t got = d->tier->counts().turns_on;
+        require(got == want, what + (d->alike ? " that forks" : "") + ": " + std::to_string(got) + " requests went on with their conversation's picks, not " + std::to_string(want));
+    }
+};
+
 // A chat's next message through the server's scheduler goes on with the picks of the request before it, ended or still running, as does each other request that begins with that one's rows.
 // One that shares only a system prompt sent ahead does not, nor one whose image is another; an idle job neither takes picks nor keeps any, and a request that pauses stays one request.
 void server_follow(const std::string& fork) {
@@ -2486,54 +2563,7 @@ void server_follow(const std::string& fork) {
     size_t expert_bytes = 0;
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
-    // Each prompt length is a row class of its own, as a short prompt's is on a card, so no request forks another's rows unless `alike`.
-    struct TierCache final : LendCache {
-        backend::ExpertTier* tier = nullptr;
-        bool alike = false;
-        size_t row_class(size_t extent) const override { return alike ? 1 : extent; }
-        void moe_step(const backend::MoeStep& s, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
-            if (s.slots) tier = s.slots->tier;
-            LendCache::moe_step(s, h, y, nin, rows, runs, dtype);
-        }
-    };
     const bpe::Tokenizer tok(with_tokens({}, int(V)));
-    // A server over a model of its own, its counts taken from its start.
-    struct Server {
-        std::shared_ptr<TierCache> d = std::make_shared<TierCache>();
-        std::unique_ptr<infer::LoadedModel> loaded;
-        std::unique_ptr<server::Scheduler> sched;
-        std::thread runs;
-        Server(const std::string& path, const bpe::Tokenizer& tok, bool alike, size_t kv_tokens, size_t expert_cache) {
-            d->room = size_t(1) << 30, d->alike = alike;
-            infer::ModelOptions options;
-            options.dtype = backend::Dtype::f32;
-            options.kv_tokens = kv_tokens;
-            options.state_slots = 6, options.checkpoint_slots = 4;
-            infer::PlacementRequest request;
-            request.names = {"device"};
-            request.dtype = backend::Dtype::f32;
-            request.ubatch = 16;
-            request.cpu_moe = -1;
-            request.expert_cache = expert_cache;
-            loaded = infer::load_model(path, std::vector<backend::BackendPtr>{d}, request, options, {}, infer::LoadMode::mapped);
-            sched = std::make_unique<server::Scheduler>(*loaded->model, tok, 4, 64, 0, false, 0);
-            runs = std::thread([this] { sched->run(); });
-        }
-        ~Server() { sched->stop(), runs.join(); }
-        // A request of at most `cap` tokens, 0 for no cap, whose conversation is named by its first `lasting` rows.
-        std::shared_ptr<server::Request> send(std::vector<uint32_t> prompt, size_t lasting, int cap = 4, server::Scheduler::Images images = {}) {
-            server::SampleParams p;
-            p.max_tokens = cap, p.until_limit = !cap;
-            server::MessageSpans spans;
-            spans.lasting = lasting;
-            return sched->submit(std::move(prompt), p, SIZE_MAX, 0, server::Request::Clock::now(), {}, std::move(images), spans);
-        }
-        std::vector<uint32_t> ask(std::vector<uint32_t> prompt, size_t lasting, server::Scheduler::Images images = {}) { return ids_of(drain(*send(std::move(prompt), lasting, 4, std::move(images)))); }
-        void on(size_t want, const std::string& what) const {
-            const uint64_t got = d->tier->counts().turns_on;
-            require(got == want, what + (d->alike ? " that forks" : "") + ": " + std::to_string(got) + " requests went on with their conversation's picks, not " + std::to_string(want));
-        }
-    };
     const size_t cache = L * (X - 1) * expert_bytes;
     const auto text = [&](uint32_t seed, size_t n) {
         std::vector<uint32_t> t;
@@ -2542,7 +2572,7 @@ void server_follow(const std::string& fork) {
     };
     const auto join = [](std::vector<uint32_t> a, const std::vector<uint32_t>& b) { return a.insert(a.end(), b.begin(), b.end()), a; };
     for (const bool alike : {false, true}) {
-        Server s(file.path, tok, alike, 4096, cache);
+        TierServer s(file.path, tok, alike, 4096, cache);
         const size_t block = s.loaded->model->kv_block_tokens();
         // The header's last token is another once the reply is there.
         const std::vector<uint32_t> first = text(1, block + 22);
@@ -2610,7 +2640,7 @@ void server_follow(const std::string& fork) {
     }
     // Three requests without a cap outgrow the pool, so one pauses and goes on, still one request to the ranking; its next message goes on with it.
     {
-        Server s(file.path, tok, false, 1024, cache);
+        TierServer s(file.path, tok, false, 1024, cache);
         std::vector<std::shared_ptr<server::Request>> all;
         for (const uint32_t chat : {16u, 17u, 18u}) all.push_back(s.send(text(chat, 100), SIZE_MAX, 0));
         for (const auto& r : all) drain(*r);
@@ -2623,6 +2653,75 @@ void server_follow(const std::string& fork) {
         std::cout << "arch-deepseek4: a chat's next message goes on with its last one's picks in the server, whether or not it forks a row and also while that one runs, chats of one system prompt or with another image do not, an idle job neither takes nor keeps any, and "
                   << all.size() << " requests with " << stats.pauses << " pauses, " << stats.recomputed << " rows read again, stay " << c.turns << "\n";
     }
+}
+
+// A request whose history the server loses stays one request of the experts' ranking and reads that history again: its restore fails on a stage's thread, its disk proof starts over from its fork, or that proof fails.
+void server_losses(const std::string& fork) {
+    const VisionFile file(fork);
+    const gguf::GGUFModel read = gguf::read_gguf(file.path);
+    const infer::ModelWeights w = infer::gguf_weights(read);
+    const uint32_t V = uint32_t((size_t)golden["vocab_size"]);
+    const size_t L = golden["n_layers"], X = golden["n_routed_experts"], host = size_t(1) << 30;
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    const size_t cache = L * (X - 1) * expert_bytes;
+    const bpe::Tokenizer tok(with_tokens({}, int(V)));
+    const auto text = [&](uint32_t seed, size_t n) { return prompt_of(seed, n, V - 1); };
+    const auto join = [](std::vector<uint32_t> a, const std::vector<uint32_t>& b) { return a.insert(a.end(), b.begin(), b.end()), a; };
+    const auto one_each = [](const TierServer& s, size_t requests, size_t on, const std::string& what) {
+        const backend::ExpertTier::Counts c = s.d->tier->counts();
+        require(c.turns == requests && c.turns_on == on, what + ": " + std::to_string(requests) + " requests count as " + std::to_string(c.turns) + ", " + std::to_string(c.turns_on) + " of them going on with another's picks, not " + std::to_string(on));
+    };
+    // Two chats take turns on a pool of one's length, so the first one's history comes back from host memory, whose copies fail.
+    {
+        TierServer s(file.path, tok, true, 512, cache, 2, host);
+        std::vector<uint32_t> a = text(21, 300);
+        a = join(join(a, s.ask(a, SIZE_MAX)), text(22, 30));
+        s.ask(text(23, 300), SIZE_MAX);
+        s.d->failing = true;
+        const size_t before = s.sched->stats().recomputed;
+        s.ask(a, SIZE_MAX);
+        const auto stats = s.sched->stats();
+        require(stats.host_hits > 0, "no history came back from host memory");
+        require(s.d->failures, "no copy of the restore failed");
+        one_each(s, 3, 1, "a failed restore of " + std::to_string(stats.recomputed - before) + " rows");
+    }
+    // A byte is planted in no file, in the path's last files, or also in the first turn's state, whose token ids then fail the pass over it.
+    for (const int planted : {0, 1, 2}) {
+        DiskRoot disk("picks");
+        server::DiskOptions options = disk.options(uint64_t(1) << 30);
+        options.keep = true;
+        options.idle = std::chrono::seconds(1);
+        options.build = server::build_facts();
+        options.build->numerics = std::string(64, 'a');
+        std::vector<uint32_t> a = text(24, 300);
+        std::vector<std::filesystem::path> first;   // the first turn's files, whose state the proof starts over from
+        {
+            TierServer s(file.path, tok, true, 2048, cache, 1, host, options);
+            for (const uint32_t turn : {25u, 26u}) {
+                const size_t before = disk.files(".kv").size();
+                a = join(join(a, s.ask(a, SIZE_MAX)), text(turn, turn == 25 ? 85 : 60));
+                within_a_minute([&] { return disk.files(".kv").size() > before && !s.sched->stats().disk_in_flight; }, "arch-deepseek4: a turn's files written");
+                if (first.empty()) first = disk.files(".kv");
+            }
+        }
+        const std::vector<std::filesystem::path> files = disk.files(".kv");
+        if (planted)
+            for (const auto& f : files)
+                if (planted == 2 || std::find(first.begin(), first.end(), f) == first.end()) plant_byte(f, true);
+        options.build->numerics = std::string(64, 'b');
+        options.adopt_proved = true;
+        TierServer s(file.path, tok, true, 2048, cache, 1, host, options);
+        within_a_minute([&] { return s.sched->stats().disk_unproved == files.size(); }, "arch-deepseek4: the other build's files adopted unproved");
+        const auto r = s.send(a, SIZE_MAX);
+        drain(*r);
+        within_a_minute([&] { return !s.sched->stats().disk_in_flight; }, "arch-deepseek4: the claims ended");
+        const auto stats = s.sched->stats();
+        require(planted ? (planted == 2 || stats.disk_disproved) && !stats.disk_proved && !r->reused() && stats.recomputed : stats.disk_proved && r->reused(), planted ? "a planted byte left the proof of another build's files whole" : "another build's files were not proved over their fork");
+        one_each(s, 1, 0, planted ? "a disk proof that fails" : "a disk proof that starts over from its fork");
+    }
+    std::cout << "arch-deepseek4: a request whose restore fails, or whose disk proof starts over or fails, stays one request of the experts' ranking\n";
 }
 
 // A prompt that fails over two stages leaves no layer open on either device: every slot its steps had borrowed goes back, and the next prompt has every expert's bits over each layer's own view.
@@ -4690,6 +4789,7 @@ int main(int argc, char** argv) {
             held_steps(argv[3]);
             held_lend(argv[3]);
             server_follow(argv[3]);
+            server_losses(argv[3]);
             held_lend_staged(argv[3]);
             second_run(argv[3]);
             second_run_rows(argv[3]);

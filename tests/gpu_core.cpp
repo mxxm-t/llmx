@@ -67,6 +67,7 @@ struct FakeState {
     int units = 4;   // the compute units of a device made now
     unsigned wave = 32;   // the lanes of a wave of a device made now
     std::string device = "fake", driver = "fake 1";   // the name and driver of a device made now
+    std::atomic<unsigned> host_copy_groups{0};   // the groups of the last llmx_copy_host
     std::atomic<int*> copy_stream{nullptr};   // the stream of the last copy
     std::atomic<long> copies_left{-1};   // copies taken before every later one is refused, none refused below 0
     // A stream's synchronise refused, with a copy engine's signals neither taken nor read, a word store refused, and host memory without a device address.
@@ -259,6 +260,10 @@ struct FakeApi {
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
     static constexpr const char* name = "fake";
     static constexpr bool copy_sums = false, registered_coherent = true, lands = true;
+    static inline bool copies_held = false;   // set by the check that plays the runtime of a gfx906 device under Linux
+    static constexpr size_t kKernelCopy = 16 << 10;
+    static bool holds_copies(const Device&) { return copies_held; }
+    static uint32_t link_rate(const Device&) { return 24000; }
     static constexpr bool shared_block_cap = false, frames_in_place = true;
     // A range locked for every device at the host's own address, as HSA gives it.
     static bool lock_host(void*, size_t) { return true; }
@@ -624,7 +629,8 @@ struct FakeApi {
         if (fake.refuse_launch || (fake.refuse_lend && std::string(f) == "llmx_expert_lend") || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
-        if (std::string(f) == "llmx_copy" && size == 24) {
+        if (std::string(f) == "llmx_copy_host") fake.host_copy_groups = gx;
+        if ((std::string(f) == "llmx_copy" && size == 24) || std::string(f) == "llmx_copy_host") {
             void* d;
             const void* src;
             unsigned long long n;
@@ -2627,6 +2633,74 @@ int main(int argc, char** argv) {
         }
         FakeApi::early_stamps = false;
         require(behind[0] > 0 && behind[1] == 0, "a timing flush waits for the one before it where events are stamped early, and only there: " + std::to_string(behind[0]) + " and " + std::to_string(behind[1]) + " of 8 gates behind running work");
+    }
+    // Copies between host and device memory where the runtime holds a copy back on the host until the work before it ends: a kernel makes those behind unfinished work, the runtime the others.
+    {
+        FakeApi::copies_held = true;
+        fake.deferred = true;
+        {
+            auto core = make_core();
+            Backend& b = *core;
+            const size_t big = 32 << 10, small = 16 << 10;
+            BufferPtr dev = b.alloc(big, Memory::device), host = b.alloc(big, Memory::host_visible);
+            std::vector<uint8_t> bytes(big);
+            for (size_t i = 0; i < big; ++i) bytes[i] = uint8_t(i * 7 + (i >> 8));
+            // The groups of the kernel that made the copy, 0 for the runtime's.
+            const auto copied = [&](Buffer& to, Buffer& from, size_t n) {
+                fake.host_copy_groups = 0;
+                b.copy(to, 0, from, 0, n);
+                const Ticket t = b.submit();
+                return std::pair<unsigned, Ticket>{fake.host_copy_groups, t};
+            };
+            const auto idle = [&](Buffer& to, Buffer& from, size_t n) { b.sync(); const auto r = copied(to, from, n); b.wait(r.second); return r.first; };
+            const auto behind = [&](Buffer& to, Buffer& from, size_t n) { b.sync(); b.add({dev.get(), 0}, {dev.get(), 0}, 8); const auto r = copied(to, from, n); b.wait(r.second); return r.first; };
+            b.write(*host, 0, bytes.data(), big);
+            require(idle(*dev, *host, big) == 0 && idle(*host, *dev, big) == 0, "a host copy on an idle stream is the runtime's");
+            int* const stream = fake.copy_stream;
+            const unsigned out = 24, in = 48;   // 1 and 2 a GB/s of link_rate
+            std::memset(const_cast<void*>(host->host_ptr()), 0, big);
+            const unsigned back = behind(*host, *dev, big);
+            require(back == out && std::memcmp(host->host_ptr(), bytes.data(), big) == 0, "a copy to the host behind a kernel of its submission is the kernel's, with the device's bytes");
+            b.write(*dev, 0, std::vector<uint8_t>(big).data(), big);
+            const unsigned up = behind(*dev, *host, big);
+            require(up == in, "a copy from the host behind work takes the groups of its direction");
+            std::vector<uint8_t> read(big);
+            fake.host_copy_groups = 0;
+            b.add({dev.get(), 0}, {dev.get(), 0}, 8);
+            b.read(*dev, 0, read.data(), big);
+            require(fake.host_copy_groups == out, "a read behind work is the kernel's");
+            require(behind(*host, *dev, small) == 0, "a copy up to the size the runtime copies by its own kernel stays with it");
+            b.sync();
+            // An earlier submission that has not ended counts as work ahead too, and one that ended does not.
+            std::atomic<bool> go{false};
+            enqueue(stream, [&] { return go.load(); });
+            b.add({dev.get(), 0}, {dev.get(), 0}, 8);
+            (void)b.submit();
+            const auto late = copied(*host, *dev, big);
+            // Every copy on the stream beside is the engine's, since a kernel would wait for room among the main stream's kernels.
+            fake.host_copy_groups = 0;
+            b.begin_beside();
+            b.copy(*dev, 0, *host, 0, big);
+            b.copy(*host, 0, *dev, 0, big);
+            const Ticket beside = b.submit_beside();
+            const unsigned side = fake.host_copy_groups;
+            go = true;
+            (void)pump();
+            b.wait(late.second);
+            b.wait(beside);
+            require(late.first == out, "a host copy behind an unfinished submission is the kernel's");
+            require(side == 0, "a host copy on the stream beside, the second behind the first too, is the runtime's");
+            require(idle(*host, *dev, big) == 0, "a host copy behind a finished submission is the runtime's");
+            FakeApi::copies_held = false;
+            auto queued = make_core();
+            fake.host_copy_groups = 0;
+            BufferPtr from = queued->alloc(big, Memory::device), to = queued->alloc(big, Memory::host_visible);
+            queued->add({from.get(), 0}, {from.get(), 0}, 8);
+            queued->copy(*to, 0, *from, 0, big);
+            queued->sync();
+            require(fake.host_copy_groups == 0, "a runtime that queues its copies makes every one");
+        }
+        fake.deferred = false;
     }
     // Every member's launch of one sum: the form its size takes, the same blocks and arguments apart from the member's own, within the kernel's maxima, and a deadline on every sum.
     {

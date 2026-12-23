@@ -47,6 +47,7 @@
 #include <deque>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -422,6 +423,87 @@ void host_copies(Backend& g) {
     const float* got = (const float*)pages.data();
     require(std::memcmp(got, want.data(), n * sizeof(float)) == 0, "a host-to-host copy is not the source's bytes");
     require(got[n] == 0.0f && std::memcmp(got + n + 1, want.data() + n, 2 * sizeof(float)) == 0, "an unaligned host-to-host copy is not the source's bytes or wrote past them");
+#if !defined(_WIN32)
+    // A pass's logits: copies between device and host memory behind the work, during which no thread of the process polls for the work's end.
+    auto dev = g.alloc((n + 3) * sizeof(float), Memory::device), back = g.alloc((n + 3) * sizeof(float), Memory::device);
+    g.write(*dev, 0, want.data(), (n + 3) * sizeof(float));
+    const auto busy = [&](bool copies) {
+        g.sync();
+        std::memset(pages.data(), 0, pages.size());
+        const auto cpu = [] { timespec t{}; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return double(t.tv_sec) * 1e3 + double(t.tv_nsec) * 1e-6; };
+        work(calls);
+        if (copies) g.copy(*view, 0, *dev, 0, (n + 3) * sizeof(float)), g.copy(*back, 0, *view, 0, (n + 3) * sizeof(float)), g.copy(*src, 0, *back, 0, (n + 3) * sizeof(float));
+        const backend::Ticket t = g.submit();
+        const double c0 = cpu();
+        const auto w0 = std::chrono::steady_clock::now();
+        while (!g.done(t)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return (cpu() - c0) / std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+    };
+    (void)busy(true);
+    const double alone = busy(false);
+    (void)rocm_take_launches(g);
+    const double with = busy(true);
+    const size_t kernels = rocm_take_launches(g)["llmx_copy_host"];
+    // On an idle stream the runtime makes them, with the same bytes.
+    g.sync();
+    std::memset(pages.data(), 0, pages.size());
+    g.copy(*view, 0, *dev, 0, (n + 3) * sizeof(float));
+    g.wait(g.submit());
+    const size_t idle = rocm_take_launches(g)["llmx_copy_host"];
+    std::printf("backend-rocm: while %d products run the process keeps %.2f of a processor busy, with three host copies behind them %.2f, %zu of them by kernel, and %zu of one on an idle stream\n", calls, alone, with, kernels, idle);
+    require(std::memcmp(pages.data(), want.data(), (n + 3) * sizeof(float)) == 0 && std::memcmp(src->host_ptr(), want.data(), (n + 3) * sizeof(float)) == 0, "a copy between device and host memory is not the source's bytes");
+    require(idle == 0, "a host copy on an idle stream ran as a kernel");
+    require(with < 0.5, "a thread polls while a host copy waits for the work before it");
+    // Sizes whose blocks take less than a whole piece, with bytes past the last word, both ways.
+    for (const size_t bytes : {size_t(16388), size_t(65548), size_t(307208)}) {
+        std::memset(pages.data(), 0, pages.size());
+        std::memset(const_cast<void*>(src->host_ptr()), 0, (n + 3) * sizeof(float));
+        work(1);
+        g.copy(*view, 0, *dev, 0, bytes);
+        g.copy(*back, 0, *view, 0, bytes);
+        g.copy(*src, 0, *back, 0, bytes);
+        g.wait(g.submit());
+        const auto exact = [&](const void* p) { return std::memcmp(p, want.data(), bytes) == 0 && ((const uint8_t*)p)[bytes] == 0; };
+        require(exact(pages.data()) && exact(src->host_ptr()), "host copies of " + std::to_string(bytes) + " bytes behind work are not the source's bytes or went past them");
+        require(!kernels || rocm_take_launches(g)["llmx_copy_host"] == 3, "a host copy of " + std::to_string(bytes) + " bytes behind work was not the kernel's");
+    }
+    // Host memory used again, as a handoff's buffer is: each round's copy is queued behind a word before the host writes the round's bytes, so no submission of its own drops the bytes the round before left in the device's cache.
+    size_t stale = 0;
+    const int rounds = 24;
+    std::vector<float> marks(rounds);
+    for (int r = 0; r < rounds; ++r) marks[r] = float(r + 1);
+    auto landed = g.alloc(rounds * n * sizeof(float), Memory::device), word = g.alloc(sizeof(uint64_t), Memory::host_coherent), from = g.alloc(rounds * sizeof(float), Memory::host_visible), done = g.alloc(rounds * sizeof(float), Memory::host_coherent);
+    g.sync();
+    std::memcpy(const_cast<void*>(from->host_ptr()), marks.data(), rounds * sizeof(float));
+    std::memset(const_cast<void*>(done->host_ptr()), 0, rounds * sizeof(float));
+    auto* const go = new (const_cast<void*>(word->host_ptr())) std::atomic<uint64_t>(0);
+    const Buffer* const used[2] = {src.get(), view.get()};
+    for (int r = 0; r < rounds; ++r) {
+        rocm_wait_word(g, *word, 0, uint64_t(r) + 1);
+        g.copy(*landed, r * n * sizeof(float), *used[r % 2], 0, n * sizeof(float));
+        g.copy(*done, r * sizeof(float), *from, r * sizeof(float), sizeof(float));
+    }
+    const backend::Ticket last = g.submit();
+    const auto value = [&](int r, size_t i) { return float((size_t(r) * 7919 + i) & 0xffffff); };
+    bool in_time = true;
+    for (int r = 0; r < rounds; ++r) {
+        float* const bytes = (float*)const_cast<void*>(used[r % 2]->host_ptr());
+        for (size_t i = 0; i < n; ++i) bytes[i] = value(r, i);
+        go->store(uint64_t(r) + 1, std::memory_order_release);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (((const volatile float*)done->host_ptr())[r] != marks[r] && in_time) in_time = std::chrono::steady_clock::now() < until;
+    }
+    g.wait(last);
+    const size_t again = rocm_take_launches(g)["llmx_copy_host"];
+    std::vector<float> all(rounds * n);
+    g.read(*landed, 0, all.data(), all.size() * sizeof(float));
+    for (int r = 0; r < rounds; ++r)
+        for (size_t i = 0; i < n; ++i) stale += all[r * n + i] != value(r, i);
+    std::printf("backend-rocm: %d rounds of new bytes in the same host memory, copied behind a word: %zu copies by kernel, %zu wrong values\n", rounds, again, stale);
+    require(in_time, "a copy behind a word did not end within 5 s of its word");
+    require(stale == 0, "a copy from host memory used again took old bytes");
+    require(!kernels || again == size_t(rounds), "a round's copy did not run as a kernel");
+#endif
     view.reset();
     g.sync();
 }
@@ -783,6 +865,15 @@ void normed_product_launches(Backend& g) {
     const std::map<std::string, size_t> l = rocm_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "three grouped norms of one row into F32 products, one list call, take one launch");
 }
+
+// The launches since the last call, once their work ended: a check's own uploads before it and readbacks after it, which run as llmx_copy_host behind work, stay out of what it counts.
+// A refused launch and a failure the device reported throw here, before any launch is taken.
+std::map<std::string, size_t> ended_launches(Backend& g) {
+    g.wait(g.submit());
+    g.raise(0);
+    return rocm_take_launches(g);
+}
+
 // Backend::route_head against a double reference and the base's composition, and its launches: an F16 product a matrix, the two biases and the gelu, for a decode row and prompt rows.
 void route_head_launches(Backend& g) {
     route_head_checks::check_all(g, "rocm");
@@ -791,10 +882,9 @@ void route_head_launches(Backend& g) {
         const route_head_checks::Case c(320, 256, 96, rows, 7300 + uint32_t(rows));
         const route_head_checks::OnDevice d(g, c);
         const BufferPtr out = d.start(g, c);
-        rocm_take_launches(g);
+        (void)ended_launches(g);   // the inputs' uploads
         g.route_head(d.head, {d.x.get(), 0}, {out.get(), 0}, rows, Dtype::f16);
-        g.sync();
-        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::map<std::string, size_t> l = ended_launches(g);
         size_t products = 0, all = 0;
         std::string names;
         for (const auto& [k, v] : l) {
@@ -8974,9 +9064,8 @@ struct HcRow {
         else g.hyper_mix({o.out.get(), 0}, {o.xb.get(), 0}, m, 1, H, E, L, eps, {gen, 1}, Dtype::int8);
     }
     Run collect(Backend& g, const Ops& o) const {
-        Run r{read(g, *o.xb, R), read(g, *o.out, E), read(g, *o.low, L), read(g, *o.injg, H), {}};
-        r.ran = rocm_take_launches(g);
-        return r;
+        std::map<std::string, size_t> ran = ended_launches(g);
+        return Run{read(g, *o.xb, R), read(g, *o.out, E), read(g, *o.low, L), read(g, *o.injg, H), std::move(ran)};
     }
     Run go(Backend& g, Ops& o, CSlice block, const std::function<void(Backend&)>& between, bool chain) const {
         issue(g, o, block, between, chain);
@@ -9158,7 +9247,7 @@ void hc_entry() {
     Backend& g = *d[0];
     auto bb = g.adopt(w.blk.data(), E * 4);
     const Run chain = run(g, {bb.get(), 0}, nullptr, true), one = run(g, {bb.get(), 0}, nullptr, false);
-    require(launched(one, "llmx_hc_entry") == 1 && one.ran.size() == 1, "a generated row's inject and mix are one llmx_hc_entry launch at width 1");
+    require(launched(one, "llmx_hc_entry") == 1 && one.ran.size() == 1, "a generated row's inject and mix are one llmx_hc_entry launch at width 1; ran" + HcRow::names(one));
     require(same(one.x, chain.x), "llmx_hc_entry's injected streams are inject_streams' bits");
     const EntryGolden want = entry_golden(one.x, w.nw, w.down, w.up, &w.inj, one.low, H, E, L, HcRow::eps);
     require(same(one.injg, want.injg), "llmx_hc_entry's inject gates are the entry rule's bits");
@@ -12072,6 +12161,12 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
 #endif
+        // `host_copies` runs only the copies between host and device memory behind queued work.
+        if (argc > 1 && std::string(argv[1]) == "host_copies") {
+            host_copies(*rocm_backend(0));
+            std::cout << (failures ? "backend-rocm host_copies: FAIL\n" : "backend-rocm host_copies: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `hc_entry` runs only llmx_hc_entry's and llmx_hc_join_q8's checks, on one device and on a pair where two are visible.
         if (argc > 1 && std::string(argv[1]) == "hc_grids") {
             hc_grids();

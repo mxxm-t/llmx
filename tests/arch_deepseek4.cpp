@@ -636,7 +636,7 @@ void plan() {
     tables.insert(tables.end(), golden.engram_layers.size(), d * hc);
     require(p.tables == tables && p.table_steps == std::vector<size_t>(4, rd / 2),
             "the cosines and sines of two ropes a position, the ones table, the first pre, the group ids, the FFN's zero row and an Engram layer's norm table each");
-    require(p.position_slots == std::vector<std::pair<size_t, size_t>>{{infer::deepseek4::index_scores, 1}}, "the index scores a float a position at the least ratio, 1");
+    require(p.position_slots.size() == 1 && p.position_slots[0].slot == infer::deepseek4::index_scores && p.position_slots[0].per == 1 && !p.position_slots[0].least, "the index scores a float a position at the least ratio, 1");
 }
 
 // The runtime's footprint over the plan: each layer's tensors once, the Engram tables resident since no row source is given, the tables, slot 0, the index scratch, and each layer's entries against a sum written here.

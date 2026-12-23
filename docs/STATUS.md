@@ -252,6 +252,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the gates of the head that lands.
 - **Gotchas:** Clang builds never showed it, so the test fails on the unrepaired code only where the compiler takes the right operand first.
 
+### Mistral 5 Nano in a KV pool under top_k (2026-12-23, branch fix/nemochonk-short-pool on main 1d8771f2d, issue 2299)
+
+- **Goal:** a KV pool that covers fewer positions than the indexer's `top_k`, 2048 on the Nano, runs and gives a larger pool's bits.
+- **Done:** `ModelPlan::PositionSlot::least` keeps the index scores' slot `top_k` floats a row wide. The arena then takes at most 2048 floats a row more, 4 MiB at a ubatch of 512, and only where the pool is under `top_k`. deepseek4 scores and picks at the positions its rows see, which its slot covers, and declares no least.
+- **Left:** the CPU suite, the component on ROCm and Vulkan, byte identity and a timing round against main on the Nano, and the hosted run.
+- **Gotchas:** a stride of the visible positions, as deepseek4 passes, would change the split of `sparse_attention` on ROCm and CUDA for heads other than 128 and 256 wide, so a row's sums would follow the other rows of its pass. Without the floor a pass can also end wrong with no error: where the scores stop inside `index_lens`, a score of exactly 0 reads as a row with no keys. On the CPU with the 300-key fixture, 8 of 12 prompts of 250 tokens at ubatch 292 in a 256-token pool did.
+
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
 - **Goal:** run the four `nemochonk` ops (`Op::delta_product`, `Op::norm_gate_first`, `Op::clamped_relu_sq`, `Op::logit_bias_routing`) and `KVView::first` masking in `indexer_scores` and `sparse_attention` on the Vulkan backend while keeping all 449 existing `main` SPIR-V modules byte-identical and recording the Qwen4 QSA MTP (`draft_first = 1`) move onto the `_first` sparse builds (issue 1839, [NEMOCHONK](NEMOCHONK.md)).

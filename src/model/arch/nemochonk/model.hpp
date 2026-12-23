@@ -205,7 +205,7 @@ public:
         p.slots[latent] = p.slots[routed_sum] = size_t(L);
         p.slots[act] = std::max({k * size_t(F), size_t(F), size_t(FD)});
         p.slots[head_rows] = size_t(S * E);
-        p.position_slots = {{index_scores, 1}};
+        p.position_slots = {{index_scores, 1, size_t(c.top_k)}};
         if (first_moe >= 0) p.carried = {{shortcut, first_moe}};
         p.index_width = size_t(S);
         p.kv_heads = 1;

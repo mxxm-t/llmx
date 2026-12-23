@@ -198,8 +198,12 @@ struct ModelPlan {
     // Floats in a row of a tensor group member's partial rows (Step::partial), which the group sums: 0 for the residual's, which the sum adds to; narrower where each member joins the summed rows into its residual itself (Architecture::join).
     size_t partial = 0;
     std::vector<size_t> slots;          // floats one row takes in each arena slot; slot 0 is the residual
-    // Arena slots whose row holds a float for every `per` positions the tables cover, as {slot, per}; `slots` gives their width at the whole context until the model narrows them (cover_positions).
-    std::vector<std::pair<size_t, size_t>> position_slots;
+    // An arena slot whose row holds a float for every `per` positions the tables cover, and `least` floats where they cover fewer, as many as a pass writes whatever its rows see.
+    struct PositionSlot {
+        size_t slot, per, least = 0;
+    };
+    // `slots` gives their width at the whole context until the model narrows them (cover_positions).
+    std::vector<PositionSlot> position_slots;
     // Arena slots past 0, ascending, that a layer's mixer alone writes and then reads inside one call, so a held pass sizes them to a part's rows (Pass::part_rows); a slot left off is held, which costs memory and never bits.
     std::vector<size_t> mixer_slots;
     // Arena slots past 0, ascending and none a mixer slot, that a layer's mixer or feed-forward writes and then reads inside one call, so a held pass sizes them to a feed-forward step's rows (Pass::step_rows).
@@ -309,7 +313,7 @@ inline size_t table_floats(const ModelPlan& plan, size_t t, size_t positions) {
 
 // Narrows the plan's position slots to `positions`, which a model does once its pool is made.
 inline void cover_positions(ModelPlan& plan, size_t positions) {
-    for (const auto& [slot, per] : plan.position_slots) plan.slots.at(slot) = positions / per;
+    for (const ModelPlan::PositionSlot& s : plan.position_slots) plan.slots.at(s.slot) = std::max(positions / s.per, s.least);
 }
 
 // The pass's embedding role, a gather the plan has one of.

@@ -1,13 +1,13 @@
 #version 450
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
-// A wave of the device expert cache (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_wave), one workgroup of 64: up to `ring` picked experts not in slots, lowest id first, each take the slot ranked first by class then age.
-// The classes are free, not picked, pulled this step and done, hit and done; a slot whose expert the step still needs is never taken, and a wave of none writes its ticket itself.
+// A wave of the device expert cache (backend.hpp ExpertSlots, kernels/f32.gpu llmx_expert_wave), one workgroup of 64: up to `ring` picked experts not in slots, lowest id first, each take a listed slot first by class then age.
+// With `leaves` wants and slots both go by what the step added to their picks, the least first (ExpertRing::Source::leaves); a wave of none writes its ticket itself.
 layout(local_size_x = 64) in;
-layout(push_constant) uniform P { uint n_expert; uint slots; uint ring; uint seq; uint owner; uint age; uint counts; uint flags; uint half_at; } p;
+layout(push_constant) uniform P { uint n_expert; uint view; uint ring; uint seq; uint list; uint owner; uint age; uint counts; uint flags; uint half_at; uint tag; uint leaves; } p;
 layout(set = 0, binding = 0) buffer S { uint state[]; };
 layout(set = 0, binding = 1) coherent buffer X { uint xchg[]; };
-const uint kPicked = 1u, kDone = 2u, kPulled = 4u;
+const uint kPicked = 1u, kDone = 2u, kPulled = 4u, kReply = 8u, kAdds = 4u;
 shared uint want_s[64], best_slot[64], best_hi[64], best_lo[64], counts_s[64];
 // v's exclusive rank over the workgroup's lanes by subgroup ballots, and the workgroup's total.
 uint rank(bool v, out uint total) {
@@ -24,11 +24,59 @@ uint rank(bool v, out uint total) {
     return before + subgroupBallotExclusiveBitCount(bal);
 }
 bool less(uint ah, uint al, uint as, uint bh, uint bl, uint bs) { return ah < bh || (ah == bh && (al < bl || (al == bl && as < bs))); }
+// The slots a lane keeps keys for: a view of at most 64 times this is scanned once a wave, since a take changes only its own slot's key.
+const uint kHeld = 4u;
+// Slot u's key (class in kh, age in kl), class 0 when free; false for a slot whose expert the step still needs.
+bool slot_key(uint u, out uint kh, out uint kl) {
+    const uint o = state[p.owner + u];
+    kh = 0u;
+    kl = 0u;
+    if (o == 0u) return true;
+    const uint f = state[p.flags + (o & 0xffffu) - 1u];
+    if ((f & (kPicked | kDone)) == kPicked) return false;
+    kh = p.leaves != 0u ? 1u + (f >> kAdds) : (f & kPicked) == 0u ? 1u : (f & kPulled) != 0u ? 2u : 3u;
+    kl = state[p.age + u];
+    return true;
+}
+// The least (kh, kl, s) of the workgroup's lanes, in lane 0's words.
+void first(uint kh, uint kl, uint s) {
+    const uint t = gl_LocalInvocationID.x;
+    best_hi[t] = kh;
+    best_lo[t] = kl;
+    best_slot[t] = s;
+    barrier();
+    for (uint w = 32u; w > 0u; w >>= 1u) {
+        if (t < w && less(best_hi[t + w], best_lo[t + w], best_slot[t + w], best_hi[t], best_lo[t], best_slot[t])) {
+            best_hi[t] = best_hi[t + w];
+            best_lo[t] = best_lo[t + w];
+            best_slot[t] = best_slot[t + w];
+        }
+        barrier();
+    }
+}
 void main() {
     const uint t = gl_LocalInvocationID.x, h = p.half_at;
-    // The wants, 64 experts a pass, kept in id order by their ranks.
     uint n = 0u;
-    for (uint base = 0u; base < p.n_expert && n < p.ring; base += 64u) {
+    // The wants by what the step added and id, each the least past the one before.
+    uint past_hi = 0u, past_lo = 0u;
+    for (; p.leaves != 0u && n < p.ring; ++n) {
+        uint kh = 0xffffffffu, kl = 0xffffffffu;
+        for (uint e = t; e < p.n_expert; e += 64u) {
+            const uint f = state[p.flags + e], c = f >> kAdds;
+            if ((f & (kPicked | kDone)) == kPicked && state[1u + e] == 0u && less(past_hi, past_lo, 0u, c, e, 0u) && less(c, e, 0u, kh, kl, 0u)) {
+                kh = c;
+                kl = e;
+            }
+        }
+        first(kh, kl, 0u);
+        past_hi = best_hi[0];
+        past_lo = best_lo[0];
+        if (past_hi == 0xffffffffu) break;
+        if (t == 0u) want_s[n] = past_lo;
+        barrier();
+    }
+    // The wants, 64 experts a pass, kept in id order by their ranks.
+    for (uint base = 0u; p.leaves == 0u && base < p.n_expert && n < p.ring; base += 64u) {
         const uint e = base + t;
         const bool want = e < p.n_expert && (state[p.flags + e] & (kPicked | kDone)) == kPicked && state[1u + e] == 0u;
         uint total;
@@ -40,47 +88,61 @@ void main() {
     memoryBarrierShared();
     barrier();
     const uint clock = state[0];
+    const bool held = p.view <= 64u * kHeld;
+    uint held_hi[kHeld], held_lo[kHeld], held_slot[kHeld];
+    for (uint j = 0u; j < kHeld; ++j) {
+        const uint v = t + 64u * j;
+        held_hi[j] = 0xffffffffu;
+        held_lo[j] = 0xffffffffu;
+        held_slot[j] = 0xffffffffu;
+        uint c, a;
+        if (held && n > 0u && v < p.view && slot_key(state[p.list + v], c, a)) {
+            held_hi[j] = c;
+            held_lo[j] = a;
+            held_slot[j] = state[p.list + v];
+        }
+    }
     uint taken = 0u;
     for (uint i = 0u; i < n; ++i) {
         // A slot's key is (class, age, slot); a lane with no slot left keeps the largest key.
         uint kh = 0xffffffffu, kl = 0xffffffffu, s = 0xffffffffu;
-        for (uint u = t; u < p.slots; u += 64u) {
-            const uint o = state[p.owner + u];
-            uint c = 0u, a = 0u;
-            if (o != 0u) {
-                const uint f = state[p.flags + o - 1u];
-                if ((f & (kPicked | kDone)) == kPicked) continue;
-                c = (f & kPicked) == 0u ? 1u : (f & kPulled) != 0u ? 2u : 3u;
-                a = state[p.age + u];
-            }
-            if (less(c, a, u, kh, kl, s)) {
-                kh = c;
-                kl = a;
-                s = u;
+        if (held) {
+            for (uint j = 0u; j < kHeld; ++j)
+                if (less(held_hi[j], held_lo[j], held_slot[j], kh, kl, s)) {
+                    kh = held_hi[j];
+                    kl = held_lo[j];
+                    s = held_slot[j];
+                }
+        } else {
+            for (uint v = t; v < p.view; v += 64u) {
+                const uint u = state[p.list + v];
+                uint c, a;
+                if (slot_key(u, c, a) && less(c, a, u, kh, kl, s)) {
+                    kh = c;
+                    kl = a;
+                    s = u;
+                }
             }
         }
-        best_hi[t] = kh;
-        best_lo[t] = kl;
-        best_slot[t] = s;
-        barrier();
-        for (uint w = 32u; w > 0u; w >>= 1u) {
-            if (t < w && less(best_hi[t + w], best_lo[t + w], best_slot[t + w], best_hi[t], best_lo[t], best_slot[t])) {
-                best_hi[t] = best_hi[t + w];
-                best_lo[t] = best_lo[t + w];
-                best_slot[t] = best_slot[t + w];
-            }
-            barrier();
-        }
+        first(kh, kl, s);
         const uint b = best_slot[0];
         if (b == 0xffffffffu) break;
+        // The taken slot's expert is now picked and not done, which no later take of this wave may take.
+        for (uint j = 0u; j < kHeld; ++j)
+            if (held_slot[j] == b) {
+                held_hi[j] = 0xffffffffu;
+                held_lo[j] = 0xffffffffu;
+                held_slot[j] = 0xffffffffu;
+            }
         if (t == 0u) {
             const uint e = want_s[i], old = state[p.owner + b];
-            if (old != 0u) state[1u + old - 1u] = 0u;
+            if (old != 0u) state[1u + (old & 0xffffu) - 1u] = 0u;
             state[1u + e] = b + 1u;
-            state[p.owner + b] = e + 1u;
+            state[p.owner + b] = (p.tag << 16) | (e + 1u);
             state[p.age + b] = clock;
             state[p.flags + e] |= kPulled;
             xchg[h + 4u + 2u * taken] = (b << 16) | e;
+            xchg[h + 5u + 2u * taken] = (state[p.flags + e] & kReply) != 0u ? 1u : 0u;
         }
         ++taken;
         memoryBarrierBuffer();

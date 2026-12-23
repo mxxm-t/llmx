@@ -597,7 +597,13 @@ private:
             return "{\"picks\":" + n(w.picks) + ",\"on_device\":" + n(w.picks - w.on_cpu) + ",\"on_cpu\":" + n(w.on_cpu) + ",\"pulled\":" + n(w.pulled) + "}";
         };
         const bool slots = e.mode == Mode::cache || e.mode == Mode::homes;
-        std::string devices;
+        const auto link = [&](const infer::Model::Experts::Link& k) {
+            return "{\"waves\":" + n(k.waves) + ",\"idle_ms\":" + n(k.idle_ns / 1000000) + ",\"fill_ms\":" + n(k.fill_ns / 1000000) + ",\"copy_ms\":" + n(k.copy_ns / 1000000) + ",\"disk_ms\":" + n(k.disk_ns / 1000000) +
+                   ",\"mixed\":" + n(k.mixed) + ",\"held_ms\":" + n(k.held_ns / 1000000) + "}";
+        };
+        std::string devices, links;
+        for (const auto& d : e.devices)
+            if (d.slots) links += (links.empty() ? "" : ",") + std::string("{\"device\":") + jmini::quote(device_name(dtype, d.index)) + ",\"prompt\":" + link(d.prompt) + ",\"decode\":" + link(d.decode) + "}";
         for (const auto& d : e.devices)
             devices += (devices.empty() ? "" : ",") + std::string("{\"device\":") + jmini::quote(device_name(dtype, d.index)) + ",\"experts\":" + n(d.experts) + ",\"resident\":" + n(d.resident) +
                        ",\"slots\":" + n(d.slots) + ",\"slots_bytes\":" + n(d.slots_bytes) + "}";
@@ -606,7 +612,8 @@ private:
                ",\"host_layers\":" + n(e.host_layers) + ",\"host_bytes\":" + n(e.host_bytes) +
                ",\"profile\":" + (e.mode == Mode::homes ? "{\"file\":" + jmini::quote(utf8_sanitize(e.homes_file)) + ",\"picks_covered\":" + jmini::number((float)e.home_picks) + "}" : std::string("null")) +
                ",\"devices\":[" + devices + "],\"since_start\":{\"prompt\":" + work(e.prompt) + ",\"decode\":" + work(e.decode) + ",\"read_bytes\":" + n(e.read_bytes) +
-               (slots ? ",\"read_ms\":" + n(e.read_ns / 1000000) : std::string()) + ",\"cpu_ms\":" + n(e.cpu_ns / 1000000) + "}}";
+               (slots ? ",\"read_ms\":" + n(e.read_ns / 1000000) : std::string()) + ",\"cpu_ms\":" + n(e.cpu_ns / 1000000) +
+               (slots ? ",\"links\":{\"disk_busy_ms\":" + n(e.disk_ns / 1000000) + ",\"disk_reads\":" + n(e.disk_reads) + ",\"disk_peak\":" + n(e.disk_peak) + ",\"devices\":[" + links + "]}" : std::string()) + "}}";
     }
     // A device's canonical name by its place among the model's backends.
     static std::string device_name(const infer::DtypePlan& dtype, size_t index) {

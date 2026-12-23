@@ -1,7 +1,9 @@
 #pragma once
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -215,6 +217,56 @@ inline std::optional<size_t> commit_room() {
     return std::nullopt;
 }
 
+// The memory mappings the system lets a process have, Linux's vm.max_map_count, past which every mmap and mprotect that needs one more fails; SIZE_MAX where it states none.
+inline size_t mappings_allowed() {
+#if defined(__linux__)
+    if (const auto text = detail::read_text("/proc/sys/vm/max_map_count"))
+        if (const unsigned long long n = std::strtoull(text->c_str(), nullptr, 10)) return (size_t)n;
+#endif
+    return SIZE_MAX;
+}
+
+// Asks for large pages behind the whole blocks of them inside `bytes` from `p`, a page's start, before anything touches the range, and gives whether the system took the request; false where it has no such call.
+// It is a request: a block the system has no large page for comes in small ones, which large_page_bytes tells (docs/src/core-host_memory.md).
+inline bool ask_large_pages(void* p, size_t bytes) {
+#if defined(__linux__)
+    return madvise(p, bytes, MADV_HUGEPAGE) == 0;
+#else
+    (void)p, (void)bytes;
+    return false;
+#endif
+}
+
+// Bytes in large pages over the mappings of a /proc/self/smaps text that start inside [first, last).
+inline size_t large_page_bytes(std::string_view smaps, uint64_t first, uint64_t last) {
+    size_t kb = 0;
+    bool inside = false;
+    detail::each_line(smaps, [&](std::string_view line) {
+        std::string_view f[3];
+        const size_t n = detail::fields(line, f, 3);
+        if (!n) return;
+        if (f[0].back() != ':') {   // a mapping's first line, "start-end mode ..."; the lines on it start with a name and a colon
+            uint64_t start = 0;
+            const char* const end = f[0].data() + f[0].size();
+            const auto r = std::from_chars(f[0].data(), end, start, 16);
+            inside = r.ec == std::errc() && r.ptr != end && *r.ptr == '-' && start >= first && start < last;
+        } else if (inside && n == 3 && f[0] == "AnonHugePages:") {
+            kb += size_t(detail::number(f[1]).value_or(0));
+        }
+    });
+    return kb * 1024;
+}
+
+// The same for this process's mappings that start inside `bytes` from `p`, read now; nothing where the system does not tell. The kernel walks every mapping of the process for it, so it is for a report and not for a pass.
+inline std::optional<size_t> large_page_bytes(const void* p, size_t bytes) {
+#if defined(__linux__)
+    if (const auto smaps = detail::read_text("/proc/self/smaps")) return large_page_bytes(*smaps, uint64_t(uintptr_t(p)), uint64_t(uintptr_t(p)) + bytes);
+#else
+    (void)p, (void)bytes;
+#endif
+    return std::nullopt;
+}
+
 // Page-aligned memory the process owns, rounded up to whole pages and given back when it goes.
 // A read into it can go around the file cache, and a device copies out of it as out of any host memory (docs/src/core-host_memory.md).
 class HostPages {
@@ -292,12 +344,12 @@ public:
 #if defined(_WIN32)
         VirtualFree(data_ + lo, hi - lo, MEM_DECOMMIT);
 #else
-        madvise(data_ + lo, hi - lo, MADV_DONTNEED);
+        // The access goes first: a GPU driver faults the pages of a registered range in again as soon as they go, even after it was unregistered.
         mprotect(data_ + lo, hi - lo, PROT_NONE);
+        madvise(data_ + lo, hi - lo, MADV_DONTNEED);
 #endif
     }
 
-private:
     // `bytes` rounded up to whole pages; a size past the largest whole number of pages a size_t holds has no such rounding and is refused as a length no object can have, as a container refuses one past its max_size, rather than wrapped to 0.
     static size_t whole_pages(size_t bytes) {
         const size_t page = page_size();
@@ -305,6 +357,7 @@ private:
         return (bytes + page - 1) / page * page;
     }
 
+private:
     void release() noexcept {
         if (!data_) return;
 #if defined(_WIN32)

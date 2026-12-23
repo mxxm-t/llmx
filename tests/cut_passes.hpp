@@ -37,7 +37,7 @@ struct Striping {
 };
 
 // A CPU backend whose collectives say a lane sum of fewer than `below` floats copies beside the work, so a group of them cuts its prompt passes as a device group does, counting the lane sums the cut parts send.
-struct BesideCpu final : backend::CpuBackend {
+struct BesideCpu : backend::CpuBackend {
     std::shared_ptr<size_t> sends = std::make_shared<size_t>(0);
     std::shared_ptr<size_t> below = std::make_shared<size_t>(std::numeric_limits<size_t>::max());
     std::shared_ptr<Striping> striping = std::make_shared<Striping>();

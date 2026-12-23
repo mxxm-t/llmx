@@ -31,6 +31,7 @@
 #include "core/host_memory.hpp"
 #include "backends/device_profile.hpp"
 #include "tiny_qwen.hpp"
+#include "tiny_qwen35.hpp"
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -453,7 +454,7 @@ struct Carrying final : infer::Architecture {
         const size_t R = s.rows * residual;
         if (s.kind & 0x80) s.b.add(s.x, s.slot(slot), R);
         base->mixer(own);
-        if (!(s.kind & 0x80)) s.b.copy(*s.arena, s.offsets[slot], *s.x.buffer, s.x.offset * sizeof(float), R * sizeof(float));
+        if (!(s.kind & 0x80)) s.b.copy(*s.at[slot].buffer, s.at[slot].offset * sizeof(float), *s.x.buffer, s.x.offset * sizeof(float), R * sizeof(float));
     }
     void ffn(const infer::Step& s) const override {
         infer::Step own = s;
@@ -644,7 +645,8 @@ void external_lookup_fits() {
     const auto host_capacity = [&](size_t token_rows) {
         if (!token_rows) return size_t(0);
         const size_t count = token_rows * 2;
-        return rounded(count * row_bytes) + count * (2 * sizeof(size_t) + 2 * sizeof(uint32_t));
+        // A row's key, remap, unique id, held flag and span in the scratch (WeightRows::Scratch).
+        return rounded(count * row_bytes) + count * (sizeof(uint64_t) + sizeof(size_t) + sizeof(uint32_t) + 1 + (sizeof(uint64_t) + sizeof(uint8_t*) + sizeof(size_t)));
     };
     // The table's own host bytes and the context's ids are counted once (WeightRows::host_bytes), and a pass's rows and their ids once for each of the two stages' passes in flight (Pass::lookups).
     const size_t windows = rounded(page + 1);
@@ -2408,8 +2410,9 @@ void kv_auto_pool_by_need() {
         bool caches_experts() override { return true; }
     };
     struct Took {
-        size_t tokens = 0, slots = 0;
+        size_t tokens = 0, slots = 0, held = 0;
         double share = 0;
+        bool said = false;
     };
     const auto place = [&](size_t room, size_t devices, bool automatic, size_t cache, bool profile, size_t requests) {
         std::vector<backend::BackendPtr> on;
@@ -2436,11 +2439,14 @@ void kv_auto_pool_by_need() {
         infer::ModelOptions options;
         if (!automatic) options.kv_tokens = 4096;
         const infer::PlannedModel p = infer::plan_placement(weights, on, request, options, {}, true, size_t(1) << 40);
-        Took t{infer::kv_tokens(p.architecture, p.options), 0, p.placement.home_picks};
+        Took t{infer::kv_tokens(p.architecture, p.options), 0, p.placement.held_rows, p.placement.home_picks};
+        t.said = infer::host_experts_line(p.placement).find("held rows: a prompt slice holds up to " + std::to_string(t.held) + " rows,") != std::string::npos;
         for (size_t s : p.placement.expert_slots) t.slots += s;
         return t;
     };
-    const auto text = [](const Took& t) { return std::to_string(t.tokens) + " tokens, " + std::to_string(t.slots) + " slots, " + std::to_string(t.share) + " of the picks"; };
+    const auto text = [](const Took& t) {
+        return std::to_string(t.tokens) + " tokens, " + std::to_string(t.slots) + " slots, " + std::to_string(t.held) + " held rows, " + std::to_string(t.share) + " of the picks";
+    };
     // Every automatic budget waits for its memory to stay level, so the placements wait together.
     const auto later = [&](auto... args) { return std::async(std::launch::async, place, args...); };
     const size_t expert = 3 * stack / experts, four = 4 * layers * expert;
@@ -2458,6 +2464,9 @@ void kv_auto_pool_by_need() {
         require(roomy.share >= 0.99 && roomy.slots >= 2 * layers * hot && roomy.slots < layers * experts,
                 ("an automatic budget did not leave the experts the room past its requests' tokens" + on + text(roomy)).c_str());
         require(roomy.tokens >= 32768 && roomy.tokens < 32768 + 8192, ("an automatic budget took more than its requests' tokens beside experts without slots" + on + text(roomy)).c_str());
+        // Its prompt passes hold their rows as a budget given by number does, in a share of the room the slots leave them.
+        require(roomy.held > 2, ("an automatic budget held no prompt rows beside its slots" + on + text(roomy)).c_str());
+        require(roomy.said, ("the plan does not give the rows a prompt slice holds" + on + text(roomy)).c_str());
         // Room for some of them: the pool keeps 8192 tokens for each of four requests, and the experts take the rest.
         require(tight.tokens >= 32768 && tight.tokens < 32768 + 8192 && tight.slots > 2 * layers && tight.slots < layers * hot,
                 ("an automatic budget in tight room did not keep its requests' tokens and leave the experts the rest" + on + text(tight)).c_str());
@@ -2484,7 +2493,7 @@ void kv_auto_pool_by_need() {
     const Took beside = beside_on.get(), crowded = crowded_on.get();
     require(beside.tokens >= context && beside.slots > 0 && beside.slots < layers * experts, ("slots nobody asked for cut the pool below the context: " + text(beside)).c_str());
     require(!crowded.slots && crowded.tokens > 32768 + 8192 && crowded.tokens < context, ("slots nobody asked for took the pool's room: " + text(crowded)).c_str());
-    checked += 15;
+    checked += 17;
 }
 
 // One host budget for the lookup tables' hot rows and a server's evicted prefixes (infer::host_shares): the rows first, at most half the budget and at most their cap, the prefixes the rest;
@@ -2663,6 +2672,112 @@ struct CachingDevice : SizedDevice {
     bool caches_experts() override { return true; }
     size_t prompt_rows(size_t, size_t) const override { return wide ? 2048 : 0; }
 };
+
+// Rows count as decode's by BatchEntry::reply, never by extent: a one-token prompt after a reply and a resume's tokens recomputed at extent 1 are a prompt's, with their bits, and a mixed pass counts the same in either order.
+void reply_rows_counted() {
+    const auto file = tiny_qwen_moe(2, 1024, false);
+    auto cpu = std::make_shared<CountingCpu>();
+    cpu->set_threads(1);
+    infer::Model model(infer::gguf_weights(file), cpu);
+    const size_t vocab = model.n_vocab();
+    uint64_t prompt = 0, decode = 0;
+    // The picks a pass added to each kind since the last look.
+    const auto added = [&] {
+        const infer::Model::Experts e = model.experts().value();
+        const std::pair<uint64_t, uint64_t> d{e.prompt.picks - prompt, e.decode.picks - decode};
+        prompt = e.prompt.picks, decode = e.decode.picks;
+        return d;
+    };
+    const auto run = [&](std::vector<infer::BatchEntry> entries) {
+        const float* row = model.step(entries.data(), entries.size());
+        return std::vector<float>(row, row + vocab);
+    };
+    const std::vector<uint32_t> text{3, 1, 4, 1, 5};
+    infer::Sequence a = model.make_sequence(), b = model.make_sequence(), c = model.make_sequence(), d = model.make_sequence();
+    for (infer::Sequence* s : {&a, &b, &c, &d}) model.prefill(*s, text);
+    const std::pair<uint64_t, uint64_t> read = added();
+    const uint64_t row = read.first / (4 * text.size());
+    require(row > 0 && read == std::pair<uint64_t, uint64_t>{4 * text.size() * row, 0}, "a prompt's picks are not counted as a prompt's");
+    const uint32_t token = 2, next = 6, ids[2] = {token, next}, more[3] = {7, 0, 2};
+    infer::BatchEntry reply{&a, &token, 1, true};
+    reply.reply = true;
+    run({reply});
+    require(added() == std::pair<uint64_t, uint64_t>{0, row}, "a generated token is not counted as decode's");
+    const std::vector<float> one = run({infer::BatchEntry{&a, &next, 1, true}});
+    require(added() == std::pair<uint64_t, uint64_t>{row, 0}, "a one-token prompt after a reply is counted as decode's");
+    infer::BatchEntry again{&b, ids, 2, true};
+    again.extent = 1;
+    exact(run({again}), one, "a resume's tokens recomputed at extent 1 differ from their first pass");
+    require(added() == std::pair<uint64_t, uint64_t>{2 * row, 0}, "a resume's recomputed tokens are counted as decode's");
+    std::vector<float> first;
+    for (const bool switched : {false, true}) {
+        infer::BatchEntry dec{switched ? &b : &a, &token, 1, true}, pro{switched ? &d : &c, more, 3, false};
+        dec.reply = true;
+        const std::vector<float> got = run(switched ? std::vector<infer::BatchEntry>{dec, pro} : std::vector<infer::BatchEntry>{pro, dec});
+        require(added() == std::pair<uint64_t, uint64_t>{3 * row, row}, switched ? "a mixed pass with its reply first counts its rows by another kind" : "a mixed pass with its prompt first counts its rows by another kind");
+        if (switched) exact(got, first, "a mixed pass's reply row differs with the run order");
+        first = got;
+    }
+}
+
+// A CPU whose group cuts its prompt passes (BesideCpu, tests/cut_passes.hpp), counting the MoE steps it is given and those whose runs hold a reply row.
+struct ReplyRunsCpu : BesideCpu {
+    size_t steps = 0, replies = 0;
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        ++steps;
+        bool reply = false;
+        for (size_t i = 0; i < runs.n; ++i) reply = reply || runs.runs[i].reply;
+        replies += reply;
+        BesideCpu::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+};
+
+// A tensor group's pass cut in two parts (Model::cut_row) keeps each run's reply flag in its parts, so the part holding the reply rows gives its MoE steps a reply run and the other part none.
+void reply_runs_cut() {
+    const auto file = tiny_qwen_moe(2, 2048, true);
+    std::vector<std::shared_ptr<ReplyRunsCpu>> members;
+    std::vector<backend::BackendPtr> backends;
+    for (int i = 0; i < 2; ++i) {
+        members.push_back(std::make_shared<ReplyRunsCpu>());
+        members.back()->set_threads(1);
+        backends.push_back(members.back());
+    }
+    infer::Placement place;
+    place.width = 2;
+    infer::Model model(infer::gguf_weights(file), backends, place);
+    model.set_ubatch(1024);
+    infer::Sequence a = model.make_sequence(), c = model.make_sequence();
+    model.prefill(a, std::vector<uint32_t>{3, 1, 4, 1, 5});
+    // A verify of 4 rows keeps the cut on the 4-row grid cut_row takes, at row 452 of 1024.
+    std::vector<uint32_t> text(1020);
+    for (size_t i = 0; i < text.size(); ++i) text[i] = uint32_t(i * 7 % 11);
+    const uint32_t verify[4] = {2, 6, 1, 8};
+    infer::BatchEntry dec{&a, verify, 4, true, true}, pro{&c, text.data(), text.size(), false};
+    dec.extent = 1, dec.reply = true;
+    const size_t sends = *members[0]->sends;
+    for (auto& m : members) m->steps = m->replies = 0;
+    const infer::BatchEntry entries[2] = {dec, pro};
+    infer::ExecContext x;
+    model.forward(x, entries, 2);
+    require(*members[0]->sends > sends, "a mixed pass of 1024 rows on a group whose sums copy beside was not cut");
+    for (const auto& m : members)
+        require(m->steps == 4 && m->replies == 2, ("a cut pass's MoE steps lost or gained a reply run: " + std::to_string(m->replies) + " of " + std::to_string(m->steps)).c_str());
+    ++checked;
+}
+
+// With no --expert-host the host's tier has no limit of its own: it takes what the host can spare, leaving its reserve and --host-budget, and --expert-host caps it.
+void expert_host_default() {
+    infer::PlacementRequest request;
+    infer::Placement place;
+    infer::plans_expert_tier(request, place);
+    require(place.expert_tier && place.tier_limit == SIZE_MAX && place.tier_reserve == infer::kTierReserve, "a tier without --expert-host is limited, or leaves another reserve than its own");
+    request.host_budget = size_t(3) << 30;
+    infer::plans_expert_tier(request, place);
+    require(place.tier_limit == SIZE_MAX && place.tier_reserve == infer::kTierReserve + (size_t(3) << 30), "a tier does not leave --host-budget beside its reserve");
+    request.expert_host = size_t(40) << 30;
+    infer::plans_expert_tier(request, place);
+    require(place.tier_limit == size_t(40) << 30 && place.tier_reserve == infer::kTierReserve + (size_t(3) << 30), "--expert-host does not cap the tier");
+}
 
 // Under an expert cache a request naming no chunk takes the widest of 2048, 1024 and 512 rows its devices hold, a server's with an automatic budget too, and is placed wherever a named 512 is.
 void cached_chunk_fitted() {
@@ -4809,7 +4924,7 @@ void cached_slots_beside_lookup() {
             for (size_t s : slots[shared]) taken += s ? layer_bytes(s) : 0, n += s;
             require(n >= layers, "a cached layer has no slot");
             require(used + taken <= room, ("the expert slots take more than the device has beside its split: " + std::to_string(n) + " slots in " + std::to_string(room - std::min(room, used)) + " bytes").c_str());
-            require(n == layers * n_expert || used + taken + layers * expert > room, ("the expert slots leave room for another a layer: " + std::to_string(n) + " slots").c_str());
+            require(n == layers * n_expert || used + taken + layer_bytes(1) - layer_bytes(0) > room, ("the expert slots leave room for another expert: " + std::to_string(n) + " slots").c_str());
             ++checked;
         }
         require(slots[0] == slots[1], "one device gave other expert slots than a layer split over it");
@@ -5034,8 +5149,136 @@ void slots_without_a_size() {
     ++checked;
 }
 
-// A build that a runtime runs short beside slots nobody asked for cuts them and builds again, rather than failing or leaving the device below its reserve, for a generate request and an automatic budget alike.
-// The cut keeps a token's picks a layer and the KV budget the fit gave, whether the runtime takes 3 or 5 slots a layer, which fails an allocation.
+// A cut of the slots takes from a short device alone, one by one down to a token's picks a layer: the other device keeps every slot, also those the division gave some of its layers and not others (cut_slots).
+void slots_cut_on_the_short_device() {
+    constexpr size_t L = 8, E = 12;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 256, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    struct CachingDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+    };
+    infer::PlacementRequest request;
+    request.names = {"a", "b"};
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    const auto plan = [&](size_t room) {
+        std::vector<backend::BackendPtr> devices;
+        for (int d = 0; d < 2; ++d) {
+            auto device = std::make_shared<CachingDevice>();
+            device->room = room, device->kept = 0, device->copying = true;
+            device->set_threads(1);
+            devices.push_back(device);
+        }
+        return infer::plan_placement(weights, devices, request, {}, {}, true, size_t(1) << 40);
+    };
+    // The slots of the layers of device d, 1 or 2 beside the CPU, and how many layers those are.
+    const auto held = [](const infer::PlannedModel& p, int d) {
+        std::pair<size_t, size_t> n{0, 0};
+        for (size_t l = 0; l < p.placement.expert_slots.size(); ++l)
+            if (p.placement.mixer_device[l] == d) n.first += p.placement.expert_slots[l], ++n.second;
+        return n;
+    };
+    const auto odd = [&](const infer::PlannedModel& p) {
+        const auto b = held(p, 2);
+        return b.second > 1 && b.first >= b.second * E / 2 + 1;
+    };
+    infer::PlannedModel planned = plan(least_room(size_t(1) << 28, [&](size_t n) { return odd(plan(n)); }));
+    const auto a = held(planned, 1), b = held(planned, 2);
+    require(planned.expert_leftover && a.second && b.first % b.second, "no plan gave some layers of the second device a slot more than others");
+    const std::vector<size_t> before = planned.placement.expert_slots;
+    infer::PlacementRequest asked = request;
+    asked.expert_cache = planned.expert_cache, asked.expert_leftover = planned.expert_leftover;
+    const size_t least = infer::least_slots(planned.architecture, asked, infer::expert_slots(weights, planned.architecture, asked));
+    size_t left = a.first;
+    while (infer::cut_slots(weights, planned, asked, {0, 1, 0})) {
+        require(held(planned, 1).first == --left, "a device short of a byte gave up more than a slot");
+        for (size_t l = 0; l < before.size(); ++l)
+            require(planned.placement.mixer_device[l] != 2 || planned.placement.expert_slots[l] == before[l], "a device that lacked nothing lost slots to another's cut");
+    }
+    require(left == least * a.second, "the cut stopped above a token's picks a layer, or went below them");
+    ++checked;
+}
+
+// A device whose layers keep recurrent state and no KV gives slots up as any other: a built model whose prompt arena leaves it a byte below its reserve is built again with fewer.
+// At a token's picks a layer the build is kept as it is, since a smaller KV budget would free nothing there.
+void slots_cut_without_kv() {
+    const gguf::GGUFModel file = tiny35::routed(tiny35::tiny());
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    size_t expert = 0;
+    for (const infer::TensorView& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / tiny35::X;
+    struct CachingDevice : PagedDevice {
+        bool caches_experts() override { return true; }
+    };
+    struct Built {
+        size_t slots, kv, left;
+    };
+    // The first device takes layer 0 alone, a recurrent one, and its runtime takes `hidden` bytes that no reading showed the fit.
+    const auto build = [&](size_t hidden) {
+        std::vector<std::shared_ptr<CachingDevice>> devices;
+        for (int d = 0; d < 2; ++d) {
+            devices.push_back(std::make_shared<CachingDevice>());
+            devices.back()->room = size_t(1) << 24, devices.back()->copying = true;
+            devices.back()->set_threads(1);
+        }
+        infer::PlacementRequest request;
+        request.names = {"a", "b"};
+        request.shares = {1, 3};
+        request.ubatch = 2;
+        request.cpu_moe = -1;
+        request.kv_auto = true;
+        infer::PlannedModel planned = infer::plan_placement(weights, {devices[0], devices[1]}, request, {}, {}, false, size_t(1) << 40);
+        require(planned.expert_leftover && planned.placement.mixer_device == std::vector<int>({1, 2, 2, 2}) && infer::kv_block_bytes(weights, planned, 64)[1] == 0,
+                "the first device does not hold a recurrent layer with slots and no KV");
+        devices[0]->hidden = hidden, devices[0]->started = true;
+        std::vector<backend::BufferPtr> uploads;
+        const infer::AdoptWeight adopt = [&](size_t tensor, backend::Backend& b, const infer::shard::Held*) { return uploads.emplace_back(b.alloc(weights.tensors[tensor].bytes)); };
+        infer::PlacedModel placed = infer::build_fitted(weights, std::move(planned), request, adopt, [&] { uploads.clear(); });
+        const size_t at = placed.plan.find("expert homes: ");
+        return Built{at == std::string::npos ? 0 : std::stoul(placed.plan.substr(at + 14)), placed.model->kv_tokens_total(), *devices[0]->memory_available()};
+    };
+    const Built whole = build(0);
+    const size_t kept = size_t(64) << 10, over = whole.left - kept;
+    require(whole.slots == 4 * tiny35::X && whole.left > kept, "the devices do not hold every expert without what their runtimes take");
+    const Built cut = build(over + 1), floor = build(over + (tiny35::X - tiny35::K) * expert + kept / 2);
+    require(cut.slots < whole.slots && cut.left >= kept && cut.kv == whole.kv,
+            ("a recurrent layer's device a byte short kept " + std::to_string(cut.slots) + " of " + std::to_string(whole.slots) + " slots, " + std::to_string(cut.left) + " bytes free and " +
+             std::to_string(cut.kv) + " of " + std::to_string(whole.kv) + " KV tokens").c_str());
+    require(floor.slots == whole.slots - (tiny35::X - tiny35::K) && floor.left < kept && floor.kv == whole.kv,
+            ("a recurrent layer's device short at its fewest slots kept " + std::to_string(floor.slots) + " slots and " + std::to_string(floor.kv) + " of " + std::to_string(whole.kv) + " KV tokens").c_str());
+    checked += 2;
+}
+
+// The tensors of `weights` one after another in a file of their own, for experts a model reads from their file (Backend::adopt_file); the file goes with this.
+struct WeightsFile {
+    std::filesystem::path path;
+    std::vector<uint64_t> at;   // each tensor's offset
+    std::shared_ptr<const format::FileReader> reader;
+    WeightsFile(const infer::ModelWeights& weights, const std::string& name)
+        : path(std::filesystem::temp_directory_path() / ("llmx-" + name + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin")) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        uint64_t end = 0;
+        for (const auto& t : weights.tensors) {
+            at.push_back(end), end += t.bytes;
+            out.write(reinterpret_cast<const char*>(t.data), std::streamsize(t.bytes));
+        }
+        out.close();
+        if (!out) throw std::runtime_error("cannot write " + path.string());
+        reader = std::make_shared<const format::FileReader>(path.u8string());
+    }
+    ~WeightsFile() {
+        reader.reset();
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+    backend::BufferPtr adopt(const infer::ModelWeights& weights, size_t tensor, backend::Backend& b) const {
+        return b.adopt_file(weights.tensors[tensor].data, weights.tensors[tensor].bytes, reader, at[tensor]);
+    }
+};
+
+// A build that a runtime runs short beside slots nobody asked for cuts them to no fewer than a token's picks a layer, keeps the fit's KV budget and builds again, for a generate request and an automatic budget alike.
+// Experts read from their file leave a held pass's rows in the slots, so a cut that leaves too few slots halves the rows too (fit_held_rows); experts in host memory leave the rows an arena, which the build counts.
 void slots_cut_when_short() {
     constexpr size_t L = 8, E = 12;
     gguf::GGUFModel file = tiny_qwen_moe((int)L, 256, true);
@@ -5054,23 +5297,27 @@ void slots_cut_when_short() {
         device->set_threads(1);
         return device;
     };
-    const auto cut = [&](bool automatic) {
+    const WeightsFile file_of(weights, "slots-cut");
+    std::atomic<size_t> halved{0};
+    const auto cut = [&](bool automatic, bool from_file) {
         infer::PlacementRequest request;
         request.names = {"device"};
         request.ubatch = 2;
         request.cpu_moe = -1;
         request.kv_auto = automatic;
-        const auto plan = [&](size_t room) { return infer::plan_placement(weights, {make(room)}, request, {}, {}, true, size_t(1) << 40); };
+        const auto plan = [&](size_t room) { return infer::plan_placement(weights, {make(room)}, request, {}, {}, from_file, size_t(1) << 40); };
         // The least room whose slots hold half of the experts.
         const size_t room = least_room(size_t(1) << 28, [&](size_t n) { return held(plan(n).placement) >= L * E / 2; });
         for (const size_t unstated : {size_t(3), size_t(5)}) {
             auto device = make(room);
-            infer::PlannedModel planned = infer::plan_placement(weights, {device}, request, {}, {}, true, size_t(1) << 40);
-            const size_t planned_slots = held(planned.placement), tokens = planned.options.kv_tokens;
+            infer::PlannedModel planned = infer::plan_placement(weights, {device}, request, {}, {}, from_file, size_t(1) << 40);
+            const size_t planned_slots = held(planned.placement), tokens = planned.options.kv_tokens, planned_rows = planned.placement.held_rows;
             // From here the runtime holds slots that no reading showed the fit.
             device->hidden = unstated * L * expert, device->started = true;
             std::vector<backend::BufferPtr> uploads;
-            const infer::AdoptWeight adopt = [&](size_t tensor, backend::Backend& b, const infer::shard::Held*) { return uploads.emplace_back(b.alloc(weights.tensors[tensor].bytes)); };
+            const infer::AdoptWeight adopt = [&](size_t tensor, backend::Backend& b, const infer::shard::Held*) {
+                return from_file && &b != device.get() ? file_of.adopt(weights, tensor, b) : uploads.emplace_back(b.alloc(weights.tensors[tensor].bytes));
+            };
             std::string failed;
             size_t kv = 0, slots = 0, left = 0;
             try {
@@ -5080,12 +5327,13 @@ void slots_cut_when_short() {
                 slots = at == std::string::npos ? 0 : std::stoul(placed.plan.substr(at + 14));
                 kv = placed.model->kv_tokens_total();
                 left = device->memory_available().value_or(0);
+                halved += from_file && placed.model->prefill_batch() < planned_rows;
             } catch (const std::bad_alloc&) {
                 failed = "out of memory";
             } catch (const std::runtime_error& e) {
                 failed = e.what();
             }
-            const std::string what = std::string(automatic ? "an automatic budget" : "a generate request") + " beside " + std::to_string(unstated) + " unstated slots a layer";
+            const std::string what = std::string(automatic ? "an automatic budget" : "a generate request") + " beside " + std::to_string(unstated) + " unstated slots a layer, its experts " + (from_file ? "read from their file" : "in host memory");
             require(failed.empty(), ("slots nobody asked for failed the build of " + what + " on a device short of them: " + failed).c_str());
             require(slots < planned_slots && slots >= L && kv == tokens && left >= device->memory_kept(0),
                     ("a short build of " + what + " kept " + std::to_string(slots) + " of " + std::to_string(planned_slots) + " slots and " + std::to_string(kv) + " of " +
@@ -5093,16 +5341,20 @@ void slots_cut_when_short() {
             checked += 2;
         }
     };
-    std::future<void> automatic = std::async(std::launch::async, cut, true);
-    cut(false);
-    automatic.get();
+    std::vector<std::future<void>> cuts;
+    for (const bool automatic : {false, true})
+        for (const bool from_file : {false, true}) cuts.push_back(std::async(std::launch::async, cut, automatic, from_file));
+    for (std::future<void>& c : cuts) c.get();
+    require(halved > 0, "no cut of the slots took rows from a pass that lies in them");
 }
 
 // A device that caches experts and runs a slotted step over the host's copies of every expert, recording each step's rows by the layer's slot stack.
 struct CachedDevice final : SizedDevice {
     std::mutex m_;
-    std::map<const void*, std::vector<size_t>> steps;   // by a layer's first slot stack, the rows of each slotted step
+    std::map<std::pair<const void*, size_t>, std::vector<size_t>> steps;   // by a layer's first slot stack and its place in that pool, the rows of each slotted step
     bool every = false;                                 // a slotted step ran with a slot for every expert
+    size_t per_row = 0;                                 // scratch bytes a routed pass row takes
+    size_t scratch_bytes(const backend::PassWidths& w) const override { return w.routed ? w.rows * per_row : 0; }
     CachedDevice() {
         copying = true;
         room = size_t(1) << 28;
@@ -5113,8 +5365,8 @@ struct CachedDevice final : SizedDevice {
         const backend::ExpertSlots& c = *m.slots;
         {
             std::lock_guard<std::mutex> lock(m_);
-            steps[c.stack[0].dst].push_back(rows);
-            every = every || c.slots >= c.n_expert;
+            steps[{c.stack[0].dst, c.tag}].push_back(rows);
+            every = every || c.usable() >= c.n_expert;
         }
         backend::BufferPtr host[3];
         for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
@@ -5132,6 +5384,14 @@ struct CachedDevice final : SizedDevice {
         swap(u.up.weight.data);
         swap(u.down.data);
         backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);
+    }
+    size_t device_allocs = 0;   // device buffers made since the count was cleared
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        if (where == backend::Memory::device) {
+            std::lock_guard<std::mutex> lock(m_);
+            ++device_allocs;
+        }
+        return SizedDevice::alloc(bytes, where);
     }
 };
 
@@ -5194,7 +5454,7 @@ void cached_experts_pipeline() {
         placed.model->reserve_passes(ctx, 2, 3, 2);
         ++checked;
     }
-    // Partial cache (2 of 4 experts a layer), with a routing profile and without: it pipelines in full ubatch-sized slices, so extra cuts do not thrash slots.
+    // Partial cache (2 of 4 experts a layer), with a routing profile and without: the prompt runs as one held pass, so no cut pulls an evicted expert again.
     for (const bool profiled : {false, true}) {
         infer::PlacementRequest req;
         req.names = {"a", "b"};
@@ -5207,9 +5467,8 @@ void cached_experts_pipeline() {
         require(placed.model->pipelined(), profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache filled without a routing profile is not pipelined");
         placed.model->fill_homes(placed.model->home_stacks());
         exact(want, placed.model->prefill(prompt), "prefill with a partial expert cache differs from one CPU");
-        const size_t min_slices = (prompt.size() + (size_t)req.ubatch - 1) / (size_t)req.ubatch;
-        require(placed.model->prefill_slices() == min_slices,
-                    ("partial-slot cached split cut extra slices (" + std::to_string(placed.model->prefill_slices()) + " vs " + std::to_string(min_slices) + ")").c_str());
+        require(placed.model->prefill_slices() == 1,
+                    ("partial-slot cached split cut a prompt it holds into " + std::to_string(placed.model->prefill_slices()) + " slices").c_str());
         ++checked;
     }
     // A server's passes in flight when none is asked for: passes evict each other's experts where slots are missing, so an uneven split takes one there, and every other pipelined split one more than its devices.
@@ -5232,6 +5491,7 @@ void cached_experts_pipeline() {
 }
 
 // A prompt of four ubatches over slots that miss experts runs one slotted step a layer over all its rows, so each layer pulls each expert at most once, on one device and over a layer split, and its logits equal those of every expert resident.
+// Where the device prices the rows of a step, the pass still holds the prompt and each layer runs its rows in steps.
 void prompt_moe_step_per_layer() {
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
     const infer::ModelOptions options;
@@ -5242,11 +5502,12 @@ void prompt_moe_step_per_layer() {
     for (const auto& t : infer::gguf_weights(moe).tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / 4;
     for (const std::vector<int>& shares : {std::vector<int>{1}, std::vector<int>{1, 1}}) {
-        const auto place = [&](size_t cache, std::vector<std::shared_ptr<CachedDevice>>& held) {
+        const auto place = [&](size_t cache, std::vector<std::shared_ptr<CachedDevice>>& held, size_t per_row = 0) {
             std::vector<backend::BackendPtr> v;
             held.clear();
             for (size_t i = 0; i < shares.size(); ++i) {
                 held.push_back(std::make_shared<CachedDevice>());
+                held.back()->per_row = per_row;
                 held.back()->set_threads(1);
                 v.push_back(held.back());
             }
@@ -5259,29 +5520,372 @@ void prompt_moe_step_per_layer() {
             req.expert_picks.assign(4, {5, 4, 3, 2});
             infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), v, req, options);
             placed.model->fill_homes(placed.model->home_stacks());
-            for (auto& d : held) d->steps.clear();
+            for (auto& d : held) d->steps.clear(), d->device_allocs = 0;
             return placed;
         };
-        std::vector<std::shared_ptr<CachedDevice>> resident_devices, devices;
+        const std::string where = shares.size() == 1 ? "one device" : "a layer split";
+        const auto one_step = [&](const std::vector<std::shared_ptr<CachedDevice>>& devices, const std::string& how) {
+            size_t layers = 0;
+            bool every = false;
+            for (const auto& d : devices) {
+                every = every || d->every;
+                for (const auto& [stack, rows] : d->steps) {
+                    ++layers;
+                    require(rows.size() == 1 && rows[0] == prompt.size(), ("a layer on " + where + how + " ran " + std::to_string(rows.size()) +
+                                                                           " slotted steps for a prompt of four ubatches, not one over its " + std::to_string(prompt.size()) + " rows").c_str());
+                }
+            }
+            require(!every && layers == 4, ("the prompt on " + where + how + " did not run every layer's slots with fewer slots than experts").c_str());
+        };
+        std::vector<std::shared_ptr<CachedDevice>> resident_devices, devices, served_devices, first_devices;
         infer::PlacedModel resident = place(size_t(1) << 24, resident_devices);
         const std::vector<float> want = resident.model->prefill(prompt);
         infer::PlacedModel placed = place(4 * 2 * expert_bytes, devices);
         const std::vector<float> got = placed.model->prefill(prompt);
-        const std::string where = shares.size() == 1 ? "one device" : "a layer split";
         exact(want, got, ("a prompt over slots that miss experts differs from every expert resident on " + where).c_str());
-        size_t layers = 0;
-        bool every = false;
-        for (const auto& d : devices) {
-            every = every || d->every;
-            for (const auto& [stack, rows] : d->steps) {
-                ++layers;
-                require(rows.size() == 1 && rows[0] == prompt.size(),
-                        ("a layer on " + where + " ran " + std::to_string(rows.size()) + " slotted steps for a prompt of four ubatches, not one over its " + std::to_string(prompt.size()) + " rows").c_str());
+        one_step(devices, "");
+        // The held arena is made at the load, so the held prompt makes no more device buffers than a first pass of one ubatch, which holds nothing.
+        infer::PlacedModel first = place(4 * 2 * expert_bytes, first_devices);
+        first.model->prefill(std::vector<uint32_t>(prompt.begin(), prompt.begin() + ubatch));
+        for (size_t d = 0; d < devices.size(); ++d)
+            require(devices[d]->device_allocs <= first_devices[d]->device_allocs, ("a held prompt on " + where + " made " + std::to_string(devices[d]->device_allocs) +
+                                                                                   " device buffers in flight, more than a ubatch's " + std::to_string(first_devices[d]->device_allocs)).c_str());
+        // Nor does a prompt within the ubatch make the held arena a second time beside the first, nor a scored text, whose every row wants its logits.
+        for (const size_t n : {size_t(2), ubatch}) {
+            for (const bool scored : {false, true}) {
+                std::vector<std::shared_ptr<CachedDevice>> brief_devices;
+                infer::PlacedModel brief = place(4 * 2 * expert_bytes, brief_devices);
+                const std::vector<uint32_t> ids(prompt.begin(), prompt.begin() + n);
+                if (scored) brief.model->score(ids, [](size_t, const float*) {});
+                else brief.model->prefill(ids);
+                for (size_t d = 0; d < devices.size(); ++d)
+                    require(brief_devices[d]->device_allocs <= devices[d]->device_allocs, ((scored ? "a scored text of " : "a prompt of ") + std::to_string(n) + " tokens within the ubatch on " + where + " made " +
+                                                                                           std::to_string(brief_devices[d]->device_allocs) + " device buffers beside the held arena, a held prompt " + std::to_string(devices[d]->device_allocs)).c_str());
             }
         }
-        require(!every && layers == 4, ("the prompt on " + where + " did not run every layer's slots with fewer slots than experts").c_str());
+        // A server's context reserved for the rows a pass holds (Model::prefill_batch) runs the prompt as one held pass, with the same logits.
+        infer::PlacedModel served = place(4 * 2 * expert_bytes, served_devices);
+        infer::Model& model = *served.model;
+        require(model.prefill_batch() >= prompt.size(), ("a server's prompt slice on " + where + " holds " + std::to_string(model.prefill_batch()) + " rows, fewer than the prompt's").c_str());
+        infer::Sequence seq = model.make_sequence();
+        infer::ExecContext ctx;
+        infer::BatchEntry entry{&seq, prompt.data(), prompt.size(), true};
+        model.reserve_passes(ctx, 1, model.prefill_batch(), 1);
+        model.begin_pass(ctx, 0, &entry, 1, 0);
+        for (size_t stage = 0; stage < shares.size(); ++stage) {
+            model.prepare_pass_stage(ctx, 0, stage);
+            while (!model.record_pass_stage(ctx, 0, stage)) {}
+            model.commit_pass_stage(ctx, 0);
+        }
+        const float* row = model.pass_logits(ctx, 0, 0);
+        exact(want, std::vector<float>(row, row + want.size()), ("a server's held pass differs from every expert resident on " + where).c_str());
+        model.end_pass(ctx, 0);
+        one_step(served_devices, " in a server's pass");
+        // A device that prices a routed row's scratch at a tenth of the held rows' share still holds the prompt as one pass and takes each layer's feed-forward in steps of whole ubatches, with the same logits.
+        std::vector<std::shared_ptr<CachedDevice>> stepped_devices;
+        infer::PlacedModel stepped = place(4 * 2 * expert_bytes, stepped_devices, (size_t(1) << 28) / infer::kHeldShare / (2 * ubatch));
+        require(stepped.model->prefill_batch() >= prompt.size(), ("a prompt slice with priced scratch on " + where + " holds " + std::to_string(stepped.model->prefill_batch()) + " rows, fewer than the prompt's").c_str());
+        exact(want, stepped.model->prefill(prompt), ("a held pass in feed-forward steps differs from every expert resident on " + where).c_str());
+        require(stepped.model->prefill_slices() == 1, ("a held pass in feed-forward steps on " + where + " cut its prompt into " + std::to_string(stepped.model->prefill_slices()) + " slices").c_str());
+        size_t stepped_layers = 0;
+        for (const auto& d : stepped_devices)
+            for (const auto& [stack, rows] : d->steps) {
+                ++stepped_layers;
+                const size_t step = rows[0];
+                bool even = rows.size() >= 2 && step % ubatch == 0 && rows.size() == (prompt.size() + step - 1) / step;
+                for (size_t i = 0; even && i < rows.size(); ++i) even = rows[i] == std::min(step, prompt.size() - i * step);
+                require(even, ("a layer on " + where + " with priced scratch ran " + std::to_string(rows.size()) + " slotted steps, the first of " + std::to_string(step) + " rows, not its " +
+                               std::to_string(prompt.size()) + " rows in two or more steps of whole ubatches").c_str());
+            }
+        require(stepped_layers == 4, ("the stepped prompt on " + where + " ran the slots of " + std::to_string(stepped_layers) + " layers, not 4").c_str());
         ++checked;
     }
+}
+
+// A device that prices a routed row's scratch holds fewer prompt rows, whose scratch growth past the ubatch fits its share of the room, and makes that scratch at the load.
+void held_rows_take_priced_scratch() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    infer::ModelOptions options;
+    options.kv_tokens = 64;
+    size_t expert_bytes = 0;
+    for (const auto& t : infer::gguf_weights(moe).tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / 4;
+    struct PricedDevice final : SizedDevice {
+        size_t per_row = 0;   // scratch bytes a routed pass row takes
+        PricedDevice() {
+            copying = true;
+            room = size_t(1) << 26;
+        }
+        bool caches_experts() override { return true; }
+        size_t reserved = 0;   // the most routed rows reserve_scratch made scratch for
+        size_t scratch_bytes(const backend::PassWidths& w) const override { return w.routed ? w.rows * per_row : 0; }
+        void reserve_scratch(const backend::PassWidths& w) override {
+            if (w.routed) reserved = std::max(reserved, w.rows);
+        }
+    };
+    const auto held_rows = [&](size_t per_row) {
+        auto d = std::make_shared<PricedDevice>();
+        d->per_row = per_row;
+        d->set_threads(1);
+        infer::PlacementRequest req;
+        req.names = {"a"};
+        req.ubatch = 2;
+        req.cpu_moe = -1;
+        req.expert_cache = 4 * 2 * expert_bytes;
+        req.expert_picks.assign(4, {5, 4, 3, 2});
+        const infer::PlannedModel planned = infer::plan_placement(infer::gguf_weights(moe), std::vector<backend::BackendPtr>{d}, req, options);
+        infer::reserve_scratch(infer::gguf_weights(moe), planned, req);
+        const size_t step = planned.placement.step_rows;
+        require(step >= 2 && step <= planned.placement.held_rows && d->reserved >= step,
+                ("the device made scratch for " + std::to_string(d->reserved) + " routed rows at the load against feed-forward steps of " + std::to_string(step) + " rows in a pass of " +
+                 std::to_string(planned.placement.held_rows)).c_str());
+        return std::pair<size_t, size_t>{planned.placement.held_rows, step};
+    };
+    const size_t plain = held_rows(0).first, share = (size_t(1) << 26) / infer::kHeldShare, per_row = share / 16;
+    require(plain > 32, ("a device that prices no scratch held " + std::to_string(plain) + " prompt rows, not more than 32").c_str());
+    // The priced scratch bounds a feed-forward step's rows and no longer the rows a pass holds.
+    const auto [priced, step] = held_rows(per_row);
+    require(priced == plain && step < priced && (step - 2) * per_row <= share,
+            ("a device that prices " + std::to_string(per_row) + " scratch bytes a routed row held " + std::to_string(priced) + " prompt rows in steps of " + std::to_string(step) + " against " +
+             std::to_string(plain) + " unpriced and a share of " + std::to_string(share) + " bytes")
+                .c_str());
+    ++checked;
+}
+
+// A held pass's rows lie in the last slots of a pool in runs that never overlap or leave those slots, each on 64 bytes and holding its piece's rows, over the fewest slots that take them.
+void rows_lie_in_lent_slots() {
+    const auto file = tiny_qwen_moe(4, 2 * 128, true);
+    const infer::ModelPlan plan = infer::plan_model(infer::gguf_weights(file), {});
+    size_t slots = 0;
+    for (size_t s = 0; s < plan.slots.size(); ++s) slots += plan.slots[s] && infer::row_slot(plan, s);
+    require(slots > 0, "the routed fixture's plan has no slot that holds a pass's rows");
+    size_t cut = 0;
+    for (const std::vector<size_t>& strides : {std::vector<size_t>{4096, 4096, 4096}, std::vector<size_t>{3000, 5000, 1100}, std::vector<size_t>{70000, 20000, 20000}})
+        for (size_t ubatch : {size_t(1), size_t(4)})
+            for (size_t rows = ubatch + 1; rows <= 40; ++rows) {
+                const size_t pool = 400, whole = (rows + ubatch - 1) / ubatch * ubatch;
+                const infer::RowLayout at = infer::lay_rows(plan, rows, ubatch, strides, pool, pool);
+                const std::string what = std::to_string(rows) + " rows in ubatches of " + std::to_string(ubatch);
+                require(at.slots && at.slots <= pool, (what + " have no room in 400 slots").c_str());
+                std::vector<std::array<size_t, 3>> runs;
+                size_t next = 0, bytes = 0, laid = 0;
+                for (const auto& piece : at.pieces) {
+                    require(piece.base == next && piece.rows == ubatch, (what + " are not cut in order at each ubatch").c_str());
+                    next += piece.rows;
+                    for (size_t s = 0; s < piece.at.size(); ++s) {
+                        if (piece.at[s].first == infer::RowLayout::kArena) continue;
+                        require(infer::row_slot(plan, s), (what + ": an arena slot that holds no pass's rows lies in lent slots").c_str());
+                        const size_t n = piece.rows * plan.slots[s] * sizeof(float);
+                        runs.push_back({piece.at[s].first, piece.at[s].second, piece.at[s].second + n}), bytes += n, ++laid;
+                    }
+                }
+                require(next == whole && laid == slots * (at.pieces.size() - 1), (what + ": the first piece lies in slots, or a later one leaves rows to the arena").c_str());
+                cut = std::max(cut, at.pieces.size());
+                std::sort(runs.begin(), runs.end());
+                for (size_t i = 0; i < runs.size(); ++i) {
+                    const auto& [stack, from, to] = runs[i];
+                    require(from % 64 == 0 && from >= (pool - at.slots) * strides[stack] && to <= pool * strides[stack], (what + ": a run leaves the lent slots").c_str());
+                    require(!i || runs[i - 1][0] != stack || runs[i - 1][2] <= from, (what + ": two runs overlap").c_str());
+                }
+                require(bytes <= at.slots * (strides[0] + strides[1] + strides[2]), (what + " fit fewer bytes than they take").c_str());
+                require(infer::lay_rows(plan, rows, ubatch, strides, pool, at.slots).slots == at.slots && !infer::lay_rows(plan, rows, ubatch, strides, pool, at.slots - 1).slots,
+                        (what + " do not take the fewest slots, or take more than may be lent").c_str());
+            }
+    require(cut > 2, "no rows were cut into three pieces");
+    ++checked;
+}
+
+// A device whose experts are read from their file keeps no memory for a held pass's rows, and the slots of its cached layers rise by the bytes those rows would have taken; one whose experts lie in host memory lends none.
+void lent_rows_leave_slots() {
+    // Eight experts a layer, since a layer of two that is not whole has one slot, and a pass's own step keeps that.
+    const size_t layers = 8, experts = 8, cap = 6, expert = 3 * 2048;
+    auto file = tiny_qwen_moe(int(layers), 2 * 128, true);
+    for (auto& [key, value] : file.kv)
+        if (key == "qwen3moe.expert_count") value.u = experts;
+    for (size_t t = 0; t < file.tensors.size(); ++t) {
+        auto& shape = file.tensors[t].ne;
+        if (file.tensors[t].name.find("_exps") == std::string::npos && file.tensors[t].name.find("ffn_gate_inp") == std::string::npos) continue;
+        shape.back() = experts;
+        file.offsets[t] = file.blob.size();
+        file.blob.resize(file.blob.size() + std::accumulate(shape.begin(), shape.end(), sizeof(float), [](size_t n, uint64_t d) { return n * size_t(d); }));
+    }
+    infer::ModelWeights w = infer::gguf_weights(file);
+    for (infer::TensorView& t : w.tensors)
+        if (t.name.find("_exps") != std::string::npos) t.bytes = experts * expert / 3;
+    infer::ModelOptions options;
+    options.kv_tokens = 64;
+    size_t lends = 0, most = 0;
+    struct LendingDevice final : SizedDevice {
+        bool caches_experts() override { return true; }
+    };
+    for (size_t room = size_t(64) << 10; room <= size_t(640) << 10; room += expert) {
+        const auto place = [&](bool mapped) -> std::optional<infer::Placement> {
+            auto d = std::make_shared<LendingDevice>();
+            d->copying = true, d->room = room, d->kept = 0;
+            d->set_threads(1);
+            infer::PlacementRequest req;
+            req.names = {"a"};
+            req.ubatch = 2;
+            req.cpu_moe = -1;
+            req.expert_cache = layers * cap * expert;
+            try {
+                return infer::plan_placement(w, {d}, req, options, {}, mapped).placement;
+            } catch (const std::runtime_error&) {
+                return std::nullopt;
+            }
+        };
+        const auto lent = place(true), kept = place(false);
+        if (!lent || !kept) continue;
+        const auto slots = [](const infer::Placement& p) { return std::accumulate(p.expert_slots.begin(), p.expert_slots.end(), size_t(0)); };
+        const size_t a = slots(*lent), b = slots(*kept);
+        const std::string what = "in " + std::to_string(room) + " bytes, " + std::to_string(a) + " slots with the rows lent and " + std::to_string(b) + " with them kept: ";
+        require(std::count(kept->lends.begin(), kept->lends.end(), 1) == 0, (what + "a device whose experts lie in host memory lends").c_str());
+        require(lent->held_rows == kept->held_rows && a >= b, (what + "the rows a pass holds turn on what lends, or lending costs slots").c_str());
+        if (!lent->lends.back()) continue;
+        require(lent->step_rows == 2, (what + "a step of a lending device is not one ubatch").c_str());
+        ++lends, most = std::max(most, a - b);
+        const size_t freed = kept->held_kept - lent->held_kept;
+        require(a == layers * cap || (a - b + 1) * expert > freed, (what + "the slots do not rise by the " + std::to_string(freed) + " bytes the rows leave").c_str());
+    }
+    require(lends > 0 && most > 1, "no device lent its slots to a held pass's rows, or none gained more than one");
+    ++checked;
+}
+
+// A device whose host-visible buffers are host memory (Backend::visible_on_host) holds more prompt rows in the same room, since a held row's handoff and index rows take none of it, and the plan says what they take of the host.
+void held_rows_leave_host_buffers() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    infer::ModelOptions options;
+    options.kv_tokens = size_t(1) << 16;
+    size_t expert_bytes = 0;
+    for (const auto& t : infer::gguf_weights(moe).tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / 4;
+    struct Card final : SizedDevice {
+        bool pinned = false, linked = false;
+        // A handoff that serves every reader by counts, as a GPU core's does.
+        struct Link final : backend::Handoff {
+            bool serves(size_t) const override { return true; }
+            bool by_events() const override { return false; }
+            void begin() override {}
+            void sent() override {}
+            void take(size_t, backend::Buffer&, size_t, const backend::Buffer&, size_t, size_t) override {}
+            void taken(size_t) override {}
+        };
+        std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>& readers) override {
+            if (linked) return std::make_unique<Link>();
+            return SizedDevice::handoff(readers);
+        }
+        Card() {
+            copying = true;
+            room = size_t(1) << 26;
+        }
+        bool caches_experts() override { return true; }
+        bool visible_on_host() const override { return pinned; }
+    };
+    const auto place = [&](bool pinned, bool linked = false, size_t rounds = 1) {
+        std::vector<backend::BackendPtr> devices;
+        for (int i = 0; i < 2; ++i) {
+            auto d = std::make_shared<Card>();
+            d->pinned = pinned;
+            d->linked = linked;
+            d->set_threads(1);
+            devices.push_back(d);
+        }
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares = {1, 1};
+        req.ubatch = 2;
+        req.rounds = rounds;
+        req.cpu_moe = -1;
+        req.expert_cache = 4 * 2 * expert_bytes;
+        req.expert_picks.assign(4, {5, 4, 3, 2});
+        return infer::plan_placement(infer::gguf_weights(moe), devices, req, options).placement;
+    };
+    const infer::Placement card = place(false), pinned = place(true);
+    require(card.held_rows > 2 && card.held_rows < options.kv_tokens, ("devices that keep host-visible buffers held " + std::to_string(card.held_rows) + " prompt rows, not some short of the context").c_str());
+    require(pinned.held_rows > card.held_rows, ("devices whose host-visible buffers are host memory held " + std::to_string(pinned.held_rows) + " prompt rows against " + std::to_string(card.held_rows) +
+                                                " where the handoff and index rows take the device's room")
+                                                   .c_str());
+    require(infer::host_experts_line(card).find("of host memory") == std::string::npos && infer::host_experts_line(pinned).find("of host memory") != std::string::npos,
+            "the plan names the held rows' host memory where the handoff and index rows leave the devices, and only there");
+    // Where a Handoff orders every crossing, a held pass crosses a ubatch at a time, so the handoff buffers stay at the ubatch and the held rows take the host their index rows alone.
+    const infer::Placement linked = place(true, true);
+    require(linked.held_rows >= pinned.held_rows && linked.held_host < pinned.held_host,
+            ("devices whose handoffs order every crossing hold " + std::to_string(linked.held_rows) + " rows with " + std::to_string(linked.held_host) + " bytes of host memory, against " +
+             std::to_string(pinned.held_rows) + " rows with " + std::to_string(pinned.held_host) + " where the handoff buffers hold the held rows")
+                .c_str());
+    // Two stage rounds cross the same way, each device's further buffers a ubatch too.
+    const infer::Placement host_rounds = place(true, false, 2), rounds = place(true, true, 2);
+    require(rounds.held_rows >= host_rounds.held_rows && rounds.held_host < host_rounds.held_host,
+            ("two stage rounds whose handoffs order every crossing hold " + std::to_string(rounds.held_rows) + " rows with " + std::to_string(rounds.held_host) + " bytes of host memory, against " +
+             std::to_string(host_rounds.held_rows) + " rows with " + std::to_string(host_rounds.held_host) + " where the handoff buffers hold the held rows")
+                .c_str());
+    ++checked;
+}
+
+// A held pass stages its lookup rows over every row it holds (Model::ensure), so the held rows past the ubatch are charged the lookup rows and ids a pass keeps on the host.
+void held_rows_price_lookups() {
+    const size_t row_bytes = 4096, ubatch = 3, past = 100;
+    infer::Footprint fit;
+    fit.layers.resize(2);
+    fit.cache = {0, 0};
+    fit.lookups.resize(2);
+    fit.lookups[0] = {2, row_bytes, 0};
+    auto device = [](size_t bytes) {
+        infer::DeviceBudget d;
+        d.name = "device";
+        d.bytes = bytes;
+        return d;
+    };
+    const std::vector<infer::DeviceBudget> devices{device(size_t(1) << 24), device(size_t(1) << 24)};
+    const infer::LayerSplit split = infer::split_layers(fit, devices, ubatch, {1, 1}, size_t(1) << 30, 1, size_t(0));
+    const infer::ModelPlan plan{};
+    const infer::PlacementRequest request;
+    const size_t host = infer::held_host(plan, request, split, devices, ubatch + past, ubatch);
+    require(host >= past * 2 * row_bytes, ("a held pass of " + std::to_string(past) + " rows past the ubatch over a layer of 2 lookup rows a token is charged " + std::to_string(host) +
+                                           " bytes of host memory, under the " + std::to_string(past * 2 * row_bytes) + " of the rows it stages")
+                                              .c_str());
+    require(split.stages[0].lookup_rows == std::vector<size_t>{2 * row_bytes} && split.stages[1].lookup_rows.empty(),
+            ("the stage that runs the lookup layer stages " + std::to_string(split.stages[0].lookup_rows.size()) + " layers' rows and the other " + std::to_string(split.stages[1].lookup_rows.size())).c_str());
+    ++checked;
+}
+
+// A held pass's lookup scratch is charged as WeightRows::Scratch and the device allocate it, at rows that fill no page: whole pages of rows, every array a row, and a buffer as the device rounds it.
+void held_lookups_priced_as_allocated() {
+    const size_t row_bytes = 1024, ubatch = 3, rows = 6, page = core::page_size(), unit = 4096;
+    infer::Footprint fit;
+    fit.layers.resize(2);
+    fit.cache = {0, 0};
+    fit.lookups.resize(2);
+    fit.lookups[0] = {1, row_bytes, 0};
+    auto device = [&](size_t bytes) {
+        infer::DeviceBudget d;
+        d.name = "device";
+        d.bytes = bytes;
+        d.allocated = [=](size_t n) { return (n + unit - 1) / unit * unit; };
+        return d;
+    };
+    const std::vector<infer::DeviceBudget> devices{device(size_t(1) << 24), device(size_t(1) << 24)};
+    const infer::LayerSplit split = infer::split_layers(fit, devices, ubatch, {1, 1}, size_t(1) << 30, 1, size_t(0));
+    const infer::ModelPlan plan{};
+    const infer::PlacementRequest request;
+    const auto pages = [&](size_t n) { return (n + page - 1) / page * page; };
+    // A row's keys, remap, unique id, held flag and span in the scratch, then its id in the pass.
+    const size_t arrays = sizeof(uint64_t) + sizeof(size_t) + sizeof(uint32_t) + 1 + (sizeof(uint64_t) + sizeof(uint8_t*) + sizeof(size_t)) + sizeof(uint32_t);
+    // Two stages run layers, so two passes are in flight.
+    const size_t want = 2 * (pages(rows * row_bytes) - pages(ubatch * row_bytes) + (rows - ubatch) * arrays);
+    const size_t host = infer::held_host(plan, request, split, devices, rows, ubatch);
+    require(host == want, ("a held pass of " + std::to_string(rows) + " rows at a ubatch of " + std::to_string(ubatch) + " over a layer of one " + std::to_string(row_bytes) + "-byte lookup row a token is charged " + std::to_string(host) +
+                           " bytes of host memory, and its two passes' scratch takes " + std::to_string(want) + " more than the fitted rows'")
+                              .c_str());
+    const size_t grown = devices[0].allocated(rows * row_bytes) - devices[0].allocated(ubatch * row_bytes), charged = infer::held_lookups(split.stages[0], devices[0], rows, ubatch);
+    require(charged == grown, ("the stage that runs the lookup layer is charged " + std::to_string(charged) + " bytes for the held rows' staging, and the device's buffer grows by " + std::to_string(grown)).c_str());
+    infer::LayerSplit other = split;
+    other.lookups.at(0).row_bytes += 1;
+    require(!(other == split), "two splits that differ in the host's lookup bytes a row compare equal");
+    other = split;
+    other.stages[0].lookup_rows.at(0) += 1;
+    require(!(other == split), "two splits that differ in a stage's lookup bytes a row compare equal");
+    ++checked;
 }
 
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.
@@ -5505,35 +6109,41 @@ void shared_tensors_fit() {
 }
 
 // An expert cache's schedule (ExpertRing::plan and run) over random picks and slots: every picked expert runs in one round from a slot, a wave brings at most its experts and evicts none a round still needs.
-// Slots full from the load run their own picks before any pull, in no more rounds or waves, and a wave given land, whose copies may reach its slots at its retire, takes no slot a round's products still read.
+// Slots full from the load, a wave given land and a step that leaves its slots to a reply keep their own rules (docs/TESTS.md, expert_schedule).
 void expert_schedule() {
     using Ring = backend::ExpertRing;
     const size_t half = Ring::kHalf;
     std::mt19937 rng(20261213);
     for (int trial = 0; trial < 4000; ++trial) {
         const size_t experts = 2 + rng() % 300, slots = 1 + rng() % (experts - 1), entries = 1 + rng() % (3 * experts);
-        const bool full = trial % 2 == 0;
-        std::vector<char> picked(experts, 0), done(experts, 0), unread(experts, 0);
-        for (size_t i = 0; i < entries; ++i) picked[rng() % experts] = 1;
+        const bool full = trial % 2 == 0, leaves = trial % 4 >= 2;
+        std::vector<char> done(experts, 0), unread(experts, 0);
+        std::vector<size_t> picked(experts, 0);
+        for (size_t i = 0; i < entries; ++i) ++picked[std::min(rng() % experts, rng() % experts)];
         std::vector<size_t> order(experts), slot(slots, experts);
         std::iota(order.begin(), order.end(), size_t(0));
         std::shuffle(order.begin(), order.end(), rng);
         for (size_t s = 0; s < (full ? slots : rng() % slots); ++s) slot[s] = order[s];
         const auto in_slot = [&](size_t e) { return std::find(slot.begin(), slot.end(), e) != slot.end(); };
         const auto wanted = [&](size_t e) { return picked[e] && !done[e]; };
-        const Ring::Plan p = Ring::plan(entries, experts, slots, half, full), other = Ring::plan(entries, experts, slots, half, false);
+        const Ring::Plan p = Ring::plan(entries, experts, slots, half, full, leaves), other = Ring::plan(entries, experts, slots, half, false, leaves);
         size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0, unlanded = 0;
         std::vector<size_t> bring;
         Ring::run(
             p,
             [&](bool land) {
-                // llmx_expert_wave's choice: the wanted experts outside the slots in id order, each over a slot whose expert no round still needs.
+                // llmx_expert_wave's choice: the wanted experts outside the slots in id order, each over a slot whose expert no round still needs; with `leaves` both by their entries, the fewest first.
                 size_t brought = 0;
                 unlanded += !land;
-                for (size_t e = 0; e < experts && brought < half; ++e) {
-                    if (!wanted(e) || in_slot(e)) continue;
-                    const auto s = std::find_if(slot.begin(), slot.end(), [&](size_t held) { return held == experts || !wanted(held); });
-                    if (s == slot.end()) break;
+                std::vector<size_t> wants;
+                for (size_t e = 0; e < experts; ++e)
+                    if (wanted(e) && !in_slot(e)) wants.push_back(e);
+                if (leaves) std::stable_sort(wants.begin(), wants.end(), [&](size_t a, size_t b) { return picked[a] < picked[b]; });
+                for (size_t i = 0; i < wants.size() && brought < half; ++i) {
+                    const size_t e = wants[i];
+                    const auto key = [&](size_t held) { return held == experts ? size_t(0) : wanted(held) ? SIZE_MAX : leaves ? 1 + picked[held] : size_t(1); };
+                    const auto s = std::min_element(slot.begin(), slot.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
+                    if (key(*s) == SIZE_MAX) break;
                     require(!land || *s == experts || !unread[*s], "expert schedule: a wave given land took a slot whose expert a round's products still read");
                     *s = e, ++brought;
                 }
@@ -5553,11 +6163,16 @@ void expert_schedule() {
                 std::fill(unread.begin(), unread.end(), char(0));
             });
         require(unlanded == p.rounds - 1 + p.held, "expert schedule: a wave the plan does not fix before a round's products was given no land, or one it fixes was given land");
-        require(pulls == waves && ran == (size_t)std::count(picked.begin(), picked.end(), char(1)), "expert schedule: a picked expert outside every round, or a wave without its pull");
-        require(rounds == p.rounds + p.held && rounds <= other.rounds && waves == p.rounds * p.waves && waves <= other.rounds * other.waves, "expert schedule: more rounds or waves than without full slots");
+        require(pulls == waves && ran == experts - (size_t)std::count(picked.begin(), picked.end(), size_t(0)), "expert schedule: a picked expert outside every round, or a wave without its pull");
+        require(rounds == p.rounds + p.held && rounds <= other.rounds && waves == p.rounds * p.waves && waves <= other.rounds * other.waves + (leaves ? p.rounds - 1 : 0), "expert schedule: more rounds or waves than without full slots");
         require(p.held == (first_products == 0), "expert schedule: the held picks' products wait for a pull");
-        if (full && entries >= experts) require(p.held == (slots < experts) && p.rounds == (experts - slots + slots - 1) / slots, "expert schedule: full slots do not run first");
+        if (full && !leaves && entries >= experts) require(p.held == (slots < experts) && p.rounds == (experts - slots + slots - 1) / slots, "expert schedule: full slots do not run first");
         require(full || !p.held, "expert schedule: slots that started empty ran first");
+        if (leaves && slots > p.waves * half) {
+            std::vector<size_t> most = picked;
+            std::sort(most.begin(), most.end(), std::greater<size_t>());
+            for (size_t e = 0; e < experts; ++e) require(in_slot(e) || picked[e] <= most[slots - p.waves * half - 1], "expert schedule: a step that leaves its slots to a reply gave away one of its most picked experts");
+        }
     }
 }
 
@@ -5565,9 +6180,12 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, settles_once, slots_without_a_size, slots_cut_when_short})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_pool_by_need, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, settles_once, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repack_never_shrinks_pass_or_cache, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit, slots_without_a_size, slots_cut_when_short, slots_cut_on_the_short_device, slots_cut_without_kv})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
+        expert_host_default();
+        reply_rows_counted();
+        reply_runs_cut();
         expert_schedule();
         routed_cut_floor();
         pass_values_once_a_stage();
@@ -5609,6 +6227,12 @@ int main() {
         whole_layers_first();
         cached_experts_pipeline();
         prompt_moe_step_per_layer();
+        held_rows_take_priced_scratch();
+        rows_lie_in_lent_slots();
+        lent_rows_leave_slots();
+        held_rows_leave_host_buffers();
+        held_rows_price_lookups();
+        held_lookups_priced_as_allocated();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
         for (const auto& path : table_files) std::filesystem::remove(path);

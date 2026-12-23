@@ -378,10 +378,10 @@ inline Steps round_steps(const std::vector<Flight>& slots, size_t stages) {
 // Only passes that fill the stages share, since then a pass retires every round and a request held back joins the next; with fewer, a request held back could wait for most of a pass, and every ready one goes.
 inline size_t decode_share(size_t decoders, size_t passes, size_t stages) { return passes < stages ? decoders : (decoders + passes - 1) / passes; }
 
-// Whether stage s has a Recorder thread with `passes` in flight: a tensor group's, a device stage past the first of a pipelined split whatever carries its hand-over, and a device stage that reads its rows.
-// Chunks and replies share such a stage, and recorded inline a chunk's stage is whole and unpaced, so a reply behind it waits for all of it, not kQueuedGroups groups (docs/SERVER.md, The round).
-inline bool stage_threaded(size_t passes, size_t s, bool grouped, bool pipelined, bool on_host, bool reads) {
-    return (passes > 1 && (grouped || (pipelined && s > 0 && !on_host))) || (!on_host && reads);
+// Whether stage s has a Recorder thread with `passes` in flight: a tensor group's, a pipelined split's device stage past the first or, where passes hold rows (`holds`), the first, and a device stage reading its rows.
+// Recorded inline, a chunk's stage is whole and unpaced, so a reply or a short prompt behind it waits for all of it, not kQueuedGroups groups (docs/SERVER.md, The round).
+inline bool stage_threaded(size_t passes, size_t s, bool grouped, bool pipelined, bool on_host, bool reads, bool holds) {
+    return (passes > 1 && (grouped || (pipelined && (s > 0 || holds) && !on_host))) || (!on_host && reads);
 }
 
 // Whether a stage with a thread of its own goes to that thread, with `live` passes in flight, the stage's own among them.
@@ -764,6 +764,8 @@ inline size_t packed_passes(size_t decoders, size_t columns, size_t slots) {
     const size_t n = columns ? (decoders + columns - 1) / columns : decoders;
     return slots > 1 ? std::min(n, slots - 1) : 1;
 }
+// The passes a prompt that joins a held one takes at most (Scheduler::joins).
+inline constexpr size_t kJoinPasses = 2;
 // The replies each of those passes takes.
 inline size_t packed_share(size_t decoders, size_t passes) { return passes ? (decoders + passes - 1) / passes : decoders; }
 

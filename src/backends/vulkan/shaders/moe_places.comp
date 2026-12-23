@@ -1,0 +1,55 @@
+#version 450
+// Where each expert's entries and tiles start in a routed call's grouping, one workgroup before moe_group.comp and with its arguments.
+// Pairs (first entry, first tile) from word 4 * max_tiles + entries of tab, the pair after the last expert the totals; the tiles past the last one used are cleared.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform P { uint entries; uint n_expert; uint max_tiles; uint chunk; } p;
+layout(set = 0, binding = 0) readonly buffer I { uint ids[]; };
+layout(set = 0, binding = 1) readonly buffer B { uint by[]; };
+layout(set = 0, binding = 2) buffer T { uint tab[]; };
+
+const uint MAX_EXPERTS = 1024u, NONE = 0xffffffffu;   // gpu_shape::kGroupExperts, and an entry without an expert
+shared uint hist[MAX_EXPERTS];
+shared uvec2 sums[2][256];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    for (uint x = t; x < p.n_expert; x += 256u) hist[x] = 0u;
+    barrier();
+    // An entry without an expert (the invalid id) belongs to no expert's tiles.
+    for (uint i = t; i < p.entries; i += 256u) {
+        if (ids[i] != NONE && by[i] < p.n_expert) atomicAdd(hist[by[i]], 1u);
+    }
+    barrier();
+    // Each invocation sums a run of experts, and the runs' sums become the sums through each run in 8 steps.
+    uint run = (p.n_expert + 255u) / 256u, from = min(t * run, p.n_expert), to = min(from + run, p.n_expert);
+    uvec2 own = uvec2(0u);
+    for (uint x = from; x < to; ++x) own += uvec2(hist[x], (hist[x] + p.chunk - 1u) / p.chunk);
+    uvec2 through = own;
+    uint at = 0u;
+    for (uint h = 1u; h < 256u; h <<= 1u) {
+        sums[at][t] = through;
+        barrier();
+        if (t >= h) through += sums[at][t - h];
+        at ^= 1u;
+    }
+    uint places = 4u * p.max_tiles + p.entries;
+    uvec2 next = through - own;
+    for (uint x = from; x < to; ++x) {
+        tab[places + 2u * x] = next.x;
+        tab[places + 2u * x + 1u] = next.y;
+        next += uvec2(hist[x], (hist[x] + p.chunk - 1u) / p.chunk);
+    }
+    barrier();
+    if (t == 255u) {
+        tab[places + 2u * p.n_expert] = through.x;
+        tab[places + 2u * p.n_expert + 1u] = through.y;
+        sums[0][0] = through;
+    }
+    barrier();
+    for (uint y = sums[0][0].y + t; y < p.max_tiles; y += 256u) {
+        tab[4u * y] = 0u;
+        tab[4u * y + 1u] = 0u;
+        tab[4u * y + 2u] = 0u;
+        tab[4u * y + 3u] = 0u;
+    }
+}

@@ -673,7 +673,7 @@ inline void VulkanBackend::matmul_experts(std::initializer_list<Projection> proj
         for (Projection& pr : at) pr.out = at_float(pr.out, first * k * pr.rows);
         std::vector<const Projection*> live;
         for (const Projection& pr : at) live.push_back(&pr);
-        routed_call(live, at_float(X, first * nin), nin, count, count, k, at_float(routing.ids, first * k), routing.n_expert, tile, dtype);
+        routed_call(live, at_float(X, first * nin), nin, count, count, k, routing.at(first * k), tile, dtype);
     });
 }
 
@@ -698,7 +698,7 @@ inline void VulkanBackend::routed_parts(WeightView weight, CSlice X, size_t nin,
     if (!moe_out_ || moe_out_->size() < entries * nout * sizeof(float)) grow(moe_out_, entries * nout * sizeof(float));
     expert_runs(type, nrows, runs, [&](size_t first, size_t count, bool tile) {
         const Projection one{weight, Slice{moe_out_.get(), first * k * nout}, nout};
-        routed_call({&one}, at_float(X, first * k * nin), nin, count * k, count, k, at_float(routing.ids, first * k), routing.n_expert, tile, dtype, 1);
+        routed_call({&one}, at_float(X, first * k * nin), nin, count * k, count, k, routing.at(first * k), tile, dtype, 1);
     });
 }
 
@@ -722,13 +722,16 @@ inline void VulkanBackend::combine_parts(Slice Y, size_t nout, size_t nrows, con
 
 // One routed call over `nrows` token rows, k entries each, whose X has `xcols` columns: entry e reads column e / per, per being k when X is the token rows and 1 when it holds a column per entry.
 inline void VulkanBackend::routed_call(const std::vector<const Projection*>& live, CSlice X, size_t nin, size_t xcols, size_t nrows, size_t k,
-                                       CSlice ids, size_t n_expert, bool tile, Dtype dtype, size_t per) {
+                                       const Routing& routing, bool tile, Dtype dtype, size_t per) {
     X = bindable(X, size_mul(xcols, nin));
     if (dtype == Dtype::bf16) tile = true;
     if (!per) per = k;
-    const size_t entries = nrows * k;
+    const size_t entries = nrows * k, distinct = routing.distinct(), n_group = routing.group_count();
+    const CSlice ids = routing.ids, by = routing.groups();
     const uint32_t type = live[0]->weight.type;
-    if (!tile && entries < 2 * n_expert) {
+    const bool groupable = n_group <= gpu_shape::kGroupExperts;
+    if (!tile && !groupable && entries >= 2 * distinct) step_fell(StepFall::group);
+    if (!tile && (entries < 2 * distinct || !groupable)) {
         // Generated tokens whose entries average fewer than two an expert: each entry its own workgroup row, through the one-column build, since grouping them would save few reads and costs a dispatch.
         const RowPlan plan = row_plan(type, nin, dtype);
         const VkDescriptorBufferInfo xqi = row_twin(X, plan, xcols * nin, dtype);
@@ -750,7 +753,7 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     const bool integer = tile && !matrix && (dtype == Dtype::f16 || dtype == Dtype::int8) && integer_dot_tile(type) && type != quant::GGML_TYPE_MXFP4;
     const bool i8 = integer && dtype == Dtype::int8 && weight_kernels(type)->int8_tile != K_COUNT;
     const size_t per_expert = i8 ? dev_->profile.qtile_narrow_per_expert_8bit : dev_->profile.qtile_narrow_per_expert;
-    const size_t touched = std::min(n_expert, entries);
+    const size_t touched = std::min(distinct, entries);
     const bool narrow = integer && (per_expert == SIZE_MAX || entries <= per_expert * touched);
     // MXFP4's float tile has a 16-column build whose outputs are the 64-column build's bits, for calls whose entries average one of its runs an expert or less.
     // It takes the height the 64-column grouping would give, since the tile's rows decide which sums are wide.
@@ -759,20 +762,24 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     const RowPlan plan = row_plan(type, nin, dtype);
     const int grouped = tile ? 0 : grouped_variant(plan, (entries + touched - 1) / touched);
     const size_t chunk = matrix ? 128 : narrow || float_narrow ? kNarrowCols : tile ? 64 : build_cols(plan.kernel, grouped);
+    static_assert(gpu_shape::kGroupExperts == 1024, "moe_places.comp's MAX_EXPERTS");
+    if (!groupable) throw std::runtime_error("vulkan: a routed prompt groups at most " + std::to_string(gpu_shape::kGroupExperts) + " experts");
+    if (floats_from(by) < entries) throw std::runtime_error("vulkan: matmul operand outside its allocation");
     const size_t max_tiles = (entries + chunk - 1) / chunk + touched;
-    const size_t tab_bytes = (4 * max_tiles + entries) * sizeof(uint32_t);
+    const size_t tab_bytes = (4 * max_tiles + entries + 2 * (n_group + 1)) * sizeof(uint32_t);
     if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
         grow(moe_tab_, tab_bytes);
         group_tag_ = GroupTag{};
     }
     const VkDescriptorBufferInfo tab{moe_tab_->handle(), 0, VK_WHOLE_SIZE};
     // The down projection routes the same ids as gate and up, so their grouping is reused.
-    const VkDescriptorBufferInfo idb = bind(ids);
-    if (!(group_tag_.ids.buffer == idb.buffer && group_tag_.ids.offset == idb.offset && group_tag_.entries == entries &&
-          group_tag_.n_expert == n_expert && group_tag_.chunk == chunk)) {
-        const uint32_t gpc[4] = {u32(entries), u32(n_expert), u32(max_tiles), u32(chunk)};
-        dispatch(K_MOE_GROUP, {idb, tab}, gpc, sizeof(gpc), u32(n_expert));
-        group_tag_ = GroupTag{idb, entries, n_expert, chunk};
+    const VkDescriptorBufferInfo idb = bind(ids), byb = bind(by);
+    if (!(group_tag_.ids.buffer == idb.buffer && group_tag_.ids.offset == idb.offset && group_tag_.by.buffer == byb.buffer && group_tag_.by.offset == byb.offset &&
+          group_tag_.entries == entries && group_tag_.n_expert == n_group && group_tag_.chunk == chunk && group_tag_.tiles == max_tiles)) {
+        const uint32_t gpc[4] = {u32(entries), u32(n_group), u32(max_tiles), u32(chunk)};
+        dispatch(K_MOE_PLACES, {idb, byb, tab}, gpc, sizeof(gpc), 1);
+        dispatch(K_MOE_GROUP, {idb, byb, tab}, gpc, sizeof(gpc), u32(n_group));
+        group_tag_ = GroupTag{idb, byb, entries, n_group, chunk, max_tiles};
     }
     if (max_tiles > dev_->props.limits.maxComputeWorkGroupCount[1])
         throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");

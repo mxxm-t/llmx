@@ -278,7 +278,7 @@ public:
         std::vector<float> scale(s.rows);
         for (size_t r = 0; r < s.rows; ++r)
             scale[r] = 1.0f + cfg_.log_scale_alpha * std::log(std::max(float(s.pos[r] + 1) / float(cfg_.log_scale_floor), 1.0f));
-        s.b.write(*s.arena, s.offsets[log_scale], scale.data(), scale.size() * sizeof(float));
+        s.b.write(*s.at[log_scale].buffer, s.at[log_scale].offset * sizeof(float), scale.data(), scale.size() * sizeof(float));
     }
 
     // The attention part: inputs mixed from the bundle (gated by the messages in later loop passes), clipped queries, convolved keys and values, relative attention with its sink, gate, output, its convolution, residual.
@@ -435,7 +435,7 @@ public:
     void head(const HeadStep& s) const override {
         const size_t E = size_t(cfg_.n_embd), S = kBundleRows * E;
         const Weight& out = s.w[output];
-        s.b.gather_rows(s.slot(head_rows), s.x, S, s.pick, s.want);
+        s.gather(s.slot(head_rows), 0, S);
         const backend::RowMix mix{{s.slot(out_rows), s.slot(head_rows), s.w[output_res_query].slice(), 1 + blocks_of(cfg_.n_layer), 1}, E, S, kResidualEps};
         const backend::RowNorm norm{s.slot(out_rows), s.slot(out_rows), s.w[output_norm].slice(), E, E, cfg_.rms_eps};
         backend::RowSource src;

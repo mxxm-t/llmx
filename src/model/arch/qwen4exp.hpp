@@ -786,7 +786,7 @@ public:
         compact.x = s.slot(conv);
         compact.rows = s.want;
         compact.runs = s.head_runs;
-        s.b.gather_rows(compact.x, s.x, size_t(cfg_.hc_count) * size_t(cfg_.n_embd), s.pick, s.want);
+        s.gather(compact.x, 0, size_t(cfg_.hc_count) * size_t(cfg_.n_embd));
         mix(cfg_, compact, {s.w[output_hc_norm], s.w[output_hc_down], s.w[output_hc_up]}, s.slot(mixed), mix_scratch(s));
         const Weight& out = s.w[output];
         s.b.matmul_logits(out.operand(), s.slot(mixed), s.logits, out.nin, out.nout, s.want, s.head_runs, s.dtype);
@@ -1006,6 +1006,7 @@ private:
         p.slots[hc_normed] = std::max({p.slots[hc_normed], size_t(F), size_t(Q)});
         p.slots[hc_gates] = std::max({p.slots[hc_gates], size_t(F), size_t(KV)});
         p.widths.dense_attention = true;
+        p.widths.attention_terms = true;
         p.drafter = std::move(d);
     }
 

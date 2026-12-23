@@ -1,16 +1,28 @@
 #pragma once
-// The routed step (Backend::moe_step) in tests: a CPU backend counting the steps a model takes, and a step's weights, inputs and outputs, run through a backend's op or its base sequence.
+// The routed step (Backend::moe_step) in tests: a CPU backend counting the steps a model takes, a step's weights, inputs and outputs, run through a backend's op or its base sequence, and a device cache's need from reply rows.
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iostream>
+#include <memory>
+#include <optional>
 #include <limits>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <typeinfo>
 #include <vector>
 #include "backends/backend.hpp"
 #include "backends/cpu/cpu_backend.hpp"
+#include "backends/expert_tier.hpp"
+#include "format/file_reader.hpp"
+#include "format/read_queue.hpp"
 #include "quant/quant.hpp"
 #include "row_classes.hpp"
 
@@ -261,6 +273,417 @@ inline size_t check_row_classes(backend::Backend& b, const Matrix& matrix) {
         }
     }
     return pairs;
+}
+
+// A cached step of a layer whose slots lie scattered on both sides of gpu_shape::kGroupExperts in a pool, a prompt's open too (Backend::expert_lend), gives the bits of a pool of its own and of every expert on the device.
+// `kernels` gives the names of the matrix kernels that ran since its last call.
+inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const std::function<std::set<std::string>()>& kernels, const std::function<void(bool, const std::string&)>& require) {
+    if (!g.caches_experts()) return 0;
+    const size_t nin = 512, ff = 128, ne = 32, k = 4, most = 128, view = 12, pool = 1100, open = 28;
+    // Ascending, as a view's list is.
+    const uint32_t scattered[view] = {0, 7, 500, 1000, 1022, 1023, 1024, 1025, 1040, 1077, 1098, 1099};
+    std::vector<backend::Dtype> dtypes = {backend::Dtype::f16};
+    const std::vector<backend::Dtype> native = g.native_dtypes();
+    if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end()) dtypes.push_back(backend::Dtype::int8);
+    const std::vector<float> h = inputs(most, nin, 191);
+    // Router rows of one scale, so that a prompt's rows pick every expert.
+    std::vector<float> scores_w(ne * nin);
+    std::mt19937 rng(192);
+    std::uniform_real_distribution<float> uniform(-1.0f, 1.0f);
+    for (float& v : scores_w) v = uniform(rng);
+    auto hb = g.adopt(h.data(), h.size() * 4), rb = g.adopt(scores_w.data(), scores_w.size() * 4);
+    size_t values = 0;
+    enum Home { device, own, shared, lent };
+    for (const uint32_t type : {quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q8_0}) {
+        const size_t stride[3] = {quant::row_bytes(type, nin, ff), quant::row_bytes(type, nin, ff), quant::row_bytes(type, ff, nin)};
+        const std::vector<uint8_t> host[3] = {matrix(type, nin, ne * ff, 193), matrix(type, nin, ne * ff, 194), matrix(type, ff, ne * nin, 195)};
+        for (const backend::Dtype dtype : dtypes)
+            // Reply rows alone, one, few and enough to group, then a prompt.
+            for (const backend::RowRun run : {backend::RowRun{1, 1}, backend::RowRun{3, 1}, backend::RowRun{16, 1}, backend::RowRun{most, most}}) {
+                const size_t rows = run.end;
+                std::vector<float> want;
+                std::set<std::string> ran[4];
+                for (const Home home : {device, own, shared, lent}) {
+                    if (home == lent && run.extent == 1) continue;   // reply rows run no open layer
+                    const size_t slots_n = home == device ? ne : home == own ? view : pool;
+                    backend::BufferPtr at[3], scores = g.alloc(rows * ne * 4), ids = g.alloc(rows * k * 4), weights = g.alloc(rows * k * 4), gate = g.alloc(rows * k * ff * 4), up = g.alloc(rows * k * ff * 4),
+                                      act = g.alloc(rows * k * ff * 4), y = g.alloc(rows * nin * 4);
+                    backend::ExpertSlots slots;
+                    slots.slots = slots_n, slots.view = view, slots.n_expert = ne, slots.tag = 1, slots.pool_at = backend::ExpertSlots::layer_words(ne);
+                    for (int i = 0; i < 3; ++i) {
+                        at[i] = g.alloc(slots_n * stride[i]);
+                        if (home == device) g.write(*at[i], 0, host[i].data(), host[i].size());
+                        slots.stack[i] = {at[i].get(), host[i].data(), stride[i]};
+                    }
+                    // The pool holds another layer's state first.
+                    std::vector<uint32_t> empty = slots.fresh();
+                    if (home >= shared) std::copy(scattered, scattered + view, empty.begin() + slots.list_at());
+                    const size_t first = slots.pool_at;
+                    empty.insert(empty.begin(), first, 0);
+                    const backend::BufferPtr state = g.alloc(empty.size() * 4);
+                    g.write(*state, 0, empty.data(), empty.size() * 4);
+                    slots.state = {state.get(), first}, slots.state_owner = state;
+                    if (home == lent) {
+                        backend::ExpertLend lend;
+                        for (uint32_t s = 5; lend.slots.size() < open - view; s += 67) lend.slots.push_back(s);
+                        std::vector<uint32_t> list(scattered, scattered + view);
+                        list.insert(list.end(), lend.slots.begin(), lend.slots.end());
+                        std::sort(list.begin(), list.end());
+                        lend.lists.push_back({slots.tag, list});
+                        slots.view = open;
+                        g.expert_lend(slots, lend);
+                    }
+                    std::vector<backend::RowRun> scratch;
+                    const std::vector<float> zero(rows * nin, 0.0f);
+                    g.write(*y, 0, zero.data(), zero.size() * 4);
+                    const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                                             backend::Projection{{type, {at[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{type, {at[1].get(), 0}}, {up.get(), 0}, ff}, {type, {at[2].get(), 0}},
+                                             {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, home == device ? nullptr : &slots};
+                    (void)kernels();
+                    g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {&run, 1}, dtype);
+                    std::vector<float> got(rows * nin);
+                    std::vector<uint32_t> picks(rows * k);
+                    g.read(*y, 0, got.data(), got.size() * 4);
+                    g.read(*ids, 0, picks.data(), picks.size() * 4);
+                    ran[home] = kernels();
+                    const std::string what = std::string(quant::storage_type(type)->name) + " " + backend::dtype_name(dtype) + ", " + std::to_string(rows) + (run.extent > 1 ? " prompt" : " reply") + " rows" +
+                                             (home == device ? ", every expert on the device" : home == own ? ", a pool of the layer's own" : ", a pool of " + std::to_string(pool) + " slots" + (home == lent ? ", the layer open" : ""));
+                    if (home == device) {
+                        want = got;
+                        if (rows == most) require(std::set<uint32_t>(picks.begin(), picks.end()).size() > view, what + ": the rows pick more experts than the view holds, so a round reuses slots");
+                    } else {
+                        require(std::memcmp(got.data(), want.data(), got.size() * 4) == 0, what + ": the bits of the step with every expert on the device");
+                        values += got.size();
+                    }
+                    require(!ran[home].empty(), what + ": the matrix kernels that ran are named");
+                    const auto same_kernels = [&](Home other) {
+                        std::string names;
+                        for (const std::string& name : ran[home]) names += " " + name;
+                        names += ", there";
+                        for (const std::string& name : ran[other]) names += " " + name;
+                        require(ran[home] == ran[other], what + ": runs" + names);
+                    };
+                    if (home == shared) same_kernels(own);
+                    // A prompt's rounds may take tiles of another width than one call over every expert, but tiles.
+                    const auto tiles = [&](Home at) { return std::any_of(ran[at].begin(), ran[at].end(), [](const std::string& name) { return name.find("tile") != std::string::npos; }); };
+                    if ((home == own || home == lent) && run.extent > 1) require(tiles(home) && tiles(device), what + ": a prompt runs no tile kernel");
+                    g.sync();
+                }
+            }
+    }
+    return values;
+}
+
+// One pool's entries grouped from the same ids for a view of 20 slots, again for it, then for one of 12: a kept grouping serves the call whose table it is and no other, by the launches `groupings` counts since its last call and by the bits.
+// Every output is made first and read last, since a backend may forget its grouping when it makes a buffer.
+inline void check_group_views(backend::Backend& g, const Matrix& matrix, const std::function<size_t()>& groupings, const std::function<void(bool, const std::string&)>& require) {
+    const size_t nin = 512, nout = 64, slots = 1100, rows = 128, experts = 8;
+    const uint32_t type = quant::GGML_TYPE_Q8_0, held[experts] = {1099, 3, 1024, 1023, 7, 1050, 500, 1000};
+    std::vector<uint32_t> own(rows), ids(rows);
+    for (size_t r = 0; r < rows; ++r) own[r] = uint32_t(r * 5 % experts), ids[r] = held[own[r]];
+    const std::vector<uint8_t> w = matrix(type, nin, slots * nout, 197);
+    const std::vector<float> x = inputs(rows, nin, 198);
+    const auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(ids.data(), rows * 4), ob = g.adopt(own.data(), rows * 4), ib2 = g.adopt(ids.data(), rows * 4), ob2 = g.adopt(own.data(), rows * 4);
+    backend::BufferPtr out[4];
+    for (auto& y : out) y = g.alloc(rows * nout * 4);
+    const auto call = [&](size_t n, const backend::BufferPtr& i, const backend::BufferPtr& o, size_t view) {
+        const backend::RowRun run{rows, 16384};
+        g.matmul_experts({{{type, {wb.get(), 0}}, {out[n].get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {{i.get(), 0}, {}, 1, slots, {o.get(), 0}, 32, view}, {&run, 1}, backend::Dtype::f16);
+        return groupings();
+    };
+    // The first call, from ids of its own, sizes the backend's scratch.
+    call(0, ib2, ob2, 12);
+    const size_t wide = call(1, ib, ob, 20), again = call(2, ib, ob, 20), narrow = call(3, ib, ob, 12);
+    require(wide == 1 && again == 0 && narrow == 1, "entries grouped for views of 20, 20 and 12 slots launch " + std::to_string(wide) + ", " + std::to_string(again) + " and " + std::to_string(narrow) + " groupings, not 1, 0 and 1");
+    std::vector<float> got[4];
+    for (size_t n = 0; n < 4; ++n) got[n].resize(rows * nout), g.read(*out[n], 0, got[n].data(), rows * nout * 4);
+    for (size_t n = 1; n < 4; ++n) require(std::memcmp(got[n].data(), got[0].data(), rows * nout * 4) == 0, "call " + std::to_string(n) + " over one pool's entries, grouped for " + (n < 3 ? "20" : "12") + " slots, gives other bits than a grouping of its own");
+}
+
+// Removes an expert's stack files at its end. Declared before the readers and the queue, which keeps a reader of each path open while it lives (format::ReadQueue), since Windows removes no open file.
+struct RemoveStacks {
+    const std::filesystem::path (&paths)[3];
+    ~RemoveStacks() {
+        for (const auto& path : paths) {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    }
+};
+
+// Need from a step's reply rows under a full host tier (ExpertRing::source, llmx_expert_mark, llmx_expert_wave): prompt steps fill the tier, and later ones, whose waves reuse ring halves the reader wrote, push no expert out.
+// With `backs` the device copies the slots its waves give away back into the tier's frames (docs/TESTS.md).
+inline void reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool backs) {
+    const size_t nin = 512, ne = 64, k = 4, ff = 128, few = 8, rows = 2, frames = 8, cols = 10;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    // Input column c picks the experts of picks[c], a row reading column c alone, so each step names its own pull set.
+    const uint32_t picks[cols][4] = {{8, 9, 10, 11}, {12, 13, 14, 15}, {16, 17, 18, 19}, {20, 21, 22, 23}, {24, 25, 26, 27}, {28, 29, 30, 31},
+                                     {32, 33, 34, 35}, {35, 36, 37, 38}, {40, 41, 42, 43}, {43, 44, 45, 46}};
+    std::vector<float> router(ne * nin, 0.0f), zero(nin, 0.0f), rgw(nin, 0.01f);
+    for (size_t c = 0; c < cols; ++c) {
+        for (size_t e = 0; e < ne; ++e) router[e * nin + c] = -4.0f;
+        for (size_t i = 0; i < 4; ++i) router[picks[c][i] * nin + c] = 4.0f + 0.25f * float(i);
+    }
+    auto rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    std::vector<uint8_t> host[3];
+    std::filesystem::path paths[3];
+    const RemoveStacks removed{paths};
+    std::unique_ptr<format::FileReader> files[3];
+    backend::ExpertSlots slots;
+    backend::ExpertSlots::RingCounts counts;
+    slots.slots = few;
+    slots.n_expert = ne;
+    slots.cover = 0.9;
+    slots.counts = &counts;
+    backend::BufferPtr dst[3];
+    for (int i = 0; i < 3; ++i) {
+        host[i] = i < 2 ? matrix(q8, nin, ne * ff, 181 + (uint32_t)i) : matrix(q8, ff, ne * nin, 183);
+        paths[i] = std::filesystem::temp_directory_path() / ("llmx-" + who + "-reply-need-" + std::to_string(i) + ".bin");
+        std::ofstream(paths[i], std::ios::binary).write((const char*)host[i].data(), (std::streamsize)host[i].size());
+        files[i] = std::make_unique<format::FileReader>(paths[i].string());
+        dst[i] = g.alloc(few * stride[i]);
+        slots.stack[i].dst = dst[i].get();
+        slots.stack[i].host = host[i].data();
+        slots.stack[i].stride = stride[i];
+        slots.stack[i].file = files[i].get();
+    }
+    // The slots start with experts 56 to 63, which no row picks.
+    std::vector<uint32_t> words = slots.fresh(), cards(few);
+    for (size_t at = 0; at < few; ++at) {
+        const uint32_t e = uint32_t(ne - few + at);
+        words[1 + e] = (uint32_t)at + 1;
+        words[slots.owner_at() + at] = e + 1;
+        cards[at] = e;
+        for (int i = 0; i < 3; ++i) g.write(*dst[i], at * stride[i], host[i].data() + e * stride[i], stride[i]);
+    }
+    // The state's counts begin where a tier made late would find them, the last expert's about to wrap.
+    std::vector<uint32_t> picked(ne, 7);
+    picked[picks[9][3]] = 0xffffffffu;
+    std::copy(picked.begin(), picked.end(), words.begin() + (std::ptrdiff_t)slots.picks_at());
+    backend::BufferPtr table = g.alloc(ne * 4, backend::Memory::host_coherent);
+    uint32_t* const heard = (uint32_t*)const_cast<void*>(table->host_ptr());
+    std::copy(picked.begin(), picked.end(), heard);
+    slots.picks = {table.get(), 0};
+    backend::BufferPtr state = g.alloc(words.size() * 4);
+    g.write(*state, 0, words.data(), words.size() * 4);
+    slots.state = {state.get(), 0};
+    slots.state_owner = state;
+    const size_t frame = backend::ExpertTier::whole_pages(slots.shape().end);
+    format::ReadQueue reads;
+    backend::ExpertTier tier(frame, frames, 0, [=] { return std::optional<size_t>(frames * frame); }, reads);
+    slots.tier = &tier;
+    slots.tier_layer = tier.add_layer(ne, few, slots.shape(), cards, {});
+    tier.heard_from(slots.tier_layer, heard);
+    // The tier's registrar is this device's by the load's call, or one of another kind, whose frames no pull reads in place and no wave copies back into.
+    if (backs) g.ready_frames(slots);
+    else tier.registrar(typeid(tier), [](void*, size_t) { return std::shared_ptr<void>(); });
+    const std::vector<uint8_t> sg = matrix(q8, nin, ff, 186), su = matrix(q8, nin, ff, 187), sd = matrix(q8, ff, nin, 188);
+    auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
+    backend::BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(rows * k * 4), weights = g.alloc(rows * k * 4), gate = g.alloc(rows * k * ff * 4), up = g.alloc(rows * k * ff * 4),
+              act = g.alloc(rows * k * ff * 4), sgate = g.alloc(rows * ff * 4), sup = g.alloc(rows * ff * 4), sact = g.alloc(rows * ff * 4), rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
+    std::vector<backend::RowRun> scratch;
+    backend::MoeShared sh{backend::Projection{{q8, {sgb.get(), 0}}, {sgate.get(), 0}, ff}, backend::Projection{{q8, {sub.get(), 0}}, {sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {sact.get(), 0},
+                 backend::Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+    backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+              backend::Projection{{q8, {dst[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{q8, {dst[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {act.get(), 0}, &sh, zb.get(), &scratch};
+    m.slots = &slots;
+    backend::ExpertTier::Counts was = tier.counts();
+    // One step of row 0 reading column c0 and row 1 column c1, row `reply` (or none) a reply's; the tier's fills, passes and evictions for its pulls it adds.
+    const auto run = [&](size_t c0, size_t c1, int reply, const std::string& what) {
+        std::vector<float> h(rows * nin, 0.0f);
+        h[c0] = 1.0f, h[nin + c1] = 1.0f;
+        auto hb = g.adopt(h.data(), h.size() * 4);
+        const backend::RowRun runs[2] = {{1, reply == 0 ? 1u : 9u, reply == 0}, {2, reply == 1 ? 1u : 9u, reply == 1}};
+        tier.tick(rows * backend::ExpertTier::kPick);
+        g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs, 2}, backend::Dtype::f16);
+        std::vector<float> out(rows * nin);
+        g.read(*y, 0, out.data(), out.size() * 4);
+        g.sync();
+        for (const size_t c : {c0, c1})
+            for (uint32_t e : picks[c]) picked[e] += backend::ExpertTier::kPick;
+        require(std::equal(picked.begin(), picked.end(), heard), what + ": the host's table does not hold every row's picks");
+        const backend::ExpertTier::Counts n = tier.counts();
+        const uint64_t d[3] = {n.fills - was.fills, n.passed - was.passed, n.evicted - was.evicted};
+        was = n;
+        std::cout << who << ": reply need, " << what << ": " << d[0] << " filled, " << d[1] << " passed, " << d[2] << " evicted\n";
+        return std::vector<uint64_t>{d[0], d[1], d[2]};
+    };
+    const auto holds = [&](const uint32_t (&set)[4]) {
+        size_t n = 0;
+        for (uint32_t e : set) n += tier.holds(slots.tier_layer, e) != nullptr;
+        return n;
+    };
+    require(run(0, 1, -1, "prompt step 1") == std::vector<uint64_t>{8, 0, 0}, "a prompt step's 8 pulls do not fill the empty tier's 8 frames");
+    if (!backs) {
+        require(run(2, 3, -1, "prompt step 2") == std::vector<uint64_t>{0, 8, 0}, "a prompt step's pulls push experts out of a full tier");
+        require(run(4, 5, -1, "prompt step 3") == std::vector<uint64_t>{0, 8, 0}, "a prompt step whose wave reuses a ring half pushes experts out of a full tier: an old second word read as need");
+        require(run(6, 7, 1, "mixed step, prompt row first") == std::vector<uint64_t>{4, 3, 4}, "a mixed step does not fill exactly its reply row's 4 picks, by need, prompt row first");
+        require(holds(picks[7]) == 4 && holds({32, 33, 34, 32}) == 0, "the expert a prompt row and a reply row both pick gains no need, or one only a prompt row picks does, prompt row first");
+        require(run(8, 9, 0, "mixed step, reply row first") == std::vector<uint64_t>{4, 3, 4}, "a mixed step does not fill exactly its reply row's 4 picks, by need, reply row first");
+        require(holds(picks[8]) == 4 && holds({44, 45, 46, 44}) == 0, "the expert a reply row and a prompt row both pick gains no need, or one only a prompt row picks does, reply row first");
+    } else {
+        // A leaver is offered a registered frame alone, so the steps wait for the 8 registrations the first one asked for.
+        for (int i = 0; i < 10000 && tier.counts().pinned < frames; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        require(tier.counts().pinned == frames, "copy back: the device did not register the tier's 8 frames");
+        // Every expert the tier holds, each with its file's bytes and none twice, as the experts a frame may hold after a step.
+        const auto held = [&](const std::string& what, const std::vector<uint32_t>& sure, const std::vector<uint32_t>& may) {
+            size_t n = 0;
+            for (uint32_t e = 0; e < ne; ++e) {
+                const uint8_t* f = tier.holds(slots.tier_layer, e);
+                const bool in = std::find(sure.begin(), sure.end(), e) != sure.end();
+                require(f || !in, "copy back, " + what + ": the tier holds no copy of expert " + std::to_string(e) + ", which left a slot last");
+                if (!f) continue;
+                ++n;
+                require(in || std::find(may.begin(), may.end(), e) != may.end(), "copy back, " + what + ": the tier holds expert " + std::to_string(e) + ", needed less than one that left");
+                const backend::ExpertShape shape = slots.shape();
+                for (int i = 0; i < 3; ++i) require(std::memcmp(f + shape.at[i], host[i].data() + e * stride[i], stride[i]) == 0, "copy back, " + what + ": a frame's bytes are not its expert's");
+            }
+            require(n == frames, "copy back, " + what + ": the tier holds " + std::to_string(n) + " experts in 8 frames");
+        };
+        const auto from = [](uint32_t first, uint32_t end) {
+            std::vector<uint32_t> v;
+            for (; first < end; ++first) v.push_back(first);
+            return v;
+        };
+        // Step 2's leavers are in frames already; from step 3 on each leaver takes the frame of an expert picked longer ago.
+        require(run(2, 3, -1, "copy back, prompt step 2") == std::vector<uint64_t>{0, 8, 0}, "copy back: a prompt step whose slots give away experts the tier holds changes the tier");
+        held("prompt step 2", from(8, 16), {});
+        require(run(4, 5, -1, "copy back, prompt step 3") == std::vector<uint64_t>{0, 8, 8}, "copy back: the 8 experts a prompt step's pulls push off the slots do not take the frames of the 8 picked longer ago");
+        held("prompt step 3", from(16, 24), {});
+        // 7 experts leave the slots of 24 to 31, and one of 16 to 23 stays in its frame.
+        require(run(6, 7, 1, "copy back, mixed step, prompt row first") == std::vector<uint64_t>{0, 7, 7}, "copy back: the 7 experts a mixed step's pulls push off the slots do not take 7 frames, prompt row first");
+        held("mixed step, prompt row first", {}, from(16, 32));
+        require(run(8, 9, 0, "copy back, mixed step, reply row first") == std::vector<uint64_t>{0, 7, 7}, "copy back: the 7 experts a mixed step's pulls push off the slots do not take 7 frames, reply row first");
+        held("mixed step, reply row first", {}, from(24, 39));
+        const backend::ExpertTier::Counts n = tier.counts();
+        require(n.kept + n.unneeded + n.unregistered + n.ruled + n.busy + n.outranked + n.lost == n.left && n.unregistered == 0 && n.lost == 0 && n.stranded == 0, "copy back: a leaver is not counted once, or one found no registered frame");
+    }
+}
+
+inline void check_reply_need(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who, bool copies_back = false) {
+    if (!g.caches_experts()) return;
+    reply_need(g, matrix, require, who, false);
+    if (copies_back) reply_need(g, matrix, require, who, true);
+}
+
+// A read that fails before a pool's second layer has run: the step throws at its next read, and after it each expert either layer maps has its own bytes in its slot and every step the bits of the experts all on the device.
+// Both layers start with their load's experts mapped, with and without a host tier (docs/src/backends-expert_ring.md).
+inline void check_pool_fault(backend::Backend& g, const Matrix& matrix, const std::function<void(bool, const std::string&)>& require, const std::string& who) {
+    if (!g.caches_experts()) return;
+    const size_t nin = 512, ne = 32, k = 4, ff = 128, few = 8, cols = 5, layer = backend::ExpertSlots::layer_words(ne);
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    // Input column c picks the experts of picks[c], of which the load gives 0 to 7 a slot; the last column picks some whose slots the ones before may have taken.
+    const uint32_t picks[cols][4] = {{8, 9, 10, 11}, {0, 1, 8, 9}, {2, 3, 10, 11}, {4, 5, 12, 13}, {0, 1, 2, 3}};
+    std::vector<float> router(ne * nin, 0.0f);
+    for (size_t c = 0; c < cols; ++c) {
+        for (size_t e = 0; e < ne; ++e) router[e * nin + c] = -4.0f;
+        for (size_t i = 0; i < k; ++i) router[picks[c][i] * nin + c] = 4.0f + 0.25f * float(i);
+    }
+    const auto rb = g.adopt(router.data(), router.size() * 4);
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    // Each layer's weights are its own; its file holds them all, and the cut file only the experts the load gives slots, so a pull from it fails.
+    std::vector<uint8_t> host[2][3];
+    std::filesystem::path paths[2][2][3];
+    std::unique_ptr<format::FileReader> files[2][2][3];
+    backend::BufferPtr whole[2][3];
+    const std::string run_id = std::to_string(std::random_device()());   // two backends' runs at once share no file
+    for (size_t l = 0; l < 2; ++l)
+        for (int i = 0; i < 3; ++i) {
+            const uint32_t seed = 201 + uint32_t(3 * l) + uint32_t(i);
+            host[l][i] = i < 2 ? matrix(q8, nin, ne * ff, seed) : matrix(q8, ff, ne * nin, seed);
+            for (size_t cut = 0; cut < 2; ++cut) {
+                paths[l][cut][i] = std::filesystem::temp_directory_path() / ("llmx-" + who + "-pool-fault-" + run_id + "-" + std::to_string(l) + std::to_string(cut) + std::to_string(i) + ".bin");
+                std::ofstream(paths[l][cut][i], std::ios::binary).write((const char*)host[l][i].data(), (std::streamsize)((cut ? few : ne) * stride[i]));
+                files[l][cut][i] = std::make_unique<format::FileReader>(paths[l][cut][i].string());
+            }
+            whole[l][i] = g.alloc(host[l][i].size());
+            g.write(*whole[l][i], 0, host[l][i].data(), host[l][i].size());
+        }
+    for (const bool tiered : {false, true}) {
+        const std::string at = std::string("after a failed read") + (tiered ? " under a host tier" : "");
+        backend::BufferPtr dst[3];
+        for (int i = 0; i < 3; ++i) dst[i] = g.alloc(2 * few * stride[i]);
+        backend::ExpertSlots slots[2];
+        std::vector<uint32_t> words;
+        for (uint32_t l = 0; l < 2; ++l) {
+            backend::ExpertSlots& c = slots[l];
+            c.slots = 2 * few, c.view = few, c.tag = l, c.pool_at = (2 - l) * layer, c.n_expert = ne;
+            for (int i = 0; i < 3; ++i) c.stack[i].dst = dst[i].get(), c.stack[i].host = host[l][i].data(), c.stack[i].stride = stride[i], c.stack[i].file = files[l][l == 0][i].get();
+            for (uint32_t e = 0; e < few; ++e) c.dealt.push_back(l * uint32_t(few) + e);
+            const std::vector<uint32_t> fresh = c.fresh();
+            if (!l) words = fresh;
+            std::copy(fresh.begin(), fresh.begin() + (std::ptrdiff_t)layer, words.begin() + (std::ptrdiff_t)(l * layer));
+            for (uint32_t e = 0; e < few; ++e) {
+                const uint32_t s = fresh[c.list_at() + e];
+                words[l * layer + 1 + e] = s + 1, words[2 * layer + s] = l << 16 | (e + 1);
+                for (int i = 0; i < 3; ++i) g.write(*dst[i], s * stride[i], host[l][i].data() + e * stride[i], stride[i]);
+            }
+        }
+        const backend::BufferPtr state = g.alloc(words.size() * 4);
+        g.write(*state, 0, words.data(), words.size() * 4);
+        const size_t frame = backend::ExpertTier::whole_pages(slots[0].shape().end);
+        format::ReadQueue reads;
+        backend::ExpertTier tier(frame, few, 0, [=] { return std::optional<size_t>(few * frame); }, reads);
+        std::vector<uint32_t> cards(few);
+        for (uint32_t e = 0; e < few; ++e) cards[e] = e;
+        for (uint32_t l = 0; l < 2; ++l) {
+            slots[l].state = {state.get(), l * layer}, slots[l].state_owner = state;
+            if (tiered) slots[l].tier = &tier, slots[l].tier_layer = tier.add_layer(ne, few, slots[l].shape(), cards, {}, 0, slots[l].dealt);
+        }
+        // One generated row of layer l reading column c, from its slots or from the experts all on the device.
+        const auto run = [&](size_t l, size_t c, bool cached) {
+            const backend::BufferPtr* w = cached ? dst : whole[l];
+            backend::BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4), gate = g.alloc(k * ff * 4), up = g.alloc(k * ff * 4), act = g.alloc(k * ff * 4), y = g.alloc(nin * 4);
+            std::vector<float> h(nin, 0.0f), out(nin, 0.0f);
+            h[c] = 1.0f;
+            const auto hb = g.adopt(h.data(), h.size() * 4);
+            g.write(*y, 0, out.data(), out.size() * 4);
+            std::vector<backend::RowRun> scratch;
+            const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                                     backend::Projection{{q8, {w[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{q8, {w[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {w[2].get(), 0}},
+                                     {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, cached ? &slots[l] : nullptr};
+            const backend::RowRun one{1, 1, true};
+            g.moe_step(m, {hb.get(), 0}, {y.get(), 0}, nin, 1, {&one, 1}, backend::Dtype::f16);
+            g.read(*y, 0, out.data(), out.size() * 4);
+            g.sync();
+            return out;
+        };
+        std::string fault;
+        try {
+            run(0, 0, true);
+        } catch (const std::exception& e) {
+            fault = e.what();
+        }
+        require(fault.find("found its experts unread") != std::string::npos, "a step whose experts' file is cut short does not throw at its next read");
+        for (int i = 0; i < 3; ++i) slots[0].stack[i].file = files[0][0][i].get();
+        const auto step = [&](size_t l, size_t c) {
+            const std::string what = "layer " + std::to_string(l) + "'s step on column " + std::to_string(c) + " " + at;
+            const std::vector<float> want = run(l, c, false), got = run(l, c, true);
+            require(std::memcmp(got.data(), want.data(), got.size() * 4) == 0, what + ": not the bits of the experts all on the device");
+            g.read(*state, 0, words.data(), words.size() * 4);
+            for (size_t j = 0; j < 2; ++j)
+                for (uint32_t e = 0; e < ne; ++e) {
+                    const uint32_t s = words[j * layer + 1 + e];
+                    if (!s) continue;
+                    bool own = s <= 2 * few && words[2 * layer + s - 1] == (uint32_t(j) << 16 | (e + 1));
+                    for (int i = 0; i < 3 && own; ++i) {
+                        std::vector<uint8_t> bytes(stride[i]);
+                        g.read(*dst[i], (s - 1) * stride[i], bytes.data(), stride[i]);
+                        own = std::memcmp(bytes.data(), host[j][i].data() + e * stride[i], stride[i]) == 0;
+                    }
+                    require(own, what + ": layer " + std::to_string(j) + "'s expert " + std::to_string(e) + " is mapped to a slot of another expert");
+                }
+        };
+        for (size_t c = 1; c < cols; ++c) step(1, c);
+        step(0, 0), step(0, 1);
+    }
+    for (auto& of : files)
+        for (auto& set : of)
+            for (auto& f : set) f.reset();
+    for (auto& of : paths)
+        for (auto& set : of)
+            for (auto& p : set) std::filesystem::remove(p);
 }
 
 } // namespace moe

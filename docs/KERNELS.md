@@ -681,14 +681,14 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_moe_route`<br>`llmx_moe_group`<br>`llmx_moe_combine`<br>`llmx_route_biased` | own | picks each row's experts, groups rows by expert and adds the picked experts' results | all |
+| `llmx_moe_route`<br>`llmx_moe_places`<br>`llmx_moe_group`<br>`llmx_moe_combine`<br>`llmx_route_biased` | own | picks each row's experts, groups rows by expert and adds the picked experts' results | all |
 | `llmx_route_biased_logit` | shape | a selection bias added to the logits rather than the scores | all |
 
 ### Experts streamed from the host
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round` | own | marks the experts a step needs, gives them slots, copies them in and opens each round | all |
+| `llmx_expert_mark`<br>`llmx_expert_wave`<br>`llmx_expert_pull`<br>`llmx_expert_round`<br>`llmx_expert_lend`<br>`llmx_expert_keep` | own | marks the experts a step needs, gives them slots, copies them in, opens each round, lends pool slots from one layer to another and keeps a closing layer's most needed experts | all |
 
 ### Hyper-connections
 

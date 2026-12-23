@@ -198,6 +198,14 @@ struct ModelPlan {
     std::vector<size_t> slots;          // floats one row takes in each arena slot; slot 0 is the residual
     // Arena slots whose row holds a float for every `per` positions the tables cover, as {slot, per}; `slots` gives their width at the whole context until the model narrows them (cover_positions).
     std::vector<std::pair<size_t, size_t>> position_slots;
+    // Arena slots past 0, ascending, that a layer's mixer alone writes and then reads inside one call, so a held pass sizes them to a part's rows (Pass::part_rows); a slot left off is held, which costs memory and never bits.
+    std::vector<size_t> mixer_slots;
+    // Arena slots past 0, ascending and none a mixer slot, that a layer's mixer or feed-forward writes and then reads inside one call, so a held pass sizes them to a feed-forward step's rows (Pass::step_rows).
+    std::vector<size_t> step_slots;
+    // The step slots, ascending, that a feed-forward alone writes and reads: no call has them alive beside the mixer slots or the head slots, so the arena lays the three over each other (arena_floats, arena_offsets).
+    std::vector<size_t> ffn_slots;
+    // Arena slots past 0, ascending and none a mixer or step slot, that the head alone writes and reads, from row 0 for the rows that want logits, so a held pass sizes them to a part's rows, or to those where they are more.
+    std::vector<size_t> head_slots;
     // Arena slots past 0, ascending, whose rows go wherever the residual goes, as a layer's rows that a later device's layers read (docs/DEEPSEEK4.md, section 4.3).
     // A slot crosses at every handoff and crossing at or past the start of layer `from`, the first before which its rows are written, so one written late crosses only after it.
     struct Carried {
@@ -329,6 +337,143 @@ inline size_t handoff_width(const ModelPlan& plan) {
     return n;
 }
 
+// The rows an arena's slots hold: a pass's, and of the mixer, step and head slots a part's, a step's and the head's (ModelPlan::mixer_slots, step_slots, head_slots).
+struct ArenaRows {
+    size_t rows = 0, parts = 0, steps = 0, heads = 0;
+};
+
+// How arena slot `s` is laid: the rows it holds, and among the three kinds that share memory which it is, 0 for one that has its own.
+inline std::pair<size_t, int> arena_slot(const ModelPlan& plan, size_t s, const ArenaRows& r) {
+    const auto in = [s](const std::vector<size_t>& slots) { return std::binary_search(slots.begin(), slots.end(), s); };
+    if (in(plan.mixer_slots)) return {r.parts, 1};
+    if (in(plan.ffn_slots)) return {r.steps, 2};
+    if (in(plan.head_slots)) return {r.heads, 3};
+    return {in(plan.step_slots) ? r.steps : r.rows, 0};
+}
+
+// The floats an arena of `r` takes at the plan's slot widths, without the 64 bytes each slot starts on: the slots with memory of their own, and the largest of the kinds that share theirs.
+inline size_t arena_floats(const ModelPlan& plan, const ArenaRows& r) {
+    size_t kind[4]{};
+    for (size_t s = 0; s < plan.slots.size(); ++s) {
+        const auto [rows, k] = arena_slot(plan, s, r);
+        kind[k] = backend::size_add(kind[k], backend::size_mul(rows, plan.slots[s]));
+    }
+    return backend::size_add(kind[0], std::max({kind[1], kind[2], kind[3]}));
+}
+
+// The byte each slot of an arena of `r` starts at, on 64 bytes, in `offsets`, and the arena's bytes: the slots with memory of their own first, then each sharing kind from one start.
+inline size_t arena_offsets(const ModelPlan& plan, const ArenaRows& r, std::vector<size_t>& offsets) {
+    offsets.assign(plan.slots.size(), 0);
+    size_t start = 0, end = 0;
+    for (int kind = 0; kind < 4; ++kind) {
+        size_t at = start;
+        for (size_t s = 0; s < plan.slots.size(); ++s) {
+            const auto [rows, k] = arena_slot(plan, s, r);
+            if (k != kind) continue;
+            offsets[s] = at;
+            at = backend::size_add(at, backend::size_add(backend::size_mul(backend::size_mul(rows, plan.slots[s]), sizeof(float)), 63)) / 64 * 64;
+        }
+        end = std::max(end, at);
+        if (!kind) start = at;
+    }
+    return end;
+}
+
+// Whether arena slot `s` holds a pass's rows, so a held pass may keep it in lent expert slots; the others hold a part's, a step's or the head's rows.
+inline bool row_slot(const ModelPlan& plan, size_t s) {
+    const auto in = [s](const std::vector<size_t>& slots) { return std::binary_search(slots.begin(), slots.end(), s); };
+    return !in(plan.mixer_slots) && !in(plan.step_slots) && !in(plan.head_slots);
+}
+
+// A held pass's rows in the last slots of a device's expert pool (Model::open_room): pieces of whole ubatches, each arena slot's rows of a piece in one run.
+struct RowLayout {
+    static constexpr size_t kArena = ~size_t(0);
+    // Per arena slot the stack its rows of the piece lie in and the byte they start at; kArena where they are the arena's.
+    struct Piece {
+        size_t base = 0, rows = 0;
+        std::vector<std::pair<size_t, size_t>> at;
+    };
+    size_t slots = 0;   // the pool's last slots they take, 0 where they do not fit
+    std::vector<Piece> pieces;
+};
+
+// Lays the rows past a held pass's first ubatch, which stay in the arena, into the fewest last slots of a pool of `pool` slots of `strides` bytes a stack, at most `most` of them, a piece a ubatch.
+// It lays whole ubatches, so only their count decides the slots.
+inline RowLayout lay_rows(const ModelPlan& plan, size_t rows, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t most) {
+    RowLayout out;
+    if (!ubatch || rows <= ubatch || strides.empty()) return out;
+    for (size_t b = 0; b < rows; b += ubatch) out.pieces.push_back({b, ubatch, {}});
+    struct Run {
+        size_t piece, slot, bytes;
+    };
+    std::vector<Run> runs;
+    size_t total = 0;
+    for (size_t p = 0; p < out.pieces.size(); ++p) {
+        out.pieces[p].at.assign(plan.slots.size(), {RowLayout::kArena, 0});
+        for (size_t s = 0; p && s < plan.slots.size(); ++s) {
+            if (!plan.slots[s] || !row_slot(plan, s)) continue;
+            runs.push_back({p, s, (backend::size_mul(backend::size_mul(out.pieces[p].rows, plan.slots[s]), sizeof(float)) + 63) / 64 * 64});
+            total = backend::size_add(total, runs.back().bytes);
+        }
+    }
+    std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.bytes > b.bytes; });
+    const size_t expert = std::accumulate(strides.begin(), strides.end(), size_t(0));
+    // First fit by falling size, from the slots the bytes need at least up to the first count that takes every run.
+    for (size_t n = std::max<size_t>(1, (total + expert - 1) / expert); n <= std::min(most, pool); ++n) {
+        std::vector<size_t> at;
+        for (const size_t stride : strides) at.push_back((backend::size_mul(pool - n, stride) + 63) / 64 * 64);
+        const bool fits = std::all_of(runs.begin(), runs.end(), [&](const Run& r) {
+            for (size_t i = 0; i < strides.size(); ++i) {
+                if (at[i] + r.bytes > pool * strides[i]) continue;
+                out.pieces[r.piece].at[r.slot] = {i, at[i]};
+                at[i] += r.bytes;
+                return true;
+            }
+            return false;
+        });
+        if (!fits) continue;
+        out.slots = n;
+        return out;
+    }
+    out.pieces.clear();
+    return out;
+}
+
+// A device's expert pool: a layer of it, its strides, its slots and those that may leave its layers' lists.
+struct RoomPool {
+    size_t layer = 0, slots = 0, lendable = 0;
+    std::vector<size_t> stride;
+};
+// The pool of a device's `pools` (backend::pool_layers) whose last slots hold a held pass's rows: the one with the most slots to lend, the first of equals; none where none has any.
+inline RoomPool room_pool(const std::vector<backend::PoolLayer>& layers, const std::vector<std::vector<size_t>>& pools, size_t floor) {
+    RoomPool best;
+    for (const std::vector<size_t>& pool : pools) {
+        std::vector<size_t> counts;
+        for (const size_t j : pool) counts.push_back(layers[j].slots);
+        const size_t n = backend::lendable_slots(counts, floor);
+        if (n > best.lendable) best = {layers[pool[0]].layer, std::accumulate(counts.begin(), counts.end(), size_t(0)), n, layers[pool[0]].stride};
+    }
+    return best;
+}
+
+// The most slots any count of held rows up to `held` takes of that pool, or 0 where some count does not fit.
+inline size_t most_room(const ModelPlan& plan, size_t held, size_t ubatch, const std::vector<size_t>& strides, size_t pool, size_t lendable) {
+    size_t most = 0;
+    for (size_t rows = ubatch; rows < held;) {
+        rows += ubatch;
+        const size_t n = lay_rows(plan, rows, ubatch, strides, pool, lendable).slots;
+        if (!n) return 0;
+        most = std::max(most, n);
+    }
+    return most;
+}
+
+// Whether a device lends `pool`'s last slots to passes of up to `held` prompt rows and the `beside` of replies and drafts with them, the one condition the fit counts slots by (place_experts) and the model lends by (Model::settle_room).
+// `tiered` says a host's tier serves the pool's layers and `alone` that every stage records on its own device alone (stages_alone); the layout cuts at a ubatch, so a step must be one.
+inline bool lends_rows(const ModelPlan& plan, const RoomPool& pool, size_t held, size_t beside, size_t ubatch, size_t step, bool tiered, bool alone) {
+    return tiered && alone && step == ubatch && held > ubatch && pool.slots && most_room(plan, backend::size_add(held, beside), ubatch, pool.stride, pool.slots, pool.lendable) > 0;
+}
+
 // Whether a layer splits a role of `part` over a tensor group; a part that splits none runs whole on every member.
 inline bool part_split(const LayerPlan& layer, Part part) {
     return std::any_of(layer.roles.begin(), layer.roles.end(), [&](const Role& r) { return r.part == part && r.shard.axis != Axis::none; });
@@ -394,8 +539,7 @@ struct FedRun {
 // It also holds the rows' positions, the position tables on that device, a run list the part may rebuild without allocating, which holds a run for every entry of the pass, and a state layer's views.
 struct Step {
     backend::Backend& b;
-    backend::Buffer* arena;
-    const size_t* offsets;              // bytes, per slot
+    const backend::Slice* at;           // per slot, its rows: a buffer and the float they start at, which one slot need not share with the next
     backend::Slice x;
     size_t rows;
     backend::RowRuns runs;
@@ -412,6 +556,8 @@ struct Step {
     backend::Dtype dtype = backend::Dtype::f16;
     bool normed = false;                // the group's sum before the part wrote its entry norm (blocks::enter)
     const backend::ExpertSlots* experts = nullptr;  // a cached layer's device expert slots (Placement::expert_slots), its row's stacks then holding slots
+    backend::HeldStep held = backend::HeldStep::none;  // where a slotted step stands in a held pass, and its prompt pass's number (MoeStep::held, MoeStep::pass)
+    uint64_t pass = 0;
     // Which of the layer's update phases a call of recur runs (LayerPlan::recur_phases), every one when -1, as the mixer runs it.
     int phase = -1;
     // The tensor group the part runs on (docs/TENSOR-SPLIT.md, section 4.3): its width, each member's weights its shard (Role::shard) and its heads that share of the plan's.
@@ -452,17 +598,17 @@ struct Step {
     size_t saved_rows = 0;
     backend::Slice slot(size_t i) const {
         if (saved_offsets && saved_offsets[i] != SIZE_MAX) return {saved_arena, saved_offsets[i] / sizeof(float)};
-        return {arena, offsets[i] / sizeof(float)};
+        return at[i];
     }
-    // A cut part's rows from first_row of the pass's pass_rows, and the pass's slot offsets, which Model::narrow keeps; none for a step over the whole pass.
-    const size_t* pass_offsets = nullptr;
+    // A cut part's rows from first_row of the pass's pass_rows, and the pass's slots, which Model::narrow keeps; none for a step over the whole pass.
+    const backend::Slice* pass_at = nullptr;
     size_t first_row = 0, pass_rows = 0;
     // The step's rows of plane `index` of slot i, whose planes of `width` floats a row each hold the pass's rows one after another, the same address whether or not a cut narrowed the step.
     backend::Slice plane(size_t i, size_t index, size_t width) const {
         if (saved_offsets && saved_offsets[i] != SIZE_MAX)
             return {saved_arena, saved_offsets[i] / sizeof(float) + index * saved_rows * width};
-        if (!pass_offsets) return {arena, offsets[i] / sizeof(float) + index * rows * width};
-        return {arena, pass_offsets[i] / sizeof(float) + (index * pass_rows + first_row) * width};
+        if (!pass_at) return {at[i].buffer, at[i].offset + index * rows * width};
+        return {pass_at[i].buffer, pass_at[i].offset + (index * pass_rows + first_row) * width};
     }
 };
 
@@ -475,6 +621,18 @@ struct HeadStep : Step {
     size_t want;
     backend::RowRuns head_runs;
     backend::Slice logits;
+    // Where the pass's rows lie in several places, the picks of each: its slots, and `count` picks from `first` on, which then count from the place's first row; none for a pass in one place.
+    struct Picks {
+        const backend::Slice* at;
+        size_t first, count;
+    };
+    const Picks* picks = nullptr;
+    size_t n_picks = 0;
+    // The wanted rows of arena slot `s`, `width` floats each, one after another in `out`.
+    void gather(backend::Slice out, size_t s, size_t width) const {
+        if (!n_picks) return b.gather_rows(out, s ? slot(s) : x, width, pick, want);
+        for (size_t i = 0; i < n_picks; ++i) b.gather_rows({out.buffer, out.offset + picks[i].first * width}, picks[i].at[s], width, pick + picks[i].first, picks[i].count);
+    }
 };
 
 // An embedded drafter's call over every row of a pass, after its last stage (Architecture::draft_rows): the rows' token ids, and where it carries a row each entry's carried row or a zero row for its first row.

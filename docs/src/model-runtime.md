@@ -4,6 +4,7 @@
 
 `take_matrix_paths` drains this model's retained dispatch evidence in placement order, including an expert host that runs no whole model stage. `take_kernel_paths` drains each device's kernel plan record in the same order (`Backend::take_kernel_paths`); the record is the backend's, so a draft model's work on the same device is counted in it too. `sum_reports` gives each tensor group collective's count of sums by route (`Collective::report`), over both decode contexts, for `--verbose`. `record_stage`, which every stage's recording goes through, whole or in layer groups (`Pass::open`, `layer`, `cur`, `queued` and `spans`; [passes](model-passes.md)), swaps the model's evidence into every touched backend and restores the caller's previous set on both normal and error exits. Models used in turn therefore keep separate evidence even if a caller reads it after another model ran on the shared backend; direct backend calls retain their own set. Callers wait for the measured work before consuming the model's records. This lifetime handling does not permit concurrent execution on a shared backend.
 `ExecContext` holds a scratch set per device (`Scratch`: the arena, its slots' offsets, the run list and the lookup scratch) and, once `reserve_passes` reserved `reply_rows`, a second set (`replies`) a replies' pass runs in by `Pass::scratch`, so its stage records between the layer groups of a chunk's sharing nothing with it.
+Which pass holds a device's scratch set, and whose turn it is where a device runs several stages, are under `Device::turns` and not the recording lock: a held step keeps `Device::recording` while it waits for its experts, and `stage_held`, `take_turn` and `give_turn` read or change the turns without waiting for that step.
 
 `ModelOptions::dtype` is copied at construction and passed into every architecture `Step`, including split and streamed parts. It is independent of KV storage precision. A model never changes a shared backend dtype setting. Placement supplies resolution before construction, including `ModelOptions::device_dtypes` for per-device emulation or wider fallback. An empty vector applies `dtype` everywhere; a nonempty vector must cover every device before allocation. The existing `part` owner selects the device's policy for each step. Direct model construction can still select the scalar policy. `ModelOptions::copies`, true by default, is passed with each device's dtype to `Backend::set_run_dtype`, so a backend repacks the marked matrices into a layout that dtype reads only where placement found room for it; the load repacks each marked matrix as its rows arrive (`Backend::repack_matrix`) and prints, per device, how many of the marked matrices it repacked.
 A resident layer can offer its gate and up stacks together. Each pair offered through `Backend::repack_experts` adds two to the total, even if the backend keeps the file layout. The loader skips tensor splits, streamed layers and staged drafters.
@@ -46,8 +47,9 @@ delegated to a `backend::Backend`.
   each way. `expert_slots` (`--expert-cache`) gives each such layer an `ExpertCache` instead: slot stacks of that many experts on the mixer's device (`row`), the state the backend's `ExpertSlots` keeps, each stack's host source with the file the loader adopted it with, and the ring reader's counts (`RingCounts`); `expert_cache_report` prints each layer's hits, pulls, waves, reader wait, read time and bytes at exit, and their sum. A layer's `ExpertSlots::cover` is its `Placement::home_cover` where it has homes, else its slots over its experts, and the report's lines end with the one-row steps the lookup found in slots and those it gave back.
   A layer with a slot for every expert is `whole`: each stack goes to the slots in one run, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
   Where `Placement::homes` names a layer's experts, they go to its first slots and the cache's state names them, so a step finds them without a pull.
-  `home_stacks` gives each such stack as the runs of its bytes the slots take (`HomeStack`), which the loader puts through its stream, and `fill_homes` writes the stacks it is given from the host's bytes and then every layer's state.
-  Under `Placement::expert_tier`, `make_tier` makes the host's one tier of experts read from their files ([expert_tier](backends-expert_tier.md)) for the partial layers whose three stacks are read from the file: a frame the widest such expert, as many frames as those layers have experts up to `tier_limit`, each layer added with its homes as the cards' first experts and its `expert_share` as the seed, and `ExpertSlots::tier` set; it gives warm frames (`ExpertTier::warm_ranked`) to every expert without a home where its budget holds them all, and to the homes after them while room is left, else to the routing profile's most picked without a home up to the budget, and `home_stacks` lists their runs into the tier's pages beside the slots', so the same stream fills both; `expert_cache_report` counts the pulls served from it and adds the tier's `expert tier:` line.
+  `home_stacks` gives each such stack as the runs of its bytes the slots take (`HomeStack`), which the loader puts through its stream, and `fill_homes` writes the stacks it is given from the host's bytes and then every layer's state (`write_state`: its own words and its own slots' owners and ages, so a pool's other layers keep theirs).
+  The partial layers of a device with one expert count and stride share a pool, one slot buffer a stack and one state buffer, the layers' states in layer order and then the pool's owner and age words, the slots dealt to the layers so that any last ones are of every layer in the share it holds past its floor (`backend::deal_slots`, `ExpertSlots::dealt`), and a pool takes no more than 65535 slots or a stack more than the device binds (`slot_stack_limit`); a whole layer keeps buffers of its own.
+  Under `Placement::expert_tier`, `make_tier` makes the host's one tier of experts read from their files ([expert_tier](backends-expert_tier.md)) for the partial layers whose three stacks are read from the file: a frame the widest such expert, as many frames as those layers have experts up to `tier_limit`, its room read less `Placement::held_host` until a context holds the held rows (`Model::ensure`), whose host buffers are made after the tier, each layer added with its homes as the cards' first experts, its `expert_share` as the seed and its first stack's file offset, and `ExpertSlots::tier` set, and a cached step reads whether some and every run of its pass continue a reply from the runs it is given (`RowRun::reply`, from `BatchEntry::reply`); it makes the model's read queue first ([read_queue](format-read_queue.md)), which reads around the file cache where those layers' experts are more than the host's available memory (`format::reads_around`); it gives warm frames (`ExpertTier::warm_ranked`) to every expert without a home where its budget holds them all, and to the homes after them while room is left, else to the routing profile's most picked without a home up to the budget, and `home_stacks` lists their runs into the tier's pages beside the slots', so the same stream fills both; `expert_cache_report` counts the pulls served from it and adds the tier's `expert tier:` line and the `expert links:` lines, the disk link's busy time, reads and most at once and each device's wave counts by link, which `experts()` gives the server too (`Experts::Link`, `disk_ns`).
   The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty, and a whole layer there refuses its passes.
   Which side a weight is on is the backend's `reads_in_place()`:
   a backend that reads what it adopts in place is the host side, whether
@@ -55,7 +57,7 @@ delegated to a `backend::Backend`.
 - `Model::experts` gives a routed model's experts: their placement, which `place_experts` fixes at the load, and the counts since (docs/SERVER.md, Protocol).
   `count_picks` adds a stage's picks once the stage is recorded, from its rows and the stage's routed and host layers, `host_ffn` times the CPU on a host layer, `ffn_split` counts the experts it streams, and the pulls come from the slots' `RingCounts`.
   `forget_counts` zeroes those counts, the pacing waits (`pacing`) and the lookup reads (`lookup_reads`), which a server's start calls once its warm-up ends ([SERVER](../SERVER.md), Warm-up).
-  `restore_homes` then puts each partial cache back as `fill_homes` left it, a step for each layer on its stage's thread: a slot whose owner is not its home takes the home's bytes again (`ExpertRing::copy_expert`), and the state, the device's own counts among its words, the load's words (`home_words`).
+  `restore_homes` then puts each partial cache back as `fill_homes` left it, a step for each layer on its stage's thread: a slot whose owner is not its home takes the home's bytes again (`ExpertRing::copy_expert`), and the state, the device's own counts among its words, the load's words (`home_words`, through `write_state`); the tier's record of the slots follows (`ExpertTier::reseat`).
 - The Model::topology accessor returns an immutable snapshot of the placement
   the runtime validated and constructed. Its ordered stages are the runtime's
   consecutive mixer-layer runs; ranges are half-open and members are actual
@@ -137,6 +139,8 @@ delegated to a `backend::Backend`.
   past its last token, for a generated token 1. `prefill`, `score` and the
   server set it, so a prompt computes the same in one pass or in slices.
   An entry of many generated tokens at extent 1, which is how the server recomputes a paused request's reply, takes the decode kernels for every one of them.
+  `reply` says the entry continues a reply, a generated token or a verify of drafts; only the code that dispatches one sets it (`step`, `step_ahead`, `draft_verify`, the server's decode and verify entries, the bench's batched decode), never a prompt's slice, a job or a resume's recomputed tokens, whatever their extent. Its run carries it (`RowRun::reply`): such rows count as `decode` in `experts()` and the rest as `prompt`, and a cached step reads and ranks its experts by it.
+  `prompt` is the rows the entry's prompt runs in all, a reused prefix not among them, which `prefill`, `score` and the scheduler set on each slice, and zero where the entry is all of it (`RowRun::prompt`).
   `context`, true by default, asks an embedded drafter for the entry's context rows; `prefill` clears it on a prompt's slices before the drafter's window (`ModelPlan::draft_window`) of the prompt's end and of its kept state.
 - `Model`: built from `ModelWeights` over one backend (the CPU's by
   default) or over several with a `Placement` and an optional
@@ -199,8 +203,10 @@ delegated to a `backend::Backend`.
     block beside its mixer or served on the mixer's device by slots that hold
     every expert or that the load filled (`layer_cached`,
     [expert homes](../MOE-OFFLOAD.md#expert-homes)). Where such slots are
-    fewer than the experts, `prefill` cuts slices of the whole ubatch, since
-    a slice more pulls evicted experts again. `default_passes()` is how many
+    fewer than the experts, `prefill` cuts slices of up to the placement's
+    held rows (`Placement::held_rows`), at least the whole ubatch, since a
+    slice more pulls evicted experts again; such a slice runs as a held pass
+    ([passes](model-passes.md)). `default_passes()` is how many
     passes such a scheduler keeps when none is asked for: one more than the
     stages' devices on a pipelined split and one elsewhere, and one too where
     such slots are fewer than the experts and the layers are fewer than
@@ -273,9 +279,12 @@ delegated to a `backend::Backend`.
     history, each chunk an `every_logits` entry, calling `each(pos, logits)`
     for every position. This is the batched path perplexity scores through.
   - `prefill` and `score` take a prompt's images beside its ids (`MediaRun`, counted from the prompt's first id), which `add_media` gives the sequence first ([history](model-history.md)); `takes_images()`, `embedding_width()` and `embedding_backend()` are what `inference/media.hpp` opens an encoder beside the model with.
-  - `set_ubatch(n)` / `prefill_batch()`: physical batch, set by `--ubatch`
-    through `place_model`; `ubatch()` is the private getter the passes
-    use. llmx has no logical batch; see `docs/CLI.md`.
+  - `set_ubatch(n)`: physical batch, set by `--ubatch` through
+    `place_model`; `ubatch()` is the private getter the passes use, and
+    `prefill_batch()` the most rows a prompt slice takes, the ubatch or the
+    held rows where the placement holds them (`held_rows()`), which
+    `prefill` and the server's scheduler slice prompts at. llmx has no
+    logical batch; see `docs/CLI.md`.
   - `reset()`: the default sequence's history returns to the pool while
     allocated KV capacity is retained.
   - The math is the architecture's: the model calls its parts and holds no

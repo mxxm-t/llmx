@@ -75,12 +75,19 @@ inline uint64_t host_load(uint64_t* p) { return uint64_t(_InterlockedCompareExch
 inline unsigned host_exchange(unsigned* p, unsigned v) { return unsigned(_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v))); }
 inline void host_store(unsigned* p, unsigned v) { (void)_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v)); }
 inline void host_store(uint64_t* p, uint64_t v) { (void)_InterlockedExchange64(reinterpret_cast<volatile long long*>(p), (long long)v); }
+inline bool host_replace(uint64_t* p, uint64_t& had, uint64_t v) {
+    const uint64_t was = had;
+    had = uint64_t(_InterlockedCompareExchange64(reinterpret_cast<volatile long long*>(p), (long long)v, (long long)was));
+    return had == was;
+}
 #else
 inline unsigned host_load(unsigned* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 inline uint64_t host_load(uint64_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 inline unsigned host_exchange(unsigned* p, unsigned v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }
 inline void host_store(unsigned* p, unsigned v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 inline void host_store(uint64_t* p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+// Stores v where the word still holds `had`; false leaves it and gives what it holds in `had`.
+inline bool host_replace(uint64_t* p, uint64_t& had, uint64_t v) { return __atomic_compare_exchange_n(p, &had, v, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); }
 #endif
 
 // What a tensor group's first member keeps of the group's probes: the fast transports whose probes passed, why the others failed, and each fast sum's transport and form by its size, timed up to `timed` floats.
@@ -252,7 +259,8 @@ void sync_stream(typename Api::Stream s) {
 // HIP keys a registration by address, so one that outlived the caller's memory would be taken for the next memory mapped there, its pages long gone.
 struct Registrations {
     std::mutex m;
-    std::map<void*, std::pair<size_t, size_t>> held;   // bytes and views of each address
+    std::map<void*, std::pair<size_t, size_t>> held;   // bytes and views of each address, no view while it is unregistered
+    std::condition_variable gone;   // an address left `held`
 };
 Registrations& registrations() {
     static Registrations r;
@@ -263,27 +271,48 @@ Registrations& registrations() {
 template <class Api>
 bool register_host(void* memory, size_t bytes) {
     Registrations& r = registrations();
-    std::lock_guard<std::mutex> lock(r.m);
-    const auto it = r.held.find(memory);
+    std::unique_lock<std::mutex> lock(r.m);
+    auto it = r.held.find(memory);
+    for (; it != r.held.end() && !it->second.second; it = r.held.find(memory)) r.gone.wait(lock);
     if (it != r.held.end()) {
         if (it->second.first != bytes) return false;
         ++it->second.second;
         return true;
     }
-    if (Api::host_register(memory, bytes) != Api::kSuccess) return false;
-    r.held[memory] = {bytes, 1};
-    return true;
+    // The entry comes first, so a failed insertion leaves no registration behind.
+    const auto made = r.held.emplace(memory, std::make_pair(bytes, size_t(1))).first;
+    if (Api::host_register(memory, bytes) == Api::kSuccess) return true;
+    r.held.erase(made);
+    return false;
 }
 
 template <class Api>
 void unregister_host(void* memory) {
     Registrations& r = registrations();
-    std::lock_guard<std::mutex> lock(r.m);
+    std::unique_lock<std::mutex> lock(r.m);
     const auto it = r.held.find(memory);
     if (it == r.held.end() || --it->second.second) return;
-    const Fenced fenced;
-    (void)Api::host_unregister(memory);
+    // The call waits for the streams of the device it was registered on, so it runs outside the lock, which other addresses' registrations take.
+    lock.unlock();
+    {
+        const Fenced fenced;
+        (void)Api::host_unregister(memory);
+    }
+    lock.lock();
     r.held.erase(it);
+    r.gone.notify_all();
+}
+
+// Whether one registration covers all of `bytes` at `memory`, which may start inside it.
+template <class Api>
+bool host_registered(const void* memory, size_t bytes) {
+    Registrations& r = registrations();
+    std::lock_guard<std::mutex> lock(r.m);
+    auto it = r.held.upper_bound(const_cast<void*>(memory));
+    if (it == r.held.begin()) return false;
+    --it;
+    const size_t at = size_t((const uint8_t*)memory - (const uint8_t*)it->first);
+    return at <= it->second.first && bytes <= it->second.first - at;
 }
 
 // The spans of memory one device's kernels may reach, which a launch names as its kernel's trailing pointers where the runtime orders work only by top-level pointer arguments (docs/src/backends-gpu.md, Seen allocations).
@@ -453,7 +482,7 @@ public:
 // Device memory from hipMalloc, pinned host memory the device reads in place (Memory::host_visible, coherent for Memory::host_coherent), or the caller's host memory registered with HIP (wrap_host).
 // Dropped, HIP's memory goes to the backend's graves, while the caller's is unregistered at once, once the stream's copies naming it retire, since the caller may free it as soon as the view is gone (Backend::wrap_host).
 template <class Api>
-class GpuBuffer final : public Buffer {
+class GpuBuffer final : public Buffer, public std::enable_shared_from_this<GpuBuffer<Api>> {
     static void taken(typename Api::Error e, const char* what) {
         if (e != Api::kOutOfMemory) return Api::check(e, what);
         try {
@@ -464,7 +493,7 @@ class GpuBuffer final : public Buffer {
     }
 public:
     GpuBuffer(size_t bytes, bool host, std::shared_ptr<Graves<Api>> graves, bool coherent = false, size_t tracked = 0)
-        : size_(bytes), host_(host), graves_(std::move(graves)) {
+        : size_(bytes), host_(host), coherent_(coherent), graves_(std::move(graves)) {
         if (!bytes) return;
         // Whole words: the prompt tile reads a Q8_0 quarter as aligned words, the last of which may run past a buffer's final block.
         const size_t words = (bytes + 3) & ~size_t(3);
@@ -529,6 +558,11 @@ public:
         return device_;
     }
     bool plain() const { return size_ && !p_ && host_; }
+    bool coherent() const { return coherent_; }
+    // Whether the backend whose graves these are made this memory.
+    bool of(const std::shared_ptr<Graves<Api>>& g) const { return p_ && graves_ == g; }
+    // Device memory that holds the bytes written into it and nothing made of them, no repack and no count of a load's writes.
+    bool bare() const { return !host_ && !(layout || half || q8_tile || tracks); }
     const std::shared_ptr<uint8_t>& plain_memory() const { return plain_; }
     // The record layout a load repacked this buffer's one matrix into in place (docs/src/backends-gpu.md, Q4_K repack), 0 for the file's rows, and the matrix's shape.
     uint8_t layout = 0;
@@ -570,7 +604,7 @@ private:
     void* p_ = nullptr;
     void* device_ = nullptr;
     size_t size_, tracked_ = 0;
-    bool host_, registered_ = false;
+    bool host_, coherent_ = false, registered_ = false;
     std::shared_ptr<Graves<Api>> graves_;
     std::shared_ptr<uint8_t> plain_;
 };
@@ -791,7 +825,32 @@ public:
     GpuBackend(int index, bool timing) : dev_(Api::device(index)), timing_(timing) {
         graves_->tickets = &tickets_;
         Api::check(Api::set_device(index), "set_device");
-        Api::check(Api::stream_create(&stream_), "stream_create");
+        // The streams in the order docs/ROCM.md, Streams gives, so that each takes the hardware queue that order counts on.
+        open_stream(stream_, false);
+        if constexpr (Api::lands) {
+            engine_ = Api::copy_engine(dev_);
+            // A copy engine's first copy opens its queue, 2 to 60 ms on an MI50, so a copy between two value slots here pays that before the first landing.
+            if (engine_.id) {
+                uint64_t g = 0;
+                typename Api::Error e = add_land_slots() ? Api::signal_create(&g) : Api::kOutOfMemory;
+                if (e == Api::kSuccess) Api::signal_set(g, 1), e = Api::engine_copy(engine_, land_blocks_[0] + 1, land_blocks_[0], sizeof(uint64_t), g);
+                if (e == Api::kSuccess) {
+                    land_signals_.push_back(g), signal_free_.push_back(g);
+                    const auto t0 = std::chrono::steady_clock::now();
+                    // Past the wait the copy may still run, so its slots and signal stay, as no destructor runs for a constructor that throws.
+                    while (Api::signal_value(g) > 0)
+                        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) throw std::runtime_error(Api::prefix + "a copy engine's first copy did not end within 10 s");
+                } else {
+                    // No copy ran, so the device lands on its stream with a kernel's word, counted as word_kernel.
+                    if (g) Api::signal_destroy(g);
+                    for (uint64_t* b : land_blocks_) (void)Api::host_free(b);
+                    land_blocks_.clear(), land_free_.clear();
+                    Api::engine_release(engine_);
+                    engine_ = {};
+                }
+            }
+            if (!engine_.id) open_stream(land_stream_, true);
+        }
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
         graves_->await = [this](Ticket t) noexcept { wait(t); };
@@ -863,8 +922,18 @@ public:
         (void)Api::set_device(dev_.index);
         sync_stream<Api>(stream_);
         if (host_stream_) sync_stream<Api>(host_stream_);
-        for (auto s : {beside_stream_, copy_stream_})
-            if (s) sync_stream<Api>(s), (void)Api::stream_destroy(s);
+        {
+            std::lock_guard<std::mutex> lock(land_m_);
+            land_closed_ = true;
+            // A copy engine's copy that failed or outlives its wait keeps the slots and signals it may still touch.
+            if (!landings_ended()) {
+                core::note("%sa copy engine's copies failed or did not end within 1 s of the backend's end; their value slots and signals stay", Api::prefix.c_str());
+                land_blocks_.clear(), land_signals_.clear();
+            }
+            if constexpr (Api::lands) Api::engine_release(engine_);
+        }
+        for (auto* s : {&beside_stream_, &copy_stream_, &slot_stream_, &land_stream_})
+            if (*s) sync_stream<Api>(*s), (void)Api::stream_destroy(*s), *s = nullptr;
         // The streams may wait on words the ring's threads store, so it stops only once they drained.
         // The main ring's jobs may wait on the beside ring's, which drains first.
         if (beside_ring_) beside_ring_->stop();
@@ -917,10 +986,13 @@ public:
         for (auto e : starts_) if (e) (void)Api::event_destroy(e);
         for (auto e : marks_) if (e) (void)Api::event_destroy(e);
         for (auto e : timed_events_) (void)Api::event_destroy(e);
-        if (host_stream_) (void)Api::stream_destroy(host_stream_);
+        if (host_stream_) (void)Api::stream_destroy(host_stream_), host_stream_ = nullptr;
         if (fork_) (void)Api::event_destroy(fork_);
-        if (stream_) (void)Api::stream_destroy(stream_);
+        if (stream_) (void)Api::stream_destroy(stream_), stream_ = nullptr;
         if (fault_) free_memory<Api>(fault_, Grave::host);
+        if constexpr (Api::lands)
+            for (uint64_t g : land_signals_) Api::signal_destroy(g);
+        for (uint64_t* b : land_blocks_) free_memory<Api>(b, Grave::host);
     }
 
     // The device and its driver, not the index or PCI address: cards of one device and driver give the same bits, so a history continues on whichever of them holds its member.
@@ -1162,6 +1234,8 @@ public:
     }
     // The runtime's private scratch for the kernels that spill, which it takes at their first launch, a group's signal block beside the staging collective_bytes_per_row counts, and the runs' graph execs (runs).
     size_t memory_kept(size_t) const override { return size_add(size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)), Api::kRunGraphs ? kRuns * kRunBytes : 0); }
+    // Host-visible buffers are pinned host memory (GpuBuffer).
+    bool visible_on_host() const override { return true; }
     std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;
     std::vector<size_t> member_order(const std::vector<Backend*>& devices, size_t width, size_t rows, size_t summed) override;
     bool times_groups() const override { return true; }
@@ -1295,8 +1369,7 @@ public:
         if (!bytes) return;
         if (src.host_ptr()) {
             sync();
-            raise_failed();
-            ExpertRing::raise(ring_, *this, Api::prefix);
+            raise_results();
             std::memcpy(dst, (const uint8_t*)src.data() + off, bytes);
             return;
         }
@@ -1305,8 +1378,7 @@ public:
             void* st = stage_.take(*this, n);
             hold_copy(st, (const uint8_t*)src.data() + off + done, n, Api::kToHost, "readback");
             wait(submit());
-            raise_failed();
-            ExpertRing::raise(ring_, *this, Api::prefix);
+            raise_results();
             std::memcpy((uint8_t*)dst + done, st, n);
             done += n;
         }
@@ -4190,11 +4262,12 @@ public:
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[1][int8]) return false;
         // The int8 build holds one half-block step a lane, an entry an expert, the calls routed_runs gives llmx_q8_0_routed_half8s1; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.n_expert : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.n_expert, false) && routing.n_expert <= gpu_shape::kGroupExperts)) return false;
+        if (int8 ? rk.routed[2] != kRoutedHalf8 || entries > routing.distinct() : rk.routed[0] != kRouted16 || (rk.groups(entries, routing.distinct(), false) && routing.group_count() <= gpu_shape::kGroupExperts)) return false;
         const uint32_t flags = (int8 ? gpu_plan::kInt8 : 0) | gpu_plan::kCombine | (conv ? gpu_plan::kConvStore : 0) | (outputs(size_mul(nout, entries)) & gpu_plan::kManyOutputs) |
                                (nin / 32 < dev_.caps.subgroup_size ? gpu_plan::kShortRow : 0);
         const Ruled rule = ask(gpu_plan::Op::routed_rows, kRoutedRows, {{kQ8T, kAnyT, kAnyT}, entries, nin, nout, 1, flags});
         if (rule.pick != gpu_plan::Pick::q8_walk_add && rule.pick != gpu_plan::Pick::q8_add_conv) return false;
+        if (!int8 && rk.groups(entries, routing.distinct(), false)) ungrouped(routing);
         const unsigned* ids = (const unsigned*)f32(routing.ids);
         const Projection one{weight, Y, nout};
         RoutedCall c = routed_call(&one, 1, nin, rk, ids, 1, routing.n_expert);
@@ -4233,7 +4306,7 @@ public:
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
     bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
         constexpr size_t kGluOut = 32, kGluWaves = 8;   // kernels/int16.gpu
-        const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, entries = size_mul(nrows, k), ff = gate.rows;
+        const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, distinct = routing ? routing->distinct() : 1, entries = size_mul(nrows, k), ff = gate.rows;
         const char* what = routing ? "expert matrix" : "matrix";
         const Projection gu[2] = {gate, up};
         const bool int8 = dtype == Dtype::int8;
@@ -4245,11 +4318,12 @@ public:
         for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent >= kinds.twin->tile_from[0][int8]) return false;
         // The int8 build is a routed call's, an entry an expert, which reads each expert's rows once as the grouped build would; the 16-bit walk takes the calls the grouped builds leave.
-        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > n_expert : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, n_expert, false) && n_expert <= gpu_shape::kGroupExperts)) return false;
+        if (int8 ? !routing || rk.routed[2] != kRoutedHalf8 || entries > distinct : rk.routed[0] != kRouted16 || (routing && rk.groups(entries, distinct, false) && routing->group_count() <= gpu_shape::kGroupExperts)) return false;
         // The 16-bit build holds eight rows a wave, so its call states kManyOutputs where its outputs at eight a wave give each compute unit row_walk_waves_per_cu waves.
         const uint32_t flags = int8 ? gpu_plan::kInt8 : outputs(size_mul(ff, entries)) & gpu_plan::kManyOutputs;
         const Ruled rule = ask(gpu_plan::Op::routed_glu, kGluRows, {{(int)gate.weight.type, (int)up.weight.type, kAnyT}, entries, nin, 2 * ff, 1, flags, (uint8_t)(exp80(gate.weight.data) ? kLayoutExp80 : 0)});
         if (rule.pick != gpu_plan::Pick::q8_walk_glu) return false;
+        if (!int8 && routing && rk.groups(entries, distinct, false)) ungrouped(*routing);
         if (exp80(gate.weight.data) && !int8) throw std::logic_error("exp80 expects int8");
         const Kernel kernel = exp80(gate.weight.data) ? kExp80Glu : int8 ? kRoutedHalf8Walk3Glu : gpu_shape::walk_passes(dev_.caps.subgroup_size, nin) == 3 ? kRouted16Walk3Glu : kRouted16Walk5Glu;
         const unsigned* ids = routing ? (const unsigned*)f32(routing->ids) : nullptr;
@@ -4617,10 +4691,6 @@ public:
             return true;
         }
         if (!wide.empty()) attention_tiles(pt, q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), tiles, n_head, n_head_kv, kh, vh, scale);
-        // Each row's history in chunks of its own, merged in order (kernels/f32.gpu), so its bits do not depend on the call.
-        const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
-        if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
-        float* pp = (float*)as_gpu<Api>(*parts_).data();
         // Rows of the tile kernel's views were answered above: the per-row kernel and its merge launch over the other rows alone (np), the chunk kernel skips them by their end of 0.
         // Heads 128 and 256 wide take the per-row kernel, its splits chunks of each row's length, as many as the longest row needs (a shorter row's extra splits are empty), within the profile's limit for the width.
         if (narrow && (head_dim == 128 || head_dim == 256)) {
@@ -4662,14 +4732,17 @@ public:
             keep(t, o, floats);
             return false;
         }
-        if (narrow && windowed) {
+        if (!narrow) return false;
+        // Each row's history in chunks of its own, merged in order (kernels/f32.gpu), so its bits do not depend on the call.
+        const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
+        if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
+        float* pp = (float*)as_gpu<Api>(*parts_).data();
+        if (windowed) {
             const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale, sp);
             launch(kAttentionChunkWindow, (unsigned)rows, (unsigned)n_head, args, kChunks);
-        } else if (narrow) {
+        } else {
             const Args args(q, pp, kc, vc, tp, fp, ep, n_head, ratio, n_head_kv, head_dim, bt, kh, vh, scale);
             launch(kAttentionChunk, (unsigned)rows, (unsigned)n_head, args, kChunks);
-        } else {
-            return false;
         }
         const Args merge(pp, o, ep, n_head, head_dim);
         launch(kAttentionMerge, (unsigned)rows, (unsigned)n_head, merge);
@@ -5116,6 +5189,140 @@ public:
     }
     // The device expert cache (ExpertSlots): the f32 module's mark, wave, pull and round kernels, and a ring a device whose reader fills the waves' misses (backends/expert_ring.hpp).
     bool caches_experts() override { return kernels_[kExpertWave] != nullptr; }
+    // The host's copy of kernels/f32.gpu's ExpertStacks, field for field: each stack's ring entries and slots and its expert's 16-byte units, then the host tier's frames, a frame's units and each stack's first unit in its frame.
+    struct ExpertStacks {
+        const void* ring[3];
+        void* dst[3];
+        unsigned long long stride[3];
+        const void* frames;
+        unsigned long long frame, off[3];
+    };
+    static_assert(sizeof(ExpertStacks) == 112 && offsetof(ExpertStacks, dst) == 24 && offsetof(ExpertStacks, stride) == 48 && offsetof(ExpertStacks, frames) == 72 && offsetof(ExpertStacks, off) == 88,
+                  "kernels/f32.gpu's ExpertStacks");
+    // A layer's slots as a pull addresses them: the ring's entries and the slots by stack, the ring's exchange, and the chunks a pull copies.
+    struct RingSlots {
+        ExpertStacks st{};
+        uint32_t* xchg = nullptr;
+        size_t chunks = 0;
+    };
+    RingSlots ring_slots(ExpertRing& ring, const ExpertSlots& c) {
+        RingSlots r;
+        r.chunks = ring.stacks(c, Api::prefix, [&](size_t i, const ExpertSlots::Stack& s, size_t stride) {
+            r.st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
+            r.st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
+            r.st.stride[i] = stride / 16;
+        });
+        r.xchg = (uint32_t*)as_gpu<Api>(ring.exchange_buffer()).device_ptr();
+        return r;
+    }
+    // Wave `seq`'s pull behind its hold on the reader's ticket.
+    void ring_pull(const ExpertRing& ring, const ExpertSlots& c, const RingSlots& r, uint64_t seq) {
+        uint32_t* half = r.xchg + ring.half_at(seq);
+        hold_wait((uint64_t*)half, seq);
+        launch(kExpertPull, u32(ring.half() * r.chunks), 3, Args((const unsigned*)half, (unsigned*)r.xchg + ExpertRing::kFault, r.st, u32(r.chunks), (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq,
+                                                                 (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1)));
+    }
+    // A closing layer's most needed experts move from the slots it gives back into its own, before the lend that empties those (ExpertLend::need, whose words are in the state).
+    void keep_experts(const ExpertSlots& c, const ExpertLend& d) {
+        // The ring its steps used, since after a fault no expert is worth keeping and raise() must not run between the tier's return and the lend it stands for.
+        if (!ring_ || ring_->faulted()) return;
+        ExpertRing& ring = *ring_;
+        const RingSlots r = ring_slots(ring, c);
+        ExpertRing::Source src = ExpertRing::closing(c, d);
+        src.by_tag = Api::batched_events;
+        // An expert that loses its slot is copied back as a step's waves do.
+        if (in_frames(c) && slot_stream_) src.back = this;
+        unsigned* state = (unsigned*)f32(c.state);
+        const unsigned* words = state + c.lend_at();
+        ring.close(c, d, [&](bool) {
+            const uint64_t seq = ring.next();
+            launch_writing({{state, c.words()}}, kExpertKeep, 1, 1,
+                           Args(state, r.xchg + ring.half_at(seq), words + 1, u32(d.slots.size()), words + d.own_at(c), u32(d.own(c).size()), words + d.need_at(), u32(ring.half()), (unsigned long long)seq,
+                                u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), c.tag), 1, 64);
+            ring.request(submit(), seq, src);
+            return seq;
+        }, [&](uint64_t seq) { ring_pull(ring, c, r, seq); });
+    }
+    // One block on the compute stream, which runs every wave, pull and round of the pool's layers.
+    void expert_lend(const ExpertSlots& c, const ExpertLend& d) override {
+        const std::vector<uint32_t> words = d.words(c);
+        write(*c.state.buffer, (c.state.offset + c.lend_at()) * sizeof(uint32_t), words.data(), words.size() * sizeof(uint32_t));
+        if (!d.need.empty()) keep_experts(c, d);
+        unsigned* pool = (unsigned*)f32(c.state) - c.pool_from();
+        const size_t lw = ExpertSlots::layer_words(c.n_expert);
+        launch_writing({{pool, c.pool_from() + c.words()}}, kExpertLend, 1, 1,
+                       Args(pool, (const unsigned*)f32(c.state) + c.lend_at(), u32(c.n_expert), u32(lw), u32(c.pool_from() + c.owner_at())));
+    }
+    // A frame registered for every device and kept only where a kernel's address for it is the host's, so one base and a frame's number reach every frame (kernels/f32.gpu, ExpertStacks).
+    // The handle holds the registration alone: unlike a wrap_host view, its drop waits on no stream, since a pull still waiting for the reader may hold the stream.
+    std::shared_ptr<void> pin_frame(void* memory, size_t bytes) override {
+        if (!Api::frames_in_place || Api::seen_args || !memory || !bytes) return nullptr;
+        if (Api::set_device(dev_.index) != Api::kSuccess || !register_host<Api>(memory, bytes)) return nullptr;
+        void* device = nullptr;
+        if (Api::host_device_pointer(&device, memory) != Api::kSuccess || device != memory) {
+            unregister_host<Api>(memory);
+            return nullptr;
+        }
+        return std::shared_ptr<void>(memory, [](void* p) { unregister_host<Api>(p); });
+    }
+    // On the highest-priority stream nothing that waits on a step shares, off the step's thread: the device made current there and each slot's three copies queued, fenced like any synchronise.
+    bool queue_expert_slots(const ExpertSlots& c, const uint32_t* slots, uint8_t* const* dst, const ExpertShape* const* shapes, size_t n) override {
+        for (size_t p = 0; p < n; ++p)
+            if (slots[p] >= c.slots) throw std::logic_error(std::string(Api::prefix) + ": queue_expert_slots outside the slots");
+        const std::lock_guard<std::mutex> lock(slot_m_);
+        Api::check(Api::set_device(dev_.index), "set_device");
+        const Fenced fenced(false);
+        // Each stack lands where the ring and the warm fill read it, at[i] of its layer's shape into the frame; an absent stack has a stride of 0 and no copy.
+        for (size_t p = 0; p < n; ++p) {
+            const ExpertShape& shape = *shapes[p];
+            for (size_t i = 0; i < shape.stacks; ++i)
+                if (shape.stride[i])
+                    Api::check(Api::copy_async(dst[p] + shape.at[i], (uint8_t*)as_gpu<Api>(*c.stack[i].dst).data() + slots[p] * c.stack[i].stride, shape.stride[i], Api::kToHost, slot_stream_), "copy_async");
+        }
+        return true;
+    }
+    // Whether this device's pulls read `c`'s tier frames in place: where an expert starts on a 16-byte unit of its frame and the tier's registrar pins them for this device's kind (pin_frame).
+    // --kernels generic reads every pull from the ring, the twin.
+    bool in_frames(const ExpertSlots& c) {
+        if (!Api::frames_in_place || Api::seen_args || generic_ || !c.tier) return false;
+        const ExpertShape shape = c.shape();
+        for (size_t i = 0; i < shape.stacks; ++i)
+            if (shape.at[i] % 16) return false;
+        return c.tier->registrar(typeid(*this), [this](void* memory, size_t bytes) { return pin_frame(memory, bytes); });
+    }
+    // The slot stream is made once and where pulls read frames in place alone, so a backend with no tiered layer has none.
+    void ready_frames(const ExpertSlots& c) override {
+        if (!in_frames(c)) return;
+        const std::lock_guard<std::mutex> lock(slot_m_);
+        if (slot_stream_) return;
+        Api::check(Api::set_device(dev_.index), "set_device");
+        Api::check(Api::stream_create_high(&slot_stream_), "stream_create");
+    }
+    // The word is written through device_ptr(), the address the pull waits on, which may differ from the host's.
+    bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) override {
+        if (at % sizeof(uint64_t) || at + sizeof(uint64_t) > words.size()) throw std::logic_error(std::string(Api::prefix) + ": ticket_expert_slots outside its buffer");
+        uint8_t* const word = (uint8_t*)as_gpu<Api>(words).device_ptr() + at;
+        const std::lock_guard<std::mutex> lock(slot_m_);
+        Api::check(Api::set_device(dev_.index), "set_device");
+        const Fenced fenced(false);
+        Api::check(Api::write_word(slot_stream_, word, value), "write_word");
+        return true;
+    }
+    // The wait takes no lock, so a caller queueing the next copies is not held behind it.
+    void wait_expert_slots() override {
+        Api::check(Api::set_device(dev_.index), "set_device");
+        const Fenced fenced(false);
+        Api::check(Api::stream_sync(slot_stream_), "stream_sync");
+    }
+    bool lands() const override { return Api::lands; }
+    bool land(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value) override;
+    void wait_landings() noexcept override;
+    // Where a layer's steps store the picks they counted for the host (ExpertSlots::picks), as the device addresses it, or null.
+    static unsigned* picks_table(const ExpertSlots& c) {
+        if (!c.picks.buffer) return nullptr;
+        span(*c.picks.buffer, c.picks.offset * sizeof(uint32_t), c.n_expert * sizeof(uint32_t));
+        return (unsigned*)as_gpu<Api>(*c.picks.buffer).device_ptr() + c.picks.offset;
+    }
     bool partial_expert_caches() const override { return Api::partial_expert_caches; }
     // A cached step: route, mark the picks, then rounds of waves and products, each round's down products kept as parts until one combine in j order (docs/src/backends-gpu.md, expert cache).
     // The waves, pulls, rounds and products run in ExpertRing::run's order, the two ring halves alternating.
@@ -5124,43 +5331,46 @@ public:
         const size_t n_expert = m.router.rows, entries = size_mul(rows, m.k);
         ExpertRing::check_step(m, Api::prefix);
         ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
-        ExpertStacks st{};
-        const size_t chunks = ring.stacks(c, Api::prefix, [&](int i, const ExpertSlots::Stack& s) {
-            st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
-            st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
-            st.stride[i] = s.stride / 16;
-        });
-        ExpertRing::Source src = ExpertRing::source(c, rows);
+        has_ring_.store(true, std::memory_order_relaxed);
+        RingSlots slots = ring_slots(ring, c);
+        ExpertStacks& st = slots.st;
+        ExpertRing::Source src = ExpertRing::source(c, rows, runs, m.k, m.held, m.pass);
+        const ExpertRing::Plan planned = ring.plan(entries, c, src);
+        size_t waves_left = planned.all();
         src.by_tag = Api::batched_events;
+        const ExpertShape shape = c.shape();
+        static_assert(sizeof(st.off) / sizeof(st.off[0]) == ExpertShape::kMost, "a frame offset by stack");
+        if (in_frames(c)) {
+            st.frames = c.tier->data(), st.frame = c.tier->pitch() / 16;
+            for (size_t i = 0; i < shape.stacks; ++i) st.off[i] = shape.at[i] / 16;
+            src.place = true;
+            // Its waves copy the slots they give away back into registered frames, on the slot stream the load made (ready_frames); a caller that made none copies nothing back.
+            if (slot_stream_) src.back = this;
+        }
         if (m.zero) repeat_row(y, *m.zero, rows, nin);
         moe_router(m, h, nin, rows, runs);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);
         unsigned* state = (unsigned*)f32(c.state);
         unsigned* ids = (unsigned*)f32(m.ids);
         unsigned* round_ids = (unsigned*)as_gpu<Api>(*expert_ids_).data();
-        uint32_t* xchg = (uint32_t*)as_gpu<Api>(ring.exchange_buffer()).device_ptr();
-        const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.slots), hw = u32(ring.half()), ch = u32(chunks), fl = u32(c.flags_at());
-        const unsigned long long units = ExpertRing::kChunk / 16;
-        launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl));
-        const auto wave = [&](bool) {
+        uint32_t* const xchg = slots.xchg;
+        const unsigned ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
+        launch_writing({{state, c.words()}}, kExpertMark, 1, 1, Args((const unsigned*)ids, state, ne, en, u32(c.age_at()), u32(c.counts_at()), fl, src.stretches, u32(c.picks_at()), picks_table(c)));
+        const auto wave = [&](bool land) {
             const uint64_t seq = ring.next();
             launch_writing({{state, c.words()}}, kExpertWave, 1, 1,
-                           Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl), 1, 64);
-            ring.request(submit(), seq, src);
+                           Args(state, xchg + ring.half_at(seq), ne, sl, hw, (unsigned long long)seq, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, c.tag, u32(src.leaves)), 1, 64);
+            ring.request(submit(), seq, src, --waves_left == 0, land);
             return seq;
         };
-        const auto pull = [&](uint64_t seq) {
-            uint32_t* half = xchg + ring.half_at(seq);
-            hold_wait((uint64_t*)half, seq);
-            launch(kExpertPull, u32(ring.half() * chunks), 3, Args((const unsigned*)half, (unsigned*)xchg + ExpertRing::kFault, st, ch, units, (unsigned long long)seq, (const unsigned*)state + c.counts_at() + 2 + (seq & 1)));
-        };
+        const auto pull = [&](uint64_t seq) { ring_pull(ring, c, slots, seq); };
         const size_t out_bytes = moe_out_bytes(entries, nin);
         if (!moe_out_ || moe_out_->size() < out_bytes) moe_out_ = alloc(out_bytes, Memory::device);
         const auto round = [&](size_t, bool last) {
             launch_writing({{round_ids, entries}, {state, c.words()}}, kExpertRound, 1, 1,
-                           Args((const unsigned*)ids, round_ids, state, (unsigned*)xchg + ExpertRing::kUnplaced, ne, en, fl, u32(last)));
+                           Args((const unsigned*)ids, round_ids, state, (unsigned*)xchg + ExpertRing::kUnplaced, ne, en, fl, u32(last), last && src.leaves ? sl : 0u, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at())));
         };
-        ring.finish(*this, m, h, y, nin, rows, runs, dtype, CSlice{expert_ids_.get(), 0}, wave, pull, round);
+        ring.finish(*this, planned, m, h, y, nin, rows, runs, dtype, CSlice{expert_ids_.get(), 0}, wave, pull, round);
     }
     // A cache's step whose experts are all in slots needs no wave: one lookup after the route gives the fused kernels each pick's slot and the host a word, the step's number above its count of picks outside a slot.
     // The lookup: each entry's slot, or none, for the products, and the step's output saved for a step that is given back.
@@ -5172,7 +5382,7 @@ public:
         unsigned* state = (unsigned*)f32(c.state);
         float* save = (float*)as_gpu<Api>(*look_y_).data();
         launch_writing(rule, {{out, entries}, {save, width}, {state, c.words()}}, kExpertLook, 1, 1,
-                       Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at()));
+                       Args(ids, out, state, (unsigned long long*)as_gpu<Api>(*look_hand_).device_ptr(), y, save, (unsigned)entries, (unsigned)n_expert, (unsigned)width, ++look_seq_, (unsigned)c.age_at(), (unsigned)c.counts_at(), (unsigned)c.picks_at(), ExpertTier::kPick, picks_table(c)));
         return out;
     }
     // Whether the latest lookup found every pick in a slot, counted for the layer either way: the host reads the word from host memory once the device wrote it, with no call of the device.
@@ -5196,9 +5406,9 @@ public:
         return hit;
     }
     // The expert_slots row where a cache's step takes the lookup and the fused kernels: it states kSlotsCover where it expects every row's picks in slots kLookCover of the time (ExpertSlots::cover), since one that does not runs twice.
-    // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots.
+    // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots, and so does a held step, whose waves keep and close its layer in the host's tier.
     Ruled lookup_step(const MoeStep& m, const Ruled& fused, size_t nin, size_t rows, Dtype dtype) const {
-        if (!fused.id) return {};
+        if (!fused.id || m.held != HeldStep::none) return {};
         const uint32_t flags = (dtype == Dtype::int8 ? gpu_plan::kInt8 : 0) | (std::pow(m.slots->cover, (double)rows * (double)m.k) >= gpu_plan::kLookCover ? gpu_plan::kSlotsCover : 0);
         const Ruled look = ask(gpu_plan::Op::expert_slots, kSlotRows, {{(int)m.gate.weight.type, kAnyT, kAnyT}, rows, nin, m.gate.rows, m.k, flags});
         const bool fits = look.pick == gpu_plan::Pick::expert_look && (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
@@ -5503,7 +5713,7 @@ public:
         std::fill(std::begin(grids_), std::end(grids_), 0u);
         return m;
     }
-    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took, each row's launches by kernel ("hyper_mix:1 llmx_hc_mix_q8c") and each kind of fallback ("hc_resident").
+    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, each row's calls and its launches by kernel ("hyper_mix:1 llmx_hc_mix_q8c"), each kind of fallback ("hc_resident") and land()'s calls by outcome.
     backend::KernelPaths take_kernel_paths() override {
         backend::KernelPaths p;
         const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
@@ -5521,6 +5731,8 @@ public:
             }
         for (size_t f = 0; f < std::size(fell_); ++f)
             if (fell_[f]) p.fallbacks[kFallbackNames[f]] = fell_[f], fell_[f] = 0;
+        for (size_t k = 0; k < std::size(lands_); ++k)
+            if (const size_t c = lands_[k].exchange(0, std::memory_order_relaxed)) p.lands[kLandNames[k]] = c;
         return p;
     }
     std::pair<size_t, size_t> take_runs() override {
@@ -5578,6 +5790,8 @@ public:
     // The tests' answer to whether the device is shared, which the watch no longer overwrites.
     void device_shared(bool shared) { share_.store(kShareInjected | (int)shared); }
     // The timeout the first guard holds once the queued work and any change of sharing have run, 0 where the modules have no guard.
+    // Holds the stream until the host stores `value` or more in the 64-bit word at word_off of host-coherent `words`.
+    void wait_word(Buffer& words, size_t word_off, uint64_t value) { hold_wait((uint64_t*)((uint8_t*)as_gpu<Api>(words).device_ptr() + word_off), value); }
     uint64_t grid_timeout() {
         flush();
         Api::check(Api::set_device(dev_.index), "set_device");
@@ -6063,7 +6277,8 @@ private:
     static size_t moe_out_bytes(size_t entries, size_t width) { return size_mul(size_mul(entries, width), sizeof(float)); }
     // The fused moe_step's shared act twin: `rows` ff-value rows of int8, then their block scales from the half.
     static size_t step_twin_bytes(size_t rows, size_t ff, bool int8) { return (int8 ? 2 : 4) * std::max<size_t>(2048, size_mul(rows, ff)); }
-    static size_t moe_tab_bytes(size_t groups, size_t entries) { return size_mul(size_add(size_mul(4, groups), entries), sizeof(unsigned)); }
+    // A grouped call's table: its groups, its entries, and the places llmx_moe_places writes for each expert.
+    static size_t moe_tab_bytes(size_t groups, size_t entries) { return size_mul(size_add(size_add(size_mul(4, groups), entries), 2 * (gpu_shape::kGroupExperts + 1)), sizeof(unsigned)); }
     static size_t tile_partials_bytes(size_t parts, size_t rows, size_t outputs) { return size_mul(size_mul(size_mul(parts, rows), outputs), sizeof(float)); }
     // The rows of `rows` one scoring launch takes against `groups` groups: all of them up to kScoreBytes of scores, never fewer than a selection's 16.
     // kScoreTileRows: the tile scoring kernel's rows a block, the fewest a launch gives it, below which the row kernel is faster (docs/src/backends-gpu.md, Ops).
@@ -6111,8 +6326,11 @@ private:
         if (!R) return z;
         size_t parts = 0;
         if (w.dense_attention && H) {
-            parts = attention_parts_bytes(R, H, kChunks, D);
-            if (vec) parts = std::max(parts, attention_parts_bytes(std::min(R, per_row_rows(w.reply_rows)), H, attention_splits(D, w.context), D));
+            // The chunk kernel runs only heads other than 128 and 256 wide; those take the per-row kernel in turns and the fused decode attention's one row of splits.
+            if (vec) parts = std::max(attention_parts_bytes(std::min(R, per_row_rows(w.reply_rows)), H, attention_splits(D, w.context), D), attention_parts_bytes(1, H, dev_.profile.attention_split_max_wide, D));
+            else parts = attention_parts_bytes(R, H, kChunks, D);
+            // Attention with terms keeps every row's parts at once, at most 16 a row (attend_terms).
+            if (w.attention_terms) parts = std::max(parts, attention_parts_bytes(R, H, 16, D));
             if (D == 256 && w.context >= dev_.profile.gated_shared_from) parts = std::max(parts, gated_shared_bytes(H));
         }
         if (w.sparse_ids && H) {
@@ -6828,15 +7046,10 @@ private:
         unsigned n, pad;
     };
     static_assert(sizeof(ClipItem) == 48 && offsetof(ClipItem, threshold) == 40 && offsetof(ClipArgs, n) == 48 * kClipItems, "ClipArgs is the kernel's layout");
-    // The host's copy of kernels/f32.gpu's ExpertStacks, field for field: each stack's ring entries and slots, and its expert's 16-byte units.
-    struct ExpertStacks {
-        const void* ring[3];
-        void* dst[3];
-        unsigned long long stride[3];
-    };
-    static_assert(sizeof(ExpertStacks) == 72 && offsetof(ExpertStacks, dst) == 24 && offsetof(ExpertStacks, stride) == 48, "kernels/f32.gpu's ExpertStacks");
+    static_assert(sizeof(ExpertRing::Stretches) == 72 && offsetof(ExpertRing::Stretches, n) == 0 && offsetof(ExpertRing::Stretches, reply) == 4 && offsetof(ExpertRing::Stretches, end) == 8 && offsetof(ExpertRing::Stretches, pick) == 40 && ExpertRing::kStretches == 8,
+                  "kernels/f32.gpu's ExpertStretches and shaders/expert_mark.comp's push constants");
     // The exchange words the kernels and the reader share (ExpertRing): a half's 64-bit ticket first, so hold_wait reads it in place.
-    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && ExpertRing::kFailed == uint64_t(1) << 62,
+    static_assert(ExpertRing::kAlign % 2 == 0 && ExpertRing::kPairs % 2 == 0 && ExpertRing::kTicket == 0 && ExpertRing::kPulls == 2 && ExpertRing::kTag == 3 && kLandFailed == uint64_t(1) << 62,
                   "kernels/f32.gpu's llmx_expert_wave and llmx_expert_pull exchange words");
     // The host's copies of the fused moe_step's calls (kernels/f32.gpu, MfRoute, and kernels/int16_moe_step.h, MfGateUpS and MfDown), field for field.
     // The host's copy of llmx_delta_step's argument (kernels/f32.gpu, DeltaStepArgs), field for field.
@@ -6991,9 +7204,8 @@ private:
         const auto stretch = [&](size_t first, size_t count, bool tile) {
             Projection at[3];
             for (size_t p = 0; p < nproj; ++p) at[p] = proj[p], at[p].out = {proj[p].out.buffer, proj[p].out.offset + first * k * proj[p].rows};
-            const Routing r{{routing.ids.buffer, routing.ids.offset + first * k}, routing.weights, k, routing.n_expert};
             const size_t xfirst = per == 1 ? first * k : first, xrows = per == 1 ? count * k : count;
-            routed(at, nproj, {X.buffer, X.offset + xfirst * nin}, nin, xrows, count * k, r, per, dtype, tile);
+            routed(at, nproj, {X.buffer, X.offset + xfirst * nin}, nin, xrows, count * k, routing.at(first * k), per, dtype, tile);
         };
         if (!runs.n) return stretch(0, nrows, false);
         const TypeKernels* kinds = type_kernels(proj[0].weight.type);
@@ -7048,6 +7260,9 @@ private:
         const bool packed = layout != 0, q4 = layout == kLayoutQ4Pair;
         if (packed && (dtype != Dtype::int8 || !integer(proj, nproj, dtype))) throw std::logic_error("packed experts require int8");
         const unsigned* ids = (const unsigned*)f32(routing.ids);
+        const CSlice groups_by = routing.groups();
+        span(*groups_by.buffer, groups_by.offset * sizeof(float), size_mul(entries, sizeof(float)));
+        const unsigned* by = (const unsigned*)f32(groups_by);
         unsigned long long ni = nin;
         if (integer(proj, nproj, dtype)) {
             const bool int8 = dtype == Dtype::int8;
@@ -7059,7 +7274,7 @@ private:
             const size_t clusters = dev_.caps.subgroup_size / c.c.cluster;
             // A half-block call of at most one entry an expert takes the one-column build an entry, which needs no grouping, where that build fills its steps: one under two spans of blocks, kSteps from four (kernels/int16.gpu).
             const size_t blocks = nin / 32, sub = dev_.caps.subgroup_size;
-            const bool one_entry = rk.routed[form] == kRoutedHalf8 && entries <= routing.n_expert && (blocks < sub || blocks >= 2 * sub);
+            const bool one_entry = rk.routed[form] == kRoutedHalf8 && entries <= routing.distinct() && (blocks < sub || blocks >= 2 * sub);
             // The paired build reads two equal projections and at most two entries of one expert.
             const auto pair_rows = [&](bool two) -> Ruled {
                 if (rk.routed[form] != kRouted16 || nproj != 2 || c.c.nout[0] != c.c.nout[1]) return {};
@@ -7069,10 +7284,13 @@ private:
                 fell_back(Fallback::pair_group, [] { return std::string(); });
                 return {};
             };
-            if (tile && routing.n_expert <= gpu_shape::kGroupExperts) {
+            const bool groupable = routing.group_count() <= gpu_shape::kGroupExperts;
+            // The routed tile sums in its own order, a prompt row's bits, so a call it cannot group is refused rather than run by a row build.
+            if (tile && !groupable) throw std::runtime_error(Api::prefix + "a routed prompt groups at most " + std::to_string(gpu_shape::kGroupExperts) + " experts");
+            if (tile) {
                 // A prompt's entries in groups of up to 64 of one expert, each group a block row of the routed tile over its expert's rows (kernels/int16.gpu, TileGroups); the tile never splits, so each entry's sums are its own.
-                const unsigned chunk = kTileRows, groups = (unsigned)((entries + chunk - 1) / chunk + std::min(routing.n_expert, entries));
-                unsigned* tab = moe_group_tab(ids, (unsigned)entries, (unsigned)routing.n_expert, groups, chunk);
+                const unsigned chunk = kTileRows, groups = (unsigned)((entries + chunk - 1) / chunk + std::min(routing.distinct(), entries));
+                unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
                 const size_t nblk = nin / 32;
                 if (nblk * kTileOut * 34 + 64 > 0xffffffffull || (xrows * nblk) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
                     throw std::runtime_error(Api::prefix + "a routed tile's rows are too wide for its 32-bit offsets");
@@ -7120,12 +7338,12 @@ private:
                         const Args args(t, tg, q, d);
                         launch(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), (unsigned)std::min<size_t>(kGridY, groups - first), args, 1, threads);
                     }
-            } else if (rk.groups(entries, routing.n_expert, int8) && routing.n_expert <= gpu_shape::kGroupExperts && !one_entry) {
+            } else if (groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry) {
                 // One expert's entries a group of the narrowest grouped build that holds their average, up to 8, each column the bits of its one-column product.
-                const size_t touched = std::min(routing.n_expert, entries), average = (entries + touched - 1) / touched;
+                const size_t touched = std::min(routing.distinct(), entries), average = (entries + touched - 1) / touched;
                 const int width = average <= 2 ? 0 : average <= 4 ? 1 : 2;
                 unsigned chunk = 2u << width, groups = (unsigned)((entries + chunk - 1) / chunk + touched);
-                unsigned* tab = moe_group_tab(ids, (unsigned)entries, (unsigned)routing.n_expert, groups, chunk);
+                unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
                 unsigned long long order0 = 4ull * groups;
                 Ruled rule = packed ? ask(gpu_plan::Op::routed_rows, kRoutedRows,
                     {{(int)type, (int)type, kAnyT}, entries, nin, c.c.total, nproj, gpu_plan::kInt8, layout}) : pair_rows(width == 0);
@@ -7151,6 +7369,7 @@ private:
                 }
             } else {
                 // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's; a Q8_0 one asks routed_rows for the walk, the half-block build's single steps and the short rows of one projection an input row.
+                if (!groupable && rk.groups(entries, routing.distinct(), int8) && !one_entry) ungrouped(routing);
                 if (packed && !q4) throw std::logic_error("exp80 unexpected ungrouped rows");
                 (void)pair_rows(false);
                 Kernel kernel = rk.routed[form];
@@ -7952,8 +8171,8 @@ private:
     Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set, fused op or graph run that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     // look_miss, an expert lookup that gives its step back, says no line: its row expects one in four steps at most, and the cache's look_back counts it too.
-    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, run_build, kKinds };
-    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "run_build"};
+    enum class Fallback : uint8_t { set_row_major, set_wide, hc_resident, repack_memory, copy_memory, look_miss, conv_resident, pair_group, row_offset, expert_group, run_build, kKinds };
+    static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_resident", "repack_memory", "copy_memory", "look_miss", "conv_resident", "pair_group", "row_offset", "expert_group", "run_build"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
     // `line` gives the kind's line, which is built only the first time; a kind whose line is empty says none.
     template <class Line>
@@ -7962,6 +8181,10 @@ private:
             if (const std::string l = line(); !l.empty()) core::note("%s%s", std::string(Api::prefix).c_str(), l.c_str());
         said_ |= 1u << (unsigned)f;
         ++fell_[(size_t)f];
+    }
+    // Reply rows with the entries for a grouped build but more experts than one grouping counts, which run a build an entry with the same bits.
+    void ungrouped(const Routing& routing) {
+        fell_back(Fallback::expert_group, [&] { return "reply rows routed over " + std::to_string(routing.group_count()) + " experts run ungrouped, as a grouping counts at most " + std::to_string(gpu_shape::kGroupExperts); });
     }
     // Each rule id's row, less one, for rule_of and take_kernel_paths.
     static const gpu_plan::Row* rule_row(size_t id) {
@@ -8234,35 +8457,38 @@ private:
         return false;
     }
     // The one owner of forgetting kept twins: forget_written drops each whose input the `n` floats written at y meet, keeping the newer first, and forget_twins drops both.
-    // Groups `ids` into `moe_tab_` once per unchanged (ids, entries, n_expert, groups, chunk) key, so consecutive routed calls (e.g. gate+up then down) reuse the table.
+    // Groups `ids` by the experts `by` names into `moe_tab_` once per unchanged key, so consecutive routed calls (e.g. gate+up then down) reuse the table.
     struct MoeGroupKey {
         const unsigned* ids = nullptr;
+        const unsigned* by = nullptr;
         unsigned entries = 0, n_expert = 0, groups = 0, chunk = 0;
         const unsigned* tab = nullptr;
         size_t tab_floats = 0;
     };
     MoeGroupKey moe_group_{};
-    unsigned* moe_group_tab(const unsigned* ids, unsigned entries, unsigned n_expert, unsigned groups, unsigned chunk) {
+    unsigned* moe_group_tab(const unsigned* ids, const unsigned* by, unsigned entries, unsigned n_expert, unsigned groups, unsigned chunk) {
         const size_t tab_bytes = moe_tab_bytes(groups, entries), tab_floats = tab_bytes / sizeof(float);
         if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
             moe_tab_ = alloc(tab_bytes, Memory::device);
             moe_group_ = {};
         }
         unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
-        if (moe_group_.ids == ids && moe_group_.entries == entries && moe_group_.n_expert == n_expert &&
+        if (moe_group_.ids == ids && moe_group_.by == by && moe_group_.entries == entries && moe_group_.n_expert == n_expert &&
             moe_group_.groups == groups && moe_group_.chunk == chunk && moe_group_.tab == tab)
             return tab;
-        const Args gargs(ids, tab, entries, n_expert, groups, chunk);
+        const Args gargs(ids, by, tab, entries, n_expert, groups, chunk);
+        launch_writing({{tab, tab_floats}}, kMoePlaces, 1, 1, gargs);
         launch_writing({{tab, tab_floats}}, kMoeGroup, n_expert, 1, gargs);
-        moe_group_ = {ids, entries, n_expert, groups, chunk, tab, tab_floats};
+        moe_group_ = {ids, by, entries, n_expert, groups, chunk, tab, tab_floats};
         return tab;
     }
     void forget_written(const float* y, size_t n) {
         forget_sole(y, n);
         if (moe_group_.ids) {
             const float* idp = (const float*)moe_group_.ids;
+            const float* byp = (const float*)moe_group_.by;
             const float* tbp = (const float*)moe_group_.tab;
-            if ((y < idp + moe_group_.entries && idp < y + n) || (tbp && y < tbp + moe_group_.tab_floats && tbp < y + n))
+            if ((y < idp + moe_group_.entries && idp < y + n) || (y < byp + moe_group_.entries && byp < y + n) || (tbp && y < tbp + moe_group_.tab_floats && tbp < y + n))
                 moe_group_ = {};
         }
         for (Kept& k : kept_)
@@ -8348,6 +8574,8 @@ private:
     void launch_check(typename Api::Error e, const char* what);
     // The first asynchronous failure, kept as the cause every later read or launch throws.
     void remember(typename Api::Error e, const char* where) noexcept;
+    // remember without the words of the copies under way (land), for land() itself.
+    void latch(typename Api::Error e, const char* where) noexcept;
     // Whether the device reported an asynchronous failure, which a collective's wait cancels its sum for.
     bool device_failed() noexcept;
     // A group sum that gave up on this device (fault_[0]) throws once, at the next call that checks; the collective's later sums take the conservative path, so the backend goes on.
@@ -8588,6 +8816,8 @@ private:
     typename Api::Device dev_;
     std::shared_ptr<Graves<Api>> graves_ = std::make_shared<Graves<Api>>();   // before every buffer member, so it outlives them
     typename Api::Stream stream_ = nullptr;
+    typename Api::Stream slot_stream_ = nullptr;   // queue_expert_slots' copies alone, at the highest priority, made at load by ready_frames before any step, so a step reads it with no lock
+    std::mutex slot_m_;
     typename Api::Stream beside_stream_ = nullptr, copy_stream_ = nullptr;   // sum_stream's, null until a collective asks
     double launch_ms_ = 0;   // the host's time in flush's launches (host_times)
     typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, wave64_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr;
@@ -8617,6 +8847,7 @@ private:
     unsigned look_seq_ = 0;    // the latest such step
     BufferPtr look_y_;         // a one-row-form step's output before its products, which a step that is given back returns to
     std::atomic<int64_t> wait_us_{0};   // the last wait that did not end at its first query, which wait_nap takes as the next one's length
+    std::atomic<bool> has_ring_{false};   // an expert ring runs, so a wait looks at its landings
     std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window, made with the backend so no later call pins memory
     HostRing<Api>& ring() { return beside_open_ ? *beside_ring_ : *host_ring_; }
     bool keep_slot_ = false;   // a chunk flush leaves the open host ring slot filling
@@ -8711,6 +8942,58 @@ private:
     unsigned grids_[kKernels] = {};    // the widest grid of each kernel that launch() issued since rocm_take_grids last read them
     std::string route_only_;   // rocm_route_only's filter of the routed tile builds, empty for all of them
     std::chrono::microseconds delay_{0};   // delay_launches' sleep before each timed launch
+    // A land() call whose word had not come when the last one looked: the word, its value and its buffer, held for the looks since its owner may let it go once the word is there, and what its copies touch.
+    struct Landing {
+        uint64_t* word;   // null once land() saw it come, which leaves the slot and the signal in flight and the word to the next call
+        uint64_t value;
+        std::shared_ptr<const void> words;
+        std::vector<std::weak_ptr<const void>> on;
+        size_t slot = kNoSlot;   // the value slot the word's copy reads, or kNoSlot where a kernel stores the word
+        uint64_t signal = 0;     // where engine_ copies: the signal each of its copies takes 1 from, armed to their count
+        int64_t left = 0;        // the signal's count at the last look
+        uint64_t call = 0;       // its number among the calls, from 1
+        bool whole = false;      // its word's copy or store was issued, so it ends by itself
+        // The word is at the value or past it, as its owner may put a later one there; the copies behind a word are the signal's to speak for.
+        bool there() const { return !word || (host_load(word) & ~kLandFailed) >= value; }
+    };
+    // A kernel's word store waited up to 9 ms on an MI50, and a copy behind another on a HIP stream or behind an HSA signal up to 148 ms, so the pieces and the word's copy go on one copy engine in its ring's order (docs/ROCM.md, Streams).
+    static constexpr size_t kLandSlots = 512, kNoSlot = ~size_t(0);
+    // With land_m_ held where calls may run: a block of kLandSlots pinned value slots made free, or false where the host refuses one.
+    bool add_land_slots();
+    // Whether the copies a signal counts all ended well, so it may be armed again; true for none, and false for good where one failed, which leaves it below 0.
+    bool copies_done(uint64_t signal) const noexcept;
+    // With land_m_ held: moves the calls that ended to `gone`, which goes only after the lock as its buffers take the graves', and says whether one failed or no copy ended for kLandLimit.
+    bool sweep_landings(std::vector<Landing>& gone);
+    static constexpr std::chrono::seconds kLandLimit{10};   // a bound on one copy, an array of one expert, past what any link takes (docs/src/backends-gpu.md)
+    // Fails the backend where sweep_landings says so; called with no lock.
+    void watch_landings() noexcept;
+    // The device's results may be read: the calls whose words came have ended, no failure is latched and no expert pull faulted, or it throws.
+    void raise_results();
+    // With land_m_ held: whether the copies of the calls under way and of the failed ones ended within a second; where engine_ copies, the device's stream is not theirs.
+    bool landings_ended() noexcept;
+    // With land_m_ held, gives the calls whose words have not come theirs with kLandFailed; where their copies may still run, what those touch is kept until the backend goes.
+    void fail_landings(bool running) noexcept;
+    // land() past the Api's own refusal.
+    bool land_on(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value);
+    std::vector<uint64_t*> land_blocks_;   // freed with the backend, since a copy that may still run can read a slot
+    std::vector<size_t> land_free_;        // slots no call under way reads, with room for every slot
+    std::vector<uint64_t> land_signals_;   // every signal made, destroyed with the backend
+    std::vector<uint64_t> signal_free_;    // signals no call holds, each at 0
+    std::vector<uint64_t> failed_signals_;   // the signals of failed calls whose copies may still run, which the backend's end waits for
+    CopyEngine engine_;   // where Api::lands, the copy engine land() copies on, id 0 where the Api has none and the copies go on land_stream_ with a kernel's word
+    typename Api::Stream land_stream_ = nullptr;   // made at the greatest priority where Api::lands and the Api has no copy engine, and used by nothing else
+    // What land() did with each call since take_kernel_paths last read it: landed, failed after its first copy, or refused by its reason.
+    // Beside their outcome, word_kernel counts calls whose word a kernel stored, since the Api has no copy engine, and engine_shared those on an engine another backend holds too.
+    enum class Land : uint8_t { landed, failed, unsupported, call, piece, after, word, value, closed, room, copy, word_kernel, engine_shared, kKinds };
+    static constexpr const char* kLandNames[] = {"landed", "failed", "unsupported", "call", "piece", "after", "word", "value", "closed", "room", "copy", "word_kernel", "engine_shared"};
+    static_assert(std::size(kLandNames) == (size_t)Land::kKinds);
+    std::atomic<size_t> lands_[(size_t)Land::kKinds]{};
+    std::mutex land_m_;
+    bool land_closed_ = false;
+    std::vector<Landing> landings_;
+    uint64_t land_calls_ = 0;   // the calls that issued a copy
+    std::chrono::steady_clock::time_point land_moved_;   // when a copy was last seen to end, or a call was made with none under way
+    std::vector<std::shared_ptr<const void>> stranded_;   // room for all a call under way touches is made before its first copy
     std::mutex failed_mu_;
     std::string failed_;
     unsigned* fault_ = nullptr;   // host words: [0] a group sum's kernel sets where it gave up waiting (kernels/f32.gpu, llmx_group_sum), [1] a grid barrier past its deadline
@@ -8729,6 +9012,16 @@ private:
     GroupPath& group_path(const std::vector<GpuBackend<Api>*>& group, const std::vector<int>& ids);
     // Records the transports `path` picks on every member of `group`, and reports the times its timing gave on stderr, where it gave any.
     static void timed_group(const std::vector<GpuBackend<Api>*>& group, const std::vector<int>& ids, const GroupPath& path, const std::string& times);
+    // Makes `s`, at the greatest priority where `high`, and runs an empty command on it, since a stream takes its hardware queue at its first command rather than when made.
+    void open_stream(typename Api::Stream& s, bool high);
+    // Destroys the streams the constructor makes that are still open when it goes, which only a constructor that threw leaves, since the destructor's body closes them first.
+    struct OpenStreams {
+        GpuBackend* b;
+        ~OpenStreams() {
+            for (auto* s : {&b->land_stream_, &b->stream_})
+                if (*s) (void)Api::stream_destroy(*s);
+        }
+    } open_streams_{this};
 };
 
 template <class Api>

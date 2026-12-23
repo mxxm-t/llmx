@@ -243,7 +243,7 @@ public:
         if (!s.indices || s.indices_size < backend::size_mul(s.rows, IH)) throw std::runtime_error("inference: the minimax-m3 block lengths' scratch is too small");
         for (size_t r = 0; r < s.rows; ++r)
             for (size_t i = 0; i < IH; ++i) s.indices[r * IH + i] = uint32_t(size_t(s.pos[r]) / B + 1);
-        s.b.write(*s.arena, s.offsets[block_lens], s.indices, s.rows * IH * sizeof(uint32_t));
+        s.b.write(*s.at[block_lens].buffer, s.at[block_lens].offset * sizeof(float), s.indices, s.rows * IH * sizeof(uint32_t));
     }
 
     // Attention over each KV head's kept blocks (docs/MINIMAX.md, The forward pass): the index keys stored beside K and V, each index head's block maxima and its top_k blocks with the row's own pinned, then GQA over their positions.

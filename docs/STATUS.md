@@ -141,6 +141,219 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Each expert once a layer: the open layer (2026-12-22)
+
+**Goal.** A layer that a held prompt runs in several steps borrows its pool's slots for them by least need, so each of its experts is copied to the card once a layer and not once a step, and gives them back at its last holder's close.
+
+**Done.**
+- `ExpertTier::lend_to` and `give_back` choose which slots move and are the only owner of that; the tier keeps one record a pool slot, so an expert whose slot was lent or returned is still copied back when a pull overwrites it ([expert_tier](src/backends-expert_tier.md), Open layers).
+- `Backend::expert_lend` writes a move in one launch on the queue that runs the pool's waves, and `Model::lend_layer` calls it around a held layer's steps; a failed pass gives its layers back (`roll_back`), and a fault leaves the lists as the tier has them.
+- CTest `expert-tier` passes 1376 checks (Windows, CPU). The `expert lend:` exit line counts the lends.
+- On the step bench (one MI50) the open layer at 4096-row steps runs one layer's routed experts 1.97 times as fast at 16384 rows and 2.83 times at 32768.
+
+**Left.**
+- The lend's twins and a prompt's step over a scattered view on one card, ROCm (`step`) and Vulkan (`--routing`).
+- DeepSeek-V4.1-Flash on 4 MI50s with 40 GB of host memory: prompt and reply tok/s with and without the open layer, and the pulls of the reply's first 64 tokens, since a lender comes back with its least needed experts gone from the card.
+- The gain is refuted under 1.05 times at a 17k prompt with under 1.25 times at 28k, or with a slower reply.
+
+**Gotchas.** A slot moves only after its last consumer on the device's queue; the order the host records in is no proof.
+A wave recorded before a lend may reach the reader after it, so each step carries its pool's serial (`ExpertWave::serial`).
+
+### A failed read empties a whole pool (2026-12-22)
+
+- **Goal:** after a read that fails, no expert computes with another expert's weights.
+- **Done:** a ring's fault empties the map of every layer of the pool and the tier's record of it (`ExpertRing::raise`, `ExpertTier::empty_pool`). Before, a layer that had not run yet kept its load's map over slots without owners, and its first pull could seat a second expert in a mapped slot, without an error. Main has no shared pools and no such fault.
+  A write that fails while the pool is emptied leaves the ring faulted, so the next check empties it again; main can go on over a half-emptied cache there, after two failures in a row.
+  A lend of the pool's room that is taken back after a fault returns its slots empty.
+- **Covered by:** CTest `expert-tier` (`fault_empties_unserved_layer`, `fault_during_reset`, `fault_empties_lent_room`) and on a device `moe::check_pool_fault` (docs/TESTS.md).
+  Measured on one MI50 before room lending came in: `backend-rocm step` passes with the fix on 8adc35a54 and 72ac7b86d, and without it all 8 of the second layer's steps after the failed read give other bits.
+- **Left:** `backend-rocm step` on this head, with and without the fix.
+- **Gotchas:** state a pool gains a layer that names a slot must be emptied in the same place.
+
+### A prompt's rows take fewer expert slots (2026-12-22)
+
+- **Goal:** a card holds as many experts as before prompts held their rows. DeepSeek-V4.1-Flash-1214 at int8 on four MI50s holds 5260 slots with `--kv-tokens 20480` where main 56dedb985 holds 5960 (measured).
+- **Done, step A:** one arena lays the mixer's, the experts' and the head's rows over each other (`ModelPlan::ffn_slots`, `arena_offsets`, `arena_floats`), the collapsed rows are a step's, and the division's remainder goes out as slots.
+  `cached_slots` prices the position slots at the KV budget; before, a server's joined rows were charged 1048576 index scores a row.
+  About 70 slots a card there (computed, not measured).
+- **Measured:** with the open layer and early landing beside it, 5392 slots against the tree's 5260 before them and main's 5960, at 744 prompt tokens and 256 reply tokens in a 20 GiB container (figures under the open layer, above).
+- **Left:** step B, the next block.
+- **Gotchas:** the layout rests on the plan's contract that each kind is written and read inside one call. A drafter's plan clears `ffn_slots`.
+
+### A prompt's rows in lent expert slots, step B (2026-12-22)
+
+- **Goal:** a card keeps no memory for good for a long prompt's rows, so replies have those bytes as expert slots; DeepSeek-V4.1-Flash-1214 at int8 on four MI50s with `--kv-tokens 20480` holds at least main's 5960 experts.
+- **Done:** `Placement::lends`, one condition for the fit and the model (`lends_rows`); `lay_rows`, `Model::open_room` and `close_room`; the tier's `lend_room`; slots dealt so that a pool's last ones are of every layer (`deal_slots`); a failed pass leaves its lends to nobody (`ExpertTier::disown`), and the next pass on the device or the undo returns them (`Model::take_back`).
+  Before this block the DeepSeek tree lost an open layer's slots and a kept scratch set when a prompt over several cards failed; main has neither.
+- **Measured** on four MI50s in a 20 GiB container, int8, `--kv-tokens 20480`, taken at a9bc4e9cf, before the rebase, in one cell but for main's 17k run, which is from an earlier cell with the disk busier.
+  Ids equal main's at 744 and at 17k in every run; the container's peak was 18.3 GiB with rows lent and 19.4 with main:
+
+  | prompt | arm | experts on the cards | prompt tok/s | reply tok/s | read from disk, GiB |
+  |---|---|---|---|---|---|
+  | 744 | main 56dedb985 | 5960 | 18.38 | 4.37 | not counted |
+  | 744 | rows lent, steps of a ubatch, two runs | 6104 | 17.89, 17.68 | 5.22, 5.16 | 115.2, 115.4 |
+  | 744 | rows lent, wider steps (dropped) | 5774 | 15.75 | 4.68 | 124.3 |
+  | 16965 | main 56dedb985, the earlier cell | 5960 | 23.43 | 2.90 | not counted |
+  | 16965 | rows lent, steps of a ubatch | 6104 | 145.62 | 3.24 | 223.0 |
+  | 16965 | rows lent, wider steps (dropped) | 5774 | 132.12 | 2.48 | 234.6 |
+- **On one MI50 and over two** the fixture with eight experts of 128 rows a layer gives the logits and greedy ids of every expert on the card for prompts of 60, 150 and 230 tokens with half, six and seven of the experts in slots, 18 of 18 runs on each placement with the rows in lent slots.
+- **Left:** a cell of the rebased head with its base, until which the faster reply above is the whole tree's against main and not step B's.
+- **Gotchas:** a wave recorded before a room was lent may reach the reader after it, so a wiped slot names no expert until a pull newer than the lend.
+  A tensor group, a stage that records on two devices, and experts in host memory lend nothing and keep their rows in the arena.
+
+### One need for the host's expert tier, part one (2026-12-22, on main b203829fc)
+
+- **Goal:** one need ranks where an expert is kept, on a card, in host memory or only in its file; one read queue with its own threads for a decode step's pulls; one thread woken a piece; nothing on main slower, greedy ids equal, a gain where there is one.
+- **Done:** `ExpertTier` ranks by one need (`give`), a card resident's included, and an expert that leaves a card is let go as on main; frames lay out an expert's stacks where `ExpertShape` puts them (below).
+  No wave copies a slot back: the copy back this branch had, with its queue and wait calls on a slot stream of its own, the tier's mirror of the slots and the rule that let a stable card resident go first, is removed, since into pageable frames it made decode slower (table below), and its redesign, by DMA into registered frames with no host wait, is issue 2126 (review of 2026-12-22, below).
+  `format::ReadQueue` serves every file read of a wave, `demand` before `prompt` with threads of each class's own, around the file cache where the experts are more than the host's memory; `core::LinkClock` counts the disk and copy links on the `expert links:` exit lines and the server's `links`.
+  Native `expert-tier` and `read-queue`, `backend-rocm`'s step under a host tier (no expert that left a slot held), `moe::check_reply_need` on every backend, `moe` and `server` cover it (docs/TESTS.md).
+  Measured (Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe --expert-cache 3gb --expert-host 18gb`, 128 tokens after 751, one MI50 on ROCm, renderD137, ids equal in every run): decode per round over main b203829fc, median.
+
+  | cell | arm | tg tok/s median [min-max] | tg / main | file reads |
+  |---|---|---|---|---|
+  | r4, file cached, 8 rounds | no copy back (fbe01cecd, this change's behaviour) | 15.06 [14.44-15.97] | 0.993 | 749 |
+  | | copy back into pageable frames (73fa85285) | 12.65 [12.40-16.18] | 0.859 | 433 |
+  | | copy back into registered frames (43b203aa0) | 14.28 [11.91-14.69] | 0.924 | 433 |
+  | | main | 15.16 [13.86-17.46] | 1 | 1135 |
+  | | layout control (243dfc9bf) | 15.48 [14.15-20.11] | 1.058 | 1135 |
+  | r5, file on the pool, 4 rounds, shared disk, noisy | no copy back | 13.32 [2.52-14.84] | 1.888 | - |
+  | | copy back into pageable frames | 13.67 [10.35-14.14] | 1.605 | - |
+  | | copy back into registered frames | 10.83 [8.38-14.48] | 2.054 | - |
+  | | main | 7.46 [4.06-12.34] | 1 | - |
+
+  Into pageable frames HIP copies the slots back synchronously on the reader's thread (about 0.49 ms an expert, calculated); registered frames still wait 290 ms on the DMA in r4, and a kept leaver takes a resident's frame (3538 let go against 749). r5's copy-back arms are inside its noise, the no-copy-back arm's 2.52 of its first round included, so no gain of a copy back is claimed.
+  Part one alone on main 56dedb985 (6567836b1): greedy ids and logits equal main's on Qwen3-0.6B (CPU, f16, int8) and Qwen3.6-35B-A3B at int8 with the host's tier, and on the setup of the table over 8 rounds the prompt reads at 343.0 against 328.8 tok/s (1.046 paired) and decode runs at 17.67 against 16.89 (1.076), beside a layout control at 1.060 and 1.026, so it is not slower and no gain is claimed.
+- **Left:** it lands with this tree and not alone (PR 1965), so the gates of AGENTS.md run once at the tree's landing head, the device runs of `moe::check_reply_need` and the step under a host tier among them; the DeepSeek-V4.1-Flash 40G cell on four MI50s must not be slower than main.
+  The copy back by DMA into registered frames with no host wait, ordered by a device event, with a keep-reuse counter and timed on a cached and a disk cell, is issue 2126; a single copy of an expert across card and host (PR 2093) is its step after the copy back's. The planner, forecasts and reads ahead are part two (PR 2083), and held layers PR 2063, on branches of their own.
+- **Gotchas:** need, the read class and the `decode` pick counts come from `BatchEntry::reply`, which only the code dispatching a generated token or a verify sets, never from rows or extent (a one-token prompt and a replayed slice have extent 1); the runs carry it in the call (`RowRun::reply`), not `ExpertSlots`.
+  A step with any reply row reads first; its mark ORs `kExpertReply` into the experts reply rows picked (every entry, or up to 4 stretches; a step of more stretches adds no need and counts `reply_cut`), and the wave writes it as the pair's second word, which `take` reads as the pull's need before the reader writes the ring entry there; the one-row counters stay as they were.
+  A serve pass holds one reply stretch, as `Scheduler::form` adds its decode and verify entries before any prompt slice; the cut serves direct callers alone. Every copy of a run keeps the flag, a tensor group's cut parts (`Model::cut_parts`) included, which `placement`'s `reply_runs_cut` holds.
+  A prompt's pull takes a free frame and pushes no expert out: a rule that gave it no frame left free frames unused, and one that let it take a card resident's frame could push out what decode needs (review of 2026-12-21).
+  For issue 2126 (reviews of 2026-12-22): a slot copy back cannot wait on the device behind copies that wait for the step, since the step waits for the reader's ticket, so it needs a stream of its own at the device's highest priority, opened at construction in the order the backend opens its streams where the loaded model fixes that a copy back runs, never lazily at the first copy, which cost 8-62 ms in a probe and can reorder the queues.
+  The copy back is ordered by a device event, not a pull kernel spinning on a word, which risks forward progress on gfx906; a per-wave event was withdrawn in review (one reader per ring).
+
+### The host tier's record of each card slot's expert (2026-12-22)
+
+**Goal.** The host's expert tier knows which expert each card slot holds, on every backend whose cached layers have a host tier, so its readers (PR 2083's forecasts and guesses, PR 2126's copy back) share one record instead of each carrying it.
+
+**Done.**
+- `ExpertTier` keeps a record a layer, by slot the expert and by expert the layer's pull count when it came in, started by `add_layer`, moved by `take`, rewritten by `reseat` from `Model::restore_homes` and emptied by `ExpertRing::raise`; `seated(layer, expert)` reads it, and `warm_ranked` reads it in place of the load's card flags ([backends-expert_tier](src/backends-expert_tier.md), One need).
+- `expert-tier`'s `slot_record_follows_cards`, which fails on part one; with the change `expert-tier` passes 89 checks (MSVC, Windows) and `dead-code` passes.
+- A ring's state reaches its tier only while the tier's `alive()` has not expired, since something else may hold a state buffer after its tier goes; a state buffer serves one layer of one tier for its life ([backends-expert_ring](src/backends-expert_ring.md)).
+- `gpu-core` raises a ring fault over four cached layers on the fake device: the two whose states live have their records emptied, one whose state buffer went keeps its record, and one whose tier went is not reached (passes, MSVC, Windows).
+
+**Left.**
+- The card gates of a tier change: `expert-tier`, `placement` and `backend-rocm step` on an MI50, byte identity against main on the CPU and a card, then the landing gates.
+- PR 2083 and PR 2126 stack on it, drop their own copies of the record and read this one; it lands in the stack of its first live reader, not alone.
+- A check that a warm-up's `Model::restore_homes` leaves `seated` equal to the homes: no model test has a host tier yet, so it comes with the first reader's model test.
+
+**Gotchas.** `reseat` needs no wave in flight: `restore_homes` runs between passes and `raise` after the device is idle.
+
+### Where a cached expert's bytes lie: ExpertShape (2026-12-22)
+
+- **Goal:** one owner of where a cached expert's bytes lie in a slot, in the ring and in the host's frame (`ExpertShape`, [expert_shape](src/backends-expert_shape.md)), so every stack's direct file read lands in place and a tensor group member's share and an expert of two stacks read the same layout; nothing slower, greedy ids equal.
+- **Done:** `ExpertSlots::shape()` makes it, and the ring's reader, the host's tier and the runtime's home, load and refill loops read it in place of adding strides up; each stack starts in the frame as far into a page as it does in its file, a stack whose stored expert is not whole pages takes no page phase, and the tier's lead and extra page are gone.
+  Native `expert-tier`, `backend-rocm`'s step (a tier of whole-page stacks after file leads of 1, 3 and 2 KiB, read at each stack's offset), `moe` and `server` cover it (docs/TESTS.md).
+- **Left:** the gates of AGENTS.md at the landing head; `ExpertSlots::Stack::part` and `frame_at` have no caller until a tensor group member's share is set (PR 1648).
+- **Gotchas:** a test that adds strides up instead of reading `shape.at` passes on a contiguous frame and fails on a padded one; the step's tier case failed on such an oracle, not on the cache (review of 2026-12-22), so the tests read every stack at its shape offset.
+  A stack that is not whole pages takes no phase, since a phase there would grow the frame by a page for a read that cannot land in place anyway.
+
+### The expert ring's reader leaves a reused half alone (2026-12-21, issues 2089 and 2048)
+
+- **Goal:** the reader of a wave that took nothing counts it once and reads none of the wave two after it, which the device may write into the same half once the empty wave's own ticket is there.
+- **Done:** expert-tier's `empty_wave_leaves_reused_half`, failing on main (the reader copied the later wave's pull), then `ExpertRing::fill` reading the half's ticket after the pulls (`self_ticketed`): the device writes a later wave's words after the empty wave's ticket, so pulls seen without it are the wave's own.
+  No kernel changes: ROCm, CUDA and Vulkan write the empty wave's ticket after its tag as before.
+- **Left:** CTest and the suite on an MI50, byte identity of Qwen4-35B-A3B and DS-1214 with the expert cache against main, the wave counts of two runs of one command equal, one timing round, the hosted run; PR 2077's `await_tag` takes the same ticket once it rebases on this.
+- **Gotchas:** pulls stay bit-safe on main, since the later wave's own fill rewrites the entries before its ticket; the cost was copies and counts of pulls that were not the wave's.
+
+### The expert ring's reader goes by the wave's tag on Windows ROCm (2026-12-21)
+
+- **Goal:** a cached step ends on Windows ROCm however fast the host recorded it: the reader waited for the wave's event, which read not ready behind the pull that waits for the reader.
+- **Done:** expert-tier's `late_ticket_fills`, failing on main, then `Api::batched_events` (ROCm on Windows alone), `ExpertRing::Source::by_tag` and `await_tag`; `llmx_expert_wave` stores its tag last, with release.
+  A ticket's wait on a device with an expert ring naps with `core::poll` too, where Windows rounded its 50 us sleep up to 15.6 ms. Traced on an R9700: wave 6's tag was written and its event read not ready until the run was ended.
+- **Left:** `llmx-backend-rocm-test step` on the R9700, CTest and the suite on an MI50, `rocm-isa`, Qwen3-0.6B ids and one timing round against main, the hosted run.
+- **Gotchas:** the hang needs the Windows runtime, so no hosted runner shows it on a device; `llmx-backend-rocm-test expert-frames 9000` shows it there.
+
+### A frame the host's expert tier gives back frees its memory (2026-12-22)
+- **Goal:** the tier gets the memory of the frames it gives back. On ROCm on Linux most of it stayed taken, so the tier saw no more room and gave back further frames.
+- **Done:** `core::HostPages::decommit` takes the access before the memory, since the driver faults a registered frame's pages in again in between ([core-host_memory](src/core-host_memory.md)).
+  Measured on DeepSeek-V4.1-Flash-1214 MXFP4 int8, four MI50s, a 20 GiB container, a prompt of 17k tokens, before the change: 164 frames given back still held 2.87 GiB, and the tier ended with 290 experts in 5.08 GiB.
+- **Tests:** file-reader's decommit under the kernel's writes, in the hosted workflow on Linux. On the base it fails in 5 runs of 5, with 7,517 to 8,951 of 51,200 pages left.
+- **Left:** the same cell with the change: ids, the tier's size, prompt and reply.
+
+### Large pages for the host tier's frames (2026-12-22)
+- **Goal:** the frames of `ExpertTier` are registered for the devices sooner, since the driver's work for a frame grows with its pages and the devices, so more experts are read in place early in a session.
+- **Done:** `core::ask_large_pages` at each commit of a frame, shared with a tensor group's host memory, and `core::large_page_bytes`, whose figure ends the `expert tier:` line; where the system gives no large pages the frames stay on small ones.
+  A registration by `hipHostRegister` takes 11.72 ms a frame of 18.8 MB for four MI50s on 4 KiB pages and 2.05 on 2 MiB pages (280 frames, measured outside llmx).
+- **Tests:** expert-tier's `frames_ask_large_pages` and file-reader's mapping text, both in the hosted workflow.
+- **Left:** the effect on DeepSeek-V4.1-Flash-1214 is not measured yet. A cell over four MI50s compares prompt, reply and peak memory with the tree without it, and the change comes out, as one commit, if it loses beyond main's own spread.
+- **Gotchas:** the request must follow each commit, as a decommit leaves a fresh mapping; a frame's last, partial 2 MiB block stays on small pages.
+
+### Expert pulls copied beside a device's work: Backend::land (2026-12-22, issue 2080, on the DeepSeek offload tree c43685850)
+- **Goal:** a missing expert's bytes go from its registered frame in host memory to its slot by the card's copy engine while the card computes, each stack as soon as it is there, in place of a kernel that reads the frame on the compute stream.
+- **Done:** `Backend::land` and `lands` for ROCm on Linux (docs/src/backends-backend.md, Copies beside the work; docs/ROCM.md, Streams), and their one caller, `ExpertRing::Landing` (docs/src/backends-expert_ring.md); `ExpertRing::run` gives each wave `land`, false where products recorded after it still read its slots.
+  A pull that cannot land reads its frame in place, counted by its reason in the exit line and under `pulls`.
+- **Tests:** gpu-core's `land_checks`, backend-rocm's `land_copies`, `streams_check` and `expert-frames`, expert-tier's `ring_lands_frames`, placement's `expert_schedule`, moe's path counts.
+  The hosted workflow runs all but backend-rocm's, which need a card.
+- **Left:** the card runs of this head and the DeepSeek-V4.1-Flash cell on four MI50s; an earlier build, 0f76e6c86, gave equal ids on Qwen3.6-35B-A3B with an expert cache. Then landing the pulls beside copies back, once both directions name signals (CopyRing).
+- **Gotchas:** a piece's `hold` is the caller's until the word has come; the call takes it only where a failed copy may still run.
+  `land` takes the ticket of the last submission on its destinations and refuses while it is not `done`, since a word a kernel stored does not free them.
+  Early calls and the ticket's call rely on one engine running its copies in order.
+  A copy that depends on an HSA signal waits for the runtime's host side, 2.8 to 4.9 ms at p90 even idle, so the engine's ring order and not a signal puts the word after its data.
+  The Radeon VII cannot run `land`: ROCm on Windows has `lands` false.
+
+### Expert pulls read in place from the host's tier (2026-12-21)
+- **Goal:** a device expert cache's pull reads an expert the host's tier holds from its frame at its host address, with no host copy into the ring, the bits unchanged, and every pull counted by the path it took.
+- **Done:** the failing tests (expert-tier's `device_reads_frames_in_place` and `ring_holds_frames_a_half`, backend-rocm's `expert_frames`), then the change: `Backend::pin_frame`, `ExpertTier::registrar(kind, make)`, the one owner of frame registration, which keeps the first in-place device's kind and `pin_frame`, refuses and counts a device of another kind (`Counts::other_kind`) and starts the thread beside the reader that makes every registration (in place of a maker each `take` carried), `pinned` and `release`, `ExpertRing::Held` and `Paths`, `kInFrame` entry words read by `llmx_expert_pull`, `RingCounts` `in_frame`, `no_frame`, `late`, `unpinned` and `no_place` on the stderr expert cache line and in the `matrix-paths` record's `pulls`, and the time the tier's thread spent making registrations, refused ones included, and giving a shrink's frames back, on the `expert tier:` line.
+  The load's view of the whole tier (`Model::home_stacks`) is a local of the load and goes before its first pass, so frame 0's registration is not blocked by it; backend-rocm's test reads a warm expert in frame 0 after such a view.
+- **Left:** backend-rocm's `expert_frames` on two MI50s, card 1 reading frames registered through card 0 at 0.8 or more of its own pinned rate; the gates for device code (CTest and the suite on an MI50, byte identity against main on DS-1214 and Qwen4-35B-A3B with the expert cache, `rocm_isa.py` on `llmx_expert_pull`, a timing round against main with the five counts, the Radeon VII check, one Windows ROCm run with `no_place == pulled`, docs and dead-code, the hosted run).
+- **Gotchas:** CUDA reads every pull through the ring (`frames_in_place` false, counted `no_place`) until a rented card has run it; a step served by the lookup alone keeps up to `2 * kHalf` frames a card held until the device's next fill or `sync`.
+  A shrink's drop of a registration runs on the tier's givers (`ExpertTier::give`): `hipHostUnregister` spins until the device's streams drain, and on the reader's thread or under the tier's mutex it deadlocked with the pull waiting on the reader's next ticket, which backend-rocm's forced shrinks showed 5 of 5 on an MI50 and expert-tier's `drop_waits_beside_the_reader` holds on the CPU.
+  The same thread makes every registration, asked for at the frame's commit and answered beside the reader, as a registration may wait on the process's registrations; the reader copies a frame's pulls until then (`late`), reads a fill in place where its registration ended during the file read, and the thread registers the load's frames when it has nothing queued; the tier reserves the thread's queue and its frame lists when it is made, so nothing on the reader or in a shrink allocates.
+  The change opens no stream and copies nothing back, so backend-rocm's `expert_frames` is a runtime witness of the stream rule for it: two highest-priority streams copy from the device into registered frames while a pull waits on the reader, at four hardware queues with more streams open than queues.
+  What it shows: on an MI50 both copies' submits and events end while the pull waits and the step's last ticket stays outstanding, so a highest-priority copy into a registered frame neither waits behind the pull nor ends it.
+  What it does not show: the four plain streams' copies also ended while the pull waited, 4 of 4, so they did not queue behind it, and the hazard of a plain stream's copy waiting behind the pull on a queue they share was not reproduced; the check holds the rule, it does not prove the hazard exists on this runtime.
+
+### A layer's close keeps its most needed experts (2026-12-22)
+- **Goal:** the DeepSeek reply after a 17k prompt under a 40 GB host is no slower than main's 3.63 tok/s, with the prompt gain kept; without this the tree gave 2.88 and with room lending 3.24, since a layer gave its borrowed slots back with its most needed experts in them.
+- **Depends on:** room lending and the count of picks on the card, which ranks the experts; they land together.
+- **Done:** `ExpertLend::need` and `ExpertTier::needs`, the close's waves (`ExpertRing::close`, `llmx_expert_keep`, `expert_keep.comp`) whose pulls copy from slot to slot, `lend_to` taking a layer's slots last while such waves are under way, and counts: `expert close:` and the pulls of the first and last 32 one-row steps under `--verbose`.
+  An expert that loses its slot goes without a copy back where it is needed no more than the least needed one the tier alone keeps, and a close after a fault moves nothing.
+  The tests: expert-tier `close_keeps_needed_experts`, `close_copies_needed_experts` and `close_beside_others`, gpu-core's refused and faulted closes, `lend_run` with `keep` on both GPU backends, arch-deepseek4 `held_lend`.
+- **Left:** the device tests, the 20 GiB cell against main at 17k + 128 and 744 + 256, the copies back a close waits for, and as a change of its own fewer slots left empty after a prompt.
+- **Gotchas:** copying 120 experts of 13 MB from slot to slot takes 4.8 ms on one MI50, but a close's wave also waits for the copies back of the experts it replaces.
+
+### Copy back and one copy in the host's expert tier, issues 2126 and 2093 (2026-12-22)
+- **Goal:** where a device reads tier frames in place, a wave copies the slot of an expert a pull takes off its card into a registered frame of lower need by DMA, before the pull overwrites it, with no host wait on the pass and the bits unchanged.
+  2093 on top: an expert has one copy across its card and host memory (docs/src/backends-expert_tier.md, One copy and Prompt passes).
+- **Depends on:** issue 2126, which this tree holds; both land with it.
+- **Done:** the failing tests: expert-tier copy back, backend-rocm `expert_copy_back` on frames 1 KiB in, and the gpu-core mirrored fake for the ticket's address.
+  The change: `Backend::ready_frames` (the load's call, which also registers the tier's frames beside the load), `queue_expert_slots` at `ExpertShape` offsets, `ticket_expert_slots` through `device_ptr()` and `wait_expert_slots`; `ExpertTier::registered`, `Counts::left/kept/lost/stranded/back_syncs/seated/met_filling` with a count for each cause a leaver got no frame, and `Held::strand`.
+  2081's backend-rocm check "the tier holds no expert that left a slot" now reads held == kept, since the tier case calls `ready_frames` as the load does.
+  2093: `ExpertTier::Rank`, `bind`, `end_pass`, a flight for every prompt pass, whose own layer no leaver takes from; a held step no longer takes the slot lookup, which skipped the wave that closes its layer.
+  An expert's need counts every row that picked it, card hits and prompt rows too: the mark and lookup kernels add to a count in the layer's state and store it in a host table the tier reads.
+  MEASURED: the mark at 4096 rows of 6 picks takes 74.0 us in place of 39.2 on one MI50, at one row 6.5 in place of 4.0. MSVC: expert-tier passes 1420 checks. MEASURED on one MI50 at 80952155c: expert-tier, gpu-core and `expert-frames 2` pass; `backend-rocm step` failed in `check_reply_need` alone, whose counts did not know copy back, corrected and not rerun.
+- **Done:** a prompt's leavers leave the frames of the layer the pass is at to its next waves. Before that a 744-token prompt of DeepSeek-V4.1-Flash-1214 MXFP4 on four MI50s with 40 GiB of host experts was served 568 pulls from host memory, against main's 1455; the count after it is still to be measured on the cards.
+- **Done:** what a prompt leaves for its reply. A prompt's row adds kPick over the root of the rows its prompt runs (`RowRun::prompt`), each prompt of a step by its own, so a long prompt does not outweigh the replies beside it; a prompt's last step at a layer (`RowRun::ends`) takes one round more and leaves its most picked experts in the slots, whose ages follow their picks.
+  CALCULATED, a replay of recorded DeepSeek-V4.1-Flash routes on 12 texts, disk reads a token over a reply's first 64 tokens after 744 prompt rows: 27.1 with the slots chosen and aged as before, 16.5 with this change, both at the root weight; over tokens 0 to 255 no text of the 12 reads more, the least gain being 6%.
+  CALCULATED, the same replay for two users, 12 pairs, disk reads a token after the second one's prompt, both replies together: 46.6 after 4096 prompt rows against 48.0 with the slots chosen as before and 53.7 with every row at full weight; 45.3 after 744 rows against 47.4 and 45.2.
+  Against the slots chosen as before no user reads over 1% more, and the prompt reads 0.5% more, its one round more; against full weight the worst pair reads 3% more after 4096 rows and 10% more after 744, where a short prompt's own reply weighs less beside a running one.
+  An earlier figure of 18% for the worst pair was a fault of the replay, which gave the second user another text's prompt.
+  CALCULATED, one user, 744 prompt rows, pulls a token over a reply's first 256 with 5260 and 5960 slots: 25.4 and 21.5 as before, 20.0 and 15.9 with this change, 7.4 and 5.0 for a choice that knows the reply; slots kept by decayed need instead of age are worse at the start and at best 6% better after token 256.
+- **Done:** a fault of the change's own Vulkan mark, found by the wave twin: it read a push constant array at each lane's own index, which Vulkan does not allow, and RADV gave a subgroup of 64 its first lane's weight, so a step of several stretches weighed up to 63 entries by their neighbour's. It reads one stretch at a time now. READ from the code objects of all targets against the tree's: only the mark, wave, look and round kernels change, none with a spill or scratch; the wave grows from 888 to 1864 instructions on gfx906 and the lookup from 189 to 259, its count of picks.
+- **Left:** backend-rocm `expert-frames 2` on two MI50s, CTest and the suite at the head that lands; from the tree's DeepSeek run, the experts still held twice (`N also on a card`) against 1602 of 2284 before, the pulls that met a frame still filling, and the leavers by cause, `with no registered frame` near 0.
+  A device that refuses part of the frames leaves those with the load's experts; the Vulkan copy back is issue 2177.
+- **Gotchas:** a positional `Frame` initialiser set `kept` where `back` was meant once the chain added `kept`, so `registered` sets `back` by name.
+  `take`'s `pass` comes before `backs`, so a call that means `backs` passes `pass` 0.
+
+### A server's replies beside a prompt held in lent slots (2026-12-22, with the held prompts)
+- **Goal:** a server's widest pass takes no device memory its plan does not count.
+- **Done:** the plan asked whether the expert slots hold a prompt's rows alone, while a server's pass has a row a decoding request and its drafts beside them. Where those rows needed a slot more than the device lends, the pass made its arena over every row. `lends_rows` now asks for both, and `Model::ensure` refuses a pass past what the slots hold in place of growing the arena.
+- MEASURED on the small DeepSeek file on the CPU (`held_beside`): 136 held rows and one reply took an arena of 233792 bytes where the plan counted 43072; with the change the device lends for up to 132 rows there, and every pass keeps the counted arena.
+- **Left:** no run on a real model has shown the fault, which needs held rows that fill the lent slots to the last one.
+- **Gotchas:** main without lent slots counts these rows and does not have the fault.
+
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 
 - **Goal:** the 1214 file's correctness gate as decided on 2026-12-15: Part A, the layered check with float64 per-op bounds, and Part B, llmx against the reference's own one-ulp noise with limits frozen before llmx is scored (docs/DEEPSEEK4.md section 5 item 3, docs/PRECISION.md, Released files whose reference parts from itself).
@@ -157,6 +370,122 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - **Qwen4 QSA MTP (`draft_first = 1`) on Vulkan:** Qwen4's QSA MTP drafter now routes through `sparse_attention_vec_d256_kv16_first` on Vulkan (matching CPU `view.first` masking), while the trunk stays on unchanged `sparse_attention_vec_d256_kv16`. Measured on 2 MI50s under Vulkan (`Qwen4-35B-A3B-Q8_0` + `Qwen4-35B-A3B-MTP-Q8_0.gguf`, `--tensor-width 2 --dtype int8 --draft-max 2`, warm, default clocks): greedy `-n 256 --temp 0 --ignore-eos` on a clean 2-MI50 pair matches 256 of 256 token IDs identically across `M` (`drafts kept: 82/109 60/109` in both rounds) and `H` (`81/107 60/107`, `80/108 59/108`; `drafts kept` varies from run to run with the time-priced `DraftPolicy` in both arms, and in the 3-round runs `C` and `H` swap those counts, while greedy IDs are equal). In 3 rotated rounds (`M C H | H C M | C H M` against `main` and a `vulkan_attention.hpp` layout-perturbed control `C`, host loadavg 30 to 50 recorded in every arm), end-to-end `generate` runs showed no difference outside the host-load noise band (`M 64.96-84.93`, `C 64.27-89.90`, `H 73.18-91.67 tok/s`), while profiled MTP `draft chain 1` total device time is `M 0.9515` / `C 0.9456 (-0.62%)` / `H 0.9491 ms (-0.25%)` on `vulkan:0` (`sparse_attention` `0.09936 -> 0.10112 ms`, `+1.76 us`) and `M 0.8133` / `C 0.8093 (-0.49%)` / `H 0.8120 ms (-0.16%)` on `vulkan:1` (`0.09392 -> 0.09680 ms`, `+2.88 us`); `draft chain 2` total is `M 1.7642` / `C 1.7544 (-0.55%)` / `H 1.7562 ms (-0.45%)` on `vulkan:0` and `M 1.6061` / `C 1.6038 (-0.14%)` / `H 1.5968 ms (-0.58%)` on `vulkan:1` (all inside `C`'s band).
 - **Left:** the change is gated and lands by fast-forward with land-20261220-m5v, whose record in [STATUS-2026-12](STATUS-2026-12.md) gives the Radeon VII `--isa` comparison and the timing round with its 16k-context Qwen4 MTP cell. Left: the CUDA runtime check on an NVIDIA card, and the real Mistral 5 Nano and Flash files on Vulkan held to their references and timed; the Nano MXFP4 file over four MI50s under Vulkan gives ROCm main's 64 greedy tokens after a 1983-token prompt, at 4.3 tok/s decode against ROCm's 31.7 (the record).
 - **Gotchas:** Vulkan MI50 RADV tests (`llmx-backend-vulkan-test`, `--isa`, `tests/run_tests.py --only nemochonk --device vulkan:0 --require-tools`, and 2-MI50 Qwen4 QSA MTP) must be run by hand because no hosted runner has a Vulkan GPU; `attention_vec.comp` `LLMX_SPARSE_FIRST` uses `fallback = first_pos < visible ? first_pos : visible - 1u` so empty selection slots always load a held block even when `first_pos >= visible`.
+
+### A held pass keeps the head's streams for its logits rows (2026-12-20)
+
+- **Goal:** a held row on DeepSeek-V4.1-Flash takes less of a card, so a 17k prompt on four MI50s with RAM and disk is one pass (design: one held pass a prompt, each layer's experts read once). Layer: model (the arena in `Model::ensure`, the pricing in `held_bytes`), owner: the held pass.
+- **Done:** `ModelPlan::head_slots` names the slots the head alone writes, DeepSeek-V4.1's gathered streams and their pre; a held context sizes them to the logits rows and `held_bytes` charges them at `PlacementRequest::logit_rows`. By the plan's widths a held row past the ubatch goes from about 278 KB to 196 KB there (4 x 5120 + 4 floats less), computed and not measured on a card.
+  `Model::prefill` now names the step rows when it sizes its chunk, so the first held prompt no longer grows the arena made at the load with the step slots at every held row.
+  `held_steps` (`llmx-arch-deepseek4-test --gguf`) fails on the base, a 1024-row held pass's arena 4602496 bytes against 3538576, and passes here with both cases, 8271 checks on the CPU build on Windows; `llmx-placement-test` passes its 1381; `docs` and `dead-code` pass.
+- **Left:** the handoff rows, 86 KB of the row, are the next block's (perf/held-handoff-host). Then the feed-forward steps ordered per expert, the server joining queued prompts and the stream ahead. The ROCm build, the four-MI50 p16k cell (pulls, GB read, prefill, decode, ids against main), byte identity and the device suite have not run.
+- **Gotchas:** a drafter's plan clears `head_slots`, since DSpark and DFly2 stage a pass's rows in the head's slot. A pass that wants more logits rows than its held context was sized for grows the arena, as any larger pass does.
+
+### A held row's handoff and index rows leave a card whose host-visible buffers are host memory (2026-12-20, PR 1961)
+
+- **Goal:** the second part of the held row's cost on DeepSeek-V4.1-Flash over MI50s: ROCm's handoff buffers are pinned host memory, yet `held_bytes` charged their rows to the card. Layers: backends (the fact, `Backend::visible_on_host`) and model (`held_bytes` and `held_host` in `place.hpp`, their one owner; the tier's room in `Model::make_tier`). No second path: the fit reads one more fact of the device.
+- **Done:** `Backend::visible_on_host()` is true on the GPU core (ROCm and CUDA, pinned host memory) and false elsewhere, Vulkan's host-visible buffers being device memory; `budgets_for` carries it as `DeviceBudget::visible_on_host`. On such a device `held_bytes` leaves the handoff and index rows out, and `held_host` gives what they take of the host beyond the ubatch's: each device's index rows and a sending device's handoff buffers, as `Model::ensure` makes them. `cached_slots` keeps the held rows inside what the split leaves the host, `Placement::held_host` is named in the plan's `held rows` line, and the host's tier reads its room less that until a context holds the held rows, so its load does not fill memory the buffers take next.
+  By the plan's widths a held row on an MI50 goes from about 196 KB to about 110 KB (4 x 5120 + carried floats of handoff and the index rows less), computed and not measured on a card.
+  `placement`'s `held_rows_leave_host_buffers` fails on the base (30102 rows held with and without the fact) and passes here, 34402 against 30102 on its fixture; `llmx-placement-test` passes its 1382 checks and `llmx-arch-deepseek4-test --gguf` its 8271 on the CPU build on Windows.
+- **Left:** the handoff buffers stay at the held rows, about 1.47 GB each at 17k rows, of pinned host memory (9 to 12 GB over four cards by the counts, not measured). H2 takes them back to the ubatch's: a held pass crosses a ubatch at a time through the fitted buffer under the Handoff's device-side order, after a check that one Handoff takes repeated cycles in one submission on ROCm and Vulkan. The ROCm build, the four-MI50 p16k cell (held rows, pulls, GB read, prefill, decode, ids against main), byte identity, the device suite and the Radeon VII check have not run.
+- **Gotchas:** the index rows are host memory on every backend (`Scratch::indices`), and stay charged to a device without the fact as before, which only overstates its held row by `index_width` words.
+
+### Replies run beside a held prompt of several slices (2026-12-22)
+
+- **Goal:** a reply or a short prompt beside a long prompt read in several held slices waits for steps, never for a slice's whole stage.
+- **Done:** a slice forms only once the slice before it has left the first stage's scratch set (`Model::first_stage_kept`), and `take_chunks` starts a round as it gives the set back (`ExecContext::freed`); `joiner_beside_held` of `llmx-arch-deepseek4-test --gguf` holds both over devices of unequal speed.
+  Measured on the fakes, second device four times slower: at most 12 (2 devices) and 6 (4 devices) of its steps between two passes of a reply before, 2 and 2 after; the first device's last slice begins with 12 and 8 of the slow device's steps left before, 21 and 10 after.
+- **Left:** the serve run on four MI50s before and after, and the landing checks.
+- **Gotchas:** devices of equal speed do not show the fault, as a slice there hardly waits for the set.
+
+### A short prompt joins a held prompt (2026-12-21, PR 2063)
+
+- **Goal:** a short prompt sent while a long held prompt is read gets its first token without waiting for that prompt's end. Layers: the model keeps the scratch and the turns, the scheduler forms and posts the pass.
+- **Done:** `Placement::join_rows` keeps a joiner's rows in the replies' scratch set (`cached_slots`, `join_bytes`); `Scheduler::joins` and `Recorder::takes_urgent` decide which prompt goes between a held pass's steps; a held pass is paced at every stage and its first stage has a thread (docs/SERVER.md, The round).
+  A device's scratch turns moved from `Device::recording` to `Device::turns`, since a held step keeps the recording lock while it waits for its experts; replies beside a held prompt gain from it too.
+  A prompt too long to join is never the plan's quick prompt while a pass is held, which no pass then carried.
+  `joiner_beside_held` (`llmx-arch-deepseek4-test --gguf`), with joiners sent at each of two stages and at the last two of four, fails on the base, where a joiner's pass never forms beside the held one, and passes here on the Windows CPU build with 9163 checks, `llmx-server-passes-test` with 122905542; a 4-token joiner's queue and first token took 663 ms there before the first stage had a thread and 16 ms after.
+  A joiner's stage is recorded by the held stage's own thread between two of its groups, on the device's one stream, so the backend's per-device scratch is never shared by two passes at once.
+  The docs and dead-code components pass on the ROCm build.
+  On 2026-12-22 the chain under it was restacked onto part one 57286f785 (PR 1965), with the tier's hold lifecycle moved into 1973's change; the figures above were taken before the restack.
+- **Left:** at the restacked head, the ROCm build's deepseek4 and server components and CTest on two MI50s, the join width's sweep (`kJoinRows` 128, 512 and 2048) and the DeepSeek-V4.1-Flash serve cell on four MI50s at 40G.
+- **Gotchas:** a prompt's own pass behind a held one takes a pass slot until the held one leaves its stage, so with fewer slots than stages plus one a joiner waits for a slot.
+
+### A paced held pass yields after each feed-forward step (2026-12-21, PR 2023)
+
+- **Goal:** a reply that joins a held prompt waits for one feed-forward step of the layer the prompt is at, not for all of them.
+- **Done:** `Model::single_record` (model layer, the pass recorder, its one owner) returns from a paced call after each feed-forward step but a layer's last and resumes the layer at `Pass::step` with its mixer recorded once; `begin` clears it. No second path: an unpaced pass records as before.
+  `held_late_join` (`llmx-arch-deepseek4-test --gguf`) fails on the base with 4 steps in one of 8 calls and passes here, 32 calls of at most one step, 8292 checks on the Windows CPU build.
+- **Left:** the ROCm build, the suite's `deepseek4` and `server` components on MI50s, byte identity of a held prompt's ids against the base, and a four-card cell with a reply joining a 17k held prompt. None run yet.
+- **Gotchas:** with a tier that holds a layer's experts for a held pass, a reply's wave now runs between two steps of that layer, so the hold must be the pass's own and not end at the next wave that is not held.
+
+### A held pass is charged its lookup staging (2026-12-21, PR 1973)
+
+- **Goal:** a held pass on a model with lookup tables (DeepSeek-V4.1-Flash's Engram tables) fits what it allocates: `Model::ensure` makes each device's lookup staging over every held row, and the fit priced it at the fitted rows only. Layer: model, in the fit's owners (`split_layers` in `layer_split.hpp`, `cached_slots` and `held_host` in `place.hpp`); no second path.
+- **Done:** `split_layers` records what it prices: `LayerSplit::Stage::lookup_rows`, each of the stage's lookup layers' staging on the device a row, and `LayerSplit::lookups`, the layers whose rows and ids a pass in flight keeps on the host. `cached_slots` adds `held_lookups` to `held_bytes`, each buffer's growth past the ubatch as the device allocates it, and `held_host` the growth of `lookup_pass_bytes` for the passes in flight.
+  One owner prices a pass's scratch, `WeightRows::Scratch::host_bytes` beside the constructor: whole pages of rows and 45 bytes of arrays a row, where the fit and the held charge both counted 24, so the fitted rows' host count rises by 21 bytes a lookup row a pass. `Stage::operator==` and `LayerSplit::operator==` compare the new fields.
+  `held_lookups_priced_as_allocated` fails on the base, 6312 bytes against 8486 at 1024-byte rows, and passes here.
+  `held_rows_price_lookups` (`llmx-placement-test`) fails on the base, 0 bytes against 819200, and passes here; 1383 checks on the CPU build on Windows.
+- **Left:** `llmx-placement-test` and `llmx-arch-deepseek4-test` on two MI50s, the `docs` and `dead-code` components, and the DS-1214 held rows line before and after (the held rows drop by the lookup share; not measured). The charge takes every pass in flight at the held rows, as the split counts them, though one pass holds rows at a time: an upper bound.
+- **Gotchas:** staging a ubatch of lookup rows at a time would take the cost away instead of charging it; not built.
+
+### A held pass crosses a stage boundary a ubatch at a time (2026-12-21, PR 1964)
+
+- **Goal:** H2 of the held row on DeepSeek-V4.1-Flash over MI50s: the handoff buffers back at the ubatch's rows, about 1.47 GB each of pinned host memory less at 17k rows by the counts. Layer: model, in the crossing's one owner (`send`, `receive` and `ensure` in `passes.hpp`, `held_host` in `place.hpp`); the server's `advance` asks one question of the model. No second path for the buffers: a pass of no more rows than a buffer holds sends as before.
+- **Done:** where passes hold rows on a pipelined split whose devices run one stage each and whose every crossing a Handoff orders (`Model::chunked`), `ensure` makes the handoff buffers a ubatch of rows, a held pass leaves its rows in its scratch set at the end of a stage (`Pass::stays`), and the next stage's `take_chunks` crosses them a buffer at a time, each chunk a `send` and a `receive` the Handoff orders on the devices. That stage's thread takes the sender's recording lock, then its own, never both; the pass keeps the sender's scratch set (`keep_turn`) until the last chunk's send is recorded, and the scheduler leaves a stage whose set another pass keeps for a later round (`Model::stage_held`). `held_host` leaves a sending device's handoff buffers out by the same rule read from the split (`crosses_in_chunks`). Vulkan has no Handoff and keeps whole-row buffers, as does a split with a CPU, stage rounds or a crossing inside a stage.
+  The held pass meets the host tier's held layers, whose lifecycle enters with this change as its first caller; it sat in 1965's WIP 9a7076bbb before the chain was restacked onto part one 57286f785 (docs/src/backends-expert_tier.md, Held layers).
+  `begin` numbers the pass (`Pass::held_by`), its slotted steps name the number and stand open and then last (`MoeStep::pass`, `MoeStep::held`), the ring's reader closes a layer after its last step's last wave (`ExpertTier::close`), and `roll_back` calls `ExpertTier::end_holds`, which throws nothing: it marks the pass's flight, the count of its waves in a ring, ended, so its late waves hold nothing, and the flight goes with the pass's own last wave (`wave_queued`, `wave_filled`).
+  `held_steps` holds the marks; `expert-tier` holds the tier, with the old held tests ported onto part one's fixture and two more: `rolled_back_pass_leaves_other_hold`, two passes at a layer where one rolls back before its last step and the other keeps its hold until its own last wave, and `ended_pass_by_its_own_waves`, one pass ended with two waves queued beside another that keeps its hold, still ended after its first wave fills and forgotten after its second; the `expert held:` line counts the late waves, and the tests end with no flight left (`counts().flights`).
+  `arch-deepseek4`'s `held_crossing` fails on the base (54 takes of at most 262144 bytes against a ubatch's 22272) and `placement`'s `held_rows_leave_host_buffers` too (2201600 bytes of host memory with and without the handoffs); both pass here on the CPU build on Windows, `llmx-arch-deepseek4-test --gguf` its 8278 checks and `llmx-placement-test` its 1382. `backend-rocm handoffs` with 8 chunks through one buffer and no submission between them passed on two MI50s (renderD132 and renderD133) at fa53a8a6e, the probe this change's test commit carries.
+  A prompt longer than the held rows on such a split hung in `Model::prefill`: `run_chunks` recorded the second slice's first stage while the first slice kept that device's scratch set, and the stage waited on it with the first slice's next stage still to come.
+  `run_chunks` now reads `Model::stage_held` at dispatch, after the round's earlier stages, and leaves such a stage for a later round as the scheduler does.
+  `arch-deepseek4`'s `held_two_slices` (a 512-row prompt and one half a ubatch past the held rows, two held slices each at 416 held rows) fails on the base, its watchdog ending the 512-row prefill after 300 s, and passes here, with 240 ordered takes for the 512 rows and one device's bits; suite `deepseek4` passes on the CPU build on Windows.
+- **Left:** not built or run on a device. The ROCm build, the suite's `deepseek4` and `server` components on MI50s, and the four-MI50 p16k cells against main (held rows, pulls, GB read, prefill, decode, ids) are queued or owed; CTest, the suites, `server-passes-cpu` with a pass in flight behind a held pass, TSan and the timing round against main wait for the head that lands.
+- **Gotchas:** the sender's queue waits at each chunk for the reader's take of the one before, so a device behind a held pass's crossing starts its next work only as the next device drains it; one held pass alone loses nothing, since its stages run one after another, and the cost with a second pass or a decoding request in flight is not measured. The fit reads the rule from every used device of the list and the model from the crossings it has, a subset, so the model never keeps more than the fit counted.
+
+### Held passes run the feed-forward in steps (2026-12-20, PR 1942)
+
+- **Goal:** a 17k prompt on DeepSeek-V4.1-Flash over four MI50s with RAM and disk runs as one held pass, so each layer's experts are read from disk once for the prompt, about 183 GB against 798 GB.
+- **Design:** the arena's rows past the ubatch were 510 KB a row there, 344 KB of it the experts' gate, up and act rows, and the scratch another 338 KB, both bound by a feed-forward call's rows and not by the pass's.
+  `ModelPlan::step_slots` names the slots one call writes and reads, `Placement::step_rows` the rows a feed-forward step takes, and a held pass past them runs each layer's feed-forward in steps (`Pass::steps`), the layer loop outside the steps.
+  `cached_slots` fits the held rows first at steps of a ubatch, then the step rows in what the share has left; layer: model (place, passes), owner: the held pass of PR 1649.
+- **Done:** the change and the amended `held_rows_take_priced_scratch`.
+  `prompt_moe_step_per_layer` runs the Qwen3-MoE fixture's 20-row prompt on devices that price a routed row's scratch, one device and a layer split: one held pass, each layer in two or more slotted steps of whole ubatches, logits equal to every expert resident.
+  `llmx-arch-deepseek4-test --gguf` (`held_steps`) reads 256 rows over slots for half the experts as one held pass in one step a layer and in 4 steps of 64 rows, the prompt's logits and 8 decode steps with the bits of a slot for every expert, which covers the step slots.
+  Both fail on the base and pass here on the CPU build on Windows (placement 1381 checks, arch-deepseek4 8267).
+- **Left:** the ROCm build and the four-MI50 cells s1, m4, s2 against main (bytes read, prefill and decode a request, md5 equal, other-disk share); the 4k and 8k prompts, whose steps drop from 4096 rows to 2048 where the held rows take the share; Qwen3-MoE byte identity on a device against the base; the docs and dead-code components; the squash into the failing test and the change.
+- **Gotchas:** a held pass past the step rows with an entry whose streamed layers run on the device is refused (`Model::begin`), since `ffn_split` is not cut into steps; no configuration reaches it, as `--expert-cache` refuses `--moe-stream-from` and only a partial expert cache holds rows.
+  The fit takes held rows before step rows, which is unmeasured where every expert is in host memory and a larger step saved pulls (PR 1649's cells).
+
+### Held prompt rows under a server's automatic KV budget (2026-12-20, PR 1873)
+
+- **Goal:** `serve` without `--kv-tokens` holds a long prompt's rows under a partial expert cache, as `generate` and a server with `--kv-tokens` do, through the same owner (`cached_slots`, `Model::prefill_batch`) (issue 1764).
+- **Done:** layer `model`, owner `model/place.hpp`.
+  `cached_slots` no longer leaves out an automatic budget, so its held rows take the eighth (`kHeldShare`) of the room the slots have beyond one a layer, as under a budget given by number; `passes_hold` is the one statement of which passes may hold.
+  Over PR 1873 the pool is sized by need and the slots take the rest up to the cap, so no slots are kept for a profile's hot experts; `fitted_kv` bisects up to `slots_beside_held` of the cap, one more for every seven, so where the slots reach the cap the eighth the held rows take comes from the pool and not from the slots `--expert-cache` names.
+  The failing test is `kv_auto_pool_by_need` (0 held rows on the base); with the change `llmx-placement-test` passes its 1381 checks on the CPU build on Windows, and without `slots_beside_held` its capped case keeps 12 of the 16 slots named.
+- **Left:** the measurement on four MI50s with a 40 GiB host tier and disk (DeepSeek-V4.1-Flash-1214 MXFP4, six real requests, main against the change with and without `--kv-tokens`: prompt bytes read, prefill and decode tok/s, greedy ids), queued as cells `af`, `am`, `m2` and `h1`; then CTest, the suite on a device and the hosted run at the head that lands, after PR 1649.
+- **Gotchas:** the held rows stay bound by the eighth of the room, about 4096 rows on an MI50 of this model, so a 17k prompt still runs in slices; holding it whole needs the arena lent by the slots (PR 1938) and a feed-forward step whose scratch does not grow with the rows.
+
+### Pooled card slots for a held pass (2026-12-21)
+
+**Goal.** A layer a held pass is working on borrows its card's other cached layers' expert slots while it is open and gives as many back at its close, so a long prompt stops swapping experts through one layer's few slots. Depends on the block above.
+
+**Done.**
+- (a) `ExpertSlots::view`, the slots a layer may use now, beside `slots`, its pool's; `ExpertRing::plan` plans over `usable()`, and every view is its pool today, so nothing changes. CTest `expert-tier` (`plan_takes_view`).
+- (b) pools, no lend: a device's partial layers of one expert count and stride share one slot buffer a stack and one state buffer, their states in layer order, then the pool's one owner word a slot (tag << 16 | expert + 1) and one age a slot; the map holds pool slots, and `llmx_expert_wave` and `expert_wave.comp` scan the layer's list of pool slots (ascending, the identity list from `base` until a lend). The state's owner and age sections per layer are gone; mark, pull, round and look keep their text with the new offsets. `backend-rocm` `expert_look_bits` runs the step as the second layer of a pool of two.
+
+- (b2) the wave keeps each lane's keys: a view of at most 64 * `kWaveHeld` slots is scanned once a wave, as a take changes only its own slot's key, in `llmx_expert_wave` and `expert_wave.comp` alike. (b)'s list load alone cost 7 to 8% a wave on one MI50; with the keys held, 2-miss steps, 64-want waves of ring 8 and of ring 64 take 19.2, 27.2 and 142.9 us at p50 against e4ed21b50's module's 20.2, 35.7 and 221.8 us, the same slots, maps, ages and counts in every cell (source microbenchmark beside both modules, 133 slots).
+
+- (b3) Vulkan's `moe_group.comp` builds its histogram 1024 experts at a time, so a cached layer routed over more than 1024 pool slots is grouped whole (it was cut at 1024, and Qwen4-35B-A3B's ids differed at 27 and 32 slots a layer); a call of 1024 experts or fewer takes one block with the same sums, and `routed_call` refuses more than 65535. `backend-vulkan` `check_routed_past_group_block` fails without it. The wave count is a separate follow-up.
+- (b4) No choice of a routed kernel reads the pool's size: `Backend::Routing` names each entry's own expert, their count and the most a round holds, and `llmx_moe_group` and `moe_group.comp` group by expert and write the slot, so (b3)'s blocks of 1024 are gone. On ROCm a card's pool of more than 1024 slots had sent every prompt from the routed tile to the one-column decode kernel, which changed DeepSeek-V4.1-Flash-1214's text and slowed its prompt. `check_pool_steps` and `check_group_views` hold it on both backends, and reply rows over more than 1024 experts run ungrouped and are counted as `expert_group`.
+- (b) gates on one MI50 under Vulkan, main 14b008f5e (m14), base e4ed21b50 (bv1), head 0c7d50991: greedy ids equal in every cell (Qwen3.6-35B-A3B Q4_K_M on the device and with `--cpu-moe --expert-cache 3gb`, Qwen4-35B-A3B Q8_0 at int8 with `--cpu-moe` at 27, 28 and 32 slots a layer, the last over 1280 pool slots, against the base and main at 4gb). `moe_group` compiled: VGPRs 16 to 12, no spill or scratch, LDS and occupancy unchanged, 29 more instructions for the block loop. Timing, 3 rotated rounds on Qwen3.6-35B-A3B Q4_K_M, medians head / base / main: pp512 1329.9 / 1329.9 / 1329.5 tok/s, tg128 126.8 / 128.4 / 125.9, pp16384 980.8 / 980.9 / 980.8, tg32 at 16384 106.9 / 107.2 / 108.0, and with the 3gb expert cache prompt 263.4 / 267.2 / 276.0 and decode 9.9 / 10.1 / 10.5 (host load 28 to 41 throughout, round 3's cached decode slowed in every arm). The cached prompt's -1.4% against the base did not repeat: in 5 more rotated rounds with a layout control (the base with one unused function in `expert_ring.hpp`), medians head / base / control / main are 269.1 / 269.5 / 265.5 / 276.2 tok/s prompt and 16.5 / 16.4 / 16.6 / 20.6 decode, ids equal in all 20 runs; the cached cell's 2% prompt and 20% decode deficit against main is the base's, not this step's. The full `backend-vulkan` run passes on the MI50 with its 194 entries routed over 1280 experts, and on the Radeon VII under Windows CTest passes 134 of 134 with the focused `backend-vulkan` and `expert-tier` runs and the landing gate's ids on Qwen3-0.6B Q8_0 and Qwen3-30B-A3B Q4_K_M with `--cpu-moe --expert-cache 4gb` equal to main's.
+- (b) restacked on 9a7076bbb, one MI50 under Vulkan: the full `backend-vulkan` run passes, and greedy ids equal the new base's on Qwen3.6-35B-A3B Q4_K_M on the device and at a 3gb cache, and on Qwen4-35B-A3B Q8_0 at int8 with pools of 1000, 1080 and 1120 slots. Medians base / head over 4 rotated rounds on Qwen3.6-35B-A3B Q4_K_M: pp512 1321.6 / 1322.1 tok/s, tg128 128.5 / 129.5, cached 3gb prompt 269.3 / 272.4 and decode 17.8 / 17.5 (-1.4%). Open: a matched Qwen4-35B-A3B Q8_0 round with experts read from the disk; the ids runs there were not interleaved and had other slot counts, so their times compare nothing.
+
+**Left.**
+- (c) the tier's pool, lend by need, the hold rule and return by count, with a host reference wave in `tests/expert_tier.cpp`, failing test first; (d) the wave kernels with view scan, rank word and lender patch, held to that twin, with the compiled-code check of mark, pull, round, look and the products; (e) the cell against main.
+- The one-MI50 `llmx_expert_wave` microbenchmark: 133 slots, range views 133 and 384 of 1327, a set view over 1327 and the lender patch on a 64-slot take.
+
+**Gotchas.** The host learns a wave's slots only at `ExpertTier::take`, after the device ran it, so a lender's map entry for a taken slot is cleared on the device, by the slot's owner word, in the wave that takes it.
 
 ### Mistral 5 Nano on ROCm and CUDA (2026-12-19, branch feat/mistral5-rocm on main 40879be86)
 
@@ -341,6 +670,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The routed experts are MXFP4, whose default execution dtype is not f32, so the exact comparisons pass `--dtype f32`; at the default the flash fixture's one-token logits are 4.5e-5 from the reference's.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
+
+### A failed expert wave ends its request (2026-12-22, PR 2178)
+
+- **Goal:** a wave of the expert cache that fails ends its request with an error; on ROCm and CUDA it left the pull's stream waiting for a ticket for ever, which hung the process.
+- **Done:** the ring's reader gives a wave that never ran a failed ticket, and a failed ticket is marked by bit 62 (`Backend::kLandFailed`), since CUDA documents its stream wait as a signed comparison, which the top bit used before never passes.
+  A failed wave faults the ring itself, and a faulted ring takes no wave until the cache starts over. `gpu-core` holds all of it over the fake Api, whose word wait now compares as CUDA documents.
+  Measured on one MI50 under ROCm 7.2.1, a stream wait passes a word with bit 63 or bit 62 set, so the top bit held up CUDA alone, by its documentation.
+- **Left:** the applicable landing gates. No machine here has an NVIDIA card, so nothing runs this on CUDA: `gpu-core` covers the comparison, the ticket and the reader, which the backends share, and the pull kernel is the ROCm one's source, which the `moe` component runs on an MI50.
+- **Gotchas:** a half tagged with a later wave is normal, since a wave that took nothing writes its own ticket, and must not get one.
 
 ### Kernel plan: follow-ups
 

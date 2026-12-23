@@ -218,8 +218,8 @@ struct Moe {
                                                   kn.find("_routed_thin") != std::string::npos || kn.find("_routed_mid") != std::string::npos;
                                 if (twin && !tile) lane_form = lane_form && (kn.find("_quarter_") != std::string::npos) == quarter_form(type, nin, dt == Dtype::int8);
                                 routed_ran = routed_ran || (tiled ? tile : twins && dt != Dtype::f32 ? twin && !tile && group_build == grouped : exact);
-                                routed_only = routed_only && (tiled ? tile || kn.rfind("llmx_twin", 0) == 0 || kn == "llmx_moe_group"
-                                                                    : exact || (twin && !tile && group_build == grouped) || kn.rfind("llmx_twin", 0) == 0 || (grouped && kn == "llmx_moe_group"));
+                                routed_only = routed_only && (tiled ? tile || kn.rfind("llmx_twin", 0) == 0 || kn == "llmx_moe_places" || kn == "llmx_moe_group"
+                                                                    : exact || (twin && !tile && group_build == grouped) || kn.rfind("llmx_twin", 0) == 0 || (grouped && (kn == "llmx_moe_places" || kn == "llmx_moe_group")));
                             }
                             require(routed_ran && routed_only, at + " runs its routed build alone, ran " + ran);
                             require(lane_form, at + " takes its row's lane form, ran " + ran);
@@ -390,7 +390,7 @@ struct Moe {
         const std::vector<std::pair<uint32_t, size_t>> kinds = {{quant::GGML_TYPE_Q8_0, 2560}, {quant::GGML_TYPE_Q8_0, 2080}, {quant::GGML_TYPE_Q4_K, 2560}, {quant::GGML_TYPE_Q5_K, 2560},
                                                                 {quant::GGML_TYPE_Q6_K, 2560}, {quant::GGML_TYPE_Q4_0, 2560}, {quant::GGML_TYPE_Q4_1, 2560}, {quant::GGML_TYPE_Q5_0, 2560}, {quant::GGML_TYPE_Q5_1, 2560}, {quant::GGML_TYPE_IQ4_NL, 2560}, {quant::GGML_TYPE_MXFP4, 2560},
                                                                 {quant::GGML_TYPE_Q4_0, 2080}, {quant::GGML_TYPE_IQ4_XS, 2560}, {quant::GGML_TYPE_IQ2_XXS, 2560}, {quant::GGML_TYPE_IQ2_XS, 2560}, {quant::GGML_TYPE_IQ2_S, 2560},
-                                                                {quant::GGML_TYPE_IQ3_XXS, 2560}, {quant::GGML_TYPE_IQ3_S, 2560}, {quant::GGML_TYPE_IQ1_S, 2560}, {quant::GGML_TYPE_IQ1_M, 2560}, {quant::GGML_TYPE_Q1_0, 2560}, {quant::GGML_TYPE_Q2_0, 2560}};
+                                                                {quant::GGML_TYPE_IQ3_XXS, 2560}, {quant::GGML_TYPE_IQ3_S, 2560}, {quant::GGML_TYPE_IQ1_S, 2560}, {quant::GGML_TYPE_IQ1_M, 2560}, {quant::GGML_TYPE_Q1_0, 2560}, {quant::GGML_TYPE_Q2_0, 2560}, {quant::GGML_TYPE_MXFP4, 2304}, {quant::GGML_TYPE_MXFP4, 5120}};
         for (const auto& [type, nin] : kinds) {
             const std::string name = quant::storage_type(type)->name;
             std::string tname = name;
@@ -468,6 +468,9 @@ struct Moe {
                     // The mixed call's 3 generated rows ahead of a padded tile region give an odd total at an odd block count, 195 + 260*65 = 17095 at Q4_0 2080, whose block-int16 sums plane is only 4-aligned.
                     const auto half = call(half_rows, half_rows, 0, ran), mixed = call(0, rows, 3, ran);
                     bool same_bits = true, unwritten = true, decode_alone = true, within_bound = true;
+                    // MXFP4's two orders of sums, the tile's and the one-column row's, each against the double sum of the same decoded weights and twin values.
+                    double tile_off = 0.0, row_off = 0.0;
+                    std::vector<double> twin(nin);
                     auto one = g.alloc(256 * 4);
                     for (int p = 0; p < 2; ++p)
                         for (size_t e = 0; e < rows * k; ++e) {
@@ -484,6 +487,21 @@ struct Moe {
                             g.matmul({type, {wb[p].get(), idv[e] * quant::row_bytes(type, nin, ff[p]) / 4}}, {xb.get(), e / k * nin}, {one.get(), 0}, nin, ff[p], 1, {}, dt);
                             const std::vector<float> o = read(g, *one, ff[p]);
                             if (e < 3 * k) decode_alone = decode_alone && !std::memcmp(mixed[p].data() + e * ff[p], o.data(), ff[p] * 4);
+                            if (type == quant::GGML_TYPE_MXFP4) {
+                                for (size_t b = 0; b < nblk; ++b) {
+                                    float d;
+                                    int16_t q[32];
+                                    twin_checks::twin_rule(x.data() + e / k * nin + b * 32, d, q, dt == Dtype::int8 ? 127.0f : 32767.0f);
+                                    for (size_t i = 0; i < 32; ++i) twin[b * 32 + i] = double(d) * q[i];
+                                }
+                                for (size_t j = 0; j < ff[p]; ++j) {
+                                    const float* wr = wd[p].data() + (idv[e] * ff[p] + j) * nin;
+                                    double sum = 0.0, mag = 0.0;
+                                    for (size_t i = 0; i < nin; ++i) sum += wr[i] * twin[i], mag += std::fabs(wr[i] * twin[i]);
+                                    const double unit = double(FLT_EPSILON) * mag + 1e-30;
+                                    tile_off = std::max(tile_off, std::fabs(got[j] - sum) / unit), row_off = std::max(row_off, std::fabs(o[j] - sum) / unit);
+                                }
+                            }
                             for (size_t j = 0; j < ff[p]; ++j) {
                                 double mag = 0.0;
                                 const float* wr = wd[p].data() + (idv[e] * ff[p] + j) * nin;
@@ -496,6 +514,10 @@ struct Moe {
                     require(same_bits, at + ": each prompt entry has the same bits at extents " + std::to_string(rows) + ", " + std::to_string(half_rows) + " and " + std::to_string(from + 1) + " and beside generated rows");
                     require(decode_alone, at + ": generated rows beside a prompt give their one-column bits");
                     require(unwritten, at + ": an entry without an expert is not written");
+                    if (type == quant::GGML_TYPE_MXFP4) {
+                        std::printf("moe: %s: largest distance from the double sum over the twin, in F32 epsilons of the sum of |w*x|: tile %.3f, one-column row %.3f, bound %zu\n", at.c_str(), tile_off, row_off, nblk + 8);
+                        require(tile_off <= double(nblk + 8) && row_off <= double(nblk + 8), at + ": the tile and the one-column row are each within (blocks + 8) F32 epsilons of the double sum over the twin");
+                    }
                     require(within_bound, at + ": each sampled tile entry is within (blocks + 8) F32 epsilons of the sum of |w*x| of its one-column product");
                 }
                 // The down, the gate's matrix over a row an entry.
@@ -569,7 +591,7 @@ struct Moe {
             for (size_t nin : {size_t(2560), size_t(768)}) kinds.push_back({type, nin});
         for (uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4})
             for (size_t nin : {size_t(2560), size_t(640), size_t(800)}) kinds.push_back({type, nin});
-        kinds.push_back({quant::GGML_TYPE_MXFP4, 2080});
+        for (size_t nin : {size_t(2080), size_t(2304), size_t(5120)}) kinds.push_back({quant::GGML_TYPE_MXFP4, nin});
         for (const auto& [type, nin] : kinds) {
             const std::string name = quant::storage_type(type)->name;
             const std::vector<uint8_t> w = type == quant::GGML_TYPE_Q8_0 ? q8_matrix(nin, n_expert * ff, uint32_t(nin + 3)) : typed_matrix(type, nin, n_expert * ff, uint32_t(type * 19 + nin));

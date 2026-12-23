@@ -1251,8 +1251,8 @@ inline void Model::save(ExecContext& ctx, const Pass& p, size_t dev, int l) {
             const size_t r0 = e ? p.runs[e - 1].end : 0, n = p.entries[e].n;
             for (size_t i = 0; i < lp.saved.size(); ++i) {
                 const Saved v = shard::saved(lp.saved[i], width_);
-                d.b->copy(*d.saved, saved_at(d, lp, m.hold.buffer(), (size_t)d.state_local[(size_t)l], i) * sizeof(float), *sc.arena,
-                          sc.offset[v.slot] + (v.plane * p.rows + r0) * v.width * sizeof(float), n * v.width * sizeof(float));
+                d.b->copy(*d.saved, saved_at(d, lp, m.hold.buffer(), (size_t)d.state_local[(size_t)l], i) * sizeof(float), *sc.at[v.slot].buffer,
+                          sc.at[v.slot].offset * sizeof(float) + (v.plane * p.rows + r0) * v.width * sizeof(float), n * v.width * sizeof(float));
             }
         }
     } catch (...) {
@@ -1371,7 +1371,7 @@ inline void Model::rerun_on(size_t dev, const Rerun& a) {
     Device& d = *devices_[dev];
     // The update's calls take the mark's rows, which a plane of its saved inputs holds, and their views the rows kept.
     const backend::RowRun run{options_.mark_rows, 1};
-    std::vector<size_t> offsets(plan_.slots.size());
+    std::vector<backend::Slice> slots(plan_.slots.size());
     int phases = 0;
     for (const LayerPlan& lp : plan_.layers)
         if (lp.cache == Cache::state) phases = std::max(phases, lp.recur_phases);
@@ -1387,17 +1387,16 @@ inline void Model::rerun_on(size_t dev, const Rerun& a) {
                 if (lp.cache != Cache::state || phase >= lp.recur_phases) continue;
                 const size_t layer = (size_t)d.state_local[(size_t)l];
                 size_t at = d.rerun_base + layer * options_.mark_rows * d.rerun_floats;
-                std::fill(offsets.begin(), offsets.end(), 0);
+                std::fill(slots.begin(), slots.end(), backend::Slice{d.saved.get(), 0});
                 for (size_t slot : lp.recur_writes) {
-                    offsets[slot] = at * sizeof(float);
+                    slots[slot].offset = at;
                     at += options_.mark_rows * plan_.slots[slot];
                 }
                 for (size_t i = 0; i < lp.saved.size(); ++i)
-                    if (!lp.saved[i].plane) offsets[lp.saved[i].slot] = saved_at(d, lp, a.buffer, layer, i) * sizeof(float);
+                    if (!lp.saved[i].plane) slots[lp.saved[i].slot].offset = saved_at(d, lp, a.buffer, layer, i);
                 Step step = part(ctx_, dev, home_row(d.member, (size_t)l), lp.kind, 0, options_.mark_rows, {&run, 1}, l);
                 step.width = width_;
-                step.arena = d.saved.get();
-                step.offsets = offsets.data();
+                step.at = slots.data();
                 step.x = {d.saved.get(), 0};
                 step.states = &view;
                 step.n_views = 1;
@@ -1506,7 +1505,7 @@ inline bool Model::draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& 
     std::vector<uint32_t> ids(k + 1, 0);
     ids[0] = last;
     BatchEntry entry{&seq_, ids.data(), k + 1, true};
-    entry.every_logits = true;
+    entry.every_logits = true, entry.reply = true;
     entry.extent = 1;
     entry.argmax = argmax;
     return draft_round(ctx_, 0, a, &entry, 1, 0);

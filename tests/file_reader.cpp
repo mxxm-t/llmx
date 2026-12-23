@@ -1,5 +1,5 @@
 // format::FileReader and core::HostPages: reads at any offset and length give the file's bytes and a read past the end is short by what the file lacks.
-// Also held are empty and tiny files, several threads on one reader, refused reads and their retry, direct reads, pages committed and decommitted by range, and a size no whole number of pages holds refused.
+// Also held are empty and tiny files, several threads on one reader, refused reads and their retry, direct reads, pages committed and decommitted by range, also under the kernel's writes, and a size no whole number of pages holds refused.
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -13,6 +13,11 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "core/host_memory.hpp"
 #include "core/sha.hpp"
@@ -135,6 +140,52 @@ int main(int argc, char** argv) {
             require(r.data()[page] == 3, "a decommitted page could not be committed again");
             core::HostPages moved_r(std::move(r));
             require(moved_r.size() == 6 * page && !r.data(), "moving a reservation did not hand it over");
+        }
+
+#if defined(__linux__)
+        // A decommit gives the memory back while the kernel still writes to the range, as a GPU driver does to the frames registered with it.
+        // Reads of /dev/zero into the range stand in for the driver: the kernel faults the pages in for them and refuses them where there is no access.
+        {
+            const size_t page = core::page_size(), bytes = 1024 * page;
+            core::HostPages r = core::HostPages::reserved(bytes);
+            const int zero = open("/dev/zero", O_RDONLY | O_CLOEXEC);
+            require(zero >= 0, "cannot open /dev/zero");
+            std::atomic<bool> stop{false};
+            std::atomic<uint64_t> written{0};
+            std::thread writer([&] {
+                while (!stop) if (read(zero, r.data(), bytes) > 0) ++written;
+            });
+            size_t left = 0;
+            bool writes = true;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            for (int round = 0; round < 50 && writes; ++round) {
+                r.commit(0, bytes);
+                for (const uint64_t seen = written; writes && written == seen; std::this_thread::yield()) writes = std::chrono::steady_clock::now() < end;
+                r.decommit(0, bytes);
+                std::vector<unsigned char> resident(bytes / page);
+                if (mincore(r.data(), bytes, resident.data()) != 0) left += resident.size();
+                left += (size_t)std::count_if(resident.begin(), resident.end(), [](unsigned char c) { return c & 1; });
+            }
+            stop = true;
+            writer.join();
+            close(zero);
+            require(writes, "the kernel wrote nothing into a committed range in 30 s");
+            require(left == 0, "50 decommits under the kernel's writes left " + std::to_string(left) + " pages of memory");
+        }
+#endif
+
+        // The large pages of a /proc/self/smaps text: those of the mappings that start inside the range alone, a device's and a file's mapping lines read as others.
+        {
+            const std::string smaps =
+                "7f0000000000-7f0000400000 rw-p 00000000 00:00 0 \nSize:               4096 kB\nAnonHugePages:      4096 kB\nVmFlags: rd wr hg\n"
+                "7f0000600000-7f0000900000 rw-p 00000000 00:00 0 \nSize:               3072 kB\nAnonHugePages:      2048 kB\nVmFlags: rd wr\n"
+                "7f0000900000-7f0000a00000 r--p 00000000 08:01 42   /usr/lib/libc.so.6\nAnonHugePages:         0 kB\n"
+                "7f0000c00000-7f0001000000 rw-p 00000000 00:00 0 [heap]\nAnonHugePages:      2048 kB\n";
+            const uint64_t at = 0x7f0000000000;
+            const size_t mb = size_t(1) << 20;
+            require(core::large_page_bytes(smaps, at, at + 16 * mb) == 8 * mb && core::large_page_bytes(smaps, at + 1, at + 12 * mb) == 2 * mb && core::large_page_bytes(smaps, at + 16 * mb, at + 32 * mb) == 0 &&
+                        core::large_page_bytes("", at, at + mb) == 0,
+                    "the large pages of a mapping text were not those of the range");
         }
 
         // A file of several granules, the file system's larger than 1 MiB included, and an odd tail.

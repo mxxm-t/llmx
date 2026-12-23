@@ -133,6 +133,8 @@ ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32",
 REL_TILES = ["llmx_attention_rel_tile", "llmx_attention_rel_tile_g3"]
 # Both relative tiles, builds of one body, read and write their rows' output at each fold in 16-byte words on every target that builds them.
 REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b64 ")
+# The expert pull, which copies an expert from a ring entry or in place from a frame of the host's tier with one loop on every target.
+PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b128 ")
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The gated decode merge reads its splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums), on every target.
@@ -700,6 +702,13 @@ def rel_quad_finding(dis):
     stores = [t for t in ins if t.startswith("global_store_")]
     narrow, pairs = sum(not t.startswith(QUAD_WIDE) for t in stores), sum(t.startswith(REL_NARROW_LOADS) for t in ins)
     return None if stores and not narrow and not pairs else "%d global stores, %d narrower than 16 bytes, and %d 8-byte loads, want 16-byte stores alone" % (len(stores), narrow, pairs)
+
+
+def pull_finding(dis):
+    """None when the pull copies in 16-byte global loads and stores with no flat access, else what is wrong."""
+    ins = [m.group(1).strip() + " " for m in (INS.search(l) for l in (dis or "").splitlines()) if m]
+    loads, stores, flat = sum(t.startswith(QUAD_LOADS) for t in ins), sum(t.startswith(QUAD_WIDE) for t in ins), sum(t.startswith("flat_") for t in ins)
+    return None if loads and stores and not flat else "%d 16-byte global loads, %d 16-byte global stores and %d flat accesses, want some, some and none" % (loads, stores, flat)
 
 
 def quad_finding(dis, rows):
@@ -1584,6 +1593,9 @@ def main():
                 why = rel_quad_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout)
                 print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "its output read and written in 16-byte words"))
                 fails += why is not None
+        why = spill_finding(notes, PULL) or pull_finding(subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + PULL, co], capture_output=True, text=True, check=True).stdout)
+        print("%s %s %s %s" % ("FAIL" if why else "PASS", t, PULL, why or "copies in 16-byte global words with no scratch or spill"))
+        fails += why is not None
     quads = {}
     steps_held = {}
     for name in MIX_BUNDLES:

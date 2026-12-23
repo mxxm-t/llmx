@@ -10,6 +10,17 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
+- DeepSeek-V4.1 with `--expert-cache` keeps more experts on the card beside its prompt rows ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
+- Replies keep running beside a long held prompt read in several slices, and its slices follow each other without a pause ([server](docs/SERVER.md)).
+- A reply that joins a long held prompt waits for one feed-forward step, not for all of a layer's steps ([server](docs/SERVER.md)).
+- On ROCm on Linux host memory keeps no second copy of an expert a card holds once another expert needs the room ([MoE offload](docs/MOE-OFFLOAD.md)).
+- On ROCm on Linux a missing expert in host memory is copied to the card while the card computes ([MoE offload](docs/MOE-OFFLOAD.md)).
+- On Linux the experts kept in host memory ask for large pages, so several GPUs can read them sooner after the load ([MoE offload](docs/MOE-OFFLOAD.md)).
+- On ROCm on Linux an expert that leaves its card is copied back to host memory, which saves a later disk read ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A prompt leaves its most used experts on the card, so with `--expert-cache` its reply starts with fewer reads ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
@@ -50,11 +61,13 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
 - Mistral 5 Nano decodes 3.4 to 4.1% faster on one request at default precision on MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - GPU F16 prompt matmuls use a pipelined 64x64 tile and a 128x64 tall tile with identical bits ([GPU backends](docs/src/backends-gpu.md)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts about 9% faster ([device tuning](docs/DEVICE-TUNING.md)).
+- With ROCm on Linux the expert cache reads experts the host keeps in place, with no copy through its ring ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on an R9700 reads 16k-token Qwen3-8B prompts a further 7.6% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Flash-Next Q8_0 with MTP checks four drafts about 2% faster at `--dtype int8` on MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - ROCm on an R9700 reads Qwen3-8B Q4_K_M prompts about 1% faster ([device tuning](docs/DEVICE-TUNING.md)).
@@ -80,6 +93,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Prompt stream mix, inject and wide group RMSNorm use 16-byte GPU fast paths, speeding Qwen4-35B-A3B prompts by 1.2-2.1% on MI50 ([ROCm](docs/ROCM.md)).
 - Windows keeps prompt workers on separate physical cores at any `--threads` count that fits, not only 6 ([device tuning](docs/DEVICE-TUNING.md)).
 - MoE experts read from disk stay in host memory, the most pulled first; `--expert-host` caps it ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- `serve` without `--kv-tokens` holds a long prompt's rows too under `--expert-cache` ([MoE offload](docs/MOE-OFFLOAD.md)).
 - [ROCm](docs/DEVICE-TUNING.md#q5_1-routed-int8-prefill-on-gfx906) processes small Q5_1 expert groups in one INT8 prefill launch on MI50.
 - Vulkan notes once when `--numerics relaxed` changes nothing on a device ([Vulkan](docs/VULKAN.md#selection-and-reporting)).
 - Inkling-2-Mini reads 16k-token prompts 0.8% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
@@ -171,6 +185,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).
+- The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - A direct file read that the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).
@@ -178,7 +194,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - [ROCm on Windows](docs/ROCM.md#windows) starts the expert cache lookup before waiting for its answer on Radeon VII.
 - Vulkan keeps small stream gate values that could turn into zero on an MI50 ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - `--cpu-moe` loads with too little card memory for slots wait for it once, not up to three times ([MoE offload](docs/MOE-OFFLOAD.md#slots-by-default)).
-- The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - `llmx pull` takes the model, not its MTP or other drafter file, when both match the quant ([CLI](docs/CLI.md#llmx-pull)).
 - `--expert-cache` empties its slots again if clearing them after a failed read fails too ([expert ring](docs/src/backends-expert_ring.md)).
 - `--expert-cache` with room for every expert in host memory keeps the cards' experts there too ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
@@ -372,9 +387,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Drafting with MTP at a wide `--draft-max` keeps its best draft length on a busy host ([drafting](docs/src/inference-spec.md)).
 - Mistral 5's activation function gives the same bits on the CPU and on ROCm and CUDA GPUs ([core-tanh](docs/src/core-tanh.md)).
-- The expert cache no longer hangs on Windows ROCm when the experts a step needs are already in host memory ([ROCm](docs/ROCM.md#windows)).
 - Inkling-2-Mini on ROCm gives its earlier tokens again, 9% slower at 16k; `--numerics relaxed` keeps the speed ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).

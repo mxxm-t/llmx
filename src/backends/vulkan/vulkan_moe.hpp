@@ -128,6 +128,45 @@ inline void VulkanBackend::moe_route_step(const MoeStep& m, CSlice h, size_t nin
     }
 }
 
+// Wave `seq`'s pull: the hold spins on the half's ticket, which the reader writes once the wave's experts are in the ring, then the pull copies them into their slots.
+inline void VulkanBackend::ring_pull(const ExpertRing& ring, const ExpertSlots& c, size_t chunks, uint64_t seq) {
+    const uint32_t ticks = (uint32_t)std::min<double>(4.0e9, kRingWaitMs * 1.0e6 / std::max(dev_->timestamp_ns, 1e-3));
+    const auto whole = [&](const Buffer* b) { return bind(CSlice(b, 0)); };
+    const size_t at = ring.half_at(seq);
+    const uint32_t hc[3] = {uint32_t(seq), ticks, hold_.load ? 2u : 0u};
+    dispatch(K_HOLD, {bind(CSlice(&ring.exchange_buffer(), at))}, hc, sizeof(hc), 1);
+    const ExpertShape shape = c.shape();
+    const uint32_t pc[9] = {u32(chunks), u32(ExpertRing::kChunk / 16), u32(shape.stride[0] / 16), u32(shape.stride[1] / 16), u32(shape.stride[2] / 16), u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
+    dispatch(K_EXPERT_PULL, {whole(&ring.exchange_buffer()), whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(2)), whole(c.stack[0].dst), whole(c.stack[1].dst),
+                             whole(c.stack[2].dst), bind(c.state)},
+             pc, sizeof(pc), u32(ring.half() * chunks), 3);
+}
+// A closing layer's most needed experts move from the slots it gives back into its own, before the lend that empties those (ExpertLend::need, whose words are in the state).
+inline void VulkanBackend::keep_experts(const ExpertSlots& c, const ExpertLend& d) {
+    // The ring its steps used, since after a fault no expert is worth keeping and raise() must not run between the tier's return and the lend it stands for.
+    if (!expert_ring_ || expert_ring_->faulted()) return;
+    ExpertRing& ring = *expert_ring_;
+    const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {}), at = c.lend_at();
+    const ExpertRing::Source src = ExpertRing::closing(c, d);
+    ring.close(c, d, [&](bool) {
+        const uint64_t seq = ring.next();
+        const uint32_t kc[13] = {u32(at + 1), u32(d.slots.size()), u32(at + d.own_at(c)), u32(d.own(c).size()), u32(at + d.need_at()), u32(ring.half()), uint32_t(seq), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), u32(c.picks_at()), u32(ring.half_at(seq)), c.tag};
+        dispatch(K_EXPERT_KEEP, {bind(c.state), bind(CSlice(&ring.exchange_buffer(), 0))}, kc, sizeof(kc), 1, 1, 0, {c.words(), ExpertRing::words(ring.half())});
+        ring.request(submit(), seq, src);
+        return seq;
+    }, [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); });
+}
+
+// One dispatch in queue order after every wave, pull and round of the pool's layers; the pool binds from its first layer's state.
+inline void VulkanBackend::expert_lend(const ExpertSlots& c, const ExpertLend& d) {
+    if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
+    const std::vector<uint32_t> words = d.words(c);
+    write(*c.state.buffer, (c.state.offset + c.lend_at()) * sizeof(uint32_t), words.data(), words.size() * sizeof(uint32_t));
+    if (!d.need.empty()) keep_experts(c, d);
+    const uint32_t pc[4] = {u32(c.n_expert), u32(ExpertSlots::layer_words(c.n_expert)), u32(c.pool_from() + c.owner_at()), u32(c.pool_from() + c.lend_at())};
+    dispatch(K_EXPERT_LEND, {bind(CSlice(c.state.buffer, c.state.offset - c.pool_from()))}, pc, sizeof(pc), 1, 1, 0, {c.pool_from() + c.words()});
+}
+
 // A cached step (ExpertSlots): route as the step without the cache would, mark the picks, then rounds of waves and products in ExpertRing::run's order.
 // Each round's down products stay parts in moe_out_ until one combine in j order, then the shared expert joins y as the base's ops add it.
 inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
@@ -137,9 +176,10 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const OpSteps steps(*this);
     if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
-    uint32_t strides[3];
-    const size_t chunks = ring.stacks(c, "vulkan: ", [&](int i, const ExpertSlots::Stack& st) { strides[i] = u32(st.stride / 16); });
-    const ExpertRing::Source src = ExpertRing::source(c, rows);
+    const size_t chunks = ring.stacks(c, "vulkan: ", [](size_t, const ExpertSlots::Stack&, size_t) {});
+    const ExpertRing::Source src = ExpertRing::source(c, rows, runs, m.k, m.held, m.pass);
+    const ExpertRing::Plan planned = ring.plan(entries, c, src);
+    size_t waves_left = planned.all();
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;
     const StepFall why = moe_build(m, nin, rows, runs, dtype, plan);
@@ -154,36 +194,29 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         moe_router(m, h, nin, rows, runs);
     }
     if (!expert_ids_ || expert_ids_->size() < entries * sizeof(uint32_t)) grow(expert_ids_, entries * sizeof(uint32_t));
-    const uint32_t ne = u32(n_expert), en = u32(entries), sl = u32(c.slots), hw = u32(ring.half()), fl = u32(c.flags_at());
+    const uint32_t ne = u32(n_expert), en = u32(entries), sl = u32(c.usable()), hw = u32(ring.half()), fl = u32(c.flags_at());
     const VkDescriptorBufferInfo state = bind(c.state), xchg = bind(CSlice(&ring.exchange_buffer(), 0)), round_ids = bind(CSlice(expert_ids_.get(), 0));
     const size_t xwords = ExpertRing::words(ring.half());
-    const uint32_t mc[5] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl};
-    dispatch(K_EXPERT_MARK, {bind(m.ids), state}, mc, sizeof(mc), 1, 1, 0, {0, c.words()});
-    const uint32_t ticks = (uint32_t)std::min<double>(4.0e9, kRingWaitMs * 1.0e6 / std::max(dev_->timestamp_ns, 1e-3));
+    const bool heard = c.picks.buffer != nullptr;
+    uint32_t mc[25] = {ne, en, u32(c.age_at()), u32(c.counts_at()), fl};
+    std::memcpy(mc + 5, &src.stretches, sizeof(src.stretches));
+    mc[23] = u32(c.picks_at()), mc[24] = heard;
+    // A step whose host hears no picks binds the ids in the table's place, which it does not write.
+    dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids)}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? n_expert : 0});
     const auto wave = [&](bool) {
         const uint64_t seq = ring.next();
-        const uint32_t wc[9] = {ne, sl, hw, uint32_t(seq), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, u32(ring.half_at(seq))};
+        const uint32_t wc[12] = {ne, sl, hw, uint32_t(seq), u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, u32(ring.half_at(seq)), c.tag, src.leaves};
         dispatch(K_EXPERT_WAVE, {state, xchg}, wc, sizeof(wc), 1, 1, 0, {c.words(), xwords});
-        ring.request(submit(), seq, src);
+        ring.request(submit(), seq, src, --waves_left == 0);
         return seq;
     };
-    // The hold spins on the half's ticket, which the reader writes once the wave's experts are in the ring, then the pull copies them into their slots.
-    const auto whole = [&](const Buffer* b) { return bind(CSlice(b, 0)); };
-    const auto pull = [&](uint64_t seq) {
-        const size_t at = ring.half_at(seq);
-        const uint32_t hc[3] = {uint32_t(seq), ticks, hold_.load ? 2u : 0u};
-        dispatch(K_HOLD, {bind(CSlice(&ring.exchange_buffer(), at))}, hc, sizeof(hc), 1);
-        const uint32_t pc[9] = {u32(chunks), u32(ExpertRing::kChunk / 16), strides[0], strides[1], strides[2], u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
-        dispatch(K_EXPERT_PULL, {xchg, whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(2)), whole(c.stack[0].dst), whole(c.stack[1].dst),
-                                 whole(c.stack[2].dst), state},
-                 pc, sizeof(pc), u32(ring.half() * chunks), 3);
-    };
+    const auto pull = [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); };
     const auto round = [&](size_t, bool last) {
-        const uint32_t rc[5] = {ne, en, fl, last ? 1u : 0u, u32(ExpertRing::kUnplaced)};
+        const uint32_t rc[9] = {ne, en, fl, last ? 1u : 0u, u32(ExpertRing::kUnplaced), last && src.leaves ? sl : 0u, u32(c.list_at()), u32(c.owner_at()), u32(c.age_at())};
         dispatch(K_EXPERT_ROUND, {bind(m.ids), round_ids, state, xchg}, rc, sizeof(rc), 1, 1, 0, {0, entries, c.words(), xwords});
     };
     if (!moe_out_ || moe_out_->size() < entries * nin * sizeof(float)) grow(moe_out_, entries * nin * sizeof(float));
-    ring.finish(*this, m, h, y, nin, rows, runs, dtype, CSlice(expert_ids_.get(), 0), wave, pull, round);
+    ring.finish(*this, planned, m, h, y, nin, rows, runs, dtype, CSlice(expert_ids_.get(), 0), wave, pull, round);
 }
 
 inline void VulkanBackend::moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {

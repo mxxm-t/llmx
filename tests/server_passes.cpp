@@ -1473,15 +1473,15 @@ void replies_beside_chunk() {
                                                              std::to_string(sim.urgent_first) + " recorded between its groups");
 }
 
-// A four-stage layer split whose hand-overs are served on the devices, the layout of a ROCm layer split: the stages past the first have threads, as every pipelined split's do (server::stage_threaded).
+// A four-stage layer split whose hand-overs are served on the devices, the layout of a ROCm layer split: the stages past the first have threads, and the first where it reads its rows or passes hold theirs (server::stage_threaded).
 // Two replies beside two 300-token prompts then go in between two of a chunk's groups at each of them over 16 seeds, its wait held to kQueuedGroups groups (Sim::urgent_stage), rather than behind the chunk's whole stage.
 void replies_beside_chunk_on_served_stages() {
-    for (const bool reads : {false, true}) {
+    for (const auto& [reads, holds] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
         std::vector<size_t> taken(4, 0);
         for (uint32_t seed = 1; seed <= 16; ++seed) {
             Sim sim(seed, 4, 5);
-            for (size_t s = 0; s < 4; ++s) sim.threaded[s] = server::stage_threaded(5, s, false, true, false, reads && s == 0);
-            require(sim.threaded == std::vector<char>({char(reads), 1, 1, 1}), "a pipelined split's device stages past the first have no thread of their own");
+            for (size_t s = 0; s < 4; ++s) sim.threaded[s] = server::stage_threaded(5, s, false, true, false, reads && s == 0, holds);
+            require(sim.threaded == std::vector<char>({char(reads || holds), 1, 1, 1}), "a pipelined split's device stages past the first have no thread of their own");
             sim.grouped = false;
             sim.layers = 12;
             sim.slow = 6;
@@ -1500,11 +1500,11 @@ void replies_beside_chunk_on_served_stages() {
             sim.urgent_at.resize(4, 0);
             for (size_t s = 0; s < 4; ++s) taken[s] += sim.urgent_at[s];
         }
-        std::printf("server-passes: served layer split%s, urgent takes by stage %zu %zu %zu %zu\n", reads ? " reading its rows at the first stage" : "", taken[0], taken[1], taken[2], taken[3]);
+        std::printf("server-passes: served layer split%s, urgent takes by stage %zu %zu %zu %zu\n", reads ? " reading its rows at the first stage" : holds ? " whose passes hold their rows" : "", taken[0], taken[1], taken[2], taken[3]);
         for (size_t s = 1; s < 4; ++s)
             require(taken[s] > 0, "a reply waited behind a chunk's whole stage " + std::to_string(s) + " of a served layer split");
     }
-    require(!server::stage_threaded(1, 2, false, true, false, false) && !server::stage_threaded(5, 2, false, true, true, false), "a lone pass or a host stage got a thread");
+    require(!server::stage_threaded(1, 2, false, true, false, false, true) && !server::stage_threaded(5, 2, false, true, true, false, true), "a lone pass or a host stage got a thread");
 }
 
 // Random schedules: schedule n runs over 1 + n % 4 stages and 1 to twice that many pass slots, submissions arriving with the host's time, and ends either in a stop at a random round or, one in eight, once every request has ended.

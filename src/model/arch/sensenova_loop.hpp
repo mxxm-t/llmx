@@ -199,7 +199,7 @@ public:
     // X0 of the wanted rows, normed and projected.
     void head(const HeadStep& s) const override {
         const size_t E = size_t(cfg_.base.n_embd);
-        s.b.gather_rows(s.slot(out_slot), s.x, kStreams * E, s.pick, s.want);
+        s.gather(s.slot(out_slot), 0, kStreams * E);
         s.b.copy_rows(s.slot(1), E, s.slot(out_slot), kStreams * E, s.want, E, false);
         const Weight &norm = s.w[qwen35::output_norm], &out = s.w[qwen35::output];
         s.b.rms_norm_rows(s.slot(1), s.slot(1), norm.slice(), s.want, E, E, cfg_.base.rms_eps);

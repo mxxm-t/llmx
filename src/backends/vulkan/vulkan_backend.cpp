@@ -2393,7 +2393,7 @@ public:
     void matmul_experts_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows,
                             const Routing& routing, RowRuns runs, Dtype dtype = Dtype::f16, const Buffer* from = nullptr) override;
     void routed_call(const std::vector<const Projection*>& live, CSlice X, size_t nin, size_t xcols, size_t nrows, size_t k,
-                     CSlice ids, size_t n_expert, bool tile, Dtype dtype, size_t per = 0);
+                     const Routing& routing, bool tile, Dtype dtype, size_t per = 0);
     void moe_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
     void routed_parts(WeightView weight, CSlice X, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype);
     void combine_parts(Slice Y, size_t nout, size_t nrows, const Routing& routing);
@@ -2401,13 +2401,18 @@ public:
     // The device expert cache (ExpertSlots): the mark, wave, pull and round kernels, a pull's hold on its wave's ticket bounded by the device's clock, and a ring in host memory the device reads past its caches.
     // A device without that memory, a device clock or 64-byte storage offsets, where a half of the exchange starts, keeps no cache, nor does one whose running shaders see no host write.
     bool caches_experts() override {
+        static_assert(ExpertSlots::kStateAlign % ExpertRing::kAlign == 0, "a pool's layer states lie at offsets the ring's alignment check admits");
         return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
+    size_t slot_stack_limit() const override { return dev_->props.limits.maxStorageBufferRange; }
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
-    // Why a step takes the base's ops: generic where the row moe_step:0 does not hold it, else a kind matrix-paths counts under fallbacks (docs/CLI.md).
-    enum class StepFall : uint8_t { fused, generic, glu, unordered, dtype, runs, experts, types, windows, shared, down, layout, route, kKinds };
+    void expert_lend(const ExpertSlots& c, const ExpertLend& d) override;
+    void keep_experts(const ExpertSlots& c, const ExpertLend& d);
+    void ring_pull(const ExpertRing& ring, const ExpertSlots& c, size_t chunks, uint64_t seq);
+    // Why a step takes the base's ops, and `group` for reply rows routed over more experts than one grouping counts: generic where the row moe_step:0 does not hold it, else a kind matrix-paths counts under fallbacks (docs/CLI.md).
+    enum class StepFall : uint8_t { fused, generic, glu, unordered, dtype, runs, experts, types, windows, shared, down, layout, route, group, kKinds };
     static constexpr const char* kStepFallNames[] = {"", "", "step_glu", "step_unordered", "step_dtype", "step_runs", "step_experts", "step_types",
-                                                     "step_windows", "step_shared", "step_down", "step_layout", "step_route"};
+                                                     "step_windows", "step_shared", "step_down", "step_layout", "step_route", "expert_group"};
     static_assert(std::size(kStepFallNames) == (size_t)StepFall::kKinds);
     void step_fell(StepFall f) {
         if (f > StepFall::generic) ++step_fell_[(size_t)f];
@@ -2813,8 +2818,9 @@ private:
     void probe_memory();
     std::shared_ptr<VulkanBuffer> make_buffer(size_t bytes, bool host_visible, bool uncached = false);
     AllocationUnits units_;   // the heap's pages (probe_memory)
-    // Which ids moe_tab_ groups: their location and count, cleared by every routing, by a new buffer (drop_tags) and by any write, copy or dispatch over its ids (forget_written).
-    struct GroupTag { VkDescriptorBufferInfo ids{}; size_t entries = 0, n_expert = 0, chunk = 0; };
+    // Which ids moe_tab_ groups, by which experts and into how many tiles at most, which the order list lies behind.
+    // Every routing, a new buffer (drop_tags) and any write over either (forget_written) clear it.
+    struct GroupTag { VkDescriptorBufferInfo ids{}, by{}; size_t entries = 0, n_expert = 0, chunk = 0, tiles = 0; };
     GroupTag group_tag_;
     // A twin of a float input in its own stream-ordered scratch: the input's binding, its length and whether the 8-bit twin follows; empty once a write reaches the input (forget_written) and after a new buffer (drop_tags).
     // `major`: the 8-bit twin's blocks a column where it lies block-major (x8_major), else zero; `used` orders the slots; a mapped buffer is written from the host only through `write`.

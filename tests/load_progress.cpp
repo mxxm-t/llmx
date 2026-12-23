@@ -1125,6 +1125,74 @@ void experts_checks(const std::string& path) {
     }
 }
 
+// Experts whose bytes are made at the load are host memory, not a file's pages: the fit counts on no lent slots for them, and the load makes each stack whole on the host and reads none at the picked experts' offsets.
+// The same model with its stacks stored lends in both modes, so its shape reaches the fit's choice.
+void made_experts_checks(const std::string& path) {
+    // Six slots of eight wide experts a layer have room to lend for every count of rows the KV tokens let a pass hold.
+    const size_t layers = 2, experts = 8, cap = 6, width = 96;
+    infer::ModelOptions options;
+    options.kv_tokens = 64;
+    gguf::GGUFModel source = with_tokens(tiny_qwen_moe(int(layers), 2 * 128, false));
+    for (auto& [key, value] : source.kv)
+        if (key == "qwen3moe.expert_count") value.u = experts;
+        else if (key == "qwen3moe.expert_feed_forward_length") value.u = width;
+    size_t expert = 0;   // one expert's bytes in the three stacks of a layer
+    for (size_t t = 0; t < source.tensors.size(); ++t) {
+        gguf::TensorInfo& info = source.tensors[t];
+        const bool stack = info.name.find("_exps.") != std::string::npos;
+        if (!stack && info.name.find("ffn_gate_inp.") == std::string::npos) continue;
+        info.ne.back() = experts;
+        if (stack) info.ne[info.name.find("_down_") == std::string::npos ? 1 : 0] = width;
+        std::vector<uint8_t> bytes(size_t(info.data_size()));
+        for (size_t k = 0; k < bytes.size() / sizeof(float); ++k) {
+            const float v = float(int((k * 13 + t * 5) % 31) - 15) / 64.0f;
+            std::memcpy(bytes.data() + k * sizeof(float), &v, sizeof(v));
+        }
+        source.offsets[t] = source.blob.size();
+        source.blob.insert(source.blob.end(), bytes.begin(), bytes.end());
+        if (stack && info.name.find("blk.0.") == 0) expert += bytes.size() / experts;
+    }
+    gguf::write_gguf(source, path);
+    struct RoomyDevice : CopyingBackend {
+        bool caches_experts() override { return true; }
+        bool memory_is_host() const override { return false; }
+        std::optional<size_t> memory_available() const override { return size_t(1) << 28; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    for (const infer::LoadMode mode : {infer::LoadMode::automatic, infer::LoadMode::mapped})
+        for (const bool made : {false, true}) {
+            auto loaded = std::make_unique<infer::LoadedModel>();
+            loaded->file = gguf::read_gguf(path);
+            size_t stacks = 0;
+            for (size_t i = 0; made && i < loaded->file.tensors.size(); ++i) {
+                gguf::TensorInfo part = loaded->file.tensors[i];
+                if (part.name.find("_exps.") == std::string::npos) continue;
+                part.ne.pop_back();
+                gguf::GGUFModel::Composite c;
+                c.kind = infer::hf::join;
+                for (size_t e = 0; e < experts; ++e) c.parts.emplace_back(part, loaded->file.offsets[i] + e * size_t(part.data_size()));
+                loaded->file.composites[i] = std::move(c);
+                ++stacks;
+            }
+            loaded->tok.emplace(loaded->file);
+            infer::ModelWeights weights = infer::gguf_weights(loaded->file);
+            infer::PlacementRequest request;
+            request.names = {"cpu"};
+            request.ubatch = 2;
+            request.cpu_moe = -1;
+            request.expert_cache = layers * cap * expert;
+            loaded = infer::detail::load_weights(std::move(loaded), std::move(weights), {std::make_shared<RoomyDevice>()}, request, options, {}, mode, false);
+            const bool lends = loaded->plan.find("in expert slots of 1 devices") != std::string::npos;
+            require(loaded->plan.find("held rows: ") != std::string::npos, ("a load beside an expert cache holds no rows:\n" + loaded->plan).c_str());
+            require(lends == !made, ((made ? "experts made at the load are lent for:\n" : "experts read from their file lend no slots:\n") + loaded->plan).c_str());
+            // The automatic load may stream every stored expert, so only the mapped one must leave some to their offsets.
+            require(made ? loaded->times.read_at == 0 : mode == infer::LoadMode::automatic || loaded->times.read_at != 0, "a load read made experts at their offsets, or a mapped one no stored expert");
+            require(loaded->made.size() == stacks && stacks == (made ? layers * 3 : 0), "a load did not make each expert stack on the host, or made a stored one");
+            for (const auto& [i, bytes] : loaded->made)
+                require(std::memcmp(bytes.data(), source.tensor_data(i), source.tensor_bytes(i)) == 0, "an expert stack made at the load differs from its parts");
+        }
+}
+
 // A split over two copying devices with a tied head: the embedding reaches the first device and, as the head, the second, each write goes to storage its own device gave, and the logits are those of the model built in memory.
 // Then the CPU in place of the first device, so one weight is both read in place and copied.
 void split_checks(const std::string& path) {
@@ -1293,8 +1361,8 @@ void home_checks(const std::string& path) {
 
 // auto reads around the file cache when the bytes it streams are more than the host has, or more than ZFS caches of a file in records of a few KiB, and a file system that refuses direct reads gives a reader through the cache instead.
 void choice_checks(const std::string& path) {
-    require(!infer::detail::reads_around(5, std::nullopt) && !infer::detail::reads_around(5, 5) && infer::detail::reads_around(6, 5) &&
-                !infer::detail::reads_around(0, 0),
+    require(!format::reads_around(5, std::nullopt) && !format::reads_around(5, 5) && format::reads_around(6, 5) &&
+                !format::reads_around(0, 0),
             "auto reads around the cache at other bytes than more than the host has");
     gguf::write_gguf(with_tokens(tiny_qwen(1, 64, false)), path);
     bool direct = true;
@@ -1691,6 +1759,7 @@ int main(int argc, char** argv) {
         stream_checks(path);
         ring_checks();
         experts_checks(path);
+        made_experts_checks(path);
         source_checks(path);
         split_checks(path);
         shard_checks(std::filesystem::u8path(path).parent_path());

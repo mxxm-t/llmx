@@ -347,6 +347,44 @@ If `on_exit` cannot register the hook, which happens only when the C library can
 The CUDA backend has no such hook: its driver API completes a synchronize on the calling thread, with no handler thread to race.
 The hook goes with the first ROCm release whose teardown waits for its queued async handlers.
 
+## Streams
+
+A ROCm backend opens its streams in one order, so that each takes the hardware queue that order counts on (`GpuBackend::open_stream`, each made and marked by an event before the next):
+
+| stream | priority | made |
+|---|---|---|
+| `stream_`, the device's work | normal | with the backend |
+| `land_stream_`, `Backend::land`'s copies | greatest | with the backend, only where the device has no copy engine land can use |
+| `beside_stream_`, a tensor group's lanes | normal | when the group is made |
+| `host_stream_`, the copies between `begin_beside` and `submit_beside` | normal | at the first `begin_beside` |
+| `copy_stream_`, sums by copies | normal | never on ROCm, whose sums do not copy (`copy_sums` is false) |
+
+So a device has at most one stream of the greatest priority, inside HIP's default of 4 hardware queues a device.
+`host_stream_` opens at its first use, since a device has four compute pipes and a stream that waits can hold the others of its pipe: with a second stream a backend, ranks sharing one card would meet on a pipe from the third on (`backend-rocm-sixteen`), while a group on cards of its own has one rank a card.
+
+`Backend::land` (docs/src/backends-gpu.md) copies on an SDMA engine where HIP runs over the HSA runtime: the backend opens `libhsa-runtime64.so.1`, finds the device's GPU agent by its PCI domain and bus, device and function, and takes the highest copy engine free between the host and that agent that no other backend of the process holds, since HIP takes the lowest for its own copies; where every free engine is held, it shares the highest, and each call on it counts as `engine_shared`.
+The status of free engines is a snapshot and, on gfx906, another id need not be another physical engine, so distinct ids keep backends apart where the runtime can and promise no more.
+The pieces and then one 8-byte copy, from a pinned value slot to the word, go on that engine by `hsa_amd_memory_async_copy_on_engine` with SDMA forced and no dependency signal.
+One engine's ring runs its copies in order, each ending with its completion write, so the word's copy starts after its pieces' have ended; a dependency signal is not used, since a copy waiting on one waits for the runtime's host side.
+Where the runtime cannot be opened, gives no free engine, `HSA_ENABLE_SDMA` is 0 (where ROCr runs the copies as blit kernels), the link between the device and the host's first memory pool lacks 64-bit atomics on a hop (where ROCr counts a signal down from the host, so two copies under way on one signal could both write the same count), or the engine refuses the first copy at load, the pieces go on `land_stream_` and a kernel stores the word, counted as `word_kernel` in the kernel record's `lands` keys (docs/CLI.md); a call refused for lack of a value slot or a signal counts as `room`.
+ROCr may still run a copy as a blit kernel where it fails to make the engine's queue, which no public call shows; backend-rocm's `land` checks re-prove the order on every card a gate runs them on.
+The backend's end waits up to a second for every call's copies, failed calls' included; past that it notes so on stderr and keeps the value slots and signals.
+The Radeon VII cannot run `Backend::land`: the backend lands only on Linux, and on Windows `lands` is false, every call refused as `unsupported`.
+
+### Measurements of 2026-12-22
+
+MEASURED with `llmx-backend-rocm-test land` on one MI50, about 100 rounds a run, late counting rounds whose word came after the 60 adds beside it (2aac507ab):
+
+| word by | late, 4 queues | late, 8 queues | 1 MiB piece beside kernels, us (4q / 8q) |
+|---|---|---|---|
+| a copy on the piece's engine, no dependency | 0, 0 | 0, 0 | 90.5, 90.4 / 101.3, 87.0 |
+| an HSA copy whose signal a host thread spins on, then the host | 1 | 8 | 117.8 / 158.4 |
+| a kernel on the greatest-priority stream (the fallback) | 33 | 19 | 860.5 / 170.2 |
+
+Traced with rocprofv3 on another MI50, the word's copy started 2.7 to 3.0 us after its data's ended at the median, 4 to 7 us at p99; an HSA copy with a dependency signal started 15 to 813 us after at the median and 2.8 to 4.9 ms at p90, idle or busy alike, and HIP stream forms 270 us at the median with tails of ms.
+A probe of hardware queues found at 4 queues up to 5 new streams of the greatest priority running beside a normal main stream held behind a host word, normal ones up to the second and the third sharing; at 8 queues up to 8 of the greatest priority ran beside it and normal ones shared from the fifth.
+An engine's first copy took 8 to 62 ms, which the backend pays at load with one copy between two value slots.
+
 ## Collective design and proof
 
 Implement a conservative F32 sum first: ordered copies plus an ordered reduction

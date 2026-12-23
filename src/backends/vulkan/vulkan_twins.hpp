@@ -13,13 +13,12 @@ inline void VulkanBackend::drop_tags() {
     group_tag_ = GroupTag{};
 }
 
-// Forget the twins whose input, and the grouping whose ids, overlap bytes [begin, end) of a buffer that is about to be written.
+// Forget the twins whose input, and the grouping whose ids or experts, overlap bytes [begin, end) of a buffer that is about to be written.
 inline void VulkanBackend::forget_written(VkBuffer buffer, VkDeviceSize begin, VkDeviceSize end) {
     for (Twin& t : twins_)
         if (t.n && t.x.buffer == buffer && t.x.offset < end && begin < t.x.offset + t.n * sizeof(float)) t.n = 0;
-    if (group_tag_.entries && group_tag_.ids.buffer == buffer && group_tag_.ids.offset < end &&
-        begin < group_tag_.ids.offset + group_tag_.entries * sizeof(float))
-        group_tag_ = GroupTag{};
+    const auto over = [&](const VkDescriptorBufferInfo& b) { return b.buffer == buffer && b.offset < end && begin < b.offset + group_tag_.entries * sizeof(float); };
+    if (group_tag_.entries && (over(group_tag_.ids) || over(group_tag_.by))) group_tag_ = GroupTag{};
 }
 
 // Bind original floats for a float row build or policy, otherwise the packed activation twin (shaders/xquant.glsl).

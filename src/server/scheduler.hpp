@@ -416,13 +416,17 @@ public:
         }
         slots_.resize(p);
         passes_ = std::min(passes_, p);
+        ctx_.freed = [this] {
+            freed_ = true;
+            wake();
+        };
         // A chain on the head stage's thread and a mark's rerun on the state stages' threads take the model's context, and the chain the drafter's buffers, as taken now (Model::reserve_drafting).
         model_.reserve_drafting();
         // A stage that passes share gets a thread of its own, so the round goes on to the other stages while it records and a reply waits there for a chunk's groups, not its whole stage (docs/SERVER.md, the round).
         recorders_.resize(model_.stage_count());
         plain_.resize(recorders_.size());
         for (size_t s = 0; s < recorders_.size(); ++s) {
-            plain_[s] = stage_threaded(passes_, s, model_.stage_grouped(s), model_.pipelined(), model_.stage_on_host(s), model_.stage_reads(s));
+            plain_[s] = stage_threaded(passes_, s, model_.stage_grouped(s), model_.pipelined(), model_.stage_on_host(s), model_.stage_reads(s), model_.holds_rows());
             if (!plain_[s]) continue;
             locks_.push_back(std::make_unique<std::mutex>());
             recorders_[s] = std::make_unique<Recorder>(*locks_.back(), lanes_.add(s, *locks_.back()));
@@ -746,6 +750,7 @@ public:
             const Clock::time_point round_start = timed_ ? Clock::now() : Clock::time_point{};
             acted_ = false;
             encoded_ = false;
+            freed_ = false;
             collect(active);
             cache_.copies_retired();
             // Stages on the host compute as they are recorded, so they wait until every device stage of the round is on its way.
@@ -849,7 +854,7 @@ public:
             // A cancellation does not wake it: a request whose client left ends at the next round, within a stage's time, as when a stage held this thread.
             if (!acted_ && recording()) {
                 std::unique_lock<std::mutex> lk(m_);
-                const auto woken = [&] { return ended() || stopping_ || cache_.woken() || arrivals_ != seen_; };
+                const auto woken = [&] { return ended() || freed_ || stopping_ || cache_.woken() || arrivals_ != seen_; };
                 const auto bound = soonest(cache_.next_disk_bound(lines()), cache_.encoder().bound());
                 if (bound) cv_.wait_until(lk, *bound, woken);
                 else cv_.wait(lk, woken);
@@ -1062,6 +1067,7 @@ private:
         bool continues = false;      // formed while its request's pass before it was in flight (Scheduler::continues)
         bool device_fed = false;     // verify pass recorded behind its drafter chain through Model::draft_round
         bool held = false;           // formed after the price rule held the fed pass for its drafts (holds)
+        bool joined = false;         // holds prompt rows that join a held pass in flight (joins)
         size_t device_fed_k = 0;     // draft steps asked in that coupled chain+verify round
         uint64_t job = 0;            // its hand-over to a recorder, which the recorder's result names
         Clock::time_point begun;
@@ -1162,6 +1168,7 @@ private:
         // Each prompt's remaining rows at a pass's price (pass_price) for the quick rule, 0 where a stage cannot price it yet, and the step that would learn it.
         std::vector<double> cost;
         std::vector<size_t> steps;
+        const size_t room = join_rows();
         for (const auto& r : prompts) {
             const size_t at = r->seq_.length(), left = history_tokens(*r) - std::min(history_tokens(*r), at);
             const size_t cls = class_id(class_at(r->classes_, at).extent), band = depth_band(at);
@@ -1184,8 +1191,8 @@ private:
         while (!views.empty()) {
             const size_t i = next_prompt(views, kPromptWaitMs);
             // With the objective unmet a prompt takes a chunk only once the wait bound makes it due, but the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.
-            // A prompt longer than a pass cannot run whole, so it is never quick.
-            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (cost[i] == 0 || quick_prompt(cost[i], p.replies_ms)) &&
+            // A prompt longer than a pass cannot run whole, so it is never quick, nor is one too long to join a held pass, which no replies' pass beside that one carries (form).
+            const bool quick = !p.met && !prompts[i]->seq_.in_flight() && views[i].remaining_rows <= ubatch_ && (!room || joins(*prompts[i], room)) && (cost[i] == 0 || quick_prompt(cost[i], p.replies_ms)) &&
                                (!p.quick || views[i].remaining_rows < history_tokens(*p.quick) - std::min(history_tokens(*p.quick), p.quick->seq_.length()));
             if (quick) {
                 p.quick = prompts[i];
@@ -1328,9 +1335,12 @@ private:
         size_t replying = 0;
         for (const Slot& s : slots_) replying += s.live && s.decoders;
         // No pass forms behind one held at the first stage, but a replies' pass forms beside a chunk recorded there in groups, which takes it as the urgent post.
-        const auto held = [&](Rows r) { return first_stage_held() && !(r == Rows::generated && first_stage_paced()); };
+        // Behind a held one a short prompt's pass forms too, of the rows the replies' scratch takes (join_rows).
+        size_t room = 0;
+        const auto held = [&](Rows r) { return first_stage_held() && !(first_stage_paced(r != Rows::generated) && (r == Rows::generated || room)); };
         if (!p.overlap || !p.shares) debt_.clear();
-        for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit; k = free_slot()) {
+        // A held pass shares its stages with the passes that join it, so it takes none of their places in flight.
+        for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit + (join_rows() > 0); k = free_slot()) {
             Rows rows = Rows::all;
             if (p.overlap && passes_ > 1) rows = replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
             // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
@@ -1340,10 +1350,11 @@ private:
             // A replies' pass takes the quick prompt every other time.
             const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && ready_decoders(active) ? Rows::quick : r; };
             rows = riding(rows);
+            room = join_rows();
             if (held(rows)) return;
-            bool formed = form(k, active, host, rows, p);
+            bool formed = form(k, active, host, rows, p, room);
             // A slot no prompt can use goes to the replies.
-            if (!formed && rows == Rows::prompt && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p);
+            if (!formed && rows == Rows::prompt && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room);
             if (!formed) return;
             slots_[k].wait_ms = p.wait_ms;
             if (slots_[k].decoders && p.quick) quick_turn_ = rows != Rows::quick;
@@ -1397,7 +1408,7 @@ private:
         for (size_t w = 0; w < o.wanting.size(); ++w) {
             Request& r = *o.wanting[w];
             infer::BatchEntry e{&r.seq_, &r.last_id_, 1, true};
-            e.skip = argmax_skip(r);
+            e.skip = argmax_skip(r), e.reply = true;
             e.fed_row = o.first_row[w];
             entries_.push_back(e);
             f.from.push_back(r.seq_.length());
@@ -1416,6 +1427,7 @@ private:
         f.formed = ++formed_;
         f.ran = 0;
         f.replies = true;
+        f.joined = false;
         f.fed = true;
         f.held = false;
         last_fed_ = f.formed;
@@ -1494,7 +1506,7 @@ private:
 
     // A new pass in slot k: decode entries first, then prompt rows in the plan's order, up to ubatch tokens; while replies and prompts both wait, the replies packed by the decode columns and one prompt's chunk by the gap's budget.
     // Then its logits rows, begin_pass and its first stage, or on the host that stage's place in `host`; false when no request has rows to add, which with nothing in flight throws rather than leaving the loop to spin.
-    bool form(size_t k, std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, Rows rows, const Plan& plan) {
+    bool form(size_t k, std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, Rows rows, const Plan& plan, size_t room) {
         Slot& f = slots_[k];
         entries_.clear();
         f.members.clear();
@@ -1544,14 +1556,19 @@ private:
             if (r->seq_.in_flight()) continue;
             if (r->verify_.size() > 1) {
                 infer::BatchEntry e{&r->seq_, r->verify_.data(), r->verify_.size(), true, true};
-                e.extent = 1;
+                e.extent = 1, e.reply = true;
                 add_entry(r, e);
             } else {
-                add_entry(r, infer::BatchEntry{&r->seq_, &r->last_id_, 1, true});
+                infer::BatchEntry e{&r->seq_, &r->last_id_, 1, true};
+                e.reply = true;
+                add_entry(r, e);
             }
             ++f.decoders;
         }
         size_t budget = rows == Rows::generated ? 0 : rows == Rows::quick ? plan.quick_rows : ubatch_, keeps = 0;
+        const size_t join_room = room - std::min(room, std::accumulate(f.rows.begin(), f.rows.end(), size_t(0)));
+        const bool behind = room && first_stage_held();
+        bool joined = false;
         // What r's cache lacks, one stretch's slice of at most `most` rows within the budget.
         const auto slice = [&](const std::shared_ptr<Request>& r, size_t most) {
             const size_t at = r->seq_.length(), end = history_tokens(*r), stop = Cache::image_stop(*r);
@@ -1580,6 +1597,7 @@ private:
             // The entry that ends a request's history wants the logits the next token is sampled from, a job's none, and every entry carries its stretch's extent, so its rows take the kernels and the streamed path that first computed them.
             infer::BatchEntry e{&r->seq_, token_ptr(*r, at), n, at + n == end && !r->job_};
             e.extent = c.extent;
+            if (c.extent != 1) e.prompt = r->prompt_.size() - std::min(r->reused(), r->prompt_.size() - 1);
             if (r->keep_at_ && r->keep_at_ == at + n) {
                 e.keep = cache_.checkpoint_room(keeps, r->source_);
                 keeps += e.keep;
@@ -1627,6 +1645,10 @@ private:
             const bool continued = r->seq_.in_flight();
             if (continued && !(entries_.empty() && continues(*r))) continue;
             if (!continued && r->stalled_) continue;
+            // Beside a held pass a prompt too long to join it takes a pass of its own once the first stage is free, as the held prompt's next slice does.
+            const bool joining = room && joins(*r, room);
+            if (room && !joining && (behind || !entries_.empty())) continue;
+            if (joining && !joined && !(budget = std::min(budget, join_room))) break;
             if (Cache::image_stop(*r) <= r->seq_.length()) {
                 // Beside replies an encode takes the pieces a replies' pass meets as a prompt takes a chunk, by the chunk budget at a piece's measured time (encode_pieces).
                 const size_t allowed = plan.overlap ? encode_pieces(plan.budget_ms, piece_ms_) : 0;
@@ -1649,6 +1671,8 @@ private:
                 }
                 continue;
             }
+            // No slice forms while a held pass keeps the first stage's scratch set: the slice would wait there unrecorded, and no replies' pass forms behind it (first_stage_held).
+            if (!joining && model_.first_stage_kept()) continue;
             const size_t before = entries_.size();
             // Until the replies' pass is priced a chunk is one small step.
             // Beside replies the service rule's chunk; otherwise on a split the slice next_slice cuts after the passes in flight, which a lone prompt without prices takes as the cut that keeps every stage reading.
@@ -1658,7 +1682,7 @@ private:
             // Off a pipelined split a prompt alone in its pass, with no newcomer waiting, takes the wider bound (kArrivalGapMs).
             const bool lone = !model_.pipelined() && !r->job_ && entries_.empty() && !slice_capped(false, newcomer, left, ubatch_);
             bool planned = false;
-            const size_t most = plan.overlap ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs, planned);
+            const size_t most = plan.overlap || joining ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs, planned);
             // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice where one reads, else the search's within the budget.
             const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.reading && plan.rows ? plan.rows : chunk_rows(*r, plan.budget_ms);
             slice(r, std::min(budget, plan.overlap ? chunk : most));
@@ -1672,14 +1696,16 @@ private:
                 r->slice_plan_idx_ = 0;
             }
             r->rows_at_ = Clock::now();
-            if (continued || plan.overlap) break;
+            joined = joined || joining;
+            if (continued || plan.overlap || (room && !joining)) break;
         }
         if (entries_.empty()) return false;
         if (plain && f.members.size() > f.decoders) throw std::logic_error("server: a pass formed as decode rows alone took prompt rows");
         const bool continuing = f.members.front()->seq_.in_flight();
         const FedDraft fed_draft = fed_draft_;
         fed_draft_ = {};
-        const bool replies_only = f.decoders > 0 && f.members.size() == f.decoders;
+        // A pass of replies alone, or with the prompts that join a held pass, goes between a chunk's groups in the replies' scratch, which holds its rows (join_rows).
+        const bool apart = joined || (f.decoders > 0 && f.members.size() == f.decoders);
         f.base = take_rows(logit_rows_, k, f.want);
         if (f.base == logit_rows_.size) throw std::logic_error("server: no logits rows for a new pass");
         bool round_ran = false;
@@ -1696,7 +1722,7 @@ private:
                 const backend::Backend::HostTimes before = timed_ ? host_times() : backend::Backend::HostTimes{};
                 bool verified = false;
                 try {
-                    verified = model_.draft_round(ctx_, k, ask, entries_.data(), entries_.size(), verify_idx, f.base, replies_only, [this] { quiet(); });
+                    verified = model_.draft_round(ctx_, k, ask, entries_.data(), entries_.size(), verify_idx, f.base, apart, [this] { quiet(); });
                 } catch (const std::exception& e) {
                     std::fprintf(stderr, "server: a draft round failed (%s)\n", e.what());
                     ++draft_failures_;
@@ -1705,7 +1731,8 @@ private:
                         f.live = true;
                         f.formed = ++formed_;
                         f.ran = 0;
-                        f.replies = f.decoders > 0;
+                        f.replies = f.decoders > 0 || joined;
+                        f.joined = joined;
                         f.fed = false;
                         f.device_fed = false;
                         f.device_fed_k = 0;
@@ -1757,7 +1784,7 @@ private:
             }
         }
         if (!round_ran)
-            model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, replies_only);
+            model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, apart);
         for (size_t e = 0; e < entries_.size(); ++e) {
             const Request& m = *f.members[e];
             const size_t next_at = f.from[e] + entries_[e].n;
@@ -1781,7 +1808,8 @@ private:
         f.live = true;
         f.formed = ++formed_;
         f.ran = 0;
-        f.replies = f.decoders > 0;
+        f.replies = f.decoders > 0 || joined;
+        f.joined = joined;
         f.fed = false;
         f.device_fed = round_ran;
         f.device_fed_k = round_k;
@@ -1887,15 +1915,18 @@ private:
 
     // Stage s of the pass in slot k; a failure has abandoned the pass in the model, and it fails that pass alone.
     void advance(std::vector<std::shared_ptr<Request>>& active, size_t k, size_t s) {
+        // A stage whose device still holds another pass's rows waits for the round after that pass's next stage has taken them (Model::stage_held).
+        if (model_.stage_held(ctx_, k, s)) return;
         // A stage with a thread records there what would overlap another pass: a stage that reads its rows always, a tensor group's always, a single device's while another pass is in flight.
-        // A stage whose thread still holds items records there too, after them.
-        if (Recorder* r = plain_[s] && (model_.stage_reads(s) || recorded_apart(model_.stage_grouped(s), flights_live()) || busy_items(s)) ? recorders_[s].get() : nullptr) {
+        // So does a stage whose thread still holds items, after them, and a held pass alone, which a short prompt may join before the stage ends.
+        if (Recorder* r = plain_[s] && (model_.stage_reads(s) || model_.pass_held(ctx_, k) || recorded_apart(model_.stage_grouped(s), flights_live()) || busy_items(s)) ? recorders_[s].get() : nullptr) {
             // A stage records one pass at a time, but a replies' pass in the replies' scratch goes to a thread recording a chunk in groups as its one urgent post, taken between two groups (record); any other waits for a later round.
+            // One with prompt rows goes only between a held pass's, where the thread runs the items queued before it, such as its history's restore, first.
             bool urgent = false;
             if (recording(s)) {
                 if (!slots_[k].replies) return;
                 std::lock_guard<std::mutex> lk(r->m);
-                const bool refused = !model_.pass_apart(ctx_, k) || !r->pass.posted || !r->pass.paced || r->urgent.posted;
+                const bool refused = !model_.pass_apart(ctx_, k) || !r->takes_urgent(slots_[k].joined);
                 if (refused) {
                     ++urgent_refused_;
                     return;
@@ -1922,7 +1953,9 @@ private:
                 post.predicted_ms = slots_[k].predicted[s];
                 post.wait_ms = slots_[k].wait_ms;
                 // A chunk's stage is paced in layer groups while some request replies, so the replies' pass to come waits for a group and not the stage; a pass alone records whole.
-                post.paced = !urgent && !slots_[k].replies && replying(active);
+                // A held pass is paced at every stage, whoever is active as it is posted, since a stage of it lasts long enough for a short prompt to come (joins).
+                post.held = model_.pass_held(ctx_, k) && model_.apart_rows(ctx_);
+                post.paced = !urgent && !slots_[k].replies && (post.held || replying(active));
                 post.slice_run = slots_[k].slice_run;
                 post.slice_index = slots_[k].slice_index;
                 post.posted = true;
@@ -2482,6 +2515,7 @@ private:
         struct Post {
             bool posted = false;
             bool paced = false;      // recorded in layer groups, infer::queued_groups queued ahead, the urgent post taken between two of them
+            bool held = false;       // a held pass's, between whose groups the stage's items run too
             size_t slot = 0;
             uint64_t job = 0;        // the hand-over, which the recording's end names
             uint64_t pass = 0;       // the pass's formation order, work and predicted stage time, for the service record
@@ -2509,6 +2543,8 @@ private:
             std::string error;
             std::function<void(const std::string&)> then;
         };
+        // Whether the thread takes one more post between two groups of the pass it records: a paced one's, and for a pass with prompt rows (`joined`) a held one's; under `m`.
+        bool takes_urgent(bool joined) const { return pass.posted && pass.paced && !urgent.posted && (!joined || pass.held); }
         std::mutex& m;                 // its lane's
         std::condition_variable& cv;   // its lane's wake (infer::StageLanes)
         Post pass;                     // under m
@@ -2683,6 +2719,7 @@ private:
             for (bool done = false; !done;) {
                 if (taken.paced) {
                     lk.lock();
+                    while (taken.held && !r.items.empty()) run_item(r, lk);
                     if (r.urgent.posted && model_.pass_interleaves(ctx_, r.urgent.slot)) {
                         ++urgent_taken_;
                         record(r, s, lk, true);
@@ -2752,15 +2789,29 @@ private:
     bool first_stage_held() const {
         return recorders_[0] && std::any_of(slots_.begin(), slots_.end(), [&](const Slot& k) { return k.live && k.ran == 0; });
     }
-    // Whether every pass at the first stage is a chunk its thread records in layer groups with no urgent post yet, so a replies' pass formed now is taken between two groups.
-    bool first_stage_paced() const {
+    // Whether every pass at the first stage is a chunk its thread records in layer groups with no urgent post yet, so a replies' pass formed now, or one that joins a held pass, is taken between two groups.
+    bool first_stage_paced(bool joining) const {
         Recorder* r = recorders_[0].get();
         if (!r) return false;
         std::lock_guard<std::mutex> lk(r->m);
-        if (!r->pass.posted || !r->pass.paced || r->urgent.posted) return false;
+        if (!r->takes_urgent(joining)) return false;
         for (size_t k = 0; k < slots_.size(); ++k)
             if (slots_[k].live && slots_[k].ran == 0 && (k != r->pass.slot || !slots_[k].recording || slots_[k].replies)) return false;
         return true;
+    }
+    // The rows a pass may take that joins a held pass in flight, between whose groups each stage records it (advance), 0 where none is held.
+    size_t join_rows() const {
+        for (size_t k = 0; k < slots_.size(); ++k)
+            if (slots_[k].live && slots_[k].ran < model_.stage_count() && model_.pass_held(ctx_, k)) return model_.apart_rows(ctx_);
+        return 0;
+    }
+    // Whether prompt r joins the held pass in flight, in passes of at most `room` rows: one of kJoinPasses such passes at most, or one whose passes in flight all joined.
+    // A longer one holds its own rows once the first stage is free, reading each layer's experts once and not once a pass.
+    bool joins(const Request& r, size_t room) const {
+        if (!r.seq_.in_flight()) return history_tokens(r) - std::min(history_tokens(r), r.seq_.length()) <= kJoinPasses * room;
+        return std::all_of(slots_.begin(), slots_.end(), [&](const Slot& s) {
+            return !s.live || s.joined || std::none_of(s.members.begin(), s.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
+        });
     }
     bool recording() const {
         return std::any_of(slots_.begin(), slots_.end(), [](const Slot& k) { return k.live && k.recording; });
@@ -3401,6 +3452,7 @@ private:
     double formed_stages_ms_ = 0;         // the round's first stages of new passes, which forming them does not count
     double formed_chains_ms_ = 0;         // and its drafters' chains, counted as drafting
     infer::ExecContext ctx_;
+    std::atomic<bool> freed_{false};   // a stage's thread gave a kept scratch set back since the round began (ExecContext::freed)
     std::vector<Slot> slots_;
     infer::Model::StageSent before_{};    // the last submission of the pass retired last where it wanted no logits, which the next such retire waits for
     LogitRows logit_rows_;

@@ -24,6 +24,8 @@
 #include <sys/mman.h>
 #endif
 
+#include "core/host_memory.hpp"
+
 namespace backend {
 namespace {
 
@@ -108,7 +110,7 @@ void* placed_host(size_t& bytes, const std::string& pci_bus, std::string& why) {
     char* const p = map + (kHuge - (uintptr_t)map % kHuge) % kHuge;
     if (p > map) munmap(map, p - map);
     munmap(p + bytes, map + bytes + kHuge - (p + bytes));
-    if (madvise(p, bytes, MADV_HUGEPAGE) != 0) {
+    if (!core::ask_large_pages(p, bytes)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) core::note("%sa tensor group's host memory is in 4 KB pages, since the kernel refused huge pages", Api::prefix.c_str());
     }

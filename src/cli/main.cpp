@@ -1028,7 +1028,7 @@ void matrix_record(infer::LoadedModel& loaded) {
     for (size_t i = 0; i < kernels.size(); ++i) {
         std::cerr << (i ? "," : "") << "{\"live\":[";
         for (size_t j = 0; j < kernels[i].live.size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(kernels[i].live[j]);
-        std::cerr << "],\"took\":" << counts(kernels[i].took) << ",\"launches\":" << counts(kernels[i].launches) << ",\"fallbacks\":" << counts(kernels[i].fallbacks) << "}";
+        std::cerr << "],\"took\":" << counts(kernels[i].took) << ",\"launches\":" << counts(kernels[i].launches) << ",\"fallbacks\":" << counts(kernels[i].fallbacks) << ",\"pulls\":" << counts(kernels[i].pulls) << ",\"lands\":" << counts(kernels[i].lands) << "}";
     }
     std::cerr << "]}\n";
 }
@@ -1511,7 +1511,10 @@ double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, cons
     const auto t0 = std::chrono::steady_clock::now();
     for (size_t g = 0; g < gen.size(); ++g) {
         batch.clear();
-        for (auto& q : s) batch.push_back(infer::BatchEntry{&q, &gen[g], 1, true});
+        for (auto& q : s) {
+            batch.push_back(infer::BatchEntry{&q, &gen[g], 1, true});
+            batch.back().reply = true;
+        }
         model.step(batch.data(), batch.size());   // a server reads each pass's logits before it samples the next tokens
     }
     const double rate = (double)gen.size() * seqs / (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());

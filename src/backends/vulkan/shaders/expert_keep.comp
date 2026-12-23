@@ -1,0 +1,87 @@
+#version 450
+// A closing layer's wave (backend.hpp ExpertLend::need, kernels/f32.gpu llmx_expert_keep), one workgroup of 64: up to `ring` experts in lent slots, the most needed first, each take the own slot that is empty or least needed.
+// An expert's need is its word at `need` plus its count of picks, modulo 2^32; a pull's entry word names the slot the expert leaves, and a wave of none writes its ticket itself.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform P { uint lent; uint nlent; uint own; uint nown; uint need; uint ring; uint seq; uint owner; uint age; uint counts; uint picks; uint half_at; uint tag; } p;
+layout(set = 0, binding = 0) buffer S { uint state[]; };
+layout(set = 0, binding = 1) coherent buffer X { uint xchg[]; };
+const uint kInSlot = 0x40000000u, kNone = 0xffffffffu;
+shared uint best_hi[64], best_lo[64], best_slot[64];
+bool less(uint ah, uint al, uint as, uint bh, uint bl, uint bs) { return ah < bh || (ah == bh && (al < bl || (al == bl && as < bs))); }
+uint needed(uint o) { return state[p.need + (o & 0xffffu) - 1u] + state[p.picks + (o & 0xffffu) - 1u]; }
+// The least (kh, kl, s) of the workgroup's lanes, in lane 0's words.
+void first(uint kh, uint kl, uint s) {
+    const uint t = gl_LocalInvocationID.x;
+    best_hi[t] = kh;
+    best_lo[t] = kl;
+    best_slot[t] = s;
+    barrier();
+    for (uint w = 32u; w > 0u; w >>= 1u) {
+        if (t < w && less(best_hi[t + w], best_lo[t + w], best_slot[t + w], best_hi[t], best_lo[t], best_slot[t])) {
+            best_hi[t] = best_hi[t + w];
+            best_lo[t] = best_lo[t + w];
+            best_slot[t] = best_slot[t + w];
+        }
+        barrier();
+    }
+}
+void main() {
+    const uint t = gl_LocalInvocationID.x, h = p.half_at;
+    uint taken = 0u;
+    for (; taken < p.ring; ++taken) {
+        uint kh = kNone, kl = kNone, s = kNone;
+        for (uint v = t; v < p.nlent; v += 64u) {
+            const uint u = state[p.lent + v], o = state[p.owner + u];
+            if (o == 0u || (o >> 16) != p.tag) continue;
+            const uint c = ~needed(o), e = (o & 0xffffu) - 1u;
+            if (less(c, e, u, kh, kl, s)) {
+                kh = c;
+                kl = e;
+                s = u;
+            }
+        }
+        first(kh, kl, s);
+        const uint from = best_slot[0], want = ~best_hi[0], e = best_lo[0];
+        if (from == kNone) break;
+        barrier();
+        // An own slot's key is (1, its expert's need, slot), 0 first when empty; a lane with none keeps the largest.
+        kh = kNone;
+        kl = kNone;
+        s = kNone;
+        for (uint v = t; v < p.nown; v += 64u) {
+            const uint u = state[p.own + v], o = state[p.owner + u], c = o == 0u ? 0u : 1u, a = o == 0u ? 0u : needed(o);
+            if (less(c, a, u, kh, kl, s)) {
+                kh = c;
+                kl = a;
+                s = u;
+            }
+        }
+        first(kh, kl, s);
+        const uint to = best_slot[0];
+        if (to == kNone || (best_hi[0] == 1u && best_lo[0] >= want)) break;
+        barrier();
+        if (t == 0u) {
+            const uint old = state[p.owner + to];
+            if (old != 0u) state[1u + (old & 0xffffu) - 1u] = 0u;
+            state[1u + e] = to + 1u;
+            state[p.owner + to] = state[p.owner + from];
+            state[p.owner + from] = 0u;
+            state[p.age + to] = state[p.age + from];
+            xchg[h + 4u + 2u * taken] = (to << 16) | e;
+            xchg[h + 5u + 2u * taken] = kInSlot | from;
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+    if (t == 0u) {
+        state[p.counts + 2u + (p.seq & 1u)] = taken;
+        xchg[h + 2u] = taken;
+        xchg[h + 3u] = p.seq;
+        // A wave of none ends its own hold: the ticket's high word, then its low word, the seq.
+        if (taken == 0u) {
+            atomicExchange(xchg[h + 1u], 0u);
+            memoryBarrierBuffer();
+            atomicExchange(xchg[h], p.seq);
+        }
+    }
+}

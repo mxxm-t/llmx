@@ -202,11 +202,14 @@ CACHE_CONFIG = dict(CONFIG, embedding_length=64, expert_feed_forward_length=16, 
 
 # The expert cache's line where both routed layers have a slot for every expert.
 WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their device"
-TIER = re.compile(r"expert tier: (\d+) experts in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, (\d+) frames given back$")
+TIER = re.compile(r"expert tier: (\d+) experts \(\d+ also on a card\) in [\d.]+ GiB of host memory, a budget of [\d.]+ GiB, (\d+) filled at the load, (\d+) pulls served from it, \d+ met their frame still filling, (\d+) kept as read, (\d+) read past it, (\d+) let go for another, \d+ of \d+ that left a card kept, \d+ of no need, \d+ let go by the prompt rule, \d+ with no registered frame, \d+ copies back lost, \d+ host waits for copies back, \d+ that threw, (\d+) frames given back, (\d+) frames pinned for devices to read in place, (\d+) refused, (\d+) steps of a device of another kind refused, (\d+) steps whose registrar did not start, [\d.]+ ms registering them and [\d.]+ ms giving frames back, [\d.]+ GiB of the frames in large pages$")
+# The cache line's pulls, of them those the tier served, and the pulls by the path the device read them on.
+CACHE_PULLS = re.compile(r"expert cache: .*, (\d+) pulled, hit rate .*, (\d+) pulled from the experts the host keeps, (\d+) read in place from a frame, (\d+) with no frame, (\d+) from a frame not pinned yet, "
+                         r"(\d+) from a frame the device refused, (\d+) from a frame on a device that reads none in place, (\d+) copied from a frame beside the device's work, (\d+) stacks before their wave's last read; read in place instead: (\d+) whose slots products still read, (\d+) beside copies back, (\d+) refused$")
 
 
 def tier_counts(said):
-    """The host tier's line of a verbose run: experts held, filled at the load, pulls served, kept as read, read past it, let go and frames given back; None without one."""
+    """The host tier's line of a verbose run: experts held, filled at the load, pulls served, kept as read, read past it, let go, frames given back, frames pinned and refused, steps of another device kind refused; None without one."""
     found = [TIER.match(line) for line in said if line.startswith("expert tier: ")]
     assert len(found) <= 1 and all(found), "expert tier: a line not of the tier's form (%s)" % [line for line in said if line.startswith("expert tier: ")]
     return tuple(int(x) for x in found[0].groups()) if found else None
@@ -252,14 +255,33 @@ def check_expert_cache(directory, devices):
                 assert hits, "expert cache: the second turn took no expert from a slot (%s)" % counts[0]
             print("moe: --expert-cache %s with %d slots identical to the experts on the device; %s  [ok]" % (args[0], slots, counts[0]))
             if args[0] == "logits" and os.environ.get("LLMX_LOAD_MODE") != "direct":
-                check_expert_tier(args + cached + ["--verbose"], untimed[0], expert)
+                check_expert_tier(args + cached + ["--verbose"], untimed[0], tier_frame(model))
     return True
 
 
-def check_expert_tier(args, expected, expert):
+def tier_frame(model, n_expert=8):
+    """The host tier's frame for `model`, laid out as backends/expert_shape.hpp gives it: each layer's gate, up and down stack one after another, each whose experts are whole pages as far into a page as they lie in the file, the widest layer's end in whole pages."""
+    import mmap
+    import spec_decode
+    page, by = mmap.PAGESIZE, {t.name: t for t in spec_decode.GGUF(model, lazy=True).tensors}
+    widest = 0
+    for name in by:
+        if not name.endswith(".ffn_gate_exps.weight"):
+            continue
+        end = 0
+        for stack in ("gate", "up", "down"):
+            t = by[name.replace("_gate_", "_%s_" % stack)]
+            stride = spec_decode.payload_bytes(t.type, math.prod(t.shape)) // n_expert
+            at = end + ((t.offset % page - end % page) % page if stride % page == 0 else 0)
+            end = (at + stride + 15) // 16 * 16
+        widest = max(widest, end)
+    return (widest + page - 1) // page * page
+
+
+def check_expert_tier(args, expected, frame):
     """Three slots a layer of eight read the other ten experts of the two layers through the host's tier, whose room changes where a pull's bytes come from and never the logits.
     With none it serves nothing and reads every pull past it; with five frames it keeps five of those it reads; with room for all the load fills the ten and then the six homes, and the prompt reads none from the file."""
-    for host, label in ((0, "no room"), (5 * expert, "five frames"), (None, "room for all")):
+    for host, label in ((0, "no room"), (5 * frame, "five frames"), (None, "room for all")):
         run = common.run_process(args + ([] if host is None else ["--expert-host", str(host)]), cache="f32")
         assert run.returncode == 0, "expert tier: " + run.stderr.decode("utf-8", "replace")
         assert [line for line in run.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] == expected, "expert tier: logits with %s differ from the experts on the device" % label
@@ -268,7 +290,20 @@ def check_expert_tier(args, expected, expert):
         # With every expert in a slot or a frame from the load, each read once, the load leaves none to be read from the file as it is routed to.
         left = [line for line in said if "experts on the CPU read from their files" in line]
         assert bool(left) == (host is not None), "expert tier: with %s the load says %s of experts left in their files" % (label, left or "nothing")
-        served_cache = int([line for line in said if line.startswith("expert cache: ")][0].split(", ")[-1].split()[0])
+        found = [CACHE_PULLS.match(line) for line in said if line.startswith("expert cache: ")]
+        assert len(found) == 1 and found[0], "expert cache: a line not of the cache's form (%s)" % [line for line in said if line.startswith("expert cache: ")]
+        pulled, served_cache, in_frame, no_frame, late, unpinned, no_place, landed, early, order, leavers, refused = (int(x) for x in found[0].groups())
+        # A ROCm device on Linux reads every frame in place once the tier's thread has registered it, and copies its pulls until then; Vulkan and a Windows ROCm module read each through the ring.
+        in_place = os.environ.get("LLMX_DEVICE", "").startswith("rocm") and os.name != "nt"
+        assert in_frame + no_frame + late + unpinned + no_place + landed == pulled and unpinned == 0 and (no_place == 0 if in_place else in_frame + late + landed == 0), \
+            "expert tier: with %s the pulls by path do not add up to those pulled or took another path (%s)" % (label, (pulled, in_frame, no_frame, late, unpinned, no_place, landed))
+        # A frame the copy engine did not take has its reason counted: products that still read the slot, or a slot copied back.
+        assert in_frame == order + leavers and refused == 0, "expert tier: with %s a pull read its frame in place with no reason counted (%s)" % (label, (in_frame, order, leavers, refused))
+        assert host != 0 or no_frame == pulled, "expert tier: a tier with no room gave a pull a frame (%s)" % ((pulled, no_frame),)
+        assert tier_counts(said)[-2:] == (0, 0), "expert tier: one device's steps were refused as another kind's, or its registrar did not start (%s)" % (tier_counts(said),)
+        # The host's memory holds this model's experts many times over, so the pulls read past the tier come through the file cache.
+        disk = [line for line in said if line.startswith("expert links: disk busy")][0]
+        assert host is None or (passed > 0 and disk.split("; ")[1].startswith("0.0 MiB read around the file cache")), "expert tier: experts the file cache can hold were read around it (%s)" % disk
         if host == 0:
             assert held == 0 and served == 0 and fills == 0 and passed > 0, "expert tier: a tier with no room served or kept a pull (%s)" % ((held, served, fills, passed),)
         elif host:
@@ -354,10 +389,10 @@ def check_expert_homes(directory, devices):
                 # The host's tier keeps every expert from the load where it has the room, the homes after the others, so a pull copies its expert from memory.
                 # A direct load has every expert in memory already.
                 tier = tier_counts(homed.stderr.decode("utf-8", "replace").splitlines())
-                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or tier and tier[1] == 2 * n and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (tier, total[0])
+                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or tier and tier[1] == 2 * n and int(CACHE_PULLS.match(total[0]).group(2)), "expert homes: no pull of an expert the host keeps (%s; %s)" % (tier, total[0])
                 if args[0] == "logits" and os.environ.get("LLMX_LOAD_MODE") != "direct":
-                    # With room for five of the ten experts without a home, the load fills five, the profile's most picked of them.
-                    five = common.run_process(args + ["--cpu-moe", "--expert-profile", profile, "--verbose", "--expert-host", str(5 * expert)] + extra, cache="f32")
+                    # With five frames (tier_frame) for the ten experts without a home, the load fills five, the profile's most picked of them.
+                    five = common.run_process(args + ["--cpu-moe", "--expert-profile", profile, "--verbose", "--expert-host", str(5 * tier_frame(model))] + extra, cache="f32")
                     assert five.returncode == 0, "expert homes: " + five.stderr.decode("utf-8", "replace")
                     assert [line for line in five.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:", b"kv:", b"ahead:"))] == untimed, "expert homes: logits with five frames warmed differ from the experts all on the device"
                     part = tier_counts(five.stderr.decode("utf-8", "replace").splitlines())

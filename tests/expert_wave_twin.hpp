@@ -1,0 +1,365 @@
+#pragma once
+// A device expert cache's waves (kernels/f32.gpu llmx_expert_wave, vulkan expert_wave.comp) against a host reference wave over the same state, word for word.
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+#include "backends/backend.hpp"
+#include "backends/expert_ring.hpp"
+#include "quant/quant.hpp"
+
+namespace wave_twin {
+
+constexpr uint32_t kPicked = 1u, kDone = 2u, kPulled = 4u, kAdds = 4u;
+
+// The state after a step's mark, waves and rounds in the ring's order, as the device computes them: the wants in id order, each over the view's slot of least key and then least slot.
+// With `leaves` wants and slots go by what the step added to their picks, the least first, and so do the ages it leaves; entry i adds adds[i] to its expert's count.
+inline void reference_step(std::vector<uint32_t>& w, const backend::ExpertSlots& c, const std::vector<uint32_t>& picks, const backend::ExpertRing::Plan& plan, bool leaves, const std::vector<uint32_t>& adds) {
+    const size_t ne = c.n_expert, view = c.usable(), list = c.list_at(), owner = c.owner_at(), age = c.age_at();
+    std::vector<uint32_t> f(ne, 0);
+    const uint32_t clock = ++w[0];
+    for (size_t i = 0; i < picks.size(); ++i) f[picks[i]] = (f[picks[i]] | kPicked) + (adds[i] << kAdds), w[c.picks_at() + picks[i]] += adds[i];
+    for (size_t e = 0; e < ne; ++e)
+        if (f[e] && w[1 + e]) w[age + w[1 + e] - 1] = clock;
+    const auto key = [&](uint32_t u) -> uint64_t {
+        const uint32_t o = w[owner + u];
+        if (o == 0) return 0;
+        const uint32_t g = f[(o & 0xffffu) - 1];
+        if ((g & (kPicked | kDone)) == kPicked) return ~0ull;
+        return (uint64_t(leaves ? 1 + (g >> kAdds) : !(g & kPicked) ? 1 : (g & kPulled) ? 2 : 3) << 32) | w[age + u];
+    };
+    const auto wave = [&](bool) {
+        std::vector<uint32_t> wants;
+        for (uint32_t e = 0; e < ne; ++e)
+            if ((f[e] & (kPicked | kDone)) == kPicked && w[1 + e] == 0) wants.push_back(e);
+        if (leaves) std::stable_sort(wants.begin(), wants.end(), [&](uint32_t a, uint32_t b) { return f[a] >> kAdds < f[b] >> kAdds; });
+        if (wants.size() > backend::ExpertRing::kHalf) wants.resize(backend::ExpertRing::kHalf);
+        for (uint32_t e : wants) {
+            uint64_t best = ~0ull;
+            uint32_t b = 0xffffffffu;
+            for (size_t v = 0; v < view; ++v) {
+                const uint32_t u = w[list + v];
+                const uint64_t k = key(u);
+                if (k < best || (k == best && k != ~0ull && u < b)) best = k, b = u;
+            }
+            if (b == 0xffffffffu) break;
+            const uint32_t old = w[owner + b];
+            if (old != 0) w[1 + (old & 0xffffu) - 1] = 0;
+            w[1 + e] = b + 1;
+            w[owner + b] = (c.tag << 16) | (e + 1);
+            w[age + b] = clock;
+            f[e] |= kPulled;
+        }
+        return uint64_t(0);
+    };
+    const auto round = [&](size_t, bool) {
+        for (size_t e = 0; e < ne; ++e)
+            if (f[e] && w[1 + e]) f[e] |= kDone;
+    };
+    backend::ExpertRing::run(plan, wave, [](uint64_t) {}, round, [] {});
+    if (!leaves) return;
+    std::vector<std::pair<uint32_t, uint32_t>> kept;   // what the step added to a picked expert's slot, and the slot
+    for (size_t v = 0; v < view; ++v)
+        if (const uint32_t u = w[list + v], o = w[owner + u]; o && f[(o & 0xffffu) - 1] >> kAdds) kept.push_back({f[(o & 0xffffu) - 1] >> kAdds, u});
+    std::stable_sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < kept.size(); ++i) w[age + kept[i].second] = clock + uint32_t(i);
+    w[0] = clock + uint32_t(view);
+}
+
+// One generated row's cached step on layer `c` with zero logits, so each pick is the bias's, the picks' biases distinct and above every other's 0.
+struct Router {
+    backend::Backend& g;
+    const backend::ExpertSlots& c;
+    size_t nin, k;
+    backend::BufferPtr rb, hb, bias, out, scores, ids, wts, gate, up, act;
+    std::vector<backend::RowRun> scratch;
+    backend::MoeStep m;
+    Router(backend::Backend& b, const backend::ExpertSlots& slots, const backend::BufferPtr dst[3], size_t width, size_t ff, size_t picks)
+        : g(b), c(slots), nin(width), k(picks), rb(g.alloc(c.n_expert * nin * 4)), hb(g.alloc(nin * 4)), bias(g.alloc(c.n_expert * 4)), out(g.alloc(nin * 4)), scores(g.alloc(c.n_expert * 4)),
+          ids(g.alloc(k * 4)), wts(g.alloc(k * 4)), gate(g.alloc(k * ff * 4)), up(g.alloc(k * ff * 4)), act(g.alloc(k * ff * 4)),
+          m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, c.n_expert}, k, backend::RouteRule::sigmoid({bias.get(), 0}, 1.0f, true), {ids.get(), 0}, {wts.get(), 0},
+            backend::Projection{{quant::GGML_TYPE_Q8_0, {dst[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{quant::GGML_TYPE_Q8_0, {dst[1].get(), 0}}, {up.get(), 0}, ff},
+            {quant::GGML_TYPE_Q8_0, {dst[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, &slots} {
+        const std::vector<float> zero(c.n_expert * nin, 0.0f), h(nin, 0.5f);
+        g.write(*rb, 0, zero.data(), zero.size() * 4);
+        g.write(*hb, 0, h.data(), nin * 4);
+    }
+    void step(const std::vector<uint32_t>& picks, backend::Dtype dtype) {
+        std::vector<float> b(c.n_expert, 0.0f);
+        for (size_t i = 0; i < picks.size(); ++i) b[picks[i]] = 4.0f + 0.25f * float(i);
+        g.write(*bias, 0, b.data(), b.size() * 4);
+        const backend::RowRun runs[1] = {{1, 1}};
+        g.moe_step(m, {hb.get(), 0}, {out.get(), 0}, nin, 1, {runs, 1}, dtype);
+    }
+};
+
+// Steps of `rows` rows, one generated or a prompt's whose picks take several rounds, picked by a sigmoid route, on a layer of `view` slots alone or as a pool's second layer, whose state after each step equals the reference's.
+// The load has two empty slots, equal ages at list entries 0, 64 and 130 and across lanes, the last slot and picked experts at the least ages; a view above 256 (64 * kWaveHeld) scans at every take.
+inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, backend::Dtype dtype, const std::function<void(bool, const std::string&)>& require) {
+    using backend::ExpertSlots;
+    const size_t nin = 256, ff = 64, ne = 512, k = 12, steps = 6;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    // The experts' bits are not what this checks: zero blocks, a zero scale each.
+    std::vector<uint8_t> host[3];
+    for (int i = 0; i < 3; ++i) host[i].assign(ne * stride[i], 0);
+    ExpertSlots c;
+    c.slots = pool ? 2 * view : view, c.n_expert = ne, c.cover = 0.5;
+    const size_t layer = ExpertSlots::layer_words(ne), first = pool ? layer : 0;
+    if (pool) c.view = view, c.tag = 1, c.pool_at = layer;
+    for (size_t v = 0; pool && v < view; ++v) c.dealt.push_back(uint32_t(view + v));
+    backend::BufferPtr dst[3];
+    for (int i = 0; i < 3; ++i) dst[i] = g.alloc(c.slots * stride[i]), c.stack[i].dst = dst[i].get(), c.stack[i].host = host[i].data(), c.stack[i].stride = stride[i];
+    // Slot v of the view holds expert (7v + 3) mod 512, distinct since 7 is odd; v = 1 and 65 are empty.
+    std::vector<uint32_t> w = c.fresh();
+    w[0] = 1000;
+    const auto held = [&](size_t v) { return uint32_t((7 * v + 3) % ne); };
+    const auto at_age = [&](size_t v) -> uint32_t {
+        if (v == 0 || v == 64 || v == 130) return 5;
+        if (v == view - 1) return 6;
+        if (v == 2 || v == 3) return 7;
+        if (v == 4 || v == 5 || v == 66 || v == 129) return 1;
+        return 100 + uint32_t(v * 37 % 23);
+    };
+    for (size_t v = 0; v < view; ++v) {
+        if (v == 1 || v == 65) continue;
+        const size_t u = c.home(v);
+        w[1 + held(v)] = uint32_t(u) + 1;
+        w[c.owner_at() + u] = c.tag << 16 | (held(v) + 1);
+        w[c.age_at() + u] = at_age(v);
+    }
+    std::vector<uint32_t> state_words(first + w.size(), 0);
+    if (pool) {
+        ExpertSlots other;
+        other.slots = c.slots, other.view = view, other.n_expert = ne, other.pool_at = 2 * layer;
+        const std::vector<uint32_t> before = other.fresh();
+        std::copy(before.begin(), before.begin() + (ptrdiff_t)layer, state_words.begin());
+    }
+    std::copy(w.begin(), w.end(), state_words.begin() + (ptrdiff_t)first);
+    backend::BufferPtr state = g.alloc(state_words.size() * 4);
+    g.write(*state, 0, state_words.data(), state_words.size() * 4);
+    c.state = {state.get(), first};
+    c.state_owner = state;
+    // The route: row r reads input column r alone, where the logits of its picks are distinct and above every other's 0.
+    std::vector<float> h(rows * nin, 0.0f);
+    for (size_t r = 0; r < rows; ++r) h[r * nin + r] = 1.0f;
+    const std::vector<float> no_bias(ne, 0.0f);
+    const size_t n = rows * k;
+    const backend::BufferPtr rb = g.alloc(ne * nin * 4), hb = g.alloc(rows * nin * 4), bias = g.alloc(ne * 4), out = g.alloc(rows * nin * 4), scores = g.alloc(rows * ne * 4), ids = g.alloc(n * 4),
+                             wts = g.alloc(n * 4), gate = g.alloc(n * ff * 4), up = g.alloc(n * ff * 4), act = g.alloc(n * ff * 4);
+    g.write(*bias, 0, no_bias.data(), ne * 4);
+    g.write(*hb, 0, h.data(), h.size() * 4);
+    std::vector<backend::RowRun> scratch;
+    const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::sigmoid({bias.get(), 0}, 1.0f, true),
+                             {ids.get(), 0}, {wts.get(), 0}, backend::Projection{{q8, {dst[0].get(), 0}}, {gate.get(), 0}, ff},
+                             backend::Projection{{q8, {dst[1].get(), 0}}, {up.get(), 0}, ff}, {q8, {dst[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, &c};
+    // A prompt's rows end a longer prompt, whose rows add less than a reply's; a wide step holds rows of another prompt and of a reply before them.
+    const bool leaves = rows > 1;
+    std::vector<backend::RowRun> runs{{rows, 1, true}};
+    if (leaves) runs = {{rows / 4, 100, false, 100}, {rows / 4 + 3, 1, true}, {rows, 4096, false, 4096, true}};
+    std::vector<uint32_t> adds;
+    for (const backend::RowRun& r : runs) adds.resize(r.end * k, r.reply ? backend::ExpertTier::kPick : backend::ExpertTier::prompt_pick(r.prompt));
+    const backend::ExpertRing::Plan plan = backend::ExpertRing::plan(n, ne, view, backend::ExpertRing::kHalf, false, leaves);
+    require(leaves == (plan.rounds > 1), "an expert cache wave twin's prompt takes one round, or its row several");
+    std::mt19937 rng(20261221);
+    for (size_t s = 0; s < steps; ++s) {
+        // A lone row's step 0 picks the experts of the least-aged slots 4, 5, 66 and 129 and 8 outside the view; the others pick at random, some of them in slots, a prompt's low ids more often.
+        std::vector<uint32_t> picks;
+        std::vector<float> router(ne * nin, 0.0f);
+        for (size_t r = 0; r < rows; ++r) {
+            const auto add = [&](uint32_t e) {
+                if (std::find(picks.begin() + (ptrdiff_t)(r * k), picks.end(), e) == picks.end()) picks.push_back(e);
+            };
+            if (s == 0 && rows == 1) {
+                for (size_t v : {4, 5, 66, 129}) add(held(v));
+                for (uint32_t e = 0; picks.size() < k; ++e)
+                    if (w[1 + e] == 0) add(e);
+            } else {
+                while (picks.size() < (r + 1) * k) {
+                    const uint32_t e = uint32_t(rng() % ne);
+                    add(rows == 1 ? e : std::min(e, uint32_t(rng() % ne)));
+                }
+            }
+            for (size_t i = 0; i < k; ++i) router[picks[r * k + i] * nin + r] = 4.0f + 0.25f * float(i);
+        }
+        g.write(*rb, 0, router.data(), router.size() * 4);
+        g.moe_step(m, {hb.get(), 0}, {out.get(), 0}, nin, rows, {runs.data(), runs.size()}, dtype);
+        reference_step(w, c, picks, plan, leaves, adds);
+        std::vector<uint32_t> got(w.size());
+        g.read(*state, first * 4, got.data(), got.size() * 4);
+        const std::string at = "an expert cache wave over a view of " + std::to_string(view) + (pool ? " pool slots after another layer's" : " slots") + (rows > 1 ? ", a prompt" : "") + ", step " + std::to_string(s);
+        const auto same = [&](size_t from, size_t n, const char* what) {
+            size_t i = from;
+            while (i < from + n && got[i] == w[i]) ++i;
+            require(i == from + n, at + ": " + what + " word " + std::to_string(i - from) + (i < from + n ? " is " + std::to_string(got[i]) + ", the reference's " + std::to_string(w[i]) : std::string()));
+        };
+        same(0, 1, "the clock");
+        same(c.picks_at(), ne, "the picks");
+        same(1, ne, "the map");
+        same(c.list_at(), ne, "the list");
+        same(c.owner_at(), c.slots, "the owner");
+        same(c.age_at(), c.slots, "the age");
+    }
+    return steps;
+}
+
+// A lend over pool words `w` from the first layer's state, as the device writes it (backend.hpp ExpertLend).
+inline void reference_lend(std::vector<uint32_t>& w, const backend::ExpertSlots& c, const backend::ExpertLend& d) {
+    const size_t layer = backend::ExpertSlots::layer_words(c.n_expert), owner = c.pool_from() + c.owner_at();
+    for (const uint32_t u : d.slots) {
+        if (const uint32_t o = w[owner + u]) {
+            uint32_t& map = w[(o >> 16) * layer + 1 + (o & 0xffffu) - 1];
+            if (map == u + 1) map = 0;
+        }
+        w[owner + u] = 0;
+    }
+    for (const backend::ExpertLend::List& l : d.lists) std::copy(l.slots.begin(), l.slots.end(), w.begin() + (ptrdiff_t)(l.tag * layer + 1 + c.n_expert));
+}
+
+// A close's waves over pool words `w` before its lend, as the device writes them (ExpertLend::need): each lent slot's expert and the own slot it moves to, in order.
+inline std::vector<std::pair<uint32_t, uint32_t>> reference_keep(std::vector<uint32_t>& w, const backend::ExpertSlots& c, const backend::ExpertLend& d) {
+    const size_t at = c.pool_from(), owner = at + c.owner_at(), age = at + c.age_at();
+    const auto need = [&](uint32_t u) { const uint32_t e = (w[owner + u] & 0xffffu) - 1; return uint32_t(d.need[e] + w[at + c.picks_at() + e]); };
+    std::vector<uint32_t> from, to = d.own(c);
+    for (const uint32_t u : d.slots)
+        if (w[owner + u] && w[owner + u] >> 16 == c.tag) from.push_back(u);
+    std::sort(from.begin(), from.end(), [&](uint32_t a, uint32_t b) { return need(a) != need(b) ? need(a) > need(b) : w[owner + a] < w[owner + b]; });
+    std::sort(to.begin(), to.end(), [&](uint32_t a, uint32_t b) {
+        const int64_t x = w[owner + a] ? int64_t(need(a)) : -1, y = w[owner + b] ? int64_t(need(b)) : -1;
+        return x != y ? x < y : a < b;
+    });
+    std::vector<std::pair<uint32_t, uint32_t>> moved;
+    for (size_t i = 0; i < std::min(from.size(), to.size()); ++i) {
+        const uint32_t f = from[i], t = to[i], old = w[owner + t];
+        if (old && need(t) >= need(f)) break;
+        if (old) w[at + (old & 0xffffu)] = 0;
+        w[at + (w[owner + f] & 0xffffu)] = t + 1;
+        w[owner + t] = w[owner + f], w[owner + f] = 0, w[age + t] = w[age + f];
+        moved.push_back({f, t});
+    }
+    return moved;
+}
+
+// A pool of two layers of 200 slots: the second borrows 7 of the first's, empty and held, across a 64-slot lane block, steps over its grown view, then gives them back.
+// After each, the pool's words equal the reference's; with `keep` the close first moves the most needed experts into the second layer's own slots over two waves (ExpertLend::need), and the slots' bytes follow them.
+inline size_t lend_run(backend::Backend& g, backend::Dtype dtype, const std::function<void(bool, const std::string&)>& require, bool keep = false) {
+    using backend::ExpertSlots;
+    const size_t nin = 256, ff = 64, ne = 512, k = 12, view = 200;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
+    std::vector<uint8_t> host[3];
+    ExpertSlots a, b;
+    const size_t layer = ExpertSlots::layer_words(ne);
+    for (ExpertSlots* c : {&a, &b}) c->slots = 2 * view, c->n_expert = ne, c->view = view, c->cover = 0.5;
+    b.tag = 1, a.pool_at = 2 * layer, b.pool_at = layer;
+    for (size_t v = 0; v < view; ++v) b.dealt.push_back(uint32_t(view + v));
+    backend::BufferPtr dst[3];
+    for (int i = 0; i < 3; ++i) {
+        host[i].assign(ne * stride[i], 0);
+        dst[i] = g.alloc(a.slots * stride[i]);
+        for (ExpertSlots* c : {&a, &b}) c->stack[i].dst = dst[i].get(), c->stack[i].host = host[i].data(), c->stack[i].stride = stride[i];
+    }
+    // Slot v of the first layer holds expert (7v + 3) mod 512 and of the second (11v + 5) mod 512; 1 and 65 of the first and 2 and 70 of the second are empty.
+    std::vector<uint32_t> w(2 * layer + 4 * view, 0);
+    for (const ExpertSlots* c : {&a, &b}) {
+        const std::vector<uint32_t> fresh = c->fresh();
+        std::copy(fresh.begin(), fresh.begin() + (ptrdiff_t)layer, w.begin() + (ptrdiff_t)(c->tag * layer));
+        for (size_t v = 0; v < view; ++v) {
+            if (c->tag ? (v == 2 || v == 70) : (v == 1 || v == 65)) continue;
+            const uint32_t e = uint32_t((c->tag ? 11 * v + 5 : 7 * v + 3) % ne), u = uint32_t(c->home(v));
+            w[c->tag * layer + 1 + e] = u + 1;
+            w[2 * layer + u] = c->tag << 16 | (e + 1);
+            w[2 * layer + 2 * view + u] = 100 + uint32_t(v * 37 % 23);
+        }
+    }
+    backend::BufferPtr state = g.alloc(a.words() * 4);
+    g.write(*state, 0, w.data(), w.size() * 4);
+    a.state = {state.get(), 0}, b.state = {state.get(), layer};
+    a.state_owner = b.state_owner = state;
+    const std::vector<uint32_t> lent = keep ? std::vector<uint32_t>{0, 1, 63, 64, 65, 100, 101, 102, 130, 199} : std::vector<uint32_t>{0, 1, 63, 64, 65, 130, 199};
+    const auto lists = [&](size_t of_a) {
+        backend::ExpertLend::List la{0, {}}, lb{1, {}};
+        for (uint32_t u = 0; u < view; ++u) (of_a && std::find(lent.begin(), lent.end(), u) != lent.end() ? lb : la).slots.push_back(u);
+        for (uint32_t u = uint32_t(view); u < 2 * view; ++u) lb.slots.push_back(u);
+        std::sort(lb.slots.begin(), lb.slots.end());
+        return std::vector<backend::ExpertLend::List>{la, lb};
+    };
+    size_t checks = 0;
+    const auto same = [&](const std::string& at) {
+        std::vector<uint32_t> got(w.size());
+        g.read(*state, 0, got.data(), got.size() * 4);
+        // Each layer's clock, map and list, then the pool's owners and ages; the step's flags and counts are the wave twins'.
+        for (const auto& [from, n] : {std::pair<size_t, size_t>{0, 1 + 2 * ne}, {layer, 1 + 2 * ne}, {2 * layer, 4 * view}}) {
+            size_t i = from;
+            while (i < from + n && got[i] == w[i]) ++i;
+            require(i == from + n, "an expert lend over a pool of two layers, " + at + ": word " + std::to_string(i) + (i < from + n ? " is " + std::to_string(got[i]) + ", the reference's " + std::to_string(w[i]) : std::string()));
+        }
+        ++checks;
+    };
+    const backend::ExpertLend lend{lent, lists(1)};
+    g.expert_lend(b, lend);
+    reference_lend(w, b, lend);
+    same("after the lend");
+    a.view = view - lent.size(), b.view = view + lent.size();
+    // The step picks 12 experts the second layer lacks, the first layer's lent experts among them, so it takes every lent slot and its own 2 empty ones.
+    std::vector<uint32_t> picks;
+    for (const uint32_t u : {0u, 63u, 64u, 130u, 199u})
+        if (w[layer + 1 + (7 * u + 3) % ne] == 0) picks.push_back((7 * u + 3) % ne);
+    for (uint32_t e = 0; picks.size() < k; ++e)
+        if (w[layer + 1 + e] == 0 && std::find(picks.begin(), picks.end(), e) == picks.end()) picks.push_back(e);
+    Router route(g, b, dst, nin, ff, k);
+    route.step(picks, dtype);
+    std::vector<uint32_t> wb(w.begin() + (ptrdiff_t)layer, w.end());
+    reference_step(wb, b, picks, backend::ExpertRing::plan(k, ne, b.view, backend::ExpertRing::kHalf, false, false), false, std::vector<uint32_t>(k, backend::ExpertTier::kPick));
+    std::copy(wb.begin(), wb.end(), w.begin() + (ptrdiff_t)layer);
+    same("after a step over the grown view");
+    for (const uint32_t u : lent) require(w[2 * layer + u] >> 16 == 1, "an expert lend: the step over the grown view took lent slot " + std::to_string(u));
+    backend::ExpertLend back{lent, lists(0)};
+    if (keep) {
+        // Each slot's bytes name it, and the needs leave one lent expert out, tie others and wrap past 2^32 as a count the host has heard does.
+        std::vector<uint32_t> got(w.size());
+        g.read(*state, 0, got.data(), got.size() * 4);
+        const uint32_t least = (w[2 * layer + lent[4]] & 0xffffu) - 1;
+        for (size_t e = 0; e < ne; ++e) {
+            const uint32_t heard = w[layer + b.picks_at() + e] = got[layer + b.picks_at() + e];
+            const bool in_lent = std::any_of(lent.begin(), lent.end(), [&](uint32_t u) { return w[layer + 1 + e] == u + 1; });
+            back.need.push_back(e == least ? 0 - heard : uint32_t(e * 7919 % 41) * 8 + (in_lent ? 4096 : 0) - (e % 3 ? heard : 0));
+        }
+        for (uint32_t u = 0; u < b.slots; ++u)
+            for (int i = 0; i < 3; ++i) {
+                const std::vector<uint32_t> mark(stride[i] / 4, u * 4 + uint32_t(i));
+                g.write(*dst[i], u * stride[i], mark.data(), stride[i]);
+            }
+        const std::vector<std::pair<uint32_t, uint32_t>> moved = reference_keep(w, b, back);
+        require(moved.size() + 1 == lent.size() && moved.size() > backend::ExpertRing::kHalf, "a close moves " + std::to_string(moved.size()) + " experts");
+        g.expert_lend(b, back);
+        reference_lend(w, b, back);
+        same("after a close that keeps the most needed experts");
+        std::vector<uint32_t> holds(b.slots);
+        for (uint32_t u = 0; u < b.slots; ++u) holds[u] = u;
+        for (const auto& [from, to] : moved) holds[to] = from;
+        for (uint32_t u = 0; u < b.slots; ++u)
+            for (int i = 0; i < 3; ++i) {
+                std::vector<uint32_t> bytes(stride[i] / 4);
+                g.read(*dst[i], u * stride[i], bytes.data(), stride[i]);
+                require(std::all_of(bytes.begin(), bytes.end(), [&](uint32_t x) { return x == holds[u] * 4 + uint32_t(i); }), "a close: slot " + std::to_string(u) + "'s stack " + std::to_string(i) + " has not the bytes of slot " + std::to_string(holds[u]));
+            }
+    } else {
+        g.expert_lend(a, back);
+        reference_lend(w, a, back);
+        same("after the slots go back");
+    }
+    // Two lends of slots apart with nothing between them: words of the second written before the first's launch read its own would leave the first's slots full.
+    const backend::ExpertLend one{{2, 66, 131}, lists(0)}, two{{3, 67, 132}, lists(1)};
+    for (const uint32_t u : {2u, 66u, 131u, 3u, 67u, 132u}) require(w[2 * layer + u] != 0, "an expert lend: slot " + std::to_string(u) + " holds an expert before the queued lends");
+    g.expert_lend(a, one), g.expert_lend(b, two);
+    reference_lend(w, a, one), reference_lend(w, b, two);
+    same("after two lends queued together");
+    return checks;
+}
+
+}  // namespace wave_twin

@@ -160,7 +160,7 @@ inline void moe_step(const Step& s, const Weight& router, const Weight& gate, co
         sh = {projection(shared->gate, past(g)), projection(shared->up, past(u)), shared->down.operand(), past(act),
               shared->row_gate ? projection(*shared->row_gate, row_gate) : backend::Projection{}, shared->glu};
     const backend::MoeStep m{projection(router, scores), k, rule, ids, weights, projection(gate, g), projection(up, u), down.operand(), act,
-                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts};
+                             shared ? &sh : nullptr, zero ? zero : s.width > 1 ? s.zero : nullptr, s.scratch, glu, nullptr, s.experts, s.held, s.pass};
     s.b.moe_step(m, h, s.width > 1 ? s.partial : s.x, router.nin, s.rows, s.runs, s.dtype);
     report_routes(s, k, ids, scores, router.nout);
 }
@@ -295,7 +295,7 @@ inline void ngram_gate(const Step& s, const NgramGateWeights& w, backend::CSlice
 // The head: the rows that want logits are not contiguous once entries mix, so they are compacted into `rows` first, then normed and projected once over exactly those rows.
 inline void head(const HeadStep& s, const Weight& norm, const Weight& out, float eps, backend::Slice rows) {
     const size_t E = out.nin;
-    s.b.gather_rows(rows, s.x, E, s.pick, s.want);
+    s.gather(rows, 0, E);
     s.b.rms_norm_rows(rows, rows, norm.slice(), s.want, E, E, eps);
     s.b.matmul_logits(out.operand(), rows, s.logits, out.nin, out.nout, s.want, s.head_runs, s.dtype);
 }

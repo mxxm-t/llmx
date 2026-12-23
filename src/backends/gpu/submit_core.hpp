@@ -155,9 +155,13 @@ inline void GpuBackend<Api>::wait(Ticket t) noexcept {
     typename Api::Error e;
     const auto start = std::chrono::steady_clock::now();
     const std::chrono::microseconds expect(wait_us_.load(std::memory_order_relaxed));
+    const bool ring = has_ring_.load(std::memory_order_relaxed);
+    size_t looks = 0;
     bool slept = false;
     while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
         slept = true;
+        // The device may wait for a landing's word, which never comes where the engine stopped, so the wait looks at the landings now and then.
+        if (ring && ++looks % 1024 == 0) watch_landings();
         const auto nap = wait_nap(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start), expect);
         if (nap.count()) core::nap(nap);
         else std::this_thread::yield();
@@ -212,8 +216,8 @@ inline void GpuBackend<Api>::begin_beside() {
     if (beside_open_) return;
     flush();
     Api::check(Api::set_device(dev_.index), "set_device");
-    if (!host_stream_) {
-        Api::check(Api::stream_create(&host_stream_), "stream_create");
+    if (!host_stream_) Api::check(Api::stream_create(&host_stream_), "stream_create");
+    if (!fork_) {
         Api::check(Api::event_create(&fork_, true), "event_create");
         std::lock_guard<std::mutex> lock(graves_->m);
         graves_->beside = host_stream_;
@@ -266,8 +270,7 @@ inline void GpuBackend<Api>::wait_device(Ticket t) {
 template <class Api>
 inline void GpuBackend<Api>::raise(Ticket t) {
     (void)t;
-    raise_failed();
-    ExpertRing::raise(ring_, *this, Api::prefix);
+    raise_results();
 }
 
 template <class Api>
@@ -319,10 +322,232 @@ inline void GpuBackend<Api>::launch_check(typename Api::Error e, const char* wha
 }
 
 template <class Api>
-inline void GpuBackend<Api>::remember(typename Api::Error e, const char* where) noexcept {
+inline void GpuBackend<Api>::latch(typename Api::Error e, const char* where) noexcept {
     if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
     std::lock_guard<std::mutex> lk(failed_mu_);
     if (failed_.empty()) failed_ = Api::prefix + where + " failed on the device with " + Api::error_name(e);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::remember(typename Api::Error e, const char* where) noexcept {
+    latch(e, where);
+    std::lock_guard<std::mutex> lock(land_m_);
+    fail_landings(true);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::fail_landings(bool running) noexcept {
+    for (Landing& l : landings_) {
+        const bool ended = l.signal ? l.whole && copies_done(l.signal) : l.there();
+        if (running && !ended)
+            for (const auto& b : l.on)
+                if (auto held = b.lock()) stranded_.push_back(std::move(held));
+        // A copy still running may give its word meanwhile, which its owner may have seen and which therefore stays.
+        // So does a later value its owner put there.
+        uint64_t had = !l.word || (ended && l.signal) ? l.value : host_load(l.word);
+        while ((had & ~kLandFailed) < l.value && !host_replace(l.word, had, l.value | kLandFailed)) {}
+        if (!running || ended) {
+            if (l.slot != kNoSlot) land_free_.push_back(l.slot);
+        }
+        if (l.signal) (copies_done(l.signal) ? signal_free_ : failed_signals_).push_back(l.signal);
+        stranded_.push_back(std::move(l.words));
+    }
+    landings_.clear();
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::copies_done(uint64_t signal) const noexcept {
+    if constexpr (Api::lands) return !signal || Api::signal_value(signal) == 0;
+    else return true;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::sweep_landings(std::vector<Landing>& gone) {
+    if constexpr (!Api::lands) return false;
+    else {
+        bool failed = false, moved = false;
+        const auto came = std::partition(landings_.begin(), landings_.end(), [&](Landing& o) {
+            const int64_t left = o.signal ? Api::signal_value(o.signal) : 0;
+            failed = failed || (left < 0 && o.whole);
+            moved = moved || left != o.left;
+            o.left = left;
+            // The engine stores a word before it counts that copy on the signal, so a word that came is free for the next call while its slot and signal wait for the count.
+            if (left >= 0 && o.there()) o.word = nullptr;
+            return !o.whole || (o.signal ? left != 0 : o.word != nullptr);
+        });
+        if (moved || came != landings_.end()) land_moved_ = std::chrono::steady_clock::now();
+        gone.assign(std::make_move_iterator(came), std::make_move_iterator(landings_.end())), landings_.erase(came, landings_.end());
+        for (const Landing& o : gone) {
+            if (o.slot != kNoSlot) land_free_.push_back(o.slot);
+            if (o.signal) signal_free_.push_back(o.signal);
+        }
+        return failed || (!landings_.empty() && std::chrono::steady_clock::now() - land_moved_ > kLandLimit);
+    }
+}
+
+template <class Api>
+inline void GpuBackend<Api>::watch_landings() noexcept {
+    std::vector<Landing> gone;
+    {
+        std::lock_guard<std::mutex> lock(land_m_);
+        if (!sweep_landings(gone)) return;
+    }
+    // Latched before a word says so, and outside land_m_, as remember() takes the locks.
+    latch(Api::kNotReady, "a copy beside the device's work");
+    std::lock_guard<std::mutex> lock(land_m_);
+    fail_landings(true);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::wait_landings() noexcept {
+    // Calls another thread makes meanwhile are not waited for.
+    uint64_t last = 0;
+    {
+        std::lock_guard<std::mutex> lock(land_m_);
+        last = land_calls_;
+    }
+    core::poll([&] {
+        watch_landings();
+        std::lock_guard<std::mutex> lock(land_m_);
+        return std::none_of(landings_.begin(), landings_.end(), [last](const Landing& l) { return l.call <= last; });
+    });
+}
+
+template <class Api>
+inline void GpuBackend<Api>::raise_results() {
+    // A kernel ran on a landing's word before the engine counted its copies, one of which may have failed.
+    core::poll([&] {
+        watch_landings();
+        std::lock_guard<std::mutex> lock(land_m_);
+        return std::none_of(landings_.begin(), landings_.end(), [](const Landing& l) { return l.there(); });
+    });
+    raise_failed();
+    ExpertRing::raise(ring_, *this, Api::prefix);
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::landings_ended() noexcept {
+    if constexpr (Api::lands)
+        if (engine_.id) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto ended = [&](uint64_t g) {
+                while (!copies_done(g))
+                    if (Api::signal_value(g) < 0 || std::chrono::steady_clock::now() - t0 > std::chrono::seconds(1)) return false;
+                return true;
+            };
+            return std::all_of(landings_.begin(), landings_.end(), [&](const Landing& l) { return ended(l.signal); }) && std::all_of(failed_signals_.begin(), failed_signals_.end(), ended);
+        }
+    return !land_stream_ || Api::stream_sync(land_stream_) == Api::kSuccess;
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::add_land_slots() {
+    void* host = nullptr;
+    if (Api::host_malloc(&host, kLandSlots * sizeof(uint64_t), true) != Api::kSuccess) return false;
+    const size_t first = land_blocks_.size() * kLandSlots;
+    land_blocks_.push_back((uint64_t*)host);
+    land_free_.reserve(first + kLandSlots);
+    for (size_t i = 0; i < kLandSlots; ++i) land_free_.push_back(first + i);
+    return true;
+}
+
+// Every refusal comes before the first copy, so the caller goes on without one; the mutex keeps a call apart from the backend's end and from a failure another thread reports.
+template <class Api>
+inline bool GpuBackend<Api>::land(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value) {
+    if constexpr (!Api::lands) return lands_[(size_t)Land::unsupported].fetch_add(1, std::memory_order_relaxed), false;
+    else return land_on(pieces, n, after, words, word_off, value);
+}
+
+template <class Api>
+inline bool GpuBackend<Api>::land_on(const Piece* pieces, size_t n, Ticket after, Buffer& words, size_t word_off, uint64_t value) {
+    const auto own = [&](const Buffer& b) {
+        const auto* g = dynamic_cast<const GpuBuffer<Api>*>(&b);
+        return g && g->of(graves_) ? g : nullptr;
+    };
+    const auto within = [](const Buffer& b, size_t off, size_t bytes) { return bytes && off <= b.size() && bytes <= b.size() - off; };
+    const auto no = [this](Land k) { return lands_[(size_t)k].fetch_add(1, std::memory_order_relaxed), false; };
+    const GpuBuffer<Api>* const w = own(words);
+    if (!n || value >= kLandFailed || !w || !w->coherent() || word_off % sizeof(uint64_t) || !within(words, word_off, sizeof(uint64_t))) return no(Land::call);
+    if (Api::set_device(dev_.index) != Api::kSuccess) return no(Land::closed);
+    // The bytes a kernel left in the device's cache can be written back over a copy's until its submission is done.
+    if (after > tickets_.last() || !done(after)) return no(Land::after);
+    Landing l{(uint64_t*)((uint8_t*)w->data() + word_off), value, w->weak_from_this().lock(), {}};
+    if (!l.words) return no(Land::call);
+    std::vector<const void*> from(n);
+    for (size_t i = 0; i < n; ++i) {
+        const Piece& p = pieces[i];
+        const GpuBuffer<Api>* const d = p.dst ? own(*p.dst) : nullptr;
+        void* at = nullptr;
+        if (!d || !p.hold || !d->bare() || !within(*d, p.dst_off, p.bytes) || !host_registered<Api>(p.from, p.bytes) || Api::host_device_pointer(&at, const_cast<void*>(p.from)) != Api::kSuccess) return no(Land::piece);
+        // The copy engine reads a registration at the address the device sees it by.
+        from[i] = engine_.id ? at : p.from;
+        l.on.push_back(d->weak_from_this()), l.on.push_back(p.hold);
+    }
+    std::vector<Landing> gone;
+    std::unique_lock<std::mutex> lock(land_m_);
+    // A failure seen here is latched by the next look without the lock (watch_landings).
+    if (land_closed_ || device_failed() || sweep_landings(gone)) return no(Land::closed);
+    // A word another call has yet to give would take that call's failure for this one's.
+    if (std::any_of(landings_.begin(), landings_.end(), [&](const Landing& o) { return o.word == l.word; })) return no(Land::word);
+    // A value not above the word's would read as there, to an equal look or a wait for at least it, before any copy ended.
+    if (host_load(l.word) >= value) return no(Land::value);
+    // Nothing allocates once a copy runs, neither here nor where a failure strands what the calls under way touch.
+    size_t touched = l.on.size() + 1;
+    for (const Landing& o : landings_) touched += o.on.size() + 1;
+    landings_.reserve(landings_.size() + 1), stranded_.reserve(stranded_.size() + touched), failed_signals_.reserve(failed_signals_.size() + landings_.size() + 1);
+    if (engine_.id) {
+        if (land_free_.empty() && !add_land_slots()) return no(Land::room);
+        if (signal_free_.empty()) {
+            uint64_t g = 0;
+            if (Api::signal_create(&g) != Api::kSuccess) return no(Land::room);
+            land_signals_.push_back(g), signal_free_.push_back(g);
+        }
+        signal_free_.reserve(land_signals_.size()), land_free_.reserve(land_blocks_.size() * kLandSlots);
+        l.slot = land_free_.back(), land_free_.pop_back();
+        l.signal = signal_free_.back(), signal_free_.pop_back();
+        l.left = (int64_t)n + 1;
+        Api::signal_set(l.signal, l.left);
+    }
+    const auto give_back = [&] {
+        if (l.slot != kNoSlot) land_free_.push_back(l.slot);
+        if (l.signal) Api::signal_set(l.signal, 0), signal_free_.push_back(l.signal);
+    };
+    typename Api::Error e = Api::kSuccess;
+    size_t out = 0;
+    // Every copy names the signal, so ROCr ends each with its completion write and the ring runs the next only after it (docs/ROCM.md, Streams).
+    for (; out < n && e == Api::kSuccess; ++out) {
+        void* const dst = (uint8_t*)as_gpu<Api>(*pieces[out].dst).data() + pieces[out].dst_off;
+        e = engine_.id ? Api::engine_copy(engine_, dst, from[out], pieces[out].bytes, l.signal) : Api::copy_async(dst, from[out], pieces[out].bytes, Api::kToDevice, land_stream_);
+    }
+    if (e != Api::kSuccess && out == 1) return give_back(), no(Land::copy);
+    // A copy the engine never took takes nothing from the signal, so the copies that did run count it down.
+    if (e != Api::kSuccess && l.signal) Api::signal_take(l.signal, (int64_t)(n - out + 2));
+    const size_t slot = l.slot;
+    const uint64_t signal = l.signal;
+    if (landings_.empty()) land_moved_ = std::chrono::steady_clock::now();
+    l.call = ++land_calls_;
+    landings_.push_back(std::move(l));
+    if (e == Api::kSuccess && engine_.id) {
+        // On the engine after the pieces, whose copies its ring runs before this one, so the word lands after their bytes.
+        uint64_t* const v = land_blocks_[slot / kLandSlots] + slot % kLandSlots;
+        *v = value;
+        e = Api::engine_copy(engine_, (uint8_t*)w->device_ptr() + word_off, v, sizeof(uint64_t), signal);
+        if (e != Api::kSuccess) Api::signal_take(signal, 1);
+    } else if (e == Api::kSuccess) {
+        lands_[(size_t)Land::word_kernel].fetch_add(1, std::memory_order_relaxed);
+        e = Api::write_word(land_stream_, (uint8_t*)w->device_ptr() + word_off, value);
+    }
+    if (engine_.shared) lands_[(size_t)Land::engine_shared].fetch_add(1, std::memory_order_relaxed);
+    landings_.back().whole = e == Api::kSuccess;
+    if (e == Api::kSuccess) return lands_[(size_t)Land::landed].fetch_add(1, std::memory_order_relaxed), true;
+    lands_[(size_t)Land::failed].fetch_add(1, std::memory_order_relaxed);
+    // The failure is the backend's before any word says so, latched outside land_m_ since the rings' locks it takes are held where remember() takes land_m_.
+    lock.unlock();
+    latch(e, "a copy beside the device's work");
+    lock.lock();
+    // The word says so only once no copy runs, or what the copies touch is kept.
+    fail_landings(!landings_ended());
+    return true;
 }
 
 template <class Api>
@@ -748,9 +973,20 @@ inline typename Api::Stream GpuBackend<Api>::sum_stream(bool copies) {
     typename Api::Stream& s = copies ? copy_stream_ : beside_stream_;
     if (!s) {
         Api::check(Api::set_device(dev_.index), "set_device");
-        Api::check(Api::stream_create(&s), "stream_create");
+        open_stream(s, false);
     }
     return s;
+}
+
+template <class Api>
+inline void GpuBackend<Api>::open_stream(typename Api::Stream& s, bool high) {
+    Api::check(high ? Api::stream_create_high(&s) : Api::stream_create(&s), "stream_create");
+    typename Api::Event e = nullptr;
+    typename Api::Error r = Api::event_create(&e, false);
+    if (r == Api::kSuccess) r = Api::event_record(e, s);
+    if (r == Api::kSuccess) r = Api::event_sync(e);
+    if (e) (void)Api::event_destroy(e);
+    Api::check(r, "event_record");
 }
 
 

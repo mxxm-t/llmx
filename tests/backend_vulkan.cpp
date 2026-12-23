@@ -35,6 +35,7 @@
 #include "deepseek4_checks.hpp"
 #include "inkling2_checks.hpp"
 #include "dspine_checks.hpp"
+#include "expert_wave_twin.hpp"
 #include "nemochonk_checks.hpp"
 #include "plan_twins.hpp"
 #include "vision_checks.hpp"
@@ -5835,6 +5836,53 @@ size_t check_routed_quads() {
     return checks;
 }
 
+// Entries of pool slots on each side of 1024, moe_places.comp's histogram, and near 1280, grouped by the 8 experts they hold, must give the bits of the same entry alone over its one expert.
+size_t check_routed_past_group_block() {
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
+    backend::Backend& vk = *timed;
+    const uint32_t type = quant::GGML_TYPE_Q8_0;
+    const size_t nin = 256, nout = 32, experts = 1280, stride = nout * (nin / 32) * 34;
+    const uint32_t used[] = {0, 7, 1000, 1023, 1024, 1025, 1100, 1279};
+    const size_t counts[] = {3, 70, 1, 5, 64, 2, 9, 40};
+    std::vector<uint32_t> sorted;
+    for (size_t u = 0; u < 8; ++u)
+        for (size_t c = 0; c < counts[u]; ++c) sorted.push_back(used[u]);
+    const size_t rows = sorted.size();
+    std::vector<uint32_t> ids(rows), own(rows);
+    for (size_t r = 0; r < rows; ++r) ids[r] = sorted[(r * 37) % rows], own[r] = uint32_t(std::find(used, used + 8, ids[r]) - used);   // 37 is prime to the 194 rows
+    const auto w = matrix(type, nin, experts * nout, 47);
+    const auto x = uniform(rows * nin, 49);
+    const auto wb = vk.adopt(w.data(), w.size()), xb = vk.adopt(x.data(), x.size() * sizeof(float)), ib = vk.adopt(ids.data(), ids.size() * sizeof(uint32_t)), ob = vk.adopt(own.data(), own.size() * sizeof(uint32_t));
+    const uint32_t zero = 0;
+    const auto zb = vk.adopt(&zero, sizeof(zero));
+    const auto y = vk.alloc(rows * nout * sizeof(float)), y1 = vk.alloc(nout * sizeof(float));
+    const backend::RowRun run{rows, 16384}, one{1, 16384};
+    vk.kernel_times();
+    vk.matmul_experts({{{type, {wb.get(), 0}}, {y.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {{ib.get(), 0}, {}, 1, experts, {ob.get(), 0}, 8, 8}, {&run, 1}, backend::Dtype::f16);
+    bool grouped = false, tiled = false;
+    for (const auto& t : vk.kernel_times().kernels) {
+        grouped = grouped || t.first == "moe_group";
+        tiled = tiled || t.first.rfind("matmul_tile", 0) == 0;
+    }
+    require(grouped && tiled, "a routed call over 1280 experts did not take the grouped tile");
+    std::vector<float> out(rows * nout), alone(nout);
+    vk.read(*y, 0, out.data(), out.size() * sizeof(float));
+    size_t checks = 0;
+    for (const uint32_t e : used) {
+        const auto eb = vk.adopt(w.data() + e * stride, stride);
+        for (size_t r = 0; r < rows; ++r) {
+            if (ids[r] != e) continue;
+            vk.matmul_experts({{{type, {eb.get(), 0}}, {y1.get(), 0}, nout}}, {xb.get(), r * nin}, nin, 1, {{zb.get(), 0}, {}, 1, 1}, {&one, 1}, backend::Dtype::f16);
+            vk.read(*y1, 0, alone.data(), alone.size() * sizeof(float));
+            if (std::memcmp(alone.data(), out.data() + r * nout, nout * sizeof(float)) != 0)
+                std::fprintf(stderr, "  entry %zu of expert %u: got %.9g want %.9g\n", r, e, double(out[r * nout]), double(alone[0]));
+            require(std::memcmp(alone.data(), out.data() + r * nout, nout * sizeof(float)) == 0, "an entry routed over 1280 experts differs from the same entry alone");
+            ++checks;
+        }
+    }
+    return checks;
+}
+
 // MXFP4's routed float tile takes its 16-column build where a call's entries average 16 or fewer an expert, and the 64-column build past that; calls at the cut and one past it pin the choice.
 // Every output must be the model's in both builds: a sum in doubles where its row has a scale byte outside 65 to 188 or its input a nonzero exponent field outside 64 to 190, an ascending fma otherwise.
 size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall) {
@@ -6398,7 +6446,7 @@ size_t check_moe_step_dispatches(backend::Backend& vk) {
         const size_t strides[3] = {quant::row_bytes(s.t.gate, s.E, s.ff), quant::row_bytes(s.t.gate, s.E, s.ff), quant::row_bytes(s.t.down, s.ff, s.E)};
         backend::ExpertSlots slots;
         slots.slots = n_slots, slots.n_expert = s.n_expert;
-        const std::vector<uint32_t> empty(slots.words(), 0);
+        const std::vector<uint32_t> empty = slots.fresh();
         const backend::BufferPtr state = vk.alloc(empty.size() * sizeof(uint32_t));
         vk.write(*state, 0, empty.data(), empty.size() * sizeof(uint32_t));
         slots.state = {state.get(), 0}, slots.state_owner = state;
@@ -6641,6 +6689,36 @@ size_t check_input_offsets(backend::Backend& b) {
     return values;
 }
 
+// The cache's waves against the host reference wave (expert_wave_twin.hpp): views whose keys stay in registers and views scanned at every take, alone and as a pool's second layer, with one row and with a prompt's.
+// Then a lend and its return over a pool of two layers, word for word, with a step over the grown view between them.
+size_t check_wave_twins(backend::Backend& vk) {
+    if (!vk.caches_experts()) return 0;
+    size_t steps = 0;
+    for (size_t view : {size_t(200), size_t(256), size_t(257), size_t(300)})
+        for (bool pool : {false, true})
+            for (size_t rows : {size_t(1), size_t(32)}) steps += wave_twin::run(vk, rows, view, pool, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); });
+    for (bool keep : {false, true}) steps += wave_twin::lend_run(vk, backend::Dtype::f16, [](bool ok, const std::string& what) { require(ok, what.c_str()); }, keep);
+    return steps;
+}
+
+size_t check_pool_steps(backend::Backend& vk) {
+    const auto held = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
+    const auto kernels = [&] {
+        std::set<std::string> names;
+        for (const auto& [name, count] : backend::vulkan_take_launches(vk))
+            if (name.rfind("matmul_", 0) == 0 || name.rfind("moe_group", 0) == 0) names.insert(name);
+        return names;
+    };
+    const auto groupings = [&] {
+        size_t n = 0;
+        for (const auto& [name, count] : backend::vulkan_take_launches(vk))
+            if (name.find("moe_group") != std::string::npos && name.find("moe_grouped") == std::string::npos) n += count;
+        return n;
+    };
+    moe::check_group_views(vk, matrix, groupings, held);
+    return moe::check_pool_steps(vk, matrix, kernels, held);
+}
+
 // A cached step whose experts the reader copies while the device already waits for them, 3 MiB each and eight a wave, gives the bits of the step with every expert on the device (docs/TESTS.md).
 // Eight slots of 32 experts run the 64 rows in four rounds, so a wait that misses the host's ticket on this driver fails the step; a driver whose running shaders see no host write must say it caches no experts.
 size_t check_cached_step(backend::Backend& vk) {
@@ -6670,7 +6748,7 @@ size_t check_cached_step(backend::Backend& vk) {
         for (int i = 0; i < 3; ++i) at[i] = cached ? vk.alloc(n_slots * stride) : on_device(stacks[i]);
         backend::ExpertSlots slots;
         slots.slots = n_slots, slots.n_expert = n_expert;
-        const std::vector<uint32_t> empty(slots.words(), 0);
+        const std::vector<uint32_t> empty = slots.fresh();
         const backend::BufferPtr state = vk.alloc(empty.size() * sizeof(uint32_t));
         vk.write(*state, 0, empty.data(), empty.size() * sizeof(uint32_t));
         slots.state = {state.get(), 0}, slots.state_owner = state;
@@ -7011,6 +7089,10 @@ int main(int argc, char** argv) {
             std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
             std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
             std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
+            moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+            moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+            std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
+            std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
             return 0;
         }
         if (deepseek_only) {
@@ -7032,6 +7114,7 @@ int main(int argc, char** argv) {
             std::cout << "backend-vulkan: " << tiles << " routed narrow tiles equal to the 64-column build\n";
             const size_t entries = check_routed_quads();
             std::cout << "backend-vulkan: " << entries << " routed narrow entries equal to the same entry alone\n";
+            std::cout << "backend-vulkan: " << check_routed_past_group_block() << " entries routed over 1280 experts equal to the same entry alone\n";
             std::cout << "backend-vulkan: " << check_routed_mxfp4_narrow() << " routed MXFP4 outputs in the 16- and 64-column builds equal to an ascending fma or the wide sum\n";
             require(matrix_outputs + tiles + entries > 0, "--routed found no routed prompt tile to check on this device");
             return 0;
@@ -7053,6 +7136,10 @@ int main(int argc, char** argv) {
         checks += check_route_edges(*b);
         std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
         std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
+        moe::check_reply_need(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+        moe::check_pool_fault(*b, matrix, [](bool ok, const std::string& what) { if (!ok) throw std::runtime_error(what); }, "backend-vulkan");
+        std::cout << "backend-vulkan: " << check_pool_steps(*b) << " values of steps routed over a pool of 1100 slots, with the kernels of a pool of the layer's own and the bits of every expert on the device\n";
+        std::cout << "backend-vulkan: " << check_wave_twins(*b) << " expert cache steps whose waves equal the host reference wave word for word\n";
         // The backend's identity names the device and its driver, and a second backend of the same device has the same one.
         require(b->identity().rfind("vulkan ", 0) == 0 && b->identity().find(backend::vulkan_device_name(*b)) != std::string::npos &&
                     backend::make_vulkan_backend(g_device, false)->identity() == b->identity(),
@@ -7244,6 +7331,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << narrow_tiles << " routed narrow tiles equal to the 64-column build\n";
         const size_t narrow_entries = check_routed_quads();
         std::cout << "backend-vulkan: " << narrow_entries << " routed narrow entries equal to the same entry alone\n";
+        std::cout << "backend-vulkan: " << check_routed_past_group_block() << " entries routed over 1280 experts equal to the same entry alone\n";
         std::cout << "backend-vulkan: " << check_routed_mxfp4_narrow() << " routed MXFP4 outputs in the 16- and 64-column builds equal to an ascending fma or the wide sum\n";
         const size_t heights = check_tile_heights();
         std::cout << "backend-vulkan: " << heights << " tile calls on each side of the tallest tile's row width equal at both heights\n";

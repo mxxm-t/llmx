@@ -16,6 +16,8 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
 #include <unistd.h>
 #endif
 
@@ -63,6 +65,8 @@ struct RocmUnavailable : std::runtime_error {
     X(hipModuleOccupancyMaxActiveBlocksPerMultiprocessor, hipError_t(int*, hipFunction_t, int, size_t)) \
     X(hipModuleLaunchKernel, hipError_t(hipFunction_t, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, hipStream_t, void**, void**)) \
     X(hipStreamCreateWithFlags, hipError_t(hipStream_t*, unsigned)) \
+    X(hipStreamCreateWithPriority, hipError_t(hipStream_t*, unsigned, int)) \
+    X(hipDeviceGetStreamPriorityRange, hipError_t(int*, int*)) \
     X(hipStreamDestroy, hipError_t(hipStream_t)) \
     X(hipEventCreateWithFlags, hipError_t(hipEvent_t*, unsigned)) \
     X(hipEventDestroy, hipError_t(hipEvent_t)) \
@@ -154,6 +158,37 @@ inline HipFn& hip() {
     }();
     return fn;
 }
+
+#if !defined(_WIN32)
+// The HSA runtime HIP itself runs on, whose copies on one copy engine follow one another in its ring with no stream step between them (docs/ROCM.md, Streams).
+#define LLMX_HSA_FUNCTIONS(X) \
+    X(hsa_init) X(hsa_iterate_agents) X(hsa_agent_get_info) X(hsa_signal_create) X(hsa_signal_destroy) X(hsa_signal_store_relaxed) \
+    X(hsa_signal_load_scacquire) X(hsa_signal_subtract_screlease) X(hsa_amd_memory_async_copy_on_engine) X(hsa_amd_memory_copy_engine_status) \
+    X(hsa_amd_agent_iterate_memory_pools) X(hsa_amd_agent_memory_pool_get_info)
+
+struct HsaFn {
+#define LLMX_HSA_MEMBER(name) decltype(&::name) name = nullptr;
+    LLMX_HSA_FUNCTIONS(LLMX_HSA_MEMBER)
+#undef LLMX_HSA_MEMBER
+};
+
+// The table, loaded once a process after HIP's, or null where the library or a call is missing or it does not initialise.
+inline const HsaFn* hsa() {
+    static const HsaFn* fn = []() -> const HsaFn* {
+        (void)hip();
+        static HsaFn f;
+        void* lib = dlopen("libhsa-runtime64.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return nullptr;
+#define LLMX_HSA_LOAD(name) \
+        f.name = reinterpret_cast<decltype(&::name)>(dlsym(lib, #name)); \
+        if (!f.name) return nullptr;
+        LLMX_HSA_FUNCTIONS(LLMX_HSA_LOAD)
+#undef LLMX_HSA_LOAD
+        return f.hsa_init() == HSA_STATUS_SUCCESS ? &f : nullptr;
+    }();
+    return fn;
+}
+#endif
 
 // A failed call as a runtime error naming the call and the runtime's reason.
 inline void hip_check(hipError_t e, const char* what) {

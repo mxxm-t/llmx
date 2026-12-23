@@ -23,7 +23,7 @@ inline VkDescriptorBufferInfo VulkanBackend::bind(CSlice s) {
 inline VkDescriptorBufferInfo VulkanBackend::bind(Slice s) { return bind(CSlice(s)); }
 
 // A matrix input whose offset is off the device's storage offset alignment is read from a copy at the start of a buffer, since kernels read it as vectors and a buffer copy takes any offset.
-// Passes place their activations at 64-byte offsets (Model::alloc_arena), so they take this copy only on a device whose alignment is coarser.
+// Passes place their activations at 64-byte offsets (infer::arena_offsets), so they take this copy only on a device whose alignment is coarser.
 inline CSlice VulkanBackend::bindable(CSlice s, size_t n) {
     const VkDeviceSize at = VkDeviceSize(s.offset) * sizeof(float);
     if (!s.buffer || !n || at % dev_->props.limits.minStorageBufferOffsetAlignment == 0) return s;

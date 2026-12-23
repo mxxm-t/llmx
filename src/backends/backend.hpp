@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "backends/expert_shape.hpp"
 #include "core/checked.hpp"
 #include "quant/model_formats.hpp"
 #include "quant/types.hpp"
@@ -114,9 +115,10 @@ private:
     uint32_t bits_ = 0;
 };
 // A GPU backend's kernel plan record since the last reading (docs/CLI.md, matrix-paths): its live rows as "op:rule", the calls each row took, each row's launches as "op:rule kernel", and the fallbacks no row chose by kind.
+// Beside them the model's count of the device's expert cache pulls by the path each was read on (ExpertSlots::RingCounts), which the backend leaves empty.
 struct KernelPaths {
     std::vector<std::string> live;
-    std::map<std::string, size_t> took, launches, fallbacks;
+    std::map<std::string, size_t> took, launches, fallbacks, pulls, lands;
 };
 inline const char* dtype_name(Dtype dtype) {
     switch (dtype) {
@@ -156,10 +158,13 @@ struct Projection {
 inline CSlice input_of(const Projection& p, CSlice X) { return p.in.buffer ? p.in : X; }
 
 // The rows of a matmul grouped by the prompt they belong to, so a device picks a row's kernel by `extent` rather than by the call's width and a prompt computes the same however its rows are batched (docs/VULKAN.md, batch invariance).
-// `end` is one past the run's last row and `extent` the position one past the prompt's last token, 1 for a generated token; without runs a backend chooses by the call's width.
+// `end` is one past the run's last row, `extent` the position past the prompt's last token (1 for a generated one) and `reply` whether it continues a reply (BatchEntry::reply); without runs a backend chooses by the call's width.
 struct RowRun {
     size_t end;
     size_t extent;
+    bool reply = false;
+    size_t prompt = 0;  // the rows its prompt runs in all, those of other passes too and a reused prefix not (BatchEntry::prompt); zero for the run's own
+    bool ends = false;  // its last row is its prompt's last, after which the reply starts
 };
 struct RowRuns {
     const RowRun* runs = nullptr;
@@ -307,29 +312,114 @@ struct MoeShared {
     Glu glu;
 };
 class ExpertTier;
+// Deals a pool's slots to its layers of `counts` slots each, ascending by layer: the first `floor` of each lie first, the others so that any last slots of the pool are of every layer in the share it holds.
+inline std::vector<std::vector<uint32_t>> deal_slots(const std::vector<size_t>& counts, size_t floor) {
+    struct Turn {
+        double at;
+        size_t layer;
+    };
+    std::vector<Turn> turns;
+    for (size_t j = 0; j < counts.size(); ++j)
+        for (size_t s = 0; s < counts[j]; ++s) turns.push_back({s < floor ? -1.0 : (double(s - floor) + 0.5) / double(counts[j] - floor), j});
+    std::stable_sort(turns.begin(), turns.end(), [](const Turn& a, const Turn& b) { return a.at < b.at; });
+    std::vector<std::vector<uint32_t>> out(counts.size());
+    for (size_t i = 0; i < turns.size(); ++i) out[turns[i].layer].push_back(uint32_t(i));
+    return out;
+}
+// The most of a pool's last slots that may leave its layers of `counts` slots each, dealt as deal_slots deals them, while each keeps `floor` or, with fewer, all it has.
+inline size_t lendable_slots(const std::vector<size_t>& counts, size_t floor) {
+    size_t n = 0;
+    for (const size_t c : counts) n += c - std::min(c, std::max<size_t>(1, floor));
+    return n;
+}
+// A cached layer that keeps `slots` of its experts, whose three stacks take `stride` bytes an expert.
+struct PoolLayer {
+    size_t layer, slots, experts;
+    std::vector<size_t> stride;
+};
+// The pools one device's partial layers share, each a list of places in `layers`: layers of one expert count and strides, up to 65535 slots and `limit` bytes a stack (Backend::slot_stack_limit).
+inline std::vector<std::vector<size_t>> pool_layers(const std::vector<PoolLayer>& layers, size_t limit) {
+    std::vector<std::vector<size_t>> pools;
+    for (size_t j = 0; j < layers.size(); ++j) {
+        const PoolLayer& l = layers[j];
+        const auto pool = std::find_if(pools.begin(), pools.end(), [&](const std::vector<size_t>& p) {
+            size_t total = l.slots;
+            for (const size_t m : p) total += layers[m].slots;
+            return layers[p[0]].experts == l.experts && layers[p[0]].stride == l.stride && total <= 0xffff && std::all_of(l.stride.begin(), l.stride.end(), [&](size_t s) { return total <= limit / s; });
+        });
+        if (pool == pools.end()) pools.push_back({j});
+        else pool->push_back(j);
+    }
+    return pools;
+}
 // A layer's device expert cache (MoeStep::slots, Placement::expert_slots): `slots` experts of each stack in device memory, the state choosing them, and each stack's host source.
 // A step pulls its missing experts into slots through the device's ring in waves and runs its entries in rounds of what the slots hold (docs/src/backends-backend.md, moe_step).
 struct ExpertSlots {
     Slice state;
     std::weak_ptr<Buffer> state_owner;  // the state's buffer, at offset 0, which the ring zeroes on a fault while it lives
     size_t slots = 0, n_expert = 0;
-    bool full = false;  // every slot holds an expert from the load, so at most n_expert - slots are outside them until a fault empties the slots
+    // The slots the layer may use now, which its steps' rounds and waves are planned over, 0 for every slot of its pool; `slots` stays the pool's, which the state, the stacks and the products are sized by.
+    size_t view = 0;
+    size_t usable() const { return view ? view : slots; }
+    bool full = false;  // without a tier: every slot holds an expert from the load, so at most n_expert - slots are outside them until a fault empties the slots; a tier's own record says it (ExpertTier::full)
     // The share of the layer's picks its slots are expected to hold: a routing profile's picks of the experts in slots from the load, else the slots of the experts.
     double cover = 0;
-    // The state's words, its one layout: the step clock, map[n_expert] (slot + 1, 0 none), owner[slots] (expert + 1, 0 none), age[slots], the counts, then flags[n_expert].
+    // The slots are a pool's, shared by the layers whose states lie in one buffer at layer_words each, then the pool's owner[slots], age[slots] and the words of its last lend.
+    // The layer's own slots at the load are `dealt`, ascending, or the first of the pool, and `tag` is its place in the pool.
+    std::vector<uint32_t> dealt;
+    size_t home(size_t s) const { return dealt.empty() ? s : dealt[s]; }
+    uint32_t tag = 0;
+    size_t pool_at = 0;  // words from the state to the pool's owner words, 0 for a pool of this layer alone
+    // A layer's state words: the step clock, map[n_expert] (pool slot + 1, 0 none), list[n_expert] (the view's pool slots), the counts, flags[n_expert] and picks[n_expert], padded to kStateAlign; an owner word is tag << 16 | expert + 1, 0 none.
     // The counts are the picked experts found in slots, the experts the waves pulled and each ring half's last wave's pulls, which its pull reads from device memory; faults and unplaced experts are the ring's (ExpertRing::faulted).
-    size_t owner_at() const { return 1 + n_expert; }
-    size_t age_at() const { return owner_at() + slots; }
-    size_t counts_at() const { return age_at() + slots; }
+    static constexpr size_t kStateAlign = 16;
+    // The picks are the rows that picked each expert since the load, modulo 2^32, a card's hits among them; nothing sets them back, so a reader adds what they grew by.
+    static size_t layer_words(size_t n_expert) { return (1 + 4 * n_expert + 4 + kStateAlign - 1) / kStateAlign * kStateAlign; }
+    size_t list_at() const { return 1 + n_expert; }
+    size_t counts_at() const { return list_at() + n_expert; }
     size_t flags_at() const { return counts_at() + 4; }
-    size_t words() const { return flags_at() + n_expert; }
+    size_t picks_at() const { return flags_at() + n_expert; }  // the end of the words a fault and a load's restore write
+    size_t owner_at() const { return pool_at ? pool_at : layer_words(n_expert); }
+    size_t age_at() const { return owner_at() + slots; }
+    // The words of the pool's last lend (ExpertLend::words), at most as many as its slots and layers give, since its lists share no slot.
+    size_t lend_at() const { return age_at() + slots; }
+    // A close's needs follow them (ExpertLend::need).
+    size_t lend_words() const { return 2 + 2 * slots + 2 * pool_layers() + n_expert; }
+    size_t words() const { return lend_at() + lend_words(); }  // from the state to the pool's end, the words its kernels may touch
+    // The words() a load gives: the view's own slots listed (home), every slot empty and every count 0.
+    std::vector<uint32_t> fresh() const {
+        std::vector<uint32_t> w(words(), 0);
+        for (size_t i = 0; i < usable() && i < n_expert; ++i) w[list_at() + i] = uint32_t(home(i));
+        return w;
+    }
+    Slice picks;  // where given, n_expert words of host-coherent memory the step stores the new picks of each expert it picked into, for the host's tier (ExpertTier::heard_from)
     struct Stack {
-        const Buffer* dst = nullptr;
+        Buffer* dst = nullptr;
         const uint8_t* host = nullptr;  // the first expert in host memory
-        size_t stride = 0;              // an expert's bytes
+        size_t stride = 0;              // an expert's bytes in a slot
         const format::FileReader* file = nullptr;  // where given, the file the ring reads misses from, the first expert at file_at (Buffer::file)
         uint64_t file_at = 0;
-    } stack[3];
+        ExpertShape::Part part;         // the bytes of the host's expert the slots hold, where a member of a tensor group holds less than all of them
+    } stack[ExpertShape::kMost];
+    size_t frame_at = 0;  // where this device's share of an expert begins in the tier's frame
+    // Whether stack i's experts all lie as far into a page in its file, its stored expert being whole pages, so that one offset in the frame puts each one's direct read in place.
+    bool one_phase(size_t i) const { return stack[i].file && (stack[i].part.whole ? stack[i].part.whole : stack[i].stride) % core::page_size() == 0; }
+    // Every count, stride and offset of an expert's bytes comes from here.
+    ExpertShape shape() const {
+        size_t stride[ExpertShape::kMost], phase[ExpertShape::kMost];
+        ExpertShape::Part part[ExpertShape::kMost];
+        for (size_t i = 0; i < ExpertShape::kMost; ++i) {
+            const Stack& s = stack[i];
+            stride[i] = s.stride, part[i] = s.part;
+            phase[i] = one_phase(i) && (!part[i].whole || part[i].run == stride[i]) ? size_t((s.file_at + part[i].from) % core::page_size()) : ExpertShape::kAny;
+        }
+        return {stride, part, frame_at, phase};
+    }
+    // Whether every stack is read from its file.
+    bool from_file() const {
+        const size_t n = shape().stacks;
+        return n && std::all_of(stack, stack + n, [](const Stack& s) { return !s.stride || s.file; });
+    }
     ExpertTier* tier = nullptr;  // where given, the host's tier that keeps experts read from the file (backends/expert_tier.hpp), and the layer's number there
     uint32_t tier_layer = 0;
     // The ring's work for the layer, which its reader adds to: waves, the experts they pulled, the time it waited for a wave to retire and then read its experts, and the bytes it read.
@@ -338,15 +428,94 @@ struct ExpertSlots {
         std::atomic<uint64_t> waves{0}, pulled{0}, wait_ns{0}, read_ns{0}, bytes{0};
         std::atomic<uint64_t> kept{0};  // of those pulled, the experts the host's tier served from memory
         std::atomic<uint64_t> one_steps{0}, one_pulled{0}, one_kept{0}, one_read_ns{0};
+        // Of read_ns, by link (docs/src/backends-expert_ring.md): the time any copy to the ring or from a slot ran, the time any file read ran, the waves that had both, and the time their finished copies waited for their reads.
+        std::atomic<uint64_t> copy_ns{0}, disk_ns{0}, mixed{0}, held_ns{0};
         // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
         std::atomic<uint64_t> look_steps{0}, look_back{0};
+        // The steps whose reply rows lay in more stretches than the mark takes (ExpertRing::kStretches), whose last stretches count as a prompt's.
+        std::atomic<uint64_t> reply_cut{0};
+        // Of those pulled, by the path the device read them on: in place from a frame of the host's tier, or from the ring with no frame, a frame not registered yet, one refused, or a device that reads none in place.
+        std::atomic<uint64_t> in_frame{0}, no_frame{0}, late{0}, unpinned{0}, no_place{0};
+        // The pulls whose frame Backend::land copied into the slot, a path of its own, then those of in_frame it did not: products still read the wave's slots, the wave copies slots back, or land() refused.
+        std::atomic<uint64_t> landed{0}, land_order{0}, land_back{0}, land_refused{0};
+        std::atomic<uint64_t> land_early{0};  // the stacks landed while their wave's other reads still ran
+        // The pulls of the first and the last kEnds one-row steps, and of them those the tier served; a last step's entry counts where `at` names it, its number from 1 (ExpertRing::Source::nth).
+        static constexpr size_t kEnds = 32;
+        std::atomic<uint64_t> first_pulled{0}, first_kept{0}, at[kEnds]{}, last_pulled[kEnds]{}, last_kept[kEnds]{};
+        // The ring's reader alone adds.
+        void add_ends(uint64_t nth, uint64_t n, uint64_t from_tier) {
+            if (nth <= kEnds) first_pulled.fetch_add(n, std::memory_order_relaxed), first_kept.fetch_add(from_tier, std::memory_order_relaxed);
+            const size_t i = nth % kEnds;
+            if (at[i].load(std::memory_order_relaxed) != nth) at[i].store(nth, std::memory_order_relaxed), last_pulled[i].store(0, std::memory_order_relaxed), last_kept[i].store(0, std::memory_order_relaxed);
+            last_pulled[i].fetch_add(n, std::memory_order_relaxed), last_kept[i].fetch_add(from_tier, std::memory_order_relaxed);
+        }
         void clear() {
-            for (auto* c : {&waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &look_steps, &look_back}) c->store(0, std::memory_order_relaxed);
+            for (auto& a : at) a.store(0, std::memory_order_relaxed);
+            for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &reply_cut, &in_frame, &no_frame, &late, &unpinned,
+                       &no_place, &landed, &land_order, &land_back, &land_refused, &land_early})
+                c->store(0, std::memory_order_relaxed);
         }
     };
     RingCounts* counts = nullptr;
     // Experts read from a file are read in pieces of this many bytes over a pool, by the ring's reader and the CPU's read_experts.
     static constexpr size_t kPiece = size_t(2) << 20;
+    // The pool's layers, each a state of layer_words before the owner words, and the words from the pool's first state to this layer's.
+    size_t pool_layers() const { return (tag * layer_words(n_expert) + owner_at()) / layer_words(n_expert); }
+    size_t pool_from() const { return tag * layer_words(n_expert); }
+};
+// Pool slots that change layer as a layer opens or closes (ExpertTier::lend_to, give_back): each goes empty, its owner's map entry cleared where it names the slot.
+// Each listed layer, by tag, then takes its new list of pool slots, ascending (Backend::expert_lend).
+struct ExpertLend {
+    std::vector<uint32_t> slots;
+    struct List {
+        uint32_t tag = 0;
+        std::vector<uint32_t> slots;
+    };
+    std::vector<List> lists;
+    // At a layer's close, a word an expert that its card count of picks is added to for its need (ExpertTier::needs), or empty: the layer's most needed experts then move from `slots` over less needed ones in its own list first.
+    // `serial` is the pool's from before the return, which those moves' waves carry (ExpertRing::Source).
+    std::vector<uint32_t> need;
+    uint64_t serial = 0;
+    // The closing layer's own list, which a close names.
+    const std::vector<uint32_t>& own(const ExpertSlots& c) const {
+        for (const List& l : lists)
+            if (l.tag == c.tag) return l.slots;
+        throw std::logic_error("expert lend: a close without its layer's list");
+    }
+    // Where words() has that list's slots and the needs.
+    size_t own_at(const ExpertSlots& c) const {
+        size_t at = 2 + slots.size();
+        for (const List& l : lists) {
+            if (l.tag == c.tag) return at + 2;
+            at += 2 + l.slots.size();
+        }
+        throw std::logic_error("expert lend: a close without its layer's list");
+    }
+    size_t need_at() const {
+        size_t at = 2 + slots.size();
+        for (const List& l : lists) at += 2 + l.slots.size();
+        return at;
+    }
+    // The words the device reads: the count of slots and the slots, the count of lists, then each list's tag, length and slots; a slot, tag or list outside the pool of `c` is refused.
+    std::vector<uint32_t> words(const ExpertSlots& c) const {
+        const auto bad = [](const char* what) { throw std::logic_error(std::string("expert lend: ") + what); };
+        std::vector<uint32_t> w{uint32_t(slots.size())};
+        for (const uint32_t s : slots) {
+            if (s >= c.slots) bad("a slot outside the pool");
+            w.push_back(s);
+        }
+        w.push_back(uint32_t(lists.size()));
+        for (const List& l : lists) {
+            if (l.tag >= c.pool_layers() || l.slots.size() > c.n_expert) bad("a list outside the pool");
+            if (!std::is_sorted(l.slots.begin(), l.slots.end()) || (!l.slots.empty() && l.slots.back() >= c.slots)) bad("a list not of ascending pool slots");
+            w.push_back(l.tag), w.push_back(uint32_t(l.slots.size()));
+            w.insert(w.end(), l.slots.begin(), l.slots.end());
+        }
+        if (!need.empty() && need.size() != c.n_expert) bad("needs of another expert count");
+        w.insert(w.end(), need.begin(), need.end());
+        if (w.size() > c.lend_words()) bad("more words than its pool holds for one");
+        return w;
+    }
 };
 // The F32 router's n_expert scores into router.out, a row's k picks and weights, each stack's n_expert matrices of gate.rows rows writing k rows a token, and the slot the SiLU writes.
 // moe_step's input formed in the step (MoeStep::input): src RMS-normed against norm into h, as rms_norm_rows gives it.
@@ -355,6 +524,8 @@ struct MoeInput {
     float eps;
 };
 // `rule` picks and weighs the experts, `glu` is their GLU, `zero` clears y first, `scratch` holds the GLU's entry runs and `input`, where set, forms h first.
+// Where a step stands in a held pass, which runs every step of a layer before the next layer: not in one, in one, or its layer's last step there.
+enum class HeldStep : uint8_t { none, open, last };
 struct MoeStep {
     Projection router;
     size_t k;
@@ -369,6 +540,8 @@ struct MoeStep {
     Glu glu;
     const MoeInput* input = nullptr;
     const ExpertSlots* slots = nullptr;  // the layer's device expert cache, or none
+    HeldStep held = HeldStep::none;      // with slots under a host tier: the layer's experts keep their frames until its last step (ExpertTier::take)
+    uint64_t pass = 0;                   // a prompt pass's number under a host tier, not 0 on a held step, which the tier follows from layer to layer
 };
 
 // The gate gated_rms_norm applies to each head: silu(z) or sigmoid(z) times the normed head, or silu_first, the head times silu(z) and then normed with its own dim of a heads x dim weight (docs/NEMOCHONK.md, GDP).
@@ -418,7 +591,7 @@ inline void check_runs(size_t rows, RowRuns runs) {
 // `runs` over rows each repeated k times, as a routed step's entries or a row's groups are, written to `scratch`, which the view reads.
 inline RowRuns scale_runs(RowRuns runs, size_t k, std::vector<RowRun>& scratch) {
     scratch.clear();
-    for (size_t i = 0; i < runs.n; ++i) scratch.push_back(RowRun{runs.runs[i].end * k, runs.runs[i].extent});
+    for (size_t i = 0; i < runs.n; ++i) scratch.push_back(runs.runs[i]), scratch.back().end *= k;
     return {scratch.data(), scratch.size()};
 }
 
@@ -853,6 +1026,7 @@ struct PassWidths {
     size_t heads = 0, head_dim = 0;     // the widest attention: query heads (a member's share) and their width
     bool dense_attention = false;       // some layer runs the dense attention kernel, beside any sparse or sink one
     bool relative_attention = false;    // some layer runs attention_rel_sink, whose rows split their keys into parts
+    bool attention_terms = false;       // some layer runs attention with terms, whose rows keep their parts all at once
     size_t context = 0;                 // the longest view a pass reads, in positions
     size_t sparse_ids = 0;              // a sparse attention row's ids (its id stride), 0 without one
     size_t sparse_named = 0;            // a sink attention row's named entries, 0 without one
@@ -1098,6 +1272,9 @@ public:
 
     // Whether memory_available() is the host's free memory, which the host tier and the rest of the host share, as the CPU's is.
     virtual bool memory_is_host() const { return false; }
+
+    // Whether Memory::host_visible buffers are host memory the device reads in place, so they take none of memory_available() and a fit counts them with the host's (held_bytes).
+    virtual bool visible_on_host() const { return false; }
 
     // Whether adopt() reads the caller's memory in place rather than copying it into the backend's own, so weights placed here cost no memory of this backend.
     virtual bool reads_in_place() const { return false; }
@@ -1512,6 +1689,20 @@ public:
     struct Routing {
         CSlice ids, weights;
         size_t k, n_expert;
+        // Where `ids` are slots of a pool of `n_expert`: each entry's own expert of `experts`, which a grouped call groups by, and the most experts one call's slots hold.
+        // The pool's size says nothing of a call's work, so no choice of a kernel reads it.
+        CSlice own{};
+        size_t experts = 0, most = 0;
+        size_t distinct() const { return most ? most : n_expert; }
+        CSlice groups() const { return own.buffer ? own : ids; }
+        size_t group_count() const { return own.buffer ? experts : n_expert; }
+        // The same routing from entry `first` on.
+        Routing at(size_t first) const {
+            Routing r = *this;
+            r.ids.offset += first;
+            if (r.own.buffer) r.own.offset += first;
+            return r;
+        }
     };
 
     // The id of a pick where a row has no candidate: its probabilities are not finite, from a NaN or infinite score or every score -inf.
@@ -1559,6 +1750,46 @@ public:
     }
     // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built; not const, since a device may run a probe to answer.
     virtual bool caches_experts() { return false; }
+    // The most bytes of one expert cache slot stack, which a pool's layers share (Model's pools): what one binding of the device reaches.
+    virtual size_t slot_stack_limit() const { return SIZE_MAX; }
+    // Writes lend `d` into the pool of cached layer `c` in one launch on the device's queue, after every step recorded before it; only a backend that caches experts is asked.
+    virtual void expert_lend(const ExpertSlots&, const ExpertLend&) { throw std::logic_error("expert_lend on a backend without an expert cache"); }
+    // A registration of a host tier's frame that this device's expert pull reads in place at its host address, held until the handle goes, or null where the device copies it through the ring (ExpertTier::take).
+    // Dropping the handle waits for no device work: the tier lets a frame go only once no pull reads it.
+    virtual std::shared_ptr<void> pin_frame(void* memory, size_t bytes) {
+        (void)memory, (void)bytes;
+        return nullptr;
+    }
+    // At load, for each tiered layer of this device's expert cache, before the tier's frames are filled: a backend that reads them in place becomes the tier's registrar and makes the stream it copies slots back on.
+    virtual void ready_frames(const ExpertSlots&) {}
+    // Queues copies of slots[p] of a cached layer's pool into the frame dst[p], each stack at its offset in shapes[p], the shape of the held expert's own layer; false on a backend that cannot.
+    // A reader's thread calls it while the step that gives the slots away waits for its wave.
+    virtual bool queue_expert_slots(const ExpertSlots&, const uint32_t*, uint8_t* const*, const ExpertShape* const*, size_t) { return false; }
+    // Writes `value` to the 64-bit word `at` bytes into the host-mapped buffer `words` on the stream of those copies, behind every one queued before; false on a backend that cannot.
+    // A pull that waits for the word on the device thus overwrites no slot before its copy back.
+    virtual bool ticket_expert_slots(const Buffer& words, size_t at, uint64_t value) {
+        (void)words, (void)at, (void)value;
+        return false;
+    }
+    // One host wait for every copy queue_expert_slots queued, which throws where one failed: a wave's failure and the ring's drain take it, a wave that goes on does not.
+    virtual void wait_expert_slots() {}
+    // One copy of land(): `bytes` of this process's memory at `from` to device memory at dst_off of `dst`, of which no twin or repack is made.
+    struct Piece {
+        const void* from;
+        Buffer* dst;
+        size_t dst_off, bytes;
+        std::shared_ptr<void> hold;  // a registration `from` lies in and the memory under it (pin_frame), which land() keeps only where a failed copy may still read them
+    };
+    // Set in a word beside the value where what it speaks for failed, a land() call's copy or an expert wave's fill: above every value, and not the top bit, since a stream's wait may compare as signed and would never pass it.
+    static constexpr uint64_t kLandFailed = uint64_t(1) << 62;
+    // Whether land() copies beside the device's other work, fixed for the backend's life.
+    virtual bool lands() const { return false; }
+    // Copies the pieces beside the device's other work, behind the calls made before, then stores `value` in the word at word_off of `words` (docs/src/backends-backend.md, Copies beside the work).
+    // `after` is the last submission on a destination, which must be done; false issued nothing, and a later failure gives the word with kLandFailed.
+    virtual bool land(const Piece* /*pieces*/, size_t /*n*/, Ticket /*after*/, Buffer& /*words*/, size_t /*word_off*/, uint64_t /*value*/) { return false; }
+    // A host wait until every land() call made before has ended and the backend looks at none of their words again, which their owner may then set back.
+    // A copy that failed, or none ending for 10 s, is the backend's failure, and the words that have not come get kLandFailed.
+    virtual void wait_landings() noexcept {}
     // Whether a fit may give this device, with no --expert-cache named, a cache that holds only part of a layer's experts: not where misses are measured slower than the CPU's experts (issue 2129).
     virtual bool partial_expert_caches() const { return true; }
 

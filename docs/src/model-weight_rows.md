@@ -6,7 +6,7 @@ A read is split at the parts' boundaries (`read_span`), each piece read from its
 Row size comes from the existing quantization storage description; reads
 preserve the stored bytes without dequantizing them.
 
-`Scratch` reserves raw row storage, sorting indices and a request remap before a read.
+`Scratch` reserves raw row storage, sorting indices and a request remap before a read; `Scratch::host_bytes` is what one of so many rows takes on the host, which the fit prices a pass's lookups by.
 A file source owns its readers, one set a table: `kReadThreads - 1` threads, started at its first read, and for direct reads an aligned window of a granule for each of the `kReadThreads` readers. A table reads for one scratch at a time.
 `host_bytes` is the table's own host bytes, its store or its whole table and those windows, `kReadThreads` granules for a direct source and none otherwise, which the fit counts once for the table (`LookupMemory::io_bytes`). A scratch's capacity limits the number of requested
 rows, including duplicates. Physical page allocations round up to whole pages.

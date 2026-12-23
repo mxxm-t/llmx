@@ -177,7 +177,7 @@ struct PleRun {
 };
 
 infer::Step step(Backend& b, BufferPtr& x, size_t rows, const backend::RowRun& run, size_t x_offset = 0) {
-    infer::Step s{b, nullptr, nullptr, Slice{x.get(), x_offset}, rows, backend::RowRuns{&run, 1},
+    infer::Step s{b, nullptr, Slice{x.get(), x_offset}, rows, backend::RowRuns{&run, 1},
                   nullptr, 0, nullptr, 0, 0, nullptr, nullptr, nullptr};
     s.dtype = Dtype::f32;
     return s;

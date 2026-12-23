@@ -64,6 +64,8 @@ struct CudaApi {
     static constexpr const char* name = "cuda";
     static constexpr bool copy_sums = true;   // host writes also time copies (collective_core.hpp, copied)
     static constexpr bool registered_coherent = true;   // registered host memory is as coherent as the driver's own allocations (collective_core.hpp, stage_for)
+    static constexpr bool lands = false;   // no card here has measured copies beside its kernels (GpuBackend::land)
+    static constexpr bool frames_in_place = false;   // no card here has measured an expert pull from a registered frame, so every pull reads the ring
     static constexpr bool shared_block_cap = true;    // caps.shared_bytes is a block's 48 KiB static cap, and every target's SM holds two such blocks
     static constexpr bool dot4_everywhere = true;     // every CUDA target compiles GPU_DOT4 (kernels/port.h), so the f32 module has the integer index tile
     static constexpr bool seen_args = false;   // kernels/port.h, LLMX_SEEN
@@ -119,6 +121,12 @@ struct CudaApi {
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream s) { return cu().cuMemcpyAsync(dptr(dst), dptr(src), bytes, s); }
     static Error zero_async(void* dst, size_t bytes, Stream s) { return cu().cuMemsetD8Async(dptr(dst), 0, bytes, s); }
     static Error stream_create(Stream* s) { return cu().cuStreamCreate(s, CU_STREAM_NON_BLOCKING); }
+    // A stream at the current context's highest priority, or a plain one where the device has one priority.
+    static Error stream_create_high(Stream* s) {
+        int least = 0, greatest = 0;
+        if (const Error e = cu().cuCtxGetStreamPriorityRange(&least, &greatest); e != CUDA_SUCCESS) return e;
+        return least == greatest ? stream_create(s) : cu().cuStreamCreateWithPriority(s, CU_STREAM_NON_BLOCKING, greatest);
+    }
     static Error stream_destroy(Stream s) { return cu().cuStreamDestroy(s); }
     static void before_host_poll(Stream) {}   // Launches need no further call to progress.
     static Error stream_sync(Stream s) { return cu().cuStreamSynchronize(s); }

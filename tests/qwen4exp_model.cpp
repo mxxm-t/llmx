@@ -955,7 +955,7 @@ void expert_placement_checks(const infer::ModelWeights& weights, const Json& ref
                 throw std::runtime_error(label + ": invalid follow-up token");
             const uint32_t token = uint32_t(decode_id);
             infer::BatchEntry next{&seq, &token, 1, true};
-            next.extent = 1;
+            next.extent = 1, next.reply = true;
             model.forward(ctx, &next, 1);
             compare(logits(ctx, 0, 1, vocab), floats(field(item, "decode_logits")), label + " follow-up HF logits");
             witness(1, 0, true);

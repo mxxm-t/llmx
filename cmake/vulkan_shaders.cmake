@@ -256,6 +256,7 @@ set(LLMX_VK_MODULES
     moe_route_s8=moe_route=LLMX_SLOTS8
     moe_combine
     moe_combine_preserve=moe_combine=LLMX_PRESERVE_F32
+    moe_places
     moe_group
     # The fused routed step's kernels (vulkan_moe.hpp).
     moe_step_route_s1=moe_step_route=LLMX_SLOTS1
@@ -268,6 +269,8 @@ set(LLMX_VK_MODULES
     expert_wave
     expert_pull
     expert_round
+    expert_lend
+    expert_keep
     moe_step_up_k4q8=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8
     moe_step_up_k4q8_preserve=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8+LLMX_PRESERVE_F32
     moe_step_up_k4q8_i8=moe_step_up=LLMX_K4+LLMX_DOT+LLMX_SHARED_Q8+LLMX_I8

@@ -43,7 +43,7 @@ enum : size_t { rope_cos, rope_sin, compressed_cos, compressed_sin, ones, first_
 // The arena's slots, the streams and each sublayer's pre first and the compressor's, indexer's and candidates' rows last (docs/DEEPSEEK4.md, section 4.3).
 // An index source's picks and the candidate source's blocks stay in their slots for the layers after it that read them.
 enum Slot : size_t {
-    residual, pre_attn, pre_ffn, mixes, post, comb, collapsed, head_x, head_pre, q_lora, query, window_kv, attn, window_ids, group_ids, grouped, block_out,
+    residual, pre_attn, pre_ffn, mixes, post, comb, collapsed, head_x, head_pre, head_norm, q_lora, query, window_kv, attn, window_ids, group_ids, grouped, block_out,
     scores, picks, pick_weights, gates, ups, acts, engram_rows, engram_keys, engram_value_row, engram_streams, engram_gated,
     compress_kv, compress_score, latent, index_keys, pooled, index_query, index_weights, index_scores, index_lens, index_picks, candidate_ids, route_bias
 };
@@ -70,7 +70,7 @@ inline std::vector<size_t> slot_widths(const Config& c) {
     for (int r : c.compress_ratios)
         if (r && (!least || r < least)) least = r;
     const size_t groups = least ? size_t(c.context_length / least) : 0;
-    return {HC * E, HC, HC, (2 + HC) * HC, HC, HC * HC, E, HC * E, HC, size_t(c.q_lora_rank), HD, size_t(c.head_dim), HD, size_t(c.window), G,
+    return {HC * E, HC, HC, (2 + HC) * HC, HC, HC * HC, E, HC * E, HC, E, size_t(c.q_lora_rank), HD, size_t(c.head_dim), HD, size_t(c.window), G,
             G * size_t(c.out_rank), E, size_t(c.n_expert), k, k, FF, FF, FF, lookups * size_t(c.engram_head_dim), ER, engram ? E : 0, ER, ER,
             D, D, D, ID, D + ID, IH * ID, IH, groups, index_ratios(c).size(), size_t(c.index_top_k), size_t(c.candidate_source >= 0 ? c.candidate_top_k : 0),
             c.vision ? size_t(c.n_expert) : 0};
@@ -244,6 +244,14 @@ public:
         // A group sums a sublayer's output, and each member expands the sum into its streams (join).
         p.partial = size_t(E);
         p.slots = slot_widths(c);
+        // The pooled rows, the index picks and the candidates stay for later layers, so they are held with the streams and the feed-forward slots.
+        p.mixer_slots = {q_lora, query, window_kv, attn, window_ids, group_ids, grouped, engram_rows, engram_keys, engram_value_row, engram_streams, engram_gated,
+                         compress_kv, compress_score, latent, index_keys, index_query, index_weights, index_scores};
+        // The coefficients, a sublayer's input and output and the experts' rows are a mixer part's or a feed-forward step's alone, the experts' rows the step's.
+        p.step_slots = {mixes, post, comb, collapsed, block_out, gates, ups, acts};
+        p.ffn_slots = {gates, ups, acts};
+        // The gathered streams, their pre and their normed rows are the head's alone, written for the rows that want logits.
+        p.head_slots = {head_x, head_pre, head_norm};
         {
             // Attention is the sink's alone, its named entries the window and the indexer's picks; the shared expert is as wide as a routed one.
             backend::PassWidths& w = p.widths;
@@ -361,7 +369,7 @@ public:
         if (!s.indices || s.indices_size < count) throw std::runtime_error("inference: the DeepSeek-V4.1 index lengths' scratch is too small");
         for (size_t j = 0; j < ratios.size(); ++j)
             for (size_t r = 0; r < s.rows; ++r) s.indices[j * s.rows + r] = uint32_t((size_t(s.pos[r]) + 1) / ratios[j]);
-        s.b.write(*s.arena, s.plane(index_lens, 0, 1).offset * sizeof(float), s.indices, count * sizeof(uint32_t));
+        s.b.write(*s.at[index_lens].buffer, s.plane(index_lens, 0, 1).offset * sizeof(float), s.indices, count * sizeof(uint32_t));
     }
 
     // The attention's coefficients from the streams, its input collapsed with the pre the block before left, and its output expanded back (model.py:982-986 at e5decd76).
@@ -394,11 +402,11 @@ public:
     // The wanted rows' streams collapsed with the last block's pre, normed, then the logits (model.py:1271-1272 at e5decd76).
     void head(const HeadStep& s) const override {
         const size_t H = size_t(cfg_.hc_count), E = size_t(cfg_.n_embd);
-        s.b.gather_rows(s.slot(head_x), s.x, H * E, s.pick, s.want);
-        s.b.gather_rows(s.slot(head_pre), s.slot(pre_ffn), H, s.pick, s.want);
-        s.b.hc_collapse_norm(s.slot(collapsed), s.slot(head_x), s.slot(head_pre), s.w[output_norm].slice(), s.want, H, E, cfg_.rms_eps);
+        s.gather(s.slot(head_x), 0, H * E);
+        s.gather(s.slot(head_pre), pre_ffn, H);
+        s.b.hc_collapse_norm(s.slot(head_norm), s.slot(head_x), s.slot(head_pre), s.w[output_norm].slice(), s.want, H, E, cfg_.rms_eps);
         const Weight& out = s.w[output];
-        s.b.matmul_logits(out.operand(), s.slot(collapsed), s.logits, out.nin, out.nout, s.want, s.head_runs, s.dtype);
+        s.b.matmul_logits(out.operand(), s.slot(head_norm), s.logits, out.nin, out.nout, s.want, s.head_runs, s.dtype);
     }
 
 private:
@@ -616,7 +624,7 @@ private:
         }
         if (!at.paired) move_rings(s, r, at.ring, at.alone);
         // Where every row is a generated row the ids go with the call, so no layer waits for a write of its own; a prompt's go to the arena.
-        if (!generated) s.b.write(*s.arena, s.offsets[window_ids], s.indices, backend::size_mul(rows, reads) * sizeof(uint32_t));
+        if (!generated) s.b.write(*s.at[window_ids].buffer, s.at[window_ids].offset * sizeof(float), s.indices, backend::size_mul(rows, reads) * sizeof(uint32_t));
         const Picked picked = at.paired ? Picked{at.k, at.k > 0} : squeezed ? compressed(s, cos, sin) : Picked{};
         const bool entries = at.paired ? picked.listed : squeezed;
         backend::Backend::SinkTerms terms{};
@@ -682,7 +690,7 @@ private:
                 for (size_t t = 0; t < P; ++t) s.indices[(row + i) * P + t] = t <= i ? uint32_t(row + i - t) : UINT32_MAX;
         }
         const backend::Slice ids = s.slot(window_ids), keys = s.slot(window_kv);
-        s.b.write(*s.arena, s.offsets[window_ids] + skip * sizeof(uint32_t), s.indices, backend::size_mul(rows, P) * sizeof(uint32_t));
+        s.b.write(*s.at[window_ids].buffer, s.at[window_ids].offset * sizeof(float) + skip * sizeof(uint32_t), s.indices, backend::size_mul(rows, P) * sizeof(uint32_t));
         backend::Backend::SinkTerms terms{};
         terms.place_bias = at.place_bias;
         terms.gate = at.gate;
@@ -740,7 +748,7 @@ private:
                         for (size_t i = 0; i < n;) {
                             const size_t at = (start + i) % ring, part = std::min(n - i, ring - at);
                             for (const auto& [slot, to] : {std::pair{compress_kv, kv_at}, std::pair{compress_score, score_at}})
-                                s.b.copy(state, (to + at * D) * sizeof(float), *s.arena, s.offsets[slot] + (from + i) * D * sizeof(float), part * D * sizeof(float));
+                                s.b.copy(state, (to + at * D) * sizeof(float), *s.at[slot].buffer, s.at[slot].offset * sizeof(float) + (from + i) * D * sizeof(float), part * D * sizeof(float));
                             i += part;
                         }
                         // A group never wraps the ring, which the window holds whole groups of, so the groups up to the ring's end pool in one call.
@@ -775,8 +783,8 @@ private:
                     s.b.model_format_qdq(latents, backend::size_mul(groups, D), backend::ModelFormat::fp4_e4m3);
                     const size_t width = D + ID;
                     for (size_t g = 0; g < groups; ++g) {
-                        s.b.copy(*s.arena, s.offsets[pooled] + g * width * sizeof(float), *s.arena, s.offsets[latent] + g * D * sizeof(float), D * sizeof(float));
-                        s.b.copy(*s.arena, s.offsets[pooled] + (g * width + D) * sizeof(float), *s.arena, s.offsets[index_keys] + g * ID * sizeof(float),
+                        s.b.copy(*s.at[pooled].buffer, s.at[pooled].offset * sizeof(float) + g * width * sizeof(float), *s.at[latent].buffer, s.at[latent].offset * sizeof(float) + g * D * sizeof(float), D * sizeof(float));
+                        s.b.copy(*s.at[pooled].buffer, s.at[pooled].offset * sizeof(float) + (g * width + D) * sizeof(float), *s.at[index_keys].buffer, s.at[index_keys].offset * sizeof(float) + g * ID * sizeof(float),
                                  ID * sizeof(float));
                     }
                 }

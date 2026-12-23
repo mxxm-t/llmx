@@ -496,7 +496,7 @@ inline Floats slots_step(Backend& g, size_t rows, size_t loaded, double cover) {
     const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
     Bytes host[3];
     BufferPtr dst[3];
-    std::vector<uint32_t> words(slots.words(), 0);
+    std::vector<uint32_t> words = slots.fresh();
     for (int i = 0; i < 3; ++i) {
         const Bytes m = i < 2 ? matrix(q8, nin, few * ff, 592 + uint32_t(i)) : matrix(q8, ff, few * nin, 594);
         host[i].assign(ne * stride[i], 0);

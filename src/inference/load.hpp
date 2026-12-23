@@ -283,11 +283,6 @@ inline void warm(const gguf::GGUFModel& file, const std::vector<size_t>& tensors
     }
 }
 
-// Whether a streamed load reads around the file cache when it may: when the bytes it streams are more than the host's available memory, which would evict them before they are uploaded.
-inline bool reads_around(size_t streamed, std::optional<size_t> available) {
-    return available && streamed > *available;
-}
-
 // A reader for the file at `path`: direct when `around` asks, or when a load of `bytes` in large reads is quicker so (format::quicker_around), and the file system takes direct reads; through the cache otherwise.
 inline std::unique_ptr<format::FileReader> open_reader(const std::string& path, bool around, size_t bytes = 0) {
     if (around || format::quicker_around(path, bytes)) {
@@ -668,9 +663,12 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         else throw std::runtime_error("loading: lookup table is made at load: " + t.name);
         lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::move(parts))});
     }
-    // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; otherwise they are mapped and warmed, or copied by direct, into memory the fit counts.
-    // Whether there is one is the placement's choice (slots_by_default), so experts on the CPU are placed before any is mapped.
-    const bool experts_from_file = mode != LoadMode::direct && (request.expert_cache || slots_by_default(weights, backends, request));
+    // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; else, and where the load makes their bytes, they are memory the fit counts.
+    // Whether there is a cache is the placement's choice (slots_by_default), so experts on the CPU are placed before any is mapped.
+    bool experts_from_file = mode != LoadMode::direct && (request.expert_cache || slots_by_default(weights, backends, request));
+    for (size_t l = 0; experts_from_file && l < architecture.layers.size(); ++l)
+        for (const Role& role : architecture.layers[l].roles)
+            if (role.kind == RoleKind::experts && role.tensor && ffn_on_host(request, architecture.layers, l)) experts_from_file = experts_from_file && !resident[*role.tensor] && !composite[*role.tensor];
     std::optional<PlannedModel> placement;
     if (!lookups.empty() || adds_host_for_experts(backends, request)) {
         if (report) report({"fit"});
@@ -759,12 +757,12 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     // Without the cache they stay mapped and warmed, since a read per step copies every picked expert where a warm mapping copies nothing; direct gives the host its own copy.
     WeightPlan plan;
     plan.files.resize(file.tensors.size());
-    if (mode != LoadMode::direct && cached_experts) {
+    if (experts_from_file && cached_experts) {
         std::vector<std::shared_ptr<const format::FileReader>> buffered(paths.size());
         for (size_t l = 0; l < architecture.layers.size(); ++l) {
             if (!ffn_on_host(request, architecture.layers, l)) continue;
             for (const Role& role : architecture.layers[l].roles) {
-                if (role.kind != RoleKind::experts || !role.tensor || external[*role.tensor]) continue;
+                if (role.kind != RoleKind::experts || !role.tensor) continue;
                 const format::FileSpan span = file.span(*role.tensor);
                 const size_t f = file_index(span.file);
                 if (!buffered[f]) {
@@ -900,7 +898,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         if (progress && total) progress(0, total);
         // auto reads around the file cache only when the load would not fit in it beside the host tables and the file system takes direct reads, decided before any table fills.
         const size_t whole = gguf::bytes_of(file, streamed) + home_bytes + held_bytes;
-        const bool around = mode == LoadMode::automatic && detail::reads_around(whole, core::host_memory_available());
+        const bool around = mode == LoadMode::automatic && format::reads_around(whole, core::host_memory_available());
         std::vector<size_t> file_of(file.tensors.size(), 0);
         std::vector<format::FileSpan> spans(file.tensors.size());
         std::vector<char> streamed_file(paths.size(), 0);

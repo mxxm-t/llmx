@@ -102,17 +102,27 @@ No backend knows of it.
 **The experts the host keeps.** The host holds one tier of the experts read from their files (`backend::ExpertTier`, `backends/expert_tier.hpp`), which `plans_expert_tier` (`model/place.hpp`) plans wherever a partial layer's stacks are read from the file, and `Model::make_tier` makes beside the slots.
 Its room is what the process may still take (`core::host_memory_available`, which reads the cgroup's limit too) less `kTierReserve`, 4 GiB, and a server's `--host-cache-bytes`, read again by the ring's reader at most once a second, so a shrink of the host's free memory gives frames back; `--expert-host SIZE` caps it.
 Every expert the ring's reader reads from the file stays in a frame of the tier while one is free or the expert outranks the lowest one held; a pull of an expert the tier holds copies it from memory (`ExpertRing::copy_wave`), and the exit line counts those pulls as `pulled from the experts the host keeps`.
-Ranking is by decayed pulls, one count an expert: a pull of a one-row step counts 1 and one of a prompt step nothing, halving over 4096 tokens, and the routing profile's share of its layer's picks seeds each count, so a prompt's reads fill free frames and take none from the experts decoding pulls.
+On ROCm on Linux the device reads a pull of an expert the tier holds from its frame at the frame's host address, the frame registered once for every card and held until the device has read it, so nothing is copied into the ring for it; Vulkan, CUDA, a Windows ROCm module and `--kernels generic` copy it through the ring, and `--verbose` counts each pull by path on the `expert cache` line (docs/src/backends-expert_ring.md, `copy_wave`).
+Where the card's copy engine can take such a pull, it goes from its frame into the slot beside the card's work, and the device reads in place only what cannot (docs/src/backends-expert_ring.md, `Landing`).
+One need ranks every expert, the rows that picked it: a reply's row counts 1 and a prompt's rows together the root of their number, on a card or not, halving over 4096 tokens, and the routing profile's share of its layer's picks seeds each need ([expert_tier](src/backends-expert_tier.md), One need).
+Where a device reads frames in place (ROCm on Linux), a wave copies the slot of an expert a pull takes off its card back into a registered frame of lower need by DMA on the slot stream, before the pull overwrites it and with no host wait; elsewhere such an expert is let go and read from its file again (docs/src/backends-expert_tier.md, Copy back).
 On the real trace of DeepSeek-V4.1-Flash over four cards (cache replay, 4280 frames, least-recently-used slots) a prompt weight of 0 serves 50.1% of decode pulls and 26.2% of prompt pulls from the host, against 40.8% and 20.3% at 0.25 and 27.2% and 18.2% at 1 (issue 1661 has the table).
-The tier is exclusive of the cards' slots where it is short of room: an expert that has stayed in a slot for its layer's slots' worth of pulls, which the slots' least-recently-used rule keeps only while the card uses it, gives its frame up first, while one a card may soon evict keeps its copy.
+Where nothing is copied back a card resident ranks by its need like any other, since it would be read from its file when it leaves its card.
 Where the tier's room holds every expert without a home, the load fills them all, and then the homes, the most picked first, while room is left: a prompt's steps push homes out of their slots, and a home the tier holds is copied from memory by the next pull where it would be read from the file. Where it does not, it fills the routing profile's most picked of them over every layer until the room ends, and without a profile none: `home_stacks` names their runs into the tier's frames beside the slots', so the loader's stream reads a stack once, in file order, an expert that goes to a slot and to a frame too, and a first request reads few of them from the file.
-Elsewhere it starts empty and fills as requests run; the `expert tier:` exit line gives the experts it holds, its memory and budget, those the load filled, the pulls it served, kept and read past it, and the experts and frames it let go.
+Elsewhere it starts empty and fills as requests run; the `expert tier:` exit line gives the experts it holds, its memory and budget, those the load filled, the pulls it served, kept and read past it, the experts it let go and the frames it gave back, the frames pinned for devices to read in place and those refused, the steps of a device of another kind than the first to pin them and the steps whose registrar did not start, neither of which reads a frame in place, and the memory of its frames that lies in large pages (docs/src/backends-expert_tier.md).
+Every file read of an expert goes through one read queue ([read_queue](src/format-read_queue.md)), whose threads serve a pass with a reply's rows before a prompt's alone, read around the file cache where the experts are more than the host's memory, and count on one disk link that the `expert links:` exit lines print.
 An expert with a home that a later pull pushed out of its slot is ranked like any other.
 In a direct load, which has every expert in memory already, there is no tier.
 - Why: one owner for the host's experts, sized from the host and not from a fixed share, serves the most pulled of them from memory whatever the model's size; on DeepSeek-V4.1-Flash's trace a simulation of this policy served 70% of decode pulls from 75 GiB, against 32% for the profile's static choice (docs/DEVICE-TUNING.md).
 
 **On a layer split.** A prompt's slices flow through the devices at once (`Model::pipelined`) where every offloaded layer is served by slots.
-A whole layer is cut as any other; where a layer's slots are fewer than its experts the slices stay a whole ubatch, since each slice more pulls evicted experts again.
+A whole layer is cut as any other; where a layer's slots are fewer than its experts a slice holds up to the placement's held rows (`Placement::held_rows`, docs/src/model-place.md), each layer's attention running over them a ubatch at a time and its experts' step once over all, so a layer's slots pull each expert they miss once a slice rather than once a ubatch.
+Held rows come from one eighth of what a device has left beside its layers, the slots taking the rest, for `generate`, `bench` and `serve` alike, whose scheduler slices a prompt at the same rows (`Model::prefill_batch`); a server with a drafter holds none, since its verifies' marks may not hold.
+A server's automatic KV budget holds rows too, in the same eighth of the room its slots have beyond one a layer; where its slots reach the cap it keeps that eighth beside them before the pool takes the rest, so the rows are not taken from the slots `--expert-cache` names.
+The placement's lines give the rows as `held rows: a prompt slice holds up to N rows, a step of those layers' experts over up to F of them`, on a server's split followed by `beside which a short prompt reads up to J rows a pass` (docs/SERVER.md, The round); a prompt longer than N runs as several slices, each pulling the experts its rows pick and the slots miss.
+A layer's feed-forward runs over a held pass in steps of F rows (`Placement::step_rows`), each pulling the experts its rows pick, so a layer's experts are read from their store once for the whole pass and a later step takes them from host memory.
+Where the experts are read from their file and every card records its own stages alone, a card keeps no memory for those rows beyond a ubatch: the prompt lends the last slots of the card's expert pool for its own rows and gives them back as it leaves the card, so replies have those slots the rest of the time, and F is then one ubatch.
+The `held rows` line then says in how many devices' expert slots the rows lie and the most a device still keeps for held passes at all times, and the `expert lend:` exit line how many experts such prompts took off their cards.
 
 **What stays on the host.** An expert without a home stays in host memory or the file, as under the expert cache, and a step that picks it pulls it into a slot through the device's ring, the least recently used slot of the layer giving way.
 So every expert is computed by the device's kernels and summed in the device's order whatever the homes are: the result is the one of the experts all on the devices, bit for bit, and it depends on neither the profile nor what ran before.
@@ -132,7 +142,7 @@ This is a change from the same flags without a profile, which compute those laye
 The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the model then placed without it.
 A device without an expert cache, such as a Vulkan one whose running shaders see no host write, has no slots for a profile: the named file is refused and the model's own passed over.
 `--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load`, and with a profile the share of its picks, as `, P% of the routing profile's picks`.
-A server without `--kv-tokens` leaves those experts their slots before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
+A server without `--kv-tokens` leaves those experts their slots, and the held rows' share beside them, before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
 To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
 A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
 `--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
@@ -470,6 +480,20 @@ In the 8-run rotation (by need, main, main, by need, main, by need, by need, mai
 
 Every cell gave the same ids in all fourteen runs, and the long prompt's first token came at 10.20 s by need against 10.22 s at the median.
 The long request decodes 2.8% slower by need at the median of every quiet run of the four rotations (43.46 against 44.70 tok/s, 9 runs against 8), inside main's own spread of 40.72 to 46.14.
+
+## The disk link measured on the rig's pool (2026-12-20, record)
+
+Direct reads of the DeepSeek-V4.1-Flash expert files from the rig's ZFS pool, measured outside llmx with the other readers locked out, set the read queue's constants ([read_queue](src/format-read_queue.md)).
+
+| Reads | In flight | GB/s | An 18.8 MB expert, ms |
+|---|---|---|---|
+| direct, 4 MiB | 4 / 16 | 2.09-2.13 / 2.10-2.18 | 8.6-9.0 |
+| direct, 1 MiB | 16 / 64 | 2.08 / 2.10 | 9.0 |
+| direct, 16 MiB | 1 | 1.66-1.71 | 11.0-11.3 |
+
+- The pool gives 2.0 to 2.2 GB/s once 4 MiB or more are in flight, and depth past 16 MiB adds under 10% and only queues: one expert takes 10.9 ms with 4 MiB in flight and 46 ms with 64.
+- Buffered reads spend a quarter to half a core per 1 to 1.5 GB/s copying out of the file cache; direct 4 MiB reads with 4 in flight spend 9% of a core for 2.1 GB/s.
+- A shallow reader beside a deep one got 0.08 GB/s, so a pass's reads go first in one queue rather than beside it.
 
 ## Planned: the rest of the host hand-off
 

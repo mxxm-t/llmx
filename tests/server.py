@@ -2208,7 +2208,13 @@ def check_experts(directory):
         assert all(d["slots_bytes"] >= d["slots"] * expert and bool(d["slots_bytes"]) == bool(d["slots"]) for d in e["devices"]), e
         assert e["host_bytes"] in (0, e["host_layers"] * n * expert), e
         s = e["since_start"]
-        assert list(s) == ["prompt", "decode", "read_bytes"] + (["read_ms"] if e["mode"] in ("cache", "homes") else []) + ["cpu_ms"], e
+        assert list(s) == ["prompt", "decode", "read_bytes"] + (["read_ms"] if e["mode"] in ("cache", "homes") else []) + ["cpu_ms"] + (["links"] if e["mode"] in ("cache", "homes") else []), e
+        if "links" in s:
+            assert list(s["links"]) == ["disk_busy_ms", "disk_reads", "disk_peak", "devices"] and [d["device"] for d in s["links"]["devices"]] == [d["device"] for d in e["devices"] if d["slots"]], e
+            for d in s["links"]["devices"]:
+                for kind in ("prompt", "decode"):
+                    link = d[kind]
+                    assert list(link) == ["waves", "idle_ms", "fill_ms", "copy_ms", "disk_ms", "mixed", "held_ms"] and link["mixed"] <= link["waves"] and link["held_ms"] <= link["fill_ms"], e
         for kind in ("prompt", "decode"):
             assert list(s[kind]) == ["picks", "on_device", "on_cpu", "pulled"] and s[kind]["picks"] == s[kind]["on_device"] + s[kind]["on_cpu"], e
         assert s["read_bytes"] == (s["prompt"]["pulled"] + s["decode"]["pulled"]) * expert, e
@@ -2295,6 +2301,27 @@ def check_experts(directory):
     assert missed, "the two-token prompt picks no expert without a slot"
     served("cache", ["--cpu-moe"] + cached(n - 1), 2, layers * (n - 1), pulled=missed)
     assert served("cache", ["--cpu-moe"] + cached(3), 2, layers * 3)["decode"]["pulled"], "three slots of eight experts pulled nothing"
+
+    def replies(flags):
+        """What a server under `flags` gives ten prompts in turn, 12 greedy tokens each: their ids and log-probabilities."""
+        srv = Server(model, *flags)
+        try:
+            out = []
+            for prompt in ("ab", "bcdefga", "gfedcba", "cdcdefef", "ab", "fagebdc", "eeeeeeee", "gagagaga", "dcbafeg", "bdfaceg"):
+                status, reply = srv.post("/v1/generate", {"prompt": prompt, "max_tokens": 12, "temperature": 0, "ignore_eos": True, "logprobs": True})
+                assert status == 200 and len(reply["ids"]) == 12, reply
+                out.append((reply["ids"], reply["logprobs"]))
+            return out
+        finally:
+            srv.close()
+
+    # A reply does not depend on where an expert's bytes come from: the host's tier gives the file's ids and log-probabilities, after a warm-up that put the slots back.
+    # docs/TESTS.md says what the tiers of few frames hold.
+    for slots, frames, starts in ((3, 2, 2), (3, 3, 1), (3, 4, 1), (3, 6, 1), (3, None, 2), (2, 10, 8)):
+        alone = replies(["--cpu-moe"] + cached(slots) + ["--expert-host", "0"])
+        for start in range(starts):
+            kept = replies(["--cpu-moe"] + cached(slots) + ([] if frames is None else ["--expert-host", str(frames * moe.tier_frame(model))]))
+            assert kept == alone, ("a server's replies with the host's tier differ from those without it", slots, frames, start, [a[0] == b[0] for a, b in zip(kept, alone)])
     served("homes", ["--cpu-moe", "--expert-profile", profile], 2, layers * n, pulled=0, covered=1.0)
     # One slot a layer holds the layer's most picked expert, too few of the profile's picks for the load to pass without its warning.
     share = sum(max(layer) for layer in counts) / sum(sum(layer) for layer in counts)

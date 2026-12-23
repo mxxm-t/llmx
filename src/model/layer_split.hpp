@@ -11,6 +11,7 @@
 #include <vector>
 #include "backends/backend.hpp"
 #include "core/host_memory.hpp"
+#include "model/weight_rows.hpp"
 #include "quant/types.hpp"
 
 // A model split by layers over several devices: which consecutive layers each device runs, fitted against what each device reports free (docs/MULTI-DEVICE.md, phase 1).
@@ -30,7 +31,14 @@ struct Matrix {
 struct LookupMemory {
     size_t rows_per_token = 0, row_bytes = 0, io_bytes = 0;
     bool device_only = false;   // a group's split table: summed F32 rows staged on each member, no host rows (Model::group_lookup)
+    bool operator==(const LookupMemory& o) const { return rows_per_token == o.rows_per_token && row_bytes == o.row_bytes && io_bytes == o.io_bytes && device_only == o.device_only; }
 };
+
+// What a pass of `rows` in flight keeps on the host for a layer's lookups (Pass::lookups): the rows read into its scratch and their ids, or for a split table its ids, each member's local ids and their order, and no rows.
+inline size_t lookup_pass_bytes(const LookupMemory& lookup, size_t rows) {
+    const size_t count = backend::size_mul(rows, lookup.rows_per_token), ids = backend::size_mul(count, sizeof(uint32_t));
+    return lookup.device_only ? backend::size_mul(ids, 2) : backend::size_add(WeightRows::Scratch::host_bytes(count, lookup.row_bytes), ids);
+}
 
 // A media encoder opened beside a model on the device that holds its embedding (docs/VISION.md, section 3): its weights, its buffers at its bound and the widths of its passes, each priced as the device prices a pass.
 struct EncoderMemory {
@@ -58,7 +66,7 @@ struct Footprint {
     size_t tables = 0;                         // position tables: the host keeps them while the model lives, and every device that copies weights holds its own
     std::vector<size_t> table_buffers;         // each position table, a buffer of its own on such a device; one buffer of tables where empty
     size_t activations_per_row = 0;            // one row of a pass's activations on each device
-    size_t activation_slots = 0;               // the slots of a pass's arena, each aligned to 64 bytes (Model::alloc_arena)
+    size_t activation_slots = 0;               // the slots of a pass's arena, each aligned to 64 bytes (arena_offsets)
     size_t logits_per_row = 0;                 // one row of logits where the head runs
     size_t head_slice_per_row = 0;             // on a tensor group, a member's slice of a logits row, which each member of the head's group keeps beside its layers
     size_t argmax_per_row = 0, argmax_rows = 0;   // off a tensor group, a logits row and its id kept on the head's device for argmax passes, and how many (Model::argmax_buffers)
@@ -99,6 +107,8 @@ struct DeviceBudget {
     std::function<size_t(size_t)> allocated = nullptr;                    // what a buffer of so many bytes takes there (Backend::allocation_bytes)
     std::optional<size_t> allocation_limit;                               // the most one buffer may take there (Backend::allocation_limit)
     std::vector<char> serves;   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
+    bool visible_on_host = false;   // its host-visible buffers are host memory, off its own (Backend::visible_on_host)
+    size_t slot_stack_limit = SIZE_MAX;   // the most bytes of one slot stack it binds (Backend::slot_stack_limit)
     bool events = false;        // its handoffs order by events (Handoff::by_events), whose crossings decode cannot pay at every stage round
 };
 
@@ -114,7 +124,7 @@ inline size_t arena_bytes(const Footprint& fp, size_t rows, size_t reply_rows, c
     size_t n = 0;
     for (size_t r : {rows, fp.context_rows, reply_rows}) {
         if (!r) continue;
-        // Each of an arena's slots starts on 64 bytes (Model::alloc_arena).
+        // Each of an arena's slots starts on 64 bytes (arena_offsets).
         const size_t b = backend::size_add(backend::size_mul(r, fp.activations_per_row), backend::size_mul(fp.activation_slots, 64));
         n = backend::size_add(n, allocated ? allocated(b) : b);
     }
@@ -158,6 +168,8 @@ inline std::vector<DeviceBudget> budgets_for(const std::vector<backend::BackendP
         budgets.back().priced = [b](const backend::PassWidths& w) { return b->scratch_bytes(w); };
         budgets.back().allocated = [b](size_t bytes) { return b->allocation_bytes(bytes); };
         budgets.back().allocation_limit = b->allocation_limit();
+        budgets.back().visible_on_host = b->visible_on_host();
+        budgets.back().slot_stack_limit = b->slot_stack_limit();
     }
     // Asked once at load, as the model asks for its own readers: a handoff from each device to every other, and which of them it serves.
     for (size_t d = 0; d < backends.size(); ++d) {
@@ -187,12 +199,14 @@ struct LayerSplit {
         int on_card = 0;   // layers of this stage whose feed-forward block stays on the device (count when none runs on the host)
         std::vector<std::pair<int, int>> runs;   // the layers it runs, a (first, count) a round (round_runs)
         size_t weights = 0, cache = 0, other = 0;
-        bool operator==(const Stage& o) const { return count == o.count && on_card == o.on_card && runs == o.runs && weights == o.weights && cache == o.cache && other == o.other; }
+        std::vector<size_t> lookup_rows;   // each of its lookup layers' staging on the device, bytes a pass row (held_lookups)
+        bool operator==(const Stage& o) const { return count == o.count && on_card == o.on_card && runs == o.runs && weights == o.weights && cache == o.cache && other == o.other && lookup_rows == o.lookup_rows; }
     };
     size_t rounds = 1;   // the runs of layers each device takes in turn (stage rounds, docs/MULTI-DEVICE.md)
     std::vector<Stage> stages;
     int embed_device = 0, output_device = 0;
     std::vector<int> draft_device;   // each drafter stage's device
+    std::vector<LookupMemory> lookups;   // the layers' lookups a pass in flight keeps rows or ids for on the host (lookup_pass_bytes, held_host)
     size_t host = 0;   // what the host holds besides mapped weights: logits rows, position tables, the handoff between devices and the used backends' own host memory
 
     // The most on-card expert layers one stage runs (or all layers when every routed layer runs on the host), which sets a pipeline's pace.
@@ -209,7 +223,7 @@ struct LayerSplit {
     }
 
     bool operator==(const LayerSplit& o) const {
-        return rounds == o.rounds && stages == o.stages && embed_device == o.embed_device && output_device == o.output_device && draft_device == o.draft_device && host == o.host;
+        return rounds == o.rounds && stages == o.stages && embed_device == o.embed_device && output_device == o.output_device && draft_device == o.draft_device && lookups == o.lookups && host == o.host;
     }
 
     // A line a device, or a tensor group of `width` devices whose figures are then a member's; the weights figure is the fit's estimate of their device memory, each tensor as the device allocates it.
@@ -292,23 +306,17 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         return n;
     };
     std::vector<size_t> lookup_device(L, 0), lookup_host(L, 0), lookup_pass(L, 0);
+    std::vector<LookupMemory> pass_lookups;
     for (size_t l = 0; l < L && !fp.lookups.empty(); ++l) {
         const LookupMemory& lookup = fp.lookups[l];
         if (!lookup.rows_per_token) continue;
         const size_t rows_per_pass = backend::size_mul(lookup.rows_per_token, lookup.row_bytes);
         lookup_device[l] = rows_per_pass;
-        auto host_capacity = [&](size_t nrows) {
-            if (!nrows) return size_t(0);
-            const size_t count = backend::size_mul(nrows, lookup.rows_per_token);
-            const size_t raw = page_bytes(backend::size_mul(count, lookup.row_bytes));
-            const size_t arrays = backend::size_mul(count, 2 * sizeof(size_t) + 2 * sizeof(uint32_t));
-            return backend::size_add(raw, arrays);
-        };
         // The table's own host bytes, its store and its read windows, are counted once (WeightRows::host_bytes) with the context's ids, and the rows read for a pass and their ids once a pass in flight (Pass::lookups).
         const size_t ids = backend::size_mul(backend::size_mul(rows, lookup.rows_per_token), sizeof(uint32_t));
         lookup_host[l] = backend::size_add(ids, page_bytes(lookup.io_bytes));
-        // A split table keeps its ids, each member's local ids and their order on the host, and no rows.
-        lookup_pass[l] = lookup.device_only ? backend::size_mul(ids, 2) : backend::size_add(host_capacity(rows), ids);
+        lookup_pass[l] = lookup_pass_bytes(lookup, rows);
+        pass_lookups.push_back(lookup);
     }
     // cached[d][i]: the cache of layers [0, i) on device d, each of a layer's buffers as the device allocates it.
     std::vector<std::vector<size_t>> cached(N, std::vector<size_t>(L + 1, 0));
@@ -594,11 +602,14 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         st.weights = end_weights(d, d == used.front(), d == used.back()) + stage_weights(d, before, (size_t)drafts[d], d == used.front(), d == used.back());
         st.cache = (d == used.back() ? fp.drafter_cache : 0) + (drafts[d] ? fp.drafter_stage_cache : 0);
         st.other = overhead(d, h, d == used.front(), d == used.back());
+        st.lookup_rows.clear();
         for (const auto& [f, n] : runs) {
             const size_t a = (size_t)f, b = (size_t)(f + n);
             st.weights += prefix[d][b] - prefix[d][a];
             st.cache += cached[d][b] - cached[d][a] + replicas(a, (size_t)n);
             st.other = backend::size_add(st.other, lookup_prefix[d][b] - lookup_prefix[d][a]);
+            for (size_t l = a; l < b; ++l)
+                if (lookup_device[l]) st.lookup_rows.push_back(lookup_device[l]);
         }
         return st.weights + st.cache + st.other;
     };
@@ -630,6 +641,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         if (ok) break;
     }
     out.rounds = R;
+    out.lookups = std::move(pass_lookups);
     const auto runs = round_runs(count, R);
     if (!pair(runs)) throw std::runtime_error("split: a paired drafter's correction reads target layer " + std::to_string(fp.drafter_pairs.back()) + ", which the head's device does not run (--layer-shares can move it there)");
     const Host h = host_for(used, R);

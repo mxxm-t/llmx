@@ -54,7 +54,8 @@ def check_scratch(path, require):
         print("deepseek4: scratch not checked - %s not found beside the executable" % tool)
         return
     p = subprocess.run([tool, tools[kind][1], path, index], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
-    assert p.returncode == 0, "deepseek4: the scratch check failed on %s: %s%s" % (devices[0], p.stdout[-2000:], p.stderr[-2000:])
+    shared = " - another process shares the card and the check reads the whole card's memory, so run this component alone on it" if "is shared with another process" in p.stderr else ""
+    assert p.returncode == 0, "deepseek4: the scratch check failed on %s%s: %s%s" % (devices[0], shared, p.stdout[-2000:], p.stderr[-2000:])
     grew = [line for line in p.stdout.splitlines() if line.startswith("scratch fitted")]
     print("deepseek4: on %s the served file's passes grow the device by no more than its backend keeps (%s)" % (devices[0], grew[-1] if grew else "no line"))
 
@@ -512,6 +513,6 @@ def run(require=False):
         g = subprocess.run([tool, GOLDEN, "--groups", grouped], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
         assert g.returncode == 0, "deepseek4: tensor groups: %s%s" % (g.stdout, g.stderr)
         for line in (p.stdout + g.stdout).splitlines():
-            if line.startswith(("arch-deepseek4: layer ", "arch-deepseek4: a 512-row", "arch-deepseek4: the writer's file over", "arch-deepseek4: a 12", "arch-deepseek4: one CPU", "arch-deepseek4: a fork", "arch-deepseek4: two CPUs", "arch-deepseek4: an abort", "arch-deepseek4: a group", "arch-deepseek4: every member")):
+            if line.startswith(("arch-deepseek4: layer ", "arch-deepseek4: a 512-row", "arch-deepseek4: a 256-row", "arch-deepseek4: a 200-row", "arch-deepseek4: the writer's file over", "arch-deepseek4: a 12", "arch-deepseek4: one CPU", "arch-deepseek4: a fork", "arch-deepseek4: two CPUs", "arch-deepseek4: an abort", "arch-deepseek4: a group", "arch-deepseek4: every member")):
                 print("deepseek4: " + line.split(": ", 1)[1])
     return True

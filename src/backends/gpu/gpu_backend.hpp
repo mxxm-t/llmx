@@ -22,6 +22,13 @@ inline const char* sum_form_name(GpuSumForm f) {
 // The first two run the same kernels and forms, and a group keeps each whose probe passes; pulls is the conservative path where neither does.
 enum class GroupTransport { peer_writes, host_writes, pulls };
 
+// A copy engine an Api takes for GpuBackend::land, by the runtime's handles of the device's and the host's agents, `id` 0 where it has none (docs/ROCM.md, Streams).
+struct CopyEngine {
+    uint64_t device = 0, host = 0;
+    uint32_t id = 0;
+    bool shared = false;   // another backend of the process holds it too
+};
+
 // The transport, form and block cap a fast sum of some size takes, as a group's timing picks them; a cap of 0 takes the form's own (collective_core.hpp, launched_blocks), and for copies it counts chunks.
 struct GpuSumPick {
     GroupTransport transport;

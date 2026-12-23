@@ -243,6 +243,7 @@ public:
         p.entry_eps = cfg.rms_eps;
         p.context_length = (size_t)cfg.context_length;
         p.slots = slot_widths(cfg, any_dense);
+        p.mixer_slots = {2, 3, 4, 5};
         p.residual = (size_t)cfg.n_embd;
         p.kv_heads = (size_t)cfg.n_head_kv;
         p.head_dim = (size_t)cfg.head_dim;

@@ -285,7 +285,7 @@ public:
         if (!s.rows) return;
         if (!s.indices || s.indices_size < s.rows) throw std::runtime_error("inference: the nemochonk index lengths' scratch is too small");
         for (size_t r = 0; r < s.rows; ++r) s.indices[r] = uint32_t(size_t(s.pos[r]) + 1);
-        s.b.write(*s.arena, s.offsets[index_lens], s.indices, s.rows * sizeof(uint32_t));
+        s.b.write(*s.at[index_lens].buffer, s.at[index_lens].offset * sizeof(float), s.indices, s.rows * sizeof(uint32_t));
     }
 
     void mixer(const Step& s) const override {
@@ -344,7 +344,7 @@ public:
     // The wanted rows' streams read by the head's weights and normed, then the logits.
     void head(const HeadStep& s) const override {
         const size_t S = size_t(cfg_.streams), E = size_t(cfg_.n_embd);
-        s.b.gather_rows(s.slot(head_rows), s.x, S * E, s.pick, s.want);
+        s.gather(s.slot(head_rows), 0, S * E);
         s.b.repeat_row(s.slot(pre), s.w[hc_head_read].slice(), s.want, S);
         s.b.hc_collapse_norm(s.slot(h_rows), s.slot(head_rows), s.slot(pre), s.w[output_norm].slice(), s.want, S, E, cfg_.rms_eps);
         const Weight& o = s.w[output];
@@ -398,7 +398,7 @@ public:
             if (cut) b.rms_norm_rows(s.slot(shortcut), x, w[ffn_pre_exp_norm].slice(), n, E, E, eps, s.runs);
             std::vector<uint32_t> lens(n);
             for (size_t r = 0; r < n; ++r) lens[r] = s.pos[r] + 1;
-            b.write(*s.arena, s.offsets[index_lens], lens.data(), n * sizeof(uint32_t));
+            b.write(*s.at[index_lens].buffer, s.at[index_lens].offset * sizeof(float), lens.data(), n * sizeof(uint32_t));
             sparse_mqa(s, true);
             const Weight& o = w[attn_output];
             b.matmul_add(o.operand(), s.slot(out), x, o.nin, E, n, s.runs, s.dtype);

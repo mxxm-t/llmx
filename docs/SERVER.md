@@ -23,7 +23,8 @@ is measured against the single-sequence path and the reference.
   time. The scheduler is that thread, but for a stage that passes share
   while several are in flight (a tensor group's, or past the first a
   device's on a pipelined split, whether its hand-over goes through the
-  host or behind a device-side wait, `server::stage_threaded`), which a
+  host or behind a device-side wait, and the first too where passes hold
+  their rows, `server::stage_threaded`), which a
   thread of that stage records (The round, below); connection threads only queue
   requests and drain token streams. This is a contract, not a lock.
 - **Streaming.** Tokens leave as they are sampled, over a plain HTTP/1.1
@@ -158,7 +159,9 @@ round:
            in layer groups, kQueuedGroups queued ahead, and takes a
            replies' pass posted urgent to it between two groups, so a
            reply waits at a stage at most the queued groups of the chunk
-           there; a lone pass records whole
+           there; a lone pass records whole, but a held pass
+           (Placement::held_rows) is recorded in groups at every stage,
+           since a short prompt may join it before the stage ends
   retire:  every pass whose last stage an earlier round recorded, oldest
            first: pass_logits waits on that pass's own ticket, the
            sampling threads and the scheduler thread draw its wanting
@@ -223,7 +226,8 @@ round:
            for the first stage's thread or recorded there
            (first_stage_held), but a replies' pass forms beside a chunk
            that thread records in layer groups and goes in as its urgent
-           post (first_stage_paced)
+           post (first_stage_paced), and so does a short prompt's pass
+           beside a held one (joins)
   host:    the stages on the host the round advanced, last stage first,
            then the new passes' first stages
   repeat while a pass is in flight or any request is active or paused;
@@ -313,8 +317,13 @@ With the objective's gap alone a chunk filled almost all of it, so three replies
 The chunk is planned so a reply's step stays within `kMaxStepGapMs`, and where the share does not bind, for replies whose pass alone takes between 62.5 and 125 ms a token, the gap's rule above decides; on several passes in flight the passes are divided by the layout below.
 A pass shared because the objective is out of reach still counts as unmet in the health, and a replies' pass alone of `kMaxStepGapMs`, 500 ms, or more leaves the chunk no budget, so it is not shared and its prompt keeps the `kPromptWaitMs` bound below.
 The plan prices the whole lap a reply takes (`pipeline_layout`, `Scheduler::layout`), on one pass in flight with the chunk riding as above.
-On a split each stage records a replies' pass waiting for it before a chunk pass waiting (`round_steps`), chunk passes in formation order among themselves, and a replies' pass posted to a stage recording a chunk goes in between two of the chunk's layer groups (`Recorder::urgent`, `Model::record_pass_stage`): while some request replies a chunk's stage is recorded a layer group at a time with at least `kQueuedGroups` groups queued ahead on its devices (`Model::pace_pass_stage`), and more where a group is shorter than the host's own recording of a replies' stage there, so the devices keep work while the host records that reply between two groups (`infer::queued_groups`: the recording over a group's measured device time, plus one), but never more device time than the reply's wait at the stage that the round's layout priced (`Layout::wait_ms`, `infer::stage_wait_ms`); the recording is the median of the stage's last eight, each without its waits for the residual, lookup rows and tensor-group sums (`Model::reply_host_ms`), so one recording held by a wait moves no queue; on a single device and a tensor group alike a reply waits at a stage at most those groups, about its own recording and one group, and never the chunk's whole stage; the replies' pass runs in a scratch set of its own (`ExecContext::replies`, `Pass::scratch`), so it shares no arena row or lookup slot with the chunk it goes between.
+On a split each stage records a replies' pass waiting for it before a chunk pass waiting (`round_steps`), chunk passes in formation order among themselves, and a replies' pass posted to a stage recording a chunk goes in between two of the chunk's layer groups, or between two feed-forward steps of a layer where the chunk is a held pass run in steps (`Recorder::urgent`, `Model::record_pass_stage`): while some request replies a chunk's stage is recorded a layer group at a time with at least `kQueuedGroups` groups queued ahead on its devices (`Model::pace_pass_stage`), and more where a group is shorter than the host's own recording of a replies' stage there, so the devices keep work while the host records that reply between two groups (`infer::queued_groups`: the recording over a group's measured device time, plus one), but never more device time than the reply's wait at the stage that the round's layout priced (`Layout::wait_ms`, `infer::stage_wait_ms`); the recording is the median of the stage's last eight, each without its waits for the residual, lookup rows and tensor-group sums (`Model::reply_host_ms`), so one recording held by a wait moves no queue; on a single device and a tensor group alike a reply waits at a stage at most those groups, about its own recording and one group, and never the chunk's whole stage; the replies' pass runs in a scratch set of its own (`ExecContext::replies`, `Pass::scratch`), so it shares no arena row or lookup slot with the chunk it goes between.
 At the first stage the same holds from formation: no pass forms while another waits for the first stage's thread or is recorded there, but a replies' pass carrying no prompt forms while every pass at the first stage is a chunk recorded in groups with no urgent post yet (`first_stage_paced`), so a reply waits there for a group and not for the chunk's whole first stage.
+A held pass, a long prompt's under a partial expert cache (docs/MOE-OFFLOAD.md), stays at a stage for as long as its layers' experts take to come from host memory or disk, so a short prompt joins it: while one is in flight, a prompt that reads its missing rows in at most `kJoinPasses` (2) passes of the replies' scratch set (`Placement::join_rows`) forms such passes, with the ready replies' rows in them, and each stage takes one between two groups or steps of the held pass, as it takes a replies' pass (`Scheduler::joins`, `Recorder::takes_urgent`).
+A longer prompt waits for the first stage and takes a pass of its own, which reads each layer's experts once.
+A slice of a long prompt forms only once the held pass before it has left the first stage's device, so a reply or a short prompt never waits there behind a slice that cannot start (`Model::first_stage_kept`).
+The held pass is recorded in groups at every stage whoever replies, its first stage has a thread, and it takes none of its joiners' places in flight; a pass with prompt rows goes only between a held pass's groups and never between an ordinary chunk's, whose stage is short.
+A tensor group and a placement on one stage hold no pass that can be joined.
 A chunk pass's stage time is mostly fixed (on Qwen3.8-Flash-Next 2x2 about 33 ms and 0.44 ms a row), so prompt rows a second while replies wait grow with the rows a chunk carries, and the reply's step bounds them: its replies' passes at every stage and, at each, the queued groups of the chunk recording there.
 For each count of replies' passes R up to the slots less one, the decoders an even share of them and C = min(stages, slots - R) chunk passes beside, a chunk's stage is bounded by what the gap leaves a reply's wait at each stage past the R replies' passes, W = (gap - R * own) / S (`infer::stage_wait_ms`), less the host's recording of a replies' stage there, L_s * (W - h_s) / k, so the queue that covers that recording and one group more fits W; the reply's step is R times the replies' pass and at each stage the groups `infer::queued_groups` keeps queued, the same rule and the same W the paced stage keeps them by, and the lap S / C of the chunk's stage stretched by the reply steps that cut in; a replies' pass whose stages add up past the gap is out, and so is a chunk that no priced slice fits, a slice not yet priced fitting so it is measured; a chunk riding the replies' pass takes the smallest slice wherever `chunk_budget` leaves a budget, as `PriceTable::chunk_rows` gives it, and the pass counts as met, as `chunk_plan` counts it, though a slice priced past the budget still stretches the gap.
 Every slice within that bound by the table's prices (`PriceTable::layout_ms`, a slice's own cell or its class's cost line) is a candidate, the largest first and each next a step of `kPieceStep` smaller, and the layout scoring the most chunk rows a millisecond of the lap for each millisecond of the reply's step is the round's, the shorter lap among equals, each width priced by its decode cell or the nearest measured width, so a wider pass is tried at a narrower width's price and measured once; a slice not yet priced, up to twice the largest within, is tried instead so its first pass measures it, and where no slice is within the smallest is the candidate at its price.
@@ -530,16 +539,21 @@ The `experts` object in `/v1/health` says where a mixture-of-experts model's exp
             "devices": [{"device": "rocm:0", "experts": 6144, "resident": 0, "slots": 5244, "slots_bytes": 9126805504}],
             "since_start": {"prompt": {"picks": 384000, "on_device": 384000, "on_cpu": 0, "pulled": 310},
                             "decode": {"picks": 98304, "on_device": 98304, "on_cpu": 0, "pulled": 1204},
-                            "read_bytes": 2635071488, "read_ms": 412, "cpu_ms": 0}}
+                            "read_bytes": 2635071488, "read_ms": 412, "cpu_ms": 0,
+                            "links": {"disk_busy_ms": 388, "disk_reads": 4542, "disk_peak": 7,
+                                      "devices": [{"device": "rocm:0",
+                                                   "prompt": {"waves": 44, "idle_ms": 310, "fill_ms": 96, "copy_ms": 31, "disk_ms": 88, "mixed": 12, "held_ms": 40},
+                                                   "decode": {"waves": 180, "idle_ms": 2100, "fill_ms": 316, "copy_ms": 120, "disk_ms": 300, "mixed": 61, "held_ms": 150}}]}}}
 ```
 
 - `mode`: `device`, every expert on its layer's device; `host`, whole layers computed on the CPU (`--n-cpu-moe`, `--cpu-moe`); `cache`, those layers' experts read through device slots the load fills without a routing profile (`--expert-cache`); `homes`, slots it fills with a profile's most picked experts.
 - `host_layers` counts the layers whose experts the host keeps, those read through slots included, and `host_bytes` those experts' bytes in host memory, 0 where they are read from the model's file.
 - `profile` gives the routing profile's file name and the share of its picks whose experts have a slot, and is null in the other modes.
 - A device's `experts` are those of its own routed layers, `resident` those of layers whole on it, `slots` its expert slots and `slots_bytes` the memory they take, so (`resident` + `slots`) / `experts` is the share that fits. A tensor group's members each hold a shard of every expert, so each lists the group's.
-- `picks` are the rows run times `picks_per_token` times the routed layers, `on_device` + `on_cpu` of them. Rows of generated tokens and drafts are `decode` and all others `prompt`; a drafter's own routed layers are not counted.
+- `picks` are the rows run times `picks_per_token` times the routed layers, `on_device` + `on_cpu` of them. Rows dispatched as generated tokens or verifies of drafts (`BatchEntry::reply`) are `decode` and all others `prompt`, a one-token prompt and a resume's recomputed tokens among them; a drafter's own routed layers are not counted.
 - `pulled` counts the experts copied to a device, one copy serving a pass's every pick of it, and a pass holding any prompt row counts its copies under `prompt`. With one request decoding, 1 - `pulled` / `picks` is the share of picks found in slots. A layer with a slot for every expert holds them all from the load, so it copies none.
 - `read_bytes` are the bytes of those copies. `read_ms` is the host's time reading them for slots, which a decode step waits for and a prompt partly overlaps, and is left out in the modes without slots, which do not measure it. `cpu_ms` is the CPU's time on the feed-forward parts of host layers.
+- `links`, in the modes with slots, is each link's busy time ([backends-expert_ring](src/backends-expert_ring.md), `copy_wave`). `disk_busy_ms` is the time at least one expert was being read from a file, in `disk_reads` reads of which at most `disk_peak` ran at once. Each device with slots gives, for prompt and decode passes, its `waves`, the reader's `idle_ms` waiting for the device to reach them and `fill_ms` filling them, of which `copy_ms` copying and `disk_ms` reading files for them, and the `mixed` waves that did both, whose copies from memory waited `held_ms` for the reads of their own wave. A tensor group's waves count on its first member.
 The `rope` object in `/v1/health` is the rope the model runs, from the file and `--yarn` (`docs/CLI.md`, Rope scaling), which `Api::rope_json` writes from `Model::rope_policy`.
 The `precision` object in `/v1/health` is the placement record passed at startup: `requested`, `declared`, `effective` and `devices`, each with `device`, `effective`, `how` and `paths`. A device may report F32 fallback while another implements the requested dtype. An entirely F32 run reports F32 as the overall effective dtype. The API serializes it without resolving precision or treating the listed paths as execution witnesses.
 

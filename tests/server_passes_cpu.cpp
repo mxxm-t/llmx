@@ -966,6 +966,64 @@ void prompt_queue_bounded(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
+// A CPU backend that keeps each prompt run of the layers' attention products as the model names it (backend::RowRun).
+struct PromptRuns : backend::CpuBackend {
+    std::vector<backend::RowRun> seen;
+    PromptRuns() { set_threads(1); }
+    void matmul_group(std::initializer_list<backend::Projection> projections, backend::CSlice x, size_t nin, size_t rows, backend::RowRuns runs = {},
+                      backend::Dtype dtype = backend::Dtype::f16) override {
+        for (size_t i = 0; i < runs.n; ++i)
+            if (!runs.runs[i].reply) seen.push_back(runs.runs[i]);
+        CpuBackend::matmul_group(projections, x, nin, rows, runs, dtype);
+    }
+};
+
+// Every slice of a prompt names the rows the prompt runs in all, a reused prefix not among them, and the last one alone that it ends the prompt: by Model::prefill, and by the scheduler for a second turn.
+void prompt_rows_named(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    std::shared_ptr<PromptRuns> cpu = std::make_shared<PromptRuns>();
+    const Make make = on(weights, [&] { return std::vector<backend::BackendPtr>{cpu}; });
+    const auto named = [&](size_t rows, const std::string& what) {
+        size_t open = 0, ends = 0;
+        for (const backend::RowRun& r : cpu->seen) {
+            require(r.prompt == rows, what + ": a slice names a prompt of " + std::to_string(r.prompt) + " rows, against " + std::to_string(rows));
+            ++(r.ends ? ends : open);
+        }
+        require(ends > 0 && open > 0 && open % ends == 0 && cpu->seen.back().ends, what + ": " + std::to_string(ends) + " of " + std::to_string(ends + open) + " runs end the prompt");
+        cpu->seen.clear();
+        ++checks;
+    };
+    const std::vector<uint32_t> first = prompt_of(5, 3 * kBlock, vocab), more = prompt_of(9, 2 * kUbatch + 7, vocab);
+    {
+        auto model = make(32 * kBlock, kUbatch);
+        model->prefill(first);
+        named(first.size(), "a prompt");
+        model->prefill(more);
+        named(more.size(), "a prompt after another");
+    }
+    auto model = make(32 * kBlock, kUbatch);
+    server::Scheduler sched(*model, tok, kSeqs, 64);
+    std::vector<uint32_t> turn = first;
+    turn.insert(turn.end(), more.begin(), more.end());
+    size_t reused = 0;
+    std::thread runner([&] { sched.run(); });
+    try {
+        drain(*sched.submit(first, params_of(Req{first, 2})));
+        cpu->seen.clear();
+        const auto r = sched.submit(turn, params_of(Req{turn, 2}));
+        drain(*r);
+        reused = r->reused();
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(reused > 0, "a second turn reused nothing");
+    named(turn.size() - reused, "a second turn");
+}
+
 // A host proposer that drafts each request's reply on, with the last token wrong where `miss` is set, so a verify of two drafts or more keeps some and retracts one.
 struct Replies final : infer::spec::Proposer {
     const std::vector<Req>* reqs = nullptr;
@@ -2265,6 +2323,7 @@ int main() {
         equal_replies(served(kSplit), (uint32_t)kSplit.vocab);
         short_newcomer(served(kSplit), (uint32_t)kSplit.vocab);
         prompt_queue_bounded(served(kSplit), (uint32_t)kSplit.vocab);
+        prompt_rows_named(served(kSplit), (uint32_t)kSplit.vocab);
         passes_choice(served(kSplit), (uint32_t)kSplit.vocab);
         shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         cold_start(served(kSplit), (uint32_t)kSplit.vocab);

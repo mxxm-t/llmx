@@ -45,6 +45,8 @@ void rocm_device_shared(Backend& backend, bool shared);
 uint64_t rocm_grid_timeout(Backend& backend);
 // Marks the kept twin of the `values` floats at x as their only whole copy, as a striped norm leaves them: the tests' witness that a product missing it throws and that no other twin evicts it.
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values);
+// Holds the backend's stream until the host stores `value` or more in the 64-bit word at word_off of `words`, as a pull waits for the ring's reader.
+void rocm_wait_word(Backend& backend, Buffer& words, size_t word_off, uint64_t value);
 
 // A collective over `members` whose fast sums all take `form` over `transport`, the members possibly backends of one device, never probed: the tests' witness of each form and transport.
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport = GroupTransport::peer_writes);

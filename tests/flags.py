@@ -373,7 +373,7 @@ def run_serve(model, args, files, name):
             p.wait(60)
         rc = p.returncode
         log.seek(0)
-        text = log.read()
+        text = common.strip_share_notes(log.read())
     finally:
         if p.poll() is None:
             p.kill()

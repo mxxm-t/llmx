@@ -93,6 +93,10 @@ public:
             spans_.reserve(max_rows);
         }
         Scratch(const Scratch&) = delete;
+        // What a scratch of `rows` rows takes on the host: the rows in whole pages, and a key, a remap, a unique id, a held flag and a span a row.
+        static size_t host_bytes(size_t rows, size_t row_bytes) {
+            return backend::size_add(core::HostPages::whole_pages(backend::size_mul(rows, row_bytes)), backend::size_mul(rows, sizeof(uint64_t) + sizeof(size_t) + sizeof(uint32_t) + sizeof(char) + sizeof(Span)));
+        }
         Scratch& operator=(const Scratch&) = delete;
         // A read in flight writes only memory this scratch owns, so it is waited for before that memory goes.
         ~Scratch() {

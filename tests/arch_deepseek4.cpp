@@ -2,8 +2,10 @@
 // Every refused key and tensor with its text, the per-layer table, the plan, the footprint, the Engram norm product, and the refusal of the architecture by name.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -614,7 +617,7 @@ void plan() {
     }
     const size_t ctx = golden["max_seq_len"], rd = golden["rope_head_dim"];
     const size_t hd = size_t(golden["n_heads"]) * size_t(golden["head_dim"]), groups = golden["o_groups"], window = golden["window_size"];
-    const std::vector<size_t> slots{hc * d, hc, hc, (2 + hc) * hc, hc, hc * hc, d, hc * d, hc, golden["q_lora_rank"], hd, golden["head_dim"], hd, window, groups,
+    const std::vector<size_t> slots{hc * d, hc, hc, (2 + hc) * hc, hc, hc * hc, d, hc * d, hc, d, golden["q_lora_rank"], hd, golden["head_dim"], hd, window, groups,
                                     groups * size_t(golden["o_lora_rank"]), d, golden["n_routed_experts"], golden["n_activated_experts"],
                                     golden["n_activated_experts"], (size_t(golden["n_activated_experts"]) + 1) * size_t(golden["moe_inter_dim"]),
                                     (size_t(golden["n_activated_experts"]) + 1) * size_t(golden["moe_inter_dim"]),
@@ -700,13 +703,13 @@ void footprint() {
     const size_t norms = golden.engram_layers.size() * R;
     require(fp.embedding.bytes == embedding && fp.output.bytes == output && fp.output_norm.bytes == norm && !fp.tied && fp.head_aux.empty(), "the pass's weights");
     const size_t hd = size_t(golden["n_heads"]) * size_t(golden["head_dim"]), groups = golden["o_groups"], window = golden["window_size"];
-    const size_t hc = golden["hc_mult"], slots = 2 * R + 4 * hc + (2 + hc) * hc + hc * hc + 2 * size_t(golden["dim"]) + size_t(golden["q_lora_rank"]) + 2 * hd +
-                                                 size_t(golden["head_dim"]) + window + groups + groups * size_t(golden["o_lora_rank"]) +
-                       size_t(golden["n_routed_experts"]) + 2 * size_t(golden["n_activated_experts"]) +
-                       3 * (size_t(golden["n_activated_experts"]) + 1) * size_t(golden["moe_inter_dim"]) +
+    // The rows a mixer, a feed-forward and the head each write and read alone are never alive together, so an arena row holds the widest of the three beside the slots that outlive a call.
+    const size_t hc = golden["hc_mult"], mixer = size_t(golden["q_lora_rank"]) + 2 * hd + size_t(golden["head_dim"]) + window + groups + groups * size_t(golden["o_lora_rank"]) +
                        size_t(golden["engram_n_heads"]) * (size_t(golden["engram_max_ngram_size"]) - 1) * size_t(golden["engram_head_dim"]) + 3 * R + size_t(golden["dim"]) +
-                       4 * size_t(golden["head_dim"]) + 2 * size_t(golden["index_head_dim"]) + size_t(golden["index_n_heads"]) * (size_t(golden["index_head_dim"]) + 1) +
-                       ctx + index_lengths() + size_t(golden["index_topk"]) + size_t(golden["candidate_topk_blocks"]);
+                       3 * size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + size_t(golden["index_n_heads"]) * (size_t(golden["index_head_dim"]) + 1) + ctx;
+    const size_t ffn = 3 * (size_t(golden["n_activated_experts"]) + 1) * size_t(golden["moe_inter_dim"]), head = R + hc + size_t(golden["dim"]);
+    const size_t slots = R + 3 * hc + (2 + hc) * hc + hc * hc + 2 * size_t(golden["dim"]) + size_t(golden["n_routed_experts"]) + 2 * size_t(golden["n_activated_experts"]) +
+                       size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + index_lengths() + size_t(golden["index_topk"]) + size_t(golden["candidate_topk_blocks"]) + std::max({mixer, ffn, head});
     require(fp.tables == (2 * ctx * rd + R + norms + hc + groups + size_t(golden["dim"])) * sizeof(float) && fp.activations_per_row == slots * sizeof(float) &&
                 fp.handoff_per_row == (R + 2 * hc + size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + size_t(golden["index_topk"]) + size_t(golden["candidate_topk_blocks"])) * sizeof(float) && fp.host_scratch_per_row == window * sizeof(uint32_t),
             "the tables, the slots, the handoff row with the carried slots and the index scratch");
@@ -741,7 +744,7 @@ void positions() {
     infer::PlacementRequest request;
     request.names = {"device"};
     request.ubatch = int(rows);
-    // The least rooms the footprint gives half and the whole budget; the placement charges a little more (the lookup rows, the host's share), so rooms past the half's by half the gap and then whole gaps are tried.
+    // The least rooms the footprint gives half and the whole budget; the placement charges a mark's rows and the lookup rows beside it. Rooms past the half's go by half gaps, less than the range of rooms that holds half and not the whole.
     const auto least = [&](const infer::Footprint& fp) {
         const auto holds = [&](size_t room) {
             infer::DeviceBudget d;
@@ -764,9 +767,9 @@ void positions() {
     const size_t half_room = least(b), gap = least(a) - half_room;
     require(gap > 0, "the whole budget's footprint is not larger than half's");
     std::optional<infer::PlacedModel> placed;
-    for (size_t i = 0; i < 8 && !placed; ++i) {
+    for (size_t i = 1; i <= 16 && !placed; ++i) {
         try {
-            placed = infer::place_model(w, device(half_room + gap / 2 + i * gap), request, whole);
+            placed = infer::place_model(w, device(half_room + i * gap / 2), request, whole);
         } catch (const std::runtime_error&) {
         }
     }
@@ -787,7 +790,7 @@ struct Cache : Room {
 };
 
 // Under --cpu-moe --expert-cache the device holds each routed layer's copies (Stream::copy) beside the split's own need, and its slots take only what that leaves, at the units it allocates them in.
-// The slots are the most that fit: one more a layer does not, unless every expert has its slot already.
+// The slots are the most that fit: one more in the layer with the fewest does not, unless every expert has its slot already.
 void expert_cache_room() {
     const gguf::GGUFModel m = fork();
     const infer::ModelWeights w = infer::gguf_weights(m);
@@ -853,11 +856,12 @@ void expert_cache_room() {
         const infer::LayerSplit::Stage& st = split.stages[0];
         const size_t used = st.weights + st.cache + st.other;
         require(used < room, "the room holds nothing beside the split");
-        size_t n = 0;
-        for (size_t s : planned.placement.expert_slots) n = std::max(n, s);
-        if (!n) continue;
-        require(layers * layer_bytes(n) <= room - used, "the expert cache's slots take more than the split leaves the device (" + std::to_string(n) + " a layer)");
-        require(n == n_expert || layers * layer_bytes(n + 1) > room - used, "the expert cache left room for another slot a layer (" + std::to_string(n) + ")");
+        size_t least = SIZE_MAX, taken = 0;
+        for (size_t s : planned.placement.expert_slots)
+            if (s) least = std::min(least, s), taken += layer_bytes(s);
+        if (!taken) continue;
+        require(taken <= room - used, "the expert cache's slots take more than the split leaves the device (" + std::to_string(least) + " a layer at least)");
+        require(least == n_expert || taken - layer_bytes(least) + layer_bytes(least + 1) > room - used, "the expert cache left room for another slot (" + std::to_string(least) + " a layer at least)");
         ++checked;
     }
     require(checked > 0, "no room gave the expert cache a slot");
@@ -1648,6 +1652,605 @@ void native_cache(const std::string& path) {
     require(bytes[0] < bytes[1], "the packed pooled rows take fewer bytes than f32's");
 }
 
+// A device that caches experts, runs a slotted step over the host's copies of every expert and prices a routed row's scratch, recording each slotted step's rows by the layer's slots.
+struct SteppedCache : Room {
+    size_t per_row = 0;
+    using Layer = std::pair<const void*, size_t>;   // a layer's first slot stack and its first slot there, since layers share a pool
+    std::map<Layer, std::vector<size_t>> steps;
+    std::map<Layer, std::vector<std::pair<backend::HeldStep, uint64_t>>> marks;   // where each slotted step said it stands in a held pass, and its pass (MoeStep::held, MoeStep::pass)
+    bool fewer = false;   // a slotted step ran with fewer slots than experts
+    size_t arena = 0;     // bytes of the arena the feed-forward's rows are in
+    SteppedCache() { set_threads(1); }
+    bool caches_experts() override { return true; }
+    size_t scratch_bytes(const backend::PassWidths& w) const override { return w.routed ? w.rows * per_row : 0; }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        arena = h.buffer->size();
+        if (!m.slots) return Room::moe_step(m, h, y, nin, rows, runs, dtype);
+        const backend::ExpertSlots& c = *m.slots;
+        steps[{c.stack[0].dst, c.tag}].push_back(rows);
+        marks[{c.stack[0].dst, c.tag}].push_back({m.held, m.pass});
+        fewer = fewer || c.usable() < c.n_expert;
+        backend::BufferPtr host[3];
+        for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
+        auto swap = [&](backend::CSlice& s) {
+            for (int i = 0; i < 3; ++i)
+                if (s.buffer == c.stack[i].dst) {
+                    s.buffer = host[i].get();
+                    return;
+                }
+            throw std::runtime_error("SteppedCache: stack buffer not found in ExpertSlots");
+        };
+        backend::MoeStep u = m;
+        u.slots = nullptr;
+        swap(u.gate.weight.data);
+        swap(u.up.weight.data);
+        swap(u.down.data);
+        backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);
+    }
+};
+
+// A 256-row prompt over slots for half of each layer's experts is one held pass, its feed-forward one step a layer, or steps of whole ubatches where the device prices a step's rows.
+// Either way the prompt's logits and 8 decode steps after it have the bits of a slot for every expert, so the slots sized to a step's rows (ModelPlan::step_slots) hold nothing a later step or layer reads.
+void held_steps(const std::string& path) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 256, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    require(expert_bytes > 0 && X >= 2, "the file's routed experts");
+    const auto run = [&](size_t cache, size_t per_row, const std::string& how, size_t most_steps) {
+        auto d = std::make_shared<SteppedCache>();
+        d->room = room;
+        d->per_row = per_row;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        infer::PlacedModel placed = infer::place_model(w, std::vector<backend::BackendPtr>{d}, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        d->steps.clear();
+        d->marks.clear();
+        std::vector<float> out = placed.model->prefill(ids);
+        size_t layers = 0, steps = 0;
+        uint64_t pass = 0;
+        if (most_steps) {
+            require(d->fewer && placed.model->prefill_slices() == 1, "a prompt over half the experts' slots " + how + " is one held pass");
+            for (const auto& [stack, ran] : d->steps) {
+                ++layers;
+                steps = std::max(steps, ran.size());
+                const size_t step = ran[0];
+                bool even = step % ubatch == 0 && ran.size() == (rows + step - 1) / step && (most_steps == 1 ? ran.size() == 1 : ran.size() >= 2);
+                for (size_t i = 0; even && i < ran.size(); ++i) even = ran[i] == std::min(step, rows - i * step);
+                require(even, "a layer " + how + " runs its " + std::to_string(rows) + " rows in " + std::to_string(ran.size()) + " slotted steps, the first of " + std::to_string(step));
+                // The host tier keeps the layer's experts until its last step, for the pass that names them (ExpertTier::take).
+                const auto& said = d->marks[stack];
+                if (!pass && !said.empty()) pass = said[0].second;
+                bool named = pass && said.size() == ran.size() && said.back().first == backend::HeldStep::last;
+                for (size_t i = 0; named && i < said.size(); ++i) named = said[i].second == pass && (i + 1 == said.size() || said[i].first == backend::HeldStep::open);
+                require(named, "a layer " + how + " names its " + std::to_string(ran.size()) + " steps open and the last one last, each for the pass");
+            }
+            require(layers == L, "every layer " + how + " runs its slots");
+            // The head gathers the streams of the rows that want logits, here one, so a held pass's arena holds them for a part's rows, which a later pass within the ubatch may all want, and not for every row.
+            auto twin = std::make_shared<SteppedCache>();
+            twin->room = room;
+            twin->per_row = per_row;
+            const infer::PlannedModel planned = infer::plan_placement(w, std::vector<backend::BackendPtr>{twin}, request, options);
+            const auto& plan = planned.architecture;
+            const size_t held = std::max(rows, planned.placement.held_rows), step = std::min(held, std::max(ubatch, planned.placement.step_rows));
+            // Only the streams, both pres, the routing rows, the pooled rows and the picks later layers read outlive a call; the coefficients and a sublayer's input and output are a step's.
+            // The mixer's own rows, the experts' rows and the head's lie over each other.
+            const auto size = [&](const char* name) { return size_t(golden[name]); };
+            const size_t hc = size("hc_mult"), E = size("dim"), kept = hc * E + 2 * hc + X + 2 * size("n_activated_experts") + size("head_dim") + size("index_head_dim") + index_lengths() + size("index_topk") + size("candidate_topk_blocks");
+            const size_t call = (2 + hc) * hc + hc + hc * hc + 2 * E, experts = 3 * (size("n_activated_experts") + 1) * size("moe_inter_dim"), head = hc * E + hc + E;
+            size_t mixer = 0;
+            for (size_t i : plan.mixer_slots) mixer += infer::slot_floats(plan, i, 1024);
+            const size_t floats = held * kept + step * call + std::max({ubatch * mixer, step * experts, ubatch * head});
+            require(d->arena && d->arena <= floats * sizeof(float) + 64 * plan.slots.size(),
+                    "a held pass of " + std::to_string(held) + " rows " + how + " has an arena of " + std::to_string(d->arena) + " bytes, past the " + std::to_string(floats * sizeof(float)) +
+                        " of the head's streams for a part's rows");
+            const infer::DeviceBudget unpriced{};
+            const size_t each = infer::held_bytes(plan, unpriced, held, step, ubatch, held), one = infer::held_bytes(plan, unpriced, held, step, ubatch, 1);
+            const size_t under = held * head - std::min(held * head, std::max({ubatch * mixer, step * experts, ubatch * head}));
+            require(each - one == under * sizeof(float), "a held pass of " + std::to_string(held) + " rows that keeps one logits row is priced " + std::to_string(each - one) +
+                                                             " bytes under one that keeps a row each, not the " + std::to_string(under * sizeof(float)) + " the head's rows reach past the mixer's and the experts'");
+        }
+        std::map<SteppedCache::Layer, size_t> prompt;
+        for (const auto& [stack, said] : d->marks) prompt[stack] = said.size();
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = placed.model->step(&ids[i * 31], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        // A decode step is in no held pass.
+        bool plain = true;
+        for (const auto& [stack, said] : d->marks)
+            for (size_t i = prompt[stack]; i < said.size(); ++i) plain = plain && said[i].first == backend::HeldStep::none && said[i].second == 0;
+        require(plain, "the decode steps after a prompt " + how + " name no held step and no pass");
+        return std::pair<std::vector<float>, size_t>{std::move(out), steps};
+    };
+    const std::vector<float> want = run(size_t(1) << 28, 0, "", 0).first;
+    require(want.size() == 9 * V && std::all_of(want.begin(), want.end(), [](float x) { return std::isfinite(x); }), "the resident prompt's 9 finite rows");
+    const size_t half = L * (X / 2) * expert_bytes;
+    const auto whole = run(half, 0, "on a device that prices no scratch", 1);
+    require(!std::memcmp(whole.first.data(), want.data(), want.size() * sizeof(float)), "a held pass of one step a layer gives the bits of a slot for every expert");
+    const auto stepped = run(half, room / infer::kHeldShare / (4 * ubatch), "on a device that prices a step's rows", 2);
+    require(!std::memcmp(stepped.first.data(), want.data(), want.size() * sizeof(float)), "a held pass in feed-forward steps gives the bits of a slot for every expert");
+    std::cout << "arch-deepseek4: a " << rows << "-row held pass in up to " << stepped.second << " feed-forward steps a layer and 8 decode steps give the bits of every expert resident\n";
+}
+
+// A SteppedCache that keeps each slotted step's view and every lend's lists, applying no lend, as its steps read the host's experts.
+struct LendCache : SteppedCache {
+    struct Seen {
+        size_t usable = 0;
+        backend::HeldStep held = backend::HeldStep::none;
+    };
+    std::map<uint32_t, std::vector<Seen>> views;                  // by pool tag, each slotted step's view in order
+    std::vector<std::vector<std::pair<uint32_t, size_t>>> lends;  // each expert_lend's lists, as tag and length
+    std::vector<size_t> lent;                                     // each expert_lend's count of moved slots
+    std::vector<bool> keeps;                                      // whether each expert_lend keeps the closing layer's most needed experts
+    size_t pool = 0, experts = 0;
+    size_t fail_at = ~size_t(0), calls = 0;  // the expert_lend call, counted from 0, that throws before recording anything
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (m.slots) views[m.slots->tag].push_back({m.slots->usable(), m.held}), pool = m.slots->slots, experts = m.slots->n_expert;
+        SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+    void expert_lend(const backend::ExpertSlots& c, const backend::ExpertLend& d) override {
+        if (calls++ == fail_at) throw std::runtime_error("a planted expert_lend failure");
+        d.words(c);
+        lends.emplace_back();
+        for (const backend::ExpertLend::List& l : d.lists) lends.back().push_back({l.tag, l.slots.size()});
+        lent.push_back(d.slots.size());
+        keeps.push_back(!d.need.empty());
+    }
+};
+
+// A held pass over the host tier opens each layer it runs in several steps: one lend grows its view before its first step and one gives it back after its last, with every lender keeping a slot (docs/TESTS.md, arch-deepseek4).
+void held_lend(const std::string& path) {
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 200, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    require(expert_bytes > 0 && X >= 4 && L >= 2, "the file's routed experts over two layers");
+    const auto load = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d) {
+        d->room = room;
+        d->per_row = per_row;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 1024;
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        return infer::load_model(path, std::vector<backend::BackendPtr>{d}, request, options, {}, infer::LoadMode::mapped);
+    };
+    const auto use = [&](infer::LoadedModel* loaded, LendCache& d) {
+        d.steps.clear(), d.marks.clear(), d.views.clear(), d.lends.clear(), d.lent.clear(), d.keeps.clear();
+        std::vector<float> out = loaded->model->prefill(ids);
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = loaded->model->step(&ids[i * 23], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        return out;
+    };
+    const auto run = [&](size_t cache, size_t per_row, std::shared_ptr<LendCache> d) { return use(load(cache, per_row, d).get(), *d); };
+    const std::vector<float> want = run(size_t(1) << 28, 0, std::make_shared<LendCache>());
+    require(want.size() == 9 * V, "the resident prompt's 9 rows");
+    auto d = std::make_shared<LendCache>();
+    const std::vector<float> got = run(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), d);
+    require(!std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held pass whose layers borrow their pool's slots gives the bits of every expert resident");
+    require(d->pool >= L * 2 && d->experts == X && d->views.size() == L, "every layer steps over one pool of " + std::to_string(d->pool) + " slots");
+    size_t opened = 0, grown = 0;
+    for (const auto& [tag, seen] : d->views) {
+        size_t held = 0;
+        while (held < seen.size() && seen[held].held != backend::HeldStep::none) ++held;
+        require(held >= 2 && held < seen.size() && seen[held - 1].held == backend::HeldStep::last, "layer " + std::to_string(tag) + " runs its prompt in several held steps, then decodes");
+        const size_t own = seen.back().usable;
+        for (size_t i = held; i < seen.size(); ++i) require(seen[i].usable == own, "layer " + std::to_string(tag) + " decodes over its own " + std::to_string(own) + " slots after the pass");
+        for (size_t i = 1; i < held; ++i) require(seen[i].usable == seen[0].usable, "layer " + std::to_string(tag) + "'s view changes inside its held steps");
+        opened += seen[0].usable > own;
+        grown = std::max(grown, seen[0].usable);
+    }
+    // One lend opens a layer and one closes it, each naming the borrower's list, and no list is left empty, which would read as the whole pool.
+    require(opened >= 1 && grown > d->pool / L, "no layer's held steps run over more slots than its own (" + std::to_string(grown) + " at most of " + std::to_string(d->pool) + ")");
+    require(d->lends.size() == 2 * opened, std::to_string(d->lends.size()) + " lends for " + std::to_string(opened) + " opened layers");
+    for (size_t i = 0; i < d->lends.size(); ++i) {
+        require(d->lent[i] > 0 && d->lends[i].size() >= 2, "lend " + std::to_string(i) + " moves no slot or lists one layer");
+        require(d->keeps[i] == (i % 2 == 1), "lend " + std::to_string(i) + (i % 2 ? " closes a layer without keeping its most needed experts" : " opens a layer and keeps experts"));
+        for (const auto& [tag, n] : d->lends[i]) require(n >= 1, "lend " + std::to_string(i) + " leaves layer " + std::to_string(tag) + " no slot");
+    }
+    // The first layer's close fails before the device records it: the tier keeps the layer open, the failed pass's roll_back gives it back, and the next pass has every expert's bits.
+    auto f = std::make_shared<LendCache>();
+    f->fail_at = 1;
+    std::unique_ptr<infer::LoadedModel> failing = load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), f);
+    bool threw = false;
+    try {
+        failing->model->prefill(ids);
+    } catch (const std::runtime_error& e) {
+        threw = std::string(e.what()).find("planted expert_lend") != std::string::npos;
+    }
+    require(threw, "a failed close did not fail its pass");
+    require(f->lends.size() == 2 && f->lent[1] == f->lent[0], "the failed pass's roll_back did not give back what the failed close held (" + std::to_string(f->lends.size()) + " lends)");
+    require(!f->keeps[1], "a failed pass's return moved experts whose pulls may not have landed");
+    const std::vector<float> again = use(failing.get(), *f);
+    require(!std::memcmp(again.data(), want.data(), want.size() * sizeof(float)), "the pass after a failed close does not give the bits of every expert resident");
+    for (const auto& [tag, seen] : f->views) require(seen.back().usable == d->views.at(tag).back().usable, "layer " + std::to_string(tag) + " decodes over another view after a failed close");
+    // The first layer's open fails before the device records it: the tier gives the slots back at once, the pass fails, and the next pass has every expert's bits over each layer's own view.
+    auto o = std::make_shared<LendCache>();
+    o->fail_at = 0;
+    std::unique_ptr<infer::LoadedModel> refused = load(L * (X - 1) * expert_bytes, room / infer::kHeldShare / (4 * ubatch), o);
+    threw = false;
+    try {
+        refused->model->prefill(ids);
+    } catch (const std::runtime_error& e) {
+        threw = std::string(e.what()).find("planted expert_lend") != std::string::npos;
+    }
+    require(threw && o->lends.empty(), "a failed open did not fail its pass before any lend was recorded (" + std::to_string(o->lends.size()) + " lends)");
+    const std::vector<float> after = use(refused.get(), *o);
+    require(!std::memcmp(after.data(), want.data(), want.size() * sizeof(float)), "the pass after a failed open does not give the bits of every expert resident");
+    for (const auto& [tag, seen] : o->views) require(seen.back().usable == d->views.at(tag).back().usable, "layer " + std::to_string(tag) + " decodes over another view after a failed open");
+    std::cout << "arch-deepseek4: a " << rows << "-row held pass opens " << opened << " of " << L << " layers to " << grown << " of " << d->pool << " pool slots in " << d->lends.size()
+              << " lends, with the bits of every expert resident\n";
+}
+
+// A SteppedCache whose crossings a Handoff orders and whose host-visible buffers are host memory: it keeps the largest such buffer it made, its takes, and whether each buffer went begin, sent, take, taken in turn.
+struct LinkedCache : LendCache {
+    size_t visible = 0, took = 0, takes = 0;
+    bool ordered = true;
+    bool visible_on_host() const override { return true; }
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
+        if (where == backend::Memory::host_visible) visible = std::max(visible, bytes);
+        return SteppedCache::alloc(bytes, where);
+    }
+    struct Link final : backend::Handoff {
+        std::vector<LinkedCache*> to;
+        int state = 0;   // 0 free, 1 begun, 2 sent
+        void step(int from, int next) {
+            if (state != from) to[0]->ordered = false;
+            state = next;
+        }
+        bool serves(size_t) const override { return true; }
+        bool by_events() const override { return false; }
+        void begin() override { step(0, 1); }
+        void sent() override { step(1, 2); }
+        void take(size_t r, backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
+            step(2, 2);
+            to[r]->took = std::max(to[r]->took, bytes);
+            ++to[r]->takes;
+            to[r]->copy(dst, dst_off, src, src_off, bytes);
+        }
+        void taken(size_t) override { step(2, 0); }
+    };
+    std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>& readers) override {
+        auto h = std::make_unique<Link>();
+        for (backend::Backend* b : readers) h->to.push_back(static_cast<LinkedCache*>(b));
+        return h;
+    }
+};
+
+// A 256-row held pass over two devices whose crossings a Handoff orders, in `rounds` stage rounds, crosses each stage boundary a ubatch at a time: every handoff buffer holds a ubatch of rows, no take is larger, and the bits are one device's.
+void held_crossing(const std::string& path, size_t rounds) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 256, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    const auto run = [&](size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, infer::Placement* placement, size_t* width) {
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < n; ++i) {
+            cards.push_back(std::make_shared<LinkedCache>());
+            cards.back()->room = room;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        if (n > 1) request.rounds = rounds;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X / 2) * expert_bytes;
+        if (width) {
+            const infer::PlannedModel planned = infer::plan_placement(w, devices, request, options);
+            *width = infer::handoff_width(planned.architecture);
+            *placement = planned.placement;
+        }
+        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        std::vector<float> out = placed.model->prefill(ids);
+        require(placed.model->prefill_slices() == 1, "a " + std::to_string(rows) + "-row prompt over " + std::to_string(n) + " devices with slots for half the experts is one held pass");
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = placed.model->step(&ids[i * 31], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        return out;
+    };
+    std::vector<std::shared_ptr<LinkedCache>> one, two;
+    const std::vector<float> want = run(1, one, nullptr, nullptr);
+    infer::Placement placement;
+    size_t width = 0;
+    const std::vector<float> got = run(2, two, &placement, &width);
+    const size_t fitted = ubatch * width * sizeof(float);
+    require(placement.held_rows >= rows && width > 0, "two devices hold the prompt's rows");
+    require(two[1]->takes >= rounds * (rows / ubatch) && two[1]->took <= fitted, "the held pass's rows cross in " + std::to_string(two[1]->takes) + " takes of at most " + std::to_string(two[1]->took) +
+                                                                          " bytes, not a ubatch's " + std::to_string(fitted) + " at a time");
+    require(two[0]->visible <= fitted && (rounds < 2 || two[1]->visible <= fitted), "the sender's handoff buffers hold " + std::to_string(two[0]->visible) + " bytes, past a ubatch's " + std::to_string(fitted));
+    require(two[1]->ordered, "each chunk goes begin, sent, take, taken through its buffer");
+    require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held pass crossed a ubatch at a time gives one device's bits");
+    std::cout << "arch-deepseek4: a " << rows << "-row held pass crosses two devices in " << rounds << " rounds in " << two[1]->takes << " takes of at most " << two[1]->took << " bytes\n";
+}
+
+// A file that declares a context 64 times as long holds the same slots and the same prompt rows at one KV budget, since the arenas' position slots cover the budget's positions, on a split with a server's replies too.
+void context_takes_no_slots(const std::string& path) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    const size_t X = golden["n_routed_experts"], L = golden["n_layers"];
+    const auto placed = [&](uint32_t context) {
+        put(file, P + "context_length", scalar(gguf::V_UINT32, context));
+        const infer::ModelWeights w = infer::gguf_weights(file);
+        size_t expert_bytes = 0;
+        for (const auto& t : w.tensors)
+            if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t i = 0; i < 2; ++i) {
+            auto d = std::make_shared<LinkedCache>();
+            d->room = size_t(48) << 20;
+            devices.push_back(d);
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        request.ubatch = 256;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X - 1) * expert_bytes;
+        request.slots = 4;
+        request.decode_rows = 4;
+        request.logit_rows = 4;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 1024;
+        return infer::plan_placement(w, devices, request, options).placement;
+    };
+    const infer::Placement at_budget = placed(1024), at_64 = placed(65536);
+    const auto slots = [](const infer::Placement& p) { return std::accumulate(p.expert_slots.begin(), p.expert_slots.end(), size_t(0)); };
+    require(at_budget.held_rows && at_budget.join_rows, "the split holds a prompt's rows and a short prompt's beside them");
+    require(at_64.expert_slots == at_budget.expert_slots && at_64.held_rows == at_budget.held_rows && at_64.join_rows == at_budget.join_rows,
+            "a context of 65536 at a budget of 1024 tokens holds " + std::to_string(slots(at_64)) + " slots, " + std::to_string(at_64.held_rows) + " held and " + std::to_string(at_64.join_rows) +
+                " joined rows, against " + std::to_string(slots(at_budget)) + ", " + std::to_string(at_budget.held_rows) + " and " + std::to_string(at_budget.join_rows) + " at a context of 1024");
+}
+
+// A prompt that fails over two stages leaves no layer open on either device: every slot its steps had borrowed goes back, and the next prompt has every expert's bits over each layer's own view.
+void held_lend_staged(const std::string& path) {
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 200, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    using Cards = std::vector<std::shared_ptr<LinkedCache>>;
+    const auto load = [&](size_t cache, size_t per_row, Cards& cards) {
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t i = 0; i < 2; ++i) {
+            cards.push_back(std::make_shared<LinkedCache>());
+            cards.back()->room = room;
+            cards.back()->per_row = per_row;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = cache;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 1024;
+        return infer::load_model(path, devices, request, options, {}, infer::LoadMode::mapped);
+    };
+    const auto use = [&](infer::LoadedModel& loaded) {
+        std::vector<float> out = loaded.model->prefill(ids);
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = loaded.model->step(&ids[i * 23], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        return out;
+    };
+    const size_t cache = L * (X - 1) * expert_bytes, per_row = room / infer::kHeldShare / (4 * ubatch);
+    Cards resident, healthy;
+    const std::vector<float> want = use(*load(size_t(1) << 28, 0, resident));
+    const std::vector<float> got = use(*load(cache, per_row, healthy));
+    require(!std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held prompt over two stages whose layers borrow slots gives the bits of every expert resident");
+    for (size_t card = 0; card < 2; ++card) {
+        const size_t lends = healthy[card]->lends.size();
+        require(lends >= 2 && lends % 2 == 0, "device " + std::to_string(card) + " opens and closes its layers in " + std::to_string(lends) + " lends");
+        // Its first layer's close fails, so that layer is open as the prompt fails.
+        Cards cards;
+        std::unique_ptr<infer::LoadedModel> failing = load(cache, per_row, cards);
+        cards[card]->fail_at = 1;
+        bool threw = false;
+        try {
+            failing->model->prefill(ids);
+        } catch (const std::runtime_error& e) {
+            threw = std::string(e.what()).find("planted expert_lend") != std::string::npos;
+        }
+        require(threw, "a failed close on device " + std::to_string(card) + " did not fail its prompt");
+        for (size_t i = 0; i < 2; ++i)
+            require(cards[i]->lends.size() % 2 == 0, "a prompt that failed on device " + std::to_string(card) + " left a layer of device " + std::to_string(i) + " open after " + std::to_string(cards[i]->lends.size()) + " lends");
+        const std::vector<float> after = use(*failing);
+        require(!std::memcmp(after.data(), want.data(), want.size() * sizeof(float)), "the prompt after one that failed on device " + std::to_string(card) + " does not give the bits of every expert resident");
+        for (size_t i = 0; i < 2; ++i)
+            for (const auto& [tag, seen] : cards[i]->views)
+                require(seen.back().usable == healthy[i]->views.at(tag).back().usable, "layer " + std::to_string(tag) + " of device " + std::to_string(i) + " decodes over another view after a failed prompt");
+    }
+    std::cout << "arch-deepseek4: a " << rows << "-row held prompt over two stages that fails on either device leaves no layer open, and the next has the bits of every expert resident\n";
+}
+
+// Two devices whose crossings a Handoff orders, with room to hold fewer than 512 rows: through Model::prefill a 512-row prompt and one half a ubatch past the held rows run as two held slices, and one as far past twice them as three.
+// Each gives one device's bits and crosses a ubatch at a time; a watchdog fails the check rather than letting a slice wait forever on a scratch set the slice before it keeps.
+void held_two_slices(const std::string& path, size_t rounds) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 512, ubatch = 16;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < 1000; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    const auto request_for = [&](size_t n, size_t room, std::vector<std::shared_ptr<LinkedCache>>& cards, std::vector<backend::BackendPtr>& devices) {
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < n; ++i) {
+            cards.push_back(std::make_shared<LinkedCache>());
+            cards.back()->room = room;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        request.ubatch = (int)ubatch;
+        if (n > 1) request.rounds = rounds;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X / 2) * expert_bytes;
+        return request;
+    };
+    // The prompt's first n rows and 8 decode steps on n_devices devices of `room` bytes, with the slices the prefill ran in.
+    const auto run = [&](size_t n_devices, size_t room, size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, size_t& slices) {
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacedModel placed = infer::place_model(w, devices, request_for(n_devices, room, cards, devices), options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        std::atomic<bool> ended{false};
+        std::thread dog([&] {
+            for (int i = 0; i < 600 && !ended; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            if (!ended) {
+                std::cerr << "FAIL: a " << n << "-row prompt over " << n_devices << " devices did not end in 300 s" << std::endl;
+                std::_Exit(1);
+            }
+        });
+        std::vector<float> out = placed.model->prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + n));
+        ended = true;
+        dog.join();
+        slices = placed.model->prefill_slices();
+        for (size_t i = 0; i < 8; ++i) {
+            const float* row = placed.model->step(&ids[i * 31], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        return out;
+    };
+    size_t room = size_t(1) << 30, held = 0;
+    for (; room > (size_t(1) << 20); room = room * 3 / 4) {
+        std::vector<std::shared_ptr<LinkedCache>> cards;
+        std::vector<backend::BackendPtr> devices;
+        held = infer::plan_placement(w, devices, request_for(2, room, cards, devices), options).placement.held_rows;
+        if (held < rows && 2 * held >= rows) break;
+    }
+    require(held < rows && 2 * held >= rows && held > 2 * ubatch, "a room between 1 MiB and 1 GiB holds fewer than 512 rows and at least half of them");
+    std::string said;
+    for (const size_t n : {rows, held + ubatch / 2, 2 * held + ubatch / 2}) {
+        std::vector<std::shared_ptr<LinkedCache>> one, two;
+        size_t whole = 0, slices = 0;
+        const std::vector<float> want = run(1, size_t(1) << 30, n, one, whole);
+        const std::vector<float> got = run(2, room, n, two, slices);
+        const std::string what = "a " + std::to_string(n) + "-row prompt over two devices holding " + std::to_string(held) + " rows";
+        require(slices == (n + held - 1) / held, what + " runs in " + std::to_string((n + held - 1) / held) + " held slices, not " + std::to_string(slices));
+        require(two[1]->takes >= rounds * (n / ubatch) && two[1]->ordered, what + " crosses in " + std::to_string(two[1]->takes) + " ordered takes, a ubatch at a time");
+        require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), what + " gives one device's bits");
+        said += (said.empty() ? "" : " and ") + std::to_string(n) + " rows in " + std::to_string(two[1]->takes) + " takes";
+    }
+    std::cout << "arch-deepseek4: a 512-row prompt and one half a ubatch past the held rows, in " << rounds << " rounds over two devices holding " << held << " rows, run in 2 held slices each and one past twice them in 3, " << said << ", with one device's bits\n";
+}
+
+// A held pass recorded a layer group a call, as the scheduler paces a chunk beside replies, on a device that prices a step's rows.
+// No call records more than one feed-forward step, each layer runs the placement's step rows and then a partial tail, and the next token is the unpaced pass's (docs/TESTS.md, arch-deepseek4).
+void held_late_join(const std::string& path) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], rows = 248, ubatch = 16, room = size_t(1) << 30;
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < rows; ++i) ids.push_back(uint32_t((i * 2654435761u >> 9) % V));
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    auto d = std::make_shared<SteppedCache>();
+    d->room = room;
+    d->per_row = room / infer::kHeldShare / (4 * ubatch);
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.ubatch = (int)ubatch;
+    request.cpu_moe = -1;
+    request.expert_cache = L * (X / 2) * expert_bytes;
+    const size_t step = std::max(ubatch, infer::plan_placement(w, std::vector<backend::BackendPtr>{d}, request, options).placement.step_rows);
+    require(step < rows && rows % step, "a step of " + std::to_string(step) + " rows leaves the " + std::to_string(rows) + "-row prompt a partial last step");
+    infer::PlacedModel placed = infer::place_model(w, std::vector<backend::BackendPtr>{d}, request, options);
+    infer::Model& model = *placed.model;
+    model.fill_homes(model.home_stacks());
+    d->steps.clear();
+    const auto ran = [&] {
+        size_t n = 0;
+        for (const auto& [stack, each] : d->steps) n += each.size();
+        return n;
+    };
+    infer::Sequence seq = model.make_sequence();
+    infer::ExecContext ctx;
+    infer::BatchEntry entry{&seq, ids.data(), rows, true};
+    model.reserve_passes(ctx, 1, rows, 1);
+    model.begin_pass(ctx, 0, &entry, 1, 0);
+    size_t most = 0, calls = 0;
+    for (size_t s = 0; s < model.stage_count(); ++s) {
+        model.prepare_pass_stage(ctx, 0, s);
+        for (bool done = false; !done; ++calls) {
+            const size_t before = ran();
+            done = model.record_pass_stage(ctx, 0, s, 1);
+            most = std::max(most, ran() - before);
+        }
+        model.commit_pass_stage(ctx, 0);
+    }
+    require(d->fewer && ran() >= 2 * L, "a " + std::to_string(rows) + "-row held pass on a device that prices a step's rows runs " + std::to_string(ran()) + " feed-forward steps over " + std::to_string(L) + " layers");
+    for (const auto& [stack, each] : d->steps) {
+        bool exact = each.size() == (rows + step - 1) / step;
+        for (size_t i = 0; exact && i < each.size(); ++i) exact = each[i] == std::min(step, rows - i * step);
+        require(exact, "a layer of the paced pass runs its " + std::to_string(rows) + " rows in " + std::to_string(each.size()) + " steps, the first of " + std::to_string(each[0]) + " and the last of " +
+                           std::to_string(each.back()) + ", not in steps of " + std::to_string(step) + " and a last of " + std::to_string(rows % step));
+    }
+    require(d->steps.size() == L, "every layer of the paced pass runs its slots");
+    const std::vector<float> paced(model.pass_logits(ctx, 0, 0), model.pass_logits(ctx, 0, 0) + V);
+    model.end_pass(ctx, 0);
+    model.reset(seq);
+    infer::ExecContext whole;
+    model.forward(whole, &entry, 1);
+    const auto next = [&](const float* row) { return size_t(std::max_element(row, row + V) - row); };
+    require(next(paced.data()) == next(whole.logits(0)), "the paced pass's next token " + std::to_string(next(paced.data())) + " is not the unpaced pass's " + std::to_string(next(whole.logits(0))));
+    require(!std::memcmp(paced.data(), whole.logits(0), V * sizeof(float)), "a held pass paced a layer group a call gives the unpaced pass's logits bit for bit");
+    require(most <= 1, "a held pass paced in layer groups records up to " + std::to_string(most) + " feed-forward steps in one of its " + std::to_string(calls) + " calls, so a reply that joins waits for a layer's steps and not for one");
+    std::cout << "arch-deepseek4: a " << rows << "-row held pass paced in " << calls << " calls records at most one feed-forward step a call, " << (rows + step - 1) / step << " a layer of " << step << " rows and a last of " << rows % step << "\n";
+}
+
 // Throws in the Nth hc_expand from now, which on a later stage of a split falls after the stages before it have committed.
 struct FailingExpand : backend::CpuBackend {
     FailingExpand() { set_threads(1); }
@@ -2120,6 +2723,778 @@ std::vector<Reply> replies(infer::Model& model, const bpe::Tokenizer& tok, const
     sched.stop();
     runner.join();
     return out;
+}
+
+// A tier device whose held steps and feed-forward steps past `short_rows` rows take `step_ms` each, so a long prompt stays at a stage for many groups, the held passes' and the others' counted apart.
+struct SlowHeld : LinkedCache {
+    size_t short_rows = 0, step_ms = 20;
+    const SlowHeld* beside = nullptr;   // the card whose held steps are read as this one's last begins
+    std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0};
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (m.pass || rows > short_rows) {
+            ++(m.pass ? held_steps : chunk_steps);
+            if (beside) beside_steps = beside->held_steps.load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
+        }
+        LinkedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+};
+
+// Short prompts sent while a held prompt nobody replies beside is at any of two or four stages are read before it and go between two of its groups, and every reply is its reply alone.
+// Their lengths meet the joiner's width, a ubatch, and pass it by one; a second joiner comes while the first replies, and either side is cancelled (docs/TESTS.md, arch-deepseek4).
+void joiner_beside_held(const std::string& path) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const bpe::Tokenizer tok(file);
+    const uint32_t V = uint32_t(golden["vocab_size"]);
+    const size_t L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 16, seqs = 4, passes = 3;
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    std::vector<std::shared_ptr<SlowHeld>> cards;
+    const auto made = [&](size_t room = size_t(1) << 30, size_t ubatch = 16, size_t slots = 3, size_t stages = 2) {
+        cards.clear();
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < stages; ++i) {
+            cards.push_back(std::make_shared<SlowHeld>());
+            cards.back()->room = room;
+            cards.back()->per_row = cards.back()->room / infer::kHeldShare / (4 * ubatch);
+            cards.back()->short_rows = ubatch;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        options.kv_tokens = 2048;
+        options.state_slots = seqs;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X / 2) * expert_bytes;
+        request.slots = slots;
+        request.decode_rows = seqs;
+        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        return placed;
+    };
+    const Req longer{prompt_of(3, 256, V), 4};
+    enum class Drop { none, joiner, held };
+    struct Case {
+        const char* name;
+        std::vector<size_t> joiners;   // prompt lengths, the second sent at the first's first token
+        size_t stage;                  // the stage the held prompt is at when the first is sent
+        Drop drop;
+        size_t stages = 2;
+    };
+    const std::vector<Case> cases{{"a 4-token joiner", {4}, 0, Drop::none}, {"a joiner of the width", {ubatch}, 0, Drop::none}, {"a joiner one past the width", {ubatch + 1}, 0, Drop::none},
+                                  {"a joiner at the held prompt's second stage", {5}, 1, Drop::none}, {"a joiner at the third of four stages", {5}, 2, Drop::none, 4},
+                                  {"a joiner at the last of four stages", {5}, 3, Drop::none, 4}, {"a second joiner while the first replies", {5, 7}, 0, Drop::none},
+                                  {"a joiner cancelled while its pass waits for a step", {6}, 0, Drop::joiner}, {"a held prompt cancelled while a joiner waits for its step", {6}, 0, Drop::held}};
+    const auto params = [](const Req& r) {
+        server::SampleParams p = params_of(r);
+        p.ignore_eos = true;
+        return p;
+    };
+    const auto alone = [&](const Req& r) {
+        infer::PlacedModel placed = made();
+        return replies(*placed.model, tok, {r}, passes)[0];
+    };
+    const Reply long_alone = alone(longer);
+    std::string failed;
+    for (const Case& c : cases) {
+        const std::string what = std::string("beside a held prompt, ") + c.name;
+        std::vector<Req> late;
+        std::vector<Reply> want;
+        for (size_t n : c.joiners) {
+            late.push_back({prompt_of(uint32_t(9 + n), n, V), 12});
+            want.push_back(alone(late.back()));
+        }
+        infer::PlacedModel placed = made(size_t(1) << 30, ubatch, c.stages > 2 ? c.stages : 3, c.stages);
+        // A later stage of four has a layer or two, so its steps last longer for a joiner to come through the stages before it.
+        if (c.stages > 2)
+            for (const auto& d : cards) d->step_ms = 80;
+        require(placed.model->prefill_batch() >= longer.prompt.size(), "the long prompt is one held pass");
+        server::Scheduler sched(*placed.model, tok, seqs, 64, std::max(passes, c.stages), false, 0, nullptr, 0, false);
+        // Passes retired as each prompt was read, the held prompt's steps on the second stage by then, and the passes that held a row the first joiner generated, counted on the scheduler's thread and read once it has ended.
+        size_t retired = 0;
+        std::map<size_t, size_t> read, second;
+        std::set<size_t> replied;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            ++retired;
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                const size_t prompt = t.requests[e]->prompt_tokens();
+                if (t.from[e] < prompt && t.from[e] + t.rows[e] == prompt) read[prompt] = retired, second[prompt] = cards[1]->held_steps;
+                if (prompt == c.joiners[0] && t.from[e] >= prompt) replied.insert(retired);
+            }
+        };
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got;
+        Reply long_got;
+        server::Scheduler::Stats stats;
+        try {
+            const auto first = sched.submit(longer.prompt, params(longer));
+            within_a_minute([&] { return cards[c.stage]->held_steps > 0; }, what + ": the held prompt never came to stage " + std::to_string(c.stage));
+            std::vector<std::shared_ptr<server::Request>> joined;
+            for (const Req& r : late) {
+                if (!joined.empty()) {
+                    server::Request::Token t;
+                    require(joined[0]->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the first joiner gave no token");
+                    got.push_back({t});
+                }
+                joined.push_back(sched.submit(r.prompt, params(r)));
+            }
+            // Two passes in flight are the held one and the joiner's, posted to the held one's thread, which takes it after the step it runs.
+            if (c.drop != Drop::none) within_a_minute([&] { return sched.stats().in_flight == 2; }, what + ": the joiner's pass never formed");
+            if (c.drop == Drop::joiner) joined[0]->cancel();
+            if (c.drop == Drop::held) first->cancel();
+            got.resize(joined.size());
+            for (size_t i = 0; i < joined.size(); ++i) {
+                const Reply rest = collect(*joined[i]);
+                got[i].insert(got[i].end(), rest.begin(), rest.end());
+            }
+            long_got = collect(*first);
+            stats = sched.stats();
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        if (c.drop != Drop::held) same(long_alone, long_got, what + ", the held prompt's reply");
+        if (c.drop == Drop::joiner) continue;
+        for (size_t i = 0; i < late.size(); ++i) same(want[i], got[i], what + ", joiner " + std::to_string(i));
+        if (c.drop == Drop::held) continue;
+        // Every case is run before the check fails, so one run names each case the scheduler leaves waiting.
+        for (size_t n : c.joiners) {
+            if (!c.stage && second[n]) failed += "\n  " + what + ": its " + std::to_string(n) + " tokens are read after the held prompt left its first stage";
+            if (read[n] >= read[longer.prompt.size()]) failed += "\n  " + what + ": its " + std::to_string(n) + " tokens are read at pass " + std::to_string(read[n]) + ", the held prompt at pass " + std::to_string(read[longer.prompt.size()]);
+        }
+        if (!stats.urgent_taken) failed += "\n  " + what + ": no pass went between two groups of the held one";
+        if (c.joiners.size() > 1) {
+            // The first joiner's reply goes on until the second is read, and from there until the held prompt is, read in that order.
+            const auto replies_in = [&](size_t from, size_t to) { return std::distance(replied.upper_bound(from), replied.upper_bound(to)); };
+            const size_t a = read[c.joiners[0]], b = read[c.joiners[1]], h = read[longer.prompt.size()];
+            if (!(a < b && b < h) || replies_in(a, b) < 1 || replies_in(b, h - 1) < 1) failed += "\n  " + what + ": the first joiner's reply stops while the second is read, or after it";
+        }
+        ++checks;
+    }
+    {
+        // A chunk of a prompt too long to join, at the first stage once the held one has left it, is paced for the reply beside it but takes no prompt rows, so a joiner sent then forms no pass until that stage is free.
+        // The devices' room, the most in units of 64 KiB, leaves a joiner 16 of a ubatch's 64 rows beside a held pass of 192.
+        const std::string what = "a joiner sent while another prompt's chunk is at the first stage";
+        const Req held{prompt_of(3, 192, V), 4}, replying{prompt_of(5, 5, V), 48}, chunk{prompt_of(7, 40, V), 4}, late{prompt_of(9, 6, V), 4};
+        const std::vector<const Req*> reqs{&held, &replying, &chunk, &late};
+        const auto narrow = [&](size_t room) {
+            const std::string plan = made(room, 64, 4).plan;
+            return plan.find("up to 192 rows, a step") != std::string::npos && plan.find("a short prompt reads up to 16 rows a pass") != std::string::npos;
+        };
+        size_t room = 13 << 19;
+        while (room > size_t(4) << 20 && !narrow(room)) room -= 64 << 10;
+        require(narrow(room), what + ": no room holds a pass of 192 rows and a joiner's 16");
+        std::vector<Reply> want, got;
+        for (const Req* q : reqs) {
+            infer::PlacedModel placed = made(room, 64, 4);
+            want.push_back(replies(*placed.model, tok, {*q}, 4)[0]);
+        }
+        infer::PlacedModel placed = made(room, 64, 4);
+        for (const auto& d : cards) d->short_rows = 8, d->step_ms = 40;
+        server::Scheduler sched(*placed.model, tok, seqs, 64, 4, false, 0, nullptr, 0, false);
+        size_t retired = 0;
+        std::map<size_t, size_t> read;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            ++retired;
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                const size_t prompt = t.requests[e]->prompt_tokens();
+                if (t.from[e] < prompt && t.from[e] + t.rows[e] == prompt) read[prompt] = retired;
+            }
+        };
+        std::thread runner([&] { sched.run(); });
+        size_t chunk_at = 0, turned_away = 0;   // the held prompt's steps on the second stage as the chunk came to the first, and the passes a recording stage refused while it was there
+        try {
+            std::vector<std::shared_ptr<server::Request>> sent{sched.submit(held.prompt, params(held))};
+            within_a_minute([&] { return cards[1]->held_steps > 0; }, what + ": the held prompt never came to stage 1");
+            sent.push_back(sched.submit(replying.prompt, params(replying)));
+            server::Request::Token t;
+            require(sent[1]->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the first joiner gave no token");
+            sent.push_back(sched.submit(chunk.prompt, params(chunk)));
+            within_a_minute([&] { return cards[0]->chunk_steps > 0; }, what + ": the chunk never came to stage 0");
+            chunk_at = cards[1]->held_steps;
+            const size_t before = sched.stats().urgent_refused;
+            sent.push_back(sched.submit(late.prompt, params(late)));
+            within_a_minute([&] { return cards[0]->chunk_steps >= L / 2; }, what + ": the chunk never left stage 0");
+            turned_away = sched.stats().urgent_refused - before;
+            for (size_t i = 0; i < sent.size(); ++i) {
+                got.push_back(i == 1 ? Reply{t} : Reply{});
+                const Reply rest = collect(*sent[i]);
+                got[i].insert(got[i].end(), rest.begin(), rest.end());
+            }
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < reqs.size(); ++i) same(want[i], got[i], what + ", request " + std::to_string(i));
+        if (turned_away) failed += "\n  " + what + ": its pass was formed and turned away " + std::to_string(turned_away) + " times";
+        if (chunk_at >= cards[1]->held_steps) failed += "\n  " + what + ": that prompt waited for the end of the held one";
+        if (read[6] >= read[192]) failed += "\n  " + what + ": it is read at pass " + std::to_string(read[6]) + ", the held prompt at pass " + std::to_string(read[192]);
+        ++checks;
+    }
+    // A prompt of several held slices where the second device's steps take four times the others': a slice that cannot start yet keeps neither a newcomer nor its reply, which go between two steps there and never wait for a slice's stage.
+    // Alone, a slice starts on the first device once the one before it has left it, while the second device still runs that one.
+    for (const size_t stages : {size_t(2), size_t(4)}) {
+        const Req several{prompt_of(3, 720, V), 2}, late{prompt_of(5, 5, V), 40};
+        // The devices' room, the most in units of 64 KiB whose held pass leaves the prompt more than three slices.
+        size_t room = 13 << 19;
+        while (room > size_t(4) << 20 && 3 * made(room, 64, stages + 1, stages).model->prefill_batch() >= several.prompt.size()) room -= 64 << 10;
+        std::vector<Reply> want;
+        for (const Req* q : {&several, &late}) {
+            infer::PlacedModel placed = made(room, 64, stages + 1, stages);
+            want.push_back(replies(*placed.model, tok, {*q}, stages + 1)[0]);
+        }
+        for (const bool alone : {true, false}) {
+            const std::string what = "a prompt of several held slices over " + std::to_string(stages) + " devices, " + (alone ? "alone" : "a short one sent beside it");
+            infer::PlacedModel placed = made(room, 64, stages + 1, stages);
+            require(3 * placed.model->prefill_batch() < several.prompt.size(), what + ": " + std::to_string(placed.model->prefill_batch()) + " held rows");
+            for (const auto& d : cards) d->short_rows = 8;
+            SlowHeld &first = *cards[0], &slow = *cards[1];
+            slow.step_ms = 4 * first.step_ms;
+            if (alone) first.beside = &slow;
+            server::Scheduler sched(*placed.model, tok, seqs, 64, stages + 1, false, 0, nullptr, 0, false);
+            size_t slices = 0, widest = 0, tokens = 0;   // the scheduler's thread's, read once it has ended
+            std::atomic<size_t> last{0};                 // the slow device's steps as the short prompt was sent or its reply's last token came
+            sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                for (size_t e = 0; e < t.requests.size(); ++e) {
+                    if (t.requests[e]->prompt_tokens() == several.prompt.size()) {
+                        slices += t.from[e] < several.prompt.size();
+                    } else {
+                        const size_t now = slow.held_steps + slow.chunk_steps;
+                        widest = std::max(widest, now - last), last = now, ++tokens;
+                    }
+                }
+            };
+            std::thread runner([&] { sched.run(); });
+            std::vector<Reply> got;
+            try {
+                std::vector<std::shared_ptr<server::Request>> sent{sched.submit(several.prompt, params(several))};
+                if (!alone) {
+                    within_a_minute([&] { return slow.held_steps > 0; }, what + ": it never came to the second device");
+                    last = slow.held_steps.load();
+                    sent.push_back(sched.submit(late.prompt, params(late)));
+                }
+                for (const auto& r : sent) got.push_back(collect(*r));
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+            for (size_t i = 0; i < got.size(); ++i) same(want[i], got[i], what + ", request " + std::to_string(i));
+            const size_t steps = slow.held_steps, left = steps - first.beside_steps;
+            if (alone) {
+                std::cout << "arch-deepseek4: " << what << ": " << slices << " slices of " << steps << " steps on the slow device, " << left << " of them left as the first device's last begins\n";
+                if (left * slices <= steps) failed += "\n  " + what + ": its last slice starts once the slow device has run every slice before it";
+            } else {
+                std::cout << "arch-deepseek4: " << what << ": at most " << widest << " of the slow device's steps before one of its " << tokens << " passes\n";
+                if (widest > 4) failed += "\n  " + what + ": " + std::to_string(widest) + " of the slow device's steps run before one of its passes ends";
+            }
+            ++checks;
+        }
+    }
+    require(failed.empty(), "a prompt or a reply waits for a held one:" + failed);
+    std::cout << "arch-deepseek4: short prompts sent beside a 256-row held prompt at any of two or four stages are read before it, with their replies alone, and either side can be cancelled\n";
+}
+
+// A SlowHeld that applies every lend to its layers' lists and, before each slotted step, fills the slots the layer lists with NaN, as pulls of other experts would leave them, so rows in a slot some layer still lists are lost.
+struct RoomCache : SlowHeld {
+    std::map<uint32_t, std::vector<uint32_t>> lists;   // by pool tag, the slots its layer lists
+    std::set<const void*> stacks;                      // the slot stacks the steps ran over
+    std::set<uint32_t> out;                            // the pool's slots no layer lists
+    size_t rooms = 0, back = 0, slots = 0;             // the lends that took slots from every list, the returns of them and the most slots out
+    size_t waiting = 0;                                // the slotted steps of no held pass while slots are out, after the held pass's last step here
+    size_t held_open = 0;                              // the layers a held pass has still to end here
+    size_t from_slots = 0, crossed = 0;                // the gathers for a head and the copies whose source lies in a slot stack
+    enum Kind { room_taken, layer_opened, layer_closed, room_returned };
+    Kind fail = room_taken;                            // the kind of expert_lend that throws before recording anything
+    size_t fails = 0, failed = 0;                      // how many of that kind throw from now on, and how many have
+    std::function<void(const backend::MoeStep&)> on_step;   // called as a slotted step comes
+    // Six blocks whatever the budget, which bounds the rows a pass holds and may so be less than a block a sequence.
+    std::unique_ptr<backend::BlockKVStorage> kv_alloc(size_t layers, size_t heads, size_t dim, size_t, backend::KVType k, backend::KVType v, const std::vector<size_t>& auxiliary,
+                                                 const std::vector<backend::AuxiliaryPool>& pools, const std::vector<backend::KVShape>& shapes) override {
+        return SlowHeld::kv_alloc(layers, heads, dim, 6 * kv_layout().block_tokens, k, v, auxiliary, pools, shapes);
+    }
+    void clear() { rooms = back = slots = waiting = from_slots = crossed = 0; }
+    size_t widest = 0;                                 // the bytes of the largest buffer the device made
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
+        if (where == backend::Memory::device) widest = std::max(widest, bytes);
+        return SlowHeld::alloc(bytes, where);
+    }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (m.slots) {
+            if (on_step) on_step(m);
+            const backend::ExpertSlots& c = *m.slots;
+            if (!lists.count(c.tag))
+                for (size_t v = 0; v < c.usable(); ++v) lists[c.tag].push_back(uint32_t(c.home(v)));
+            require(lists[c.tag].size() == c.usable(), "a step's view is not the list its device was given");
+            waiting += !m.pass && !out.empty() && !held_open;
+            if (m.pass && m.held == backend::HeldStep::last && held_open) --held_open;
+            for (const auto& stack : c.stack) {
+                stacks.insert(stack.dst);
+                for (const uint32_t s : lists[c.tag]) std::memset((uint8_t*)stack.dst->host_ptr() + s * stack.stride, 0xff, stack.stride);
+            }
+        }
+        SlowHeld::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+    // A lend by where its slots go: out of every list, back from there, or into the list of the layer it is called for, which it makes longer.
+    Kind kind_of(const backend::ExpertSlots& c, const backend::ExpertLend& d) const {
+        const auto listed = [&](uint32_t s) { return std::any_of(d.lists.begin(), d.lists.end(), [&](const backend::ExpertLend::List& l) { return std::binary_search(l.slots.begin(), l.slots.end(), s); }); };
+        if (!listed(d.slots.at(0))) return room_taken;
+        if (out.count(d.slots.at(0))) return room_returned;
+        const auto own = std::find_if(d.lists.begin(), d.lists.end(), [&](const backend::ExpertLend::List& l) { return l.tag == c.tag; });
+        return own != d.lists.end() && own->slots.size() > (lists.count(c.tag) ? lists.at(c.tag).size() : c.dealt.size()) ? layer_opened : layer_closed;
+    }
+    void expert_lend(const backend::ExpertSlots& c, const backend::ExpertLend& d) override {
+        if (fails && kind_of(c, d) == fail) {
+            --fails, ++failed;
+            throw std::runtime_error("a planted expert_lend failure");
+        }
+        d.words(c);
+        for (const backend::ExpertLend::List& l : d.lists) lists[l.tag] = l.slots;
+        const size_t before = out.size();
+        for (const uint32_t s : d.slots) {
+            const bool listed = std::any_of(d.lists.begin(), d.lists.end(), [&](const backend::ExpertLend::List& l) { return std::binary_search(l.slots.begin(), l.slots.end(), s); });
+            if (listed) out.erase(s);
+            else out.insert(s);
+        }
+        rooms += out.size() > before, back += out.size() < before;
+        if (out.size() > before) held_open = c.pool_layers();
+        slots = std::max(slots, out.size());
+    }
+    void gather_rows(backend::Slice dst, backend::CSlice src, size_t width, const uint32_t* rows, size_t count) override {
+        from_slots += stacks.count(src.buffer);
+        SlowHeld::gather_rows(dst, src, width, rows, count);
+    }
+    void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
+        crossed += stacks.count(&src);
+        SlowHeld::copy(dst, dst_off, src, src_off, bytes);
+    }
+};
+
+// A held pass over the host tier keeps its rows in expert slots its devices lend, which the device's counts and the tier's prove, and gives the bits of every expert resident (docs/TESTS.md, arch-deepseek4).
+void held_room(const std::string& path) {
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const bpe::Tokenizer tok(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 4, held = 48, room = size_t(1) << 30;
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    struct Run {
+        std::vector<std::shared_ptr<RoomCache>> cards;
+        std::unique_ptr<infer::LoadedModel> loaded;
+    };
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    options.kv_k = options.kv_v = backend::KVType::f32;
+    options.kv_tokens = held;
+    options.state_slots = 3;
+    // A load whose slots hold every expert, or one short of it a layer, whose passes hold `held` rows in slots every card lends.
+    const auto load = [&](size_t n, bool lends, size_t rounds = 1) {
+        Run r;
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < n; ++i) {
+            r.cards.push_back(std::make_shared<RoomCache>());
+            r.cards.back()->room = room, r.cards.back()->step_ms = 0;
+            devices.push_back(r.cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = lends ? L * (X - 1) * expert_bytes : size_t(1) << 28;
+        if (rounds > 1) request.rounds = rounds;
+        request.slots = 3;
+        request.decode_rows = 3;
+        r.loaded = infer::load_model(path, devices, request, options, {}, infer::LoadMode::mapped);
+        require(!lends || (r.loaded->model->prefill_batch() == held && r.loaded->plan.find("in expert slots of " + std::to_string(n) + " devices") != std::string::npos), "the placement lends no slots on " + std::to_string(n) + " devices:\n" + r.loaded->plan);
+        return r;
+    };
+    // Whether the last pass on each card had its rows in slots: `passes` rooms a card, all back, read there by the crossing or the head.
+    const auto lent = [&](const Run& r, size_t passes, const std::string& what) {
+        for (size_t d = 0; d < r.cards.size(); ++d) {
+            const RoomCache& c = *r.cards[d];
+            require(c.rooms == passes && c.back == passes && c.out.empty() && c.slots, what + ": card " + std::to_string(d) + " lent " + std::to_string(c.rooms) + " rooms and got " + std::to_string(c.back) + " back, not " + std::to_string(passes));
+            require(d + 1 < r.cards.size() ? c.crossed > 0 : c.from_slots > 0, what + ": no row left card " + std::to_string(d) + " from a lent slot");
+        }
+    };
+    const auto ids_of = [&](uint32_t seed, size_t n) { return prompt_of(seed, n, uint32_t(V)); };
+    // A prompt that ends inside a ubatch, then decode steps.
+    const auto reply = [&](const Run& r, size_t n) {
+        const std::vector<uint32_t> ids = ids_of(3, held);
+        for (const auto& c : r.cards) c->clear();
+        std::vector<float> out = r.loaded->model->prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + std::ptrdiff_t(n)));
+        for (size_t i = n; i < held; ++i) {
+            const float* row = r.loaded->model->step(&ids[i], 1);
+            out.insert(out.end(), row, row + V);
+        }
+        r.loaded->model->reset();
+        return out;
+    };
+    // Two sequences' prompts in one pass, every row's logits wanted, so the head reads rows of every piece.
+    const auto both = [&](const Run& r) {
+        infer::Model& m = *r.loaded->model;
+        const std::vector<uint32_t> a = ids_of(5, 22), b = ids_of(7, 19);
+        for (const auto& c : r.cards) c->clear();
+        infer::Sequence s = m.make_sequence(), t = m.make_sequence();
+        infer::ExecContext ctx;
+        infer::BatchEntry e[2] = {{&s, a.data(), a.size(), true}, {&t, b.data(), b.size(), true}};
+        for (infer::BatchEntry& x : e) x.every_logits = true, x.extent = x.n;
+        m.forward(ctx, e, 2);
+        std::vector<float> out;
+        for (size_t i = 0; i < a.size() + b.size(); ++i) out.insert(out.end(), ctx.logits(i), ctx.logits(i) + V);
+        return out;
+    };
+    const auto equal = [&](const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && !std::memcmp(a.data(), b.data(), a.size() * sizeof(float)); };
+    const Run whole = load(1, false);
+    const std::vector<float> want_both = both(whole);
+    std::map<size_t, std::vector<float>> want;
+    for (const size_t n : {size_t(7), size_t(20), size_t(41), size_t(44)}) want[n] = reply(whole, n);
+    require(!whole.cards[0]->rooms, "a load with every expert in slots lent some");
+    size_t slots = 0;
+    for (const size_t n : {size_t(1), size_t(2)}) {
+        const std::string on = " on " + std::to_string(n) + " cards";
+        const Run r = load(n, true);
+        for (const auto& [rows, bits] : want) {
+            const std::string what = "a " + std::to_string(rows) + "-row prompt" + on;
+            require(equal(reply(r, rows), bits), what + " whose rows lie in lent slots does not give the bits of every expert resident");
+            lent(r, 1, what);
+            slots = std::max(slots, r.cards[0]->slots);
+        }
+        const std::string what = "two prompts in a pass, every row's logits wanted," + on;
+        require(equal(both(r), want_both), what + " do not give the bits of every expert resident");
+        lent(r, 1, what);
+    }
+    // Two stage rounds give each card two stages, whose rows take a room each and cross back to a card that has had its room returned.
+    {
+        const Run r = load(2, true, 2);
+        require(r.loaded->model->stage_count() == 4, "two rounds over two cards are " + std::to_string(r.loaded->model->stage_count()) + " stages, not 4");
+        for (const auto& [rows, bits] : want) {
+            const std::string what = "a " + std::to_string(rows) + "-row prompt in two rounds over two cards";
+            require(equal(reply(r, rows), bits), what + " whose rows lie in lent slots does not give the bits of every expert resident");
+            lent(r, 2, what);
+        }
+    }
+    // Whether every lent slot is back in its layer's list.
+    const auto all_back = [&](const Run& r) {
+        return std::all_of(r.cards.begin(), r.cards.end(), [&](const auto& c) {
+            return c->out.empty() && c->rooms == c->back && std::all_of(c->lists.begin(), c->lists.end(), [&](const auto& l) { return l.second.size() == X - 1; });
+        });
+    };
+    // A held pass aborted with a stage partly recorded, its first or one after a committed stage, returns its slots, and the next pass has its room and its bits.
+    for (const size_t stage : {size_t(0), size_t(1)}) {
+        const std::string what = "a held pass aborted after the first layer group of stage " + std::to_string(stage);
+        const Run r = load(2, true);
+        infer::Model& m = *r.loaded->model;
+        const std::vector<uint32_t> a = ids_of(5, 41);
+        infer::Sequence s = m.make_sequence();
+        infer::ExecContext ctx;
+        m.reserve_passes(ctx, 1, held, 1);
+        infer::BatchEntry x{&s, a.data(), a.size(), true};
+        x.extent = x.n;
+        m.begin_pass(ctx, 0, &x, 1, 0);
+        if (stage) m.run_pass_stage(ctx, 0, 0);
+        m.prepare_pass_stage(ctx, 0, stage);
+        require(!m.record_pass_stage(ctx, 0, stage, 1), what + ": the group ended its stage");
+        require(!r.cards[stage]->out.empty(), what + ": no slot was out");
+        m.abort_pass(ctx, 0);
+        for (const auto& c : r.cards) {
+            require(c->out.empty() && c->rooms == c->back, what + " left slots out");
+            for (const auto& [tag, list] : c->lists) require(list.size() == X - 1, what + " left layer " + std::to_string(tag) + " with " + std::to_string(list.size()) + " slots");
+        }
+        require(equal(reply(r, 41), want[41]), what + ": the next pass does not give the bits of every expert resident");
+        lent(r, 1, what + ", the next pass");
+    }
+    // A room the device refuses to take or to give back fails its pass, and the next pass has its room and its bits.
+    for (const size_t n : {size_t(1), size_t(2)})
+        for (size_t card = 0; card < n; ++card)
+            for (const bool lasting : {false, true})
+            for (const RoomCache::Kind kind : {RoomCache::room_taken, RoomCache::layer_opened, RoomCache::layer_closed, RoomCache::room_returned}) {
+                // A lasting fault refuses every such call until its pass has ended, so a return stays undone and the next pass, a reply's step, takes the slots back itself.
+                const bool undone = lasting && kind >= RoomCache::layer_closed;
+                static const char* const kKinds[] = {"lend of a room", "open of a layer", "close of a layer", "return of a room"};
+                const std::string what = std::string(lasting ? "a lasting failed " : "a failed ") + kKinds[kind] + " on card " + std::to_string(card) + " of " + std::to_string(n);
+                const Run r = load(n, true);
+                r.cards[card]->fail = kind, r.cards[card]->fails = lasting ? 1000 : 1;
+                bool threw = false;
+                try {
+                    reply(r, 41);
+                } catch (const std::runtime_error& e) {
+                    threw = std::string(e.what()).find("planted expert_lend") != std::string::npos;
+                }
+                require(threw && r.cards[card]->failed > size_t(undone), what + " did not fail its pass, or not its return after it");
+                r.cards[card]->fails = 0;
+                for (const auto& c : r.cards) {
+                    if (undone && c == r.cards[card]) continue;
+                    require(c->out.empty(), what + " left slots out after its pass failed");
+                    for (const auto& [tag, list] : c->lists) require(list.size() == X - 1, what + " left layer " + std::to_string(tag) + " with " + std::to_string(list.size()) + " slots");
+                }
+                if (undone) {
+                    require(!all_back(r), what + " left nothing to take back");
+                    const uint32_t one = ids_of(7, 1)[0];
+                    infer::Model &m = *r.loaded->model, &w = *whole.loaded->model;
+                    m.reset(), w.reset();
+                    const float* got = m.step(&one, 1);
+                    require(all_back(r), what + " kept slots lent past the next reply's step");
+                    require(!std::memcmp(got, w.step(&one, 1), V * sizeof(float)), what + ": the next reply's step does not give the bits of every expert resident");
+                    m.reset(), w.reset();
+                }
+                require(equal(reply(r, 41), want[41]), what + ": the next pass does not give the bits of every expert resident");
+                if (!undone) lent(r, 1, what + ", the next pass");
+                for (const auto& c : r.cards) {
+                    require(c->out.empty(), what + " left slots out after the next pass");
+                    for (const auto& [tag, list] : c->lists) require(list.size() == X - 1, what + " left layer " + std::to_string(tag) + " with " + std::to_string(list.size()) + " slots after the next pass");
+                }
+            }
+    // A held pass fails inside an open layer: the next pass on the card, a reply's or a held one that waits for its scratch set, has the slots back before the failed one's undo.
+    for (const bool reply : {false, true}) {
+        const std::string what = std::string("a held pass that failed in an open layer before a ") + (reply ? "reply" : "held pass");
+        const Run r = load(2, true);
+        infer::Model& m = *r.loaded->model;
+        RoomCache& c = *r.cards[0];
+        const std::vector<uint32_t> a = ids_of(5, 22), b = ids_of(7, reply ? 1 : 19);
+        infer::Sequence s = m.make_sequence(), t = m.make_sequence();
+        infer::ExecContext ctx;
+        m.reserve_passes(ctx, 2, held, 2, reply ? 1 : 0);
+        infer::BatchEntry x{&s, a.data(), a.size(), true}, y{&t, b.data(), b.size(), true};
+        x.extent = x.n, y.extent = y.n, y.reply = reply;
+        m.begin_pass(ctx, 0, &x, 1, 0);
+        m.begin_pass(ctx, 1, &y, 1, 1, reply);
+        std::atomic<bool> begun{false}, coming{false}, failed{false};
+        const auto until = [](const std::atomic<bool>& flag) {
+            for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10); !flag && std::chrono::steady_clock::now() < end;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        c.on_step = [&](const backend::MoeStep& step) {
+            if (!step.pass || failed) return;
+            begun = true;
+            if (!reply) {
+                until(coming);
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            failed = true;
+            throw std::runtime_error("a planted step failure");
+        };
+        m.prepare_pass_stage(ctx, 0, 0);
+        std::string second;
+        const auto next = [&] {
+            try { m.run_pass_stage(ctx, 1, 0); } catch (const std::exception& e) { second = e.what(); }
+        };
+        std::thread other;
+        if (!reply) other = std::thread([&] {
+            until(begun);
+            coming = true;
+            next();
+        });
+        bool threw = false;
+        try { m.record_pass_stage(ctx, 0, 0); } catch (const std::exception&) { threw = true; }
+        if (other.joinable()) other.join();
+        c.on_step = nullptr;
+        const bool out = !all_back(r);
+        if (reply) next();
+        const bool back = all_back(r);
+        m.abort_pass(ctx, 0);
+        require(threw && failed, what + " did not fail");
+        require(second.empty(), what + " fails that one too: " + second);
+        require(out, what + " had no slot out");
+        require(!reply || back, what + " kept slots lent past the reply's stage");
+        m.run_pass_stage(ctx, 1, 1);
+        m.end_pass(ctx, 1);
+        require(all_back(r), what + " left slots out");
+    }
+    // A server's held prompt that fails inside an open layer ends its request with every slot back, no held pass coming after it, and the server goes on.
+    for (const size_t n : {size_t(1), size_t(2)})
+        for (size_t card = 0; card < n; ++card) {
+            const std::string what = "a server's held prompt that failed on card " + std::to_string(card) + " of " + std::to_string(n);
+            const Run r = load(n, true);
+            std::atomic<bool> failed{false};
+            r.cards[card]->on_step = [&](const backend::MoeStep& step) {
+                if (step.pass && !failed.exchange(true)) throw std::runtime_error("a planted step failure");
+            };
+            const Req q{ids_of(3, 22), 1};
+            server::SampleParams greedy = params_of(q);
+            greedy.ignore_eos = true;
+            server::Scheduler sched(*r.loaded->model, tok, 1, 64, 1, false, 0, nullptr, 0, false);
+            std::thread runner([&] { sched.run(); });
+            std::string error;
+            bool back = false;
+            Reply after;
+            try {
+                const auto request = sched.submit(q.prompt, greedy);
+                collect(*request);
+                back = r.cards[card]->rooms == 1 && all_back(r);
+                error = request->error();
+                after = collect(*sched.submit(q.prompt, greedy));
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+            require(failed && error.find("a planted step failure") != std::string::npos, what + " did not end its request with the error: " + error);
+            require(back, what + " left slots out as its request ended");
+            same(replies(*whole.loaded->model, tok, {q}, 1)[0], after, what + ", the next request");
+        }
+    // A reply decodes over two cards while a held prompt's rows wait in the first card's slots, then a second prompt's, until the test runs that prompt's second stage.
+    // So the reply's steps pull into every slot still listed there, with no timing in it.
+    {
+        const std::vector<uint32_t> chat = ids_of(9, 10), prompts[2] = {ids_of(3, 41), ids_of(5, 22)};
+        const auto pass = [&](infer::Model& m, infer::ExecContext& ctx, size_t slot, infer::Sequence& q, const uint32_t* ids, size_t n, bool step) {
+            infer::BatchEntry e{&q, ids, n, true};
+            e.extent = step ? 1 : n, e.reply = step;
+            m.begin_pass(ctx, slot, &e, 1, slot, step);
+        };
+        const auto row = [&](infer::Model& m, infer::ExecContext& ctx, size_t slot) {
+            const float* at = m.pass_logits(ctx, slot, 0);
+            const std::vector<float> out(at, at + V);
+            m.end_pass(ctx, slot);
+            return out;
+        };
+        const auto run = [&](const Run& r, bool beside) {
+            infer::Model& m = *r.loaded->model;
+            // Alone each pass ends before the next begins, in the one slot a single device takes.
+            const size_t stages = m.stage_count(), side = beside ? 1 : 0;
+            infer::ExecContext ctx;
+            m.reserve_passes(ctx, 1 + side, held, 1 + side, side);
+            infer::Sequence q = m.make_sequence();
+            std::vector<std::vector<float>> out;
+            const auto step = [&](size_t i, size_t n) {
+                pass(m, ctx, side, q, &chat[i], n, beside && n == 1);
+                for (size_t s = 0; s < stages; ++s) m.run_pass_stage(ctx, side, s);
+                out.push_back(row(m, ctx, side));
+            };
+            step(0, 4);
+            size_t at = 4;
+            for (const std::vector<uint32_t>& ids : prompts) {
+                infer::Sequence t = m.make_sequence();
+                pass(m, ctx, 0, t, ids.data(), ids.size(), false);
+                m.run_pass_stage(ctx, 0, 0);
+                if (beside) {
+                    RoomCache& c = *r.cards[0];
+                    require(!c.out.empty() && !c.held_open, "a held prompt's rows do not wait in the first card's slots after its stage there");
+                    const size_t before = c.waiting;
+                    for (size_t k = 0; k < 3; ++k) step(at++, 1);
+                    require(c.waiting > before && !c.out.empty(), "no reply step ran on the first card while a prompt's rows waited in its slots");
+                }
+                for (size_t s = 1; s < stages; ++s) m.run_pass_stage(ctx, 0, s);
+                out.push_back(row(m, ctx, 0));
+                if (!beside)
+                    for (size_t k = 0; k < 3; ++k) step(at++, 1);
+            }
+            if (beside) require(all_back(r), "prompts whose rows waited beside a reply left slots out");
+            return out;
+        };
+        const std::vector<std::vector<float>> want_rows = run(whole, false), got_rows = run(load(2, true), true);
+        // Alone a prompt's row comes before the three steps that run beside it on two cards.
+        const size_t order[9] = {0, 2, 3, 4, 1, 6, 7, 8, 5};
+        require(want_rows.size() == 9 && got_rows.size() == 9, "a prompt or a step beside waiting rows gave no logits");
+        for (size_t i = 0; i < 9; ++i) require(equal(got_rows[i], want_rows[order[i]]), "output " + std::to_string(i) + " of a reply beside a prompt's waiting rows does not have the bits of every expert resident");
+    }
+    // The same through the server, two held prompts and a reply over two cards, the second slow; which steps fall beside waiting rows is the threads' timing here, so only the bits and the rooms are held.
+    const std::vector<Req> reqs{{ids_of(9, 4), 12}, {ids_of(3, 12), 1}, {ids_of(5, 12), 1}};
+    std::vector<Reply> alone, got(reqs.size());
+    for (const Req& q : reqs) alone.push_back(replies(*whole.loaded->model, tok, {q}, 1)[0]);
+    const Run r = load(2, true);
+    r.cards[0]->short_rows = r.cards[1]->short_rows = ubatch, r.cards[1]->step_ms = 40;
+    server::Scheduler sched(*r.loaded->model, tok, reqs.size(), 64, 3, false, 0, nullptr, 0, false);
+    std::thread runner([&] { sched.run(); });
+    try {
+        std::vector<std::shared_ptr<server::Request>> sent;
+        const auto send = [&](const Req& q) {
+            server::SampleParams p = params_of(q);
+            p.ignore_eos = true;
+            sent.push_back(sched.submit(q.prompt, p));
+        };
+        send(reqs[0]);
+        server::Request::Token t;
+        require(sent[0]->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, "the reply beside held prompts gave no token");
+        got[0].push_back(t);
+        send(reqs[1]);
+        within_a_minute([&] { return r.cards[1]->held_steps > 0; }, "the first held prompt never came to the second card");
+        send(reqs[2]);
+        for (size_t i = 0; i < sent.size(); ++i) {
+            const Reply rest = collect(*sent[i]);
+            got[i].insert(got[i].end(), rest.begin(), rest.end());
+        }
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    for (size_t i = 0; i < reqs.size(); ++i) same(alone[i], got[i], "request " + std::to_string(i) + " beside held prompts in lent slots");
+    require(r.cards[0]->rooms == 2 && r.cards[0]->back == 2 && r.cards[1]->back == 2, "the held prompts did not keep their rows in lent slots");
+    std::cout << "arch-deepseek4: prompts of 7 to 44 rows keep their rows in up to " << slots << " lent slots on one and two cards, alone, in one pass, after a failed lend and beside a reply, with the bits of every expert resident\n";
+}
+
+// A server's widest pass, a held prompt with a row a decoding request, keeps its rows in the lent slots at every count of held rows the placement lends for, so its arena is a ubatch's and those rows'.
+void held_beside(const std::string& path) {
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 4, room = size_t(1) << 30;
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    const auto load = [&](size_t held, size_t replies, std::shared_ptr<RoomCache>& card) {
+        card = std::make_shared<RoomCache>();
+        card->room = room, card->step_ms = 0;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        options.kv_tokens = held;
+        options.state_slots = 1;
+        infer::PlacementRequest request;
+        request.names = {"a"};
+        request.dtype = backend::Dtype::f32;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X - 1) * expert_bytes;
+        request.slots = 1;
+        request.decode_rows = replies;
+        return infer::load_model(path, {card}, request, options, {}, infer::LoadMode::mapped);
+    };
+    const auto lends = [](const infer::LoadedModel& m) { return m.plan.find("in expert slots of 1 devices") != std::string::npos; };
+    for (const size_t replies : {size_t(0), size_t(1), size_t(4), size_t(9)}) {
+        size_t most = 0, lent = 0;
+        for (size_t held = 2 * ubatch; held <= 248; held += ubatch) {
+            std::shared_ptr<RoomCache> card;
+            const auto loaded = load(held, replies, card);
+            if (!lends(*loaded)) continue;
+            ++lent;
+            infer::Model& m = *loaded->model;
+            const auto arena = [&](size_t rows) {
+                card->widest = 0;
+                infer::ExecContext ctx;
+                m.reserve_passes(ctx, 1, rows, 1);
+                return card->widest;
+            };
+            most = m.prefill_batch();
+            const size_t base = arena(ubatch + std::max<size_t>(1, replies)), full = arena(most + replies);
+            require(full <= base, "a pass of " + std::to_string(most) + " held rows with " + std::to_string(replies) + " replies makes an arena of " + std::to_string(full) +
+                                      " bytes where its plan counts " + std::to_string(base));
+        }
+        require(lent > 2 && most < 248, "no count of held rows is the most the slots lend for");
+        std::cout << "arch-deepseek4: a server's pass of up to " << most << " held rows and " << replies << " replies keeps a ubatch's arena\n";
+    }
 }
 
 // The scheduler drafting with DSpark over stages forced apart on ThreadedCpus, a pass a stage in flight, gives each request's ids and log-probabilities alone on one CPU without drafts, bit for bit.
@@ -2660,6 +4035,15 @@ int main(int argc, char** argv) {
             cut_passes(argv[3]);
             prefill_then_decode(argv[3]);
             native_cache(argv[3]);
+            held_steps(argv[3]);
+            held_lend(argv[3]);
+            held_lend_staged(argv[3]);
+            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_two_slices(argv[3], rounds);
+            context_takes_no_slots(argv[3]);
+            held_late_join(argv[3]);
+            joiner_beside_held(argv[3]);
+            held_room(argv[3]);
+            held_beside(argv[3]);
             rollback(argv[3]);
             short_context(argv[3]);
             early_reads(argv[3]);

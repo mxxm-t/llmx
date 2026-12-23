@@ -77,7 +77,10 @@ inline bool quicker_around(bool zfs, size_t block, size_t bytes, std::optional<s
     return zfs && block && block <= 8192 && cache && bytes > *cache;
 }
 
-// The same for the file at `path`; a file the system says nothing about is read through the cache.
+// Whether reads of `bytes` in all go around the file cache where they may: when they are more than the host's available memory, which would evict them before they are used, or used again.
+inline bool reads_around(size_t bytes, std::optional<size_t> available) { return available && bytes > *available; }
+
+// quicker_around for the file at `path`; a file the system says nothing about is read through the cache.
 inline bool quicker_around(const std::string& path, size_t bytes) {
 #if defined(__linux__)
     struct stat st {};

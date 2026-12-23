@@ -50,7 +50,13 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   widths, the K and V heads and head width of every layer whose cache is
   KV, the common recurrent-state prefix shape (`backend::StateShape`) of every layer
   whose cache is a state, with each layer's optional `state_tail` extending only
-  its own slots, the tables' fixed floats (`tables`) and the floats each covered position adds (`table_steps`), the slots that hold a float for every `per` covered positions (`position_slots`), `image_streams` (per rotated pair, which of an image row's three positions turns it, empty where the model takes no image rows), `index_width`, the maximum number of host `uint32_t` lookup
+  its own slots, the tables' fixed floats (`tables`) and the floats each covered position adds (`table_steps`), the slots that hold a float for every `per` covered positions (`position_slots`), the slots a layer's mixer alone writes and reads inside one call (`mixer_slots`, past 0 and ascending, which a held pass sizes to a part's rows while every other slot holds the pass's rows, docs/src/model-passes.md), `image_streams` (per rotated pair, which of an image row's three positions turns it, empty where the model takes no image rows), `index_width`, the maximum number of host `uint32_t` lookup
+  `step_slots` names the slots a layer's mixer or feed-forward writes and then reads inside one call, none a mixer slot, which a held pass sizes to a feed-forward step's rows (`Pass::step_rows`).
+  `ffn_slots` names the step slots a feed-forward alone writes and reads.
+  No call has these, the mixer slots and the head slots alive together, so `arena_offsets` lays the three kinds over each other behind the slots with memory of their own, and `arena_floats` counts the widest of the three; `ArenaRows` gives the rows each kind holds.
+  `lay_rows` lays a held pass's rows past the first ubatch into the fewest last slots of an expert pool, first fit by falling size, and `room_pool`, `most_room` and `lends_rows` give the pool a device lends from, the most slots any count of rows takes there and whether it lends at all, for the prompt rows a pass holds and the rows of replies and drafts beside them (`Placement::beside_rows`).
+  These two are the one layout and the one price of an arena, which `Model::ensure`, the footprint, `held_bytes` and `join_bytes` read.
+  `head_slots` names the slots the head alone writes and reads, from row 0 for the rows that want logits, none a mixer or step slot, which a held pass sizes to a part's rows, or to its logits rows where they are more.
   indices per activation row, reused by token embedding expansion and
   gathered-weight lookups (zero means no index scratch), and an embedded
   drafter's `LayerPlan` when a caller asked
@@ -93,7 +99,7 @@ never sees devices, placements, stages or caches beyond what a call hands it.
 - `RouteHook`: what a routed step hands a caller that follows its picks (tools/route_probe.cpp): the model's layer, the step's rows, each row's k expert ids and its router scores, read back from the device after the step (`blocks::report_routes`); on a tensor group only its first member's, since every member runs the whole router.
 - `StreamHook`: what a pass hands a caller that checks the stream a drafter taps (tools/route_probe.cpp): the model's layer, the pass's rows, the residual's floats a row and the residual entering the layer, read back from the device before the layer's mixer runs.
 - `Step`: one call of a part: the backend of the device it runs on and that
-  device's arena with each slot's offset (`slot(i)`), and for a slot whose planes each hold the pass's rows one after another the step's rows of a plane (`plane(i, index, width)`), the same address in a cut part as over the whole pass, from the pass's offsets, its rows and the part's first row, which `Model::narrow` keeps (`pass_offsets`, `pass_rows`, `first_row`), the residual at the
+  device's arena with the buffer and the place of each slot's rows (`at`, `slot(i)`), and for a slot whose planes each hold the pass's rows one after another the step's rows of a plane (`plane(i, index, width)`), the same address in a cut part as over the whole pass, from the pass's slots, its rows and the part's first row, which `Model::narrow` keeps (`pass_at`, `pass_rows`, `first_row`), the residual at the
   call's first row (`x`), the rows and their runs, the row of weights by
   role id (the layer's, the pass's, or a streamed layer's copies and
   windows), the layer's kind and the model's layer it belongs to (`layer`, -1 for the embedding, the head, the drafter and a group's sum), the caller's route hook where it gave one (`routes`, `ModelOptions::routes`), the cache views and the layer's index in its

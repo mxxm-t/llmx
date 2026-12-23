@@ -1,14 +1,19 @@
 #version 450
 // A round of the device expert cache (kernels/f32.gpu llmx_expert_round), one workgroup: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.
-// The last round stores the count of picked experts still outside a slot at `unplaced`, which the host reads as a fault, so a short budget never drops a contribution silently.
+// The last round stores the count of picked experts still outside a slot at `unplaced`, a fault to the host, and with a `view` ages its experts' slots by what the step added to their picks.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint n_expert; uint entries; uint flags; uint last; uint unplaced; } p;
+layout(push_constant) uniform P { uint n_expert; uint entries; uint flags; uint last; uint unplaced; uint view; uint list; uint owner; uint age; } p;
 layout(set = 0, binding = 0) readonly buffer I { uint ids[]; };
 layout(set = 0, binding = 1) writeonly buffer O { uint out_ids[]; };
 layout(set = 0, binding = 2) buffer S { uint state[]; };
 layout(set = 0, binding = 3) coherent buffer X { uint xchg[]; };
-const uint kPicked = 1u, kDone = 2u, kNone = 0xffffffffu;
+const uint kPicked = 1u, kDone = 2u, kNone = 0xffffffffu, kAdds = 4u;
 shared uint left_s;
+// What the step added to the picks of view slot v's expert, 0 for a slot it did not pick or a free one.
+uint added(uint v) {
+    const uint o = state[p.owner + state[p.list + v]];
+    return o != 0u ? state[p.flags + (o & 0xffffu) - 1u] >> kAdds : 0u;
+}
 void main() {
     const uint t = gl_LocalInvocationID.x;
     if (t == 0u) left_s = 0u;
@@ -28,4 +33,19 @@ void main() {
     memoryBarrierShared();
     barrier();
     if (t == 0u && left_s != 0u) atomicExchange(xchg[p.unplaced], left_s);
+    if (p.view == 0u) return;
+    const uint clock = state[0];
+    for (uint v = t; v < p.view; v += 256u) {
+        const uint a = added(v);
+        if (a == 0u) continue;
+        uint rank = 0u;
+        for (uint i = 0u; i < p.view; ++i) {
+            const uint b = added(i);
+            rank += b != 0u && (b < a || (b == a && i < v)) ? 1u : 0u;
+        }
+        state[p.age + state[p.list + v]] = clock + rank;
+    }
+    memoryBarrierBuffer();
+    barrier();
+    if (t == 0u) state[0] = clock + p.view;
 }

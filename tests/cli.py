@@ -695,7 +695,7 @@ def check_kernel_record(model):
         kernels = record.get("kernels")
         assert isinstance(kernels, list) and len(kernels) == len(record["devices"]), ("the matrix-paths line has no kernel record a device", args, record)
         for device in kernels:
-            assert isinstance(device, dict) and set(device) == {"live", "took", "launches", "fallbacks"}, ("malformed kernel record", args, device)
+            assert isinstance(device, dict) and set(device) == {"live", "took", "launches", "fallbacks", "pulls", "lands"} and not device["pulls"] and not device["lands"], ("malformed kernel record", args, device)
             if generic:
                 assert not device["live"] and not device["took"] and not device["launches"], ("a kernel record names a row under --kernels generic", args, device)
         named = sum(len(device["live"]) for device in kernels)

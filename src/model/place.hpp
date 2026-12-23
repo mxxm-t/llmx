@@ -294,7 +294,9 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
     fp.widths.context = kv_tokens(plan, options);
     fp.widths.vocab = width > 1 ? fp.output.rows : plan.vocab;
     fp.host_scratch_per_row = backend::size_mul(backend::size_mul(plan.index_width, sizeof(uint32_t)), width);
-    for (size_t s = 0; s < plan.slots.size(); ++s) fp.activations_per_row += slot_floats(plan, s, positions) * sizeof(float);
+    ModelPlan covered = plan;
+    cover_positions(covered, positions);
+    fp.activations_per_row = arena_floats(covered, {1, 1, 1, 1}) * sizeof(float);
     fp.activation_slots = plan.slots.size();
     // A member of a group that runs routed experts keeps a zero row to clear its partial rows from.
     if (width > 1 && (std::any_of(plan.layers.begin(), plan.layers.end(), has_experts) || (plan.drafter && has_experts(*plan.drafter)))) fp.activations_per_row += sum_width(plan) * sizeof(float);
@@ -572,8 +574,10 @@ inline size_t fitted_rows(const PlacementRequest& request) {
     return (size_t)pass_ubatch(request.ubatch) + request.decode_rows + request.draft_rows;
 }
 
+// The rows a server's pass carries beside its prompt's: a row a decoding request and the verifies' drafts; a caller without passes of its own sends its prompt alone.
+inline size_t beside_rows(const PlacementRequest& request) { return request.slots ? request.decode_rows + request.draft_rows : 0; }
 // The rows of the replies' arena a server keeps beside its passes' above one pass in flight: its generated tokens' and a verify's drafts (Scheduler, Model::reserve_passes).
-inline size_t reply_rows(const PlacementRequest& request) { return request.slots > 1 ? request.decode_rows + request.draft_rows : 0; }
+inline size_t reply_rows(const PlacementRequest& request) { return request.slots > 1 ? beside_rows(request) : 0; }
 
 // Whether the split runs one sequence with no passes in flight (bench, generate, perplexity), the one caller the stage rounds rule serves (split_layers); a server of any --max-seqs and a batched bench take one round.
 inline bool one_sequence(const PlacementRequest& request) { return !request.slots && request.decode_rows < 2; }
@@ -609,12 +613,17 @@ inline bool host_reads_in_place(const std::vector<backend::BackendPtr>& backends
            std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && b->reads_in_place(); });
 }
 
-// The plan's line for experts kept on the host (--n-cpu-moe, --cpu-moe), backend 0: how many layers' feed-forward blocks, and the prompt length from which a pass streams them to the device.
+// The plan's lines for experts kept on the host (--n-cpu-moe, --cpu-moe), backend 0: how many layers' feed-forward blocks, the prompt length from which a pass streams them to the device, the rows a prompt slice holds and the homes.
 inline std::string host_experts_line(const Placement& place) {
     const size_t n = (size_t)std::count(place.ffn_device.begin(), place.ffn_device.end(), 0);
     std::string s = "experts: the feed-forward blocks of " + std::to_string(n) + " routed layers on the CPU";
     if (place.stream_from) s += ", streamed to the device for a prompt of at least " + std::to_string(place.stream_tokens()) + " tokens";
     s += "\n";
+    if (place.held_rows) s += "held rows: a prompt slice holds up to " + std::to_string(place.held_rows) + " rows, a step of those layers' experts over up to " + std::to_string(place.step_rows) + " of them" +
+             (std::count(place.lends.begin(), place.lends.end(), 1) ? ", in expert slots of " + std::to_string(std::count(place.lends.begin(), place.lends.end(), 1)) + " devices while it runs" : "") +
+             ", for which a device keeps at most " + std::to_string(place.held_kept) + " bytes at all times" +
+             (place.held_host ? ", their handoff buffers and index rows up to " + std::to_string(place.held_host) + " bytes of host memory" : "") +
+             (place.join_rows ? ", beside which a short prompt reads up to " + std::to_string(place.join_rows) + " rows a pass" : "") + "\n";
     if (!place.homes.empty()) {
         size_t homes = 0, layers = 0;
         for (const std::vector<uint32_t>& h : place.homes) homes += h.size(), layers += h.empty() ? 0 : 1;
@@ -642,7 +651,7 @@ inline size_t expert_slots(const ModelWeights& weights, const ModelPlan& plan, c
         expert = std::max(expert, bytes);
     }
     if (!layers || !expert) return 0;
-    // A pull word names its slot and expert in 16 bits each (llmx_expert_wave); slots never outnumber experts.
+    // A pull word names its pool slot and expert in 16 bits each (llmx_expert_wave); a layer's slots never outnumber its experts, and the Model starts another pool before 65535.
     if (n_expert > 0xffff) throw std::runtime_error("--expert-cache: " + std::to_string(n_expert) + " experts a layer, more than the 65535 the cache names");
     const size_t slots = std::min(n_expert, request.expert_cache / layers / expert);
     if (!slots) throw std::runtime_error("--expert-cache: " + std::to_string(request.expert_cache) + " bytes hold no expert a layer, which takes " + std::to_string(expert));
@@ -754,40 +763,220 @@ inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const Model
         if (ffn_on_host(request, plan.layers, l)) fp.layers[l].insert(fp.layers[l].end(), kept.begin(), kept.end());
 }
 
+// The held rows take at most one in kHeldShare of what each device of the split has left beyond a slot a cached layer (cached_slots), the slots the rest.
+inline constexpr size_t kHeldShare = 8;
+
+// The widths of a held pass's feed-forward calls over a step's `rows` (Placement::step_rows); the mixer runs a part at a time within the fitted widths.
+inline backend::PassWidths held_widths(const ModelPlan& plan, size_t rows) {
+    const backend::PassWidths& p = plan.widths;
+    backend::PassWidths w{};
+    w.rows = rows;
+    w.routed = p.routed;
+    w.expert_cache = true;
+    w.expert_in = p.expert_in;
+    w.expert_out = p.expert_out;
+    w.shared_ff = p.shared_ff;
+    w.product_in = p.product_in;
+    w.product_out = p.product_out;
+    w.float_out = p.float_out;
+    w.streams = p.streams;
+    w.mix_width = p.mix_width;
+    return w;
+}
+
+// What a held pass of `rows` in feed-forward steps of `step` takes on a device past the fitted `ubatch`: its arena's held rows, the step slots' and the head slots' `logits` rows past it, and its scratch growth (docs/src/model-place.md).
+// With `lends` its rows lie in expert slots while a pass has them (Placement::lends), so the arena keeps a part's.
+inline size_t held_bytes(const ModelPlan& plan, const DeviceBudget& device, size_t rows, size_t step, size_t ubatch, size_t logits, bool lends = false) {
+    const size_t part = std::min(rows, ubatch), past = rows - part;
+    step = std::min(step, rows);
+    logits = std::min(rows, std::max<size_t>(1, logits));
+    const size_t step_past = step - std::min(step, ubatch);
+    const size_t held_arena = arena_floats(plan, {lends ? part : rows, part, std::max(step, part), std::max(part, logits)}), fitted_arena = arena_floats(plan, {part, part, part, part});
+    // A device whose host-visible buffers are host memory keeps the handoff and index rows off it (held_host).
+    const size_t crossing = device.visible_on_host ? 0 : backend::size_mul(past, backend::size_add(plan.index_width, handoff_width(plan)));
+    const backend::PassWidths& p = plan.widths;
+    const size_t arena = backend::size_mul(backend::size_add(held_arena - fitted_arena, crossing), sizeof(float));
+    if (!device.priced) return backend::size_add(arena, backend::size_mul(backend::size_mul(step_past, backend::size_mul(p.routed, p.expert_out)), sizeof(float)));
+    const size_t held = device.priced(held_widths(plan, step)), fitted = device.priced(held_widths(plan, std::min(step, ubatch)));
+    return backend::size_add(arena, held > fitted ? held - fitted : 0);
+}
+
+// Whether a held pass crosses this split a ubatch at a time (Model::take_chunks): the embedding and the head sit on the first and the last device, and a Handoff orders every crossing.
+// The model asks the same of the crossings it has, a subset of these.
+inline bool crosses_in_chunks(const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, const std::vector<size_t>& used) {
+    if (used.size() < 2 || split.embed_device != (int)used.front() || split.output_device != (int)used.back()) return false;
+    for (size_t a : used)
+        for (size_t b : used)
+            if (a != b && (b >= devices[a].serves.size() || !devices[a].serves[b] || (devices[a].events && !one_sequence(request)))) return false;
+    return true;
+}
+
+// The most host memory a held pass of `rows` takes beyond the fitted `ubatch` for the devices whose host-visible buffers are host memory (DeviceBudget::visible_on_host).
+// It is each one's index rows and, where the pass does not cross a ubatch at a time (crosses_in_chunks), a sending one's handoff buffers, as Model::ensure makes them and the split's fit counts them at the fitted rows.
+inline size_t held_host(const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t rows, size_t ubatch) {
+    std::vector<size_t> used;
+    for (size_t d = 0; d < split.stages.size(); ++d)
+        if (!split.stages[d].runs.empty()) used.push_back(d);
+    const size_t past = rows - std::min(rows, ubatch), buffers = used.size() < 2 ? 0 : backend::size_mul(handoff_buffers(request.slots, true), std::max<size_t>(1, split.rounds));
+    const bool chunks = crosses_in_chunks(request, split, devices, used);
+    // The lookup rows and ids of the passes in flight are host memory on every backend: what each grows by past the fitted rows, as split_layers counts them there.
+    size_t n = 0;
+    for (const LookupMemory& lookup : split.lookups) n = backend::size_add(n, lookup_pass_bytes(lookup, rows) - lookup_pass_bytes(lookup, std::min(rows, ubatch)));
+    n = backend::size_mul(n, std::max(std::max<size_t>(1, request.slots), backend::size_mul(used.size(), std::max<size_t>(1, split.rounds))));
+    for (size_t i = 0; i < used.size(); ++i) {
+        if (!devices[used[i]].visible_on_host) continue;
+        const bool sends = !chunks && (split.rounds > 1 || i + 1 < used.size());
+        const size_t row = backend::size_add(backend::size_mul(plan.index_width, sizeof(uint32_t)), sends ? backend::size_mul(buffers, backend::size_mul(handoff_width(plan), sizeof(float))) : 0);
+        n = backend::size_add(n, backend::size_mul(past, row));
+    }
+    return n;
+}
+
+// What a held pass of `rows` adds to a stage's lookup staging on its device beyond the fitted `ubatch`: each lookup layer's buffer, which Model::ensure makes over every held row, as the device allocates it.
+inline size_t held_lookups(const LayerSplit::Stage& stage, const DeviceBudget& device, size_t rows, size_t ubatch) {
+    const auto taken = [&](size_t bytes) { return bytes && device.allocated ? device.allocated(bytes) : bytes; };
+    size_t n = 0;
+    for (size_t row : stage.lookup_rows) n = backend::size_add(n, taken(backend::size_mul(rows, row)) - taken(backend::size_mul(std::min(rows, ubatch), row)));
+    return n;
+}
+
+// The rows of a short prompt's pass beside a held one at most (Placement::join_rows).
+inline constexpr size_t kJoinRows = 512;
+
+// What the replies' scratch set takes on a stage's device at `rows` rows beyond the fitted `replies`: its arena and its lookup layers' buffers, as Model::ensure makes them.
+inline size_t join_bytes(const ModelPlan& plan, const LayerSplit::Stage& stage, const DeviceBudget& device, size_t rows, size_t replies) {
+    const size_t floats = arena_floats(plan, {1, 1, 1, 1});
+    const auto arena = [&](size_t n) {
+        const size_t b = backend::size_add(backend::size_mul(backend::size_mul(n, floats), sizeof(float)), backend::size_mul(plan.slots.size(), 64));
+        return device.allocated ? device.allocated(b) : b;
+    };
+    const size_t wide = arena(std::max(rows, replies)), fitted = arena(replies);
+    return backend::size_add(wide > fitted ? wide - fitted : 0, held_lookups(stage, device, std::max(rows, replies), replies));
+}
+
+// Whether a placement's prompt passes may hold their rows (Model::begin): not a group's stages, nor passes with a drafter, a server's verifies or images.
+inline bool passes_hold(const ModelPlan& plan, const PlacementRequest& request) {
+    return request.width == 1 && !plan.drafter && !request.draft_rows && request.encoder.widths.empty();
+}
+
+// The slots a cached layer an automatic KV budget keeps for `most` of them to stay once held rows take their share (kHeldShare) of the room beyond a slot a layer.
+// It is `most` where no pass holds rows, or those slots hold every expert of a layer.
+inline size_t slots_beside_held(const ModelPlan& plan, const PlacementRequest& request, size_t most) {
+    size_t experts = 0;
+    for (size_t l = 0; l < plan.layers.size(); ++l)
+        for (const Role& role : plan.layers[l].roles)
+            if (role.stream == Stream::window && ffn_on_host(request, plan.layers, l)) experts = std::max<size_t>(experts, role.experts);
+    if (!passes_hold(plan, request) || most >= experts) return most;
+    return most + (most + kHeldShare - 3) / (kHeldShare - 1);
+}
+
 // The slots each layer of experts on the CPU keeps on its mixer's device (Placement::expert_slots): what the split leaves the device, spread over its cached layers as it allocates them (DeviceBudget::resident).
-// No layer takes more than the SIZE's cap (expert_slots); a device whose free memory is unknown takes the cap, and one with no room for an expert a layer is refused.
-inline std::vector<size_t> cached_slots(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices) {
+// A device of `lends` has no held rows charged to it, though they count in the choice of how many rows a pass holds (docs/src/model-place.md).
+inline std::vector<size_t> cached_slots(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices,
+                                        size_t most, size_t& held, size_t& step, size_t& join, const std::vector<char>& lends, std::optional<size_t> host = std::nullopt, size_t* kept = nullptr) {
     std::vector<size_t> slots(plan.layers.size(), 0);
+    held = step = join = 0;
+    if (kept) *kept = 0;
     size_t expert = 0;
     const size_t cap = expert_slots(weights, plan, request, &expert);
     if (!cap) return slots;
+    const size_t least = least_slots(plan, request, cap);
     const auto layer_bytes = [&](const DeviceBudget& device, size_t n) {
         size_t b = 0;
         for (const Matrix& m : slot_matrices(weights, plan, request, expert, n)) b = backend::size_add(b, device.resident ? device.resident(m) : m.bytes);
         return b;
     };
-    for (size_t d = 0; d < split.stages.size(); ++d) {
-        const LayerSplit::Stage& st = split.stages[d];
+    const auto cached = [&](const LayerSplit::Stage& st) {
         size_t layers = 0;
         for (const auto& [f, c] : st.runs)
             for (int l = f; l < f + c; ++l) layers += ffn_on_host(request, plan.layers, (size_t)l) ? 1 : 0;
-        if (!layers) continue;
-        size_t n = cap;
-        if (devices[d].bytes) {
-            const size_t kept = backend::size_mul(layers, layer_bytes(devices[d], 1));
-            const size_t used = backend::size_add(backend::size_add(st.weights > kept ? st.weights - kept : 0, st.cache), st.other);
-            const size_t room = *devices[d].bytes > used ? *devices[d].bytes - used : 0;
-            n = std::min(cap, room / layers / expert);
-            while (n && backend::size_mul(layers, layer_bytes(devices[d], n)) > room) --n;
+        return layers;
+    };
+    const auto room_of = [&](size_t d, size_t layers) {
+        const LayerSplit::Stage& st = split.stages[d];
+        const size_t kept = backend::size_mul(layers, layer_bytes(devices[d], 1));
+        const size_t used = backend::size_add(backend::size_add(st.weights > kept ? st.weights - kept : 0, st.cache), st.other);
+        return *devices[d].bytes > used ? *devices[d].bytes - used : 0;
+    };
+    const size_t ubatch = (size_t)pass_ubatch(request.ubatch);
+    // What a pass of `rows` holds on device d: its arena and scratch (held_bytes) and its layers' lookup staging (held_lookups).
+    const auto held_on = [&](size_t d, size_t rows, size_t step_rows, bool lent = false) {
+        return backend::size_add(held_bytes(plan, devices[d], rows, step_rows, ubatch, request.logit_rows ? request.logit_rows : rows, lent), held_lookups(split.stages[d], devices[d], rows, ubatch));
+    };
+    const auto join_on = [&](size_t d, size_t rows) { return join_bytes(plan, split.stages[d], devices[d], rows, reply_rows(request)); };
+    const auto assign = [&](size_t rows, size_t step_rows, size_t join_rows) {
+        for (size_t d = 0; d < split.stages.size(); ++d) {
+            const LayerSplit::Stage& st = split.stages[d];
+            const size_t layers = cached(st);
+            if (!layers) continue;
+            size_t n = cap, more = 0;   // the slots of every layer, and the layers that take one more of what the division leaves
+            if (devices[d].bytes) {
+                const size_t all = room_of(d, layers), taken = rows ? backend::size_add(held_on(d, rows, step_rows, lends[d]), join_rows ? join_on(d, join_rows) : 0) : 0;
+                const size_t room = all > taken ? all - taken : 0;
+                n = std::min(cap, room / layers / expert);
+                while (n && backend::size_mul(layers, layer_bytes(devices[d], n)) > room) --n;
+                if (n && n < cap)
+                    while (more + 1 < layers && backend::size_add(backend::size_mul(layers - more - 1, layer_bytes(devices[d], n)), backend::size_mul(more + 1, layer_bytes(devices[d], n + 1))) <= room) ++more;
+            }
+            if (n < least)
+                throw std::runtime_error("--expert-cache: " + devices[d].name + " has no room beside its layers for " + (least > 1 ? std::to_string(least) + " experts" : "an expert") + " of each of its " +
+                                         std::to_string(layers) + " cached layers, which takes " + std::to_string(least * expert) + " bytes");
+            for (const auto& [f, c] : st.runs)
+                for (int l = f; l < f + c; ++l)
+                    if (ffn_on_host(request, plan.layers, (size_t)l)) slots[(size_t)l] = n + (more ? 1 : 0), more -= more ? 1 : 0;
         }
-        const size_t least = least_slots(plan, request, cap);
-        if (n < least)
-            throw std::runtime_error("--expert-cache: " + devices[d].name + " has no room beside its layers for " + (least > 1 ? std::to_string(least) + " experts" : "an expert") + " of each of its " +
-                                     std::to_string(layers) + " cached layers, which takes " + std::to_string(least * expert) + " bytes");
-        for (const auto& [f, c] : st.runs)
-            for (int l = f; l < f + c; ++l)
-                if (ffn_on_host(request, plan.layers, (size_t)l)) slots[(size_t)l] = n;
-    }
+    };
+    assign(0, 0, 0);
+    // Rows are held only where some layer's slots would hold fewer experts than it has, and only where every pass may hold (passes_hold).
+    // A server's automatic KV budget holds rows as a budget given by number does; where its slots reach the cap it keeps the held rows' share beside them (slots_beside_held).
+    bool partial = false;
+    for (size_t l = 0; l < slots.size(); ++l)
+        for (const Role& role : plan.layers[l].roles)
+            partial = partial || (slots[l] && role.stream == Stream::window && role.experts && slots[l] < role.experts);
+    if (!partial || !passes_hold(plan, request)) return slots;
+    // Every device a pass runs on holds its rows in a share of what is left once each cached layer has its fewest slots (least_slots), so the held rows never take those and leave the slots most of the room.
+    const auto fits = [&](size_t rows, size_t step_rows) {
+        if (host && held_host(plan, request, split, devices, rows, ubatch) > *host) return false;
+        for (size_t d = 0; d < split.stages.size(); ++d) {
+            if (split.stages[d].runs.empty()) continue;
+            const size_t layers = cached(split.stages[d]);
+            if (!devices[d].bytes && !layers) continue;
+            const size_t room = devices[d].bytes ? room_of(d, layers) : 0, one = backend::size_mul(layers, layer_bytes(devices[d], least));
+            if (held_on(d, rows, step_rows) > (room > one ? room - one : 0) / kHeldShare) return false;
+        }
+        return true;
+    };
+    // The most whole ubatches that fit, by halving, since what a device prices grows with the rows: first the rows a pass holds with steps of a ubatch, so a long prompt is one pass and each layer reads its experts from their store once for it.
+    // Then the rows a step takes in what the held rows leave, each step pulling what its rows miss from wherever the first left it.
+    const auto most_fit = [&](size_t top, const auto& fit) {
+        size_t lo = 0, hi = top;
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo + 1) / 2;
+            if (fit(mid * ubatch)) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo * ubatch;
+    };
+    held = most_fit(most / ubatch, [&](size_t rows) { return fits(rows, ubatch); });
+    if (held <= ubatch) held = 0;
+    if (!held) return slots;
+    // Where a device lends, an open layer keeps its pulls for its later steps, so a step of more than the ubatch would only keep memory from the slots for good.
+    step = std::count(lends.begin(), lends.end(), 1) ? ubatch : std::max(ubatch, most_fit(held / ubatch, [&](size_t rows) { return fits(held, rows); }));
+    // On a split with passes in flight, a short prompt's rows beside the held ones, halved while a device has no such share left for them (Model::pass_apart).
+    const auto joins = [&](size_t rows) {
+        for (size_t d = 0; d < split.stages.size(); ++d) {
+            if (split.stages[d].runs.empty() || !devices[d].bytes) continue;
+            const size_t layers = cached(split.stages[d]), room = room_of(d, layers), kept = backend::size_add(held_on(d, held, step), backend::size_mul(layers, layer_bytes(devices[d], least)));
+            if (join_on(d, rows) > (room > kept ? room - kept : 0) / kHeldShare) return false;
+        }
+        return true;
+    };
+    if (reply_rows(request) && std::count_if(split.stages.begin(), split.stages.end(), [](const LayerSplit::Stage& st) { return !st.runs.empty(); }) > 1)
+        for (join = std::min(ubatch, kJoinRows); join > reply_rows(request) && !joins(join);) join /= 2;
+    if (join <= reply_rows(request)) join = 0;
+    assign(held, step, join);
+    for (size_t d = 0; kept && d < split.stages.size(); ++d)
+        if (!split.stages[d].runs.empty()) *kept = std::max(*kept, held_on(d, held, step, lends[d]));
     return slots;
 }
 
@@ -874,8 +1063,39 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const ModelPlan& plan, co
     return homes;
 }
 
+// The pool of a stage's partly slotted layers whose last slots may hold a held pass's rows (room_pool), on a device that binds `limit` bytes of a slot stack.
+inline RoomPool stage_room(const ModelWeights& weights, const ModelPlan& plan, const LayerSplit::Stage& stage, const std::vector<size_t>& slots, size_t limit) {
+    std::vector<backend::PoolLayer> partial;
+    for (const auto& [f, c] : stage.runs)
+        for (size_t l = (size_t)f; l < (size_t)(f + c); ++l) {
+            backend::PoolLayer p{l, slots[l], 0, {}};
+            for (const Role& role : plan.layers[l].roles)
+                if (role.stream == Stream::window && role.tensor && role.experts) p.experts = role.experts, p.stride.push_back(weights.tensors[*role.tensor].bytes / role.experts);
+            if (p.slots && p.slots < p.experts) partial.push_back(std::move(p));
+        }
+    return room_pool(partial, backend::pool_layers(partial, limit), plan.widths.routed);
+}
+
+// Halves the rows a pass holds until every device that lends its expert slots to them still can with the slots `place` has now, since no memory was left for the rows elsewhere; without a count that fits no pass holds rows.
+inline void fit_held_rows(const ModelWeights& weights, const PlannedModel& planned, const PlacementRequest& request, const LayerSplit& split, Placement& place) {
+    if (!place.held_rows || !std::count(place.lends.begin(), place.lends.end(), 1)) return;
+    ModelPlan plan = planned.architecture;
+    cover_positions(plan, covered_positions(plan, kv_tokens(plan, planned.options)));
+    const size_t ubatch = (size_t)pass_ubatch(request.ubatch);
+    const bool alone = stages_alone(place, [&](size_t l) { return place.expert_slots[l] > 0; });
+    // Device 0 of the placement is the CPU of the experts, before the split's.
+    for (size_t s = 0; s < split.stages.size(); ++s) {
+        if (s + 1 >= place.lends.size() || !place.lends[s + 1]) continue;
+        const RoomPool pool = stage_room(weights, plan, split.stages[s], place.expert_slots, planned.backends[s + 1]->slot_stack_limit());
+        while (place.held_rows > ubatch && !lends_rows(plan, pool, place.held_rows, place.beside_rows, ubatch, place.step_rows, place.expert_tier, alone)) place.held_rows = place.held_rows / ubatch / 2 * ubatch;
+    }
+    if (place.held_rows > ubatch) return;
+    place.held_rows = place.step_rows = place.join_rows = place.held_kept = place.held_host = 0;
+    place.lends.assign(place.lends.size(), 0);
+}
+
 // slots_by_default's slots cut after a build ran devices short by `short_by` bytes, by backend (build_fitted): a short device's cached layers give up the slots of what it lacks, or half where no device names a shortfall.
-// No layer goes below a token's picks (least_slots); the homes are spread anew, and false says no slot could go.
+// No layer goes below a token's picks (least_slots); the homes are spread anew, held rows go down to what the slots left can lend (fit_held_rows), and false says no slot could go.
 inline bool cut_slots(const ModelWeights& weights, PlannedModel& planned, const PlacementRequest& request, const std::vector<size_t>& short_by) {
     Placement& place = planned.placement;
     const ModelPlan& plan = planned.architecture;
@@ -900,22 +1120,18 @@ inline bool cut_slots(const ModelWeights& weights, PlannedModel& planned, const 
     bool cut = false;
     for (size_t s = 0; s < split.stages.size(); ++s) {
         if (!layers[s]) continue;
-        const size_t n = held[s] / layers[s];
-        size_t next = n;
-        if (!named) {
-            next = std::max(least, n / 2);
-        } else if (lacks[s]) {
-            const size_t go = backend::blocks_for(lacks[s], backend::size_mul(layers[s], expert));
-            next = n > least + go ? n - go : least;
-        }
-        next = std::min(next, n);
-        cut = cut || next < n;
-        for (const auto& [f, c] : split.stages[s].runs) slots[(size_t)f] = next;
+        // The slots go one by one from the device's sum, which expert_homes spreads anew over its layers, so a device that lacks nothing keeps every slot it had.
+        const size_t go = !named ? (held[s] + 1) / 2 : lacks[s] ? backend::blocks_for(lacks[s], expert) : 0, floor = std::min(held[s], backend::size_mul(least, layers[s]));
+        const size_t next = std::max(floor, held[s] - std::min(held[s], go));
+        cut = cut || next < held[s];
+        size_t more = next % layers[s];
+        for (const auto& [f, c] : split.stages[s].runs) slots[(size_t)f] = next / layers[s] + (more ? 1 : 0), more -= more ? 1 : 0;
     }
     if (!cut) return false;
     const std::string line = host_experts_line(place);
     place.homes = expert_homes(plan, request, split, slots, place.home_picks, place.home_cover);
     place.expert_slots = std::move(slots);
+    fit_held_rows(weights, planned, request, split, place);
     const size_t at = planned.plan.find(line);
     if (at != std::string::npos) planned.plan.replace(at, line.size(), host_experts_line(place));
     return true;
@@ -936,14 +1152,55 @@ inline void plans_expert_tier(const PlacementRequest& request, Placement& place)
     }
 }
 
+// The cached layers' slots and homes of a split (cached_slots, expert_homes), with the rows its passes hold and the devices whose slots hold them.
+struct ExpertPlaces {
+    std::vector<size_t> slots;
+    std::vector<std::vector<uint32_t>> homes;
+    double share = 0;
+    std::vector<double> cover;
+    size_t held = 0, step = 0, join = 0;
+    size_t kept = 0;
+    std::vector<char> lends;
+};
+
+// With `tiered`, the host's tier behind the slots, every device lends whose pool has room for any count of held rows once the homes are spread; the slots of one that has not are placed again beside its rows.
+inline ExpertPlaces place_experts(const ModelWeights& weights, const ModelPlan& whole, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t most,
+                                  bool tiered, std::optional<size_t> host = std::nullopt) {
+    ExpertPlaces out;
+    out.lends.assign(split.stages.size(), tiered && passes_hold(whole, request));
+    // The arenas' position slots cover what the KV budget reaches, as the model makes them and the footprint counts them.
+    ModelPlan plan = whole;
+    cover_positions(plan, covered_positions(whole, most));
+    const size_t ubatch = (size_t)pass_ubatch(request.ubatch);
+    for (bool settled = false; !settled;) {
+        out.slots = cached_slots(weights, plan, request, split, devices, most, out.held, out.step, out.join, out.lends, host, &out.kept);
+        out.homes = expert_homes(plan, request, split, out.slots, out.share, out.cover);
+        settled = true;
+        Placement on = placement_for(split);
+        for (size_t l = 0; l < on.ffn_device.size(); ++l)
+            if (ffn_on_host(request, plan.layers, l)) on.ffn_device[l] = -1;
+        const bool alone = stages_alone(on, [&](size_t l) { return out.slots[l] > 0; });
+        for (size_t d = 0; d < out.lends.size(); ++d) {
+            if (!out.lends[d]) continue;
+            const RoomPool pool = stage_room(weights, plan, split.stages[d], out.slots, devices[d].slot_stack_limit);
+            if (lends_rows(plan, pool, out.held, beside_rows(request), ubatch, out.step, tiered, alone)) continue;
+            out.lends[d] = 0;
+            settled = settled && !out.held;
+        }
+    }
+    return out;
+}
+
 // The expert bytes a generated token of `picks` experts a layer reads past the slots the split leaves, by the routing profile's picks, or without them by the experts that have no slot.
-inline double missed_bytes(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t picks) {
-    std::vector<size_t> slots = cached_slots(weights, plan, request, split, devices);
+// `most` bounds the prompt rows a pass holds, as cached_slots takes it.
+inline double missed_bytes(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t picks,
+                           size_t most, bool tiered) {
+    const ExpertPlaces placed = place_experts(weights, plan, request, split, devices, most, tiered);
+    const std::vector<size_t>& slots = placed.slots;
+    const std::vector<double>& cover = placed.cover;
     size_t expert = 0;
     expert_slots(weights, plan, request, &expert);
-    double share = 0, missed = 0;
-    std::vector<double> cover;
-    expert_homes(plan, request, split, slots, share, cover);
+    double missed = 0;
     for (size_t l = 0; l < slots.size(); ++l) {
         if (!slots[l]) continue;
         size_t experts = 0;
@@ -1164,9 +1421,9 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         const size_t per_token = (kv_bytes(2 * block) - kv_bytes(block) + block - 1) / block;
         want = kv_search_bound(plan.context_length, free, per_token, block);
         if (kept_context && !per_token) *kept_context = "the model keeps no KV that grows with the pool";
-        // Beside experts in host memory the pool is sized by need: the slots take the most a layer, up to the cap, at which its least tokens still fit, and the pool grows past those only once every layer has the cap.
+        // Beside experts in host memory the pool is sized by need: the slots take the most a layer, up to the cap and the held rows' share beside it, at which its least tokens still fit, and the pool grows past those only once every layer has that.
         if (request.expert_cache && request.cpu_moe && per_token) {
-            const size_t least = least_pool(), cap = expert_slots(weights, plan, request);
+            const size_t least = least_pool(), cap = slots_beside_held(plan, request, expert_slots(weights, plan, request));
             size_t hi = cap;
             while (expert_slots_kept < hi) {
                 const size_t lo = expert_slots_kept;
@@ -1660,6 +1917,18 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A device expert cache's rings take host memory beside every split; its slots take what the split leaves each device (cached_slots).
     const size_t rings = adds_host_for_experts(backends, request) ? expert_rings(weights, plan, request, backends.size()) : 0;
     const auto split_room = [&] { return host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt; };
+    // The slots, their homes and the rows a pass holds, the held rows' host memory inside what the split leaves the host (held_host).
+    const auto cache_slots = [&](Placement& place, const LayerSplit& split, const std::vector<DeviceBudget>& devices) {
+        const std::optional<size_t> room = split_room();
+        ExpertPlaces at = place_experts(weights, plan, request, split, devices, kv_tokens(plan, options), experts_mapped, room ? std::optional<size_t>(*room > split.host ? *room - split.host : 0) : std::nullopt);
+        place.expert_slots = std::move(at.slots), place.homes = std::move(at.homes), place.home_picks = at.share, place.home_cover = std::move(at.cover);
+        place.held_rows = at.held, place.step_rows = at.step, place.join_rows = at.join, place.held_kept = at.kept, place.beside_rows = beside_rows(request);
+        // The CPU of the experts is device 0 of the placement, before the split's.
+        place.lends.assign(1, 0);
+        place.lends.insert(place.lends.end(), at.lends.begin(), at.lends.end());
+        if (experts_mapped) plans_expert_tier(request, place);
+        place.held_host = held_host(plan, request, split, devices, place.held_rows, (size_t)pass_ubatch(request.ubatch));
+    };
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
     if (!candidates.empty()) {
@@ -1765,7 +2034,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         const auto from_file = [&](size_t i) {
             if (!request.expert_cache || !adds_host_for_experts(backends, request)) return false;
             const auto missed = [&] {
-                return missed_bytes(weights, plan, request, *selected, group_budgets(budgets, request.width, sum_width(plan)), pass_widths(lookup_footprint(), 1, 1, false, 0).routed);
+                return missed_bytes(weights, plan, request, *selected, group_budgets(budgets, request.width, sum_width(plan)), pass_widths(lookup_footprint(), 1, 1, false, 0).routed,
+                                    kv_tokens(plan, options), experts_mapped);
             };
             const double beside = missed();
             std::vector<size_t> held;
@@ -1999,9 +2269,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (request.expert_cache) {
                 for (size_t d = 0; d < backends.size(); ++d)
                     if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
-                place.expert_slots = cached_slots(weights, plan, request, *split, group_budgets(budgets, request.width, sum_width(plan)));
-                place.homes = expert_homes(plan, request, *split, place.expert_slots, place.home_picks, place.home_cover);
-                if (experts_mapped) plans_expert_tier(request, place);
+                cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
             }
         }
     } else if (!experts_host) {
@@ -2027,9 +2295,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                               : split_layers(fp, one, fitted_rows(request), request.shares, split_room(), request.slots,
                                                              request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
                                                              request.rounds, one_sequence(request));
-            place.expert_slots = cached_slots(weights, plan, request, split, one);
-            place.homes = expert_homes(plan, request, split, place.expert_slots, place.home_picks, place.home_cover);
-            if (experts_mapped) plans_expert_tier(request, place);
+            cache_slots(place, split, one);
         }
         placed.placement = std::move(place);
     }
@@ -2118,7 +2384,7 @@ inline PlacedModel construct_model(const ModelWeights& weights, PlannedModel pla
     return placed;
 }
 
-// Each device that runs a role makes its scratch at the widths its fit priced, before the first pass (Backend::reserve_scratch).
+// Each device that runs a role makes its scratch at the widths its fit priced, and those of a held pass's feed-forward calls, before the first pass (Backend::reserve_scratch).
 // Returns the activation arenas the fit priced on each such device (arena_bytes), which the passes' contexts make (Model::ensure).
 inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const PlannedModel& planned, const PlacementRequest& request) {
     const Placement& pl = planned.placement;
@@ -2138,10 +2404,12 @@ inline std::vector<size_t> reserve_scratch(const ModelWeights& weights, const Pl
     for (size_t d = 0; d < planned.backends.size(); ++d) {
         const backend::BackendPtr& b = planned.backends[d];
         if (!used[d] || !b) continue;
+        // A held pass's feed-forward calls grow no buffer in flight, where the old one would wait in the graves beside it (held_bytes).
+        if (pl.held_rows) b->reserve_scratch(held_widths(planned.architecture, pl.step_rows));
         b->reserve_scratch(pass_widths(fp, rows, request.logit_rows ? request.logit_rows : rows, d >= head && d < head + width, reply_rows(request)));
         if (d >= size_t(pl.embed_device) && d < size_t(pl.embed_device) + width)
             for (const backend::PassWidths& w : request.encoder.widths) b->reserve_scratch(w);
-        arenas[d] = arena_bytes(fp, rows, reply_rows(request), [&b](size_t n) { return b->allocation_bytes(n); });
+        arenas[d] = arena_bytes(fp, rows, std::max(reply_rows(request), pl.join_rows), [&b](size_t n) { return b->allocation_bytes(n); });
     }
     return arenas;
 }
@@ -2197,38 +2465,54 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
         std::vector<std::optional<size_t>> before(backends.size());
         for (size_t d = 0; again && d < backends.size(); ++d)
             if (device(backends[d])) before[d] = backends[d]->memory_available();
-        // What each device holding KV was short by: its arenas and what it keeps free (Backend::memory_kept) beside a built model with its scratch, then how far its reading fell once the build was given up.
+        // What each device holding KV or default slots, the two a build can give up, was short by: its arenas and what it keeps free (Backend::memory_kept) beside a built model with its scratch.
         std::vector<size_t> short_by(backends.size(), 0);
+        const size_t width = std::max<size_t>(1, planned.placement.width);
+        std::vector<char> gives(backends.size(), 0);
+        for (size_t d = 0; d < backends.size(); ++d) gives[d] = again && device(backends[d]) && per_block[d];
+        for (size_t l = 0; again && planned.expert_leftover && l < planned.placement.expert_slots.size(); ++l)
+            for (size_t m = 0, d = size_t(planned.placement.mixer_device[l]); m < width && d + m < backends.size(); ++m)
+                if (planned.placement.expert_slots[l] && device(backends[d + m])) gives[d + m] = 1;
+        // Whether fewer KV tokens would free anything on a device that was short.
+        const auto kv_helps = [&] {
+            for (size_t d = 0; kv_again && d < backends.size(); ++d)
+                if (short_by[d] && per_block[d]) return true;
+            return false;
+        };
         std::exception_ptr failed;
         try {
             PlacedModel placed = construct_model(weights, planned, pass_ubatch(request.ubatch), adopt);
-            const std::vector<size_t> arenas = reserve_scratch(weights, planned, request);
-            const size_t embed = size_t(planned.placement.embed_device), width = std::max<size_t>(1, planned.placement.width);
-            for (size_t d = 0; again && d < backends.size(); ++d) {
-                if (!device(backends[d]) || !per_block[d]) continue;
-                const std::optional<size_t> free = backends[d]->memory_available();
-                size_t need = backend::size_add(backends[d]->memory_kept(free.value_or(0)), arenas[d]);
-                // The embedding's device keeps room for the encoder's weights and buffers, which the caller makes once the model is placed.
-                if (d >= embed && d < embed + width) {
-                    const backend::Backend& b = *backends[d];
-                    for (const Matrix& m : request.encoder.weights) need = backend::size_add(need, b.resident_bytes(m.type, m.nin, m.rows, m.bytes, m.product));
-                    for (size_t n : request.encoder.buffers) need = backend::size_add(need, b.allocation_bytes(n));
-                }
-                if (free && *free < need) short_by[d] = need - *free;
-            }
-            // A caller's own passes, made after the model is returned, are made here once and dropped, so what a runtime takes beside them unstated reads as a device short.
-            if (again && request.slots && (request.slots == 1 || placed.model->pipelined()) && std::all_of(short_by.begin(), short_by.end(), [](size_t n) { return n == 0; })) {
-                ExecContext passes;
-                const size_t rows = fitted_rows(request);
-                placed.model->reserve_passes(passes, request.slots, rows, request.logit_rows ? request.logit_rows : rows, reply_rows(request));
+            const size_t embed = size_t(planned.placement.embed_device);
+            // What each device lacks of what it keeps free beside `arenas`, the passes' arenas still to be made; whether none lacks any.
+            const auto covered = [&](const std::vector<size_t>& arenas) {
                 for (size_t d = 0; d < backends.size(); ++d) {
-                    if (!device(backends[d]) || !per_block[d]) continue;
+                    if (!gives[d]) continue;
                     const std::optional<size_t> free = backends[d]->memory_available();
-                    const size_t kept = backends[d]->memory_kept(free.value_or(0));
-                    if (free && *free < kept) short_by[d] = kept - *free;
+                    size_t need = backend::size_add(backends[d]->memory_kept(free.value_or(0)), arenas[d]);
+                    // The embedding's device keeps room for the encoder's weights and buffers, which the caller makes once the model is placed.
+                    if (d >= embed && d < embed + width) {
+                        const backend::Backend& b = *backends[d];
+                        for (const Matrix& m : request.encoder.weights) need = backend::size_add(need, b.resident_bytes(m.type, m.nin, m.rows, m.bytes, m.product));
+                        for (size_t n : request.encoder.buffers) need = backend::size_add(need, b.allocation_bytes(n));
+                    }
+                    if (free && *free < need) short_by[d] = need - *free;
                 }
+                return std::all_of(short_by.begin(), short_by.end(), [](size_t n) { return n == 0; });
+            };
+            bool whole = covered(reserve_scratch(weights, planned, request));
+            // The passes' own memory is read too: a generate request's prompt arena, which stays, or a server's passes, made once and dropped, since their caller makes them later.
+            if (again && whole) {
+                ExecContext passes;
+                if (!request.slots) {
+                    placed.model->reserve_prompt(fitted_rows(request));
+                } else if (request.slots == 1 || placed.model->pipelined()) {
+                    // A server's passes take a prompt slice of the rows a pass holds (Model::prefill_batch) beside its decoding and draft rows.
+                    const size_t rows = placed.model->prefill_batch() + request.decode_rows + request.draft_rows;
+                    placed.model->reserve_passes(passes, request.slots, rows, request.logit_rows ? request.logit_rows : rows, reply_rows(request));
+                }
+                whole = covered(std::vector<size_t>(backends.size(), 0));
             }
-            if (std::all_of(short_by.begin(), short_by.end(), [](size_t n) { return n == 0; }) || (!kv_again && !slots_above(short_by))) {
+            if (whole || (!slots_above(short_by) && !kv_helps())) {
                 if (!request.slots) placed.model->reserve_prompt(fitted_rows(request));
                 return placed;
             }
@@ -2253,7 +2537,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
             core::note("expert cache: a build ran a device %zu bytes short, so the %zu slots its free memory gave go to %zu", most, had, held());
             continue;
         }
-        // Without a KV budget to cut only a failed allocation comes here, since a build short by its readings that the slots cannot help is returned above.
+        // Without a KV budget to cut only a failed allocation comes here, since a build short by its readings that neither the slots nor the budget can help is returned above.
         if (!kv_again) std::rethrow_exception(failed);
         ++rebuilds;
         const size_t tokens = kv_tokens(planned.architecture, planned.options) / block;

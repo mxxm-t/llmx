@@ -196,7 +196,7 @@ size	llmx_exp80_pack	gfx906=66
 size	llmx_exp80_stream	gfx906=1963
 size	llmx_exp80_tile	gfx906=2317
 size	llmx_exp80_up	gfx906=1371
-size	llmx_expert_look	gfx906=189 gfx908=189 gfx90a=189 gfx942=172 gfx950=172 gfx1030=204 gfx1100=225 gfx1151=225 gfx1201=228
+size	llmx_expert_look	gfx906=259 gfx908=259 gfx90a=259 gfx942=225 gfx950=225 gfx1030=273 gfx1100=286 gfx1151=286 gfx1201=302
 size	llmx_f32_tile_mix	gfx906=2066 gfx908=2066 gfx90a=1997 gfx942=1888 gfx950=1888 gfx1030=1764 gfx1100=2121 gfx1151=2086 gfx1201=2260
 size	llmx_gated_delta_product_short	gfx906=1454 gfx908=1454 gfx90a=1348 gfx942=1264 gfx950=1248 gfx1030=1378 gfx1100=1532 gfx1151=1524 gfx1201=1647
 size	llmx_gated_delta_rule_short	gfx906=1208 gfx908=1208 gfx90a=1183 gfx942=1093 gfx950=1090 gfx1030=1144 gfx1100=1260 gfx1151=1257 gfx1201=1379

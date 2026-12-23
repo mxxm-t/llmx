@@ -51,6 +51,20 @@ inline ModelPlan plan_model(const ModelWeights& weights, bool drafter = false) {
     if (drafter) weights.arch->plan_drafter(tensors, plan);
     if (plan.slots.empty() || plan.slots[0] != plan.residual)
         throw std::logic_error("inference: a plan whose slot 0 is not the residual");
+    for (size_t i = 0; i < plan.mixer_slots.size(); ++i)
+        if (!plan.mixer_slots[i] || plan.mixer_slots[i] >= plan.slots.size() || (i && plan.mixer_slots[i] <= plan.mixer_slots[i - 1]))
+            throw std::logic_error("inference: a plan's mixer slots past the residual, ascending and in the arena");
+    for (size_t i = 0; i < plan.step_slots.size(); ++i)
+        if (!plan.step_slots[i] || plan.step_slots[i] >= plan.slots.size() || (i && plan.step_slots[i] <= plan.step_slots[i - 1]) ||
+            std::binary_search(plan.mixer_slots.begin(), plan.mixer_slots.end(), plan.step_slots[i]))
+            throw std::logic_error("inference: a plan's step slots past the residual, ascending, in the arena and none a mixer slot");
+    for (size_t i = 0; i < plan.ffn_slots.size(); ++i)
+        if ((i && plan.ffn_slots[i] <= plan.ffn_slots[i - 1]) || !std::binary_search(plan.step_slots.begin(), plan.step_slots.end(), plan.ffn_slots[i]))
+            throw std::logic_error("inference: a plan's feed-forward slots ascending and each a step slot");
+    for (size_t i = 0; i < plan.head_slots.size(); ++i)
+        if (!plan.head_slots[i] || plan.head_slots[i] >= plan.slots.size() || (i && plan.head_slots[i] <= plan.head_slots[i - 1]) ||
+            std::binary_search(plan.mixer_slots.begin(), plan.mixer_slots.end(), plan.head_slots[i]) || std::binary_search(plan.step_slots.begin(), plan.step_slots.end(), plan.head_slots[i]))
+            throw std::logic_error("inference: a plan's head slots past the residual, ascending, in the arena and none a mixer or step slot");
     auto resolve = [&](Role& role) {
         if (role.id >= plan.role_ids) throw std::logic_error("inference: a plan role's id past its row of weights " + role.name);
         role.tensor = tensors.find(role.name);
@@ -89,6 +103,20 @@ struct Placement {
     size_t stream_tokens() const { return std::max<size_t>(stream_from, 2); }
     // By layer, the experts such a layer keeps in slots on its mixer's device, which its steps read them through (backend::ExpertSlots); empty, or zero for a layer, keeps its experts on the host.
     std::vector<size_t> expert_slots;
+    // The prompt rows a pass holds where some layer's slots hold fewer experts than it has, each layer's mixer run over them in parts of the ubatch and its feed-forward in steps of step_rows (Pass::part_rows); 0 keeps passes of the ubatch.
+    size_t held_rows = 0;
+    // The rows of replies and drafts a server's pass carries beside them (beside_rows), which lie in lent slots with the prompt's.
+    size_t beside_rows = 0;
+    // The rows of a held pass one feed-forward step takes, a ubatch or more and at most held_rows; the plan's step slots and the feed-forward scratch are sized for them (cached_slots).
+    size_t step_rows = 0;
+    // The rows of the replies' scratch set where a pipelined split's passes hold their rows, which a short prompt sent beside a held pass takes (join_bytes); 0 keeps the replies' own.
+    size_t join_rows = 0;
+    // By device, whether it keeps no memory for a held pass's rows: they lie in the last slots of its expert pool while the pass has them (lay_rows, Model::open_room); empty keeps them in every device's arena.
+    std::vector<char> lends;
+    // What the device that keeps the most for held passes beyond a ubatch's keeps from the load on, in bytes: their rows, the steps' rows and scratch, and their lookups' staging.
+    size_t held_kept = 0;
+    // The most host memory the held rows' handoff buffers and index rows take beyond the ubatch's, where host-visible buffers are host memory (held_host); the host's tier leaves it until they are made.
+    size_t held_host = 0;
     // By layer, the experts its slots hold from the load (expert_homes, model/place.hpp), most picked first by a routing profile, and the share of the profile's picks they hold, 0 without one.
     std::vector<std::vector<uint32_t>> homes;
     double home_picks = 0;
@@ -105,6 +133,14 @@ struct Placement {
     // Whether a handoff that orders by events (Handoff::by_events) serves crossings: one sequence alone takes them, and a server or a batched bench crosses through the host (docs/MULTI-DEVICE.md, Placement and balance).
     bool event_crossings = true;
 };
+
+// Whether every stage of `p` records on its own device alone: the embedding on the first layer's device, the head on the last's, and each feed-forward part beside its mixer or cached there, which `cached(l)` says.
+template <class Cached>
+inline bool stages_alone(const Placement& p, const Cached& cached) {
+    bool alone = !p.mixer_device.empty() && p.embed_device == p.mixer_device.front() && p.output_device == p.mixer_device.back();
+    for (size_t l = 0; alone && l < p.mixer_device.size(); ++l) alone = p.ffn_device[l] == p.mixer_device[l] || cached(l);
+    return alone;
+}
 
 // Choices made once at construction, before the caches are allocated: how each cache side is stored (backend.hpp KVType, the CLI's --cache-type-k and --cache-type-v), the same on every backend or refused.
 // The runtime's default cache type is set here and nowhere else: the CLI changes a side only when its flag is given.
@@ -284,6 +320,8 @@ struct BatchEntry {
     // What a device chooses this entry's kernels by (backend::RowRun) and a streamed layer its path (Placement::stream_from): a prompt's rows the position one past its last token, generated tokens 1, zero the entry's own row count.
     // A prompt given its extent takes the same kernels and path whether it arrives in one pass or in slices, alone or beside other sequences, with or without a reused prefix.
     size_t extent = 0;
+    // The rows its prompt runs in all, in this pass and others, a reused prefix not among them, by which a host's expert tier weighs each (backend::RowRun::prompt); zero the entry's own.
+    size_t prompt = 0;
     // Keep the state after the entry's last token as its sequence's checkpoint (Model::checkpoint), at a position of whole blocks in every storage; the pass takes a checkpoint slot for it.
     bool keep = false;
     // Its rows are read only as the id of their largest logit, as a greedy draw reads them (ExecContext::argmax_id): with want_logits.
@@ -297,6 +335,23 @@ struct BatchEntry {
     size_t fed_slot = SIZE_MAX, fed_row = 0;
     // A verify entry whose ids, its last pick and the drafts after it, are those the chain draft_verify recorded for its sequence, read on the device (Model::feeds_drafts); `ids` holds placeholders.
     bool drafted = false;
+    // The entry continues a reply, a generated token or a verify of drafts, as its dispatcher knows it: its rows count as decode's and its experts are read before a prompt's (backend::RowRun::reply).
+    bool reply = false;
+};
+
+// A part of a pass, one of the two a group's stage cuts it into (Model::cut_row) or of a held pass's parts (Pass::part_rows): its rows from `base`, their entries' runs, and per member its slots, views, lookup ids and token histories.
+struct PassPart {
+    size_t base = 0, rows = 0;
+    std::vector<backend::RowRun> runs;
+    std::vector<std::vector<backend::Slice>> at;
+    // The rows in one place that the part lies in, its row 0 at row `first` of the place's `placed`, and the place's slots by member (Step::pass_at).
+    size_t first = 0, placed = 0;
+    std::vector<const backend::Slice*> whole;
+    const void* set = nullptr;   // the scratch set its slots are of (Model::place_part)
+    std::vector<std::vector<backend::KVView>> views;
+    std::vector<std::vector<backend::StateView>> states;
+    std::vector<PreparedLookup> lookup;
+    std::vector<uint32_t> previous;
 };
 
 // What a pass's stages read as they are recorded: its entries, its rows and their positions, the rows the head reads, and each storage's cache views once its stage has reserved them.
@@ -307,6 +362,12 @@ struct Pass {
     size_t rows = 0, want = 0;
     bool long_runs = false;                            // some entry takes its streamed layers on the device
     size_t cut = 0;                                    // the row every group stage cuts the pass at, which stage 0 decides (Model::cut_row), else 0
+    size_t part_rows = 0;                              // a held pass's rows a mixer part takes, below `rows`, else 0 (Model::begin)
+    std::vector<PassPart> parts;                       // a held pass's parts on the stage being recorded
+    size_t step_rows = 0;                              // a held pass's rows a feed-forward step takes where they are below `rows`, else 0 (Model::begin)
+    std::vector<PassPart> steps;                       // a held pass's feed-forward steps on the stage being recorded
+    bool decodes = false;                              // every row is a decode row, extent 1
+    uint64_t tier_pass = 0;                            // a held pass's number, and under a host's tier every prompt pass's, by which the tier follows it (MoeStep::pass), else 0
     std::vector<uint32_t> ids, pos, pick;
     std::vector<FedRun> fed;                           // the rows whose ids an earlier pass's argmax gives on the device (BatchEntry::fed_slot), in runs
     bool argmax = false;                               // its logits rows stay on the output device and their ids come to the host (BatchEntry::argmax)
@@ -323,6 +384,8 @@ struct Pass {
     size_t handoff = 0;                                // which of each device's handoff buffers its crossings use: a prompt chunk's parity, a reserved pass's slot
     size_t logits_base = 0;                            // the context's logits row its head writes first
     size_t at = 0;                                     // the device its residual left the last stage from
+    bool holds = false;                                // its rows outgrow a handoff buffer, so from its first stage to its last one's commit it may keep a device's scratch set (Model::stage_held)
+    bool stays = false;                                // the residual is still in its scratch set there, which the pass holds until its next stage takes the rows a ubatch at a time (Model::take_chunks)
     backend::Ticket sent = 0;                          // the submission that copied it out, after the last stage the head's
     size_t sent_at = 0;                                // the device `sent` is on
     std::vector<backend::Ticket> before;               // per device, its last ticket before the last stage recorded, so busy_ms times that stage alone
@@ -338,6 +401,7 @@ struct Pass {
     bool open = false;                                 // a stage partly recorded, in layer groups (record_pass_stage)
     size_t turn = SIZE_MAX;                            // a prefill chunk's place in its stage's device's order (Model::run_chunks), SIZE_MAX for none
     int layer = 0;                                     // the next layer of that stage
+    size_t step = 0;                                   // the next feed-forward step of that layer where a paced held pass left it between steps, its mixer recorded; 0 at a layer's start
     size_t cur = 0;                                    // the device its residual is on inside that stage
     std::vector<std::vector<backend::Ticket>> queued;  // per group of that stage still queued ahead on its devices, the tickets of its submissions, oldest first (pace_pass_stage)
     double group_ms = 0;                               // the device time of that stage's last group pace_pass_stage saw retire, 0 before one
@@ -351,17 +415,6 @@ struct Pass {
     };
     std::vector<Lookup> lookups;
     size_t lookup_rows = 0;                            // the rows each lookup scratch holds
-};
-
-// One of the two parts a group's stage cuts a pass into (Model::cut_row): its rows from `base`, the runs of the entries they hold at those entries' extents, and per member its slots, the entries' views, lookup ids and token histories.
-struct PassPart {
-    size_t base = 0, rows = 0;
-    std::vector<backend::RowRun> runs;
-    std::vector<std::vector<size_t>> offsets;
-    std::vector<std::vector<backend::KVView>> views;
-    std::vector<std::vector<backend::StateView>> states;
-    std::vector<PreparedLookup> lookup;
-    std::vector<uint32_t> previous;
 };
 
 // Where a context's passes run, as plain data Model fills: an activation arena per device, host-visible handoff buffers on each device a crossing leaves, the logits rows on the output device, and the tickets of the submissions.
@@ -436,7 +489,17 @@ struct ExecContext {
         };
         backend::BufferPtr arena;
         size_t rows = 0;
-        std::vector<size_t> offset;            // bytes, per slot of the plan
+        size_t steps = 0;                      // the rows the plan's step slots hold, `rows` but in a context sized for held passes (ModelPlan::step_slots)
+        size_t parts = 0;                      // the rows the plan's mixer slots hold, `rows` but in a context sized for held passes (ModelPlan::mixer_slots)
+        size_t heads = 0;                      // the rows the plan's head slots hold, `rows` but in a context sized for held passes, where they are a part's rows or the logits rows, the more of the two (ModelPlan::head_slots)
+        size_t held = 0;                       // the rows the plan's other slots hold, `rows` but where a held pass keeps its rows in lent expert slots (Model::open_room)
+        std::vector<backend::Slice> at;        // per slot of the plan, its rows in the arena
+        // The rows of the held pass that records in this set where they lie in lent expert slots, in order; empty while the arena holds them.
+        struct Piece {
+            size_t base = 0, rows = 0;
+            std::vector<backend::Slice> at;    // as the set's `at`, from the piece's first row on
+        };
+        std::vector<Piece> pieces;
         std::vector<size_t> saved_offset;      // bytes, per slot when a marked single-entry state layer writes directly into Device::saved
         std::vector<backend::RowRun> entry_runs;   // the run list a part on this device may rebuild (Step::scratch): a device's own, since stages are recorded on a thread each
         std::vector<uint32_t> indices;            // host lookup scratch sized with the arena, consumed synchronously by backend gather calls
@@ -453,6 +516,7 @@ struct ExecContext {
     std::vector<std::vector<backend::BufferPtr>> handoff;   // per device
     std::vector<std::vector<std::unique_ptr<backend::Handoff>>> links;   // per device, a Handoff for each of its handoff buffers where its backend serves a reader (Device::served)
     size_t handoff_rows = 0;
+    std::function<void()> freed;               // called on a stage's thread once it has given a kept scratch set back in the middle of its stage (Model::take_chunks), so the stage that waits for the set starts then
     std::vector<Pass> passes;
     size_t slots = 0, pass_rows = 0;           // what reserve_passes froze it for: its pass slots and the rows a pass may take; zero slots while it grows
     std::vector<backend::RowRun> part_runs;    // a streamed layer's group of entries, rebased
@@ -561,7 +625,12 @@ public:
         // device: every expert on its layer's devices; host: some layers' experts computed on the CPU; cache and homes: those read through device slots, filled at the load without a routing profile or by one.
         enum class Mode { device, host, cache, homes };
         // One device's routed layers: their experts, those of layers whole on it, and its expert slots with the memory they take.
-        struct Device { size_t index = 0, experts = 0, resident = 0, slots = 0, slots_bytes = 0; };
+        // A device's copy link over a kind of pass (ExpertSlots::RingCounts): its waves, the reader's time waiting for them and filling them, and of the filling the time on each link, the waves of both and what their copies waited for their reads.
+        struct Link { uint64_t waves = 0, idle_ns = 0, fill_ns = 0, copy_ns = 0, disk_ns = 0, mixed = 0, held_ns = 0; };
+        struct Device {
+            size_t index = 0, experts = 0, resident = 0, slots = 0, slots_bytes = 0;
+            Link prompt, decode;
+        };
         // Picks, a token times its experts a layer; those computed on the CPU; and the experts copied to a device, one copy serving a pass's every pick of it.
         struct Work { uint64_t picks = 0, on_cpu = 0, pulled = 0; };
         Mode mode = Mode::device;
@@ -572,6 +641,7 @@ public:
         std::vector<Device> devices;
         Work prompt, decode;
         uint64_t read_bytes = 0, read_ns = 0, cpu_ns = 0;   // the bytes copied to devices, the time reading those for slots, and the CPU's on host layers
+        uint64_t disk_ns = 0, disk_reads = 0, disk_peak = 0;   // the disk link of the host's tier (ExpertTier::Counts): the time any expert was read from a file, those reads and the most at once
     };
 
     // Construct from a model's weights on one backend (the CPU by default) or over several with a placement of every role, each weight put on its host backend by `adopt`, planned here or given the plan plan_model made.
@@ -890,12 +960,7 @@ public:
             if (s + 1 == stages_.size()) touch((size_t)place_.output_device);
         }
         // A prompt's chunks flow through the stages together when nothing crosses inside a stage: the embedding on the first stage's device, the head on the last's, every feed-forward block beside its mixer or cached on its device.
-        pipelined_ = stages_.size() > 1 && place_.embed_device == (int)stages_.front().device &&
-                     place_.output_device == (int)stages_.back().device;
-        for (size_t s = 0; pipelined_ && s < stages_.size(); ++s) {
-            for (int l = stages_[s].first; l < stages_[s].end; ++l)
-                pipelined_ = pipelined_ && (layer_cached((size_t)l) || place_.ffn_device[(size_t)l] == (int)stages_[s].device);
-        }
+        pipelined_ = stages_.size() > 1 && stages_alone(place_, [&](size_t l) { return layer_cached(l); });
         // A stage's thread then records on its own device alone, which the drafter's parts there wait for (Recording).
         // A stage that is not pipelined may also record on a device that runs no mixer, head or drafter table, as on the CPU holding --cpu-moe's experts.
         bool alone = draft_apart_ && stages_.size() > 1;
@@ -934,6 +999,9 @@ public:
             dev.served.assign(dev.readers.size(), 0);
             for (size_t r = 0; h && r < dev.readers.size(); ++r) dev.served[r] = h->serves(r) && (place_.event_crossings || !h->by_events());
         }
+        // A held pass crosses a ubatch at a time where every crossing is a stage boundary a Handoff orders (crosses_in_chunks, place.hpp).
+        chunked_ = pipelined_;
+        for (const auto& dev : devices_) chunked_ = chunked_ && (!dev->sends || std::find(dev->served.begin(), dev->served.end(), 0) == dev->served.end());
         // A tensor group's other members hold the layers and caches its first member does and run what it runs, each on its shards; the residual leaves the group from its first member.
         if (width_ > 1) {
             bool beside = place_.embed_device == (int)stages_.front().device && place_.output_device == (int)stages_.back().device;
@@ -1113,11 +1181,12 @@ public:
             const ExpertCache& c = caches_[l];
             const std::vector<uint32_t> homes = homes_of(l);
             if (c.row.empty() || (!c.whole && homes.empty())) continue;
-            for (size_t i = 0; i < 3; ++i) {
-                const size_t stride = c.slots.stack[i].stride;
+            const backend::ExpertShape shape = c.slots.shape();
+            for (size_t i = 0; i < shape.stacks; ++i) {
+                const size_t stride = shape.stride[i];
                 HomeStack h{c.tensor[i], c.slots.stack[i].host, devices_[(size_t)stream_device_[l]]->b.get(), c.keep[i], {}};
                 if (c.whole) h.runs.push_back({0, c.slots.n_expert * stride, 0});
-                for (size_t s = 0; s < homes.size(); ++s) h.runs.push_back({homes[s] * stride, stride, s * stride});
+                for (size_t s = 0; s < homes.size(); ++s) shape.runs(i, 0, stride, [&](size_t from, size_t held, size_t n) { h.runs.push_back({homes[s] * shape.part[i].whole + from, n, c.slots.home(s) * stride + held}); });
                 std::sort(h.runs.begin(), h.runs.end(), [](const shard::Run& a, const shard::Run& b) { return a.from < b.from; });
                 stacks.push_back(std::move(h));
             }
@@ -1129,13 +1198,12 @@ public:
             if (!c.slots.tier) continue;
             backend::Backend* host = devices_[(size_t)place_.ffn_device[l]]->b.get();
             const backend::BufferPtr frames = host->wrap_host(tier_->data(), tier_->size());
-            size_t off = 0;
-            for (size_t i = 0; i < 3; ++i) {
-                const size_t stride = c.slots.stack[i].stride;
+            const backend::ExpertShape shape = c.slots.shape();
+            for (size_t i = 0; i < shape.stacks; ++i) {
                 HomeStack k{c.tensor[i], c.slots.stack[i].host, host, frames, {}};
                 for (uint32_t e = 0; e < c.slots.n_expert; ++e)
-                    if (const uint8_t* f = tier_->holds(c.slots.tier_layer, e)) k.runs.push_back({e * stride, stride, size_t(f - tier_->data()) + off});
-                off += stride;
+                    if (const uint8_t* f = tier_->holds(c.slots.tier_layer, e))
+                        shape.runs(i, 0, shape.stride[i], [&](size_t from, size_t held, size_t n) { k.runs.push_back({e * shape.part[i].whole + from, n, size_t(f - tier_->data()) + shape.at[i] + held}); });
                 if (!k.runs.empty()) stacks.push_back(std::move(k));
             }
         }
@@ -1145,23 +1213,55 @@ public:
     // The host's tier for the partial layers whose every stack is read from its file (Placement::expert_tier): a frame the widest expert, room for every such expert up to the tier's limit, the cards starting with their homes.
     // The load fills every expert without a home where the budget holds them all, and then the cards' own in the room left, else the routing profile's most picked up to the budget (home_stacks, ExpertTier::warm_ranked).
     void make_tier() {
-        size_t frame = 0, frames = 0, others = 0;
-        const auto tiered = [&](const ExpertCache& c) { return !c.row.empty() && !c.whole && c.slots.stack[0].file && c.slots.stack[1].file && c.slots.stack[2].file; };
+        size_t frame = 0, frames = 0, others = 0, bytes = 0, layers = 0, phased = 0;
+        const auto tiered = [&](const ExpertCache& c) { return !c.row.empty() && !c.whole && c.slots.from_file(); };
         for (size_t l = 0; l < caches_.size(); ++l)
             if (tiered(caches_[l])) {
                 const ExpertCache& c = caches_[l];
-                frame = std::max(frame, c.slots.stack[0].stride + c.slots.stack[1].stride + c.slots.stack[2].stride), frames += c.slots.n_expert;
+                const backend::ExpertShape shape = c.slots.shape();
+                frame = std::max(frame, shape.end), frames += c.slots.n_expert;
+                bytes += c.slots.n_expert * shape.bytes;
                 others += c.slots.n_expert - homes_of(l).size();
+                ++layers;
+                for (size_t i = 0; i < shape.stacks; ++i)
+                    if (shape.stride[i] && !c.slots.one_phase(i)) {
+                        ++phased;
+                        break;
+                    }
             }
         if (!frames) return;
+        if (phased) core::note("expert tier: the experts of %zu of %zu layers lie at several page phases in their files, so their direct reads go through a copy", phased, layers);
         frames = std::min(frames, place_.tier_limit / backend::ExpertTier::whole_pages(frame));
-        tier_ = std::make_unique<backend::ExpertTier>(frame, frames, place_.tier_reserve, [] { return core::host_memory_available(); });
+        // Half the mappings stay for the rest of the process, whose threads and device runtime fail without one.
+        if (const size_t most = core::mappings_allowed() / (2 * backend::ExpertTier::kFrameMappings); frames > most) {
+            core::note("expert tier: at most %zu of %zu experts' frames, half of the memory mappings the system allows the process (vm.max_map_count)", most, frames);
+            frames = most;
+        }
+        // Experts the host's memory can hold stay in its file cache, from which a miss is read again; more than that would only pass through it.
+        reads_ = std::make_unique<format::ReadQueue>(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, format::reads_around(bytes, core::host_memory_available()));
+        // The held rows' host buffers, made after the tier, are left of the host's room until they exist (ensure).
+        tier_ = std::make_unique<backend::ExpertTier>(frame, frames, place_.tier_reserve, [this] {
+            const std::optional<size_t> free = core::host_memory_available();
+            const size_t pending = held_host_pending_.load();
+            return free ? std::optional<size_t>(*free - std::min(*free, pending)) : free;
+        }, *reads_);
         for (size_t l = 0; l < caches_.size(); ++l) {
             ExpertCache& c = caches_[l];
             if (!tiered(c)) continue;
-            const size_t stride[3] = {c.slots.stack[0].stride, c.slots.stack[1].stride, c.slots.stack[2].stride};
-            c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.slots, stride, homes_of(l), l < place_.expert_share.size() ? place_.expert_share[l] : std::vector<double>{});
+            c.slots.tier_layer = tier_->add_layer(c.slots.n_expert, c.slots.usable(), c.slots.shape(), homes_of(l), l < place_.expert_share.size() ? place_.expert_share[l] : std::vector<double>{}, c.pool, c.slots.dealt);
             c.slots.tier = tier_.get();
+            backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+            const backend::BufferPtr picks = b.alloc(c.slots.n_expert * sizeof(uint32_t), backend::Memory::host_coherent);
+            uint32_t* const heard = (uint32_t*)const_cast<void*>(picks->host_ptr());
+            std::fill(heard, heard + c.slots.n_expert, 0u);
+            c.keep.push_back(picks);
+            c.slots.picks = {picks.get(), 0};
+            tier_->heard_from(c.slots.tier_layer, heard);
+            b.ready_frames(c.slots);
+            const format::FileReader* file[backend::ExpertShape::kMost]{};
+            uint64_t file_at[backend::ExpertShape::kMost]{};
+            for (size_t i = 0; i < backend::ExpertShape::kMost; ++i) file[i] = c.slots.stack[i].file, file_at[i] = c.slots.stack[i].file_at;
+            tier_->source(c.slots.tier_layer, file, file_at);
         }
         tier_->warm_ranked(backend::size_mul(others, backend::ExpertTier::whole_pages(frame)) <= tier_->counts().budget);
     }
@@ -1177,9 +1277,8 @@ public:
             c.filled = c.whole;
             const size_t homes = homes_of(l).size();
             if (!homes) continue;
-            c.slots.full = homes == c.slots.slots;
-            const std::vector<uint32_t> words = home_words(l);
-            devices_[(size_t)stream_device_[l]]->b->write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
+            c.slots.full = homes == c.slots.usable();
+            write_state(l, home_words(l));
         }
     }
 
@@ -1202,6 +1301,21 @@ public:
                 e.read_ns += (*c.counts)[kind].read_ns.load(std::memory_order_relaxed);
             }
         e.cpu_ns = expert_work_.cpu_ns.load(std::memory_order_relaxed);
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const auto d = std::find_if(e.devices.begin(), e.devices.end(), [&](const Experts::Device& x) { return (int)x.index == stream_device_[l]; });
+            if (!caches_[l].counts || d == e.devices.end()) continue;
+            for (const size_t kind : {kPromptRows, kDecodeRows}) {
+                const backend::ExpertSlots::RingCounts& r = (*caches_[l].counts)[kind];
+                Experts::Link& k = kind == kDecodeRows ? d->decode : d->prompt;
+                constexpr auto relaxed = std::memory_order_relaxed;
+                k.waves += r.waves.load(relaxed), k.idle_ns += r.wait_ns.load(relaxed), k.fill_ns += r.read_ns.load(relaxed), k.copy_ns += r.copy_ns.load(relaxed);
+                k.disk_ns += r.disk_ns.load(relaxed), k.mixed += r.mixed.load(relaxed), k.held_ns += r.held_ns.load(relaxed);
+            }
+        }
+        if (tier_) {
+            const core::LinkClock& disk = reads_->link();
+            e.disk_ns = disk.busy_ns(), e.disk_reads = disk.uses(), e.disk_peak = disk.peak();
+        }
         return e;
     }
 
@@ -1210,10 +1324,13 @@ public:
         constexpr auto relaxed = std::memory_order_relaxed;
         for (size_t kind = 0; kind < 2; ++kind) expert_work_.on_device[kind].store(0, relaxed), expert_work_.on_cpu[kind].store(0, relaxed);
         for (auto* c : {&expert_work_.streamed, &expert_work_.streamed_bytes, &expert_work_.cpu_ns}) c->store(0, relaxed);
-        for (ExpertCache& c : caches_)
+        for (ExpertCache& c : caches_) {
             for (size_t kind = 0; c.counts && kind < c.counts->size(); ++kind) (*c.counts)[kind].clear();
+            c.pulls_read = {};
+        }
         for (auto* c : {&lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
         clock_.forget();
+        if (reads_) reads_->link().clear();
     }
 
     // The device expert caches' counts since the load or forget_counts on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots, which the device counts, and experts its waves pulled.
@@ -1222,42 +1339,94 @@ public:
         try {
             struct Sum {
                 uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, one_kept = 0, held = 0, look = 0, back = 0, kept = 0;
+                uint64_t in_frame = 0, no_frame = 0, late = 0, unpinned = 0, no_place = 0, landed = 0, order = 0, leavers = 0, refused = 0, early = 0;
             } all;
             size_t slots = 0, whole = 0;
+            uint64_t cut = 0;
+            uint64_t ends[4]{};  // the first one-row steps' pulls and those the tier served, then the last ones' (RingCounts::add_ends)
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 core::note("expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
-                             "%llu one-row steps, %.2f pulled a step, %.2f of them from the host, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps",
+                             "%llu one-row steps, %.2f pulled a step, %.2f of them from the host, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps, "
+                             "%llu read in place from a frame, %llu with no frame, %llu from a frame not pinned yet, %llu from a frame the device refused, %llu from a frame on a device that reads none in place, %llu copied from a frame beside the device's work, %llu stacks before their wave's last read; read in place instead: %llu whose slots products still read, %llu beside copies back, %llu refused",
                              what.c_str(), slots, (unsigned long long)s.hits, (unsigned long long)s.misses, s.hits + s.misses ? 100.0 * double(s.hits) / double(s.hits + s.misses) : 0.0,
                              (unsigned long long)s.waves, double(s.wait) * 1e-6, double(s.read) * 1e-6, double(s.bytes) / double(1 << 20), (unsigned long long)steps,
                              steps ? double(s.pulled) / double(steps) : 0.0, steps ? double(s.one_kept) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back,
-                             (unsigned long long)s.kept);
+                             (unsigned long long)s.kept, (unsigned long long)s.in_frame, (unsigned long long)s.no_frame, (unsigned long long)s.late, (unsigned long long)s.unpinned, (unsigned long long)s.no_place,
+                             (unsigned long long)s.landed, (unsigned long long)s.early, (unsigned long long)s.order, (unsigned long long)s.leavers, (unsigned long long)s.refused);
             };
             for (size_t l = 0; l < caches_.size(); ++l) {
                 if (caches_[l].row.empty()) continue;
                 if (caches_[l].whole) { ++whole; continue; }
                 const backend::ExpertSlots& c = caches_[l].slots;
                 uint32_t hits = 0;
-                devices_[(size_t)stream_device_[l]]->b->read(*c.state.buffer, c.counts_at() * sizeof(uint32_t), &hits, sizeof(hits));
+                devices_[(size_t)stream_device_[l]]->b->read(*c.state.buffer, (c.state.offset + c.counts_at()) * sizeof(uint32_t), &hits, sizeof(hits));
                 Sum s;
                 s.hits = hits;
                 for (const backend::ExpertSlots::RingCounts& r : *caches_[l].counts) {
                     s.kept += r.kept.load(), s.misses += r.pulled.load(), s.waves += r.waves.load(), s.wait += r.wait_ns.load(), s.read += r.read_ns.load(), s.bytes += r.bytes.load();
                     s.steps += r.one_steps.load(), s.pulled += r.one_pulled.load(), s.one_kept += r.one_kept.load(), s.held += r.one_read_ns.load();
                     s.look += r.look_steps.load(), s.back += r.look_back.load();
+                    cut += r.reply_cut.load();
+                    ends[0] += r.first_pulled.load(), ends[1] += r.first_kept.load();
+                    for (size_t i = 0; i < r.kEnds; ++i)
+                        if (const uint64_t at = r.at[i].load(); at && at + r.kEnds > r.one_steps.load()) ends[2] += r.last_pulled[i].load(), ends[3] += r.last_kept[i].load();
+                    s.in_frame += r.in_frame.load(), s.no_frame += r.no_frame.load(), s.late += r.late.load(), s.unpinned += r.unpinned.load(), s.no_place += r.no_place.load();
+                    s.landed += r.landed.load(), s.order += r.land_order.load(), s.leavers += r.land_back.load(), s.refused += r.land_refused.load(), s.early += r.land_early.load();
                 }
-                if (s.hits + s.misses) line(" layer " + std::to_string(l), c.slots, s, s.steps);
-                slots += c.slots;
+                if (s.hits + s.misses) line(" layer " + std::to_string(l), c.usable(), s, s.steps);
+                slots += c.usable();
                 all.hits += s.hits, all.misses += s.misses, all.waves += s.waves, all.wait += s.wait, all.read += s.read, all.bytes += s.bytes;
                 all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.one_kept += s.one_kept, all.held += s.held, all.look += s.look, all.back += s.back, all.kept += s.kept;
+                all.in_frame += s.in_frame, all.no_frame += s.no_frame, all.late += s.late, all.unpinned += s.unpinned, all.no_place += s.no_place;
+                all.landed += s.landed, all.order += s.order, all.leavers += s.leavers, all.refused += s.refused, all.early += s.early;
             }
             // For all layers a one-row step is a token: the most steps any layer took.
             if (all.hits + all.misses) line("", slots, all, all.steps);
+            if (all.steps) {
+                const double n = double(std::min<uint64_t>(all.steps, backend::ExpertSlots::RingCounts::kEnds));
+                core::note("expert cache: %.2f experts pulled a token over the first %.0f one-row steps, %.2f of them past the tier; %.2f and %.2f over the last %.0f", double(ends[0]) / n, n, double(ends[0] - ends[1]) / n, double(ends[2]) / n, double(ends[2] - ends[3]) / n, n);
+            }
             if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
+            if (cut) core::note("expert cache: %llu layer steps had rows of replies and prompts in more than %zu stretches, so the last of them counted as a prompt's", (unsigned long long)cut, backend::ExpertRing::kStretches);
             if (tier_) {
                 const backend::ExpertTier::Counts t = tier_->counts();
-                core::note("expert tier: %zu experts in %.2f GiB of host memory, a budget of %.2f GiB, %llu filled at the load, %llu pulls served from it, %llu kept as read, %llu read past it, %llu let go for another, %llu frames given back",
-                           t.used, double(t.held * t.frame) / double(size_t(1) << 30), double(t.budget) / double(size_t(1) << 30), (unsigned long long)t.warmed, (unsigned long long)t.hits, (unsigned long long)t.fills,
-                           (unsigned long long)t.passed, (unsigned long long)t.evicted, (unsigned long long)t.dropped);
+                core::note("expert tier: %zu experts (%zu also on a card) in %.2f GiB of host memory, a budget of %.2f GiB, %llu filled at the load, %llu pulls served from it, %llu met their frame still filling, %llu kept as read, %llu read past it, %llu let go for another, %llu of %llu that left a card kept, %llu needed less than every frame's, %llu of no need, %llu whose frames waves held, %llu let go by the prompt rule, %llu with no registered frame, %llu copies back lost, %llu host waits for copies back, %llu that threw, %llu frames given back, %llu frames pinned for devices to read in place, %llu refused, %llu steps of a device of another kind refused, %llu steps whose registrar did not start, %.1f ms registering them and %.1f ms giving frames back, %.2f GiB of the frames in large pages",
+                           t.used, t.seated, double(t.held * t.frame) / double(size_t(1) << 30), double(t.budget) / double(size_t(1) << 30), (unsigned long long)t.warmed, (unsigned long long)t.hits, (unsigned long long)t.met_filling, (unsigned long long)t.fills,
+                           (unsigned long long)t.passed, (unsigned long long)t.evicted, (unsigned long long)t.kept, (unsigned long long)t.left, (unsigned long long)t.outranked, (unsigned long long)t.unneeded, (unsigned long long)t.busy, (unsigned long long)t.ruled, (unsigned long long)t.unregistered,
+                           (unsigned long long)t.lost, (unsigned long long)t.back_syncs, (unsigned long long)t.stranded, (unsigned long long)t.dropped, (unsigned long long)t.pinned, (unsigned long long)t.refused, (unsigned long long)t.other_kind, (unsigned long long)t.unstarted, t.registering_ms, t.giving_back_ms, double(tier_->large_page_bytes().value_or(0)) / double(size_t(1) << 30));
+                if (const std::optional<Experts> e = experts()) {
+                    const double tokens = double(std::max<uint64_t>(1, all.steps));
+                    const format::ReadQueue::Counts read = reads_->counts();
+                    core::note("expert links: disk busy %.1f ms in %llu reads, at most %zu at once; %.1f MiB read around the file cache, %.1f MiB of it copied", double(e->disk_ns) * 1e-6, (unsigned long long)e->disk_reads, (size_t)e->disk_peak,
+                               double(read.direct) / 1048576.0, double(read.copied) / 1048576.0);
+                    for (size_t c = 0; c < format::ReadQueue::kClasses; ++c)
+                        if (read.started[c])
+                            core::note("expert links: disk %s: %llu reads, %.1f MiB, a read waiting %.2f ms for its first piece, at most %.1f ms", format::ReadQueue::kNames[c], (unsigned long long)read.started[c], double(read.bytes[c]) / 1048576.0,
+                                       double(read.waited_ns[c]) * 1e-6 / double(read.started[c]), double(read.waited_max[c]) * 1e-6);
+                    for (const Experts::Device& d : e->devices)
+                        for (const Experts::Link* k : {&d.prompt, &d.decode})
+                            if (k->waves)
+                                core::note("expert links: device %zu %s: %llu waves, %.1f ms waiting for them, %.1f ms filling them, of it %.1f ms copying and %.1f ms reading files; %llu waves of both, whose copies waited %.1f ms for their reads%s",
+                                           d.index, k == &d.decode ? "decode" : "prompt", (unsigned long long)k->waves, double(k->idle_ns) * 1e-6, double(k->fill_ns) * 1e-6, double(k->copy_ns) * 1e-6, double(k->disk_ns) * 1e-6,
+                                           (unsigned long long)k->mixed, double(k->held_ns) * 1e-6,
+                                           k == &d.decode ? (", a token " + std::to_string(double(k->fill_ns) * 1e-6 / tokens) + " ms filling, " + std::to_string(double(k->copy_ns) * 1e-6 / tokens) + " copying, " + std::to_string(double(k->disk_ns) * 1e-6 / tokens) + " reading").c_str() : "");
+                }
+                if (t.opens || t.rooms || t.failed_opens || t.short_lends || lost_returns_.load()) {
+                    std::string by;
+                    for (size_t l = 0; l < t.moved_by_layer.size(); ++l)
+                        if (t.moved_by_layer[l]) by += " " + std::to_string(l) + ":" + std::to_string(t.moved_by_layer[l]);
+                    const uint64_t calls = lend_calls_.load();
+                    core::note("expert close: %llu experts moved to a slot their layer keeps, %llu over an expert copied back first (%.2f GiB), %llu over one let go without a copy, %llu into a slot a later lend had taken", (unsigned long long)t.stayed, (unsigned long long)t.stayed_backs, double(t.stayed_bytes) / double(1ull << 30), (unsigned long long)t.stayed_dropped, (unsigned long long)t.stayed_moved);
+                    core::note("expert lend: %llu layers opened over %llu slots, %llu given back, %llu short of what they asked, %llu taken back before the device recorded them; %llu lends at %.1f us of host time each; %llu open layers of failed passes kept their slots; %llu pulls named a moved slot%s%s; %llu passes' rows in %llu slots, which took %llu experts off their cards, %llu of them needed more than a slot left there",
+                               (unsigned long long)t.opens, (unsigned long long)t.lent, (unsigned long long)t.returned, (unsigned long long)t.short_lends, (unsigned long long)t.failed_opens, (unsigned long long)calls,
+                               calls ? double(lend_ns_.load()) * 1e-3 / double(calls) : 0.0, (unsigned long long)lost_returns_.load(), (unsigned long long)t.moved_pulls, by.empty() ? "" : ", by layer", by.c_str(), (unsigned long long)t.rooms, (unsigned long long)t.room_slots, (unsigned long long)t.room_experts, (unsigned long long)t.room_hot);
+                }
+                if (t.held_reads + t.held_hits + t.held_late)
+                    core::note("expert held: %llu experts read from their files under held layers, %llu of them without a frame; %llu pulls served from kept frames; %llu waves of ended passes; layers held for %.1f ms, the disk busy for %.1f ms of it", (unsigned long long)t.held_reads, (unsigned long long)t.held_passed, (unsigned long long)t.held_hits, (unsigned long long)t.held_late,
+                               double(t.held_ns) * 1e-6, double(t.held_disk_ns) * 1e-6);
+                if (t.stream_reads)
+                    core::note("expert stream: %llu experts read ahead of held layers, %llu used by them, %llu of these joined while read; %llu unused at their layer's end, %llu let go before use, %llu cancelled or failed; %llu reads under held layers and by the stream of an expert let go before its layer",
+                               (unsigned long long)t.stream_reads, (unsigned long long)t.stream_used, (unsigned long long)t.stream_joined, (unsigned long long)t.stream_unused, (unsigned long long)t.stream_taken, (unsigned long long)t.stream_dropped, (unsigned long long)t.held_again);
             }
         } catch (...) {
         }
@@ -1302,7 +1471,8 @@ public:
         return tokens / bt * bt;
     }
     size_t n_vocab() const { return plan_.vocab; }
-    size_t prefill_batch() const { return (size_t)ubatch_; }
+    // The most rows a prompt slice takes: the ubatch, or the rows a pass holds where a cached layer's slots hold fewer experts than it has (held_rows).
+    size_t prefill_batch() const { return std::max((size_t)ubatch_, held_rows()); }
     // The host's count wherever it sits among the devices; a device backend reports 0.
     int threads_available() const {
         int n = 0;
@@ -1310,8 +1480,12 @@ public:
         return n;
     }
     // 0 keeps the default.
-    // Sets how a prompt is chunked; storage follows the passes actually run.
-    void set_ubatch(int n) { if (n > 0) ubatch_ = n; }
+    // Sets how a prompt is chunked, and settles what each device lends, since the held rows are laid out by the ubatch.
+    void set_ubatch(int n) {
+        if (n > 0) ubatch_ = n;
+        for (size_t d = 0; d < devices_.size() && d < place_.lends.size(); ++d)
+            if (place_.lends[d]) settle_room(d);
+    }
 
     int n_tokens() const { return (int)seq_.length(); }
     int context_length() const { return (int)plan_.context_length; }
@@ -1376,6 +1550,17 @@ public:
     bool stage_builds_on_first_use(size_t s) const { return devices_[stages_.at(s).device]->b->builds_on_first_use(); }
     // Whether stage s is a tensor group's, whose members wait on each other at every sum on the devices, not on the host.
     bool stage_grouped(size_t s) const { return stages_.at(s).device < devices_.size() && width_ > 1; }
+    // Whether stage s of the pass in `slot` would wait for another pass: one that keeps the scratch set on the stage's device until its own next stage has taken its rows (take_chunks).
+    // A caller that keeps passes in flight records such a stage in a later round, so its thread never waits for a stage it has yet to start.
+    bool stage_held(ExecContext& ctx, size_t slot, size_t s) const {
+        if (!chunked()) return false;
+        const Pass& p = ctx.passes.at(slot);
+        // Stage rounds close the devices into a ring, so one device stays free of kept rows for the oldest pass to move on to.
+        if (s == 0 && stages_.size() > stage_devices_ && (size_t)std::count_if(ctx.passes.begin(), ctx.passes.end(), [](const Pass& o) { return o.holds; }) + 1 >= stage_devices_) return true;
+        return set_kept(p.scratch, s, &p);
+    }
+    // Whether a new pass outside the replies' scratch set would wait at its first stage for a pass that keeps the set there (stage_held).
+    bool first_stage_kept() const { return chunked() && set_kept(0, 0, nullptr); }
     // Whether recording stage s waits on its devices: a tensor group's stage, and a device's on a pipelined split that receives the stage before it through the host, not served on the devices (Device::served).
     // A caller that keeps passes in flight may record such a stage on a thread of that stage's (prepare_pass_stage, record_pass_stage, commit_pass_stage).
     bool stage_waits(size_t s) const {
@@ -1412,6 +1597,17 @@ public:
     std::vector<backend::KernelPaths> take_kernel_paths() {
         std::vector<backend::KernelPaths> paths;
         for (auto& device : devices_) paths.push_back(device->b->take_kernel_paths());
+        // Each device's expert cache pulls since the last reading, by the path the device read them on, from the counts of the layers it streams.
+        static const char* const kPaths[6] = {"in_frame", "no_frame", "late", "unpinned", "no_place", "landed"};
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            ExpertCache& c = caches_[l];
+            if (!c.counts) continue;
+            std::array<uint64_t, 6> now{};
+            for (const backend::ExpertSlots::RingCounts& k : *c.counts) now[0] += k.in_frame.load(), now[1] += k.no_frame.load(), now[2] += k.late.load(), now[3] += k.unpinned.load(), now[4] += k.no_place.load(), now[5] += k.landed.load();
+            std::map<std::string, size_t>& pulls = paths[(size_t)stream_device_[l]].pulls;
+            for (size_t i = 0; i < 6; ++i) pulls[kPaths[i]] += size_t(now[i] >= c.pulls_read[i] ? now[i] - c.pulls_read[i] : now[i]);
+            c.pulls_read = now;
+        }
         return paths;
     }
 
@@ -1438,6 +1634,11 @@ public:
     // The host's own time recording a replies' stage s whole, without its waits for the residual, lookup rows and sums (pace_pass_stage, docs/SERVER.md, The service rule).
     double reply_host_ms(size_t s) const { return clock_.reply_ms(s); }
     bool pass_apart(ExecContext& ctx, size_t slot) const { return in_flight(ctx, slot).scratch != 0; }
+    // Whether a prompt's passes may hold their rows here (Placement::held_rows).
+    bool holds_rows() const { return held_rows() > 0; }
+    // Whether the pass in `slot` holds its rows (Pass::part_rows), and the most rows a pass apart takes, 0 without a second scratch set.
+    bool pass_held(const ExecContext& ctx, size_t slot) const { return ctx.passes.at(slot).in_flight && ctx.passes[slot].part_rows; }
+    size_t apart_rows(const ExecContext& ctx) const { return ctx.reply_rows; }
     bool pass_interleaves(ExecContext& ctx, size_t slot) const;
     size_t stage_layers(size_t s) const { return (size_t)std::max(1, stages_.at(s).end - stages_.at(s).first); }
     // That submission, its device's backend and the device's last ticket before the stage, which a caller timing the stage reads (docs/SERVER.md, The price table).
@@ -1501,21 +1702,24 @@ public:
                 ExpertCache& c = caches_[l];
                 backend::Backend& b = *devices_[dev]->b;
                 const std::vector<uint32_t> words = home_words(l);
+                const size_t own = c.slots.owner_at();
                 std::vector<uint32_t> owner(c.slots.slots);
-                b.read(*c.keep.back(), c.slots.owner_at() * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
-                const backend::ExpertRing::Source source = backend::ExpertRing::source(c.slots, 0);
+                b.read(*c.slots.state.buffer, (c.slots.state.offset + own) * sizeof(uint32_t), owner.data(), owner.size() * sizeof(uint32_t));
+                const backend::ExpertRing::Source source = backend::ExpertRing::source(c.slots, 0, {}, 0);
                 std::vector<uint8_t> bytes;
-                for (size_t s = 0; s < owner.size(); ++s) {
-                    const uint32_t home = words[c.slots.owner_at() + s];
+                for (size_t h = 0; h < c.slots.usable(); ++h) {
+                    const size_t s = c.slots.home(h);
+                    const uint32_t home = words[own + s];
                     if (!home || owner[s] == home) continue;
-                    for (int i = 0; i < 3; ++i) {
-                        const size_t stride = c.slots.stack[i].stride;
+                    for (size_t i = 0; i < source.shape.stacks; ++i) {
+                        const size_t stride = source.shape.stride[i];
                         bytes.resize(stride);
-                        backend::ExpertRing::copy_expert(source, i, home - 1, 0, bytes.data(), stride);
-                        b.write(*c.keep[(size_t)i], s * stride, bytes.data(), stride);
+                        backend::ExpertRing::copy_expert(source, i, (home & 0xffffu) - 1, 0, bytes.data(), stride);
+                        b.write(*c.keep[i], s * stride, bytes.data(), stride);
                     }
                 }
-                b.write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
+                write_state(l, words);
+                if (c.slots.tier) c.slots.tier->reseat(c.slots.tier_layer, homes_of(l));
             }});
         }
     }
@@ -1691,7 +1895,8 @@ public:
     // Returns logits over the full vocabulary, read in place and valid until the next pass.
     const float* step(int token_id) {
         const uint32_t id = (uint32_t)token_id;
-        const BatchEntry entry{&seq_, &id, 1, true};
+        BatchEntry entry{&seq_, &id, 1, true};
+        entry.reply = true;
         forward(ctx_, &entry, 1);
         return ctx_.logits(0);
     }
@@ -1707,7 +1912,7 @@ public:
     const float* step(const uint32_t* ids, size_t n, bool argmax = false) {
         BatchEntry entry{&seq_, ids, n, true};
         entry.every_logits = true;
-        entry.extent = 1;
+        entry.extent = 1, entry.reply = true;
         entry.argmax = argmax;
         forward(ctx_, &entry, 1);
         return ctx_.argmax ? nullptr : ctx_.logits(0);
@@ -1756,20 +1961,23 @@ public:
                 run.first += start;
                 add_media(s, std::move(run));
             }
+            // Where any cached layer holds fewer slots than experts, a slice holds up to the placement's held rows, so each layer's slots pull each expert once for them (Pass::part_rows).
+            const size_t cap = prefill_batch();
             // Sized to the largest chunk this prompt will use, inside the scope, so a short prompt does not allocate scratch for a full ubatch.
             // Sized before any chunk runs, so nothing in flight loses its storage.
-            ensure(ctx_, std::min((size_t)ubatch(), ids.size()), 1, handoffs(1));
-            // Slices of at most the ubatch, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at`.
-            // Where any cached layer holds fewer slots than experts, keep minimal full-ubatch slices so extra cuts do not re-pull evicted experts, still pipelining them across stages.
+            const size_t most = std::min(cap, ids.size());
+            ensure(ctx_, most, 1, handoffs(1), 0, most > (size_t)ubatch() ? (size_t)ubatch() : 0, most > (size_t)ubatch() ? step_rows() : 0);
+            // Slices of at most the cap, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at`.
+            // Where any cached layer holds fewer slots than experts, keep minimal full slices so extra cuts do not re-pull evicted experts, still pipelining them across stages.
             const size_t cut = keep_at > start ? keep_at - start : 0;
             std::vector<double> finish;
-            const auto parts = slice_cut(start, ids.size(), (size_t)ubatch(), cut, finish);
+            const auto parts = slice_cut(start, ids.size(), cap, cut, finish);
             const size_t chunks = parts.size();
             prefill_slices_ = chunks;
             auto chunk = [&](size_t c) {
                 const size_t i = parts[c].first, n = parts[c].second;
                 BatchEntry entry{&s, ids.data() + i, n, i + n == ids.size()};
-                entry.extent = start + ids.size();
+                entry.extent = start + ids.size(), entry.prompt = ids.size();
                 entry.keep = cut && i + n == cut;
                 // Under a window-reading drafter, only slices reaching the last draft_window positions before the end or the kept state carry its context rows.
                 const size_t W = plan_.draft_window, end = ids.size();
@@ -1843,7 +2051,7 @@ public:
                 const size_t B = std::min((size_t)ubatch(), ids.size() - i);
                 BatchEntry entry{&seq_, ids.data() + i, B, true};
                 entry.every_logits = true;
-                entry.extent = ids.size();
+                entry.extent = entry.prompt = ids.size();
                 forward(ctx_, &entry, 1);
                 for (size_t j = 0; j < B; ++j) each(i + j, ctx_.logits(j));
                 i += B;
@@ -1998,8 +2206,8 @@ private:
                     d.experts += n;
                     if (!host) d.resident += n;
                     if (!cached) continue;
-                    d.slots += caches_[l].slots.slots;
-                    for (const auto& stack : caches_[l].slots.stack) d.slots_bytes += stack.dst->size();
+                    d.slots += caches_[l].slots.usable();
+                    for (const auto& stack : caches_[l].slots.stack) d.slots_bytes += caches_[l].slots.usable() * stack.stride;
                 }
             }
         e.devices.erase(std::remove_if(e.devices.begin(), e.devices.end(), [](const Experts::Device& d) { return !d.experts; }), e.devices.end());
@@ -2009,9 +2217,9 @@ private:
         return e;
     }
 
-    // The kind of a pass whose pulls serve all its rows at once.
+    // The kind of a pass whose pulls serve all its rows at once: decode's where every run continues a reply (BatchEntry::reply).
     static size_t pass_kind(const Pass& p) {
-        return std::all_of(p.runs.begin(), p.runs.end(), [](const backend::RowRun& r) { return r.extent == 1; }) ? kDecodeRows : kPromptRows;
+        return std::all_of(p.runs.begin(), p.runs.end(), [](const backend::RowRun& r) { return r.reply; }) ? kDecodeRows : kPromptRows;
     }
     // Adds the picks of stage s, recorded, to expert_work_, by its rows' kinds and where each entry's ran, once a stage of a pass.
     void count_picks(const Pass& p, size_t s) {
@@ -2020,7 +2228,7 @@ private:
         uint64_t device[2] = {}, cpu[2] = {};
         size_t base = 0;
         for (size_t e = 0; e < p.runs.size(); ++e) {
-            const size_t rows = p.runs[e].end - base, kind = p.runs[e].extent == 1 ? kDecodeRows : kPromptRows;
+            const size_t rows = p.runs[e].end - base, kind = p.runs[e].reply ? kDecodeRows : kPromptRows;
             const size_t on_cpu = streams(p, e) ? st.stay : st.on_cpu;
             device[kind] += rows * (st.routed - on_cpu);
             cpu[kind] += rows * on_cpu;
@@ -2040,6 +2248,10 @@ private:
         expert_work_.cpu_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count(), std::memory_order_relaxed);
     }
 
+    // A device's expert pool of the most slots to lend (room_pool), and whether a held pass's rows lie there (settle_room).
+    struct Room : RoomPool {
+        bool lends = false;
+    };
     // One backend and what the placement put on it.
     // A pool is not movable, because sequences hold its address, so devices live behind pointers.
     struct Device {
@@ -2050,6 +2262,7 @@ private:
         bool sends = false;                      // the residual leaves it, so it keeps handoff buffers
         std::vector<size_t> readers;             // the devices its crossings go to (Model::readers)
         std::vector<char> served;                // per reader, whether its backend's Handoff orders the crossing on the devices
+        Room room;
         size_t member = 0;                       // its place in its tensor group, 0 for the first member, which a placement names
         int mixer_layers = 0;
         int kv_layers = 0;                       // its mixer layers that keep rows in the KV blocks
@@ -2067,8 +2280,11 @@ private:
         backend::BufferPtr carry_before;         // per state slot the carried record before the last pass wrote it, which a pass undone by length puts back, where one may be
         std::mutex recording;                    // held while recording on it where a drafter's stages sit apart from the head or it runs several stages (Model::Recording)
         size_t rounds = 0;                       // the stages that record on it
-        // Where it runs several stages, the pass whose stage holds each scratch set (Pass::scratch) from its first group to its last, under `recording`, and the wake of a stage waiting for its turn.
+        // Where it runs several stages, the pass whose stage holds each scratch set (Pass::scratch) from its first group to its last, and the wake of a stage waiting for its turn.
+        // Under `turns` and never `recording`, which a step holds while it waits for its experts, so a round or another stage reading them does not wait for the step.
+        std::mutex turns;
         std::array<const void*, 2> holder{};
+        std::array<bool, 2> kept{};              // per scratch set, its holder keeps it past its stage until the next stage has taken its rows (Model::keep_turn)
         std::condition_variable turn;
         // A prefill's order on it, oldest chunk first (Model::run_chunks): the turns given out, those taken and given back, and the pass holding the current one.
         size_t queued = 0, turned = 0;
@@ -2120,6 +2336,9 @@ private:
     std::vector<uint32_t> token_tails_, marked_tokens_; // host IDs indexed by the existing state slot and mark buffer IDs
     std::vector<Stage> stages_;
     bool pipelined_ = false;                     // a prompt's chunks flow through the stages together (prefill)
+    bool chunked_ = false;                       // the split's crossings are stage boundaries a Handoff orders
+    // Whether a pass of more rows than a handoff buffer holds crosses a stage boundary a buffer at a time (take_chunks): on such a split, where passes hold rows.
+    bool chunked() const { return chunked_ && held_rows() > 0; }
     bool partial_cache_ = false;                 // some cached layer holds fewer device slots than experts
     mutable std::mutex periods_m_;               // guards periods_ between the scheduler's slicing, prefill and ServiceRecord's thread
     SlicePeriods periods_;                       // the pipelined prefill's measured slice times, which Model::prefill and server::Scheduler share
@@ -2148,17 +2367,80 @@ private:
         std::vector<backend::BufferPtr> keep;
         size_t tensor[3]{};                                         // the tensor of each slot stack
         backend::ExpertSlots slots{};
+        size_t pool = 0;                                            // its pool's number among the model's, which the tier keys a slot's owner by
         std::shared_ptr<std::array<backend::ExpertSlots::RingCounts, 2>> counts;   // the ring reader's counts by kind of pass, made with the slots
+        std::array<uint64_t, 6> pulls_read{};                       // the counts' in_frame, no_frame, late, unpinned, no_place and landed at the last kernel record (take_kernel_paths)
         bool whole = false;                                         // a slot for every expert, each in the slot of its number: no state, no ring
         bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
     };
     std::vector<ExpertCache> caches_;
+    std::unique_ptr<format::ReadQueue> reads_;    // the one queue of the reads of the model's files beside its passes, made with the tier and outliving it
+    std::atomic<size_t> held_host_pending_{0};    // Placement::held_host until a context holds the held rows (ensure), which the tier's readers see
+    std::atomic<uint64_t> tier_passes_{0};        // the passes numbered so far (Pass::tier_pass)
     std::unique_ptr<backend::ExpertTier> tier_;   // the host's tier of experts read from their files, which the rings' readers fill (make_tier)
+    std::atomic<uint64_t> lend_calls_{0}, lend_ns_{0};  // the lend_layer calls that moved slots, and their host time
+    std::atomic<uint64_t> lost_returns_{0};  // the times a device refused slots a failed pass had lent (take_back)
+    // Held pass `pass` opens cached layer `l` before its first step, or leaves it after its last, on `b`, the queue its steps run on (docs/src/backends-expert_tier.md, Open layers).
+    // With `keep`, the pass's own close, the last pass there leaves the layer's most needed experts in the slots it keeps; a failed pass's return moves none, since its pulls may not have landed.
+    void lend_layer(backend::Backend& b, size_t l, uint64_t pass, bool open, bool keep = false) {
+        const ExpertCache& c = caches_[l];
+        if (!tier_ || c.whole || c.row.empty() || !c.slots.tier) return;
+        const size_t want = c.slots.n_expert - std::min(c.slots.n_expert, c.slots.usable());
+        move_slots(b, l, pass, open, false, [&] { return tier_->lend_to(pass, c.slots.tier_layer, want, plan_.widths.routed); }, keep);
+    }
+    // Held pass `pass` takes the last `n` slots of cached layer `l`'s pool for its rows, or gives them back, on the queue `b`; whether they moved.
+    // A slot leaves its layer behind every wave recorded before, so rows written after this lie over no expert a step still reads.
+    bool lend_room(backend::Backend& b, size_t l, uint64_t pass, bool open, size_t n = 0) {
+        const ExpertCache& c = caches_[l];
+        return move_slots(b, l, pass, open, true, [&] { return tier_->lend_room(pass, c.slots.tier_layer, n, plan_.widths.routed); });
+    }
+    // Moves slots of cached layer `l`'s pool as the tier chooses them, by `lend` or as pass `pass` gives the layer's or, with `room`, the pool's room back; whether any moved.
+    // One expert_lend behind their last consumers on that queue writes them, and every touched layer's view follows on the host.
+    template <class Lend>
+    bool move_slots(backend::Backend& b, size_t l, uint64_t pass, bool open, bool room, const Lend& lend, bool keep = false) {
+        const ExpertCache& c = caches_[l];
+        const auto t0 = std::chrono::steady_clock::now();
+        const uint64_t serial = tier_->serial(c.slots.tier_layer);
+        std::vector<backend::ExpertTier::Lend> moved = open ? lend() : tier_->give_back(pass, c.slots.tier_layer, room);
+        if (moved.empty()) return false;
+        backend::ExpertLend d;
+        struct Touched {
+            size_t layer, view;
+        };
+        std::vector<Touched> touched;
+        // From the tier's move on, anything that throws before the device records it takes the move back and puts each touched view back as it was, keeping the tier's lists the device's.
+        try {
+            const auto touch = [&](size_t o) { touched.push_back({o, caches_[o].slots.view}); };
+            if (!room) touch(l);
+            for (const backend::ExpertTier::Lend& m : moved) {
+                d.slots.push_back(m.slot);
+                for (size_t o = 0; o < caches_.size(); ++o)
+                    if (caches_[o].slots.tier == c.slots.tier && caches_[o].pool == c.pool && caches_[o].slots.tier_layer == m.layer && !caches_[o].whole &&
+                        std::none_of(touched.begin(), touched.end(), [o](const Touched& t) { return t.layer == o; })) touch(o);
+            }
+            for (const Touched& o : touched) {
+                backend::ExpertSlots& t = caches_[o.layer].slots;
+                std::vector<uint32_t> list = tier_->list(t.tier_layer);
+                t.view = list.size();
+                d.lists.push_back({t.tag, std::move(list)});
+            }
+            if (keep) d.need = tier_->needs(c.slots.tier_layer), d.serial = serial;
+            b.expert_lend(c.slots, d);
+        } catch (...) {
+            if (open) tier_->undo_lend(pass, c.slots.tier_layer, room);
+            else tier_->restore(pass, c.slots.tier_layer, std::move(moved), room);
+            for (const Touched& o : touched) caches_[o.layer].slots.view = o.view;
+            throw;
+        }
+        lend_calls_.fetch_add(1, std::memory_order_relaxed);
+        lend_ns_.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+        return true;
+    }
     // The experts layer `l`'s partial cache holds from the load, by slot; empty where it names none.
     std::vector<uint32_t> homes_of(size_t l) const {
         const ExpertCache& c = caches_[l];
         if (c.row.empty() || c.whole || l >= place_.homes.size()) return {};
-        std::vector<uint32_t> homes(place_.homes[l].begin(), place_.homes[l].begin() + (ptrdiff_t)std::min<size_t>(place_.homes[l].size(), c.slots.slots));
+        std::vector<uint32_t> homes(place_.homes[l].begin(), place_.homes[l].begin() + (ptrdiff_t)std::min<size_t>(place_.homes[l].size(), c.slots.usable()));
         std::vector<char> named(c.slots.n_expert, 0);
         for (const uint32_t e : homes) {
             if (e >= c.slots.n_expert || named[e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
@@ -2166,16 +2448,30 @@ private:
         }
         return homes;
     }
-    // Layer `l`'s state words as fill_homes writes them: each home named in its slot, the clock, ages, counts and flags 0.
+    // Layer `l`'s state words as fill_homes writes them, from its state to its pool's end: each home named in its slot, the clock, ages, counts and flags 0.
     std::vector<uint32_t> home_words(size_t l) const {
         const backend::ExpertSlots& c = caches_[l].slots;
         const std::vector<uint32_t> homes = homes_of(l);
-        std::vector<uint32_t> words(c.words(), 0);
+        std::vector<uint32_t> words = c.fresh();
         for (size_t s = 0; s < homes.size(); ++s) {
-            words[1 + homes[s]] = (uint32_t)s + 1;
-            words[c.owner_at() + s] = homes[s] + 1;
+            words[1 + homes[s]] = uint32_t(c.home(s)) + 1;
+            words[c.owner_at() + c.home(s)] = c.tag << 16 | (homes[s] + 1);
         }
         return words;
+    }
+    // Writes of layer `l`'s state `words` (home_words), with nothing in flight, its own and its own slots' owners and ages, which leaves its pool's other layers as they are.
+    void write_state(size_t l, const std::vector<uint32_t>& words) {
+        const backend::ExpertSlots& c = caches_[l].slots;
+        backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+        const size_t at = c.state.offset;
+        b.write(*c.state.buffer, at * sizeof(uint32_t), words.data(), c.picks_at() * sizeof(uint32_t));
+        // The owners and the ages lie one after the other, the layer's own among its pool's, so they are read, changed and written as one range.
+        const size_t from = c.owner_at();
+        std::vector<uint32_t> pool(2 * c.slots);
+        b.read(*c.state.buffer, (at + from) * sizeof(uint32_t), pool.data(), pool.size() * sizeof(uint32_t));
+        for (size_t h = 0; h < c.usable(); ++h)
+            for (const size_t w : {c.home(h), c.slots + c.home(h)}) pool[w] = words[from + w];
+        b.write(*c.state.buffer, (at + from) * sizeof(uint32_t), pool.data(), pool.size() * sizeof(uint32_t));
     }
     Experts experts_;   // the placement's part of experts(), fixed at the load
     // Rows of extent 1 are generated tokens' (BatchEntry::extent) and every other a prompt's; a pass with any of a prompt's is a prompt's.
@@ -2255,37 +2551,52 @@ private:
     }
     // While stages sit apart from the head or a device runs several stages, the recording locks of `n` devices from `first`, in device order: the threads that record on a device take turns there.
     // Taken after context_m_ where both are, around a span that records and submits, and held across no wait for another thread.
-    bool locks_recording() const { return draft_apart_ || stages_.size() > stage_devices_; }
+    bool locks_recording() const { return draft_apart_ || chunked() || stages_.size() > stage_devices_; }
     // Scratch set `set` of the `n` devices from `d` taken for `who` (a pass whose stage records in groups) until give_turn, so another stage of those devices does not record into it meanwhile.
     // A prefill chunk's stage with a `turn` also waits for its turn on device d, so a device running several stages takes its oldest chunk first (Model::run_chunks).
     void take_turn(const void* who, size_t set, size_t d, size_t n, size_t turn = SIZE_MAX) const {
         for (size_t m = d; m < d + n; ++m) {
             Device& dev = *devices_[m];
-            if (dev.rounds < 2) continue;
+            if (dev.rounds < 2 && !chunked()) continue;
             const bool ordered = m == d && turn != SIZE_MAX;
-            std::unique_lock<std::mutex> lk(dev.recording);
+            std::unique_lock<std::mutex> lk(dev.turns);
             dev.turn.wait(lk, [&] { return (!dev.holder[set] || dev.holder[set] == who) && (!ordered || dev.turned == turn); });
             dev.holder[set] = who;
             if (ordered) dev.turn_holder = who;
         }
     }
-    void give_turn(const void* who) const noexcept {
-        for (const auto& dev : devices_) {
-            if (dev->rounds < 2) continue;
+    // Every turn `who` holds given back, or the one on device `only`.
+    void give_turn(const void* who, size_t only = SIZE_MAX) const noexcept {
+        for (size_t d = 0; d < devices_.size(); ++d) {
+            const auto& dev = devices_[d];
+            if ((dev->rounds < 2 && !chunked()) || (only != SIZE_MAX && only != d)) continue;
             {
-                std::lock_guard<std::mutex> lk(dev->recording);
-                for (const void*& h : dev->holder)
-                    if (h == who) h = nullptr;
+                std::lock_guard<std::mutex> lk(dev->turns);
+                for (size_t set = 0; set < dev->holder.size(); ++set)
+                    if (dev->holder[set] == who) dev->holder[set] = nullptr, dev->kept[set] = false;
                 if (dev->turn_holder == who) dev->turn_holder = nullptr, ++dev->turned;
             }
             dev->turn.notify_all();
         }
     }
+    // `who` keeps scratch set `set` of device d past its stage, until its next stage has taken the rows (take_chunks).
+    void keep_turn(const void* who, size_t set, size_t d) const {
+        Device& dev = *devices_[d];
+        std::lock_guard<std::mutex> lk(dev.turns);
+        if (dev.holder[set] != who) throw std::logic_error("inference: a pass keeps a scratch set it does not hold");
+        dev.kept[set] = true;
+    }
+    // Whether another pass than `who` keeps scratch set `set` of stage s's device past its stage there (keep_turn).
+    bool set_kept(size_t set, size_t s, const void* who) const {
+        Device& dev = *devices_[stages_.at(s).device];
+        std::lock_guard<std::mutex> lk(dev.turns);
+        return dev.kept[set] && dev.holder[set] != who;
+    }
     // Pass p's place in device d's order for its next stage there, oldest chunk first.
     void queue_turn(Pass& p, size_t d) const {
         Device& dev = *devices_[d];
         if (dev.rounds < 2) return;
-        std::lock_guard<std::mutex> lk(dev.recording);
+        std::lock_guard<std::mutex> lk(dev.turns);
         p.turn = dev.queued++;
     }
     class Recording {
@@ -2503,15 +2814,17 @@ private:
             }
         }
         // The device expert caches (Placement::expert_slots): each streamed layer's window roles as slot stacks on its mixer's device, whose ring copies misses from the host stacks.
+        // The partial layers of a device with one expert count and stride each share a pool: one slot buffer a stack and one state buffer, the layers' states in layer order, then the pool's owner and age words (ExpertSlots).
         caches_.assign(n_layer, {});
         partial_cache_ = false;
+        std::vector<std::vector<size_t>> pools;   // the partial layers of each pool, in layer order (backend::pool_layers)
+        std::vector<std::vector<backend::PoolLayer>> partial(devices_.size());
+        std::vector<std::array<size_t, 3>> stack_role(n_layer);   // by layer, the role of each slot stack
         for (size_t l = 0; l < n_layer && l < place_.expert_slots.size(); ++l) {
             if (stream_device_[l] < 0 || !place_.expert_slots[l]) continue;
-            backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
             ExpertCache& c = caches_[l];
             const size_t slots = place_.expert_slots[l];
             c.row = stream_[l];
-            c.slots.slots = slots;
             size_t k = 0, n_expert = 0;
             for (const Role& role : plan_.layers[l].roles) {
                 if (role.stream != Stream::window) continue;
@@ -2522,38 +2835,98 @@ private:
                 const size_t stride = host.data->size() / n_expert;
                 if (host.data->size() % n_expert || !host.data->host_ptr())
                     throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the host does not hold whole experts of");
-                backend::BufferPtr dst = b.alloc(backend::size_mul(slots, stride));
-                c.row[role.id].data = dst;
                 c.tensor[k] = *role.tensor;
-                c.slots.stack[k] = {dst.get(), (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset()};
+                stack_role[l][k] = role.id;
+                c.slots.stack[k] = {nullptr, (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset()};
                 ++k;
-                c.keep.push_back(dst);
             }
             if (k != 3) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not three expert stacks");
             c.slots.n_expert = n_expert;
             // A layer with a slot for every expert has each in the slot of its number (fill_homes), so its steps run as a layer on the device.
             c.whole = slots >= n_expert;
-            if (c.whole) continue;
+            c.slots.slots = c.slots.view = slots;
+            if (c.whole) {
+                backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+                for (size_t i = 0; i < 3; ++i) {
+                    backend::BufferPtr dst = b.alloc(backend::size_mul(slots, c.slots.stack[i].stride));
+                    c.slots.stack[i].dst = dst.get();
+                    c.keep.push_back(dst);
+                }
+                continue;
+            }
             partial_cache_ = true;
+            partial[(size_t)stream_device_[l]].push_back({l, slots, n_expert, {c.slots.stack[0].stride, c.slots.stack[1].stride, c.slots.stack[2].stride}});
             c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
             c.slots.counts = c.counts->data();
             const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
             c.slots.cover = l < place_.home_cover.size() && homes ? place_.home_cover[l] : double(slots) / double(n_expert);
-            // Every slot starts empty; fill_homes gives the layer its homes once the host holds their bytes.
-            const std::vector<uint32_t> words(c.slots.words(), 0);
-            backend::BufferPtr state = b.alloc(words.size() * sizeof(uint32_t));
-            b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
-            c.slots.state = {state.get(), 0};
-            c.slots.state_owner = state;
-            c.keep.push_back(state);
         }
+        for (size_t d = 0; d < devices_.size(); ++d) {
+            const std::vector<std::vector<size_t>> own = backend::pool_layers(partial[d], devices_[d]->b->slot_stack_limit());
+            static_cast<RoomPool&>(devices_[d]->room) = room_pool(partial[d], own, plan_.widths.routed);
+            for (const std::vector<size_t>& pool : own) {
+                pools.emplace_back();
+                for (const size_t j : pool) pools.back().push_back(partial[d][j].layer);
+            }
+        }
+        for (const std::vector<size_t>& pool : pools) {
+            backend::Backend& b = *devices_[(size_t)stream_device_[pool[0]]]->b;
+            size_t slots = 0;
+            std::vector<size_t> counts;
+            for (const size_t l : pool) counts.push_back(caches_[l].slots.view), slots += counts.back();
+            std::vector<std::vector<uint32_t>> dealt = backend::deal_slots(counts, plan_.widths.routed);
+            for (size_t j = 0; j < pool.size(); ++j) caches_[pool[j]].slots.dealt = std::move(dealt[j]), caches_[pool[j]].pool = size_t(&pool - pools.data());
+            const size_t n_expert = caches_[pool[0]].slots.n_expert, layer = backend::ExpertSlots::layer_words(n_expert);
+            backend::BufferPtr dst[3];
+            for (size_t i = 0; i < 3; ++i) dst[i] = b.alloc(backend::size_mul(slots, caches_[pool[0]].slots.stack[i].stride));
+            // Every slot starts empty, each layer's own listed; fill_homes gives the layers their homes once the host holds their bytes.
+            backend::ExpertSlots first;
+            first.slots = slots, first.n_expert = n_expert, first.pool_at = pool.size() * layer;
+            std::vector<uint32_t> words(first.words(), 0);
+            backend::BufferPtr state = b.alloc(words.size() * sizeof(uint32_t));
+            for (size_t j = 0; j < pool.size(); ++j) {
+                ExpertCache& c = caches_[pool[j]];
+                c.slots.slots = slots;
+                c.slots.tag = uint32_t(j);
+                c.slots.pool_at = (pool.size() - j) * layer;
+                c.slots.state = {state.get(), j * layer};
+                c.slots.state_owner = state;
+                const std::vector<uint32_t> fresh = c.slots.fresh();
+                std::copy(fresh.begin(), fresh.begin() + (std::ptrdiff_t)layer, words.begin() + (std::ptrdiff_t)(j * layer));
+                for (size_t i = 0; i < 3; ++i) {
+                    c.slots.stack[i].dst = dst[i].get();
+                    c.keep.push_back(dst[i]);
+                }
+                c.keep.push_back(state);
+            }
+            b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
+        }
+        for (size_t l = 0; l < n_layer; ++l)
+            for (size_t i = 0; i < 3 && !caches_[l].row.empty(); ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
+        held_host_pending_ = place_.held_host;
         if (place_.expert_tier) make_tier();
         for (const auto& [device, n] : repacked)
             if (n.second) core::note("device %zu: %zu of %zu marked matrices repacked in place", device, n.second, n.first);
     }
 
+    // Device d lends its expert pool's last slots to held passes, as its placement counted by the same condition (lends_rows); a placement whose slots the model cannot lend is refused, since no memory was left for the rows.
+    void settle_room(size_t d) {
+        Room& r = devices_[d]->room;
+        r.lends = held_rows() && lends_rows(plan_, r, held_rows(), place_.beside_rows, (size_t)ubatch_, step_rows(), r.slots && caches_[r.layer].slots.tier, stages_alone(place_, [&](size_t l) { return layer_cached(l); }));
+        if (!r.lends) throw std::logic_error("inference: the placement keeps the rows of long prompts in expert slots of device " + std::to_string(d) + ", which the model cannot lend at a ubatch of " + std::to_string(ubatch_));
+    }
+    // Where `rows` rows of a held pass lie in the last slots of device d's expert pool; no slots where the device lends none or they do not fit.
+    RowLayout row_layout(size_t d, size_t rows) const {
+        const Room& r = devices_[d]->room;
+        return r.lends ? lay_rows(plan_, rows, (size_t)ubatch_, r.stride, r.slots, r.lendable) : RowLayout{};
+    }
+
     // Physical prompt microbatch size, used to bound matrix width and scratch storage.
     int ubatch() const { return ubatch_; }
+    // The prompt rows a pass holds (Placement::held_rows) where some cached layer's slots hold fewer experts than it has, else 0.
+    size_t held_rows() const { return partial_cache_ && width_ == 1 ? place_.held_rows : 0; }
+    // The rows a held pass's feed-forward step takes: the placement's, or the ubatch where it names none.
+    size_t step_rows() const { return std::max(place_.step_rows, (size_t)ubatch_); }
 
     [[noreturn]] static void refuse_op(size_t l, const OpUse& u) {
         throw std::runtime_error("inference: layer " + std::to_string(l) + "'s " + (u.part == Part::mixer ? "mixer" : "feed-forward part") +
@@ -2595,7 +2968,7 @@ private:
     void begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, size_t n_entries, size_t logits_base = 0, bool continues = false);
     void at_stage(const Pass& p, size_t s) const;
     void run_stage(ExecContext& ctx, Pass& p, size_t s);
-    void prepare_stage(Pass& p, size_t s);
+    void prepare_stage(ExecContext& ctx, Pass& p, size_t s);
     void record_stage(ExecContext& ctx, Pass& p, size_t s, size_t layers = 0);
     std::vector<std::chrono::steady_clock::time_point> run_chunks(ExecContext& ctx, size_t chunks, const std::function<BatchEntry(size_t)>& chunk,
                                                                   std::vector<std::vector<double>>& stage_ms);
@@ -2621,7 +2994,7 @@ private:
     // The most rows the smaller part of a routed model's cut may hold where the pass is recorded whole, since each part reads every expert it hits again (docs/TENSOR-SPLIT.md, section 4.3).
     static constexpr size_t kRoutedWholeRows = 384;
     size_t cut_row(ExecContext& ctx, const Pass& p) const;
-    void cut_parts(ExecContext& ctx, const Pass& p, size_t g, size_t cut, PassPart* parts) const;
+    void cut_parts(ExecContext& ctx, const Pass& p, size_t g, const std::vector<size_t>& bases, std::vector<PassPart>& parts) const;
     Step narrow(Step s, PassPart& q, size_t m, int l) const;
     void cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, int end);
     template <class Weights>
@@ -2633,17 +3006,22 @@ private:
     void stage_commit(Pass& p, size_t s);
     void prepare_tokens(Pass& p, size_t s) const;
     void advance_tokens(uint32_t* dst, const uint32_t* previous, size_t history, const uint32_t* ids, size_t n) const noexcept;
+    void place_part(PassPart& q, size_t m, const ExecContext::Scratch& sc, size_t rows) const;
+    void open_room(ExecContext& ctx, const Pass& p, size_t d);
+    void close_room(ExecContext& ctx, const Pass& p, size_t d);
     void draft_context(ExecContext& ctx, Pass& p, size_t s);
     void finish(ExecContext& ctx, const Pass& p);
+    void end_lends(Pass& p) noexcept;
+    void take_back(size_t d) noexcept;
     void roll_back(Pass& p, const size_t* ends = nullptr) noexcept;
-    backend::BufferPtr alloc_arena(backend::Backend& b, const std::vector<size_t>& counts, std::vector<size_t>& offsets) const;
-    void ensure(ExecContext& ctx, size_t rows, size_t want, size_t buffers, size_t reply_rows = 0);
+    void ensure(ExecContext& ctx, size_t rows, size_t want, size_t buffers, size_t reply_rows = 0, size_t parts = 0, size_t steps = 0);
     bool argmax_buffers(ExecContext& ctx, size_t end);
     bool argmax_devices() const;
     const Pass& retired_pass(ExecContext& ctx, size_t slot, size_t i);
-    void send(ExecContext& ctx, size_t set, size_t from, size_t handoff, size_t base, size_t rows, int before, const std::vector<ModelPlan::Carried>* slots = nullptr);
+    void send(ExecContext& ctx, size_t set, size_t from, size_t handoff, size_t base, size_t rows, int before, const std::vector<ModelPlan::Carried>* slots = nullptr, size_t at = SIZE_MAX);
+    void take_chunks(ExecContext& ctx, Pass& p, size_t s);
     std::pair<double, double> receive(ExecContext& ctx, size_t set, size_t from, size_t handoff, backend::Ticket sent, size_t to, size_t base, size_t rows, int before,
-                                      const std::vector<ModelPlan::Carried>* slots = nullptr);
+                                      const std::vector<ModelPlan::Carried>* slots = nullptr, size_t at = SIZE_MAX);
     // The slots a crossing carries: `slots` where given, else the residual and the pass's carried slots (ModelPlan::carried).
     size_t crossed(const std::vector<ModelPlan::Carried>* slots) const { return slots ? slots->size() : plan_.carried.size() + 1; }
     ModelPlan::Carried crossed(const std::vector<ModelPlan::Carried>* slots, size_t i) const {
@@ -2724,15 +3102,22 @@ private:
     }
 
     static backend::Slice slot(const ExecContext& ctx, size_t device, size_t i) {
-        const ExecContext::Scratch& sc = ctx.scratch[device];
-        return {sc.arena.get(), sc.offset[i] / sizeof(float)};
+        return ctx.scratch[device].at[i];
     }
     // A pass's scratch on a device, the set it chose (Pass::scratch), through which every part, crossing, save and lookup of the pass reads and writes.
     static ExecContext::Scratch& scratch(ExecContext& ctx, size_t set, size_t device) { return (set ? ctx.replies : ctx.scratch)[device]; }
     static ExecContext::Scratch& scratch(ExecContext& ctx, const Pass& p, size_t device) { return scratch(ctx, p.scratch, device); }
     static backend::Slice slot(const ExecContext& ctx, size_t set, size_t device, size_t i) {
-        const ExecContext::Scratch& sc = (set ? ctx.replies : ctx.scratch)[device];
-        return {sc.arena.get(), sc.offset[i] / sizeof(float)};
+        return (set ? ctx.replies : ctx.scratch)[device].at[i];
+    }
+    // Calls fn(at, row, off, n) for each run of a set's rows [base, base + rows) in one place: its slots, the run's first row there, that row's distance from `base` and the run's rows.
+    template <class F>
+    static void row_runs(const ExecContext::Scratch& sc, size_t base, size_t rows, const F& fn) {
+        if (sc.pieces.empty()) return fn(sc.at.data(), base, size_t(0), rows);
+        for (const ExecContext::Scratch::Piece& q : sc.pieces) {
+            const size_t from = std::max(base, q.base), to = std::min(base + rows, q.base + q.rows);
+            if (from < to) fn(q.at.data(), from - q.base, from - base, to - from);
+        }
     }
     static backend::Slice slot(const ExecContext& ctx, const Pass& p, size_t device, size_t i) { return slot(ctx, p.scratch, device, i); }
 

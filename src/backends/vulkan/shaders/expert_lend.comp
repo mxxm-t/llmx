@@ -1,0 +1,24 @@
+#version 450
+// A lend over a pool's words from its first layer's state (backend.hpp ExpertLend::words, kernels/f32.gpu llmx_expert_lend): each slot goes empty, its owner's map entry cleared where it names the slot, and each list takes its layer's place.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform P { uint n_expert; uint layer_words; uint owner; uint lend; } p;
+layout(set = 0, binding = 0) buffer S { uint pool[]; };
+void main() {
+    const uint t = gl_LocalInvocationID.x, n = pool[p.lend];
+    for (uint i = t; i < n; i += 256u) {
+        const uint u = pool[p.lend + 1u + i], o = pool[p.owner + u];
+        if (o != 0u) {
+            const uint m = (o >> 16) * p.layer_words + (o & 0xffffu);
+            if (pool[m] == u + 1u) pool[m] = 0u;
+        }
+        pool[p.owner + u] = 0u;
+    }
+    uint at = p.lend + 1u + n;
+    const uint lists = pool[at];
+    ++at;
+    for (uint l = 0u; l < lists; ++l) {
+        const uint tag = pool[at], len = pool[at + 1u];
+        for (uint i = t; i < len; i += 256u) pool[tag * p.layer_words + 1u + p.n_expert + i] = pool[at + 2u + i];
+        at += 2u + len;
+    }
+}

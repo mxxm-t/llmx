@@ -137,6 +137,38 @@ def _fixture(variant, golden, margin_floor, directory, require):
               % (variant, len(golden["mtp_logits"]), mtp, LOGIT_BOUND, "the block's shortcut" if golden["config"]["mtp_shortcut"] else "the ffn-normed residual"))
 
 
+def _overrun_lengths(golden, directory):
+    """A prompt of 250 tokens at the one ubatch where scores 300 wide would end inside the rows' lengths of a 256-token pool, past which a score of exactly 0 reads as a row with no keys and no error stops the pass: every logit must be a 4096-token pool's."""
+    name, cases = "nemochonk overrun lengths", 0
+    for heads in (1, 8):
+        config = dict(golden["config"], indexer_topk=300, indexer_heads=heads)
+        path = os.path.join(directory, "tiny-nemochonk-overrun-%d.gguf" % heads)
+        fixture_nemochonk.write_nemochonk(path, config, fixture_nemochonk.make_state(config, golden["seed"]), golden["seed"])
+        for step in range(13, 25, 2):
+            ids = [(7 * i * i + step * i) % 250 + 17 for i in range(250)]
+            flags = ["--ubatch", "292"]
+            short = common.sequence_rows(name, path, directory, ids, 8, flags, F32)
+            large = common.sequence_rows(name, path, directory, ids, 8, flags + ["--kv-tokens", "4096"], F32)
+            differ = sum(a != b for a, b in zip(short, large))
+            assert not differ, "%s: %d indexer heads, step %d: %d of %d rows depend on the pool's size" % (name, heads, step, differ, len(ids))
+            cases += 1
+    print("%s: %d prompts of 250 tokens in a 256-token pool give a 4096-token pool's logits" % (name, cases))
+
+
+def _short_pool(golden, directory):
+    """The nano fixture with an indexer that keeps more keys than a short run's KV pool holds: the golden's logits over the rows that see its 5 keys or fewer, and a 4096-token pool's bits over the whole sequence."""
+    name, config = "nemochonk short pool", dict(golden["config"], indexer_topk=300)
+    path = os.path.join(directory, "tiny-nemochonk-short-pool.gguf")
+    fixture_nemochonk.write_nemochonk(path, config, fixture_nemochonk.make_state(config, golden["seed"]), golden["seed"])
+    vocab, sequence, few = config["vocab_size"], golden["sequence"], golden["config"]["indexer_topk"]
+    for flags in ([], ["--ubatch", "2"], ["--ubatch", "16"], ["--per-token"]):
+        label = " ".join(flags) or "whole"
+        common.held_to_golden(name, label, common.sequence_rows(name, path, directory, sequence[:few], vocab, flags, F32), golden, "the reference's")
+        short = common.sequence_rows(name, path, directory, sequence, vocab, flags, F32)
+        assert short == common.sequence_rows(name, path, directory, sequence, vocab, flags + ["--kv-tokens", "4096"], F32), "%s: %s: the logits depend on the pool's size" % (name, label)
+    print("nemochonk short pool: with 300 keys kept and a pool sized by the prompt, %d rows within the reference's bound and %d rows with a 4096-token pool's bits, each at 4 ways to cut the pass" % (few, len(sequence)))
+
+
 def run(require=False):
     if (common.tensor_width() > 2 and common.tensor_width_skip("nemochonk")) or common.f32_cache_skip("nemochonk"):
         return common.SKIPPED
@@ -155,4 +187,6 @@ def run(require=False):
                 return common.SKIPPED
         for variant in sorted(fixture_nemochonk.VARIANTS):
             _fixture(variant, document["fixtures"][variant], document["margin_floor"], directory, require)
+        _overrun_lengths(document["fixtures"]["nano"], directory)
+        _short_pool(document["fixtures"]["nano"], directory)
     return True

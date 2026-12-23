@@ -245,6 +245,13 @@ void plans_fixtures() {
         const infer::TensorIndex index(views);
         const infer::ModelPlan p = arch.plan(index);
         require(p.layers.size() == 6 && p.vocab == 272 && p.residual == 3 * 48 && p.state.steps == 3, name + ": the plan's layers, vocabulary, residual or steps are not the file's");
+        // A pass picks top_k of at least as many scores a row, so the scores' slot keeps that many where the pool covers fewer positions.
+        for (const size_t positions : {1, 4, 5, 6, 64}) {
+            infer::ModelPlan covered = p;
+            infer::cover_positions(covered, positions);
+            const size_t width = covered.slots[infer::nemochonk::index_scores];
+            require(width == std::max(positions, size_t(c.top_k)), name + ": " + std::to_string(width) + " index scores a row where the tables cover " + std::to_string(positions) + " positions");
+        }
         std::set<std::string> seen;
         for (const infer::Role& role : p.pass) {
             require(infer::role_fits(role, views[index.at(role.name)].shape, quant::GGML_TYPE_F32), name + ": pass role does not fit " + role.name);

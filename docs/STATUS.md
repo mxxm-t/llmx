@@ -223,6 +223,39 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the hosted run of the head that lands, and its builds and tests where the branch is rebased.
 - **Gotchas:** the tables have internal linkage, so ROCm and CUDA each hold a copy, as each instantiation of the class did.
 
+
+### The bench command and what the model commands share, out of main.cpp (2026-12-23, branch refactor/cli-bench, issue 1359)
+
+- **Goal:** `src/cli/main.cpp` keeps the flags, the help and the dispatch; the bench and the steps every model command shares have files of their own.
+- **Done:** a move with no line changed but `inline`: `src/cli/model_command.hpp` ([page](src/cli-model_command.md)) and `src/cli/bench.hpp` ([page](src/cli-bench.md)).
+  `tests/arch_boundary.py` now reads the CLI's headers too, and the flag check of `tests/dead_code.py` looks for a field's uses in all of `src/cli/`.
+  On 762faa9d8 CTest and the CPU suite pass (57 of 58 components; `baseline` is skipped, as its fixture models were not on the build machine), and 26 commands (generate, tokenize, info, logits, the synthetic and the model bench, usage errors) print what the base prints but for the version, timings and rates left out (job 20261223-161402-STRUCT33-12476).
+- **Measured (2026-12-23):** the compiler gives 95 functions of the binary other code, `CpuBackend::dot_f32_x4x3` and `CpuBackend::query_mix` among them, and the speed does not change.
+  Over 762faa9d8 it gives 107 other code, `CpuBackend::dot_f32_x4x2` new among them, whose hot loop keeps its 13 instructions for 8 multiply-adds.
+  On one thread with a small F32 model the user instructions there are equal for a prompt of 2 tokens and for a reply of 200, and 0.7% fewer for a prompt of 3 (1433.98 to 1424.00 million).
+  Qwen3-0.6B on 4 threads of the test machine's CPU, a text of 251 prompt tokens, 9 rounds with the order rotated, other work on the machine throughout (load 24 to 29), equal text in every run; median tok/s of b70e355d0, the change over it, and a layout control:
+
+  | weights | reply tokens | prompt, base | prompt, change | prompt, control | reply, base | reply, change | reply, control |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | Q8_0 | 64 | 121.74 | 122.33 | 121.66 | 36.88 | 37.67 | 36.90 |
+  | F32 | 32 | 130.05 | 130.20 | 130.22 | 13.22 | 13.22 | 13.32 |
+
+  Over 762faa9d8 the F32 model was timed again with 48 reply tokens, in two runs, equal text throughout; the second orders the arms so that each follows every other equally often and times a copy of the base as a fourth arm.
+  Median tok/s, and the median of the rounds' own ratios to the base with its 95% interval:
+
+  | run | arm | prompt | ratio | reply | ratio |
+  |---|---|---:|---|---:|---|
+  | 21 rounds, load 14 to 21 | base | 131.90 | | 13.95 | |
+  | | change | 132.52 | +0.33% (-0.07 to +0.47) | 13.88 | -0.36% (-0.86 to 0.00) |
+  | | layout control | 132.72 | +0.14% (-0.21 to +0.77) | 13.93 | +0.21% (-0.28 to +0.72) |
+  | 36 rounds, load 14 to 31 | base | 127.45 | | 13.46 | |
+  | | copy of the base | 128.88 | +0.43% (-0.85 to +2.46) | 13.55 | +0.52% (-0.14 to +2.37) |
+  | | change | 129.67 | +0.58% (-0.74 to +2.67) | 13.51 | +1.04% (-0.43 to +2.85) |
+  | | layout control | 124.83 | -0.22% (-1.63 to +1.43) | 13.42 | +0.57% (-0.09 to +2.15) |
+
+  The first run's slightly slower reply does not repeat, and the change stays within what the copy of the base and the control show.
+- **Left:** the hosted run of the head that lands, and its builds and CTest where the branch is rebased.
+- **Gotchas:** the bench's defaults (`BenchNumbers`) stay in `main.cpp`, where the parser and the help read them.
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.

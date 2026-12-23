@@ -731,10 +731,14 @@ def check_verbose_frame():
     lines = ["kv: allocated 8 bytes, peak 8 bytes, used 8 bytes, recurrent state 4 bytes f32", "lookup storage: layer 0=host", "lookup reads: kept 9, restarted 0, late 0",
              "group sums: tagged 36, fenced 0, no gate", "group sums: tagged 36, fenced 0", "ahead: 0 passes recorded ahead, 0 abandoned", "ids: 22,17", "drafts kept: 1/2", "own drafts kept: 1/1",
              "verifies fed on the device: 1"]
-    with open(os.path.join(common.ROOT, "src", "cli", "main.cpp"), encoding="utf-8") as f:
-        source = f.read()
+    folder = os.path.join(common.ROOT, "src", "cli")
+    source = ""
+    for file in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, file), encoding="utf-8") as f:
+            source += f.read() + "\n"
     printed = set()
     for name in ("void show_lookup_storage(", "void show_reply("):
+        assert source.count(name) == 1, ("the functions that print the lines after a reply are each defined once in src/cli", name, source.count(name))
         body = source[source.index(name):]
         printed |= set(re.findall(r'"(?:%s)?([a-z][a-z ]*):', body[:body.index("\n}\n")]))
     assert printed == {line.split(":")[0] for line in lines}, sorted(printed)

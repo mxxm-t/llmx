@@ -761,6 +761,7 @@ def kernel_dependency_problems(texts):
 # CLI flags: each flag src/cli/main.cpp parses stores into something src/ reads.
 
 MAIN = "src/cli/main.cpp"
+CLI = "src/cli/"
 
 
 def usage_span(code):
@@ -792,14 +793,15 @@ def in_if_condition(line, at):
 def flag_findings(texts):
     """`flag`: a flag whose parse stores nothing, or stores into a field or local that nothing uses.
     The help printing the default is no use, nor is a refusal's condition, nor a copy into a field of the same name, which passes the value on.
-    A field of a struct main.cpp declares is looked for in main.cpp, and in all of src/ once a copy passes it on; any other field in all of src/."""
+    A field of a struct src/cli/ declares is looked for in src/cli/, and in all of src/ once a copy passes it on; any other field in all of src/."""
     lines = code_of(texts[MAIN], keep_strings=True).split("\n")
     main_code = code_of(texts[MAIN])
     a, b = usage_span(main_code)
     main_code = main_code[:a] + re.sub(r"[^\n]", " ", main_code[a:b]) + main_code[b:]
     main_lines = main_code.split("\n")
-    local_structs = set(re.findall(r"\bstruct\s+(\w+)\s*(?::[^{;]*)?\{", main_code))
-    src = [code_of(t) for p, t in sorted(texts.items()) if p.startswith("src/") and p.endswith(CPP_SUFFIXES) and p != MAIN]
+    headers = [code_of(t) for p, t in sorted(texts.items()) if p.startswith(CLI) and p.endswith(CPP_SUFFIXES) and p != MAIN]
+    local_structs = {s for c in [main_code] + headers for s in re.findall(r"\bstruct\s+(\w+)\s*(?::[^{;]*)?\{", c)}
+    src = [code_of(t) for p, t in sorted(texts.items()) if p.startswith("src/") and p.endswith(CPP_SUFFIXES) and not p.startswith(CLI)]
     found, sites = {}, 0
     for n, line in enumerate(lines, 1):
         for m in re.finditer(r'\b(\w+)\s*==\s*"(-{1,2}[A-Za-z][\w-]*)"', line):
@@ -835,7 +837,7 @@ def flag_findings(texts):
                      if d.group(1) not in ("return", "else", "case", "throw", "delete", "new", "do", "goto", "sizeof")]
             local = not field or bool(kinds) and kinds[-1] in local_structs
             reads, copied = 0, False
-            for c in [own] + ([] if local else src):
+            for c in [own] + headers + ([] if local else src):
                 for u in re.finditer(r"\b" + re.escape(name) + r"\b", c):
                     if STORE.match(c, u.end()):
                         continue

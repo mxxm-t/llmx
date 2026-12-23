@@ -14,7 +14,7 @@ import re
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
 REGISTRY = "src/model/arch/registry.hpp"
-LAYERS = ("src/model/*.hpp", "src/inference/*.hpp", "src/server/*.hpp", "src/cli/*.cpp")
+LAYERS = ("src/model/*.hpp", "src/inference/*.hpp", "src/server/*.hpp", "src/cli/*.cpp", "src/cli/*.hpp")
 # Sidecar drafter graphs, which name their own files' tensors for the modules that include them; each must declare struct Drafter and be included only under src/model/arch/.
 DRAFTER_GRAPHS = ("dflash.hpp",)
 # Parts that the drafter graphs of several modules share, each the one owner of its sidecar format's tensor names.

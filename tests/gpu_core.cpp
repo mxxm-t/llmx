@@ -2027,9 +2027,15 @@ int main(int argc, char** argv) {
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
         if (!ok) ++failures;
     };
-    // `host-ring` runs the plain host cache's checks alone (CTest gpu-core-host-ring); with no argument the rest run.
+    // `host-ring` runs the plain host cache's checks alone (CTest gpu-core-host-ring) and `copies` those of the copies beside the streams (gpu-core-copies); with no argument the rest run.
     if (argc > 1 && std::string(argv[1]) == "host-ring") {
         host_ring_checks(require);
+        return failures ? 1 : 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "copies") {
+        land_checks(require);
+        behind_checks(require);
+        copy_back_checks(require);
         return failures ? 1 : 0;
     }
     expert_ring_checks(require);
@@ -4263,9 +4269,6 @@ int main(int argc, char** argv) {
         for (uint32_t l = 0; l < 3; ++l)
             for (uint32_t e = 0; e < ne; ++e) require(l == 2 ? tier.seated(l, e) == 0u : !tier.seated(l, e), "a fault did not empty the record of a live state's slots, or emptied a gone state's");
     }
-    land_checks(require);
-    behind_checks(require);
-    copy_back_checks(require);
     // Packets in flight: behind a stream that reaches nothing the host issues at most half the runtime's ring and then waits on its oldest mark, with thousands of kernels queued, and issues the rest once the stream moves.
     {
         const size_t steps = 640, adds = 32, half = FakeApi::kStreamPackets / 2;

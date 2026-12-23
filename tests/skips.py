@@ -46,11 +46,11 @@ CANARIES = ("SKIP", "skipped", "not checked", "not compared", "[skip]", "unavail
 # The file every suite gate that runs the baseline component checks, which LLMX_BASELINE_GGUF names.
 BASELINE = "Qwen3-0.6B-Q8_0.gguf"
 # CTest's gates, with the regular expression of the tests a gate runs where that is not all of them.
-CTEST_GATES = {"ctest-cpu": None, "ctest-rocm": None, "ctest-vulkan": None, "ctest-cuda": "^(cuda-sass|gpu-core|gpu-port|cuda-driver)$"}
+CTEST_GATES = {"ctest-cpu": None, "ctest-rocm": None, "ctest-vulkan": None, "ctest-cuda": "^(cuda-sass|gpu-core|gpu-core-copies|gpu-port|cuda-driver)$"}
 
 # Tests a gate's build must register, so a build without the gate's backend does not pass on the tests it has.
 CTEST_REQUIRED = {"ctest-cpu": [], "ctest-rocm": ["backend-rocm", "rocm-runtime", "rocm-isa"], "ctest-vulkan": ["backend-vulkan", "vulkan-buffer", "vulkan-sum"],
-                  "ctest-cuda": ["cuda-sass", "gpu-core", "gpu-port", "cuda-driver"]}
+                  "ctest-cuda": ["cuda-sass", "gpu-core", "gpu-core-copies", "gpu-port", "cuda-driver"]}
 
 # What a suite component prints where it leaves a check out; unittest's own totals only count what the runner prints by name.
 SUITE_SKIP = re.compile(r"\bSKIP\b|\bskipped\b|\bnot (?:checked|compared)\b|\bhistory missing\b|\[skip\]")

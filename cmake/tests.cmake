@@ -812,6 +812,9 @@ target_include_directories(llmx-gpu-core-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 list(APPEND LLMX_TARGETS llmx-gpu-core-test)
 add_test(NAME gpu-core COMMAND llmx-gpu-core-test)
 set_tests_properties(gpu-core PROPERTIES TIMEOUT 60)
+# Its checks wait out the limits on copies that never end, about 25 s whatever the machine, so they run beside the rest.
+add_test(NAME gpu-core-copies COMMAND llmx-gpu-core-test copies)
+set_tests_properties(gpu-core-copies PROPERTIES TIMEOUT 60)
 add_test(NAME gpu-core-host-ring COMMAND llmx-gpu-core-test host-ring)
 set_tests_properties(gpu-core-host-ring PROPERTIES TIMEOUT 120)
 

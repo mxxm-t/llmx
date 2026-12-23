@@ -553,14 +553,11 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     }
     // Under text-position images, the rows holding the image id, found once for every layer of the pass.
     p.image_marks.clear();
-    p.image_runs.clear();
     if (plan_.text_position_images)
         for (size_t i = 0; i < rows; ++i) {
             if (p.ids[i] != *plan_.text_position_images) continue;
             if (p.image_marks.empty()) p.image_marks.assign(rows, 0);
             p.image_marks[i] = 1;
-            if (!p.image_runs.empty() && p.image_runs.back().first + p.image_runs.back().second == i) ++p.image_runs.back().second;
-            else p.image_runs.push_back({i, 1});
         }
     p.long_runs = false;
     for (size_t e = 0; e < n_entries; ++e) p.long_runs = p.long_runs || streams(p, e);
@@ -1703,6 +1700,7 @@ inline Step Model::narrow(Step s, PassPart& q, size_t m, int l) const {
     if (s.states) s.states = q.states[m].data();
     if (s.views || s.states) s.n_views = q.runs.size();
     if (s.pos) s.pos += q.base;
+    if (s.image_marks) s.image_marks += q.base;
     s.indices += q.base * plan_.index_width;
     s.indices_size -= q.base * plan_.index_width;
     if (s.lookup) {
@@ -2506,8 +2504,6 @@ inline Step Model::mixer_part(ExecContext& ctx, const Pass& p, size_t dev, int l
         const ExecContext::Scratch& sc = scratch(ctx, p, dev);
         s.lookup = &sc.lookups[size_t(l)].view;
     }
-    s.image_runs = p.image_runs.data();
-    s.n_image_runs = p.image_runs.size();
     if (layer.token_history) {
         s.tokens = p.ids.data();
         s.previous_tokens = p.previous_tokens.data();

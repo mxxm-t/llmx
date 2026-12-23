@@ -385,7 +385,6 @@ struct Pass {
     std::vector<uint32_t> skips;                       // of an argmax pass, the id each wanting row's argmax passes over (BatchEntry::skip)
     bool image_rows = false;                           // some row is an image's, so each row holds the plan's three position streams (ModelPlan::image_streams)
     std::vector<uint32_t> image_marks;                 // under ModelPlan::text_position_images, per row 1 where it holds the image id, empty where no row does (Step::image_marks)
-    std::vector<std::pair<size_t, size_t>> image_runs; // the runs of those rows, (first, count)
     std::vector<std::pair<std::pair<size_t, size_t>, std::vector<uint32_t>>> group_pos;   // where a history holds an image, per group size and first held position of a pooled layer, the positions of the groups each entry completes
     std::vector<uint32_t> previous_tokens;             // the token-history layer's preceding IDs, a fixed-width row per entry
     std::vector<std::vector<backend::KVView>> views;   // per storage, per entry

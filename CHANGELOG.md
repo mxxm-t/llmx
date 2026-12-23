@@ -201,6 +201,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 - Mistral 5 Nano with less than 2048 tokens of KV cache no longer ends with an error or, rarely, gives wrong text. Larger caches were never affected.
+- A DeepSeek-V4.1 file with vision no longer gives wrong text or a top-k error where a long prompt holds the image token as plain text.
 - A reply whose experts are all in host memory no longer pays for a forecast of disk reads ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - On ROCm and CUDA only a server with a host cache takes 256 MiB of host memory a GPU for it ([backends-gpu](docs/src/backends-gpu.md)).
 - On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).

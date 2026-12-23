@@ -497,13 +497,11 @@ private:
         blocks::ngram_gate(s, {s.w[engram_key], s.w[engram_value], keys, streams}, s.slot(engram_rows), heads * table.nin, E, H, cfg_.rms_eps,
                            s.slot(engram_gated), {s.slot(engram_keys), s.slot(engram_value_row), s.slot(engram_streams)}, backend::ZeroSign::kept);
         // Image rows take no Engram value (model.py:1253-1266 at e5decd76), so the add runs over the text rows between them.
-        size_t from = 0;
-        for (size_t i = 0; i < s.n_image_runs; ++i) {
-            const auto [first, count] = s.image_runs[i];
-            if (first > from) s.b.add(at(s.x, from * R), at(s.slot(engram_gated), from * R), (first - from) * R);
-            from = first + count;
+        const auto image = [&](size_t r) { return s.image_marks && s.image_marks[r]; };
+        for (size_t from = 0, end; from < s.rows; from = end) {
+            for (end = from + 1; end < s.rows && image(end) == image(from);) ++end;
+            if (!image(from)) s.b.add(at(s.x, from * R), at(s.slot(engram_gated), from * R), (end - from) * R);
         }
-        if (s.rows > from) s.b.add(at(s.x, from * R), at(s.slot(engram_gated), from * R), (s.rows - from) * R);
     }
 
     // A layer's routing rule: exp_probs_b's bias, on a -vl file the first row of the layer's [bias; bias_vl] table, and where the pass holds image rows each row's own, gathered by the pass's marks from that table (model.py:811-822 at e5decd76).

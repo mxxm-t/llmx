@@ -583,10 +583,8 @@ struct Step {
     // A step of a second run of the pass (ModelPlan::repeats): the record of its picks at a routed layer (MoeStep::again), and at a lookup layer whose rows are still being read, that the layer goes without them.
     backend::Buffer* again = nullptr;
     bool no_lookup = false;
-    // Under ModelPlan::text_position_images, where the pass holds an image's rows: per row 1 for an image's and 0 for text, and over the whole pass the runs of image rows as (first, count).
+    // Under ModelPlan::text_position_images, where the pass holds the image id: per row 1 where it does and 0 for text.
     const uint32_t* image_marks = nullptr;
-    const std::pair<size_t, size_t>* image_runs = nullptr;
-    size_t n_image_runs = 0;
     // How `pos` holds a row's positions: one, or three where a pass holds an image's rows (ModelPlan::image_streams).
     backend::RopeStreams streams{};
     // Where a history holds an image, the positions the groups of a pooled layer's rows complete turn at, which may be an image's rows below the pass; else none.

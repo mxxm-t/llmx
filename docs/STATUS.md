@@ -153,6 +153,14 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** `twin_code8` keeps the same operations written out, since the shared call changes the code of two mHC kernels on gfx90a, gfx942 and gfx950.
   Q4_K's decodes over a repacked record (`K4T8Lane`, `K4T8Raw`), whose scales and mins come from one word, and the gfx12 matrix tile keep their own text.
 
+### The image id as text in a pass computed in parts (2026-12-23, issue 2329, branch fix/image-id-in-parts)
+
+- **Goal:** a DeepSeek-V4.1 file with vision gives the same bits however a pass is cut, also where its text holds the image token's id without an image.
+- **Done:** a part's Engram read the runs of image ids over the whole pass and added rows past its own, garbage into later rows, silent or a NaN at the indexer's top-k; `Model::narrow` left the marks at the pass's first row. A step now carries its own rows' marks alone and the runs are gone. `arch-deepseek4` holds a held pass (`held_steps`) and a pass a tensor group cuts (`cut_passes`) to the whole pass's bits.
+- **Left:** the gates of the landing.
+- **Gotchas:** passes with real images are neither held nor cut, so only the id as text reaches it.
+  Inkling2's plan names an image id too, but no layer of it reads the marks.
+
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).

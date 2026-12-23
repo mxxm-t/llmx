@@ -814,7 +814,7 @@ README = "README.md"
 MODELS = "docs/MODELS.md"
 DTYPES = "docs/DTYPES.md"
 HUB_OVERVIEW = "docker/hub-overview.md"
-GPU_CORE = ("src/backends/gpu/backend_core.hpp", "TypeKernels kTypes[] =")
+GPU_CORE = ("src/backends/gpu/kernel_table.hpp", "TypeKernels kTypes[] =")
 # The table each backend's supports_type reads: CPU the decoder registry, Vulkan its weight formats, ROCm and CUDA the shared GPU core's types.
 TYPE_TABLES = {"cpu": ("src/quant/quant.hpp", "Registry() : types_"), "vulkan": ("src/backends/vulkan/vulkan_kernels.hpp", "WeightKernels weight_formats[] ="),
                "rocm": GPU_CORE, "cuda": GPU_CORE}

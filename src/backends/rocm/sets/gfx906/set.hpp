@@ -27,7 +27,7 @@ struct Gfx906Set {
         // The kernel's offsets: a weight's in 32 bits, its rows' stride in 24 (v_mul_u32_u24) and the output's in 32.
         const bool wide = span > 0xffffffffull || stride >= (1u << 24) || rows * widest * 4 > 0xffffffffull;
         // A shape the set's tile does not win is the generic tile's by choice, not a fallback (kPromptTileRows).
-        const typename B::Ruled tile_rule = b.ask(gpu_plan::Op::prompt_tile, B::kPromptTileRows, B::tile_call(B::kQ4KT, proj, nproj, rows, nblk * 32, true, lt8));
+        const typename B::Ruled tile_rule = b.ask(gpu_plan::Op::prompt_tile, kPromptTileRows, B::tile_call(kQ4KT, proj, nproj, rows, nblk * 32, true, lt8));
         if (tile_rule.pick != gpu_plan::Pick::set_tile) return false;
         if (xrow != 1) return b.fell_back(B::Fallback::set_row_major, [] { return std::string("the gfx906 set's Q4_K tile runs the generic tile: the twin is row-major"); }), false;
         if (wide) return b.fell_back(B::Fallback::set_wide, [] { return std::string("the gfx906 set's Q4_K tile runs the generic tile: a weight or output is too wide for its 32-bit offsets"); }), false;
@@ -50,7 +50,7 @@ struct Gfx906Set {
             widest = std::max(widest, proj[pi].nout);
             if (rows * proj[pi].nout * 4 > 0xffffffffull) wide = true;
         }
-        const typename B::Ruled tile_rule = b.ask(gpu_plan::Op::prompt_tile, B::kPromptTileRows, gpu_plan::Call{{B::kQ8T, B::kAnyT, B::kAnyT}, rows, nblk * 32, widest, nproj, gpu_plan::kInt8, B::kCopyQ8T});
+        const typename B::Ruled tile_rule = b.ask(gpu_plan::Op::prompt_tile, kPromptTileRows, gpu_plan::Call{{kQ8T, kAnyT, kAnyT}, rows, nblk * 32, widest, nproj, gpu_plan::kInt8, kCopyQ8T});
         if (tile_rule.pick != gpu_plan::Pick::set_q8_tile) return false;
         if (xrow != 1) return b.fell_back(B::Fallback::set_row_major, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: the twin is row-major"); }), false;
         if (wide) return b.fell_back(B::Fallback::set_wide, [] { return std::string("the gfx906 set's Q8_0 tile runs the generic tile: a weight or output is too wide for its 32-bit offsets"); }), false;

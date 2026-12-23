@@ -140,7 +140,7 @@ struct Moe {
                 }
     }
 
-    // Whether a twin class's routed call groups its entries by expert, from each build's break-even (backend_core.hpp, TwinKernels::group_from).
+    // Whether a twin class's routed call groups its entries by expert, from each build's break-even (kernel_table.hpp, TwinKernels::group_from).
     bool groups_at(uint32_t type, Dtype dt, size_t entries, size_t n_expert, size_t nin) {
         const bool i8 = dt == Dtype::int8, quarter = quarter_form(type, nin, i8);
         const double from = type == quant::GGML_TYPE_Q8_0 ? (i8 ? 0 : 1.25) : type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K ? (i8 ? 1.25 : 2.5)

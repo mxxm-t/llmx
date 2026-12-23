@@ -27,11 +27,11 @@ void open_rocm_runtime();
 std::map<std::string, size_t> rocm_take_launches(Backend& backend);
 // The widest grid, in workgroups along x, of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on.
 std::map<std::string, unsigned> rocm_take_grids(Backend& backend);
-// The row of an op's table that holds a call were every row live (GpuBackend::row_of), for the tests.
+// The row of an op's table that holds a call were every row live (gpu/kernel_table.hpp, row_of), for the tests.
 gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
-// Row `rule` of an op's table (GpuBackend::row_at), or null past its last row, for the tests.
+// Row `rule` of an op's table (gpu/kernel_table.hpp, row_at), or null past its last row, for the tests.
 const gpu_plan::Row* rocm_row_at(gpu_plan::Op op, uint8_t rule);
-// The name of a kernel a plan row names, its id plus one (GpuBackend::kernel_name), or null for 0, for the tests.
+// The name of a kernel a plan row names, its id plus one (gpu/kernel_table.hpp, kernel_name), or null for 0, for the tests.
 const char* rocm_kernel_name(uint16_t kernel);
 
 // A ROCm backend's routed tile calls launch only the builds whose kernel name holds `build`, every build again once it is empty: the witness of which build computes a group.

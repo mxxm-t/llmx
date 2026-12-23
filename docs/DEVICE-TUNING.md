@@ -2705,7 +2705,7 @@ Four-card groups take the same rule: on four MI50s at tensor width 4, one round 
 
 ## Regime table
 
-The kernel plan's tables in `src/backends/gpu/backend_core.hpp` (docs/src/backends-gpu.md, Kernel selection) are the one place that says where a kernel runs in place of the generic kernel that gives the same bits: `kPlaceRows` for one decode row, `kStagedRows` for the staged rows of F32 and BF16 and `kPromptTileRows` for the gfx906 set's Q4_K tile, whose rows also name the layout they read and take one projection.
+The kernel plan's tables in `src/backends/gpu/kernel_table.hpp` (docs/src/backends-gpu.md, Kernel selection) are the one place that says where a kernel runs in place of the generic kernel that gives the same bits: `kPlaceRows` for one decode row, `kStagedRows` for the staged rows of F32 and BF16 and `kPromptTileRows` for the gfx906 set's Q4_K tile, whose rows also name the layout they read and take one projection.
 A row is one measured box of a call: its rows, the weight's width and outputs, its columns, its weights and its outputs times rows, each an inclusive span.
 A call no row holds runs the generic kernel, and what a kernel can compute at all (block counts, grid fits, a repacked layout) stays with that kernel's launch code, not here.
 A row is added or moved with its measurement on this page: the kernel's time at the edge shapes against the generic kernel, its launch in a model's profile, and the model's tok/s for both arms.

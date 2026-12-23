@@ -5551,7 +5551,7 @@ void delta_rates(Backend& g) {
 }
 
 // moe_step of several generated rows in the int8 class against the base's ops (Backend::moe_step) bit for bit, with the launches that show which ran.
-// The fused step takes the rows while the base's routed products would not group their entries, rows * k below the gate type's int8 break-even of 1.25 entries an expert (backend_core.hpp, kQ4KTwins and kQ5KTwins).
+// The fused step takes the rows while the base's routed products would not group their entries, rows * k below the gate type's int8 break-even of 1.25 entries an expert (kernel_table.hpp, kQ4KTwins and kQ5KTwins).
 void moe_rows_bits(Backend& g) {
     const auto live = g.take_kernel_paths().live;
     const bool down640 = std::find(live.begin(), live.end(), "moe_down:3") != live.end();

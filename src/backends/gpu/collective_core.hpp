@@ -288,7 +288,7 @@ public:
         // A sum is held whole for a ring convolution where the collective was joined for them and every member's plan takes conv_ring:0, so the first sum takes the path every later one does.
         // A convolution's grid is resident on its member's device alone, so members that share a device do not hold sums for it.
         const gpu_plan::Call whole{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, width, 0, 1, gpu_plan::kWholeSum};
-        bool convs = conv_reads_ && std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->ask(gpu_plan::Op::conv_ring, GpuBackend<Api>::kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum; });
+        bool convs = conv_reads_ && std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->ask(gpu_plan::Op::conv_ring, kConvRingPlan, whole).pick == gpu_plan::Pick::ring_sum; });
         for (size_t i = 0; convs && i < members_.size(); ++i)
             for (size_t j = 0; convs && j < i; ++j) convs = members_[i]->dev_.index != members_[j]->dev_.index;
         // A width the entry's groups divide, or the one every member's fused K mix joins (GpuBackend::join_dim_).
@@ -321,7 +321,7 @@ public:
         std::vector<typename GpuBackend<Api>::Ruled> rules(W);
         const gpu_plan::Call call{{gpu_plan::kAnyType, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, width, 0, W};
         for (size_t m = 0; m < W && !e.gather; ++m)
-            if ((rules[m] = members_[m]->ask(gpu_plan::Op::group_sum, GpuBackend<Api>::kGroupSumPlan, call)).pick != gpu_plan::Pick::sum_norm) return false;
+            if ((rules[m] = members_[m]->ask(gpu_plan::Op::group_sum, kGroupSumPlan, call)).pick != gpu_plan::Pick::sum_norm) return false;
         for (size_t m = 0; m < W; ++m) {
             span(*residual[m].buffer, residual[m].offset * sizeof(float), size_mul(n, sizeof(float)));
             if (!e.gather) {

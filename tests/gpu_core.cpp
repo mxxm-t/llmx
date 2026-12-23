@@ -2250,10 +2250,10 @@ int main(int argc, char** argv) {
         fake.wave = saved_wave;
     }
     // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
-    require(twin_checks::plan_edges(GpuBackend<FakeApi>::row_of, GpuBackend<FakeApi>::row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
+    require(twin_checks::plan_edges(row_of, row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
     {
         // Both Q8_0 repacks can hold 512 by 2560. Resolve the load's use before matching the shape.
-        gpu_plan::Row pair[] = {*GpuBackend<FakeApi>::row_at(gpu_plan::Op::repack, 2), *GpuBackend<FakeApi>::row_at(gpu_plan::Op::repack, 3)};
+        gpu_plan::Row pair[] = {*row_at(gpu_plan::Op::repack, 2), *row_at(gpu_plan::Op::repack, 3)};
         const gpu_plan::Call call{{quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, gpu_plan::kAnyType}, 512, 2560, 640, 10, gpu_plan::kInt8};
         require(gpu_plan::repack(pair, 3, call, true).pick == gpu_plan::Pick::expert_repack &&
                 gpu_plan::repack(pair, 3, call, false).pick == gpu_plan::Pick::q8_tile_copy &&

@@ -1647,7 +1647,7 @@ __device__ inline void query_mix_build(const QueryMixArgs& a, unsigned r, unsign
     if constexpr (MAXN > 6) query_mix_items<16, false>(out, src, queries, n, nq, q, dim, stride, eps, r);
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix(QueryMixArgs a LLMX_SEEN) { query_mix_build<12>(a, blockIdx.x, blockIdx.y); }
-// The calls whose mixes take at most four items each (backend_core.hpp, kQueryMixFew): 64 VGPRs where the full build takes 188, 0.54-0.80 of its time at 2304 values and the same bits.
+// The calls whose mixes take at most four items each (kernel_table.hpp, kQueryMixFew): 64 VGPRs where the full build takes 188, 0.54-0.80 of its time at 2304 values and the same bits.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a LLMX_SEEN) { const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_query_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u); query_mix_build<4>(a, blockIdx.x, blockIdx.y); code_keep(pf); }
 GPU_CODE_STOP(llmx_query_mix4_stop)
 
@@ -7271,7 +7271,7 @@ __device__ inline float rm_sum(const float (&part)[kRouteHalves]) {
     return v;
 }
 
-// The most experts mf_route takes, J = n_expert / 64 of them a tree lane (backend_core.hpp kStepExperts).
+// The most experts mf_route takes, J = n_expert / 64 of them a tree lane (kernel_table.hpp kStepExperts).
 constexpr unsigned kStepExperts = 512;
 
 // llmx_moe_route's picks and weights for one row of 64 J experts and k picks, k at most the wave's lanes, on one wave, a pick the largest key of probability bits over the id's complement.
@@ -7435,7 +7435,7 @@ extern "C" __global__ void __launch_bounds__(GPU_WAVE) llmx_moe_route_keys(const
 }
 #endif
 
-// The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of backend_core.hpp's TypeKernels::step_route (moe_step).
+// The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of kernel_table.hpp's TypeKernels::step_route (moe_step).
 #define LLMX_MOE_STEP_ROUTE(name, RW, GW)                                                                                                \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a LLMX_SEEN) {                                             \
         step_route<RW, GW, 0>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route##name##_stop, line, 448u); });        \

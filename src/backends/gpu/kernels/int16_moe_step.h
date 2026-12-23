@@ -124,7 +124,7 @@ __device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigne
     });
 }
 
-// The widest h gate_up stages in shared memory (backend_core.hpp kStepIn).
+// The widest h gate_up stages in shared memory (kernel_table.hpp kStepIn).
 constexpr unsigned kStepIn = 2560;
 
 // CN is the chains lane_row holds a lane for the routed cluster, which the host picks the build by (backend_core.hpp step_chains).
@@ -245,7 +245,7 @@ __device__ inline void down_sum(const MfDown& a, unsigned xr, unsigned o0, float
 
 template <typename KT, int CN, typename QT, bool Sums = false>
 __device__ inline void down(const MfDown& a, int* xs = nullptr) {
-    // KM and FFM are backend_core.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory, QB bytes a value.
+    // KM and FFM are kernel_table.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory, QB bytes a value.
     constexpr unsigned KM = 10, FFM = 640, RB = 8, QB = sizeof(QT);
     constexpr bool Q8 = __is_same(KT, rq::Q8_0);
     __shared__ int4 lq[KM * FFM * QB / 16];
@@ -582,7 +582,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_mxfp4(MfDow
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_down_mxfp4_stop)
-// Q8_0, whose wave takes a row, keeps its half-block loops and one build (backend_core.hpp TwinKernels step_up and step_down).
+// Q8_0, whose wave takes a row, keeps its half-block loops and one build (kernel_table.hpp TwinKernels step_up and step_down).
 LLMX_STEP_UP_CN(q8_0, rq::Q8_0, 1, signed char)
 // Q8_0's gate and up 2048 wide with a Q8_0 shared expert: two rows a wave, both steps of a row's 64 blocks in one load, h's twin read from global memory (docs/src/backends-gpu.md, moe_step).
 // A lane sums its two half blocks in block order and the wave by wave_sum, as half_block_rows does, so every row and act has the generic build's bits.
@@ -1495,7 +1495,7 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDo
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_down_q8_0_g_stop)
-// The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (backend_core.hpp TwinKernels step_up16).
+// The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (kernel_table.hpp TwinKernels step_up16).
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)
 LLMX_STEP(q6_k16, rq::Q6_K, short)

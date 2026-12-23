@@ -8,7 +8,7 @@ import re
 
 import common
 
-CORE = "src/backends/gpu/backend_core.hpp"
+CORE = "src/backends/gpu/kernel_table.hpp"
 IDS = "src/backends/gpu/kernel_ids.hpp"
 PLAN = "src/backends/kernel_plan.hpp"
 VULKAN = "src/backends/vulkan/vulkan_backend.cpp"
@@ -146,7 +146,7 @@ class Tables:
     def read_rows(self, raw, listed, swapped=False):
         """Each table's rows as {op, at, pick, fields}, in the order of the backend's `tables`, whose entries `listed` matches as table and op, or op and table where `swapped`."""
         out = []
-        for pair in re.findall(listed, block(raw, "static void tables(F&& f) ")[0]):
+        for pair in re.findall(listed, block(raw, "void tables(F&& f) ")[0]):
             op, table = pair if swapped else pair[::-1]
             body = block(raw, "gpu_plan::Row %s[] = " % table)[0]
             at = n = 0
@@ -198,7 +198,8 @@ class Tables:
                         add(after(k, 1), (fields[1].strip('"'), "cols, many rows"))
         offsets = {name: 1 + max(map(int, re.findall(r"\bk\((\d+)(?: \+ b)?\)", block(raw, "constexpr auto %s = " % name)[0]))) for name in ("k_twins", "quarter_twins")}
         offsets["quarter_twins"] += 2   # k(6 + b) for b to 2
-        statements = re.findall(r"static constexpr TwinKernels (k\w+ = .*?);\s*(?=static|//|$)", raw, re.S)
+        statements = re.findall(r"^constexpr TwinKernels (k\w+ = .*?);\s*(?=^\w|//|\Z)", raw, re.S | re.M)
+        assert statements, CORE + " has no TwinKernels table the reader finds"
         for s in statements:
             twin = s.split(" ")[0]
             for builder, first in re.findall(r"\b(k_twins|quarter_twins)\((?:k\w+, )?(k\w+)", s):

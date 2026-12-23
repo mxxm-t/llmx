@@ -163,6 +163,24 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - Two tensor groups of two cards gave up in the first batch of the first group (tiny hybrid F32, four MI50s, Vulkan: 7 of 14 runs right with the hold alone, 13 of 13 on 5303765d1), since `tagged_sum` listed its batch as open only after the adds into the residual, one of which can end the first chunk and submit the senders alone.
   It now lists the batch before them, and `vulkan-sum` holds that at each count of dispatches of a first chunk.
 
+### The GPU core's tables out of its class (2026-12-23, branch refactor/gpu-kernel-tables on d3d66929e, issue 1359)
+
+- **Goal:** what no vendor changes in `src/backends/gpu/backend_core.hpp` has one place outside the class template: the record layouts of a repack, each weight type's kernels and the plan's rows.
+- **Done:** a move into `src/backends/gpu/kernel_table.hpp` ([page](src/backends-gpu.md)) with no line changed but `static`, `inline` and the indent; the callers name the tables without the class.
+  The device sources change only in comments that name the file.
+  `tests/kernel_tables.py` reads the tables in the new file, and gives the same kernels, rows, families and problems as on the base; the planted faults of `tests/dead_code.py` are all still found.
+  The ROCm build passes with CTest, `docs` and `dead-code`, and its 6 kernel files are the base's byte for byte (job 20261223-163644-STRUCT34-20370); the CPU build passes CTest (20261223-163645-STRUCT34-14363).
+  The CUDA build passes `cuda-driver` and `cuda-sass` (20261223-163645-STRUCT34-13259); its `int16.fatbin` differs from the base's, as nvcc does not repeat its own output, and the kernel sources without their comments are the base's.
+  `backend-rocm` passes on one MI50; with one card its checks at tensor width 2 do not run.
+- **Measured (2026-12-23):** Qwen3-0.6B Q8_0 at f16 on one MI50, a text of 251 prompt tokens and a 256 token reply, 9 rounds with the order rotated, other work on the machine throughout (load 23 to 25), equal text in every run; median tok/s of d3d66929e, the change over it, and a layout control:
+
+  | | base | change | control |
+  |---|---:|---:|---:|
+  | prompt | 9471 | 9461 | 9434 |
+  | reply | 459.0 | 458.5 | 459.1 |
+- **Left:** the hosted run of the head that lands, and its builds and tests where the branch is rebased.
+- **Gotchas:** the tables have internal linkage, so ROCm and CUDA each hold a copy, as each instantiation of the class did.
+
 ### The end net: a prompt's picks say which experts its reply needs (2026-12-23, PR 2292)
 - **Goal:** the experts a reply needs stay on the card and in host memory as its prompt ends, chosen by a small net over the prompt's own picks, with a prompt no slower ([MOE-OFFLOAD](MOE-OFFLOAD.md), The end net).
 - **Depends on:** the ranking by running requests (Experts ranked by what the running requests pick, below), whose rows its answers join, and the route head file.

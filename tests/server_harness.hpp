@@ -101,9 +101,10 @@ inline gguf::GGUFModel served_routed(const Shape& s) {
     return m;
 }
 
-// A qwen35 model whose layers alternate linear and full attention, so each request holds a recurrent state slot beside its KV blocks (docs/QWEN35.md).
+// A qwen35 model whose layers alternate linear and full attention, so each request holds a recurrent state slot beside its KV blocks (docs/QWEN35.md); with an `interval` of 1 every layer is full attention and none keeps a state.
 struct HybridShape {
     int layers, embd, ff, heads, kv_heads, head_dim, rope_dim, k_heads, v_heads, state_k, state_v, vocab;
+    int interval = 2;
 };
 // The CPU shape's widths, with four layers for up to four stages, two of them linear attention.
 inline const HybridShape kHybrid{4, 64, 128, 4, 2, 16, 8, 2, 4, 16, 16, 64};
@@ -123,7 +124,7 @@ inline gguf::GGUFModel served_hybrid(const HybridShape& s, bool mtp = false) {
              {"attention.head_count_kv", s.kv_heads}, {"attention.key_length", s.head_dim}, {"attention.value_length", s.head_dim},
              {"rope.dimension_count", s.rope_dim}, {"context_length", 4096}, {"ssm.conv_kernel", 4}, {"ssm.state_size", s.state_k},
              {"ssm.group_count", s.k_heads}, {"ssm.time_step_rank", s.v_heads}, {"ssm.inner_size", s.v_heads * s.state_v},
-             {"full_attention_interval", 2}}) {
+             {"full_attention_interval", s.interval}}) {
         gguf::MetaValue v;
         v.vtype = gguf::V_UINT32;
         v.u = (uint64_t)kv.second;
@@ -179,7 +180,7 @@ inline gguf::GGUFModel served_hybrid(const HybridShape& s, bool mtp = false) {
         const std::string pre = "blk." + std::to_string(l) + ".";
         add(pre + "attn_norm.weight", {E}, false, 0.1f, 1.0f);
         add(pre + "post_attention_norm.weight", {E}, false, 0.1f, 1.0f);
-        if (l % 2) {
+        if ((l + 1) % s.interval == 0) {
             add(pre + "attn_q.weight", {E, 2 * (uint64_t)s.heads * D}, true);
             add(pre + "attn_k.weight", {E, (uint64_t)s.kv_heads * D}, true);
             add(pre + "attn_v.weight", {E, (uint64_t)s.kv_heads * D}, true);
@@ -593,6 +594,35 @@ struct DiskRoot {
         return v;
     }
 };
+
+// One byte of an entry file's payload changed, the last or the first, with the checksums a file holding that byte would carry, so only a comparison of its bytes finds it.
+inline void plant_byte(const std::filesystem::path& file, bool last) {
+    std::vector<uint8_t> all;
+    {
+        std::ifstream in(file, std::ios::binary);
+        all.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const size_t mib = size_t(1) << 20, chunk = server::DiskStore::kChunk;
+    uint32_t runs;
+    uint64_t blob, chunks, payload = 0;
+    std::memcpy(&blob, all.data() + 52, 8);
+    std::memcpy(&runs, all.data() + 60, 4);
+    std::memcpy(&chunks, all.data() + 64 + 8 * (size_t)runs, 8);
+    for (uint32_t i = 0; i < runs; ++i) {
+        uint64_t b;
+        std::memcpy(&b, all.data() + 64 + 8 * i, 8);
+        payload += b;
+    }
+    const size_t end = 72 + 8 * (size_t)runs + 4 * (size_t)chunks + (size_t)blob, head = (end + 4 + mib - 1) / mib * mib;
+    const size_t at = last ? (size_t)payload - 1 : 0, c = at / chunk, n = (size_t)std::min<uint64_t>(chunk, payload - c * chunk);
+    all[head + at] ^= 0x40;
+    const uint32_t crc = core::crc32c(0, all.data() + head + c * chunk, n);
+    std::memcpy(all.data() + 72 + 8 * (size_t)runs + 4 * c, &crc, 4);
+    const uint32_t whole = core::crc32c(0, all.data(), end);
+    std::memcpy(all.data() + end, &whole, 4);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out.write((const char*)all.data(), (std::streamsize)all.size());
+}
 
 // Once the scheduler has stopped, the model's own history takes the whole pool of `tokens`, so every block has come back, a block of a request whose handle is still held included.
 inline void whole_pool_free(infer::Model& model, size_t tokens, uint32_t vocab, const std::string& what) {

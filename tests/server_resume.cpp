@@ -5516,34 +5516,6 @@ void disk_idle_past(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab)
     std::cout << "server-resume: " << what << ": the entry written with nothing to wake the loop, which then ran " << after - before << " rounds in a fifth of a second\n";
 }
 
-// One byte of an entry file's payload changed, the last or the first, with the checksums a file holding that byte would carry, so only a comparison of its bytes finds it.
-void plant_byte(const fs::path& file, bool last) {
-    std::vector<uint8_t> all;
-    {
-        std::ifstream in(file, std::ios::binary);
-        all.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    }
-    const size_t mib = size_t(1) << 20, chunk = server::DiskStore::kChunk;
-    uint32_t runs;
-    uint64_t blob, chunks, payload = 0;
-    std::memcpy(&blob, all.data() + 52, 8);
-    std::memcpy(&runs, all.data() + 60, 4);
-    std::memcpy(&chunks, all.data() + 64 + 8 * (size_t)runs, 8);
-    for (uint32_t i = 0; i < runs; ++i) {
-        uint64_t b;
-        std::memcpy(&b, all.data() + 64 + 8 * i, 8);
-        payload += b;
-    }
-    const size_t end = 72 + 8 * (size_t)runs + 4 * (size_t)chunks + (size_t)blob, head = (end + 4 + mib - 1) / mib * mib;
-    const size_t at = last ? (size_t)payload - 1 : 0, c = at / chunk, n = (size_t)std::min<uint64_t>(chunk, payload - c * chunk);
-    all[head + at] ^= 0x40;
-    const uint32_t crc = core::crc32c(0, all.data() + head + c * chunk, n);
-    std::memcpy(all.data() + 72 + 8 * (size_t)runs + 4 * c, &crc, 4);
-    const uint32_t whole = core::crc32c(0, all.data(), end);
-    std::memcpy(all.data() + end, &whole, 4);
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out.write((const char*)all.data(), (std::streamsize)all.size());
-}
 // What an entry file holds, as its description says.
 server::DiskIndex::File described(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);

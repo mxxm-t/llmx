@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -18,8 +21,10 @@
 namespace {
 
 // The hybrid model with rope sections [2, 1, 1]: its four rotated pairs take an image row's start, row, column and start; with `mtp`, an MTP block after its layers.
-gguf::GGUFModel image_hybrid(bool mtp = false) {
-    gguf::GGUFModel m = served_hybrid(kHybrid, mtp);
+gguf::GGUFModel image_hybrid(bool mtp = false, int interval = 2) {
+    HybridShape shape = kHybrid;
+    shape.interval = interval;
+    gguf::GGUFModel m = served_hybrid(shape, mtp);
     for (auto& kv : m.kv)
         if (kv.first == "qwen35.rope.dimension_sections")
             for (size_t i = 0; i < kv.second.arr.size(); ++i) kv.second.arr[i].i = i == 0 ? 2 : i < 3 ? 1 : 0;
@@ -171,6 +176,221 @@ void disk_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
                                                               " entries read, against " + std::to_string(2 * kBlock) + " and 1");
     auto fresh = make(2048, 16);
     same(serve(*fresh, tok, 1, {{again}})[0], got, "a history with an image from disk, its follow-up");
+}
+
+// Two devices whose copies to and from host memory take 50 ms on their stages' threads, the second in `failing`.
+std::vector<backend::BackendPtr> late_copies(std::shared_ptr<FailingCopies>& failing) {
+    std::vector<backend::BackendPtr> b;
+    for (size_t d = 0; d < 2; ++d) {
+        failing = std::make_shared<FailingCopies>();
+        failing->set_threads(1);
+        failing->device = true;
+        failing->late = std::chrono::milliseconds(50);
+        b.push_back(failing);
+    }
+    return b;
+}
+
+// Two conversations with an image take turns on a pool of one's length over two devices, whose copies out of host memory fail on a stage's thread (Scheduler::history_failed).
+// Each follow-up loses the history it took back and reads it again with its image, and every reply is its reply on a fresh model.
+void lost_restore(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
+    std::shared_ptr<FailingCopies> failing;
+    const Make make = on(weights, [&] { return late_copies(failing); }, 3, 3);
+    const Req a = with_image(5, 240, 6, 5, 30, 7, 40), b = with_image(9, 100, 4, 6, 176, 8, 40);
+    const Req fa = follow(make, tok, a, 6), fb = follow(make, tok, b, 10);
+    const std::vector<Req> reqs = {a, b, fa, fb};
+    std::vector<Reply> alone;
+    for (const Req& r : reqs) {
+        auto model = make(512, 0);
+        alone.push_back(serve(*model, tok, 3, {{r}})[0]);
+    }
+    auto model = make(512, 0);
+    failing->fail_write = true;
+    server::Scheduler::Stats stats;
+    const std::vector<Reply> got = serve(*model, tok, 3, {{a}, {b}, {fa}, {fb}}, &stats, 0, (size_t)1 << 30);
+    require(stats.host_hits == 2 && stats.recomputed >= 4 * kBlock,
+            "two failed restores with images: " + std::to_string(stats.host_hits) + " promotions and " + std::to_string(stats.recomputed) + " rows read again, against 2 and " + std::to_string(4 * kBlock) + " at least");
+    for (size_t i = 0; i < got.size(); ++i) same(alone[i], got[i], "failed restores with images, request " + std::to_string(i));
+}
+
+// Another build's history with an image in its first block, taken back to be proved: a byte planted in its last state fails the proof, or the copy to its fork fails (Cache::unprove).
+// The request reads its prompt again with its image, and it and its follow-up give their replies on a fresh model.
+enum class Lost { proof, copy };
+void lost_proof(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Lost lost) {
+    const std::string what = lost == Lost::proof ? "a failed proof with an image" : "a proof with an image whose restore fails";
+    std::shared_ptr<FailingCopies> failing;
+    const Make make = on(weights, [&] {
+        failing = std::make_shared<FailingCopies>();
+        failing->set_threads(1);
+        return std::vector<backend::BackendPtr>{failing};
+    }, 3, 3);
+    DiskRoot disk("image-proof");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.idle = std::chrono::seconds(1);
+    options.build = server::build_facts();
+    options.build->numerics = std::string(64, 'a');
+    // `run` with a scheduler over a new model, its requests sent with their images.
+    using Ask = std::function<std::shared_ptr<server::Request>(const Req&)>;
+    const auto with_server = [&](const std::function<void(server::Scheduler&, const Ask&)>& run) {
+        auto model = make(2048, 16);
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20) + ((size_t)1 << 20), nullptr, 0, false, options);
+        std::thread runner([&] { sched.run(); });
+        try {
+            run(sched, [&](const Req& r) { return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(r)); });
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    };
+    const auto go_on = [](Req& r, const Reply& reply, uint32_t seed) {
+        for (const auto& t : reply) r.prompt.push_back(t.id);
+        const std::vector<uint32_t> more = prompt_of(seed, 200, kVocab);
+        r.prompt.insert(r.prompt.end(), more.begin(), more.end());
+    };
+    Req turn = with_image(31, 100, 6, 5, 470, 9, 20);
+    std::vector<std::filesystem::path> first;   // the first turn's files, whose state the proof starts from
+    with_server([&](server::Scheduler& sched, const Ask& ask) {
+        for (const uint32_t seed : {32u, 33u}) {
+            const size_t before = disk.files(".kv").size();
+            go_on(turn, drain(*ask(turn)), seed);
+            within_a_minute([&] { return disk.files(".kv").size() > before && !sched.stats().disk_in_flight; }, what + ": a turn's files written");
+            if (first.empty()) first = disk.files(".kv");
+        }
+    });
+    const std::vector<std::filesystem::path> files = disk.files(".kv");
+    if (lost == Lost::proof)
+        for (const auto& f : files)
+            if (std::find(first.begin(), first.end(), f) == first.end()) plant_byte(f, true);
+    options.build->numerics = std::string(64, 'b');
+    options.adopt_proved = true;
+    Req next = turn;
+    std::vector<Reply> got;
+    with_server([&](server::Scheduler& sched, const Ask& ask) {
+        within_a_minute([&] { return sched.stats().disk_unproved == files.size(); }, what + ": the other build's files adopted unproved");
+        failing->fail_write = lost == Lost::copy;
+        const auto h = ask(turn);
+        got.push_back(drain(*h));
+        failing->fail_write = false;
+        const server::Scheduler::Stats s = sched.stats();
+        require(!h->reused() && !s.disk_proved && (lost == Lost::proof) == (s.disk_disproved > 0),
+                what + ": " + std::to_string(h->reused()) + " tokens reused, " + std::to_string(s.disk_proved) + " files proved and " + std::to_string(s.disk_disproved) + " deleted");
+        go_on(next, got[0], 34);
+        const auto n = ask(next);
+        got.push_back(drain(*n));
+        require(n->reused() > 0, what + ": the turn after it reused nothing");
+    });
+    size_t i = 0;
+    for (const Req& r : {turn, next}) {
+        auto fresh = make(2048, 16);
+        same(serve(*fresh, tok, 1, {{r}})[0], got[i], what + (i ? ", the turn after" : ", its request"));
+        ++i;
+    }
+}
+
+// An image whose encode fails beside another request with an image, the pieces on the first of two stages' threads: its beginning, a piece or taking its rows throws, or its rows are too few (Cache::encode_piece).
+// Its request alone ends with the error, its rows never asked for after a failed piece and once where that throws, and the other reply is its reply alone.
+enum class Bad { begin, piece, size, rows };
+void encode_fails(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, Bad bad) {
+    const std::string what = std::string("an image whose ") + (bad == Bad::begin ? "encode does not begin" : bad == Bad::piece ? "piece fails" : bad == Bad::size ? "rows are too few" : "rows fail");
+    const Req lost = with_image(2, 3, 3, 3, 6, 14, 16), beside = with_image(5, 40, 4, 4, 20, 9, 60);
+    const Make make = on(weights, [] {
+        const auto devices = hooked(2, true);
+        return std::vector<backend::BackendPtr>(devices.begin(), devices.end());
+    }, 3, 0);
+    auto fresh = make(1024, 0);
+    const Reply alone = serve(*fresh, tok, 2, {{beside}})[0];
+    std::atomic<size_t> asked{0};
+    server::Scheduler::Images images = images_of(lost);
+    for (auto& run : images.runs) run.encoded.reset();
+    images.encode = [&asked, bad, whole = images.encode](size_t i) {
+        if (bad == Bad::begin) throw std::runtime_error("planted");
+        server::ImageSteps s = whole(i);
+        s.pieces = 2;
+        if (bad == Bad::piece) s.piece = [] { throw std::runtime_error("planted"); };
+        s.rows = [&asked, bad, rows = s.rows]() -> std::shared_ptr<const std::vector<float>> {
+            ++asked;
+            if (bad == Bad::rows) throw std::runtime_error("planted");
+            return bad == Bad::size ? std::make_shared<const std::vector<float>>(3, 0.0f) : rows();
+        };
+        return s;
+    };
+    auto model = make(1024, 0);
+    server::Scheduler sched(*model, tok, 2, 64);
+    const auto submit = [&](const Req& r, server::Scheduler::Images with) {
+        return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(with));
+    };
+    const auto b = submit(beside, images_of(beside)), h = submit(lost, std::move(images));
+    std::thread runner([&] { sched.run(); });
+    Reply got;
+    size_t given = 0;
+    try {
+        given = collect(*h).size();
+        got = collect(*b);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(h->finish() == "error" && h->error().find("an image's encode failed") == 0 && !given, what + ": its request ended with " + h->finish() + " " + h->error() + " after " + std::to_string(given) + " tokens");
+    require(b->finish() == "length", what + ": the request beside it ended with " + b->finish() + " " + b->error());
+    same(alone, got, what + ": the request beside it");
+    const size_t asks = bad == Bad::size || bad == Bad::rows;
+    require(asked == asks, what + ": its rows were asked for " + std::to_string(asked.load()) + " times, against " + std::to_string(asks));
+}
+
+// A follow-up whose restore fails on a stage's thread and a prompt with an image in one pass: the pass is abandoned, and the prompt that goes on is read again with its image (Scheduler::leave_flight).
+// Both are sent as the turn before them ends, so one round admits both, and each reply is its reply on a fresh model.
+void shared_pass_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::string& kind) {
+    const std::string what = "a pass abandoned beside a prompt with an image" + kind;
+    std::shared_ptr<FailingCopies> failing;
+    const Make make = on(weights, [&] { return late_copies(failing); }, 4, 4);
+    const Req first = with_image(5, 100, 6, 5, 130, 7, 4), last{prompt_of(9, 500, kVocab), 8};
+    const Req lost = follow(make, tok, first, 6), beside = with_image(2, 3, 3, 3, 6, 14, 16);
+    std::vector<Reply> alone;
+    for (const Req& r : {lost, beside}) {
+        auto model = make(1024, 0);
+        alone.push_back(serve(*model, tok, 3, {{r}})[0]);
+    }
+    auto model = make(5 * kBlock, 0);
+    server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30);
+    const auto submit = [&](const Req& r, server::Scheduler::Images images) {
+        return sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(images));
+    };
+    std::atomic<size_t> encodes{0};
+    std::shared_ptr<server::Request> h, b;
+    std::atomic<bool> sent{false};
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        if (sent || t.from[0] + t.rows[0] != last.prompt.size() + (size_t)last.cap - 1) return;
+        server::Scheduler::Images images = images_of(beside);
+        images.encode = [&encodes, whole = images.encode](size_t i) { return ++encodes, whole(i); };
+        h = submit(lost, images_of(lost));
+        b = submit(beside, std::move(images));
+        sent = true;
+    };
+    std::thread runner([&] { sched.run(); });
+    std::vector<Reply> got;
+    try {
+        drain(*submit(first, images_of(first)));
+        failing->fail_write = true;
+        drain(*submit(last, {}));
+        within_a_minute([&] { return sent.load(); }, what + ": the two requests sent");
+        got = {drain(*h), drain(*b)};
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    same(alone[0], got[0], what + ": the follow-up");
+    same(alone[1], got[1], what + ": the prompt beside it");
+    require(encodes == 1, what + ": its image was encoded " + std::to_string(encodes.load()) + " times after it was given, against 1");
 }
 
 // A CPU backend of 16 decode columns, so verifies of drafts fit a pass.
@@ -512,6 +732,139 @@ void job_gives_way(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
     runner.join();
 }
 
+// A follow-up whose restore fails once its first slice, which keeps the state its next turn forks and its message boundary, is in flight (Scheduler::leave_flight): read again, it keeps both.
+void checkpoint_lost(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok) {
+    const std::string what = "a restore that fails under the slice that keeps the state";
+    std::shared_ptr<FailingCopies> failing;
+    const Make make = on(weights, [&] { return late_copies(failing); }, 4, 4);
+    const Req first{prompt_of(5, 260, kVocab), 4}, last{prompt_of(9, 500, kVocab), 8};
+    Req turn{first.prompt, 8};
+    const auto longer = [](Req& r, uint32_t seed, size_t n) {
+        const std::vector<uint32_t> more = prompt_of(seed, n, kVocab);
+        r.prompt.insert(r.prompt.end(), more.begin(), more.end());
+    };
+    longer(turn, 6, 140);
+    auto model = make(5 * kBlock, 0);
+    server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 30);
+    std::thread runner([&] { sched.run(); });
+    const auto kept = [&] { return sched.stats().moves[(size_t)server::Move::boundary_kept]; };
+    Req next = turn;
+    Reply got;
+    size_t reused = 0, boundaries = 0;
+    try {
+        drain(*sched.submit(first.prompt, params_of(first)));
+        failing->fail_write = true;
+        drain(*sched.submit(last.prompt, params_of(last)));
+        boundaries = kept();
+        for (const auto& t : drain(*sched.submit(turn.prompt, params_of(turn), std::numeric_limits<size_t>::max(), 390))) next.prompt.push_back(t.id);
+        boundaries = kept() - boundaries;
+        failing->fail_write = false;
+        longer(next, 7, 30);
+        const auto n = sched.submit(next.prompt, params_of(next));
+        got = drain(*n);
+        reused = n->reused();
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(sched.stats().recomputed >= 2 * kBlock, what + ": no restore failed");
+    require(reused == 3 * kBlock && boundaries == 1, what + ": the next turn reused " + std::to_string(reused) + " tokens and " + std::to_string(boundaries) + " boundaries were kept, against " + std::to_string(3 * kBlock) + " and 1");
+    auto fresh = make(1024, 0);
+    same(serve(*fresh, tok, 1, {{next}})[0], got, what + ": the next turn");
+}
+
+// A job reading its turn again on two stages, called back out of its passes by a request it does not fit beside, whose room waits for a donor's held write, so the job reads its last block and goes on (Scheduler::recall).
+// Where the model keeps a state the history loses the image with them (`lost`) and is given it again; the next turn, which forks what the job read, gives its reply on a fresh model.
+void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::string& kind, bool lost) {
+    const std::string what = "a job called back out of its passes" + kind;
+    struct Gate {
+        std::mutex m;
+        std::condition_variable cv;
+        bool held = true;
+    };
+    auto gate = std::make_shared<Gate>();
+    const auto let_go = [gate] {
+        {
+            std::lock_guard<std::mutex> lk(gate->m);
+            gate->held = false;
+        }
+        gate->cv.notify_all();
+    };
+    DiskRoot disk("image-recall");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.idle = std::chrono::hours(1);
+    options.read_wait = std::chrono::seconds(60);
+    options.fault = [gate](const char* step) {
+        std::unique_lock<std::mutex> lk(gate->m);
+        if (std::string(step) == "write") gate->cv.wait(lk, [&] { return !gate->held; });
+        return false;
+    };
+    const std::vector<std::shared_ptr<Hooked>> devices = hooked(2, true);
+    const Make make = on(weights, [devices] { return std::vector<backend::BackendPtr>(devices.begin(), devices.end()); }, 4, 4), plain = on(weights, [] { return cpus(1); }, 4, 4);
+    // The turn holds 5 whole blocks, and its job reads to the sixth, the image in the rows between.
+    const Req turn = with_image(44, 640, 4, 6, 36, 15, 20), other{prompt_of(45, 500, kVocab), 20};
+    auto model = make(1024, 16);
+    server::Scheduler sched(*model, tok, 2, 64, 2, false, infer::Model::host_slab_bytes() - 1, nullptr, 0, true, options);
+    std::atomic<bool> job{false}, sent{false};
+    std::atomic<size_t> encodes{0}, submits{0}, retired{0}, abandoned{0};
+    std::shared_ptr<server::Request> b;
+    // The other request comes as the job's second slice is submitted, in flight behind the first; the work before the image's encode is the copy the job starts from.
+    devices[0]->hook = [&] {
+        if (!job || !encodes || ++submits != 2) return;
+        b = sched.submit(other.prompt, params_of(other));
+        sent = true;
+    };
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        if (!job) return;
+        ++retired;
+        if (t.from[0] + t.rows[0] == 6 * kBlock) abandoned = submits - retired;
+    };
+    std::thread runner([&] { sched.run(); });
+    const auto count = [&](server::Move k) { return sched.stats().moves[(size_t)k]; };
+    std::vector<Reply> got;
+    Req next = turn;
+    size_t reused = 0;
+    try {
+        within_a_minute([&] { return sched.stats().disk_ready; }, what + ": the disk tier made");
+        server::Scheduler::Images images = images_of(turn);
+        images.encode = [&encodes, whole = images.encode](size_t i) { return ++encodes, whole(i); };
+        const auto h = sched.submit(turn.prompt, params_of(turn), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, std::move(images));
+        for (const auto& t : drain(*h)) next.prompt.push_back(t.id);
+        const std::vector<uint32_t> more = prompt_of(46, 768 - next.prompt.size(), kVocab), last = prompt_of(47, 30, kVocab);
+        next.prompt.insert(next.prompt.end(), more.begin(), more.end());
+        job = true;
+        sched.follow(h, next.prompt, true);
+        within_a_minute([&] { return sent.load(); }, what + ": the other request sent");
+        within_a_minute([&] { return count(server::Move::job_done) + count(server::Move::job_gave_way) >= 1; }, what + ": the job ended or gave way");
+        job = false;
+        let_go();
+        got.push_back(drain(*b));
+        next.prompt.insert(next.prompt.end(), last.begin(), last.end());
+        const auto n = sched.submit(next.prompt, params_of(next), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(next));
+        got.push_back(drain(*n));
+        reused = n->reused();
+    } catch (...) {
+        let_go();
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    auto fresh = plain(1024, 16);
+    const std::vector<Reply> alone = serve(*fresh, tok, 2, {{other}, {next}});
+    same(alone[0], got[0], what + ": the other request");
+    same(alone[1], got[1], what + ": the next turn");
+    // A state goes back to the block the job started from, so the image is encoded again; without one the history keeps the first slice, and the image that began there keeps its rows.
+    const size_t encoded = lost ? 2 : 1;
+    require(reused == 6 * kBlock && abandoned == 1 && encodes == encoded, what + ": the next turn reused " + std::to_string(reused) + " tokens, " + std::to_string(abandoned.load()) + " slices were called back and the job's image was encoded " +
+                                                                              std::to_string(encodes.load()) + " times, against " + std::to_string(6 * kBlock) + ", 1 and " + std::to_string(encoded));
+}
+
 }  // namespace
 
 int main() {
@@ -528,6 +881,15 @@ int main() {
         paused(weights, tok);
         host_tier(weights, tok);
         disk_tier(weights, tok);
+        const gguf::GGUFModel dense = image_hybrid(false, 1);
+        shared_pass_lost(weights, tok, ", on a model that keeps a state");
+        shared_pass_lost(dense, bpe::Tokenizer(dense), "");
+        for (const Bad bad : {Bad::begin, Bad::piece, Bad::size, Bad::rows}) encode_fails(weights, tok, bad);
+        checkpoint_lost(weights, tok);
+        job_recalled(weights, tok, ", on a model that keeps a state", true);
+        job_recalled(dense, bpe::Tokenizer(dense), "", false);
+        lost_restore(weights, tok);
+        for (const Lost lost : {Lost::proof, Lost::copy}) lost_proof(weights, tok, lost);
         const gguf::GGUFModel with_mtp = image_hybrid(true);
         drafts(with_mtp, bpe::Tokenizer(with_mtp));
     } catch (const std::exception& e) {

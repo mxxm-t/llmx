@@ -146,6 +146,13 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### Counts of drafts by position (issue 2325)
+
+- **Goal:** Count each draft fed and each draft kept once in verbose replies and server health.
+- **Done:** Counted width probes separately from the chooser's samples and kept history counts local to each bucket. The new sampler test failed on 1d8771f2d and passes with the fix. In a separate CPU scheduler check with four simultaneous requests on one and two stages, the requests kept 365 of 713 drafts. The server reported 503 of 863 before the fix and 365 of 713 after. A replay of 20,000 simulated rounds gave the same decisions as main.
+- **Left:** Review and landing checks.
+- **Gotchas:** Width probes must not teach the chooser. A longer history match borrows estimates from a shorter one, but has no drafts of its own until it runs.
+
 ### The activation twin's shift and rounding and the K decode, written once (2026-12-22, branch refactor/twin-round, issue 1356)
 
 - **Goal:** the GPU kernels write the twin's rounding rule and the Q4_K and Q5_K decode once (structure review issue 1356, steps 2 and 4).

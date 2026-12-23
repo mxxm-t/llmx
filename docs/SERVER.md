@@ -976,8 +976,12 @@ A name carries its unit where it has one: `_bytes`, `_tokens`, `_ms`, `_s`.
 
 `timing` appears beside `passes` only under `--timing`, with the keys it has now and `stage_idle` renamed `stage_idle_share` (a fraction per stage).
 `drafting.sources` lists the `--drafter` sources in the order tried, as the flag spells them, and is empty with no drafter.
-`drafting.by_position` is empty with no drafter, and a server has one drafter, so the counts are by draft position and not by drafter; `own_history` counts those of them the requests' own histories gave ahead of a drafter that runs a model.
-`by_source` gives the same by the acceptance each is priced by, the drafter's and the history drafts' by the length of their match: by position, the drafts fed, those kept and those reached, fed with every draft before them kept, the counts a position's chance is computed from (docs/SPECULATIVE.md, section 3).
+`drafting.since_start.by_position` counts drafts from all sources and is empty with drafting off.
+`own_history` counts the subset supplied by a request's history ahead of a model drafter.
+`by_source` separates the proposer from each range of history match lengths.
+Each position lists drafts fed, kept and reached.
+A verify reaches a position if it fed that draft and kept every earlier draft.
+A longer history match can borrow a shorter match's estimate without adding any drafts to the counts ([Speculative decoding](SPECULATIVE.md), section 8).
 
 ### Where each old field goes
 

@@ -911,6 +911,17 @@ void draft_totals() {
     r.tally(Source::lookup, fed, kept);
     require(fed == std::vector<size_t>({2, 2, 1}) && kept == std::vector<size_t>({1, 0, 0}), "history draft totals counted borrowed drafts or lost the probe");
     require(r.lookup[3].reached() == std::vector<size_t>({1, 0, 0}), "the first miss of the probe reached later drafts");
+
+    Record fresh;
+    fresh.lookup[1].measuring(true);
+    fresh.lookup[1].verified(1, 3);
+    fresh.seed(2);
+    require(!fresh.lookup[2].learned() && fresh.lookup[2].drafted().empty(), "a width probe seeded a longer match");
+    fresh.lookup[0].verified(2, 2);
+    fresh.seed(1);
+    require(fresh.lookup[1].keeps(1) == fresh.lookup[0].keeps(1) && fresh.lookup[1].tries() == 1, "an earlier probe blocked the seed");
+    require(fresh.lookup[1].kept() == std::vector<size_t>({1, 0, 0}) && fresh.lookup[1].reached() == std::vector<size_t>({1, 1, 0}) &&
+            fresh.lookup[1].drafted() == std::vector<size_t>({1, 1, 1}), "seeding a bucket replaced its own probe counts");
 }
 
 // A drafter whose wide verifies do not pay probes a narrower width before resting, unless it kept nothing or already paid.
@@ -928,9 +939,11 @@ void narrow_probe() {
     require(p.plan_one(none, 7, true) == 0, "a record whose verifies kept nothing probed a narrower width");
     size_t k = p.plan_one(r, 7, true);
     require(k >= 1 && k < 7 && !r.proposer.resting(), "a record whose verifies of 7 drafts do not pay took " + std::to_string(k) + " drafts and did not measure a narrower width");
-    const size_t fed = r.proposer.drafted()[0], kept_first = r.proposer.kept()[0];
+    const size_t tries = r.proposer.tries(), fed = r.proposer.drafted()[0], kept_first = r.proposer.kept()[0];
+    const double chance = r.proposer.keeps(0);
     r.proposer.verified(0, k);
-    require(r.proposer.drafted()[0] == fed && r.proposer.kept()[0] == kept_first && !r.proposer.resting(), "a verify that measured a narrower width moved the record it measured for");
+    require(r.proposer.tries() == tries && r.proposer.keeps(0) == chance && !r.proposer.resting(), "a narrow probe changed the chooser's estimate");
+    require(r.proposer.drafted()[0] == fed + 1 && r.proposer.kept()[0] == kept_first, "the failed narrow probe was not counted once");
     for (int i = 0; i < 2; ++i) p.observe(1 + k, k, 1, ms(1 + k));
     k = p.plan_one(r, 7, true);
     // The line from the plain step to that 22 ms verify prices 2 drafts at 18 ms, so 2 is measured once at 19 ms before the 3 that pay.
@@ -940,7 +953,7 @@ void narrow_probe() {
     k = p.plan_one(r, 7, true);
     require(k == 3 && !r.proposer.resting(), "a record with verifies of 2 and 3 drafts measured at 19 and 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
     r.proposer.verified(3, 3);
-    require(r.proposer.drafted()[0] == fed + 1, "a verify of drafts that pay was not counted in the record");
+    require(r.proposer.tries() == tries + 1 && r.proposer.drafted()[0] == fed + 3, "two probes and a paid verify should count as three verifies and one pricing sample");
     infer::spec::DraftPolicy wide;
     for (int i = 0; i < 8; ++i) wide.observe(1, 0, 0, 10.0, true);
     for (int i = 0; i < 3; ++i) wide.observe(8, 7, 1, ms(8));

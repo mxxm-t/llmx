@@ -456,7 +456,7 @@ private:
             drafted += s.drafted[i];
             kept += k;
         }
-        // Each source's drafts by position, fed, kept and reached (fed with every draft before kept), the counts its chances are priced from.
+        // Actual drafts by source and position, including width probes. A draft was reached if every earlier one was kept.
         std::string by_source;
         static const char* const kSources[] = {"proposer", "history 8-15", "history 16-31", "history 32-127", "history 128+"};
         for (size_t i = 0; i < s.by_source.size() && i < 5; ++i) {

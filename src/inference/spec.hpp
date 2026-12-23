@@ -273,11 +273,18 @@ class Acceptance {
 public:
     // The longest rest of the span, and of a lone request's probe share (DraftPolicy::probe_rest).
     static constexpr size_t kSpanMost = 512;
-    // A verify that fed `fed` drafts and kept the first `kept` of them; one that measures a narrower width (measuring) leaves the figures as they are.
+    // Every verify counts toward the reported positions. Only ordinary verifies teach the chooser.
     void verified(size_t kept, size_t fed) {
+        if (drafted_.size() < fed) drafted_.resize(fed), kept_.resize(fed), reached_.resize(fed);
+        for (size_t i = 0; i < fed; ++i) {
+            ++drafted_[i];
+            kept_[i] += i < kept;
+            reached_[i] += i <= kept;
+        }
         std::vector<double> promised;
         promised.swap(promised_);
         if (std::exchange(measuring_, false)) return;
+        if (fed) ++verifies_;
         if (!promised.empty()) {
             const size_t n = std::min(fed, promised.size());
             promised_w_ = promised_w_ * kTrustForget + std::accumulate(promised.begin(), promised.begin() + (std::ptrdiff_t)n, 0.0);
@@ -287,12 +294,9 @@ public:
         if (average_ < kBreakEven) rest_ = kRest, rested_for_ = 0;
         window_ = kept == fed ? std::max(window_, 2 * fed) : std::max(kWindow, 2 * kept);
         probes_ -= std::min<size_t>(probes_, 1);
-        if (drafted_.size() < fed) drafted_.resize(fed), kept_.resize(fed), reached_.resize(fed), kept_w_.resize(fed), reached_w_.resize(fed);
+        if (kept_w_.size() < fed) kept_w_.resize(fed), reached_w_.resize(fed);
         for (size_t i = 0; i < kept_w_.size(); ++i) kept_w_[i] *= kForget, reached_w_[i] *= kForget;
         for (size_t i = 0; i < fed; ++i) {
-            ++drafted_[i];
-            kept_[i] += i < kept;
-            reached_[i] += i <= kept;
             kept_w_[i] += i < kept;
             reached_w_[i] += i <= kept;
         }
@@ -309,8 +313,18 @@ public:
         reached_w_[0] += 1;
         ++misses_;
     }
-    // The verifies and misses that tried its first draft.
-    size_t tries() const { return (drafted_.empty() ? 0 : drafted_[0]) + misses_; }
+    // The verifies and misses the chooser learned from, including those from a shorter match.
+    size_t tries() const { return verifies_ + misses_; }
+    bool learned() const { return verifies_ != 0; }
+    // Borrow the shorter match's estimates and wake up. Keep this bucket's own counts, even its first width probes.
+    void seed_from(const Acceptance& from) {
+        Acceptance seed = from;
+        drafted_.swap(seed.drafted_);
+        kept_.swap(seed.kept_);
+        reached_.swap(seed.reached_);
+        *this = std::move(seed);
+        stepped(std::numeric_limits<size_t>::max());
+    }
     // `n` tokens generated without this acceptance's drafts.
     void stepped(size_t n = 1) { rest_ -= std::min(rest_, n); }
     // Drafts that would not pay for their round's cost (DraftPolicy::plan): a rest of the span, doubling to kSpanMost, or of `least` where that is longer, then kProbes verifies at the reach.
@@ -330,7 +344,7 @@ public:
     }
     // Drafts that pay by their measured cost: the next rest is the shortest span.
     void paid() { span_ = kSpan, paid_ = true, after_rest_ = false; }
-    // Whether the next verify only measures a narrower width for DraftPolicy, which keeps its drafts out of these figures.
+    // Whether the next verify only measures a narrower width for DraftPolicy, leaving its estimates unchanged.
     void measuring(bool on) { measuring_ = on; }
     bool has_paid() const { return paid_; }
     // Whether no verify has paid since its last rest.
@@ -384,7 +398,7 @@ private:
     double kept_at(size_t i) const { return i < kept_w_.size() ? kept_w_[i] : 0.0; }
     double reached_at(size_t i) const { return i < reached_w_.size() ? reached_w_[i] : 0.0; }
     double average_ = 2.0, promised_w_ = 0, realised_w_ = 0;
-    size_t rest_ = 0, span_ = kSpan, probes_ = 0, window_ = kWindow, misses_ = 0, rested_for_ = 0, rested_waiting_ = 0;
+    size_t rest_ = 0, span_ = kSpan, probes_ = 0, window_ = kWindow, verifies_ = 0, misses_ = 0, rested_for_ = 0, rested_waiting_ = 0;
     bool paid_ = false, measuring_ = false, after_rest_ = false;
     std::vector<size_t> drafted_, kept_, reached_;   // by position, the drafts fed, those kept and those fed after every draft before them was kept
     std::vector<double> kept_w_, reached_w_;          // the kept and reached the chances read, each verify weighing kForget of the next
@@ -426,13 +440,12 @@ struct Record {
     void requests(size_t n, size_t waiting = SIZE_MAX) {
         for (Acceptance* a : all()) a->requests(n, waiting);
     }
-    // History bucket b about to price a draft: with no verify of its own yet it starts from the next shorter bucket that has one, not resting, so a longer match is not priced as a fresh record.
+    // A fresh history bucket starts with the nearest shorter match's pricing history. A width probe alone teaches neither bucket.
     void seed(size_t b) {
-        if (!lookup[b].drafted().empty()) return;
+        if (lookup[b].learned()) return;
         for (size_t s = b; s-- > 0;)
-            if (!lookup[s].drafted().empty()) {
-                lookup[b] = lookup[s];
-                lookup[b].stepped(std::numeric_limits<size_t>::max());
+            if (lookup[s].learned()) {
+                lookup[b].seed_from(lookup[s]);
                 return;
             }
     }

@@ -391,6 +391,8 @@ HIP watches one while a graph runs, and while a stream waits for another's event
 That works only while little else is in the list: with launches of graphs in flight, whose watches come behind the queue's, those would take the places.
 So no queue is left to be made while graphs run: as a backend opens a device, and before its first stream of the greatest priority, `QueueWatches::open` makes every hardware queue HIP will give that device at that priority, once a process, and gives up the places once.
 Where HIP refuses one of its steps, a full card's 4 MiB block for instance, it says so on stderr, keeps what it made apart, and the next open of that device and priority makes the rest.
+MEASURED on two MI50s (2026-12-23), starts of `llmx serve` beside a second llmx process that opens a tensor group on the same two cards: 38 of 130 failed after 30 s without this and 0 of 131 with it.
+Why is a GUESS: without it a hardware queue is made while sums wait on each other.
 A process that opens no other backend on that device has no such later open, and its thread may poll as it did before until it ends.
 A later open can run beside launches in flight, where the four spare places may not be enough, so its queues' watches can still end up together and the thread then polls as it did before.
 READ in HIP 7.1.0 to 7.2.4, 7.14.1, 10.0 and 10.2 (rocdevice.cpp), what can make a queue after that:

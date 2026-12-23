@@ -12,7 +12,7 @@ The records, each change's block as it landed or was measured and each landing s
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | The experts' tier leaves a server's host budget once (issue 2197) | Done: the tier's room adds back what evicted prefixes and lookup rows have taken of `--host-cache-bytes`; `kv-cache` and `weight-rows` check it. No speed measured |
-| A pass formed beside a held pass on a model with lookup tables (issue 2313, branch fix/lookup-start-room) | In review: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
+| A pass formed beside a held pass on a model with lookup tables (issue 2313) | Done, landed with land-20261223q: the ids a pass starts reading name no arena rows; `arch-deepseek4 --held-room` holds it under ThreadSanitizer |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
@@ -146,97 +146,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
-### A tensor group survives a timed sum that gives up (2026-12-23, on main 1d8771f2d)
-
-- **Goal:** a start whose group timing meets a late member goes on, as the code means it to, instead of ending with "a tensor group's sum gave up waiting".
-- **Done:** `GpuCollective::timed` clears the members' fault words of its own sums, `timed_collective` times the group once more for both callers, and the give-up line names every member that gave up. `gpu-core` and `backend-rocm` plant the give-ups; a refused launch is told apart and never timed again. The first case fails on main.
-- **Measured (2026-12-23, MI50s, group timing at 8 rows of 2560 floats beside a second process that opens a group on the same two cards):** main ended 4 of 814 openings with the error; this change with the queue watches and the copy rule went on in both of its 2 give-ups of 1031, and the sums checked after 36 openings, those two among them, were exact. With a peer's launch held back 31 s, `llmx serve` on two cards times the group once more, or takes peer pulls after a second give-up, and replies with main's text. One of 97 starts beside such a process gave up twice by itself, took the pulls after 63 s and gave the same text.
-- **Left:** the landing gates. Two groups on the same cards can still stop each other's sums for 30 s, also after the timing, where the call that meets it fails (issue 2349).
-- **Gotchas:** a give-up beside another process names both cards: each member's kernel waited. The first server start this was found on had no second process that is known of, and its cause stays open.
-
-### ROCm: the runtime's thread sleeps through a reply (2026-12-23, on main 1d8771f2d)
-
-- **Goal:** on Linux a reply on a ROCm card no longer keeps a processor busy in the HIP runtime, with no patched runtime, no flag and no reply slower.
-- **Done:** `QueueWatches` keeps apart the two watches ROCr registers for every hardware queue ([ROCM](ROCM.md#queue-watches)), and `QueueWatches::open` makes all of a device's queues as a backend opens it, so none comes while graphs run. `rocm-watches` holds it over a model, backend-rocm's `graph_waits` on a card.
-- **Measured (2026-12-23, MI50s):** `graph_waits` fails on main and passes here. Qwen3.5-4B Q4_K_M, main 1d8771f2d -> this change alone: one card, one request, 1608 -> 1609 prompt and 120.8 -> 121.8 reply tok/s; two cards at tensor width 2, 2680 -> 2678 and 172.4 -> 173.1. It takes 42 MB more a card and no load time.
-- **Measured beside a second process that opens a group on the same two cards:** starts of `llmx serve` that failed after 30 s: 38 of 130 without this change, 0 of 131 with it. GUESS: main makes a hardware queue while sums wait on each other, and here every queue is there before.
-- **Left:** the landing gates; four cards and Qwen3.8-27B.
-- **Gotchas:** a copy by HIP's engine behind unfinished work still polls. `GPU_MAX_HW_QUEUES` above 4 lets a queue come late.
-
-### ROCm: a host copy behind a card's work leaves the processor alone (2026-12-23, on main 1d8771f2d)
-
-- **Goal:** on gfx90x under Linux a copy between a card and host memory that waits for the card's work keeps no processor core busy (issue 1777).
-- **Done:** such a copy on the main stream runs as `llmx_copy_host` ([GPU backends](src/backends-gpu.md#copies-behind-work)); an idle stream and the stream beside keep the engine. backend-rocm's `host_copies` holds it on a card, `gpu-core` on the fake device.
-- **Measured (2026-12-23, MI50s, Qwen3.5-4B Q4_K_M, `llmx serve`, 2048-token prompts, 128-token replies, medians of 8 rounds, equal texts), main 1d8771f2d -> this change with the queue watches and the group timing's repair:**
-
-| Cards | Requests | Prompt tok/s | Reply tok/s of a request | Processor cores busy |
-|---|---|---|---|---|
-| 1 | 1 | 1630 -> 1633 | 121.7 -> 122.1 | 1.15 -> 0.38 |
-| 1 | 4 | 617 -> 618 | 73.9 -> 74.0 | 1.13 -> 0.21 |
-| 2, tensor width 2 | 1 | 2714 -> 2727 | 170.3 -> 170.8 | 1.56 -> 0.90 |
-| 2, tensor width 2 | 4 | 979 -> 993 | 105.8 -> 106.0 | 1.23 -> 0.41 |
-
-- **Left:** the landing gates; four cards, Qwen3.8-27B and DeepSeek offload are not measured.
-- **Gotchas:** the kernel stands last in `f32.gpu`, since in the middle it moves the kernels behind it ([DEVICE-TUNING](DEVICE-TUNING.md)).
-
-### Counts of drafts by position (issue 2325)
-
-- **Goal:** Count each draft fed and each draft kept once in verbose replies and server health.
-- **Done:** Counted width probes separately from the chooser's samples and kept history counts local to each bucket. The new sampler test failed on 1d8771f2d and passes with the fix. In a separate CPU scheduler check with four simultaneous requests on one and two stages, the requests kept 365 of 713 drafts. The server reported 503 of 863 before the fix and 365 of 713 after. A replay of 20,000 simulated rounds gave the same decisions as main.
-- **Left:** Review and landing checks.
-- **Gotchas:** Width probes must not teach the chooser. A longer history match borrows estimates from a shorter one, but has no drafts of its own until it runs.
-
-### The activation twin's shift and rounding and the K decode, written once (2026-12-22, branch refactor/twin-round, issue 1356)
-
-- **Goal:** the GPU kernels write the twin's rounding rule and the Q4_K and Q5_K decode once (structure review issue 1356, steps 2 and 4).
-- **Done:** `twin_shift` and `twin_round` in `kernels/quant.h`, which `twin_code` and `twin_pack4_i8` call; `k45_codes` and `k45_scales` in `kernels/int16.gpu`, which `K45Lane`, `K45Raw` and the pair rows' `KPair45` call.
-  On b70e355d0 no ROCm code object changes by a byte on 13 targets, and on 8 CUDA targets every function gives a text of the base there or on f18585c74 ([DEVICE-TUNING](DEVICE-TUNING.md)).
-- **Left:** the gates of the head that lands (AGENTS.md, Merge gates); a stack that changes `int16.gpu`, `int16_moe_step.h` or `quant.h` beside it compares the code objects again.
-- **Gotchas:** `twin_code8` keeps the same operations written out, since the shared call changes the code of two mHC kernels on gfx90a, gfx942 and gfx950.
-  Q4_K's decodes over a repacked record (`K4T8Lane`, `K4T8Raw`), whose scales and mins come from one word, and the gfx12 matrix tile keep their own text.
-
-### The image id as text in a pass computed in parts (2026-12-23, issue 2329, branch fix/image-id-in-parts)
-
-- **Goal:** a DeepSeek-V4.1 file with vision gives the same bits however a pass is cut, also where its text holds the image token's id without an image.
-- **Done:** a part's Engram read the runs of image ids over the whole pass and added rows past its own, garbage into later rows, silent or a NaN at the indexer's top-k; `Model::narrow` left the marks at the pass's first row. A step now carries its own rows' marks alone and the runs are gone. `arch-deepseek4` holds a held pass (`held_steps`) and a pass a tensor group cuts (`cut_passes`) to the whole pass's bits.
-- **Left:** the gates of the landing.
-- **Gotchas:** passes with real images are neither held nor cut, so only the id as text reaches it.
-  Inkling2's plan names an image id too, but no layer of it reads the marks.
-
-### Text after an image in a pass computed in parts (2026-12-23, issue 2333, branch fix/held-group-positions)
-
-- **Goal:** Qwen4-35B-A3B and Qwen3.8-Flash-Next give the same text after an image however the pass that reads it is cut.
-- **Done:** a held pass's second and later parts pooled and picked their index keys at the first part's group positions, silently, and the wrong keys stayed in the cache; `cut_parts` now counts the groups completed before each part and `Model::narrow` moves `Step::group_pos` past them.
-  `llmx-qwen4exp-model-test` reads text after images as one held pass of two histories and holds its group positions and logits to passes of a ubatch (docs/TESTS.md).
-- **Left:** the gates of the landing.
-- **Gotchas:** it needs an image in the history, experts partly on the cards, one card a stage, no drafter and more text than a ubatch in one pass; main has it since 4f270a668 and no release does, so `CHANGELOG.md` has no line.
-  Of a step's fields that go by row or position, `narrow` moves the residual, slots, rows and runs, views, states, positions, group positions, image marks, scratch indices, lookup ids and token histories; ids a device holds move in the embedding's own call, and marks' saved rows, second runs and an embedded drafter's rows are never in a held pass.
-  A tensor group still cuts no pass whose history holds an image (`Model::cut_row`), a matter of speed alone.
-
-### A disk read holding the last blocks ends no request (2026-12-23, branch fix/growth-waits-for-room on the stack 762faa9d8, issue 2305)
-
-**Goal:** a reply that grows while a read from disk straight into the devices holds the last free blocks waits for them. Until now the round formed no pass, took that for a broken rule and ended every active request with an error.
-
-**Done:** the read stops for the step, a waiting request's too where nothing else gives the room; the round waits for blocks that come back with no pass, a stopped read's or an evicted donor's copy; past the wait's bound the one request ends alone (docs/SERVER.md, What it needs). The new `server-resume` cases fail on main.
-
-**Gates:** CTest (135 of 135) and every suite component on the CPU pass, and Qwen3-0.6B Q8_0's replies equal main's; reviewed.
-
-**Left:** the server component on an MI50, on Vulkan and ROCm, and the hosted run of the stack that lands it.
-
-**Gotchas:** it needs a stored conversation larger than the host cache or a device that copies beside its passes, a reply without `max_tokens`, a full pool and nothing else in flight. A step that only waits for a request in flight to be paused keeps a waiting request's read.
-
-### A nearly full context is served to its end (2026-12-23, branch feat/context-room on fix/growth-waits-for-room, issue 2294)
-
-**Goal:** under `--context-overflow refuse` any prompt that leaves one token is served and its reply ends at the limit with `length`, as vLLM and llama.cpp do; a client that sends no `max_tokens` was refused once less than an eighth of the limit was free.
-
-**Done:** `Scheduler::prompt_room` stays the one rule and reads the policy, which the scheduler takes as it is made; a cap past the room is taken as no cap, so it reserves blocks as it grows; `shift` keeps its rule; `infer::generate` ends at the context too, where the CLI stopped with an error.
-
-**Gates:** CTest (135 of 135) and every suite component on the CPU pass, and Qwen3-0.6B Q8_0's replies equal main's; reviewed.
-
-**Left:** the server component on an MI50, on Vulkan and ROCm, and the hosted run of the stack that lands it.
-
-**Gotchas:** the chat companion's retry reads the texts of the refusals under `shift`, which are unchanged. A `--kv-tokens` below the prompt plus `-n` is still refused by `generate` before the load, as two flags that contradict each other. A prompt that leaves only a few tokens still asks for a 256-token step on admission and may wait for it, never for longer than the pool stays held, since the step is cut at the whole pool.
-
 ### DeepSeek offload: what the tree has left (2026-12-22, on main with the tree)
 
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).
@@ -261,98 +170,12 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.
   On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, and again on this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; a device test with expert stacks of 544 KB reaches the system's own refusal on that card (the record of land-20261223d), and the suite's smaller stacks do not.
 
-### One owner for what an op asks of its call, first ops (2026-12-22, branch refactor/op-checks on refactor/shared-load-steps, issue 1355)
-
-- **Goal:** the checks that follow from an op's contract are written once, not in the CPU backend, the GPU core and Vulkan each (structure review issue 1355).
-- **Done:** `src/backends/op_checks.hpp` ([op_checks](src/backends-op_checks.md)) holds 29 ops' checks, which the three call before they record or compute; each backend keeps its own words (`Refusals`) and its own kernels' limits.
-  `tests/op_refusals.hpp` sends the same bad calls to all of them.
-- **Changed:** a call that is wrong in one way is refused in main's words, but for an argmax over no ids on the CPU, which main took and which now gets the CPU's id text.
-  Newly refused, each already refused by at least one other backend: runs that end before a call's rows for the scaled SiLU, the stream mix and the signed square-root gate on the CPU and the GPU core; a row mix of no width or no taps and a clamped squared ReLU partly over its input on the CPU and, for the clamp, the GPU core; an argmax over 2^32 - 1 ids on the CPU and the GPU core.
-  The core's fused mHC launch now also refuses a norm weight over the coefficients it writes, which main's took while the launch read it beside those writes.
-  No caller in the tree makes such a call.
-  Second step, ten ops (gathered rows, layer norm, the two model format ops, top-k rows, candidate blocks, compressor pooling, code messages, grouped row dots, chain pick): some refusals now read alike where the backends' words differed, and the CPU refuses a layer norm whose epsilon is negative or not finite, as the GPU backends did.
-- **Checked:** all 132 CTest entries on the CPU before the fused launch's refusal was added (28 device entries skip there); on the code with it, `gpu-core`, `backend-errors`, `docs` and `dead-code`.
-  `backend-rocm` and `backend-vulkan` pass on one MI50, each refusing the 49 bad calls. `gpu-core`'s new check is the only one that fails on the code before the fix.
-  Qwen4-35B-A3B Q8_0 at int8 on two MI50s, two runs an arm with the base as the layout control, gives main's 256 greedy tokens plain and with its DFly2 drafter.
-  Decode in tok/s, both runs, main / base / this change:
-
-  | cell | main 56dedb985 | base | this change |
-  |---|---|---|---|
-  | serve, 1 request | 100.7, 101.1 | 100.9, 101.0 | 101.1, 101.0 |
-  | serve, 4 requests in all | 262.0, 266.0 | 260.1, 286.2 | 264.4, 286.9 |
-  | generate, plain | 112.0, 104.4 | 109.1, 111.1 | 107.1, 110.7 |
-
-  Drafted decode swung from 112.8 to 140.4 tok/s on one prompt over all arms, so it settles nothing about speed.
-- **Left:** the gates of the head that lands (AGENTS.md, Merge gates). The ops outside the header check what a backend's own storage or kernel table holds, so they stay with it ([op_checks](src/backends-op_checks.md)); the expert ops belong to integ/ds-offload.
-  The second step's CTest and device checks are open.
-- **Gotchas:** the 16-stream bound of the mHC ops is the GPU kernels', so the CPU takes more.
-
-### A wrong state from another build's files ends no request (2026-12-23, issue 2334, PR 2336)
-
-- **Goal:** under `--disk-cache-adopt proved`, a pass that fails over history restored from another build's files gives that proof up, and its requests go on.
-- **Done:** `Scheduler::fail_pass` ends the proof (`Cache::unprove`) and has the pass formed again without the restored rows, where it ended every request of the pass with the error.
-  `Scheduler::history_failed` ends it too where the copy of a restore under the proof fails, which was made again without end while it kept failing.
-  `Scheduler::continues` forms no pass past a proof's next comparison: over a layer split the passes ran past it, so no proof there ever ended equal and every such prompt was read again.
-  The count of rows computed again took every overlapping pass of a prompt but its first for one; a pass now counts its own rows wherever a later one is in flight.
-  `server-resume` proves a path over two devices with no row counted as computed again, and fails one pass that a proving request shares with a reply, and the copies of a restore under a proof.
-- **Left:** the gates of the landing.
-- **Gotchas:** the files stay unproved, since the failure may have another cause; they go once this build's own entry for the path is written.
-
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 
 - **Goal:** the 1214 file's correctness gate as decided on 2026-12-15: Part A, the layered check with float64 per-op bounds, and Part B, llmx against the reference's own one-ulp noise with limits frozen before llmx is scored (docs/DEEPSEEK4.md section 5 item 3, docs/PRECISION.md, Released files whose reference parts from itself).
 - **Done:** the rule, the prompts, the frozen limits and the run of 2026-12-16, which failed Part A on issues 1495 and 1518; and the run on main 56dedb985 of 2026-12-22 with those fixes and 1572's, where Part B passes and Part A has four rows over in one op, the attention's input (docs/DEEPSEEK4.md section 5.1).
 - **Left:** the four rows, for which no fault of llmx is found and no bound is changed; the project owner's decision whether a rounding-only op's reference error is its worst over a fixed list of F32 orders; the commands in docs/TESTS.md once the reference tool's calibration, scorer and op replay land.
 - **Gotchas:** a flip found by pushing an input by 1e-5 relative is within reach of almost every attention row over its bound, so a row is excused only when the op meets its bound with llmx's own codes forced; a compiler change alone moves llmx's largest logit error from 4.89 to 3.28.
-
-### The R9700's prompt attention on the matrix unit on ROCm under relaxed numerics (2026-12-21, branch perf/r9700-rocm-attention-mma, PR 2066)
-
-- **Goal:** `--numerics relaxed` on ROCm reads long prompts at the Vulkan matrix tile's speed or better on the R9700; the default and `--kernels generic` keep their tiles and bits.
-- **Done:** `llmx_attention_tile_mma` in `kernels/wave64.gpu`, the plan's row `attention_tile:0` (`Tier::order`, `Budget::by_hand`), an R9700 HIP profile that sets `attention_matrix`, `attention_tiles::check_matrix` and a `gpu-core` case. PRECISION has the error by input and DEVICE-TUNING the kernel's times and the exact tile's null results.
-  - Baselines before the change (Qwen3-8B Q8_0, f16, one R9700, `--ubatch 2048`, prompt tok/s at 16080 and 1963 tokens): Vulkan relaxed 2465 and 3264 (1 round), Vulkan default 1882 and 3110, ROCm default 1829 and 3401 (2 rounds each).
-  - **7c6344b98, the change before its rebase (hand check on the R9700, no hosted runner has the card):** backend-rocm's `tiles` and the whole test pass on card 0700 at the frozen bounds; the product's outputs equal the shuffle build's and the permlane experiment's bit for bit on all 29 bench cases, the 65472-token tails included (33341440 outputs each, 0 differ).
-  - Compiled code: `llmx_attention_tile_mma` on gfx1200 and gfx1201 has 191 VGPRs with no spill or scratch, 1671 instructions on gfx1201 (`tests/data/rocm_rows.tsv`), float instructions of the shuffle build's kind and count, and no `s_nop` waits of the shuffles; `llmx_attention_tile_h` is unchanged.
-  - Its 24 one-signed means at the same run, relaxed / default:
-
-    | keys | queries | seed 0 | seed 1 | seed 2 |
-    |---|---|---|---|---|
-    | 16384 | 40 | 8.53e-9 / 4.31e-8 | 1.39e-8 / -9.09e-8 | -9.45e-8 / -8.83e-8 |
-    | 16384 | one repeated | 8.71e-7 / 1.33e-6 | 4.48e-7 / 6.28e-7 | 5.14e-8 / 2.65e-8 |
-    | 65536 | 40 | -2.32e-7 / -3.19e-7 | 7.56e-8 / 7.48e-8 | -9.48e-8 / -1.08e-7 |
-    | 65536 | one repeated | -8.93e-7 / -1.9e-6 | 9.29e-7 / 6.12e-7 | -5.61e-7 / -1.05e-6 |
-
-    The largest relaxed mean is 0.34 of the limit after 16384 tokens and 0.18 after 65536.
-  - **HF under relaxed (hand check, card 0700, build of 7c6344b98, 2026-12-22):** `tests/baseline.py` on Qwen3-0.6B and `tests/baseline_8b.py` pass at the F32 class's bounds, and the 16k raw and chat sequences of both models have 0 misses, the tile witnessed in each; PRECISION has the table, the headroom and the teacher-forced differences against `--kernels generic`.
-  - **Default path timing (card 0300, 3 rotated rounds, 2026-12-22):** Qwen3-8B Q8_0 at f16, prompt tok/s at the median, the change's default against its base 54c827e99: 1839.8 against 1838.5 at 16080 tokens (+0.07%) and 3420.6 against 3429.8 at 1963 (-0.27%); a layout control (the base with an unused member) gave +0.56% and +0.09%, so -0.27% at 1963 is beside the control's spread, not inside it; greedy ids equal in all 24 runs; other processes on the box took over 20 CPU seconds in 8 of the 24 runs, all kept.
-  - **Timing round (card 0300, 4 rotated rounds, 2026-12-22, 480aade74 against main 6833d2f0f):** relaxed reads 506, 1963 and 16080 tokens at 3796.9, 3579.6 and 2697.1 tok/s against main's 3559.5, 3345.3 and 1767.3, replies are level, and greedy ids are equal in all arms. DEVICE-TUNING has the table with the default and `--kernels generic`.
-- **Left:** the landing gates.
-- **Gotchas:** the unit cuts below the value it adds to, so an output chained through it loses more with every key step; the outputs therefore join by IEEE adds, and `check_matrix` fails if they are chained again.
-  - The first one-signed check, that the mean error must not grow from 16384 to 65536 tokens, failed on both tiles, -2.38e-7 for the relaxed tile and -3.19e-7 for the exact one, so it was ill-posed rather than a fault of the unit; a limit that took the 40 rows as independent replaced it, and on review the rows of a case now count as one sample over three seeds and a repeated query (TESTS.md, backend-rocm).
-  - The one-signed limit is frozen at 2.547e-6 after 16384 tokens and 5.088e-6 after 65536 before the leaner loop runs the check; its 24 means at 0ad84091f's code (`backend-rocm tiles` on card 0700, tree 2fe4a6876, which differs from 0ad84091f in TESTS and STATUS only), mean away from zero, relaxed / default:
-
-    | keys | queries | seed 0 | seed 1 | seed 2 |
-    |---|---|---|---|---|
-    | 16384 | 40 | 2.4e-9 / 4.31e-8 | 1.02e-8 / -9.09e-8 | -8.98e-8 / -8.83e-8 |
-    | 16384 | one repeated | 8.04e-7 / 1.33e-6 | 4.52e-7 / 6.28e-7 | 5.87e-8 / 2.65e-8 |
-    | 65536 | 40 | -2.38e-7 / -3.19e-7 | 6.48e-8 / 7.48e-8 | -9.42e-8 / -1.08e-7 |
-    | 65536 | one repeated | -8.87e-7 / -1.9e-6 | 7.73e-7 / 6.12e-7 | -5.58e-7 / -1.05e-6 |
-
-    The largest is 0.32 / 0.52 of the limit after 16384 tokens and 0.17 / 0.37 after 65536, so the default tile at its worst has 1.9x headroom.
-
-### The end of a reply keeps its order (issue 2283, 2026-12-23, branch fix/reply-end-order on main 1de993eb0)
-
-- **Goal:** a compatible reply that ends on part of a stop text followed by an unfinished character gives the two in order.
-- **Done:** the last text of a reply was the unfinished character's and the held text's sum in one expression, whose order C++ leaves open. GCC builds took the held text first, so "Done #" cut inside an emoji with the stop text "###" ended "U+FFFD #". It is two statements now.
-- **Covered by:** the `server` component (`check_reply_end`), which the hosted run runs.
-- **Left:** the gates of the head that lands.
-- **Gotchas:** Clang builds never showed it, so the test fails on the unrepaired code only where the compiler takes the right operand first.
-
-### Mistral 5 Nano in a KV pool under top_k (2026-12-23, branch fix/nemochonk-short-pool on main 1d8771f2d, issue 2299)
-
-- **Goal:** a KV pool that covers fewer positions than the indexer's `top_k`, 2048 on the Nano, runs and gives a larger pool's bits.
-- **Done:** `ModelPlan::PositionSlot::least` keeps the index scores' slot `top_k` floats a row wide. The arena then takes at most 2048 floats a row more, 4 MiB at a ubatch of 512, and only where the pool is under `top_k`. deepseek4 scores and picks at the positions its rows see, which its slot covers, and declares no least.
-- **Left:** the CPU suite, the component on ROCm and Vulkan, byte identity and a timing round against main on the Nano, and the hosted run.
-- **Gotchas:** a stride of the visible positions, as deepseek4 passes, would change the split of `sparse_attention` on ROCm and CUDA for heads other than 128 and 256 wide, so a row's sums would follow the other rows of its pass. Without the floor a pass can also end wrong with no error: where the scores stop inside `index_lens`, a score of exactly 0 reads as a row with no keys. On the CPU with the 300-key fixture, 8 of 12 prompts of 250 tokens at ubatch 292 in a 256-token pool did.
 
 ### Mistral 5 (nemochonk) on Vulkan (2026-12-19, branch feat/mistral5-vulkan on main 7ca86c23b)
 
@@ -547,14 +370,6 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - The routed experts are MXFP4, whose default execution dtype is not f32, so the exact comparisons pass `--dtype f32`; at the default the flash fixture's one-token logits are 4.5e-5 from the reference's.
   - The Nano MXFP4 file's stream weights were checked against the checkpoint on all 40 layers, bit for bit: `hc_*_read` is sigmoid(read logit) and `hc_*_write` 2 sigmoid(write logit), the BF16 logit widened and the sigmoid taken in F32 by torch's vectorized path (its scalar path and float64 miss by 1 to 2 ulp, a BF16 sigmoid by about 3e-3), and `hc_*_mix` is diag(1 - 0.1 sigmoid(-retention logit)) with every off-diagonal entry +0; a converter that recomputes them takes the sigmoid the same way.
   - The file's routed experts are the checkpoint's MXFP4 bits (layer 3, experts 0 and 511, up and down: every scale byte, code and decoded value equal), with no transpose and code 8 (-0) kept as stored; `w1` is `ffn_up_exps`, `w2` `ffn_down_exps`, and a dense sublayer's ffn connection sits under its own checkpoint index while an `E`'s sits under its mixer's.
-
-### gfx12 matrix tiles store sixteen bytes at a time (2026-12-22, branch perf/r9700-mat-tile-stores on main 4d7289166)
-
-- **Goal:** faster prompts on the R9700 from whole-line output stores in the three matrix tiles, with the same bits and no slower reply.
-- **Done:** `mat_store` in `kernels/int16_q4k_tiles.h` writes a thread's eight outputs of a row through `quad_store`; `backend-rocm mat` passes on one R9700 under Windows, bits equal to `--kernels generic`; Qwen3-8B Q8_0 prompts read 1.1 to 3.2% faster and Q4_K_M ones 0.5 to 1.2%, replies level (docs/DEVICE-TUNING.md, gfx12 matrix tiles: sixteen-byte stores); `rocm-isa` holds the stores.
-- **Checks:** at 22603fd60, whose code this commit keeps, gpu-core, `rocm-isa` on every ROCm target, `docs` and `dead-code` pass; against main only the three tiles' instructions differ, on gfx1200 and gfx1201, with no spill or scratch.
-- **Left:** the landing stack's gates.
-- **Gotchas:** no hosted runner has a gfx12 card, so `mat` is run by hand.
 
 ### Kernel plan: follow-ups
 

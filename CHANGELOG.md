@@ -208,7 +208,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `recomputed_tokens` in `/v1/health` no longer counts a prompt's rows as computed again where the layers are split over several devices.
 - Kept history of another build that makes a pass fail is read again, not an error for the request ([design](docs/design/DISK-TIER.md)).
 - Mistral 5 Nano with less than 2048 tokens of KV cache no longer ends with an error or, rarely, gives wrong text. Larger caches were never affected.
-- A DeepSeek-V4.1 file with vision no longer gives wrong text or a top-k error where a long prompt holds the image token as plain text.
+- A DeepSeek-V4.1 file with vision no longer gives wrong text or a top-k error where the image token's id stands in a long text without an image.
 - A long reply that fills the cache waits for a running disk read instead of ending every request with an error ([server](docs/SERVER.md)).
 - A reply whose experts are all in host memory no longer pays for a forecast of disk reads ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - On ROCm and CUDA only a server with a host cache takes 256 MiB of host memory a GPU for it ([backends-gpu](docs/src/backends-gpu.md)).
@@ -232,7 +232,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A ROCm tensor group's prompt no longer gives up after 30 s when a buffer is freed during a sum ([tensor split](docs/TENSOR-SPLIT.md)).
 - `serve` on ROCm no longer answers requests with an error after a rare refused launch, `hipErrorInvalidValue` ([backends-gpu](docs/src/backends-gpu.md)).
 
-- On Linux `serve` on two ROCm cards fails far less often at its start while another process uses them ([how](docs/ROCM.md#queue-watches)).
+- On Linux `serve` on two ROCm cards fails far less often at its start while another llmx process forms a group on them ([how](docs/ROCM.md#queue-watches)).
 - A start on several cards no longer ends when one card is late in the timing of their sums; it times them once more ([tensor split](docs/TENSOR-SPLIT.md)).
 - Tool parameters given as a `$ref` into their schema's `$defs` keep their types in function-format calls ([SERVER](docs/SERVER.md#tool-calls)).
 - Two servers started at once on one `--disk-cache` root both start ([DISK-TIER](docs/design/DISK-TIER.md)).

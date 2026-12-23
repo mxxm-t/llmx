@@ -22,7 +22,9 @@
 #include "model/arch/qwen4exp.hpp"
 #include "model/runtime.hpp"
 #include "model/weight_rows.hpp"
+#include "model/place.hpp"
 #include "cut_passes.hpp"
+#include "stepped_cache.hpp"
 #include "tiny_qwen.hpp"
 
 namespace {
@@ -1373,7 +1375,8 @@ void head_op_admission(const infer::ModelWeights& weights, const std::string& na
 
 
 // Every rope call and every pooled group's positions, a row of one stream written out thrice.
-struct ImageProbe : backend::CpuBackend {
+template <class Base>
+struct ImageProbe : Base {
     std::vector<std::vector<uint32_t>> ropes;
     std::vector<std::pair<size_t, std::vector<uint32_t>>> groups;   // per pooling call, its group size and its groups' positions, three a group
     static std::vector<uint32_t> three(const uint32_t* pos, size_t n, backend::RopeStreams streams) {
@@ -1386,7 +1389,7 @@ struct ImageProbe : backend::CpuBackend {
                            size_t rope_dim, backend::CSlice w, float eps, backend::CSlice cos, backend::CSlice sin, const uint32_t* pos,
                            const backend::RopeForm& form, backend::RopeStreams streams = {}) override {
         ropes.push_back(three(pos, rows, streams));
-        CpuBackend::norm_rope_partial(dst, src, rows, src_stride, src_head_stride, heads, head_dim, rope_dim, w, eps, cos, sin, pos, form, streams);
+        Base::norm_rope_partial(dst, src, rows, src_stride, src_head_stride, heads, head_dim, rope_dim, w, eps, cos, sin, pos, form, streams);
     }
     void record(const backend::KVView* views, size_t n_views, size_t c, const backend::GroupPositions& at) {
         size_t count = 0;
@@ -1398,10 +1401,10 @@ struct ImageProbe : backend::CpuBackend {
                 for (size_t g = views[v].length / c; g < (views[v].length + views[v].nq) / c; ++g) out.insert(out.end(), 3, uint32_t(g * c));
         groups.push_back({c, out});
     }
-    void select_kv(backend::CSlice q, size_t layer, const backend::KVView* views, size_t n_views, backend::Slice ids, const IndexArgs& args, backend::CSlice norm,
+    void select_kv(backend::CSlice q, size_t layer, const backend::KVView* views, size_t n_views, backend::Slice ids, const backend::Backend::IndexArgs& args, backend::CSlice norm,
                    backend::CSlice cos, backend::CSlice sin, const backend::GroupPositions& at = {}) override {
         record(views, n_views, args.compression, at);
-        CpuBackend::select_kv(q, layer, views, n_views, ids, args, norm, cos, sin, at);
+        Base::select_kv(q, layer, views, n_views, ids, args, norm, cos, sin, at);
     }
 };
 
@@ -1428,6 +1431,29 @@ std::vector<uint32_t> hf_image_positions(const std::vector<ImageSegment>& segmen
     return out;
 }
 
+// The segments as a prompt's ids, 0 at an image's rows, and its images with their encoder rows.
+std::pair<std::vector<uint32_t>, std::vector<infer::MediaRun>> image_prompt(const infer::Model& model, const std::vector<ImageSegment>& segments) {
+    std::vector<uint32_t> prompt;
+    std::vector<infer::MediaRun> runs;
+    for (const ImageSegment& s : segments) {
+        if (s.n) {
+            for (size_t k = 0; k < s.n; ++k) prompt.push_back(uint32_t((prompt.size() * 7 + 3) % model.n_vocab()));
+            continue;
+        }
+        infer::MediaRun run;
+        run.first = prompt.size();
+        run.rows = size_t(s.h) * s.w;
+        run.grid_h = s.h;
+        run.grid_w = s.w;
+        std::vector<float> rows(run.rows * model.embedding_width());
+        for (size_t i = 0; i < rows.size(); ++i) rows[i] = float(int((i * 13 + runs.size() * 5) % 23) - 11) / 32.0f;
+        run.encoded = std::make_shared<const std::vector<float>>(std::move(rows));
+        prompt.insert(prompt.end(), run.rows, 0u);
+        runs.push_back(std::move(run));
+    }
+    return {std::move(prompt), std::move(runs)};
+}
+
 // Images on Flash-Next (docs/VISION.md, section 8): every rope and pooled group's position get_rope_index's, a group turning at its first row's position wherever that row lies.
 // The logits are the same bits however the prompt is sliced.
 void image_checks(const infer::ModelWeights& weights) {
@@ -1435,30 +1461,13 @@ void image_checks(const infer::ModelWeights& weights) {
     const std::vector<uint32_t> steps = {9, 14, 27};
     std::vector<float> first;
     for (int ubatch : {64, 1, 3, 7}) {
-        auto probe = std::make_shared<ImageProbe>();
+        auto probe = std::make_shared<ImageProbe<backend::CpuBackend>>();
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_k = options.kv_v = backend::KVType::f32;
         infer::Model model(weights, probe, options);
         model.set_ubatch(ubatch);
-        std::vector<uint32_t> prompt;
-        std::vector<infer::MediaRun> runs;
-        for (const ImageSegment& s : segments) {
-            if (s.n) {
-                for (size_t k = 0; k < s.n; ++k) prompt.push_back(uint32_t((prompt.size() * 7 + 3) % model.n_vocab()));
-                continue;
-            }
-            infer::MediaRun run;
-            run.first = prompt.size();
-            run.rows = size_t(s.h) * s.w;
-            run.grid_h = s.h;
-            run.grid_w = s.w;
-            std::vector<float> rows(run.rows * model.embedding_width());
-            for (size_t i = 0; i < rows.size(); ++i) rows[i] = float(int((i * 13 + runs.size() * 5) % 23) - 11) / 32.0f;
-            run.encoded = std::make_shared<const std::vector<float>>(std::move(rows));
-            prompt.insert(prompt.end(), run.rows, 0u);
-            runs.push_back(std::move(run));
-        }
+        const auto [prompt, runs] = image_prompt(model, segments);
         std::vector<float> out = model.prefill(prompt, 0, runs);
         for (uint32_t t : steps) {
             const std::vector<float> next = step_row(model, int(t));
@@ -1486,6 +1495,91 @@ void image_checks(const infer::ModelWeights& weights) {
             throw std::runtime_error("qwen4exp images: the logits at ubatch " + std::to_string(ubatch) + " differ from one pass");
     }
     std::cout << "qwen4exp images: rope and pooled-group positions HF's get_rope_index, the same bits over slices of 64, 1, 3 and 7\n";
+}
+
+// A held pass of text after an image (Pass::part_rows): slots for half the experts hold it, and each part pools and picks its own rows' groups at their own positions (Step::group_pos).
+// Two histories of other lengths and images share the pass, so a part starts inside an entry and between two groups; its logits and a decode step's have the bits of slots for every expert.
+void held_image_checks(const std::string& gguf_path) {
+    gguf::GGUFModel file = gguf::read_gguf(gguf_path);
+    gguf::map_payload(file);
+    for (auto& [key, value] : file.kv)
+        if (key == "qwen4exp.context_length") value.u = 256;
+    const infer::ModelWeights weights = views(file);
+    const size_t L = infer::plan_model(weights).layers.size(), X = 4, ubatch = 5;
+    size_t expert_bytes = 0;
+    for (const auto& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    if (!expert_bytes) throw std::runtime_error("qwen4exp held image pass: the fixture has no routed experts");
+    // Per history, the prompt up to its image's end and the text after it, which the held pass reads.
+    const std::vector<std::vector<ImageSegment>> images = {{{3, 0, 0}, {0, 2, 3}}, {{2, 0, 0}, {0, 4, 2}, {1, 0, 0}, {0, 2, 5}}};
+    const std::vector<size_t> texts = {12, 41};
+    const auto run = [&](size_t cached, bool held) {
+        auto device = std::make_shared<ImageProbe<SteppedCache>>();
+        device->room = size_t(1) << 30;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        options.state_slots = 2;
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = L * cached * expert_bytes;
+        infer::PlacedModel placed = infer::place_model(weights, std::vector<backend::BackendPtr>{device}, request, options);
+        infer::Model& model = *placed.model;
+        model.fill_homes(model.home_stacks());
+        std::vector<infer::Sequence> seqs;
+        std::vector<std::vector<uint32_t>> text(images.size());
+        for (size_t e = 0; e < images.size(); ++e) {
+            seqs.push_back(model.make_sequence());
+            const auto [prompt, runs] = image_prompt(model, images[e]);
+            model.prefill(seqs.back(), prompt, 0, runs);
+            for (size_t k = 0; k < texts[e]; ++k) text[e].push_back(uint32_t((k * 11 + e * 3 + 1) % model.n_vocab()));
+        }
+        device->steps.clear();
+        device->groups.clear();
+        const size_t V = model.n_vocab(), rows = texts[0] + texts[1];
+        infer::ExecContext ctx;
+        std::vector<infer::BatchEntry> entries;
+        std::vector<float> out;
+        if (held) {
+            for (size_t e = 0; e < seqs.size(); ++e) entries.push_back({&seqs[e], text[e].data(), text[e].size(), true}), entries.back().every_logits = true;
+            model.forward(ctx, entries.data(), entries.size());
+            out = logits(ctx, 0, rows, V);
+            size_t widest = 0;
+            for (const auto& [stack, ran] : device->steps) widest = std::max(widest, *std::max_element(ran.begin(), ran.end()));
+            if (!device->fewer || widest <= ubatch || device->groups.size() < rows / ubatch)
+                throw std::runtime_error("qwen4exp held image pass: the text after the images is no held pass read in parts");
+        } else {
+            for (size_t e = 0; e < seqs.size(); ++e)
+                for (size_t at = 0; at < text[e].size(); at += ubatch) {
+                    infer::BatchEntry entry{&seqs[e], text[e].data() + at, std::min(ubatch, text[e].size() - at), true};
+                    entry.extent = text[e].size();   // the row class of the held pass's entry
+                    entry.every_logits = true;
+                    model.forward(ctx, &entry, 1);
+                    const std::vector<float> got = logits(ctx, 0, entry.n, V);
+                    out.insert(out.end(), got.begin(), got.end());
+                }
+        }
+        std::vector<std::vector<uint32_t>> turned;
+        for (const auto& group : device->groups) turned.push_back(group.second);
+        for (size_t e = 0; e < seqs.size(); ++e) {
+            const uint32_t next = uint32_t(9 + e);
+            infer::BatchEntry entry{&seqs[e], &next, 1, true};
+            model.forward(ctx, &entry, 1);
+            const std::vector<float> got = logits(ctx, 0, 1, V);
+            out.insert(out.end(), got.begin(), got.end());
+        }
+        for (infer::Sequence& s : seqs) model.reset(s);
+        std::vector<uint32_t> positions;
+        for (const auto& t : turned) positions.insert(positions.end(), t.begin(), t.end());
+        return std::make_pair(out, positions);
+    };
+    const auto held = run(X / 2, true), whole = run(X, false);
+    if (held.second != whole.second) throw std::runtime_error("qwen4exp held image pass: a part's groups turn at another part's positions");
+    if (held.first.size() != whole.first.size() || std::memcmp(held.first.data(), whole.first.data(), whole.first.size() * sizeof(float)))
+        throw std::runtime_error("qwen4exp held image pass: the logits differ from passes of a ubatch over slots for every expert");
+    std::cout << "qwen4exp held image pass: 53 rows of text after images in parts of 5 give the bits and group positions of passes of 5\n";
 }
 
 } // namespace
@@ -1659,7 +1753,10 @@ int main(int argc, char** argv) {
         }
         external_row_source_refusal(weights, file);
         head_op_admission(weights, "qwen4exp");
-        if (device == "cpu") image_checks(weights);
+        if (device == "cpu") {
+            image_checks(weights);
+            held_image_checks(gguf_path);
+        }
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_k = options.kv_v = backend::KVType::f32;

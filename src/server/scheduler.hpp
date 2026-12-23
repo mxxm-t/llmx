@@ -253,6 +253,7 @@ private:
     bool fed_void_ = false;        // its row in the fed pass in flight is void: the pass before gave it no usable id there, or it ended (docs/SERVER.md, Fed decode)
     // Drafting (docs/SPECULATIVE.md, section 3): its record, the draft its own history gave ahead of the proposer, and the verify its pass in flight carries, its last pick then the drafts, empty for a decode entry.
     infer::spec::Record record_;
+    bool round_lost_ = false;      // its draft round failed and may have cost it its history, so it asks the proposer for no more drafts
     bool wants_drafts_ = false;    // whether its price wanted drafts when a pass last asked, for the passes formed beside that one (pass_part)
     size_t drafted_turn_ = 0;      // when a pass last gave it rows for drafts (share_drafts)
     std::vector<uint32_t> own_draft_;
@@ -1099,6 +1100,7 @@ private:
     size_t free_slot() const { return (size_t)(std::find_if(slots_.begin(), slots_.end(), [](const Slot& s) { return !s.live; }) - slots_.begin()); }
     // What a pass is formed of: every ready request's rows, the generating requests' alone, or one prompt's chunk alone.
     enum class Rows { all, generated, prompt, quick };   // quick: the replies and the plan's quick prompt in one pass
+    enum class Formed { nothing, pass, undone };   // undone: a draft round failed and its pass was taken back, so the plan no longer fits the histories
     std::vector<Flight> flights() const { return std::vector<Flight>(slots_.begin(), slots_.end()); }
 
     // The service rule's plan for a round (docs/SERVER.md, The service rule): whether replies and prompt work both wait, the replies' passes, a chunk's stage time and the prompts' order.
@@ -1338,7 +1340,7 @@ private:
     }
     // The round's new passes by the service rule, one in each free slot while a request is ready.
     // While both wait, on a split the replies go in the plan's passes and each other slot takes one prompt's chunk; on one pass in flight the chunk rides the replies' pass.
-    void form_round(std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host) {
+    void form_round(std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, bool drafts = true) {
         const Plan p = plan(active);
         size_t replying = 0;
         for (const Slot& s : slots_) replying += s.live && s.decoders;
@@ -1360,10 +1362,12 @@ private:
             rows = riding(rows);
             room = join_rows();
             if (held(rows)) return;
-            bool formed = form(k, active, host, rows, p, room);
+            Formed formed = form(k, active, host, rows, p, room, drafts);
             // A slot no prompt can use goes to the replies.
-            if (!formed && rows == Rows::prompt && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room);
-            if (!formed) return;
+            if (formed == Formed::nothing && rows == Rows::prompt && !held(riding(Rows::generated))) formed = form(k, active, host, rows = riding(Rows::generated), p, room, drafts);
+            // The undo may have turned a reply into a prompt that this plan's order does not hold, so the round is planned once more, now without drafts.
+            if (formed == Formed::undone) return form_round(active, host, false);
+            if (formed == Formed::nothing) return;
             slots_[k].wait_ms = p.wait_ms;
             if (slots_[k].decoders && p.quick) quick_turn_ = rows != Rows::quick;
             replying += slots_[k].decoders > 0;
@@ -1513,8 +1517,8 @@ private:
     }
 
     // A new pass in slot k: decode entries first, then prompt rows in the plan's order, up to ubatch tokens; while replies and prompts both wait, the replies packed by the decode columns and one prompt's chunk by the gap's budget.
-    // Then its logits rows, begin_pass and its first stage, or on the host that stage's place in `host`; false when no request has rows to add, which with nothing in flight throws rather than leaving the loop to spin.
-    bool form(size_t k, std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, Rows rows, const Plan& plan, size_t room) {
+    // Then its logits rows, begin_pass and its first stage, or on the host that stage's place in `host`; nothing when no request has rows to add, which with nothing in flight throws rather than leaving the loop to spin.
+    Formed form(size_t k, std::vector<std::shared_ptr<Request>>& active, std::vector<std::pair<size_t, size_t>>& host, Rows rows, const Plan& plan, size_t room, bool drafts) {
         Slot& f = slots_[k];
         entries_.clear();
         f.members.clear();
@@ -1560,7 +1564,7 @@ private:
         // Prompts not yet decoding wait behind every millisecond a verify adds, so the price weighs them (spec::draft_depths).
         size_t prompts = 0;
         for (const auto& r : active) prompts += !r->job_ && r->seq_.length() + 1 < history_tokens(*r);
-        propose(decoding_now, draft_columns(share, active.size()), plan.rotation, plain, prompts);
+        propose(decoding_now, drafts ? draft_columns(share, active.size()) : 0, plan.rotation, plain, prompts);
         held_pass(f, decoding_now);
         for (auto& r : decoding_now) {
             // A request whose chain went to the head stage's thread sits this pass out and verifies its drafts once they land.
@@ -1708,7 +1712,7 @@ private:
             joined = joined || joining;
             if (continued || plan.overlap || (room && !joining)) break;
         }
-        if (entries_.empty()) return false;
+        if (entries_.empty()) return Formed::nothing;
         if (plain && f.members.size() > f.decoders) throw std::logic_error("server: a pass formed as decode rows alone took prompt rows");
         const bool continuing = f.members.front()->seq_.in_flight();
         const FedDraft fed_draft = fed_draft_;
@@ -1747,9 +1751,12 @@ private:
                         f.device_fed_k = 0;
                         const std::vector<size_t> taken = abandon(k);
                         fail_pass(active, k, e.what(), taken);
-                        return true;
+                        return Formed::pass;
                     }
-                    verified = false;
+                    // Undoing the pass may have left a member fewer rows or images than its entry was formed on, so the round is planned again, without drafts.
+                    for (const auto& m : f.members) form_again(*m);
+                    fed_draft.r->round_lost_ = true;
+                    return Formed::undone;
                 }
                 if (verified) {
                     const auto past = std::find_if(drafted_out.begin(), drafted_out.end(), [&](uint32_t id) { return id >= model_.n_vocab(); });
@@ -1884,7 +1891,7 @@ private:
         } else {
             advance(active, k, 0);
         }
-        return true;
+        return Formed::pass;
     }
 
     // A pass's work as the price table keys it, each stage's predicted time and its rows by kind, for the service record (docs/SERVER.md, The price table); it changes nothing a pass holds.
@@ -2339,7 +2346,7 @@ private:
                 asks_[askers_.size()].images = model_.image_rows(r->seq_);
                 k = infer::spec::lookup_first(record, draft_max_, left, positions, reach, history, r->own_draft_, asks_[askers_.size()].images);
             }
-            if (!k)
+            if (!k && !r->round_lost_)
                 k = proposer_->fit(infer::spec::draft_length(draft_max_, left, positions, proposer_->on_device() ? std::min(columns, pass_drafts_) : reach, proposer_->block(), record.proposer),
                                    positions);
             if (!k) continue;

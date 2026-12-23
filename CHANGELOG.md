@@ -204,7 +204,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).
-- In `llmx serve` an image that cannot be encoded ends its own request with an error, no longer the requests beside it or the server ([server](docs/src/server.md)).
+- `llmx serve` no longer answers a prompt wrongly when a draft beside it fails; that draft's reply goes on undrafted ([drafts](docs/SPECULATIVE.md)).
+- In `llmx serve` an image that cannot be encoded ends its own request alone, not those beside it or the server ([server](docs/src/server.md)).
 - A turn after a failed restore finds its history again instead of rereading part of it ([server](docs/src/server.md)).
 - On Linux an MI50 no longer keeps a processor core busy during a host copy ([GPU backends](docs/src/backends-gpu.md#copies-behind-work)).
 - Verbose replies include drafts used to measure speed, and server health counts each history draft once ([Speculative decoding](docs/SPECULATIVE.md)).

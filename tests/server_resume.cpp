@@ -5559,10 +5559,20 @@ server::DiskIndex::File described(const fs::path& file) {
     return f;
 }
 
+enum class Plant { none, first, last, state, cancel, fault, copy };
+// A CPU backend that fails one pass of two sequences or more once `armed`.
+struct FailsShared : backend::CpuBackend {
+    std::shared_ptr<std::atomic<bool>> armed;
+    void attention(backend::CSlice q, size_t layer, const backend::KVView* views, size_t n_views, backend::Slice out, int n_head, int n_head_kv, int head_dim,
+                   const backend::AttentionTerms* terms = nullptr) override {
+        if (n_views > 1 && armed->exchange(false)) throw std::runtime_error("injected failure over restored rows");
+        CpuBackend::attention(q, layer, views, n_views, out, n_head, n_head_kv, head_dim, terms);
+    }
+};
 // Another build's entries, adopted and proved (docs/design/DISK-TIER.md, Adopting another build's entries): `turns` turns kept under one build's fingerprint, the next served by a scheduler of another that is asked to adopt them.
-// The request proves its path and reuses it below the fork; a byte planted in the first block, the last block or the state fails the proof, and that build's files go.
-enum class Plant { none, first, last, state, cancel };
-void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t turns, Plant plant, const std::string& what, size_t first = 600, size_t more = 200, size_t path_end = 0, const Make* proving = nullptr) {
+// The request proves its path and reuses it below the fork; a planted byte fails the proof and that build's files go, and a pass (`fault`) or a restore's copy (`copy`) that `fail` has fail ends the proof alone.
+void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, size_t turns, Plant plant, const std::string& what, size_t first = 600, size_t more = 200, size_t path_end = 0, const Make* proving = nullptr,
+                       const std::function<void()>& fail = nullptr) {
     DiskRoot disk("adopt");
     server::DiskOptions options = disk.options(uint64_t(1) << 30);
     options.keep = true;
@@ -5630,17 +5640,24 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     options.build = built('b');
     options.adopt_proved = true;
     size_t reused = 0, later_reused = 0, reread = 0;
-    Reply got, later_got;
+    Reply got, later_got, beside_got;
     Req later;
+    const Req beside{prompt_of(33, 40, vocab), 200};
     server::Scheduler::Stats adopted, after;
     {
         auto model = (proving ? *proving : make)(2048, 16);
-        server::Scheduler sched(*model, tok, 1, 64, 0, false, host, nullptr, 0, false, options);
+        server::Scheduler sched(*model, tok, plant == Plant::fault ? 2 : 1, 64, 0, false, host, nullptr, 0, false, options);
         // A client that leaves between the two comparisons: as the pass that computed its first block retires.
         std::atomic<server::Request*> leaving{nullptr};
+        // The reply beside a failing pass is held back, or it ends while the proof still reads its files and no pass holds both.
+        std::atomic<bool> paced{plant == Plant::fault};
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            if (paced.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             for (size_t e = 0; e < t.requests.size(); ++e)
-                if (t.requests[e] == leaving.load() && t.from[e] + t.rows[e] == bt) leaving.load()->cancel();
+                if (t.requests[e] == leaving.load() && t.from[e] + t.rows[e] == bt) {
+                    if (plant == Plant::fault) fail();
+                    else leaving.load()->cancel();
+                }
         };
         std::thread runner([&] { sched.run(); });
         try {
@@ -5657,9 +5674,19 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
                         what + ": after the client left, " + std::to_string(s.disk_unproved) + " unproved, " + std::to_string(s.disk_proved) + " proved and " + std::to_string(s.disk_disproved) +
                             " deleted, against all " + std::to_string(files.size()) + " still unproved");
             }
+            std::shared_ptr<server::Request> replying;
+            if (plant == Plant::fault) {
+                replying = sched.submit(beside.prompt, params_of(beside));
+                within_a_minute([&] { return sched.stats().published_tokens > 0; }, what + ": a reply under way beside the proof");
+            }
+            if (plant == Plant::copy) fail();
             const auto h = sched.submit(next.prompt, params_of(next));
+            if (replying) leaving.store(h.get());
             got = drain(*h);
+            leaving.store(nullptr);
+            paced.store(false);
             reused = h->reused();
+            if (replying) beside_got = drain(*replying);
             within_a_minute([&] { return !sched.stats().disk_in_flight; }, what + ": the claims ended");
             after = sched.stats();
             // The turn after a proved one finds what that one left, as after any turn, and so does the job that reads its reply again.
@@ -5687,6 +5714,7 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
     }
     auto fresh = (proving ? *proving : make)(2048, 16);
     same(serve(*fresh, tok, 1, {{next}})[0], got, what + ", the next turn");
+    if (plant == Plant::fault) same(serve(*fresh, tok, 1, {{beside}})[0], beside_got, what + ", the reply beside it");
     if (!later.prompt.empty()) {
         same(serve(*fresh, tok, 1, {{later}})[0], later_got, what + ", the turn after");
         require(later_reused >= end, what + ": the turn after the proved one reused " + std::to_string(later_reused) + " tokens, against the " + std::to_string(end) + " of the proved path at least");
@@ -5701,6 +5729,8 @@ void disk_adopt_proved(const Make& make, const bpe::Tokenizer& tok, uint32_t voc
         require(!reused && !after.disk_proved && !after.disk_disproved && !after.recomputed, what + ": " + seen + ", against a path that cannot be proved left alone");
     else if (equal)
         require(reused == fork && (after.disk_proved != 0) == !path_end && !after.disk_disproved && !after.recomputed, what + ": " + seen + ", against " + std::to_string(fork) + " reused below the path's end at " + std::to_string(end));
+    else if (plant == Plant::fault || plant == Plant::copy)
+        require(!reused && !after.disk_proved && !after.disk_disproved && after.recomputed, what + ": " + seen + ", against nothing reused, proved or deleted and the history computed again");
     else
         require(!reused && !after.disk_proved && after.disk_disproved == files.size() && !after.disk_unproved && (after.recomputed != 0) == (plant != Plant::first),
                 what + ": " + seen + ", against nothing reused and all " + std::to_string(files.size()) + " files deleted");
@@ -6725,6 +6755,39 @@ int main(int argc, char** argv) {
             for (const Plant plant : {Plant::none, Plant::last, Plant::state})
                 disk_adopt_proved(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, plant, std::string("another build's entries adopted and proved, a model keeping a state") + (plant == Plant::last ? ", a byte planted in the last block" : plant == Plant::state ? ", a byte planted in the state" : ""));
             disk_adopt_proved(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 1, Plant::none, "another build's entries of one turn, a model keeping a state");
+            {
+                const auto armed = std::make_shared<std::atomic<bool>>(false);
+                const Make failing = on(mixed, [armed] {
+                    auto b = std::make_shared<FailsShared>();
+                    b->set_threads(1);
+                    b->armed = armed;
+                    return std::vector<backend::BackendPtr>{b};
+                }, 3, 3);
+                disk_adopt_proved(failing, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, Plant::fault, "another build's entries adopted, a model keeping a state, a pass over the restored rows failing beside a reply", 600, 200, 0, nullptr, [&] { armed->store(true); });
+                require(!armed->load(), "no pass of both requests followed the proof's first block");
+            }
+            {
+                // The device whose stage records on its own thread fails its next three copies off host memory, so a proof that restores again meets them again and then goes on.
+                std::vector<std::shared_ptr<FailingCopies>> last;   // of each model made: the first build's, the proving server's and a fresh one
+                const Make failing = on(mixed, [&] {
+                    std::vector<backend::BackendPtr> b;
+                    for (size_t d = 0; d < 2; ++d) {
+                        last.push_back(std::make_shared<FailingCopies>());
+                        last.back()->set_threads(1);
+                        last.back()->device = true;
+                        b.push_back(last.back());
+                    }
+                    last.erase(last.end() - 2);
+                    return b;
+                }, 3, 3);
+                disk_adopt_proved(failing, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, Plant::none, "another build's entries adopted and proved over two devices, a model keeping a state");
+                last.clear();
+                disk_adopt_proved(failing, bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, Plant::copy, "another build's entries adopted, a model keeping a state, the copies of its restore failing", 600, 200, 0, nullptr, [&] {
+                    std::lock_guard<std::mutex> lock(last[1]->m);
+                    last[1]->fail_writes = 3;
+                });
+                require(last[1]->fail_writes == 2, "a restore that failed under a proof was made again: " + std::to_string(last[1]->fail_writes) + " of 3 planted failures left, against 2");
+            }
             {
                 const Make one_slot = on(mixed, [] { return cpus(1); }, 3, 1);
                 disk_adopt_proved(on(mixed, [] { return cpus(1); }, 3, 3), bpe::Tokenizer(mixed), (uint32_t)kHybrid.vocab, 2, Plant::none, "another build's entries adopted and proved by a server of one checkpoint slot", 600, 200, 0, &one_slot);

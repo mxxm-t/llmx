@@ -1106,8 +1106,10 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     if (ids.empty()) throw std::runtime_error("generate: empty prompt");
 
     double pp_ms = 0;
+    if (exec.verbose) model.time_cards(infer::Model::Phase::none);
     const std::vector<float> logits = prefill_turn(model, exec, ids, decode_threads, progress, [&](double ms) {
         pp_ms = ms;
+        if (exec.verbose) model.time_cards(infer::Model::Phase::prompt);
         if (status && ms > 0) status.field("Prompt rate", cli::decimal(1e3 * ids.size() / ms, 2) + " tok/s");
         if (out) return;
         if (exec.verbose) std::cout << "prompt tokens: " << ids.size() << "\n";
@@ -1121,6 +1123,7 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     std::vector<uint32_t> gen = infer::generate(model, tok, gp, rng, logits, emit_text, drafting.get());
     std::cout << "\n";
     double tg_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (exec.verbose) model.time_cards(infer::Model::Phase::reply);
     if (out) {
         out.section("Timing");
         out.table({"Phase", "Tokens", "Time (ms)", "Rate (tok/s)"},

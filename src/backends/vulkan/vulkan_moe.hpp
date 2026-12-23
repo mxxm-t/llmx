@@ -203,11 +203,11 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     mc[23] = u32(c.picks_at()), mc[24] = heard;
     // A step whose host hears no picks binds the ids in the table's place, which it does not write.
     dispatch(K_EXPERT_MARK, {bind(m.ids), state, heard ? bind(c.picks) : bind(m.ids)}, mc, sizeof(mc), 1, 1, 0, {0, c.words(), heard ? n_expert : 0});
-    const auto wave = [&](bool) {
+    const auto wave = [&](bool land) {
         const uint64_t seq = ring.next();
         const uint32_t wc[12] = {ne, sl, hw, uint32_t(seq), u32(c.list_at()), u32(c.owner_at()), u32(c.age_at()), u32(c.counts_at()), fl, u32(ring.half_at(seq)), c.tag, src.leaves};
         dispatch(K_EXPERT_WAVE, {state, xchg}, wc, sizeof(wc), 1, 1, 0, {c.words(), xwords});
-        ring.request(submit(), seq, src, --waves_left == 0);
+        ring.request(submit(), seq, src, --waves_left == 0, land);
         return seq;
     };
     const auto pull = [&](uint64_t seq) { ring_pull(ring, c, chunks, seq); };

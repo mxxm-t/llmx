@@ -1917,6 +1917,7 @@ struct LinkedCache : LendCache {
     struct Link final : backend::Handoff {
         std::vector<LinkedCache*> to;
         int state = 0;   // 0 free, 1 begun, 2 sent
+        bool busy = false;
         void step(int from, int next) {
             if (state != from) to[0]->ordered = false;
             state = next;
@@ -1924,6 +1925,7 @@ struct LinkedCache : LendCache {
         bool serves(size_t) const override { return true; }
         bool by_events() const override { return false; }
         void begin() override { step(0, 1); }
+        bool clear() const override { return !state && !busy; }
         void sent() override { step(1, 2); }
         void take(size_t r, backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
             step(2, 2);
@@ -1933,15 +1935,18 @@ struct LinkedCache : LendCache {
         }
         void taken(size_t) override { step(2, 0); }
     };
+    std::vector<Link*> links;   // those it made, in order
     std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>& readers) override {
         auto h = std::make_unique<Link>();
+        links.push_back(h.get());
         for (backend::Backend* b : readers) h->to.push_back(static_cast<LinkedCache*>(b));
         return h;
     }
 };
 
-// A 256-row held pass over two devices whose crossings a Handoff orders, in `rounds` stage rounds, crosses each stage boundary a ubatch at a time: every handoff buffer holds a ubatch of rows, no take is larger, and the bits are one device's.
-void held_crossing(const std::string& path, size_t rounds) {
+// A 256-row held pass over two devices in `rounds` stage rounds crosses each stage boundary a handoff buffer at a time, a ubatch of rows or `crossing` where given, in one device's bits.
+// So does a prompt within a ubatch that is longer than such a buffer.
+void held_crossing(const std::string& path, size_t rounds, size_t crossing = 0) {
     gguf::GGUFModel file = gguf::read_gguf(path);
     gguf::map_payload(file);
     put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
@@ -1952,7 +1957,7 @@ void held_crossing(const std::string& path, size_t rounds) {
     size_t expert_bytes = 0;
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
-    const auto run = [&](size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, infer::Placement* placement, size_t* width) {
+    const auto run = [&](size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, infer::Placement* placement, size_t* width, size_t prompt) {
         std::vector<backend::BackendPtr> devices;
         infer::PlacementRequest request;
         for (size_t i = 0; i < n; ++i) {
@@ -1971,12 +1976,13 @@ void held_crossing(const std::string& path, size_t rounds) {
         if (width) {
             const infer::PlannedModel planned = infer::plan_placement(w, devices, request, options);
             *width = infer::handoff_width(planned.architecture);
-            *placement = planned.placement;
+            if (crossing) request.crossing_bytes = crossing * *width * sizeof(float);
+            *placement = infer::plan_placement(w, devices, request, options).placement;
         }
         infer::PlacedModel placed = infer::place_model(w, devices, request, options);
         placed.model->fill_homes(placed.model->home_stacks());
-        std::vector<float> out = placed.model->prefill(ids);
-        require(placed.model->prefill_slices() == 1, "a " + std::to_string(rows) + "-row prompt over " + std::to_string(n) + " devices with slots for half the experts is one held pass");
+        std::vector<float> out = placed.model->prefill(std::vector<uint32_t>(ids.begin(), ids.begin() + prompt));
+        require(placed.model->prefill_slices() == 1, "a " + std::to_string(prompt) + "-row prompt over " + std::to_string(n) + " devices with slots for half the experts is one held pass");
         for (size_t i = 0; i < 8; ++i) {
             const float* row = placed.model->step(&ids[i * 31], 1);
             out.insert(out.end(), row, row + V);
@@ -1984,18 +1990,118 @@ void held_crossing(const std::string& path, size_t rounds) {
         return out;
     };
     std::vector<std::shared_ptr<LinkedCache>> one, two;
-    const std::vector<float> want = run(1, one, nullptr, nullptr);
+    const std::vector<float> want = run(1, one, nullptr, nullptr, rows);
     infer::Placement placement;
     size_t width = 0;
-    const std::vector<float> got = run(2, two, &placement, &width);
-    const size_t fitted = ubatch * width * sizeof(float);
+    const std::vector<float> got = run(2, two, &placement, &width, rows);
+    const size_t buffer = crossing ? crossing : ubatch, fitted = buffer * width * sizeof(float);
+    require(placement.crossing_rows == buffer, "the placement gives a crossing " + std::to_string(placement.crossing_rows) + " rows, not " + std::to_string(buffer));
     require(placement.held_rows >= rows && width > 0, "two devices hold the prompt's rows");
-    require(two[1]->takes >= rounds * (rows / ubatch) && two[1]->took <= fitted, "the held pass's rows cross in " + std::to_string(two[1]->takes) + " takes of at most " + std::to_string(two[1]->took) +
-                                                                          " bytes, not a ubatch's " + std::to_string(fitted) + " at a time");
-    require(two[0]->visible <= fitted && (rounds < 2 || two[1]->visible <= fitted), "the sender's handoff buffers hold " + std::to_string(two[0]->visible) + " bytes, past a ubatch's " + std::to_string(fitted));
+    require(two[1]->takes >= rounds * (rows / buffer) && two[1]->took <= fitted, "the held pass's rows cross in " + std::to_string(two[1]->takes) + " takes of at most " + std::to_string(two[1]->took) +
+                                                                          " bytes, not a buffer's " + std::to_string(fitted) + " at a time");
+    require(two[0]->visible <= fitted && (rounds < 2 || two[1]->visible <= fitted), "the sender's handoff buffers hold " + std::to_string(two[0]->visible) + " bytes, past the " + std::to_string(fitted) + " of its rows");
     require(two[1]->ordered, "each chunk goes begin, sent, take, taken through its buffer");
-    require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held pass crossed a ubatch at a time gives one device's bits");
+    require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a held pass crossed a buffer at a time gives one device's bits");
+    if (crossing) {
+        std::vector<std::shared_ptr<LinkedCache>> alone, pair;
+        const std::vector<float> short_want = run(1, alone, nullptr, nullptr, ubatch - 1), short_got = run(2, pair, &placement, &width, ubatch - 1);
+        require(pair[1]->takes >= rounds * ((ubatch - 1 + crossing - 1) / crossing) && pair[1]->took <= fitted && pair[1]->ordered, "a prompt within a ubatch crosses a buffer at a time where it is longer than one");
+        require(short_got.size() == short_want.size() && !std::memcmp(short_got.data(), short_want.data(), short_want.size() * sizeof(float)), "a prompt within a ubatch crossed a buffer at a time gives one device's bits");
+    }
     std::cout << "arch-deepseek4: a " << rows << "-row held pass crosses two devices in " << rounds << " rounds in " << two[1]->takes << " takes of at most " << two[1]->took << " bytes\n";
+}
+
+// A server's prompts longer than its small handoff buffers leave each stage as it ends, through the sender's one wide buffer, which holds no scratch set; one behind it stays only while that buffer is taken or being read.
+void prompts_cross_wide(const std::string& path) {
+    gguf::GGUFModel file = gguf::read_gguf(path);
+    gguf::map_payload(file);
+    put(file, P + "context_length", scalar(gguf::V_UINT32, 2048));
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const size_t V = golden["vocab_size"], L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 1024, rows = 600, prompts = 3;
+    size_t expert_bytes = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
+    std::vector<std::vector<uint32_t>> ids(prompts);
+    for (size_t p = 0; p < prompts; ++p)
+        for (uint32_t i = 0; i < rows; ++i) ids[p].push_back(uint32_t(((i + p * 7919) * 2654435761u >> 9) % V));
+    const auto place = [&](size_t n, std::vector<std::shared_ptr<LinkedCache>>& cards, infer::Placement& placement, size_t& width) {
+        std::vector<backend::BackendPtr> devices;
+        infer::PlacementRequest request;
+        for (size_t i = 0; i < n; ++i) {
+            cards.push_back(std::make_shared<LinkedCache>());
+            cards.back()->room = size_t(1) << 30;
+            devices.push_back(cards.back());
+            request.names.push_back(std::string(1, char('a' + i)));
+            request.shares.push_back(1);
+        }
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_tokens = 4096;
+        options.state_slots = prompts;
+        options.state_slots = prompts;
+        request.ubatch = (int)ubatch;
+        request.cpu_moe = -1;
+        request.expert_cache = L * (X / 2) * expert_bytes;
+        request.slots = n > 1 ? 4 : 1;
+        request.decode_rows = 4;
+        request.crossing_bytes = 1;
+        const infer::PlannedModel planned = infer::plan_placement(w, devices, request, options);
+        placement = planned.placement, width = infer::handoff_width(planned.architecture);
+        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        return placed;
+    };
+    infer::Placement placement;
+    size_t width = 0;
+    std::vector<std::shared_ptr<LinkedCache>> one, two;
+    std::vector<std::vector<float>> want;
+    infer::PlacedModel whole = place(1, one, placement, width);
+    for (size_t p = 0; p < prompts; ++p) {
+        infer::Sequence seq = whole.model->make_sequence();
+        infer::ExecContext ctx;
+        const infer::BatchEntry entry{&seq, ids[p].data(), rows, true};
+        whole.model->reserve_passes(ctx, 1, rows, 1);
+        whole.model->begin_pass(ctx, 0, &entry, 1, 0);
+        whole.model->run_pass_stage(ctx, 0, 0);
+        const float* row = whole.model->pass_logits(ctx, 0, 0);
+        want.emplace_back(row, row + V);
+        whole.model->end_pass(ctx, 0);
+    }
+    infer::PlacedModel placed = place(2, two, placement, width);
+    infer::Model& m = *placed.model;
+    require(placement.held_rows > ubatch && placement.crossing_rows < rows && placement.wide_rows >= rows, "a server of four passes has small handoff buffers of " + std::to_string(placement.crossing_rows) +
+                                                                                                             " rows and a wide one of " + std::to_string(placement.wide_rows));
+    std::vector<infer::Sequence> seqs;
+    for (size_t p = 0; p < prompts; ++p) seqs.push_back(m.make_sequence());
+    infer::ExecContext ctx;
+    m.reserve_passes(ctx, 4, ubatch + 4, 4, 4);
+    require(two[0]->visible == placement.wide_rows * width * sizeof(float), "the sender's largest buffer holds " + std::to_string(two[0]->visible) + " bytes, not the wide one's");
+    const auto begin = [&](size_t p) {
+        const infer::BatchEntry entry{&seqs[p], ids[p].data(), rows, true};
+        m.begin_pass(ctx, p, &entry, 1, p);
+        m.run_pass_stage(ctx, p, 0);
+    };
+    const auto finish = [&](size_t p) {
+        m.run_pass_stage(ctx, p, 1);
+        const float* row = m.pass_logits(ctx, p, 0);
+        require(!std::memcmp(row, want[p].data(), V * sizeof(float)), "prompt " + std::to_string(p) + " crossed beside another gives one device's bits");
+        m.end_pass(ctx, p);
+    };
+    begin(0);
+    require(!m.first_stage_kept(), "a prompt whose rows left through the wide buffer keeps the first stage's scratch set from the next");
+    begin(1);
+    require(m.first_stage_kept(), "a second prompt behind a taken wide buffer does not stay on its device");
+    finish(0);
+    finish(1);
+    require(!m.first_stage_kept(), "a prompt taken by its next stage still keeps the first stage's scratch set");
+    LinkedCache::Link* const link = two[0]->links.back();
+    link->busy = true;
+    begin(2);
+    require(m.first_stage_kept(), "a prompt sent into a buffer whose reader still copies, which holds back the device's later work");
+    link->busy = false;
+    finish(2);
+    require(two[1]->ordered, "each crossing goes begin, sent, take, taken through its buffer");
+    std::cout << "arch-deepseek4: prompts of " << rows << " rows cross in a wide buffer of " << placement.wide_rows << " beside buffers of " << placement.crossing_rows << "\n";
 }
 
 // A file that declares a context 64 times as long holds the same slots and the same prompt rows at one KV budget, since the arenas' position slots cover the budget's positions, on a split with a server's replies too.
@@ -2107,8 +2213,8 @@ void held_lend_staged(const std::string& path) {
 }
 
 // Two devices whose crossings a Handoff orders, with room to hold fewer than 512 rows: through Model::prefill a 512-row prompt and one half a ubatch past the held rows run as two held slices, and one as far past twice them as three.
-// Each gives one device's bits and crosses a ubatch at a time; a watchdog fails the check rather than letting a slice wait forever on a scratch set the slice before it keeps.
-void held_two_slices(const std::string& path, size_t rounds) {
+// Each gives one device's bits and crosses a ubatch at a time, or `crossing` rows where given; a watchdog fails the check rather than letting a slice wait forever on a scratch set the slice before it keeps.
+void held_two_slices(const std::string& path, size_t rounds, size_t crossing = 0) {
     gguf::GGUFModel file = gguf::read_gguf(path);
     gguf::map_payload(file);
     put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
@@ -2134,6 +2240,7 @@ void held_two_slices(const std::string& path, size_t rounds) {
         if (n > 1) request.rounds = rounds;
         request.cpu_moe = -1;
         request.expert_cache = L * (X / 2) * expert_bytes;
+        if (crossing) request.crossing_bytes = crossing * infer::handoff_width(infer::plan_placement(w, devices, request, options).architecture) * sizeof(float);
         return request;
     };
     // The prompt's first n rows and 8 decode steps on n_devices devices of `room` bytes, with the slices the prefill ran in.
@@ -2175,7 +2282,7 @@ void held_two_slices(const std::string& path, size_t rounds) {
         const std::vector<float> got = run(2, room, n, two, slices);
         const std::string what = "a " + std::to_string(n) + "-row prompt over two devices holding " + std::to_string(held) + " rows";
         require(slices == (n + held - 1) / held, what + " runs in " + std::to_string((n + held - 1) / held) + " held slices, not " + std::to_string(slices));
-        require(two[1]->takes >= rounds * (n / ubatch) && two[1]->ordered, what + " crosses in " + std::to_string(two[1]->takes) + " ordered takes, a ubatch at a time");
+        require(two[1]->takes >= rounds * (n / (crossing ? crossing : ubatch)) && two[1]->ordered, what + " crosses in " + std::to_string(two[1]->takes) + " ordered takes, a buffer at a time");
         require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), what + " gives one device's bits");
         said += (said.empty() ? "" : " and ") + std::to_string(n) + " rows in " + std::to_string(two[1]->takes) + " takes";
     }
@@ -4038,7 +4145,8 @@ int main(int argc, char** argv) {
             held_steps(argv[3]);
             held_lend(argv[3]);
             held_lend_staged(argv[3]);
-            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_two_slices(argv[3], rounds);
+            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
+            prompts_cross_wide(argv[3]);
             context_takes_no_slots(argv[3]);
             held_late_join(argv[3]);
             joiner_beside_held(argv[3]);

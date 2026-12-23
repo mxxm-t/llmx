@@ -131,6 +131,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::hyper_mix, 6, {c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 8, IJ | I8)}, {c(Q4K, A, A, 4, 2048, 256, 9, I8), c(Q4K, A, A, 4, 2048, 256, 2)}, "", ""},
         {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
         {Op::hyper_join, 1, {c(Q4K, A, A, 4, 2048, 256, 1, I8)}, {c(Q4K, A, A, 4, 2304, 256, 1, I8), c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 1), c(Q4K, A, A, 2, 2048, 256, 1, I8)}, "", ""},
+        {Op::hyper_step, 0, {c(F32, A, A, 4, 5120, 24, 1)}, {c(F32, A, A, 4, 5120, 24, 2), c(F32, A, A, 4, 2560, 24, 1), c(F32, A, A, 2, 5120, 8, 1), c(BF16, A, A, 4, 5120, 24, 1)}, "llmx_hc_step", ""},
         // A select_kv call's columns are the views its rows are split over (plan_twins::select), a count the harness sets: the backend always asks with one column, and these rows have no columns box.
         {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG), c(A, A, A, 16, 1028, 1, 2, FI)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
         {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG), c(A, A, A, 16, 5120, 1, 2, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},

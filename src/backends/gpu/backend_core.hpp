@@ -633,8 +633,7 @@ struct HostJob {
 template <class Api>
 class HostRing {
 public:
-    explicit HostRing(const std::shared_ptr<Graves<Api>>& graves) {
-        for (auto& s : slots_) s = std::make_shared<GpuBuffer<Api>>(kHostSlotBytes, true, graves);
+    explicit HostRing(const std::shared_ptr<Graves<Api>>& graves) : graves_(graves) {
         words_ = std::make_shared<GpuBuffer<Api>>(2 * kRingSlots * sizeof(uint64_t), true, graves, true);
         for (size_t i = 0; i < 2 * kRingSlots; ++i) host_store(word(i), uint64_t{0});
         leader_ = std::thread([this] { lead(); });
@@ -643,6 +642,12 @@ public:
     HostRing(const HostRing&) = delete;
     HostRing& operator=(const HostRing&) = delete;
 
+    // The slots' memory, which only a device that moves plain host memory pins: at the load (ready_plain) or on the recording thread before the first job that names a slot, with the device current.
+    void ready() {
+        for (auto& s : slots_)
+            if (!s) s = std::make_shared<GpuBuffer<Api>>(kHostSlotBytes, true, graves_);
+    }
+    bool made() const { return slots_.back() != nullptr; }
     uint8_t* slot(size_t k) const { return static_cast<uint8_t*>(slots_[k]->data()); }
     // The words as the device's wait and write name them.
     uint64_t* free_word(size_t k) const { return static_cast<uint64_t*>(words_->device_ptr()) + k; }
@@ -786,6 +791,7 @@ private:
         }
     }
 
+    std::shared_ptr<Graves<Api>> graves_;
     std::array<std::shared_ptr<GpuBuffer<Api>>, kRingSlots> slots_;
     std::shared_ptr<GpuBuffer<Api>> words_;   // free[kRingSlots], then ready[kRingSlots]
     core::JobThreads helpers_{kHostCopyThreads - 1};   // made before the leader starts and stopped after it joins
@@ -958,6 +964,7 @@ public:
         moe_tab_ = {};
         moe_group_ = {};
         hc_scratch_ = {};
+        hc_part_ = {};
         twin_ = {};
         staged_ = {};
         partials_ = {};
@@ -988,6 +995,7 @@ public:
         for (auto e : timed_events_) (void)Api::event_destroy(e);
         if (host_stream_) (void)Api::stream_destroy(host_stream_), host_stream_ = nullptr;
         if (fork_) (void)Api::event_destroy(fork_);
+        if (landed_) (void)Api::event_destroy(landed_);
         if (stream_) (void)Api::stream_destroy(stream_), stream_ = nullptr;
         if (fault_) free_memory<Api>(fault_, Grave::host);
         if constexpr (Api::lands)
@@ -1280,6 +1288,10 @@ public:
     // Whether a run of this extent takes the decode row builds, a column each: a generated row, or a prompt shorter than the profile's crossover.
     bool on_rows(size_t extent) const { return extent == 1 || extent < dev_.profile.prompt_rows_below; }
 
+    void ready_plain() override {
+        Api::check(Api::set_device(dev_.index), "set_device");
+        host_ring_->ready(), beside_ring_->ready();
+    }
     // HIP allocates on the calling thread's current device, and a backend may be called from several threads.
     BufferPtr alloc(size_t bytes, Memory where) override {
         // Plain memory takes no HIP call; the device moves it through the host ring (docs/src/backends-gpu.md, Plain host memory).
@@ -3007,11 +3019,11 @@ public:
     }
     // Whether a grid of the build is resident at once, which its barriers need; a grid past it is said once and runs the chain.
     bool hc_resident(int k, unsigned grid) {
-        const size_t i = k == kHcMix ? 0 : k == kHcMix8 ? 1 : k == kHcEntry ? 2 : k == kHcEntryRows ? 3 : k == kHcMixQ4K ? 4 : k == kHcMix8Q4K ? 5 : k == kHcJoinQ4K ? 6 : k == kHcMixQ8 ? 8 : k == kHcJoinQ8 ? 9 : k == kHcMixQ8C ? 10 : k == kHcEntryRow ? 11 : 7;
+        const size_t i = k == kHcMix ? 0 : k == kHcMix8 ? 1 : k == kHcEntry ? 2 : k == kHcEntryRows ? 3 : k == kHcMixQ4K ? 4 : k == kHcMix8Q4K ? 5 : k == kHcJoinQ4K ? 6 : k == kHcMixQ8 ? 8 : k == kHcJoinQ8 ? 9 : k == kHcMixQ8C ? 10 : k == kHcEntryRow ? 11 : k == kHcStep ? 12 : 7;
         const bool ok = size_t(grid) <= resident(hc_per_cu_[i], k);
         if (!ok)
             fell_back(Fallback::hc_resident, [&] {
-                return "the hyper-connection mix's " + std::to_string(grid) + " workgroups exceed the " + std::to_string(hc_per_cu_[i]) + " a compute unit times " + std::to_string(dev_.caps.compute_units) +
+                return "the hyper-connections' " + std::to_string(grid) + " workgroups exceed the " + std::to_string(hc_per_cu_[i]) + " a compute unit times " + std::to_string(dev_.caps.compute_units) +
                        " units resident on " + identity() + "; it runs as separate launches";
             });
         return ok;
@@ -3154,6 +3166,7 @@ public:
     // A take's slots are armed again only by the take, so a flush that drops a held take turns its collective conservative (flush).
     unsigned* take_status_ = nullptr;
     void materialize() {
+        issue_step();
         if (!pending_) return;
         const Pending p = *pending_;
         pending_.reset();
@@ -3190,8 +3203,66 @@ public:
         pending_ = Pending{k, false, nullptr, nullptr, nullptr, 0, 0};
         opened_ = true;
     }
-    BufferPtr hc_scratch_, hc_entry_scratch_, topk_work_;
-    int hc_per_cu_[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    // One generated row's expansion of its streams, and the F32 mixes product of the streams it leaves, held until hc_launch joins both with that row's coefficients and collapse (llmx_hc_step).
+    // Any other operation issues them first, unchanged and in order (materialize); at most one of this and pending_ is held.
+    struct HyperStep {
+        Args expand;
+        unsigned blocks;
+        float* x;
+        const float *f, *post, *comb;
+        const uint8_t* fn = nullptr;   // the product's weight once it is held too, with its launch below
+        float* mixes = nullptr;
+        Args product{};
+        Kernel exact = kKernels;
+        unsigned outs = 0;
+    };
+    std::optional<HyperStep> step_;
+    // What the held launches write was forgotten as they were held, so the twins kept since stay.
+    void issue_step() {
+        if (!step_) return;
+        const HyperStep s = *step_;
+        step_.reset();
+        const auto kept = kept_;
+        const auto mg = moe_group_;
+        launch(kHcExpand, s.blocks, 1, s.expand);
+        if (s.fn) launch(s.exact, s.outs, 1, s.product);
+        kept_ = kept;
+        moe_group_ = mg;
+    }
+    // The row that takes a step of `rows` rows whose mixes are a product of an F32 matrix of hc * dim by nout.
+    Ruled step_rule(size_t hc, size_t dim, size_t nout, size_t rows) const { return ask(gpu_plan::Op::hyper_step, kHcStepRows, {{kF32T, kAnyT, kAnyT}, hc, dim, nout, rows}); }
+    bool hold_expand(const Args& args, unsigned blocks, float* x, const float* f, const float* post, const float* comb, size_t rows, size_t hc, size_t dim) {
+        if (!step_rule(hc, dim, (hc + 2) * hc, rows).id || !hc_resident(kHcStep, gpu_shape::kHcStepBlocks)) return false;
+        materialize();
+        raise_failed();
+        hc_part();
+        forget_twins();
+        step_ = HyperStep{args, blocks, x, f, post, comb};
+        opened_ = true;
+        return true;
+    }
+    // A one-row F32 product of exactly the held expansion's streams joins it.
+    bool hold_mixes(const WeightView& weight, const uint8_t* w, const float* x, float* y, size_t nin, size_t nout, const Args& args, Kernel k, unsigned blocks) {
+        if (!step_ || step_->fn || weight.type != quant::GGML_TYPE_F32 || x != step_->x || nin != size_t(gpu_shape::kHcStepStreams) * gpu_shape::kHcStepDim || nout != gpu_shape::kHcStepMixes) return false;
+        forget_written(y, nout);
+        step_->fn = w, step_->mixes = y, step_->product = args, step_->exact = k, step_->outs = blocks;
+        return true;
+    }
+    // llmx_hc_step's chains and, after them, its grid's words, zero between launches; a fresh buffer is no kept twin's input.
+    float* hc_part() {
+        if (!hc_part_) {
+            const auto kept = kept_;
+            const auto mg = moe_group_;
+            const size_t chains = gpu_shape::kHcStepPart * sizeof(float), words = gpu_shape::kHcStepWords * sizeof(unsigned);
+            hc_part_ = alloc(chains + words, Memory::device);
+            hold_fill((uint8_t*)as_gpu<Api>(*hc_part_).data() + chains, words);
+            kept_ = kept;
+            moe_group_ = mg;
+        }
+        return (float*)as_gpu<Api>(*hc_part_).data();
+    }
+    BufferPtr hc_scratch_, hc_entry_scratch_, hc_part_, topk_work_;
+    int hc_per_cu_[13] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     // The dim whose generated row's pending join the fused K mix takes (hyper_mix), 0 for none: the collective holds such a row's take and inject_streams its inject.
     size_t join_dim_ = 0;
     // Whether a generated row's mix here fits the entry, so a row's sum in place holds its take for one (GpuCollective::sum_in_place); a backend no mix reaches keeps one launch a sum.
@@ -3790,7 +3861,9 @@ public:
         unsigned js = order == CombOrder::source_dest ? h : 1u, ks = order == CombOrder::source_dest ? 1u : h;
         unsigned long long lanes = fn;
         const Args args(o, fp, x, p, c, h, d, js, ks, lanes);
-        launch(kHcExpand, u32((fn + kThreads - 1) / kThreads), 1, args);
+        const unsigned blocks = u32((fn + kThreads - 1) / kThreads);
+        if (in_place && order == CombOrder::source_dest && hold_expand(args, blocks, o, fp, p, c, rows, hc, dim)) return;
+        launch(kHcExpand, blocks, 1, args);
     }
     // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.
     void model_format(float* out, size_t stride, CSlice x, size_t count, size_t dim, ModelFormat format) {
@@ -5218,7 +5291,8 @@ public:
     // Wave `seq`'s pull behind its hold on the reader's ticket.
     void ring_pull(const ExpertRing& ring, const ExpertSlots& c, const RingSlots& r, uint64_t seq) {
         uint32_t* half = r.xchg + ring.half_at(seq);
-        hold_wait((uint64_t*)half, seq);
+        if (ring.reads_landed(seq)) hold_landed((uint64_t*)half, seq);
+        else hold_wait((uint64_t*)half, seq);
         launch(kExpertPull, u32(ring.half() * r.chunks), 3, Args((const unsigned*)half, (unsigned*)r.xchg + ExpertRing::kFault, r.st, u32(r.chunks), (unsigned long long)(ExpertRing::kChunk / 16), (unsigned long long)seq,
                                                                  (const unsigned*)f32(c.state) + c.counts_at() + 2 + (seq & 1)));
     }
@@ -5292,6 +5366,8 @@ public:
     }
     // The slot stream is made once and where pulls read frames in place alone, so a backend with no tiered layer has none.
     void ready_frames(const ExpertSlots& c) override {
+        ExpertRing::of(ring_, *this, c, Api::prefix);
+        has_ring_.store(true, std::memory_order_relaxed);
         if (!in_frames(c)) return;
         const std::lock_guard<std::mutex> lock(slot_m_);
         if (slot_stream_) return;
@@ -5792,6 +5868,9 @@ public:
     // The timeout the first guard holds once the queued work and any change of sharing have run, 0 where the modules have no guard.
     // Holds the stream until the host stores `value` or more in the 64-bit word at word_off of host-coherent `words`.
     void wait_word(Buffer& words, size_t word_off, uint64_t value) { hold_wait((uint64_t*)((uint8_t*)as_gpu<Api>(words).device_ptr() + word_off), value); }
+    void wait_landed(Buffer& words, size_t word_off, uint64_t value) { hold_landed((uint64_t*)((uint8_t*)as_gpu<Api>(words).device_ptr() + word_off), value); }
+    // The fences recorded behind waits for landed bytes (hold_landed).
+    uint64_t landed_fences() const { return landed_fences_; }
     uint64_t grid_timeout() {
         flush();
         Api::check(Api::set_device(dev_.index), "set_device");
@@ -6573,7 +6652,8 @@ private:
             put_scales(args, kinds, weight);
             const size_t waves = kThreads / dev_.caps.subgroup_size;
             const size_t per = waves * kinds.outputs;
-            launch_writing({{y, nout}}, kinds.exact, (unsigned)((nout + per - 1) / per), 1, args);
+            const unsigned blocks = (unsigned)((nout + per - 1) / per);
+            if (add || !hold_mixes(weight, w, x, y, nin, nout, args, kinds.exact, blocks)) launch_writing({{y, nout}}, kinds.exact, blocks, 1, args);
         }
         // Every product here reads F32 activations, whatever dtype was asked for.
         record_matrix_path(MatrixPath::f32);
@@ -7879,6 +7959,11 @@ private:
         {gpu_plan::Pick::hc_mix_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMixQ4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
         {gpu_plan::Pick::hc_mix8_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMix8Q4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kHcColumns}},
     };
+    // One generated row's step between two sublayers by its mixes' type: its rows the streams, its width the dim, its outputs the mixes and its columns the rows of the call.
+    static constexpr gpu_plan::Row kHcStepRows[] = {
+        {gpu_plan::Pick::hc_step, {kF32T, kAnyT, kAnyT}, {kHcStep + 1}, gpu_plan::kWave64, 0, 0, {gpu_shape::kHcStepStreams, gpu_shape::kHcStepStreams}, {gpu_shape::kHcStepDim, gpu_shape::kHcStepDim},
+         {gpu_shape::kHcStepMixes, gpu_shape::kHcStepMixes}, {1, 1}},
+    };
     // The join a one-column Q8_0 mix runs in its stream blocks, and the Q4_K join of 4 streams, which also takes a pair's sum.
     static constexpr gpu_plan::Row kHcJoinRows[] = {
         {gpu_plan::Pick::hc_join_q8, {kQ8T, kAnyT, kAnyT}, {kHcJoinQ8 + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_join_grid, 0, gpu_plan::Budget::twin, 1},
@@ -8107,7 +8192,7 @@ private:
     static void tables(F&& f) {
         table<kPlaceRows>(gpu_plan::Op::rows_place, f), table<kStagedRows>(gpu_plan::Op::rows_staged, f), table<kPromptTileRows>(gpu_plan::Op::prompt_tile, f), table<kRepackRows>(gpu_plan::Op::repack, f);
         table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f), table<kMoeStepRows>(gpu_plan::Op::moe_step, f);
-        table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
+        table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kHcStepRows>(gpu_plan::Op::hyper_step, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
         table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
         table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);
         table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);
@@ -8406,9 +8491,26 @@ private:
             o = f32(*dst), p = f32(pre_in), wp = f32(w);
         }
         const float* x = f32(stream);
+        // The held expansion and mixes of this row join it with the same bits, where what the launch writes while its blocks still read is apart from their inputs.
+        std::optional<HyperStep> held;
+        if (step_ && step_->fn && pre && dst && rows == 1 && hc == gpu_shape::kHcStepStreams && dim == gpu_shape::kHcStepDim && step_->x == x && step_->mixes == m) {
+            const auto apart = [](const void* a, size_t an, const void* b, size_t bn) { return (const float*)a + an <= (const float*)b || (const float*)b + bn <= (const float*)a; };
+            const HyperStep& s = *step_;
+            const size_t wn = size_mul(xn, mix);
+            bool free = apart(m, mn, sc, 3) && apart(m, mn, bs, mix);
+            for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {sc, 3}, {bs, mix}, {p, n}, {wp, dim}}) free = free && apart(x, xn, q, count);
+            for (const auto& [q, count] : {std::pair<const void*, size_t>{s.fn, wn}, {s.f, dn}, {s.post, n}, {s.comb, nc}}) free = free && apart(o, dn, q, count);
+            if (free) std::swap(held, step_);
+        }
+        float* const part = held ? hc_part() : nullptr;
         unsigned h = u32(hc), d = u32(dim), it = u32(iters), collapses = dst ? u32(rows) : 0u, blocks = u32((pre ? rows : 0) + collapses);
         // The output's twin beside it where a product reads one next, as rms_norm_rows writes it.
         StreamTwin t = dst ? stream_twin(*dst, rows, dim, {}, dim % 32 == 0) : StreamTwin{};
+        if (held) {
+            const Args step(x, held->f, held->fn, m, sc, bs, a, b, c, it, hc_eps, o, p, wp, eps, part, part + gpu_shape::kHcStepPart, t.q, t.d, t.s, t.level, t.map, t.major);
+            launch_writing(took(step_rule(hc, dim, mix, rows)), {{o, dn}}, kHcStep, gpu_shape::kHcStepBlocks, 1, step);
+            return keep(t.t, o, dn);
+        }
         const Args args(a, b, c, m, x, sc, bs, it, hc_eps, o, p, wp, h, d, eps, t.q, t.d, t.s, t.level, t.map, t.major, collapses);
         if (dst) launch_writing({{o, dn}}, kHcCoeffsCollapse, blocks, 1, args, 1, 1024);   // kernels/f32.gpu, kCollapseThreads
         else launch(kHcCoeffsCollapse, blocks, 1, args);
@@ -8659,7 +8761,7 @@ private:
     // False unless the last held operation is the held row launch writing own's n rows and nothing else and rows_push takes the sum; that launch then becomes its walking build (kernels/int16.gpu, q8_0_half_walk).
     // The walk pushes the rows as the tail says and takes the sum too, so the collective launches nothing more, and the record moves the held row's call and launch to the walk's row.
     bool push_rows(const float* own, size_t n, GroupTail t) {
-        if (!push_ || pending_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return false;
+        if (!push_ || pending_ || step_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return false;
         if ((uint32_t)t.members < dev_.profile.held_push_members) return false;
         Held& op = ops_.back();
         if (op.at + op.size != op_bytes_.size()) return false;
@@ -8724,6 +8826,12 @@ private:
     void hold_fill(void* dst, size_t bytes) { hold({Held::fill, nullptr, 0, 0, 0, 0, "zero_async", 0, 0, dst, nullptr, bytes, Api::kAnyCopy}); }
     // The stream waits until *word is at least `value`, or writes `value` there once the work before it is done.
     void hold_wait(uint64_t* word, uint64_t value) { hold({Held::wait_word, nullptr, 0, 0, 0, 0, "wait_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
+    // hold_wait for a word behind copies of a copy engine, whose bytes the work after it reads.
+    // The engine writes past the card's cache and the wait leaves the cache as it is, so an event's record behind the wait drops the lines of the old bytes (docs/ROCM.md, Streams).
+    void hold_landed(uint64_t* word, uint64_t value) {
+        if (!landed_) Api::check(Api::event_create(&landed_, false), "event_create");
+        hold_wait(word, value), hold_record(landed_), ++landed_fences_;
+    }
     void hold_write(uint64_t* word, uint64_t value) { hold({Held::write_word, nullptr, 0, 0, 0, 0, "write_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
     // The stream waits for the work before the event's last record when this is flushed, on another stream of this device.
     void hold_wait_event(typename Api::Event event) { hold({Held::wait_event, nullptr, 0, 0, 0, 0, "stream_wait_event", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
@@ -8848,7 +8956,7 @@ private:
     BufferPtr look_y_;         // a one-row-form step's output before its products, which a step that is given back returns to
     std::atomic<int64_t> wait_us_{0};   // the last wait that did not end at its first query, which wait_nap takes as the next one's length
     std::atomic<bool> has_ring_{false};   // an expert ring runs, so a wait looks at its landings
-    std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window, made with the backend so no later call pins memory
+    std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window; their slots are pinned by ready_plain or the first such copy
     HostRing<Api>& ring() { return beside_open_ ? *beside_ring_ : *host_ring_; }
     bool keep_slot_ = false;   // a chunk flush leaves the open host ring slot filling
     BufferPtr delta_counter_;   // llmx_delta_step's (view, K head), llmx_delta_step_row's two a (view, K head) and llmx_attention_rel_sink's (row, head group) counters, zero between launches
@@ -8893,8 +9001,10 @@ private:
     PassBlock pass_;
     std::array<Upload, kUploads> uploads_{};
     size_t next_upload_ = 0;
+    uint64_t landed_fences_ = 0;   // landed_fences
     TicketLedger tickets_;
     typename Api::Stream host_stream_ = nullptr;   // the stream of the copies between begin_beside and submit_beside, made at the first
+    typename Api::Event landed_ = nullptr;           // recorded behind a wait for landed bytes, for its fence alone (hold_landed)
     typename Api::Event fork_ = nullptr;             // recorded on the main stream where a beside copy begins, which that stream's earlier work precedes
     bool beside_open_ = false, beside_opened_ = false;
     std::array<std::atomic<uint64_t>, kEvents> ring_seq_{};   // per event slot, the host ring job its ticket covers

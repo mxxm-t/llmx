@@ -171,6 +171,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_hc_join_q8` | the mix with the pending add in its first blocks | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 | exact | AMD gfx9 |
 | `llmx_hc_join_q4_k` | the mix with the pending add, and a pair's sum where one is pending, in its first blocks, Q4_K matrices | Q4_K weights, at --dtype int8, streams 4, input rows in one launch 1, a width of whole blocks of 256 threads, at most 8 values a thread | exact | AMD gfx9 |
 
+### Hyper-connection step between two sublayers (`hyper_step`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_hc_step` | the streams' expansion after a sublayer with the mixes, coefficients and collapsed row of the next, in one launch | F32 weights, streams 4, model width 5120, mixes 24, input rows in one launch 1 | exact | AMD gfx9 |
+
 ### Picking the best-scored key blocks for indexed attention (`select_kv`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |

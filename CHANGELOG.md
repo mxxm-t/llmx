@@ -11,6 +11,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Added
 
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
+- `generate --verbose` shows where each card's time went in the prompt and the reply ([model runtime](docs/src/model-runtime.md)).
 - DeepSeek-V4.1 with `--expert-cache` keeps more experts on the card beside its prompt rows ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A short prompt sent while a long held prompt is read goes between its steps instead of waiting for its end ([server](docs/SERVER.md)).
 - Replies keep running beside a long held prompt read in several slices, and its slices follow each other without a pause ([server](docs/SERVER.md)).
@@ -22,6 +23,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A prompt leaves its most used experts on the card, so with `--expert-cache` its reply starts with fewer reads ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A long prompt under a partial expert cache is one pass where its rows fit, so a layer reads an expert from disk once ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A DeepSeek-V4.1 reply no longer uploads its window's row numbers in every layer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
+- On ROCm a DeepSeek-V4.1 reply runs its hyper-connections between two sublayers as one launch in place of three ([GPU backends](docs/src/backends-gpu.md)).
 - Mistral 5 Flash (Preview) runs on the CPU ([NEMOCHONK](docs/NEMOCHONK.md#9-mistral-5-flash-preview)).
 - Mistral 5 Nano (Preview) runs on the CPU and on ROCm and CUDA GPUs, with its MTP drafter ([NEMOCHONK](docs/NEMOCHONK.md)).
 - Mistral 5 runs on tensor groups and stages of groups, its MTP drafter included ([NEMOCHONK](docs/NEMOCHONK.md#10-tensor-split)).
@@ -61,6 +63,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).
+- Hosts with little memory keep more offloaded experts in RAM: a twentieth of what is free is left over, not 4 GiB ([MoE offload](docs/MOE-OFFLOAD.md)).
 - Offloaded experts: decode reads go first, and a prompt pushes no expert out of RAM ([MoE offload](docs/MOE-OFFLOAD.md#expert-homes)).
 - ROCm on MI50 uses a wider tile for [F32 prompt products](docs/KERNELS.md) with 2560 inputs and 512 outputs from 65 rows onward.
 - `--cpu-moe` and `--n-cpu-moe` give their experts slots in free card memory by default ([MoE offload](docs/EXPERT-OFFLOAD.md#expert-slots-on-the-card)).
@@ -185,9 +189,11 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On ROCm and CUDA only a server with a host cache takes 256 MiB of host memory a GPU for it ([backends-gpu](docs/src/backends-gpu.md)).
 - On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).
+- A direct file read the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
+- A server given `--host-cache-bytes` no longer takes that memory from the [experts kept in RAM](docs/MOE-OFFLOAD.md) twice as conversations fill it.
 - The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
-- A direct file read that the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).
 - `llmx serve` no longer holds a request for 15 s when the disk cache is full ([conversation cache](docs/CONVERSATION-CACHE.md)).

@@ -3891,6 +3891,12 @@ struct HipTraffic {
     ~HipTraffic() { stop = true, t.join(); }
 };
 
+// Every buffer dropped so far is freed: hipFree waits for all the device's streams, and a thread that then launches on the one it waits for stands with it, so a check that holds a stream and lets it go itself settles first.
+void settle_drops(Backend& g) {
+    g.sync();
+    (void)g.memory_available();
+}
+
 // Backend::land on the device: a kernel launched after the host saw the word reads each round's new bytes, and pieces arrive while the device's stream still has kernels to run.
 // With `traffic`, every round runs beside a HIP stream's host-to-device copies (HipTraffic).
 void land_copies(Backend& g, bool traffic = false) {
@@ -3903,7 +3909,7 @@ void land_copies(Backend& g, bool traffic = false) {
     require(pin != nullptr, "a frame is not registered");
     if (!pin) return;
     const BufferPtr stage = g.alloc(kBytes), sum = g.alloc(kBytes), words = g.alloc(64, Memory::host_coherent), busy = g.alloc(4 * kBytes);
-    g.sync();
+    settle_drops(g);
     (void)g.take_kernel_paths();
     const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 32);
     auto* const gate = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + 48);
@@ -4064,6 +4070,51 @@ void land_copies(Backend& g, bool traffic = false) {
     g.raise(g.submit());
 }
 
+// A pass reads what a copy engine landed though its bytes' last reader ran behind the pass's last fence, whose lines of the old bytes the card's cache still holds (docs/ROCM.md, Streams).
+void landed_reads(Backend& g) {
+    if (!g.lands()) return;
+    constexpr size_t kPage = 4096, rounds = 50;
+    for (const size_t bytes : {kPage, 16 * kPage, 512 * kPage}) {
+        const size_t n = bytes / sizeof(float);
+        std::vector<uint8_t> memory(bytes + kPage);
+        float* const frame = (float*)(((uintptr_t)memory.data() + kPage - 1) & ~uintptr_t(kPage - 1));
+        const std::shared_ptr<void> pin = g.pin_frame(frame, bytes);
+        require(pin != nullptr, "landed reads: a frame is not registered");
+        if (!pin) return;
+        const std::vector<float> zero(n, 0.0f);
+        const BufferPtr slot = g.alloc(bytes), before = g.alloc(bytes), after = g.alloc(bytes), words = g.alloc(64, Memory::host_coherent);
+        g.write(*slot, 0, zero.data(), bytes), g.write(*before, 0, zero.data(), bytes), g.write(*after, 0, zero.data(), bytes);
+        settle_drops(g);
+        // Each round adds its number, so a round that reads the old bytes leaves the sum short.
+        float sum = 0, old = 0;
+        size_t refused = 0;
+        for (size_t r = 1; r <= rounds; ++r) {
+            std::fill(frame, frame + n, (float)r), sum += (float)r, old += (float)(r - 1);
+            g.add({before.get(), 0}, {slot.get(), 0}, n);
+            rocm_wait_landed(g, *words, 8, r);
+            g.add({after.get(), 0}, {slot.get(), 0}, n);
+            const Ticket t = g.submit();
+            // The first reader's time to end, with the stream then at the word.
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            const Backend::Piece p{frame, slot.get(), 0, bytes, pin};
+            if (!g.land(&p, 1, 0, *words, 8, r)) {
+                ++refused, reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + 8)->store(r, std::memory_order_release);
+            }
+            g.wait(t);
+            g.wait_landings();
+        }
+        const std::vector<float> got = read(g, *after, n);
+        const size_t wrong = size_t(std::count_if(got.begin(), got.end(), [&](float x) { return x != sum; }));
+        const std::vector<float> first = read(g, *before, n);
+        const size_t missed = size_t(std::count_if(first.begin(), first.end(), [&](float x) { return x > old; }));
+        std::cout << "  landed reads: " << bytes << " bytes, " << wrong << " of " << n << " values old behind the wait, " << missed << " read by the first reader after a landing\n";
+        require(!missed, "landed reads: a first reader ran after its round's landing, so the round shows nothing");
+        require(!refused, "landed reads: " + std::to_string(refused) + " landings refused");
+        require(!wrong, "landed reads: " + std::to_string(wrong) + " of " + std::to_string(n) + " values read bytes from before a landing");
+    }
+    std::cout << "  landed reads: a pass reads the bytes landed behind its wait\n";
+}
+
 std::vector<BackendPtr> rocm_devices(size_t most);
 std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W);
 // The streams a backend opens (docs/ROCM.md, Streams): a landing's word comes while the main stream waits behind a host word, and a tensor group's sum beside landings on both members runs to its end.
@@ -4082,6 +4133,7 @@ void streams_check() {
     g.sync();
     auto* const gate = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + 8);
     const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 16);
+    settle_drops(g);
     rocm_wait_word(g, *words, 8, 1);
     g.add({busy.get(), 0}, {busy.get(), 0}, 16);
     const Ticket held = g.submit();
@@ -4281,7 +4333,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
     };
     struct Arm {
         std::vector<float> y;
-        uint64_t pulled, kept, in_frame, no_frame, late, unpinned, no_place, landed;
+        uint64_t pulled, kept, in_frame, no_frame, late, unpinned, no_place, landed, fences;
         backend::ExpertTier::Counts tier;
     };
     uint64_t past = 0;  // added to where a step's experts are read, so a step past the file's end reads none
@@ -4304,10 +4356,11 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         MoeStep m = step(o, sh, dst);
         m.slots = &slots;
         g.generic_kernels(generic);
-        // The load's call for a tiered layer, which makes the stream the waves copy slots back on.
+        // The load's call for a tiered layer, which makes the ring and the stream the waves copy slots back on.
         g.ready_frames(slots);
+        const uint64_t fences = rocm_landed_fences(g);
         g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-        Arm a{read(g, *o.y, nin), 0, 0, 0, 0, 0, 0, 0, 0, {}};
+        Arm a{read(g, *o.y, nin), 0, 0, 0, 0, 0, 0, 0, 0, rocm_landed_fences(g) - fences, {}};
         g.sync();
         g.generic_kernels(false);
         a.pulled = counts.pulled, a.kept = counts.kept, a.in_frame = counts.in_frame, a.no_frame = counts.no_frame, a.late = counts.late, a.unpinned = counts.unpinned, a.no_place = counts.no_place, a.landed = counts.landed;
@@ -4358,6 +4411,7 @@ void expert_frames(Backend& g, int warm = 20, Backend* first = nullptr) {
         require(bits(again), at + ": a step on a warm tier kept the bits");
         require(counted(again) && again.kept == k, at + ": a step on a warm tier read no file" + paths(again));
         require(from_frames(again) == (placed ? k : 0) && other_way(again) == 0, at + ": a step on a warm tier took every pull from its registered frame" + paths(again));
+        require(!again.landed || again.fences, at + ": a step that landed pulls recorded a fence behind their word");
     }
     if (first) return second_card_frame_copies(*in_place_tier, few, stride[0] + stride[1] + stride[2], at);
     // A step whose experts cannot be read ends with the ring's fault, its pulls refusing the failed tickets, and the next one starts from an empty cache.
@@ -5917,6 +5971,100 @@ void barrier_arming() {
     rocm_device_shared(g, true);
     require(rocm_grid_timeout(g) == armed, "barrier arming: the same deadline returns when the device is shared again");
     std::cout << "backend-rocm: the grid barrier deadline is 0 on a device held alone and " << armed << " ticks while shared, armed and disarmed as sharing flips\n";
+}
+
+// One generated row's step between two sublayers at 4 streams of 5120, hc_expand, an F32 mixes product and hc_coeffs_collapse, is one llmx_hc_step launch on a 64-lane wave with the three launches' bits and kept twin.
+// Everything else runs the three: other rows, shapes, orders or mixes, an expansion out of place, an operation in between, and a collapsed row over the expansion's input (docs/src/backends-gpu.md, The mHC step).
+void hc_step_bits(Backend& g) {
+    const bool wave64 = rocm_device(used[0]).caps.subgroup_size == 64;
+    enum How { plain, after_expand, after_mixes, other_mixes, out_of_place, dest_source, expand_alone, over_input };
+    struct Shape {
+        size_t hc, dim, rows;
+        How how = plain;
+        Dtype dt = Dtype::int8;
+    };
+    const Shape shapes[] = {{4, 5120, 1}, {4, 5120, 1, plain, Dtype::f16}, {4, 5120, 1, plain, Dtype::f32}, {4, 5120, 2}, {4, 5120, 1, after_expand}, {4, 5120, 1, after_mixes},
+                            {4, 5120, 1, other_mixes}, {4, 5120, 1, out_of_place}, {4, 5120, 1, dest_source}, {4, 5120, 1, expand_alone}, {4, 5120, 1, over_input}, {4, 2560, 1}, {2, 5120, 1}, {4, 5376, 1}};
+    const auto same = [](const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * 4) == 0); };
+    size_t cases = 0;
+    for (const Shape& sh : shapes)
+        for (uint32_t seed : {161u, 162u}) {
+            const size_t width = sh.hc * sh.dim, mix = (sh.hc + 2) * sh.hc, nout = 64, rows = sh.rows, steps = 4;
+            const bool fuses = wave64 && sh.hc == 4 && sh.dim == 5120 && rows == 1 && sh.how == plain;
+            const std::vector<float> fn = row_classes::values(mix * width, seed, 0.01f), x = row_classes::values(rows * width, seed + 10, 1.5f), f = row_classes::values(steps * rows * sh.dim, seed + 11, 0.8f),
+                                     scale = {0.4f, 0.7f, 0.9f}, base = row_classes::values(mix, seed + 20, 0.2f), w = row_classes::values(sh.dim, seed + 30), post = row_classes::values(rows * sh.hc, seed + 40, 0.5f),
+                                     stale = row_classes::values(rows * mix, seed + 50);
+            // A comb near the one the coefficients leave, so the streams stay in range over the steps.
+            std::vector<float> comb = row_classes::values(rows * sh.hc * sh.hc, seed + 41, 0.2f), pre_in = row_classes::values(rows * sh.hc, seed + 42, 0.3f);
+            for (float& c : comb) c = std::fabs(c) + 0.1f;
+            for (float& p : pre_in) p = std::fabs(p) + 0.2f;
+            const std::vector<uint8_t> head = q8_matrix(sh.dim, nout, seed + 60);
+            const auto put = [&](const std::vector<float>& v) { return g.adopt(v.data(), v.size() * 4); };
+            const auto fb = put(fn), ub = put(f), sb = put(scale), bb = put(base), wb = put(w);
+            const auto hb = g.adopt(head.data(), head.size());
+            const WeightView fv{quant::GGML_TYPE_F32, {fb.get(), 0}}, hv{quant::GGML_TYPE_Q8_0, {hb.get(), 0}};
+            const RowRun generated[1] = {{rows, 1}};
+            std::map<std::string, size_t> ran[2];
+            std::vector<float> got[2][8];
+            for (int k = 0; k < 2; ++k) {
+                const auto slot = [&](const std::vector<float>& v) {
+                    auto b = g.alloc(v.size() * 4);
+                    g.write(*b, 0, v.data(), v.size() * 4);
+                    return b;
+                };
+                BufferPtr xs = slot(x), away = slot(x), mixes = slot(stale), side = slot(stale), po = slot(post), co = slot(comb), in = slot(f), dst = g.alloc(rows * sh.dim * 4), y = g.alloc(steps * rows * nout * 4);
+                BufferPtr pre[2] = {slot(pre_in), slot(pre_in)};
+                g.generic_kernels(k == 1);
+                // A product in the run's class first, so the collapse writes its output's twin where the class has one.
+                g.matmul(hv, {ub.get(), 0}, {y.get(), 0}, sh.dim, nout, 1, {}, sh.dt);
+                rocm_take_launches(g);
+                // Steps as a decode pass runs them, each reading the post, comb and pre the step before left.
+                for (size_t step = 0; step < steps; ++step) {
+                    if (sh.how == out_of_place) std::swap(xs, away);
+                    const backend::Slice into{xs.get(), 0};
+                    g.hc_expand(into, {in.get(), step * rows * sh.dim}, {sh.how == out_of_place ? away.get() : xs.get(), 0}, {po.get(), 0}, {co.get(), 0}, rows, sh.hc, sh.dim,
+                                sh.how == dest_source ? backend::CombOrder::dest_source : backend::CombOrder::source_dest);
+                    if (sh.how == after_expand) g.add(into, {away.get(), 0}, rows * width);
+                    if (sh.how == expand_alone) {
+                        g.wait(g.submit());
+                        continue;
+                    }
+                    const backend::Slice ms{sh.how == other_mixes ? side.get() : mixes.get(), 0};
+                    g.matmul(fv, into, ms, width, mix, rows, {generated, 1}, Dtype::f32);
+                    if (sh.how == after_mixes) g.add(ms, {side.get(), 0}, rows * mix);
+                    const backend::Slice row = sh.how == over_input ? backend::Slice{in.get(), step * rows * sh.dim} : backend::Slice{dst.get(), 0};
+                    g.hc_coeffs_collapse({pre[step % 2].get(), 0}, {po.get(), 0}, {co.get(), 0}, {mixes.get(), 0}, into, {sb.get(), 0}, {bb.get(), 0}, 1e-6f, 20, row,
+                                         {pre[1 - step % 2].get(), 0}, {wb.get(), 0}, rows, sh.hc, sh.dim, 1e-6f);
+                    g.matmul(hv, row, {y.get(), step * rows * nout}, sh.dim, nout, rows, {generated, 1}, sh.dt);
+                }
+                got[k][0] = read(g, *xs, rows * width);
+                ran[k] = rocm_take_launches(g);
+                if (sh.how == expand_alone) continue;
+                const BufferPtr* outs[7] = {&mixes, &pre[0], &pre[1], &po, &co, sh.how == over_input ? &in : &dst, &y};
+                const size_t counts[7] = {rows * mix, rows * sh.hc, rows * sh.hc, rows * sh.hc, rows * sh.hc * sh.hc, rows * sh.dim, steps * rows * nout};
+                for (int i = 0; i < 7; ++i) got[k][i + 1] = read(g, **outs[i], counts[i]);
+            }
+            g.generic_kernels(false);
+            const std::string at = std::to_string(sh.hc) + "x" + std::to_string(sh.dim) + ", " + std::to_string(rows) + " rows, case " + std::to_string((int)sh.how) + ", seed " + std::to_string(seed);
+            const auto count = [](const std::map<std::string, size_t>& m, const char* name) { return m.count(name) ? m.at(name) : size_t(0); };
+            require(count(ran[1], "llmx_hc_step") == 0 && count(ran[1], "llmx_hc_expand") == steps, "the generic kernels run llmx_hc_expand a step and no llmx_hc_step, " + at);
+            require(count(ran[0], "llmx_hc_step") == (fuses ? steps : 0), std::string(fuses ? "each step is one llmx_hc_step launch, " : "no llmx_hc_step launches, ") + at);
+            for (const char* name : {"llmx_hc_expand", "llmx_matmul_f32", "llmx_hc_coeffs_collapse"})
+                require(count(ran[0], name) == (fuses ? 0 : count(ran[1], name)), std::string(name) + " runs exactly where llmx_hc_step does not, " + at);
+            size_t twins[2] = {0, 0};
+            for (int k = 0; k < 2; ++k)
+                for (const auto& [name, v] : ran[k])
+                    if (name.rfind("llmx_twin", 0) == 0) twins[k] += v;
+            require(twins[0] == twins[1], "the product after the step reads the same kept twin on both paths, " + at);
+            const char* names[8] = {"streams", "mixes", "pre", "pre before", "post", "comb", "collapsed row", "products of the collapsed rows"};
+            for (int i = 0; i < 8; ++i) {
+                require(same(got[0][i], got[1][i]), std::string("the step's ") + names[i] + " are the three launches' bits, " + at);
+                require(std::all_of(got[1][i].begin(), got[1][i].end(), [](float v) { return std::isfinite(v); }), std::string("the step's ") + names[i] + " are finite, " + at);
+            }
+            ++cases;
+        }
+    std::cout << "backend-rocm: one row's mHC step at 4 x 5120 is " << (wave64 ? "one llmx_hc_step launch" : "three launches off a 64-lane wave") << " with the bits of llmx_hc_expand, llmx_matmul_f32 and llmx_hc_coeffs_collapse over " << cases
+              << " cases, and other shapes, orders and operations between run the three\n";
 }
 
 // A grid barrier whose blocks cannot all be resident, as when another process holds the device's compute units, ends at its deadline with an error naming it instead of waiting forever.
@@ -7589,6 +7737,7 @@ void handoffs() {
         const std::vector<float> want = values(round);
         d[0]->write(*rows, 0, want.data(), bytes);
         d[0]->wait(d[0]->submit());
+        require(h->clear(), "a handoff whose readers' takes are done is clear");
         // Round 1 maps the buffer for every reader, round 2 slows the sender, round 3 every reader.
         const auto t0 = std::chrono::steady_clock::now();
         if (round == 2) slow(*d[0], s_from[0], s_to[0]);
@@ -7614,6 +7763,7 @@ void handoffs() {
             require(early, "a reader's take returns before the sender's slow work ends");
         }
         if (round == 3) {
+            require(!h->clear(), "a handoff behind its slow readers' takes is not clear");
             // The next round's rows go in behind the slow readers' takes, or they read them in this round.
             const std::vector<float> next = values(4);
             d[0]->write(*rows, 0, next.data(), bytes);
@@ -11290,6 +11440,7 @@ int main(int argc, char** argv) {
             if (!g->lands()) std::cout << "  land: this backend lands no copies, so none was checked\n";
             land_copies(*g);
             land_copies(*g, true);
+            landed_reads(*g);
             streams_check();
             std::cout << (failures ? "backend-rocm land: FAIL\n" : "backend-rocm land: PASS\n");
             return failures ? 1 : 0;
@@ -11375,6 +11526,7 @@ int main(int argc, char** argv) {
             }
             hyper_mix_bits(*g);
             if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
+            hc_step_bits(*g);
             hc_join_bits(*g);
             barrier_arming();
             barrier_deadline();
@@ -11455,6 +11607,7 @@ int main(int argc, char** argv) {
         host_views(*g);
         refusals(*g);
         land_copies(*g);
+        landed_reads(*g);
         streams_check();
         ops(*g, *c);
         types(*g, *c);
@@ -11508,6 +11661,7 @@ int main(int argc, char** argv) {
         twin_checks::stream_twins(*g, Dtype::int8, rocm_take_launches, require);
         hyper_mix_bits(*g);
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
+        hc_step_bits(*g);
         hc_join_bits(*g);
         barrier_arming();
         barrier_deadline();

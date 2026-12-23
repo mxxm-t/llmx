@@ -56,6 +56,8 @@ constexpr unsigned kHcQ8NormBlocks = 28;
 constexpr unsigned kHcQ8Low = 256;
 // The columns at most of one llmx_hc_mix_q8c launch, whose stream roles loop over the blocks past the down blocks (kernels/int16_hc.h, hc_mix_q8c).
 constexpr unsigned kHcQ8Rows = 128, kHcQ8WideFrom = 16;
+// llmx_hc_step's streams and dim (kernels/f32.gpu), its grid of a block a kThreads channels, one for the norm's scale and one an output, its outputs' chains and its grid's words.
+constexpr unsigned kHcStepStreams = 4, kHcStepDim = 5120, kHcStepMixes = (kHcStepStreams + 2) * kHcStepStreams, kHcStepBlocks = kHcStepDim / 256 + 1 + kHcStepMixes + 1, kHcStepPart = (kHcStepMixes + 1) * 256, kHcStepWords = 80;
 // The experts llmx_moe_places counts in shared memory at most (kernels/f32.gpu), the most a routed tile or walk call groups by expert.
 constexpr unsigned kGroupExperts = 1024;
 // The trailing pointers a Windows HIP kernel taking a struct of device pointers has (kernels/port.h, LLMX_SEEN), which the host fills with the allocations its arguments name.

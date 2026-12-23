@@ -20,6 +20,7 @@ op | moe_grouped | MoE step of several rows, grouped by expert | rows=input rows
 op | attention_tile | Prompt attention | nin=head width
 op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
+op | hyper_step | Hyper-connection step between two sublayers | rows=streams, nin=model width, nout=mixes, cols=input rows in one launch
 op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
 op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width, nout=heads
 op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows one launch takes
@@ -94,6 +95,7 @@ pick | hc_mix_q8 | one launch for the whole mix of one row
 pick | hc_mix_q8c | one launch for the mix of 2 to 8 rows
 pick | hc_wide_q8 | three launches, each over every row
 pick | hc_join_q8 | the mix with the pending add in its first blocks
+pick | hc_step | the streams' expansion after a sublayer with the mixes, coefficients and collapsed row of the next, in one launch
 pick | hc_mix | one launch for the whole mix of one row, Q8_0 matrices
 pick | hc_mix8 | one launch for the mix of 2 to 8 rows, Q8_0 matrices
 pick | hc_mix_q4k | one launch for the whole mix of one row, Q4_K matrices

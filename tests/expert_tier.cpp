@@ -300,6 +300,149 @@ void need_counts_every_pick() {
     }
 }
 
+// Memory taken and returned within two seconds is a swing once it comes a second time, until two periods have passed without two as large; a peak alone, memory taken for good and one returned later are none.
+void swing_returns() {
+    using namespace std::chrono_literals;
+    backend::HostSwing s;
+    backend::HostSwing::Time now{1h};
+    const auto read = [&](std::initializer_list<size_t> open, std::chrono::milliseconds apart = 250ms) {
+        for (const size_t n : open) s.read(n, n, now += apart);
+    };
+    read({100, 100, 60, 60, 60, 60, 60, 60, 60, 60, 60});
+    require(s.bytes() == 0, "memory taken for good counts as a swing");
+    read({10, 30, 60, 59, 60, 58, 60});
+    require(s.bytes() == 2, "another use's one peak counts as a swing, or two takes do not");
+    read({50, 58, 60});
+    require(s.bytes() == 10, "a swing is not the second largest of what was taken and returned");
+    read({20, 60, 20, 60}, 3000ms);
+    require(s.bytes() == 10, "readings more than two seconds apart are taken for neighbours");
+    for (auto end = now + 2 * backend::HostSwing::kPeriod; now < end;) read({60, 57});
+    require(s.bytes() == 3, "a swing that has not come back for two periods is kept");
+    read({60});
+    now += 5h;
+    read({60, 60});
+    require(s.bytes() == 0, "a swing outlives hours without a reading");
+    // One peak, hours of steady memory, then one new take: the peak has aged with its period and does not make the new one the second.
+    s = {};
+    read({100, 60, 100});
+    for (auto end = now + 3 * backend::HostSwing::kPeriod; now < end;) read({100}, 1000ms);
+    read({60, 100});
+    require(s.bytes() == 0, "a take of periods ago counts beside a new one as if both were of now");
+    // The tier's own frames, made before their bytes arrive: the open memory is known to lie between two bounds, and no take is seen inside them.
+    s = {};
+    for (int i = 0; i < 4; ++i) s.read(100, 100, now += 250ms), s.read(60, 100, now += 250ms), s.read(60, 140, now += 250ms);
+    require(s.bytes() == 0, "frames still to be filled count as another use's take");
+}
+
+// The tier's own growth is no swing and does not pass its room: a machine's free memory falls as a frame's bytes arrive, after the frame was made.
+void growth_is_no_swing(const Fixture& f) {
+    const Tier* held = nullptr;
+    const size_t total = 14 * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 4 * frame(), [&] { return std::optional<size_t>(total - (held ? held->counts().filled * frame() : 0)); }, reads());
+    held = &tier;
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    const auto read = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        tier.refresh();
+    };
+    read();
+    for (uint32_t at = 0; at < 9; at += 3) {
+        const Wave wave{{at, at}, {at + 1, at + 1}, {at + 2, at + 2}};
+        Tier::Use uses[3];
+        tier.take(0, wave.pairs.data(), 3, uses);
+        require(uses[0].fill && uses[2].fill, "a tier with room gave a pull no frame to fill");
+        read();
+        require(tier.counts().filled == at && tier.counts().budget <= 10 * frame(), "frames whose bytes are still to come let the tier grow past its room, to " + std::to_string(tier.counts().budget / frame()) + " frames");
+        tier.done(uses, 3, true);
+        read();
+    }
+    const Tier::Counts c = tier.counts();
+    require(c.held == 9 && c.filled == 9 && !c.swing && !c.dropped, "a tier that grew alone counts " + std::to_string(c.swing) + " bytes as another use's");
+}
+
+// Memory the host's other uses take and return pass after pass costs the tier frames twice, as a peak that never comes again costs once: it leaves that much more free from then on, and no expert goes at the passes after.
+void swing_moves_no_expert(const Fixture& f) {
+    size_t other = 0;
+    const Tier* held = nullptr;
+    const size_t total = 14 * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 4 * frame(), [&] { return std::optional<size_t>(total - std::min(total, other + (held ? held->counts().held * frame() : 0))); }, reads());
+    held = &tier;
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    Reader r(f, &tier);
+    const auto pull = [&] {
+        for (uint32_t e = 0; e < 10; ++e) r.copy(Wave{{e, e}}, 0);
+    };
+    const auto read = [&](size_t frames) {
+        other = frames * frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        tier.refresh();
+    };
+    pull();
+    require(tier.counts().held == 10, "the tier did not take its room");
+    read(0);
+    for (int pass = 0; pass < 3; ++pass) {
+        read(2);
+        const Tier::Counts c = tier.counts();
+        require(c.dropped == (pass ? 4 : 2) && c.held == 8 && c.swing == (pass > 1 ? 2 * frame() : 0), ("pass " + std::to_string(pass) + " left " + std::to_string(c.held) + " experts after " + std::to_string(c.dropped) + " given back").c_str());
+        read(0);
+        pull();
+    }
+    // A swing past the reserve is left free in its place.
+    read(6), read(0), read(6), read(0), read(6);
+    require(tier.counts().reserve == 6 * frame() && total - other - tier.counts().held * frame() >= 6 * frame(), "a tier whose host takes more than the reserve at once leaves only the reserve");
+}
+
+// Only bytes that arrived take a frame's memory: a failed fill of a fresh frame leaves it still to be filled, its next fill counts it, and a failed refill of a filled one changes nothing.
+void failed_fill_takes_nothing() {
+    const Tier* held = nullptr;
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 0, [&] { return std::optional<size_t>(3 * frame() - (held ? held->counts().filled * frame() : 0)); }, reads());
+    held = &tier;
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    const auto fill = [&](std::initializer_list<uint32_t> experts, bool ok) {
+        Wave wave{};
+        for (const uint32_t e : experts) wave.pairs.insert(wave.pairs.end(), {e << 16 | e, 1u});
+        std::vector<Tier::Use> uses(wave.n());
+        tier.take(0, wave.pairs.data(), wave.n(), uses.data());
+        const bool filled = std::all_of(uses.begin(), uses.end(), [](const Tier::Use& u) { return u.fill; });
+        tier.done(uses.data(), wave.n(), ok);
+        return filled;
+    };
+    const auto counts = [&](size_t filled) { return tier.counts().filled == filled && tier.counts().held == 3; };
+    require(fill({0, 1, 2}, false) && counts(0), "a failed fill counts its fresh frames as filled");
+    require(fill({3, 4}, true) && counts(2) && fill({5}, true) && counts(3), "a freed frame's next fill does not count it");
+    // Its need rises with each pull until it takes a frame of the others.
+    int pulls = 0;
+    while (!fill({6}, false) && pulls < 16) ++pulls;
+    require(pulls < 16 && counts(3), "a failed refill counts a frame's memory as given back");
+}
+
+// Another use's first allocation, larger than the reserve and made between two readings while a wave holds every frame: the tier takes nothing more and gives back what the reserve lacks once the wave ends.
+void cold_take_beside_pins() {
+    size_t other = 0;
+    const Tier* held = nullptr;
+    const size_t total = 14 * frame();
+    Tier tier(kStride[0] + kStride[1] + kStride[2], kExperts, 4 * frame(), [&] { return std::optional<size_t>(total - std::min(total, other + (held ? held->counts().filled * frame() : 0))); }, reads());
+    held = &tier;
+    tier.add_layer(kExperts, 64, kStride, {}, {});
+    Wave wave{}, late{{12, 12}, {13, 13}};
+    for (uint32_t e = 0; e < 10; ++e) wave.pairs.insert(wave.pairs.end(), {e << 16 | e, 1u});
+    tier.refresh(true);
+    Tier::Use uses[10], more[2];
+    tier.take(0, wave.pairs.data(), 10, uses);
+    tier.done(uses, 10, true);
+    require(tier.counts().held == 10 && tier.counts().filled == 10, "the tier did not take its room");
+    tier.take(0, wave.pairs.data(), 10, uses);
+    other = 5 * frame();
+    tier.refresh(true);
+    tier.take(0, late.pairs.data(), 2, more);
+    require(!more[0].fill && !more[1].fill && tier.counts().held == 10 && !tier.counts().dropped, "a tier past its room took a frame, or gave back one a wave holds");
+    tier.done(more, 2, true);
+    tier.done(uses, 10, true);
+    // The free memory is read as none where the allocation went past it, so the second reading sees what the first gave back.
+    tier.refresh(true), tier.refresh(true);
+    require(tier.counts().held == 5 && total - other - tier.counts().held * frame() == 4 * frame(), "the reserve is not whole again after the wave, with " + std::to_string(tier.counts().held) + " frames held");
+}
+
 // A shrink gives back every frame nothing holds and keeps the one a wave is copying from.
 void shrink_frees_idle(const Fixture& f) {
     std::optional<size_t> room = (100 + 4) * frame();
@@ -487,6 +630,7 @@ void links_count_busy_time(const Fixture& f) {
     require(c.busy_ns() >= 5000000 && c.peak() == 2 && c.uses() == 2, "a link with two transfers at once did not count their time once");
     c.leave();
     const uint64_t busy = c.busy_ns();
+    require(c.sum_ns() > busy && c.sum_ns() <= 2 * busy, "a link's summed time is not its transfers' own times added");
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     require(c.busy_ns() == busy && busy < 2 * 5000000 + 50000000, "an idle link counted time");
 
@@ -754,6 +898,7 @@ void stream_skips_failed_read(const Fixture& f) {
     s.r.copy(Wave{{{0, 2}}, false}, 0, false, 0, 1, true);
     s.settle();
     require(s.in(1) == kExperts - 3 && !s.tier.holds(1, 15) && s.counts().stream_reads == kExperts - 2 && s.counts().stream_dropped == 1, "a failed read of the stream was tried again, or stopped it");
+    require(s.counts().filled + 1 == s.counts().held, "a frame whose read ahead failed counts as filled");
     // Another pass's hold at the layer changes nothing of that, nor does the first one's end.
     s.r.copy(Wave{{{0, 3}}, false}, 0, false, 0, 2, true);
     s.tier.end_holds(1);
@@ -2735,6 +2880,11 @@ int main(int argc, char** argv) {
         hot_outranks_cold(f);
         need_counts_every_pick();
         shrink_frees_idle(f);
+        swing_returns();
+        growth_is_no_swing(f);
+        swing_moves_no_expert(f);
+        failed_fill_takes_nothing();
+        cold_take_beside_pins();
         frames_ask_large_pages();
         warm_serves_first_pull(f);
         warm_ranked_takes_profile_top();

@@ -2405,6 +2405,7 @@ public:
         return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
     size_t slot_stack_limit() const override { return dev_->props.limits.maxStorageBufferRange; }
+    void ready_frames(const ExpertSlots& c) override { ExpertRing::of(expert_ring_, *this, c, "vulkan: "); }
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     void expert_lend(const ExpertSlots& c, const ExpertLend& d) override;
     void keep_experts(const ExpertSlots& c, const ExpertLend& d);

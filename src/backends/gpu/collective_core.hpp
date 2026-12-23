@@ -1476,6 +1476,19 @@ public:
         for (size_t r = 0; r < readers_.size(); ++r)
             if (counts_[r]) wait_for(sender_, &words_[1 + r], counts_[r]);
     }
+    bool clear() const override {
+        for (size_t r = 0; r < readers_.size(); ++r) {
+            if (!counts_[r]) continue;
+            if (!events_ && host_load(&words_[1 + r]) < counts_[r]) return false;
+            const typename Api::Error e = events_ ? Api::event_query(took_[r]) : Api::kSuccess;
+            if (e == Api::kNotReady) return false;
+            if (e == Api::kSuccess) continue;
+            // A failed query proves no take done: the reader keeps the failure, which its next call throws.
+            readers_[r]->remember(e, "a handoff's take");
+            return false;
+        }
+        return true;
+    }
     // Both marks are issued at once rather than held to the next submit, so no host wait on any device's ticket can stand behind a device waiting for them.
     void sent() override {
         const uint64_t n = sends_.load(std::memory_order_relaxed) + 1;

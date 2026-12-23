@@ -73,7 +73,7 @@ struct HipApi {
     static constexpr bool partial_expert_caches = false;   // a partial cache decodes 10-17x slower than --expert-cache 0 on the R9700, cause unknown (issue 2129); lifted once its misses are measured faster
 #else
     static constexpr bool seen_args = false;
-    static constexpr bool lands = false;   // off until a kernel is sure to read what the copy engine wrote into a slot whose old bytes the device cached; pulls read the frame in place
+    static constexpr bool lands = true;   // copies of registered host memory run on a stream of their own beside the kernels (GpuBackend::land), read behind a fence (hold_landed)
     static constexpr bool crossing_words = true;
     static constexpr bool batched_events = false;
     static constexpr bool early_stamps = false;
@@ -296,6 +296,8 @@ void rocm_device_shared(Backend& backend, bool shared) { dynamic_cast<RocmBacken
 uint64_t rocm_grid_timeout(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).grid_timeout(); }
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values) { dynamic_cast<RocmBackend&>(backend).sole_twin(x, values); }
 void rocm_wait_word(Backend& backend, Buffer& words, size_t word_off, uint64_t value) { dynamic_cast<RocmBackend&>(backend).wait_word(words, word_off, value); }
+void rocm_wait_landed(Backend& backend, Buffer& words, size_t word_off, uint64_t value) { dynamic_cast<RocmBackend&>(backend).wait_landed(words, word_off, value); }
+uint64_t rocm_landed_fences(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).landed_fences(); }
 
 DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }
 DeviceCaps& rocm_caps(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).caps(); }

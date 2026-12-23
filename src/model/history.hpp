@@ -295,11 +295,7 @@ inline bool Model::caches_on_devices() const {
 }
 
 // The host memory the slabs for copies take, idle or holding a copy.
-inline size_t Model::host_allocated() const {
-    size_t n = 0;
-    for (size_t a : host_allocated_) n += a;
-    return n * kHostSlab;
-}
+inline size_t Model::host_allocated() const { return host_allocated_ * kHostSlab; }
 
 // The bytes a copy of `length` tokens takes on each device: its blocks from `first` on where `blocks`, and with `state` its state and the drafter's carried row.
 inline std::vector<size_t> Model::host_copy_bytes(size_t length, bool blocks, size_t first, bool state) const {
@@ -348,8 +344,6 @@ inline Model::HostFit Model::host_copy_fits(size_t length, size_t limit, const s
 // From `first` on and without `state` they cover the blocks of a range alone, `out` is whole or released on a throw, and with `deferred` or `defer` the allocation and frees are left to each device's stage thread (copy_out).
 inline void Model::alloc_host(size_t length, HostHistory& out, size_t limit, bool blocks, size_t first, bool state, std::vector<size_t>* deferred, const Defer* defer) {
     release_host(out);
-    // Each sized on its own, so one that fails to grow leaves the other's check to grow it next time.
-    if (host_allocated_.size() != devices_.size()) host_allocated_.resize(devices_.size(), 0);
     if (host_slabs_.size() != devices_.size()) host_slabs_.resize(devices_.size());
     const std::vector<size_t> bytes = host_copy_bytes(length, blocks, first, state);
     std::vector<size_t> need(devices_.size(), 0), idle(devices_.size(), 0);
@@ -365,7 +359,7 @@ inline void Model::alloc_host(size_t length, HostHistory& out, size_t limit, boo
         for (size_t k = 0; k < take->drop[i]; ++k) {
             dropped[i].push_back(std::move(host_slabs_[i].back()));
             host_slabs_[i].pop_back();
-            --host_allocated_[i];
+            --host_allocated_, --host_made_;
         }
     if (defer) free_slabs(std::move(dropped), *defer);
     dropped.clear();
@@ -390,10 +384,10 @@ inline void Model::alloc_host(size_t length, HostHistory& out, size_t limit, boo
             std::vector<backend::BufferPtr>& slabs = h.slabs[i];
             while (slabs.size() + (deferred ? (*deferred)[i] : 0) < need[i]) {
                 if (host_slabs_[i].empty()) {
-                    host_slabs_[i].reserve(host_allocated_[i] + 1);
+                    host_slabs_[i].reserve(host_allocated_ + 1);
                     if (deferred) ++(*deferred)[i];
-                    else slabs.push_back(d.b->alloc(kHostSlab, backend::Memory::host));
-                    ++host_allocated_[i];
+                    else slabs.push_back(d.b->alloc(kHostSlab, backend::Memory::host)), ++host_made_;
+                    ++host_allocated_;
                 } else {
                     slabs.push_back(std::move(host_slabs_[i].back()));
                     host_slabs_[i].pop_back();
@@ -404,7 +398,7 @@ inline void Model::alloc_host(size_t length, HostHistory& out, size_t limit, boo
         }
     } catch (...) {
         if (deferred)
-            for (size_t i = 0; i < devices_.size(); ++i) host_allocated_[i] -= (*deferred)[i];
+            for (const size_t n : *deferred) host_allocated_ -= n;
         release_host(h);
         throw;
     }
@@ -443,7 +437,7 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
             try {
                 std::vector<backend::BufferPtr> slabs = reused;
                 for (size_t k = 0; k < n; ++k) {
-                    made.push_back(d.b->alloc(kHostSlab, backend::Memory::host));
+                    made.push_back(d.b->alloc(kHostSlab, backend::Memory::host)), ++host_made_;
                     slabs.push_back(made.back());
                 }
                 detail::HostSpan span{*d.b, slabs, kHostSlab, true};
@@ -489,7 +483,7 @@ inline bool Model::host_settle(const HostHistory& h, bool wait) noexcept {
     }
     for (size_t i = 0; i < devices_.size() && i < h.slabs.size(); ++i) {
         // A part whose allocation failed made fewer than the pool counted.
-        host_allocated_[i] -= p->wanted[i] - p->fresh[i].size();
+        host_allocated_ -= p->wanted[i] - p->fresh[i].size();
         for (auto& b : p->fresh[i]) h.slabs[i].push_back(std::move(b));
         if (p->tickets[i]) h.tickets[i] = p->tickets[i];
     }
@@ -1081,7 +1075,7 @@ inline void Model::trim_host(size_t limit, const Defer& defer) {
         while (!host_slabs_[i].empty() && host_allocated() > limit) {
             freed[i].push_back(std::move(host_slabs_[i].back()));
             host_slabs_[i].pop_back();
-            --host_allocated_[i];
+            --host_allocated_, --host_made_;
         }
     free_slabs(std::move(freed), defer);
 }
@@ -1091,7 +1085,7 @@ inline void Model::trim_host(size_t limit) noexcept {
     for (size_t i = host_slabs_.size(); i-- > 0;)
         while (!host_slabs_[i].empty() && host_allocated() > limit) {
             host_slabs_[i].pop_back();
-            --host_allocated_[i];
+            --host_allocated_, --host_made_;
         }
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 // The host's one tier of experts read from their files (docs/src/backends-expert_tier.md): pages sized from what the process may still take, filled as the ring's reader reads, ranked by one need, beside the cards' slots.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -33,6 +34,55 @@ struct ExpertWave {
     bool holds = false;               // the pass keeps the layer's frames
     bool last = false;                // the step is the pass's last at the layer
     uint64_t serial = ~uint64_t(0);   // the pool's serial at the recording (ExpertTier::serial)
+};
+
+// What the host's other uses take of the memory open to its expert tier and return within two seconds, time after time: the second largest such take of this period and the one before.
+// A take that does not come again, as another program's peak, and memory taken for good are none: the tier gives that much back once and leaves the host no more for it.
+class HostSwing {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+    static constexpr std::chrono::seconds kWindow{2};
+    static constexpr std::chrono::minutes kPeriod{10};
+    // The memory open to the tier, between `least` and `most`: a take counts by the least it can have been, so frames whose reads are still to fill them make none.
+    void read(size_t least, size_t most, Time now) {
+        const auto close = [&] {
+            add(most_, std::exchange(back_, 0));
+            std::fill(open_.begin(), open_.end() - 1, Reading{});
+        };
+        // A period ends with what came back in it.
+        if (now - since_ >= kPeriod) close(), last_ = now - since_ < 2 * kPeriod ? most_ : Two{}, most_ = {}, since_ = now;
+        // Memory that falls again after some came back is the next take, seen from there on.
+        if (back_ && most < open_.back().least) close();
+        size_t high = 0;
+        for (const Reading& r : open_) {
+            if (now - r.at > kWindow) continue;
+            high = std::max(high, r.least);
+            const size_t level = std::min(high, least);
+            back_ = std::max(back_, level - std::min(level, r.most));
+        }
+        std::rotate(open_.begin(), open_.begin() + 1, open_.end());
+        open_.back() = {least, most, now};
+    }
+    size_t bytes() const {
+        Two top = most_;
+        add(top, last_[0]), add(top, last_[1]), add(top, back_);
+        return top[1];
+    }
+
+private:
+    using Two = std::array<size_t, 2>;   // the largest first
+    struct Reading {
+        size_t least = 0, most = 0;
+        Time at{};
+    };
+    static void add(Two& top, size_t n) {
+        if (n > top[0]) top = {n, top[0]};
+        else top[1] = std::max(top[1], n);
+    }
+    std::array<Reading, 9> open_{};   // oldest first, those of the window at the tier's readings
+    Two last_{}, most_{};             // of the period before and of this one
+    size_t back_ = 0;                 // what has come back so far of the take last seen
+    Time since_{};                    // this period's start
 };
 
 class ExpertTier {
@@ -585,7 +635,10 @@ public:
             if (!(ok && uses[p].held)) unpin(f);
             if (!uses[p].fill) continue;
             F.filling = false;
-            if (ok) continue;
+            if (ok) {
+                wrote(f);
+                continue;
+            }
             layers_[F.layer].frame[F.expert] = 0;
             F.used = false;
             free_.push_back(f);
@@ -636,6 +689,7 @@ public:
             --F.pins;
             F.back = F.filling = false;
             if (!F.lost) {
+                wrote(f);
                 ++counts_.kept;
                 continue;
             }
@@ -650,18 +704,22 @@ public:
     Pinned pinned(const uint8_t* frame) const { return state_[index(frame)].load(std::memory_order_acquire); }
     // The registration of a frame pinned() gives yes for, which stays while a Use or a release still to come holds the frame.
     std::shared_ptr<void> registration(const uint8_t* frame) const { return pin_[index(frame)].handle; }
-    // Reads the room again, at most once a second unless `now`: the budget is what the tier holds and what the process may still take, less the reserve; past it, frames nothing uses go.
+    // Reads the room again, at most every kReadEvery unless `now`: past the budget, frames nothing uses go.
+    // The tier takes memory while more than the reserve and the swing is free and gives it back once less than the reserve is, so what a pass takes and returns in between moves no expert; a swing past the reserve stands in for it.
     void refresh(bool now = false) {
         const auto t = std::chrono::steady_clock::now();
         {
             std::lock_guard<std::mutex> lock(m_);
-            if (!now && t - checked_ < std::chrono::seconds(1)) return;
+            if (!now && t - checked_ < kReadEvery) return;
             checked_ = t;
         }
         const std::optional<size_t> room = room_ ? room_() : std::nullopt;
         std::lock_guard<std::mutex> lock(m_);
-        const size_t held = held_ * frame_, free = room.value_or(0);
-        budget_ = std::min(frames_ * frame_, free > reserve_ ? held + (free - reserve_) : held - std::min(held, reserve_ - free));
+        // The room falls as a frame's bytes arrive, not as it is made, so frames not filled yet have still to take theirs.
+        const size_t held = held_ * frame_, filled = filled_ * frame_, free = room.value_or(0), sure = free - std::min(free, held - filled);
+        if (!now) swing_.read(free + filled, free + held, t);
+        const size_t least = std::max(reserve_, swing_.bytes()), most = least + swing_.bytes();
+        budget_ = std::min(frames_ * frame_, sure > most ? held + (sure - most) : free < least ? held - std::min(held, least - free) : held);
         while ((held_ - going_) * frame_ > budget_) {
             size_t f = kNone;
             if (!free_.empty()) {
@@ -686,6 +744,7 @@ public:
             state_[f].store(Pinned::unknown, std::memory_order_relaxed);
             pages_.decommit(lead_ + f * pitch_, frame_);
             uncommitted_.push_back(f);
+            filled_ -= std::exchange(written_[f], false);
             --held_, ++counts_.dropped;
         }
     }
@@ -700,7 +759,7 @@ public:
         uint64_t stream_reads = 0, stream_used = 0, stream_joined = 0, stream_unused = 0, stream_taken = 0, stream_dropped = 0;
         size_t streaming = 0;
         uint64_t held_late = 0;                                              // waves of a held pass that ended while they were queued, which hold nothing
-        size_t held = 0, used = 0, budget = 0, frame = 0;                    // frames it holds memory for, of them those with an expert, and its budget and frame in bytes
+        size_t held = 0, filled = 0, used = 0, budget = 0, frame = 0, reserve = 0, swing = 0;                    // frames it holds memory for, of them those whose bytes have arrived and those with an expert, and its budget and frame, the least it leaves the host and what the host's other uses take of the room and return (HostSwing), in bytes
         size_t flights = 0;                                                  // prompt passes that queued a wave and have not ended or have one in a ring, none once each has ended and every ring drained
         size_t seated = 0;                 // of the frames with an expert's bytes, those whose expert a card slot holds too, by the slot record
         uint64_t pinned = 0, refused = 0;  // frames a device was given to read in place, and frames it refused, once a commit each
@@ -726,7 +785,7 @@ public:
     Counts counts() const {
         std::lock_guard<std::mutex> lock(m_);
         Counts c = counts_;
-        c.held = held_, c.budget = budget_, c.frame = frame_, c.flights = flights_.size(), c.streaming = streaming_, c.leaving = going_, c.asking = asking_, c.other_kind = other_kind_.load(std::memory_order_relaxed), c.unstarted = unstarted_.load(std::memory_order_relaxed);
+        c.held = held_, c.filled = filled_, c.reserve = std::max(reserve_, swing_.bytes()), c.swing = swing_.bytes(), c.budget = budget_, c.frame = frame_, c.flights = flights_.size(), c.streaming = streaming_, c.leaving = going_, c.asking = asking_, c.other_kind = other_kind_.load(std::memory_order_relaxed), c.unstarted = unstarted_.load(std::memory_order_relaxed);
         const Span at = holds_.empty() ? held_to_ : now();
         c.held_ns += at.ns - held_from_.ns, c.held_disk_ns += at.disk - held_from_.disk;
         for (size_t f = 0; f < slot_.size(); ++f) {
@@ -755,6 +814,7 @@ public:
         const size_t f = fresh();
         if (f == kNone) return nullptr;
         slot_[f] = {layer, e, 0, true, false};
+        wrote(f);
         L.frame[e] = uint32_t(f + 1);
         ++counts_.warmed;
         ask(f);
@@ -1011,6 +1071,7 @@ private:
                 counts_.registering_ms += took.count();
             }
             pin_[f].handle = std::move(handle);
+            if (pin_[f].handle) wrote(f);
             state_[f].store(pin_[f].handle ? Pinned::yes : Pinned::no, std::memory_order_release);
             --asking_;
             if (pin_[f].going) give_.notify_one();
@@ -1041,6 +1102,7 @@ private:
             const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - t0;
             lock.lock();
             uncommitted_.push_back(f);
+            filled_ -= std::exchange(written_[f], false);
             --held_, --going_, ++counts_.dropped;
             counts_.giving_back_ms += took.count();
         }
@@ -1061,7 +1123,7 @@ private:
         if ((held_ + 1) * frame_ > budget_ || uncommitted_.empty()) return kNone;
         const size_t f = uncommitted_.back();
         try {
-            if (slot_.size() <= f) slot_.resize(f + 1);
+            if (slot_.size() <= f) slot_.resize(f + 1), written_.resize(f + 1);
             pages_.commit(lead_ + f * pitch_, frame_);
             // Registering a frame costs by its pages and the devices; a decommit leaves a fresh mapping, so each commit asks.
             core::ask_large_pages(at(f), frame_);
@@ -1072,6 +1134,8 @@ private:
         ++held_;
         return f;
     }
+    // Frame f's bytes have arrived once, or a registration holds its pages, so its memory is taken until it goes; a read that failed or was cancelled may have touched none of it.
+    void wrote(size_t f) noexcept { filled_ += !std::exchange(written_[f], true); }
     // A frame for an expert scored `score`: a fresh one, or one taken from a less needed expert.
     size_t room_for(double score) {
         if (const size_t f = fresh(); f != kNone) return f;
@@ -1321,6 +1385,7 @@ private:
         if (--F.parts) return;
         F.filling = false;
         if (!F.failed) {
+            wrote(f);
             counts_.stream_unused += F.cut;
             return;
         }
@@ -1336,7 +1401,9 @@ private:
         if (!F.pins) F = {}, free_.push_back(f);
     }
 
+    static constexpr std::chrono::milliseconds kReadEvery{250};
     const size_t frame_, pitch_, reserve_;
+    HostSwing swing_;
     const Room room_;
     core::HostPages pages_;
     const size_t lead_;                            // the bytes of pages_ before frame 0, which starts a 2 MiB block
@@ -1379,6 +1446,7 @@ private:
     std::vector<Pool> pools_;
     std::vector<Layer> layers_;
     std::shared_ptr<const void> alive_ = std::make_shared<char>();
+    std::vector<char> written_;                    // by frame as slot_, whether its bytes have arrived since its pages were committed (wrote)
     std::vector<Frame> slot_;                      // by frame, grown as frames are first committed
     std::vector<Pinning> pin_;                     // by frame, the devices' registration of its bytes while they stay committed
     std::unique_ptr<std::atomic<Pinned>[]> state_;  // by frame, how that registration stands (pinned)
@@ -1403,7 +1471,7 @@ private:
     };
     std::vector<Flight> flights_;                  // from a pass's first wave until it has ended and every ring has filled its waves
     std::vector<Gone> taken_;                      // take's own list of a wave
-    size_t held_ = 0, budget_ = 0, going_ = 0;    // frames with memory, the budget in bytes, and of the held frames those the givers still give back
+    size_t held_ = 0, filled_ = 0, budget_ = 0, going_ = 0;    // frames with memory, of them those whose bytes have arrived, the budget in bytes, and of the held frames those the givers still give back
     std::vector<size_t> work_;                     // a ring of the frames thread_ is to register, queued_ of them from head_
     std::vector<size_t> gone_;                     // the frames a shrink let go that no giver has taken
     size_t head_ = 0, queued_ = 0, asking_ = 0, sweep_ = 0;  // sweep_: the next frame thread_ looks at with nothing queued

@@ -1087,6 +1087,48 @@ void host_identity() {
     model.reset(a);
 }
 
+// The experts' tier leaves a server's host budget once: the pool's slabs lower what the host can still give as they fill it, and what the tier may take stays as it was until they pass it.
+void tier_room_budget() {
+    const auto weights = tiny_qwen(2, 512, true);
+    const infer::ModelWeights w = infer::gguf_weights(weights);
+    auto cpu = std::make_shared<backend::CpuBackend>();
+    cpu->set_threads(1);
+    const size_t slab = infer::Model::host_slab_bytes(), total = 100 * slab, room = total - 2 * slab, any = std::numeric_limits<size_t>::max();
+    const infer::Model* held = nullptr;
+    infer::ModelOptions options;
+    size_t queued = 0;   // slabs a stage's thread has yet to make, which take no memory
+    options.host_memory = [&] { return std::optional<size_t>(total - (held ? held->host_allocated() - queued : 0)); };
+    infer::Placement place;
+    place.host_budget = 2 * slab;
+    infer::Model model(w, std::vector<backend::BackendPtr>{cpu}, place, options);
+    held = &model;
+    infer::Sequence a = model.make_sequence();
+    std::vector<uint32_t> ids(300);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = (uint32_t)(1 + i % 15);
+    infer::ExecContext ctx;
+    const infer::BatchEntry e{&a, ids.data(), ids.size(), false};
+    model.forward(ctx, &e, 1);
+    require(model.tier_room() == room, "an empty host budget changed the tier's room");
+    infer::HostHistory h[3];
+    for (size_t i = 0; i < 3; ++i) {
+        model.save_host(a, 256, h[i], any);
+        require(model.host_allocated() == (i + 1) * slab, "a copy did not take one slab");
+        require(model.tier_room() == room - (i < 2 ? 0 : slab), i < 2 ? "slabs within the host budget were left out of the tier's room a second time" : "a slab past the host budget did not lower the tier's room");
+    }
+    for (infer::HostHistory& c : h) model.release_host(c);
+    model.trim_host(0);
+    // A slab counts as taken once it is made, not while its copy waits for the stage's thread.
+    std::vector<infer::Model::StageItem> items;
+    queued = slab;
+    model.save_host(a, 256, h[0], any, true, [&](infer::Model::StageItem i) { items.push_back(std::move(i)); });
+    require(items.size() == 1 && model.host_allocated() == slab && model.tier_room() == room, "a slab still to be made was counted as taken from the host budget");
+    items[0].run();
+    queued = 0;
+    require(model.tier_room() == room, "a slab a stage's thread made was left out of the tier's room a second time");
+    model.release_host(h[0]);
+    model.reset(a);
+}
+
 // The host pool under memory pressure (Model::host_admits, host_yield), the host's free memory given by the test: the reserve is fixed as the model is made and does not shrink as memory falls.
 // A copy that would leave less is refused with nothing taken, growth nothing waits for keeps twice the reserve, and a host below the reserve gets idle slabs back while a copy still held keeps its bytes.
 void host_pool_pressure() {
@@ -1352,6 +1394,7 @@ int main() {
         host_round_trip();
         host_identity();
         host_slab_limit();
+        tier_room_budget();
         host_pool_pressure();
         replay_by_class();
         std::cout << "KV cache: pool, sequence, ownership, on-demand storage, growth steps and peak, growth hooks, "

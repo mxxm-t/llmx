@@ -7,9 +7,11 @@ The records, each change's block as it landed or was measured and each landing s
 
 | Feature                                  | Status   |
 |------------------------------------------|----------|
+| A pass reads the bytes a copy engine landed | Done: cached steps land experts with it; backend-rocm's `landed_reads` holds it, by hand on an MI50, since no hosted runner has the card. |
 | Kernel plan, F1 to F12 (`docs/src/backends-kernel_plan.md`) | Done; the plan's follow-up issues are open (Kernel plan: follow-ups, below) |
 | CLI/server load path (issue 1347) | Done: steps 1 to 3 landed with land-20261217b (blocks in [STATUS-2026-12](STATUS-2026-12.md)) |
 | CLI names no concrete backend (issue 1354) | Done: landed with land-20261217b (block in [STATUS-2026-12](STATUS-2026-12.md)) |
+| The experts' tier leaves a server's host budget once (issue 2197) | Done: the tier's room adds back what evicted prefixes and lookup rows have taken of `--host-cache-bytes`; `kv-cache` and `weight-rows` check it. No speed measured |
 | CPU busy-time ring read from another thread (issue 1834) | Done: landed with land-20261219d (block in [STATUS-2026-12](STATUS-2026-12.md)) |
 | [Edit an attachment in the workspace](../tools/chat_ui/README.md#conversations) | Done. The text viewer opens an unsaved editor copy. Chrome checked an ordinary chat, phone layout, explicit Save, exact line endings, draft and message preservation, and temporary-chat behavior. The change lands by fast-forward after workspace checks. |
 | [Chat reading layout and navigation](../tools/chat_ui/README.md#conversations) | Done on `0ce9374a2`. Chrome checked the transcript, tools, branches, keyboard navigation and 200% zoom. Prose and code shared a 288 to 621 px reading width across seven viewports from 320 to 1440 px. [Workspace checks](https://github.com/mxxm-t/llmx/actions/runs/44894464007). |
@@ -170,6 +172,16 @@ A wave recorded before a lend may reach the reader after it, so each step carrie
 - **Left:** `backend-rocm step` on this head, with and without the fix.
 - **Gotchas:** state a pool gains a layer that names a slot must be emptied in the same place.
 
+### Where a prompt's seconds go: card time (2026-12-22)
+
+- **Goal:** one table a phase, the same for prompt and reply, that names every second of an offloaded pass.
+- **Done:** `Model::time_cards` and `card_time_report` (`generate --verbose`), the ring reader's `pull_wait_ns`, `empty_wait_ns`, `after_ns` and `rest_pulled`, the disk link's average reads at once, the host's waits for lookup rows.
+  Nothing waits for it inside a pass; `device_ms` is read between phases alone.
+  `gpu-core` and `expert-tier` hold the counts.
+- **Left:** one 17k DeepSeek cell with it.
+- **Gotchas:** copies beside a round's products or behind a step's last wave fall in the rest, bounded by their experts' count; a reply step has at most two waves, so all its copies do.
+  Waves that move experts at a layer's close are in no count but the card's busy time, so in the rest.
+
 ### A prompt's rows take fewer expert slots (2026-12-22)
 
 - **Goal:** a card holds as many experts as before prompts held their rows. DeepSeek-V4.1-Flash-1214 at int8 on four MI50s holds 5260 slots with `--kv-tokens 20480` where main 56dedb985 holds 5960 (measured).
@@ -275,6 +287,12 @@ A wave recorded before a lend may reach the reader after it, so each step carrie
 - **Left:** `llmx-backend-rocm-test step` on the R9700, CTest and the suite on an MI50, `rocm-isa`, Qwen3-0.6B ids and one timing round against main, the hosted run.
 - **Gotchas:** the hang needs the Windows runtime, so no hosted runner shows it on a device; `llmx-backend-rocm-test expert-frames 9000` shows it there.
 
+### Host memory for plain copies only where a server keeps a host cache (2026-12-22)
+- **Goal:** no device pins memory a command never uses. Each ROCm or CUDA backend pinned 256 MiB for its two host rings when it was made, 1 GiB of a 20 GiB container over four MI50s (measured), and only a server's host cache moves anything through them.
+- **Done:** a ring's slots are pinned by `Backend::ready_plain`, which the load calls for a server whose host cache is on, or by the first copy that takes the ring.
+- **Tests:** gpu-core-host-ring counts the slots before and after `ready_plain` and at a first copy without it.
+- **Left:** a card's suite with the server component, and the cell of the block below.
+
 ### A frame the host's expert tier gives back frees its memory (2026-12-22)
 - **Goal:** the tier gets the memory of the frames it gives back. On ROCm on Linux most of it stayed taken, so the tier saw no more room and gave back further frames.
 - **Done:** `core::HostPages::decommit` takes the access before the memory, since the driver faults a registered frame's pages in again in between ([core-host_memory](src/core-host_memory.md)).
@@ -347,6 +365,15 @@ A wave recorded before a lend may reach the reader after it, so each step carrie
 - **Gotchas:** a positional `Frame` initialiser set `kept` where `back` was meant once the chain added `kept`, so `registered` sets `back` by name.
   `take`'s `pass` comes before `backs`, so a call that means `backs` passes `pass` 0.
 
+### The mHC step of a DeepSeek reply in one launch (2026-12-22)
+
+- **Goal:** a reply row's `hc_expand`, F32 mixes product and `hc_coeffs_collapse` between two sublayers as one `llmx_hc_step` launch with their bits, on 64-lane waves (`docs/src/backends-gpu.md`, The mHC step).
+- **Done:** the kernel, its plan row `hyper_step:0`, the held expansion and product in the GPU backend, `hc_step_bits` in `backend-rocm`, the spill check in `rocm-isa` and the docs.
+  The kernel alone, on one MI50 over 9 rotated rounds of 160 steps, takes 16.2 us against 38.0 us for the three with warm caches, and 28.3 against 51.0 us with other data read between steps, with equal bits.
+  In the model, DeepSeek-V4.1-Flash cut to 20 layers at int8 on one MI50, 4 rotated rounds on the offload tree: reply 35.09 against 33.13 tok/s (+5.9%), prompt of 744 tokens 493.6 against 493.5 tok/s, the same 96 greedy tokens.
+- **Left:** `backend-rocm` and `rocm-isa` on this head, two cards by layers and at tensor width 2, and review of the merge.
+- **Gotchas:** an earlier form that left the expansion out gained nothing in the model.
+
 ### A server's replies beside a prompt held in lent slots (2026-12-22, with the held prompts)
 - **Goal:** a server's widest pass takes no device memory its plan does not count.
 - **Done:** the plan asked whether the expert slots hold a prompt's rows alone, while a server's pass has a row a decoding request and its drafts beside them. Where those rows needed a slot more than the device lends, the pass made its arena over every row. `lends_rows` now asks for both, and `Model::ensure` refuses a pass past what the slots hold in place of growing the arena.
@@ -388,6 +415,24 @@ A wave recorded before a lend may reach the reader after it, so each step carrie
   `placement`'s `held_rows_leave_host_buffers` fails on the base (30102 rows held with and without the fact) and passes here, 34402 against 30102 on its fixture; `llmx-placement-test` passes its 1382 checks and `llmx-arch-deepseek4-test --gguf` its 8271 on the CPU build on Windows.
 - **Left:** the handoff buffers stay at the held rows, about 1.47 GB each at 17k rows, of pinned host memory (9 to 12 GB over four cards by the counts, not measured). H2 takes them back to the ubatch's: a held pass crosses a ubatch at a time through the fitted buffer under the Handoff's device-side order, after a check that one Handoff takes repeated cycles in one submission on ROCm and Vulkan. The ROCm build, the four-MI50 p16k cell (held rows, pulls, GB read, prefill, decode, ids against main), byte identity, the device suite and the Radeon VII check have not run.
 - **Gotchas:** the index rows are host memory on every backend (`Scratch::indices`), and stay charged to a device without the fact as before, which only overstates its held row by `index_width` words.
+
+### A held pass crosses a stage boundary 16 MiB at a time (2026-12-22)
+
+- **Goal:** the pinned handoff buffers of a split give their RAM to the host's expert tier. Layer: model, in the crossing's one owner (`ensure` in `passes.hpp`, `cache_slots` in `place.hpp`).
+- **Done:** where a held pass crosses a buffer at a time, a buffer holds 16 MiB of rows (`kCrossingBytes`, `crossing_rows`) and not a ubatch's, but always the replies' set. About 2.25 GiB less in `generate` for DeepSeek-V4.1-Flash on four cards (calculated). `held_crossing`, `held_two_slices` and `placement` hold it.
+- **Done:** a server's sender has one wide buffer of the fitted rows beside the small ones (`Placement::wide_rows`), so a prompt's pass of more rows than a small one holds leaves its card as its stage ends, as with a ubatch's buffers, and keeps no scratch set from the next prompt; `prompts_cross_wide` and `backend-rocm handoffs` (`Handoff::clear`) hold it. Where the two together take no less, the buffers stay a ubatch's.
+- **Left:** DeepSeek ids, prompt and reply against sizing alone; a 17k prompt with 16 MiB chunks against a ubatch's; 4 requests of 512 to 2048 prompt tokens beside running replies, first token and reply speed, against sizing alone.
+
+### The host's expert tier is sized as the load fills it (2026-12-22)
+
+- **Goal:** on a machine with little RAM every byte that can hold an expert holds one, for prompt and reply; first, no expert is read at the load only to be given back. Layer: model, in the tier's owner (`warm_tier` in `runtime.hpp`) and the row store (`weight_rows.hpp`).
+- **Done:** `warm_tier` makes each device's ring (`Backend::ready_frames`) before it reads the room, and only a server's passes, made after the load, are still left out of it (`Placement::passes_host`); a lookup table's row store grows its index with its rows, which took 2 x 256 MiB at the load in a 20 GiB container (calculated); the `host:` line names the passes, the staging and the lookup rows apart. `tier_sized_as_filled` and `store_growth_checks` hold them.
+  The lookup rows' stores are not left out of the room: their bound is a quarter of the host's free memory, and a prompt of 17k tokens fills about 0.1 GiB of it (calculated), so the tier would hold gigabytes less for a whole session.
+  A run long enough to fill them takes that quarter, or the rows of 1.5M tokens where that is less, from the tier's frames: each pass has the tier read the room again, at most once a second, also where no expert is pulled, and `tier_beside_growing_store` holds it.
+  The reserve, 4 GiB until now, is a twentieth of the host's free memory, at most 4 GiB, or what the row stores may take at once or the host's other uses take and return time after time, where one of these is more (`tier_reserve_for`, `Model::tier_room`, `HostSwing`; `swing_moves_no_expert` and `tier_beside_growing_store` hold it): a 20 GiB container leaves 1 GiB, where three 17k-token runs of DeepSeek-V4.1-Flash took at most 342 MiB in two seconds after the load (measured, 10 samples a second).
+  The largest step a store takes at once is its index doubling, 256 MiB for each of DeepSeek-V4.1-Flash's two tables at 5 GiB of stores (calculated), inside the reserve in a container of that size; on a smaller host that step is left free in the reserve's place.
+- **Left:** DeepSeek-V4.1-Flash on four MI50s in a 20 GiB container before and after: equal ids, frames given back, disk experts a token, prompt and reply; then the smaller reserve; the recorded `host:` lines in docs/SEVERAL-GPUS.md and docs/EXPERT-OFFLOAD.md keep the older wording until those runs are repeated.
+- **Gotchas:** about 4.3 GiB of a 744-token run and 8.2 of a 17k one beside the tier have no name yet; traces of both are queued.
 
 ### Replies run beside a held prompt of several slices (2026-12-22)
 

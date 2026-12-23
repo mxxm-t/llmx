@@ -215,7 +215,7 @@ The other setups, `--dtype int8` and a 16,384-token prompt are in the [benchmark
 | `--n-cpu-moe N` | `0` | Keep the experts of the first `N` layers on the CPU; take the smallest `N` that fits. |
 | `--expert-cache SIZE` | the card's free memory | Cap those experts' slots on the card at SIZE, such as `12gb`; `0` keeps them all on the CPU. |
 | `--expert-profile PATH` | the model's `.routes` file, if any | Fill the slots with the most picked experts from the start. |
-| `--expert-host SIZE` | what the host may still take, less 4 GiB | Cap the host memory that keeps the experts read from the file, the most pulled first. |
+| `--expert-host SIZE` | what the host may still take, less a twentieth of it (at most 4 GiB) | Cap the host memory that keeps the experts read from the file, the most pulled first. |
 | `--moe-stream-from N` | `0`, never | Copy those experts to the card for each prompt of at least `N` tokens, which pays only for long prompts; not with `--expert-cache`. |
 | `--threads N` | `0`, the CPUs llmx may use | Set the CPU workers that run the experts. |
 

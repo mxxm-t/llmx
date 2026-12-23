@@ -1114,6 +1114,9 @@ inline std::unique_ptr<LoadedModel> load_shaped(const std::string& path, std::ve
     options.argmax_rows = shape.argmax_passes ? std::max<size_t>(2, shape.logit_rows) : 0;
     // A recurrent state is held by each sequence decoding at once: the command's own one, or the sequences a pass carries.
     if (shape.decode_rows) options.state_slots = shape.decode_rows;
+    // A server's host cache moves histories in plain host memory; what the devices pin for it is taken before the host's room is read.
+    if (shape.slots && shape.host_budget != std::optional<size_t>(0))
+        for (const backend::BackendPtr& b : backends) b->ready_plain();
     options.checkpoint_slots = shape.checkpoints < 0 ? shape.decode_rows : (size_t)shape.checkpoints;
     request.fit_checkpoints = shape.checkpoints < 0;
     request.drafter = shape.drafter;

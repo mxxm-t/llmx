@@ -12,21 +12,26 @@ class LinkClock {
 public:
     void enter() {
         std::lock_guard<std::mutex> lock(m_);
-        if (!on_++) since_ = std::chrono::steady_clock::now();
+        count(1);
         peak_ = std::max(peak_, on_), ++uses_;
     }
     void leave() {
         std::lock_guard<std::mutex> lock(m_);
-        if (!--on_) busy_ += ns(std::chrono::steady_clock::now() - since_);
+        count(-1);
     }
     uint64_t busy_ns() const {
         std::lock_guard<std::mutex> lock(m_);
         return busy_ + (on_ ? ns(std::chrono::steady_clock::now() - since_) : 0);
     }
+    // The transfers' own times summed, so over busy_ns it is how many ran at once on average.
+    uint64_t sum_ns() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return sum_ + (on_ ? on_ * ns(std::chrono::steady_clock::now() - since_) : 0);
+    }
     // Counts from here; a transfer under way keeps its place and counts from now.
     void clear() {
         std::lock_guard<std::mutex> lock(m_);
-        busy_ = uses_ = 0, peak_ = on_, since_ = std::chrono::steady_clock::now();
+        busy_ = sum_ = uses_ = 0, peak_ = on_, since_ = std::chrono::steady_clock::now();
     }
     uint64_t uses() const {
         std::lock_guard<std::mutex> lock(m_);
@@ -55,9 +60,17 @@ public:
 
 private:
     static uint64_t ns(std::chrono::steady_clock::duration d) { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(); }
+    // One transfer more or fewer from now on; with m_ held.
+    void count(int by) {
+        const auto now = std::chrono::steady_clock::now();
+        const uint64_t t = on_ ? ns(now - since_) : 0;
+        busy_ += t, sum_ += on_ * t, since_ = now;
+        if (by > 0) ++on_;
+        else --on_;
+    }
     mutable std::mutex m_;
-    std::chrono::steady_clock::time_point since_{};
-    uint64_t busy_ = 0, uses_ = 0;
+    std::chrono::steady_clock::time_point since_{};   // the last enter, leave or clear
+    uint64_t busy_ = 0, sum_ = 0, uses_ = 0;
     size_t on_ = 0, peak_ = 0;
 };
 

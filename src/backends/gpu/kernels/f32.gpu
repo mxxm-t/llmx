@@ -7823,6 +7823,167 @@ extern "C" __global__ void llmx_hc_expand(float* dst, const float* f, const floa
     for (unsigned k = 0; k < hc; ++k) dst[r * width + k * dim + d] = out[k];
 }
 
+// One generated row's step between two sublayers at gpu_shape's kHcStep shape in one launch, with the bits of llmx_hc_expand, llmx_matmul_f32 and llmx_hc_coeffs_collapse (docs/src/backends-gpu.md, The mHC step).
+#if GPU_WAVE == 64
+namespace hc_step {
+constexpr unsigned kHc = gpu_shape::kHcStepStreams, kDim = gpu_shape::kHcStepDim, kWidth = kHc * kDim, kSteps = kWidth / kThreads, kMix = (kHc + 2u) * kHc, kOuts = kMix + 1u;
+constexpr int kWaves = kThreads / GPU_WAVE, kWaveOuts = (kOuts + kWaves - 1) / kWaves;
+constexpr unsigned kStream = kDim / kThreads;
+static_assert(kHc == 4 && kDim % kThreads == 0 && kStream + 1u + kOuts == gpu_shape::kHcStepBlocks, "the lane sums below take 4 cells a quad and 16 a row of lanes, and the host launches these blocks");
+static_assert(gpu_shape::kHcStepPart == kOuts * kThreads, "the host allocates every output's chains");
+template <int CTRL> __device__ __forceinline__ float dpp(float v) { return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), CTRL, 0xf, 0xf, false)); }
+// The sum of a lane's quad in lane order from 0, as hc_coeffs_row adds a comb row.
+__device__ __forceinline__ float row_sum(float v) { return ((0.0f + dpp<0x00>(v)) + dpp<0x55>(v) + dpp<0xaa>(v)) + dpp<0xff>(v); }
+// The sum of the 4 cells of a lane's column in row order from 0: rotations of the row of 16 lanes bring the other cells, and those of the lane id name their rows.
+__device__ __forceinline__ float col_sum(float v) {
+    const float r[4] = {v, dpp<0x124>(v), dpp<0x128>(v), dpp<0x12c>(v)};
+    const int t = (int)(threadIdx.x & 15u);
+    const int s[4] = {t >> 2, __float_as_int(dpp<0x124>(__int_as_float(t))) >> 2, __float_as_int(dpp<0x128>(__int_as_float(t))) >> 2, __float_as_int(dpp<0x12c>(__int_as_float(t))) >> 2};
+    float c[4];
+#pragma unroll
+    for (int q = 0; q < 4; ++q) c[q] = s[0] == q ? r[0] : s[1] == q ? r[1] : s[2] == q ? r[2] : r[3];
+    return ((0.0f + c[0]) + c[1] + c[2]) + c[3];
+}
+// hc_coeffs_row after its squares on one wave, comb cell t on lane t % 16, from the mixes m in shared memory and the stream's scale rs.
+__device__ __forceinline__ void coeffs(float* pre, float* post, float* comb, const float* m, float rs, const float* scale, const float* base, float eps, unsigned iters) {
+    const unsigned t = threadIdx.x, cell = t & 15u;
+    if (t < kHc) {
+        pre[t] = sigmoid_of(fmaf(m[t] * rs, scale[0], base[t])) + eps;
+        post[t] = 2.0f * sigmoid_of(fmaf(m[kHc + t] * rs, scale[1], base[kHc + t]));
+    }
+    float v = fmaf(m[2u * kHc + cell] * rs, scale[2], base[2u * kHc + cell]);
+    float acc = -INFINITY;
+    acc = fmaxf(acc, dpp<0x00>(v)), acc = fmaxf(acc, dpp<0x55>(v)), acc = fmaxf(acc, dpp<0xaa>(v)), acc = fmaxf(acc, dpp<0xff>(v));
+    v = expf(v - acc);
+    v = v / row_sum(v) + eps;
+    for (unsigned round = 0; round < iters; ++round) {
+        if (round) v /= row_sum(v) + eps;
+        v /= col_sum(v) + eps;
+    }
+    if (t < kHc * kHc) comb[t] = v;
+}
+struct Call {
+    const float *fn, *scale, *base, *f, *pre_in, *w;
+    float *x, *mixes, *pre, *post, *comb, *part, *dst;
+    unsigned* sync;   // word 0 counts the stream blocks done, 16 the norm's scale, 32 the outputs' tickets, 48 the blocks that left, and 64 holds the scale
+    void* tq;
+    float* td;
+    void* ts;
+    float hc_eps, eps;
+    unsigned iters;
+    int tlevel, major;
+};
+// The first kStream blocks expand and collapse a slice of channels each and, once the next block has formed the norm's scale, write the normed row and its twin.
+// The other blocks each form one mix, or the streams' squares, as exact_sum's 256 chains, and the one with the last ticket folds them all by block_sum's tree and forms the coefficients.
+__device__ __forceinline__ void run(const Call& a, const TwinMap& tm) {
+    const unsigned b = blockIdx.x, t = threadIdx.x;
+    const bool first = t < (unsigned)GPU_WAVE;
+    __shared__ float stage[kDim], lds[65];
+    if (b < kStream) {
+        const unsigned d = b * kThreads + t;
+        float old[kHc], v[kHc];
+        const float fv = a.f[d];
+#pragma unroll
+        for (unsigned j = 0; j < kHc; ++j) old[j] = a.x[j * kDim + d];
+#pragma unroll
+        for (unsigned k = 0; k < kHc; ++k) {
+            float s = a.comb[k] * old[0];
+#pragma unroll
+            for (unsigned j = 1; j < kHc; ++j) s = fmaf(a.comb[j * kHc + k], old[j], s);
+            v[k] = fmaf(a.post[k], fv, s);
+        }
+        const float wd = a.w[d];
+        float u = a.pre_in[0] * v[0];
+#pragma unroll
+        for (unsigned k = 1; k < kHc; ++k) u = fmaf(a.pre_in[k], v[k], u);
+#pragma unroll
+        for (unsigned k = 0; k < kHc; ++k) a.x[k * kDim + d] = v[k];
+        a.dst[d] = u;
+        stores_sync();
+        if (first) grid_arrive(a.sync);
+        if (first) grid_wait(a.sync + 16, 1u);
+        acquire_sync();
+        const float rs = *(const volatile float*)(a.sync + 64);
+        const float y = u * (rs * wd);
+        a.dst[d] = y;
+        twin_at(y, d, a.tq, a.td, a.ts, a.tlevel, tm, a.major);
+    } else if (b == kStream) {
+        if (first) grid_wait(a.sync, kStream);
+        acquire_sync();
+        float v[kDim / kThreads];
+#pragma unroll
+        for (unsigned i = 0; i < kDim / kThreads; ++i) v[i] = a.dst[i * kThreads + t];
+#pragma unroll
+        for (unsigned i = 0; i < kDim / kThreads; ++i) stage[i * kThreads + t] = v[i];
+        __syncthreads();
+        const float rs = 1.0f / sqrtf(cpu_squares<64u>(stage, kDim, lds) / (float)kDim + a.eps);
+        if (t == 0) *(float*)(a.sync + 64) = rs;
+        stores_sync();
+        if (first) grid_arrive(a.sync + 16);
+    } else {
+        const unsigned o = b - kStream - 1u;
+        float p[kSteps], q[kSteps];
+        if (o < kMix) {
+            const float* wr = a.fn + o * kWidth;
+#pragma unroll
+            for (unsigned m = 0; m < kSteps; ++m) p[m] = wr[t + kThreads * m];
+        }
+        if (first) grid_wait(a.sync, kStream);
+        acquire_sync();
+#pragma unroll
+        for (unsigned m = 0; m < kSteps; ++m) q[m] = a.x[t + kThreads * m];
+        float s = 0.0f;
+        if (o < kMix) {
+#pragma unroll
+            for (unsigned m = 0; m < kSteps; ++m) s = fmaf(p[m], q[m], s);
+        } else {
+#pragma unroll
+            for (unsigned m = 0; m < kSteps; ++m) s = fmaf(q[m], q[m], s);
+        }
+        a.part[o * kThreads + t] = s;
+        __shared__ unsigned last;
+        __shared__ float mx[kWaveOuts * kWaves];
+        stores_sync();
+        if (t == 0) last = atomicAdd(a.sync + 32, 1u) == kOuts - 1u;
+        __syncthreads();
+        if (last) {
+            acquire_sync();
+            const unsigned wave = t / GPU_WAVE, lane = t % GPU_WAVE;
+            float u[kWaveOuts][kWaves];
+#pragma unroll
+            for (int i = 0; i < kWaveOuts; ++i) {
+                const unsigned n = wave + kWaves * i;
+#pragma unroll
+                for (int k = 0; k < kWaves; ++k) u[i][k] = n < kOuts ? a.part[n * kThreads + lane + GPU_WAVE * k] : 0.0f;
+            }
+#pragma unroll
+            for (int i = 0; i < kWaveOuts; ++i) {
+                const unsigned n = wave + kWaves * i;
+#pragma unroll
+                for (int h = kWaves / 2; h > 0; h >>= 1)
+#pragma unroll
+                    for (int k = 0; k < h; ++k) u[i][k] = u[i][k] + u[i][k + h];
+                float z = u[i][0];
+                for (int h = GPU_WAVE / 2; h > 0; h >>= 1) z += shuffle_down(z, h);
+                if (lane == 0 && n < kOuts) mx[n] = z;
+            }
+            __syncthreads();
+            if (t < kMix) a.mixes[t] = mx[t];
+            if (first) coeffs(a.pre, a.post, a.comb, mx, 1.0f / sqrtf(mx[kMix] / (float)kWidth + a.eps), a.scale, a.base, a.hc_eps, a.iters);
+        }
+    }
+    // The last block to leave clears the words for the next launch.
+    stores_sync();
+    if (t == 0 && atomicAdd(a.sync + 48, 1u) == kStream + kOuts) a.sync[0] = a.sync[16] = a.sync[32] = a.sync[48] = 0u;
+}
+}  // namespace hc_step
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_step(float* x, const float* f, const float* fn, float* mixes, const float* scale, const float* base, float* pre, float* post, float* comb, unsigned iters,
+                                                                    float hc_eps, float* dst, const float* pre_in, const float* w, float eps, float* part, unsigned* sync, void* tq, float* td, void* ts, int tlevel,
+                                                                    LLMX_GRID_CONST TwinMap tm, int major) {
+    hc_step::run({fn, scale, base, f, pre_in, w, x, mixes, pre, post, comb, part, dst, sync, tq, td, ts, hc_eps, eps, iters, tlevel, major}, tm);
+}
+#endif
+
 // The storage formats of quant/model_formats.hpp, a thread a block, each step the CPU's: exact comparisons for the codes, correctly rounded quotients and one multiply of code and scale.
 __device__ inline int format_ceil_log2(float v) {
     const unsigned u = __float_as_uint(v);

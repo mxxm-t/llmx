@@ -137,6 +137,8 @@ REL_QUADS, REL_NARROW_LOADS = REL_TILES, ("global_load_dwordx2 ", "global_load_b
 PULL, QUAD_LOADS = "llmx_expert_pull", ("global_load_dwordx4 ", "global_load_b128 ")
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
+# The one-row mHC step, built for 64-lane waves.
+HC_STEP = "llmx_hc_step"
 # The gated decode merge reads its splits' values with this many loads in flight (docs/src/backends-gpu.md, merge_sums), on every target.
 MERGE = "llmx_attention_gated_merge256"
 MERGE_AHEAD = 4
@@ -1551,10 +1553,11 @@ def main():
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
         # Every target builds the shared gated row, a 32-lane wave holding two keys a lane.
         shared_spill = [(SHARED, lambda d, s, n: spill_finding(notes, SHARED), "no scratch and no spill")]
+        step_spill = [(HC_STEP, lambda d, s, n: spill_finding(notes, HC_STEP), "no scratch and no spill")] if t.startswith("gfx9") else []
         # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
         route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
         route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
-        for kernel, check, good in prefetching + route_size + early + merge + split_spill + shared_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        for kernel, check, good in prefetching + route_size + early + merge + split_spill + shared_spill + step_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:

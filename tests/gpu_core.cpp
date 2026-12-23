@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -836,7 +837,7 @@ bool all_zero(const void* p, size_t n) {
     return b && std::all_of(b, b + n, [](uint8_t c) { return c == 0; });
 }
 
-// The plain host cache: Memory::host buffers are process memory the backend moves through the pinned ring it made at construction, on a device that runs beside the host (deferred mode).
+// The plain host cache: Memory::host buffers are process memory the backend moves through a pinned ring, on a device that runs beside the host (deferred mode).
 template <typename Require>
 void host_ring_checks(Require& require) {
     fake.deferred = true;
@@ -861,8 +862,17 @@ void host_ring_checks(Require& require) {
         auto core_p = make_core();
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
-        const long pinned = fake.pinned_calls, foreign = fake.foreign;
         const size_t S = kHostSlotBytes, R = kRingSlots;
+        const auto ring_slots = [&] {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            return (size_t)std::count_if(fake.pinned.begin(), fake.pinned.end(), [&](const auto& block) { return block.second.first == S; });
+        };
+        require(ring_slots() == 0, "a backend that has moved no plain host memory pins no ring slot, not " + std::to_string(ring_slots()));
+        b.ready_plain();
+        require(ring_slots() == 2 * R, "ready_plain pins both rings' slots, not " + std::to_string(ring_slots()));
+        b.ready_plain();
+        require(ring_slots() == 2 * R, "a second ready_plain pins nothing");
+        const long pinned = fake.pinned_calls, foreign = fake.foreign;
 
         // A fresh plain buffer reads as zeros, through its pointer and through the backend.
         const size_t small = 3 * (size_t(1) << 20) + 5;
@@ -1047,12 +1057,25 @@ void host_ring_checks(Require& require) {
             b.submit_beside();
         }
         require(true, "a plain buffer dropped with its copies queued returns");
-        require(fake.pinned_calls == pinned, "after construction no pinned allocation, free, registration or unregistration happens across plain buffers made, copied and dropped: " + std::to_string(fake.pinned_calls - pinned) + " calls");
+        require(fake.pinned_calls == pinned, "after ready_plain no pinned allocation, free, registration or unregistration happens across plain buffers made, copied and dropped: " + std::to_string(fake.pinned_calls - pinned) + " calls");
         require(fake.foreign == foreign, "no device copy or copy kernel is handed plain memory: " + std::to_string(fake.foreign - foreign) + " handed");
         // The destructor returns with copies into a plain buffer still queued.
         b.begin_beside();
         b.copy(*h, 0, *d1, 0, 2 * S);
         b.submit_beside();
+
+        // A backend not asked to be ready pins a ring's slots at the first copy that takes the ring, and its bytes land.
+        {
+            const size_t before = ring_slots();
+            auto late_p = make_core();
+            Backend& late = *late_p;
+            BufferPtr on = late.alloc(small, Memory::device), plain = late.alloc(small, Memory::host);
+            late.write(*on, 0, a.data(), small);
+            require(ring_slots() == before, "a plain buffer's allocation pins no ring slot");
+            late.copy(*plain, 0, *on, 0, small);
+            late.wait(late.submit());
+            require(ring_slots() == before + R && std::memcmp(plain->host_ptr(), a.data(), small) == 0, "the first copy to plain memory pins its own ring's slots and lands");
+        }
     } catch (const std::exception& e) {
         require(false, std::string("the plain host buffer checks run without throwing: ") + e.what());
     }
@@ -1540,6 +1563,69 @@ void expert_ring_checks(Require& require) {
         takes_no_wave(1, "a wave whose experts cannot be read");
         ticket(1)->store(1);   // a wave of no pulls wrote its own ticket and the device has since filled the half with the wave two after it
         require(wave(1, 3, 1, good) && ticket(1)->load() == 1 && !ring.faulted(), "a half a later wave has tagged is left to that wave");
+        ring.reset();
+        // Steps in the order run records them, played by a device whose times between two waves the test takes itself: only those with no products between count as copying, behind a pull that copied, or as empty.
+        ExpertRing::Source timed = good;
+        timed.by_tag = true;
+        using Clock = std::chrono::steady_clock;
+        const auto step = [&](const ExpertRing::Plan& p, const std::vector<uint32_t>& pulls, const std::string& what) {
+            struct Op { char kind; size_t wave; };
+            std::vector<Op> ops;
+            std::vector<uint64_t> seqs;
+            counts.clear();
+            // The fake retires a submission when its event is asked, and a wave retires after its tag, so its event reads as not ready while the step runs.
+            fake.not_ready_left = LONG_MAX;
+            const auto began = Clock::now();
+            ExpertRing::run(p, [&](bool land) {
+                ops.push_back({'w', seqs.size()});
+                seqs.push_back(ring.next());
+                ring.request(b.submit(), seqs.back(), timed, seqs.size() == pulls.size(), land);
+                return uint64_t(seqs.size() - 1);
+            }, [&](uint64_t w) { ops.push_back({'p', size_t(w)}); }, [&](size_t, bool) {}, [&] { ops.push_back({'x', 0}); });
+            const auto rest = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+            uint64_t copying = 0, empty = 0, left = 0, ran = 0;
+            bool products = false;
+            Clock::time_point last{};
+            for (const Op& op : ops) {
+                const uint64_t seq = op.kind == 'x' ? 0 : seqs[op.wave];
+                if (op.kind == 'x') {
+                    products = true;
+                    rest(20);
+                } else if (op.kind == 'p') {
+                    if (!pulls[op.wave]) continue;
+                    while (ticket(seq)->load() < seq) std::this_thread::yield();
+                    ran += pulls[op.wave];
+                    rest(4);
+                } else {
+                    rest(4);
+                    uint32_t* const w = xchg + ring.half_at(seq);
+                    w[ExpertRing::kPulls] = pulls[op.wave];
+                    if (!pulls[op.wave]) ticket(seq)->store(seq);
+                    reinterpret_cast<std::atomic<uint32_t>*>(w + ExpertRing::kTag)->store(uint32_t(seq), std::memory_order_release);
+                    const auto now = Clock::now();
+                    const uint64_t took = op.wave ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count()) : 0;
+                    if (products) left += ran;
+                    else (ran ? copying : empty) += took;
+                    last = now, products = false, ran = 0;
+                }
+            }
+            left += ran;
+            ring.drain();
+            fake.not_ready_left = 0;
+            const uint64_t wall = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - began).count());
+            // The reader sees a tag a little after the device wrote it, by less than half the products' time.
+            const auto near_to = [](uint64_t counted, uint64_t took) { return took ? counted > took / 4 && counted < took + 10000000 : counted == 0; };
+            require(near_to(counts.pull_wait_ns, copying), what + ": the waits counted behind pulls are not the device's time from wave to wave with pulls alone between");
+            require(near_to(counts.empty_wait_ns, empty), what + ": the waits counted as empty are not the device's time from wave to wave with nothing between");
+            require(counts.rest_pulled == left, what + ": " + std::to_string(counts.rest_pulled) + " experts left over, not the " + std::to_string(left) + " whose copies ran beside products");
+            require(counts.after_ns > 0 && counts.wait_ns + counts.read_ns + counts.after_ns <= wall, what + ": the reader's waits, reads and time after them exceed the time that passed");
+        };
+        step({1, 5, false}, {1, 1, 0, 2, 1}, "a round of 5 waves");
+        step({1, 1, false}, {2}, "one wave");
+        step({2, 2, false}, {1, 1, 1, 1}, "2 rounds of 2 waves");
+        step({3, 1, false}, {1, 2, 1}, "3 rounds of 1 wave");
+        step({2, 3, false}, {1, 0, 0, 1, 0, 1}, "2 rounds of 3 waves, some empty");
+        step({1, 3, true}, {1, 1, 1}, "a round behind the held experts' products");
         FakeApi::check(FakeApi::stream_destroy(stream), "stream_destroy");
         file.reset();
         std::remove(path.c_str());
@@ -2819,7 +2905,7 @@ int main(int argc, char** argv) {
         FakeApi::crossing_words = false;
         const bool group_off = group_refused();
         const int events = fake.events;
-        bool same = true, crossed = false;
+        bool same = true, crossed = false, cleared = false, lost = false, kept = false;
         std::string error;
         try {
             std::unique_ptr<Handoff> h = sender->handoff({reader.get()});
@@ -2838,12 +2924,23 @@ int main(int argc, char** argv) {
                 same = got == sent;
                 crossed = crossed || std::any_of(fake.stream_waits.begin(), fake.stream_waits.end(), [](const std::pair<int*, int*>& w) { return w.first != w.second; });
             }
+            // A query that fails says nothing of the take, so the handoff is not clear and the reader keeps the failure.
+            cleared = h->clear();
+            fake.dead = fake.stream_waits.front().second;
+            lost = !h->clear();
+            fake.dead = nullptr;
+            try {
+                reader->submit();
+            } catch (const std::runtime_error&) {
+                kept = true;
+            }
         } catch (const std::exception& e) {
             error = e.what();
         }
         const bool no_words = fake.waited_word.load() == nullptr, freed = fake.events == events;
         FakeApi::crossing_words = true;
         require(error.empty() && same && crossed && no_words && freed, "a handoff where stream word waits do not cross devices serves its reader by events on both streams, says so, and frees them: " + error);
+        require(cleared && lost && kept, std::string("a handoff ordered by events is clear once its takes are done, and not where the query of one fails, which its reader's next call throws: ") + (cleared ? "clear " : "") + (lost ? "lost " : "") + (kept ? "kept" : ""));
         require(group_off && !group_refused(), "a tensor group is refused exactly where stream word waits do not cross devices");
     }
     // The pick of a member order names a time only where the group was timed.

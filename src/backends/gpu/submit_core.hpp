@@ -668,6 +668,7 @@ template <class Api>
 inline void GpuBackend<Api>::ring_copy(bool to_plain, const GpuBuffer<Api>& plain, size_t plain_off, uint8_t* device, size_t bytes) {
     HostRing<Api>& r = ring();
     r.check();
+    if (!r.made()) Api::check(Api::set_device(dev_.index), "set_device"), r.ready();
     const HostJob::Kind kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
     for (size_t done = 0; done < bytes;) {
         if (r.open && (r.job.kind != kind || r.used == kHostSlotBytes)) close_slot();

@@ -91,6 +91,19 @@ struct Footprint {
 // The handoff buffers each device the residual leaves keeps for `slots` passes in flight: on a pipelined split one per slot, two at least, so a prompt's chunk goes out through one while the one before waits in the other; otherwise one.
 inline size_t handoff_buffers(size_t slots, bool pipelined) { return pipelined ? std::max<size_t>(2, slots) : 1; }
 
+// The bytes a handoff buffer holds where a pass's rows cross a buffer at a time (Model::take_chunks): a few milliseconds of a host link, so what orders a chunk is small beside its copy.
+inline constexpr size_t kCrossingBytes = size_t(16) << 20;
+
+// The rows of a pass's own handoff buffer, and those of the one wide buffer a sender has beside them, 0 for none (Placement::crossing_rows, wide_rows).
+struct Crossing {
+    size_t rows = 0, wide = 0;
+};
+
+// The rows such a buffer holds at `row_bytes` a row: a ubatch at most, and the replies' set whole, whose passes never keep it.
+inline size_t crossing_rows(size_t bytes, size_t row_bytes, size_t ubatch, size_t replies) {
+    return std::min(ubatch, std::max({size_t(1), bytes / std::max<size_t>(1, row_bytes), replies}));
+}
+
 // What a device offers a split: the bytes it reports free, or nothing when it cannot tell; whether weights placed on it read the mapped file in place, as the CPU's do; and what adopting a matrix keeps resident there, its bytes when empty.
 // `host_side` is host memory the device's backend holds for itself, such as upload staging, which counts against the host.
 struct DeviceBudget {
@@ -208,6 +221,9 @@ struct LayerSplit {
     std::vector<int> draft_device;   // each drafter stage's device
     std::vector<LookupMemory> lookups;   // the layers' lookups a pass in flight keeps rows or ids for on the host (lookup_pass_bytes, held_host)
     size_t host = 0;   // what the host holds besides mapped weights: logits rows, position tables, the handoff between devices and the used backends' own host memory
+    size_t host_passes = 0;   // of it the passes' own, made with their context: logits rows, handoff buffers, index rows and the lookup rows of those in flight
+    size_t host_rows = 0;     // of it the lookup tables' hot-row stores and read windows, which take memory as rows are read
+    size_t handoff_row = 0;   // of it, every handoff buffer's bytes for one row of a pass
 
     // The most on-card expert layers one stage runs (or all layers when every routed layer runs on the host), which sets a pipeline's pace.
     int busiest() const {
@@ -223,7 +239,7 @@ struct LayerSplit {
     }
 
     bool operator==(const LayerSplit& o) const {
-        return rounds == o.rounds && stages == o.stages && embed_device == o.embed_device && output_device == o.output_device && draft_device == o.draft_device && lookups == o.lookups && host == o.host;
+        return rounds == o.rounds && stages == o.stages && embed_device == o.embed_device && output_device == o.output_device && draft_device == o.draft_device && lookups == o.lookups && host == o.host && handoff_row == o.handoff_row;
     }
 
     // A line a device, or a tensor group of `width` devices whose figures are then a member's; the weights figure is the fit's estimate of their device memory, each tensor as the device allocates it.
@@ -246,7 +262,8 @@ struct LayerSplit {
                               st.other / gib, free);
             s += line;
         }
-        std::snprintf(line, sizeof line, "host: logits, tables and staging %.2f GiB\n", host / gib);
+        std::snprintf(line, sizeof line, "host: passes %.2f GiB, tables and staging %.2f GiB, lookup rows up to %.2f GiB as they are read\n", host_passes / gib,
+                      (host - host_passes - host_rows) / gib, host_rows / gib);
         return s + line;
     }
 };
@@ -385,18 +402,20 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
 
     // What the host holds for a set of devices running layers, and the device that carries it: the set's first host device, or none.
     struct Host {
-        size_t need = 0, carrier = SIZE_MAX;
+        size_t need = 0, passes = 0, rows = 0, handoff_row = 0, carrier = SIZE_MAX;   // LayerSplit::host, host_passes, host_rows and handoff_row
     };
     // `R` is the stage rounds: every used device sends then, the last device's first round too, R sets of buffers each (Model::ensure).
     auto host_for = [&](const std::vector<size_t>& used, size_t R) {
         Host h;
         // A layer split is pipelined, and every stage but the last sends its residual on; a drafter with stages may send from the head too, to stages the program puts apart from it, so its buffers are counted beside them.
         const size_t senders = used.size() < 2 ? 0 : R > 1 ? used.size() * R : used.size() - (fp.drafter_stages.empty() ? 1 : 0);
-        h.need = logit_rows.value_or(rows) * fp.logits_per_row + fp.tables + fp.host_state + handoff_buffers(slots, true) * senders * rows * fp.handoff_per_row;
-        h.need = backend::size_add(h.need, backend::size_mul(used.size(), backend::size_mul(arena_rows, fp.host_scratch_per_row)));
+        h.handoff_row = handoff_buffers(slots, true) * senders * fp.handoff_per_row;
+        h.passes = logit_rows.value_or(rows) * fp.logits_per_row + rows * h.handoff_row;
+        h.passes = backend::size_add(h.passes, backend::size_mul(used.size(), backend::size_mul(arena_rows, fp.host_scratch_per_row)));
         // A pipelined prompt keeps a pass in flight a stage, a server its slots.
         const size_t in_flight = std::max(slots, used.size() * R);
-        for (size_t l = 0; l < L; ++l) h.need = backend::size_add(h.need, backend::size_add(lookup_host[l], backend::size_mul(in_flight, lookup_pass[l])));
+        for (size_t l = 0; l < L; ++l) h.rows = backend::size_add(h.rows, lookup_host[l]), h.passes = backend::size_add(h.passes, backend::size_mul(in_flight, lookup_pass[l]));
+        h.need = backend::size_add(backend::size_add(h.passes, h.rows), fp.tables + fp.host_state);
         for (size_t d : used) {
             h.need += devices[d].host_side;
             if (devices[d].host && h.carrier == SIZE_MAX) h.carrier = d;
@@ -664,7 +683,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                       h.need / 1073741824.0, *host_room / 1073741824.0);
         throw std::runtime_error(msg);
     }
-    out.host = h.need;
+    out.host = h.need, out.host_passes = h.passes, out.host_rows = h.rows, out.handoff_row = h.handoff_row;
     return out;
 }
 

@@ -118,12 +118,14 @@ public:
     struct Paths {
         uint64_t in_frame = 0, no_frame = 0, late = 0, unpinned = 0, no_place = 0, landed = 0;
     };
+    // Whether a wave whose slots are free once it retired (request) may have its frames copied into them by Backend::land.
+    static bool may_land(const Backend& b, const Source& s, bool free) { return free && s.place && b.lands(); }
     // One wave's landings (Backend::land): its registered frames copied into their slots beside the device's work, while the wave's other reads run (early) or behind the last (finish).
     // The engine runs the calls in order, so the ticket, the last call's word, comes behind every byte (docs/src/backends-expert_ring.md).
     class Landing {
     public:
         // `words` holds a word an early call, kWords from byte `at`; the wave's own ticket, `after`, has retired.
-        Landing(Backend& b, const Source& s, const uint32_t* pairs, Ticket after, uint64_t seq, bool free, Buffer& words, size_t at) : b_(b), s_(s), pairs_(pairs), after_(after), seq_(seq), at_(at), free_(free && s.place && b.lands()), words_(words) {}
+        Landing(Backend& b, const Source& s, const uint32_t* pairs, Ticket after, uint64_t seq, bool free, Buffer& words, size_t at) : b_(b), s_(s), pairs_(pairs), after_(after), seq_(seq), at_(at), free_(may_land(b, s, free)), words_(words) {}
         ~Landing() { wait(); }
         static constexpr size_t kWords = kMaxHalf * ExpertShape::kMost;
         // A wave with copies back, whose slots a landing must find read; set before the wave's first read.
@@ -641,6 +643,7 @@ public:
     // After the recording thread has submitted wave `seq` under ticket t: the reader waits for t, then fills the wave's pulls and writes its ticket.
     // With `land` no product recorded after the wave reads the slots it gives (run), so its frames may be copied into them as soon as it retired.
     void request(Ticket t, uint64_t seq, const Source& s, bool last = true, bool land = false) {
+        reads_landed_[seq & 1] = may_land(b_, s, land);
         {
             std::lock_guard<std::mutex> lock(m_);
             // Counted before the reader can take the wave, which needs this lock; a push that throws takes the count back.
@@ -656,6 +659,8 @@ public:
         }
         cv_.notify_one();
     }
+    // Whether wave `seq`, one of the last two requested, may have landed bytes for its pull to read; asked by the recording thread.
+    bool reads_landed(uint64_t seq) const { return reads_landed_[seq & 1]; }
     // Whether a wave failed, a pull found its ticket unfilled or a last round left a picked expert outside a slot, read from the host's copy of the header, or a write of raise() failed before every slot was empty.
     bool faulted() const { return emptying_ || load(exchange_ + kFault) || load(exchange_ + kUnplaced); }
     // Once the device has retired every requested wave: the reader idle, so it touches no layer's counts or host stacks after their model goes.
@@ -677,6 +682,7 @@ public:
         std::memset(const_cast<void*>(early_->host_ptr()), 0, early_->size());
         std::atomic_thread_fence(std::memory_order_seq_cst);
         seq_ = 0;
+        step_ = {};
     }
 
 private:
@@ -686,6 +692,29 @@ private:
         Source s;
         bool last;  // the step's last wave
         bool land;  // its slots are free once it retired
+    };
+    // What the device ran between two waves of a step, in run's order, so that the reader's wait for the second is counted as copying, as empty, or, with products between, as neither (docs/src/backends-expert_ring.md, Card time).
+    struct StepWaits {
+        size_t left[2] = {};     // by ring half, the experts of its last wave whose pull no wave has come behind yet
+        bool inside = false;     // the next wave follows another of its step
+        bool products = false;   // products were recorded behind the last wave (Request::land)
+        void wave(const Request& r, size_t n, uint64_t waited) {
+            size_t ran = 0;
+            if (inside) {
+                // A wave runs behind the pull of its half's last wave, and a round's first one, after which products follow, behind both last pulls of the round before.
+                ran = std::exchange(left[r.seq & 1], 0);
+                if (!r.land) ran += std::exchange(left[~r.seq & 1], 0);
+            }
+            size_t beside = products ? ran : 0;
+            left[r.seq & 1] = n;
+            if (r.last) beside += left[0] + left[1];
+            if (ExpertSlots::RingCounts* const c = r.s.counts) {
+                if (inside && !products) (ran ? c->pull_wait_ns : c->empty_wait_ns).fetch_add(waited, std::memory_order_relaxed);
+                c->rest_pulled.fetch_add(beside, std::memory_order_relaxed);
+            }
+            if (r.last) left[0] = left[1] = 0;
+            inside = !r.last, products = !r.land;
+        }
     };
     static uint64_t ns(std::chrono::steady_clock::duration d) { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(); }
     static uint32_t load(const uint32_t* w) { return reinterpret_cast<const std::atomic<uint32_t>*>(w)->load(std::memory_order_acquire); }
@@ -703,10 +732,11 @@ private:
                 queue_.pop_front();
                 busy_ = true;
             }
-            fill(r);
+            const std::chrono::steady_clock::time_point filled = fill(r);
             if (r.s.moves && r.s.tier) r.s.tier->move_filled(r.s.tier_layer);
             if (r.s.close && r.last && r.s.tier) r.s.tier->close(r.s.pass, r.s.tier_layer);
             if (r.s.pass && r.s.tier) r.s.tier->wave_filled(r.s.pass, r.s.tier_layer);
+            if (r.s.counts) r.s.counts->after_ns.fetch_add(ns(std::chrono::steady_clock::now() - filled), std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lock(m_);
                 busy_ = false;
@@ -721,7 +751,7 @@ private:
     }
     // A failed submission retires without its work (backend.hpp, Backend::wait), so a half with neither its wave's tag nor its ticket gets a failed ticket, or the pull that waits for it would never return.
     // A wave that took nothing writes its own ticket, and the device may then fill the half with the wave two after it, so pulls read before that ticket shows are dropped.
-    void fill(const Request& r) {
+    std::chrono::steady_clock::time_point fill(const Request& r) {
         const auto t0 = std::chrono::steady_clock::now();
         uint32_t* w = exchange_ + half_at(r.seq);
         if (r.s.by_tag) await_tag(w, r);
@@ -741,23 +771,26 @@ private:
         const bool tagged = load(w + kTag) == (uint32_t)r.seq;
         size_t n = tagged ? load(w + kPulls) : 0;
         if (self_ticketed(w, r.seq)) n = 0;
-        else if (!tagged) return fail();
+        else if (!tagged) return fail(), t1;
         const size_t base = (r.seq & 1) * half_;
         if (ExpertSlots::RingCounts* c = r.s.counts) {
             c->waves.fetch_add(1, std::memory_order_relaxed);
             c->wait_ns.fetch_add(ns(t1 - t0), std::memory_order_relaxed);
         }
-        if (!n) return;
+        step_.wave(r, n, ns(t1 - t0));
+        // From here the time returned is when the wave's reads ended, or its wait where it has none.
+        if (!n) return t1;
         // After a fault a slot may lack its expert's bytes, so no wave moves the tier's record or copies a slot back until the cache starts over (raise).
         bool failed = n > half_ || faulted(), landed = false;
         size_t host = 0;
         Paths paths;
         bool counted = false;
+        auto filled = t1;
         const auto count = [&] {
-            counted = true;
+            counted = true, filled = std::chrono::steady_clock::now();
             ExpertSlots::RingCounts* const c = r.s.counts;
             if (!c) return;
-            const uint64_t t = ns(std::chrono::steady_clock::now() - t1);
+            const uint64_t t = ns(filled - t1);
             c->read_ns.fetch_add(t, std::memory_order_relaxed);
             if (!failed) {
                 c->pulled.fetch_add(n, std::memory_order_relaxed);
@@ -803,6 +836,7 @@ private:
         if (failed) fail();
         else if (!streamed) ticket(r.seq);
         if (r.s.tier) r.s.tier->refresh();
+        return filled;
     }
 
     Backend& b_;
@@ -811,6 +845,7 @@ private:
     size_t entry_[3];
     uint32_t* exchange_;
     uint8_t* ring_[3];
+    StepWaits step_;             // the step the reader is in, touched as held_ is
     Held held_[2];  // by ring half, touched by the reader while busy and by drain while it is idle
     // A layer's state the ring served with its words, zeroed on a fault while it lives, and its tier's layer, whose record of the slots is emptied with it.
     // Its buffer at its offset serves one layer of one tier for life, so those alone find it; the tier is reached only while `alive` has not expired, as another holder may keep the buffer after the tier goes.
@@ -827,6 +862,7 @@ private:
     };
     std::vector<State> states_;
     uint64_t seq_ = 0;
+    bool reads_landed_[2] = {};  // by ring half (reads_landed)
     bool emptying_ = false;  // a fault's writes have not all ended, set with the reader idle: a pool may be half empty
     bool emptied_ = false;  // a fault has emptied the slots of the layers served, so without a tier none counts as full again
     core::JobThreads pool_;

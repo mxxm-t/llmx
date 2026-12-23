@@ -430,6 +430,7 @@ struct PlacementRequest {
     size_t decode_rows = 0;           // generated tokens a pass may carry beside a prompt's: a server's decoding requests
     size_t draft_rows = 0;            // draft rows a pass may carry beside a prompt's and the generated tokens': a server's verifies
     size_t slots = 0;                 // passes the caller keeps in flight (Model::reserve_passes), each with a handoff buffer on every stage but the last, two at least, which a split's fit counts
+    size_t crossing_bytes = kCrossingBytes;   // a handoff buffer where a held pass crosses a buffer at a time (crossing_rows); tests set less, for tiny models
     size_t logit_rows = 0;            // rows of logits the caller keeps (Model::reserve_passes), which a split's fit counts; 0 for one per row of a pass
     // Histories the caller holds at once and the tokens each reaches, when it knows them, as bench does its sequences and generate its prompt and reply; zero leaves the options' budget as it is.
     // Each history takes whole blocks, up to the model's context, so the budget grows to hold them all where it would not, and a fit that holds fewer is refused (history_need).
@@ -1090,6 +1091,7 @@ inline void fit_held_rows(const ModelWeights& weights, const PlannedModel& plann
         while (place.held_rows > ubatch && !lends_rows(plan, pool, place.held_rows, place.beside_rows, ubatch, place.step_rows, place.expert_tier, alone)) place.held_rows = place.held_rows / ubatch / 2 * ubatch;
     }
     if (place.held_rows > ubatch) return;
+    place.passes_host -= std::min(place.passes_host, place.held_host);
     place.held_rows = place.step_rows = place.join_rows = place.held_kept = place.held_host = 0;
     place.lends.assign(place.lends.size(), 0);
 }
@@ -1138,11 +1140,10 @@ inline bool cut_slots(const ModelWeights& weights, PlannedModel& planned, const 
 }
 
 // The host's tier of the experts read from the file (backends/expert_tier.hpp), seeded by each expert's share of its layer's profile picks.
-// It leaves the host budget and kTierReserve of what the host may still take, and holds at most --expert-host.
-inline constexpr size_t kTierReserve = size_t(4) << 30;
+// It leaves the host budget beside its own reserve (tier_reserve_for), and holds at most --expert-host.
 inline void plans_expert_tier(const PlacementRequest& request, Placement& place) {
     place.expert_tier = true;
-    place.tier_reserve = backend::size_add(request.host_budget.value_or(0), kTierReserve);
+    place.host_budget = request.host_budget.value_or(0);
     place.tier_limit = request.expert_host.value_or(SIZE_MAX);
     place.expert_share.assign(request.expert_picks.size(), {});
     for (size_t l = 0; l < request.expert_picks.size(); ++l) {
@@ -1918,8 +1919,27 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     const size_t rings = adds_host_for_experts(backends, request) ? expert_rings(weights, plan, request, backends.size()) : 0;
     const auto split_room = [&] { return host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt; };
     // The slots, their homes and the rows a pass holds, the held rows' host memory inside what the split leaves the host (held_host).
-    const auto cache_slots = [&](Placement& place, const LayerSplit& split, const std::vector<DeviceBudget>& devices) {
-        const std::optional<size_t> room = split_room();
+    // Where a held pass crosses a buffer at a time, the split's handoff buffers, counted at the fitted rows, go down to the rows a crossing takes (Placement::crossing_rows).
+    const auto cache_slots = [&](Placement& place, LayerSplit& split, const std::vector<DeviceBudget>& devices) {
+        std::vector<size_t> used;
+        for (size_t d = 0; d < split.stages.size(); ++d)
+            if (!split.stages[d].runs.empty()) used.push_back(d);
+        const bool chunks = passes_hold(plan, request) && crosses_in_chunks(request, split, devices, used);
+        const size_t fitted = fitted_rows(request), row = backend::size_mul(handoff_width(plan), sizeof(float));
+        const Crossing whole{(size_t)pass_ubatch(request.ubatch), 0};
+        // Bytes the buffers of `c` take less than the fitted ones.
+        const auto spare = [&](const Crossing& c) {
+            const size_t taken = backend::size_add(backend::size_mul(split.handoff_row, std::min(fitted, c.rows)), backend::size_mul(split.handoff_row / handoff_buffers(request.slots, true), c.wide)), all = backend::size_mul(split.handoff_row, fitted);
+            return all - std::min(all, taken);
+        };
+        // With several passes in flight a prompt's pass past a small buffer crosses in a wide one, so none waits for the next stage; where that saves nothing the buffers stay a ubatch's.
+        const auto crossing = [&](size_t replies) {
+            Crossing c{crossing_rows(request.crossing_bytes, row, whole.rows, std::max(reply_rows(request), replies)), 0};
+            if (request.slots > 1 && c.rows < whole.rows) c.wide = fitted;
+            return spare(c) > spare(whole) ? c : whole;
+        };
+        std::optional<size_t> room = split_room();
+        if (room && chunks) *room = backend::size_add(*room, spare(crossing(reply_rows(request) ? kJoinRows : 0)));
         ExpertPlaces at = place_experts(weights, plan, request, split, devices, kv_tokens(plan, options), experts_mapped, room ? std::optional<size_t>(*room > split.host ? *room - split.host : 0) : std::nullopt);
         place.expert_slots = std::move(at.slots), place.homes = std::move(at.homes), place.home_picks = at.share, place.home_cover = std::move(at.cover);
         place.held_rows = at.held, place.step_rows = at.step, place.join_rows = at.join, place.held_kept = at.kept, place.beside_rows = beside_rows(request);
@@ -1928,6 +1948,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         place.lends.insert(place.lends.end(), at.lends.begin(), at.lends.end());
         if (experts_mapped) plans_expert_tier(request, place);
         place.held_host = held_host(plan, request, split, devices, place.held_rows, (size_t)pass_ubatch(request.ubatch));
+        if (chunks && place.held_rows) {
+            const Crossing c = crossing(place.join_rows);
+            place.crossing_rows = c.rows, place.wide_rows = c.wide;
+            const size_t less = spare(c);
+            split.host -= less, split.host_passes -= less;
+        }
+        place.passes_host = request.slots ? backend::size_add(split.host_passes, place.held_host) : 0;
     };
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
@@ -2256,7 +2283,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         selected = split;
         placed.placement = placement_for(*split, request.width);
         placed.placement.event_crossings = one_sequence(request);
-        placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
         // Beside the CPU added at index 0 every device moves up one, and the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.
         if (experts_host) {
             Placement& place = placed.placement;
@@ -2272,6 +2298,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 cache_slots(place, *split, group_budgets(budgets, request.width, sum_width(plan)));
             }
         }
+        placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
     } else if (!experts_host) {
         placed.placement = Placement{};
     } else {
@@ -2291,7 +2318,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             Footprint fp = footprint(weights, held, options, request.width);
             reserve_slot(fp, weights, plan, request);
             fp.host_state = backend::size_add(fp.host_state, host_experts);
-            const LayerSplit split = selected ? *selected
+            LayerSplit split = selected ? *selected
                                               : split_layers(fp, one, fitted_rows(request), request.shares, split_room(), request.slots,
                                                              request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
                                                              request.rounds, one_sequence(request));

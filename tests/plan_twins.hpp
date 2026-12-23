@@ -169,6 +169,26 @@ inline Floats hyper(Backend& g, uint32_t type, size_t streams, size_t dim, size_
     if (gated) append(all, read(g, *injg, cols * streams));
     return all;
 }
+// One generated row's step between two hyper-connection sublayers: the streams' expansion, the F32 mixes product of the streams it leaves, and the coefficients with the collapsed row.
+inline Floats hyper_step(Backend& g, size_t streams, size_t dim, size_t rows) {
+    const size_t width = streams * dim, mix = (streams + 2) * streams;
+    Floats combs = row_classes::values(rows * streams * streams, 545, 0.2f);
+    for (float& v : combs) v = std::fabs(v) + 0.1f;
+    const BufferPtr w = held(g, row_classes::values(mix * width, 541, 0.01f)), f = held(g, row_classes::values(rows * dim, 542, 0.8f)), scale = held(g, Floats{0.4f, 0.7f, 0.9f}), base = held(g, row_classes::values(mix, 543, 0.2f)),
+                    norm = held(g, row_classes::values(dim, 544));
+    const BufferPtr x = held(g, row_classes::values(rows * width, 546, 1.5f)), comb = held(g, combs), post = held(g, row_classes::values(rows * streams, 547, 0.5f)), pre = held(g, Floats(rows * streams, 0.5f));
+    const BufferPtr mixes = g.alloc(rows * mix * 4), next = g.alloc(rows * streams * 4), out = g.alloc(rows * dim * 4);
+    const RowRun run[1] = {{rows, 1}};
+    g.sync();
+    g.hc_expand({x.get(), 0}, {f.get(), 0}, {x.get(), 0}, {post.get(), 0}, {comb.get(), 0}, rows, streams, dim, backend::CombOrder::source_dest);
+    g.matmul({quant::GGML_TYPE_F32, {w.get(), 0}}, {x.get(), 0}, {mixes.get(), 0}, width, mix, rows, {run, 1}, Dtype::f32);
+    g.hc_coeffs_collapse({pre.get(), 0}, {post.get(), 0}, {comb.get(), 0}, {mixes.get(), 0}, {x.get(), 0}, {scale.get(), 0}, {base.get(), 0}, 1e-6f, 20, {out.get(), 0}, {next.get(), 0}, {norm.get(), 0}, rows, streams, dim, 1e-6f);
+    Floats all = read(g, *out, rows * dim);
+    append(all, read(g, *x, rows * width)), append(all, read(g, *mixes, rows * mix));
+    for (const BufferPtr& b : {pre, post, next}) append(all, read(g, *b, rows * streams));
+    append(all, read(g, *comb, rows * streams * streams));
+    return all;
+}
 // The ids select_kv picks for `rows` rows of 4 heads of `dim` values after `count` groups of 4 keys in all, a budget of 512 positions, the rows split evenly over `views` views of their own keys.
 // More than one view takes the batched selection (run_batch), one the single view's.
 inline Floats select(Backend& g, size_t rows, size_t dim, size_t count, size_t views = 1) {
@@ -956,6 +976,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::attention_group: return attention_group(g, c, h.profile);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
         case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
+        case Op::hyper_step: return t != quant::GGML_TYPE_F32 || nout != (rows + 2) * rows ? Floats{} : hyper_step(g, rows, nin, c.cols);
         case Op::select_kv: return select(g, rows, 128, nin, c.cols);
         case Op::kv_scores: return select(g, rows, nin, 1028);
         case Op::sparse_rows:

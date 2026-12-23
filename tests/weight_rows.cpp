@@ -94,6 +94,39 @@ size_t rows_of(const std::vector<uint8_t>& got, const std::vector<uint8_t>& vers
     return n;
 }
 
+// A store takes memory as rows are read, its index included, and finds every row again after the index has grown.
+void store_growth_checks(const std::filesystem::path& dir) {
+    const size_t rows = 70000, row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 32);
+    const auto v1 = payload(rows, row_bytes);
+    const auto path = dir / "weight-rows-growth.bin";
+    save(path, v1);
+    auto reader = std::make_shared<const format::FileReader>(path.u8string());
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 32, rows, {{reader, 0, v1.size()}});
+    table.hold(infer::WeightRows::store_bytes_for(rows, row_bytes));
+    require(table.store_taken() * 4 < table.store_bytes(), "a store that holds no row has taken its memory");
+    std::vector<uint32_t> ids(rows);
+    for (size_t i = 0; i < rows; ++i) ids[i] = uint32_t(i * 7919 % rows);
+    size_t taken = table.store_taken(), widest = 0;
+    for (size_t at = 0; at < rows; at += 10000) {
+        const std::vector<uint32_t> part(ids.begin() + at, ids.begin() + at + 10000);
+        const size_t step = table.store_step();
+        require(rows_of(read_now(table, part), v1, part, row_bytes) == part.size(), "a growing store gave other rows than the file's");
+        require(table.store_taken() >= taken && table.store_taken() <= table.store_bytes(), "a store took more than its bytes, or gave some back");
+        // What it took beside its rows is its index, whose wider copy lies beside the old one while the entries go over.
+        const size_t index = table.store_taken() - taken - part.size() * (row_bytes + sizeof(uint32_t) + 1);
+        require(2 * index <= step, "a store's index grew by more than the step it gave");
+        widest = std::max(widest, index);
+        taken = table.store_taken();
+    }
+#if !defined(_WIN32)
+    auto v2 = v1;
+    for (auto& b : v2) b ^= 0xff;
+    save(path, v2);
+#endif
+    require(rows_of(read_now(table, ids), v1, ids, row_bytes) == rows, "a row was lost as its store's index grew");
+    require(widest && table.store_step() == 0, "the index did not grow, or a full store still has a step to take");
+}
+
 // A table's hot rows held in host memory. Off Windows, which refuses to rewrite a file its reader holds, the file is rewritten between reads, so a row read back with the old bytes came from the store.
 void store_checks(const std::filesystem::path& dir) {
     const size_t rows = 4096, row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160);
@@ -121,12 +154,18 @@ void store_checks(const std::filesystem::path& dir) {
     require(slots >= 100 && 2 * slots <= rows && table.store_bytes() == infer::WeightRows::store_bytes_for(slots, row_bytes) &&
                 table.host_bytes() == table.store_bytes(),
             "a held table does not count its store's bytes once");
+    require(table.store_taken() < table.store_bytes() - slots * row_bytes && table.store_taken() > 0, "an empty store counts more than its index as taken");
 
+    // One row takes its own bytes, not those of the slots whose pages are given with it.
+    const size_t index = table.store_taken();
+    read_now(table, {0u});
+    require(table.store_taken() > index && table.store_taken() < index + 2 * row_bytes, "a store counts pages given ahead of its rows as taken");
     // A batch as large as the store is held whole: read again after the file changed, every row comes from memory.
     std::vector<uint32_t> first, second;
     for (uint32_t r = 0; r < slots; ++r) first.push_back(r * 2);
     for (uint32_t r = 0; r < slots / 2; ++r) second.push_back(r * 2 + 1);
     require(rows_of(read_now(table, first), v1, first, row_bytes) == first.size(), "a first read did not give the file's rows");
+    require(table.store_taken() <= table.store_bytes() && table.store_taken() >= slots * row_bytes, "a full store does not count its rows as taken");
     require(rows_of(read_now(table, first), v1, first, row_bytes) == first.size(), "held rows are not the file's rows");
 #if !defined(_WIN32)
     save(path, v2);
@@ -488,6 +527,7 @@ int main(int argc, char** argv) {
         }
 
         store_checks(dir);
+        store_growth_checks(dir);
         prefetch_checks(dir);
         whole_checks(dir, false);
         parts_checks(dir, false);

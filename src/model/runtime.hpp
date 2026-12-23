@@ -89,6 +89,9 @@ inline ModelPlan plan_model(const ModelWeights& weights, bool drafter = false) {
 
 class Model;
 
+// The least the host's expert tier leaves free of a host that had `free` bytes as the model was made: the fit's share, at most 4 GiB, since what a run takes between two readings does not grow with the machine.
+inline size_t tier_reserve_for(size_t free) { return std::min(core::host_reserve(free), size_t(4) << 30); }
+
 // Where each tensor role runs, as an index into the model's backends, with empty meaning everything on device 0.
 // Per role rather than per layer, so a layer's mixer and its feed-forward block can sit on different devices, as expert offload places them (docs/EXECUTION.md).
 struct Placement {
@@ -115,8 +118,14 @@ struct Placement {
     std::vector<char> lends;
     // What the device that keeps the most for held passes beyond a ubatch's keeps from the load on, in bytes: their rows, the steps' rows and scratch, and their lookups' staging.
     size_t held_kept = 0;
-    // The most host memory the held rows' handoff buffers and index rows take beyond the ubatch's, where host-visible buffers are host memory (held_host); the host's tier leaves it until they are made.
+    // The rows a handoff buffer holds where a held pass crosses a buffer at a time (crosses_in_chunks); 0 keeps a ubatch.
+    size_t crossing_rows = 0;
+    // The rows of the one further handoff buffer each sending device has beside those, which a prompt's pass of more than crossing_rows leaves through at its stage's end where the buffer is free (Model::take_wide); 0 makes none.
+    size_t wide_rows = 0;
+    // The most host memory the held rows' handoff buffers and index rows take beyond the ubatch's, where host-visible buffers are host memory (held_host).
     size_t held_host = 0;
+    // What a server's passes take of the host once it reserves them, after the load: the split's part and held_host; 0 where the model reserves its own before (warm_tier).
+    size_t passes_host = 0;
     // By layer, the experts its slots hold from the load (expert_homes, model/place.hpp), most picked first by a routing profile, and the share of the profile's picks they hold, 0 without one.
     std::vector<std::vector<uint32_t>> homes;
     double home_picks = 0;
@@ -124,10 +133,10 @@ struct Placement {
     std::vector<double> home_cover;
     std::string homes_file;   // that profile's file
     // Where those layers' other experts are read from their file: the host's tier keeps what it reads (plans_expert_tier), starting from each expert's share of its layer's profile picks, by layer.
-    // It leaves tier_reserve bytes of what the host may still take and holds at most tier_limit bytes (--expert-host).
+    // It leaves host_budget, a server's for evicted prefixes and the lookup tables' hot rows (--host-cache-bytes), beside its own reserve (tier_reserve_for) and holds at most tier_limit bytes (--expert-host).
     bool expert_tier = false;
     std::vector<std::vector<double>> expert_share;
-    size_t tier_reserve = 0, tier_limit = SIZE_MAX;
+    size_t host_budget = 0, tier_limit = SIZE_MAX;
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
     // Whether a handoff that orders by events (Handoff::by_events) serves crossings: one sequence alone takes them, and a server or a batched bench crosses through the host (docs/MULTI-DEVICE.md, Placement and balance).
@@ -385,6 +394,7 @@ struct Pass {
     size_t logits_base = 0;                            // the context's logits row its head writes first
     size_t at = 0;                                     // the device its residual left the last stage from
     bool holds = false;                                // its rows outgrow a handoff buffer, so from its first stage to its last one's commit it may keep a device's scratch set (Model::stage_held)
+    std::atomic<bool>* wide = nullptr;                 // the flag of the wide handoff buffer its rows are crossing in (ExecContext::wide_held), until its next stage has taken them
     bool stays = false;                                // the residual is still in its scratch set there, which the pass holds until its next stage takes the rows a ubatch at a time (Model::take_chunks)
     backend::Ticket sent = 0;                          // the submission that copied it out, after the last stage the head's
     size_t sent_at = 0;                                // the device `sent` is on
@@ -516,6 +526,8 @@ struct ExecContext {
     std::vector<std::vector<backend::BufferPtr>> handoff;   // per device
     std::vector<std::vector<std::unique_ptr<backend::Handoff>>> links;   // per device, a Handoff for each of its handoff buffers where its backend serves a reader (Device::served)
     size_t handoff_rows = 0;
+    size_t wide_rows = 0;                      // Placement::wide_rows where each sender's last handoff buffer is that one, else 0
+    std::vector<std::unique_ptr<std::atomic<bool>>> wide_held;   // per device, whether a pass's rows are in that buffer
     std::function<void()> freed;               // called on a stage's thread once it has given a kept scratch set back in the middle of its stage (Model::take_chunks), so the stage that waits for the set starts then
     std::vector<Pass> passes;
     size_t slots = 0, pass_rows = 0;           // what reserve_passes froze it for: its pass slots and the rows a pass may take; zero slots while it grows
@@ -626,7 +638,10 @@ public:
         enum class Mode { device, host, cache, homes };
         // One device's routed layers: their experts, those of layers whole on it, and its expert slots with the memory they take.
         // A device's copy link over a kind of pass (ExpertSlots::RingCounts): its waves, the reader's time waiting for them and filling them, and of the filling the time on each link, the waves of both and what their copies waited for their reads.
-        struct Link { uint64_t waves = 0, idle_ns = 0, fill_ns = 0, copy_ns = 0, disk_ns = 0, mixed = 0, held_ns = 0; };
+        struct Link {
+            uint64_t waves = 0, idle_ns = 0, fill_ns = 0, copy_ns = 0, disk_ns = 0, mixed = 0, held_ns = 0;
+            uint64_t pull_ns = 0, empty_ns = 0, after_ns = 0, rest_pulled = 0;   // the reader's time behind pulls that copied, behind none and after its reads, and the experts copied in none of these (RingCounts)
+        };
         struct Device {
             size_t index = 0, experts = 0, resident = 0, slots = 0, slots_bytes = 0;
             Link prompt, decode;
@@ -641,7 +656,7 @@ public:
         std::vector<Device> devices;
         Work prompt, decode;
         uint64_t read_bytes = 0, read_ns = 0, cpu_ns = 0;   // the bytes copied to devices, the time reading those for slots, and the CPU's on host layers
-        uint64_t disk_ns = 0, disk_reads = 0, disk_peak = 0;   // the disk link of the host's tier (ExpertTier::Counts): the time any expert was read from a file, those reads and the most at once
+        uint64_t disk_ns = 0, disk_sum_ns = 0, disk_reads = 0, disk_peak = 0;   // the disk link of the host's tier (ExpertTier::Counts): the time any expert was read from a file, the reads' own times summed, those reads and the most at once
     };
 
     // Construct from a model's weights on one backend (the CPU by default) or over several with a placement of every role, each weight put on its host backend by `adopt`, planned here or given the plan plan_model made.
@@ -659,7 +674,8 @@ public:
         if (backends.empty()) throw std::runtime_error("inference: missing backend");
         settle_cache(plan_, options_);
         // The reserve the host pool leaves the host is fixed here, from what the host has before this model takes its buffers, as the fit's is, and does not shrink as memory falls.
-        host_reserve_ = core::host_reserve(host_available().value_or(0));
+        const size_t host = host_available().value_or(0);
+        host_reserve_ = core::host_reserve(host), tier_reserve_ = tier_reserve_for(host);
         for (const auto& b : backends)
             if (!b) throw std::runtime_error("inference: missing backend");
         if (!options_.device_dtypes.empty() && options_.device_dtypes.size() != backends.size())
@@ -1163,6 +1179,7 @@ public:
 
     ~Model() {
         expert_cache_report();
+        card_time_report();
         release_holds();
         retire();
     }
@@ -1175,7 +1192,8 @@ public:
         backend::BufferPtr slots;
         std::vector<shard::Run> runs;   // in the stack's order
     };
-    std::vector<HomeStack> home_stacks() const {
+    std::vector<HomeStack> home_stacks() {
+        warm_tier();
         std::vector<HomeStack> stacks;
         for (size_t l = 0; l < caches_.size(); ++l) {
             const ExpertCache& c = caches_[l];
@@ -1192,7 +1210,7 @@ public:
             }
         }
         // The experts the tier keeps from the load (make_tier): each stack's bytes into its part of their frames.
-        if (!tier_ || !tier_->counts().warmed) return stacks;
+        if (!tier_counts().warmed) return stacks;
         for (size_t l = 0; l < caches_.size(); ++l) {
             const ExpertCache& c = caches_[l];
             if (!c.slots.tier) continue;
@@ -1239,12 +1257,8 @@ public:
         }
         // Experts the host's memory can hold stay in its file cache, from which a miss is read again; more than that would only pass through it.
         reads_ = std::make_unique<format::ReadQueue>(format::ReadQueue::kDemand, format::ReadQueue::kPrompt, format::ReadQueue::kPiece, format::reads_around(bytes, core::host_memory_available()));
-        // The held rows' host buffers, made after the tier, are left of the host's room until they exist (ensure).
-        tier_ = std::make_unique<backend::ExpertTier>(frame, frames, place_.tier_reserve, [this] {
-            const std::optional<size_t> free = core::host_memory_available();
-            const size_t pending = held_host_pending_.load();
-            return free ? std::optional<size_t>(*free - std::min(*free, pending)) : free;
-        }, *reads_);
+        // A server's passes are left of the host's room until they exist (reserve_passes), so the tier never fills it only to give it back; to the lookup rows' stores, which fill a few MiB at a time, it gives frames back as they grow.
+        tier_ = std::make_unique<backend::ExpertTier>(frame, frames, tier_reserve_, [this] { return tier_room(); }, *reads_);
         for (size_t l = 0; l < caches_.size(); ++l) {
             ExpertCache& c = caches_[l];
             if (!tiered(c)) continue;
@@ -1257,13 +1271,25 @@ public:
             c.keep.push_back(picks);
             c.slots.picks = {picks.get(), 0};
             tier_->heard_from(c.slots.tier_layer, heard);
-            b.ready_frames(c.slots);
             const format::FileReader* file[backend::ExpertShape::kMost]{};
             uint64_t file_at[backend::ExpertShape::kMost]{};
             for (size_t i = 0; i < backend::ExpertShape::kMost; ++i) file[i] = c.slots.stack[i].file, file_at[i] = c.slots.stack[i].file_at;
             tier_->source(c.slots.tier_layer, file, file_at);
         }
-        tier_->warm_ranked(backend::size_mul(others, backend::ExpertTier::whole_pages(frame)) <= tier_->counts().budget);
+        tier_others_ = backend::size_mul(others, backend::ExpertTier::whole_pages(frame));
+    }
+
+    // The host's tier's counts, all 0 without one.
+    backend::ExpertTier::Counts tier_counts() const { return tier_ ? tier_->counts() : backend::ExpertTier::Counts{}; }
+    // Gives the load the tier's frames to fill (home_stacks): the room is read here, with the rings and the passes' own buffers made or still counted, so no expert is read that the tier would have to give back.
+    void warm_tier() {
+        if (!tier_ || tier_warm_) return;
+        tier_warm_ = true;
+        for (size_t l = 0; l < caches_.size(); ++l)
+            if (caches_[l].slots.tier) devices_[(size_t)stream_device_[l]]->b->ready_frames(caches_[l].slots);
+        passes_host_pending_ = place_.passes_host;
+        tier_->refresh(true);
+        tier_->warm_ranked(tier_others_ <= tier_->counts().budget);
     }
 
     // Puts each cached layer's homes in its first slots and names them in its state, and a whole layer's every expert in the slot of its number.
@@ -1310,11 +1336,12 @@ public:
                 constexpr auto relaxed = std::memory_order_relaxed;
                 k.waves += r.waves.load(relaxed), k.idle_ns += r.wait_ns.load(relaxed), k.fill_ns += r.read_ns.load(relaxed), k.copy_ns += r.copy_ns.load(relaxed);
                 k.disk_ns += r.disk_ns.load(relaxed), k.mixed += r.mixed.load(relaxed), k.held_ns += r.held_ns.load(relaxed);
+                k.pull_ns += r.pull_wait_ns.load(relaxed), k.empty_ns += r.empty_wait_ns.load(relaxed), k.after_ns += r.after_ns.load(relaxed), k.rest_pulled += r.rest_pulled.load(relaxed);
             }
         }
         if (tier_) {
             const core::LinkClock& disk = reads_->link();
-            e.disk_ns = disk.busy_ns(), e.disk_reads = disk.uses(), e.disk_peak = disk.peak();
+            e.disk_ns = disk.busy_ns(), e.disk_sum_ns = disk.sum_ns(), e.disk_reads = disk.uses(), e.disk_peak = disk.peak();
         }
         return e;
     }
@@ -1331,6 +1358,42 @@ public:
         for (auto* c : {&lookups_kept_, &lookups_restarted_, &lookups_late_}) c->store(0, relaxed);
         clock_.forget();
         if (reads_) reads_->link().clear();
+    }
+
+    // The phases a command times on its cards (time_cards): the prompt, the passes after it, or none, which only starts the clock.
+    enum class Phase : uint8_t { prompt, reply, none };
+    // Ends a phase on every device the model uses: its wall time and each device's busy time (Backend::device_ms) since the last call, which waits for work still queued, so it is called between phases alone.
+    void time_cards(Phase phase) {
+        const auto now = std::chrono::steady_clock::now();
+        card_ms_[0].resize(devices_.size(), 0.0), card_ms_[1].resize(devices_.size(), 0.0);
+        for (size_t d = 0; d < devices_.size(); ++d) {
+            const double ms = devices_[d]->used ? devices_[d]->b->device_ms() : -1.0;
+            if (phase != Phase::none) card_ms_[size_t(phase)][d] = ms < 0 ? -1.0 : card_ms_[size_t(phase)][d] + ms;
+        }
+        const uint64_t looked = lookup_wait_us_.exchange(0, std::memory_order_relaxed);
+        if (phase != Phase::none) phase_ms_[size_t(phase)] += std::chrono::duration<double, std::milli>(now - phase_from_).count(), phase_lookup_ms_[size_t(phase)] += double(looked) * 1e-3;
+        phase_from_ = std::chrono::steady_clock::now();
+    }
+    // The phases time_cards ended on stderr, a line a device and phase: the device's busy time, of it what the expert ring's reader saw it wait for or copy, and the time it had no work (docs/src/model-runtime.md, Card time).
+    void card_time_report() noexcept {
+        try {
+            const std::optional<Experts> e = experts();
+            for (size_t phase = 0; phase < 2; ++phase) {
+                if (phase_lookup_ms_[phase] > 0) core::note("card time: %s: the host waited %.1f ms for lookup rows", phase ? "reply" : "prompt", phase_lookup_ms_[phase]);
+                for (size_t d = 0; phase_ms_[phase] > 0 && d < card_ms_[phase].size(); ++d) {
+                    const double busy = card_ms_[phase][d], ms = 1e-6;
+                    if (busy < 0 || !devices_[d]->used) continue;
+                    Experts::Link k;
+                    if (e)
+                        for (const Experts::Device& x : e->devices)
+                            if (x.index == d) k = phase ? x.decode : x.prompt;
+                    const double fill = double(k.fill_ns) * ms, pull = double(k.pull_ns) * ms, empty = double(k.empty_ns) * ms, after = double(k.after_ns) * ms;
+                    core::note("card time: device %zu %s: %.1f ms, busy %.1f: filling %.1f, copying %.1f, empty waves %.1f, after fills %.1f, the rest %.1f with the copies of %llu experts; elsewhere %.1f", d, phase ? "reply" : "prompt", phase_ms_[phase],
+                               busy, fill, pull, empty, after, busy - fill - pull - empty - after, (unsigned long long)k.rest_pulled, phase_ms_[phase] - busy);
+                }
+            }
+        } catch (...) {
+        }
     }
 
     // The device expert caches' counts since the load or forget_counts on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots, which the device counts, and experts its waves pulled.
@@ -1389,15 +1452,17 @@ public:
             if (whole) core::note("expert cache: %zu layers whole in slots ran as layers on their device", whole);
             if (cut) core::note("expert cache: %llu layer steps had rows of replies and prompts in more than %zu stretches, so the last of them counted as a prompt's", (unsigned long long)cut, backend::ExpertRing::kStretches);
             if (tier_) {
-                const backend::ExpertTier::Counts t = tier_->counts();
+                const backend::ExpertTier::Counts t = tier_counts();
                 core::note("expert tier: %zu experts (%zu also on a card) in %.2f GiB of host memory, a budget of %.2f GiB, %llu filled at the load, %llu pulls served from it, %llu met their frame still filling, %llu kept as read, %llu read past it, %llu let go for another, %llu of %llu that left a card kept, %llu needed less than every frame's, %llu of no need, %llu whose frames waves held, %llu let go by the prompt rule, %llu with no registered frame, %llu copies back lost, %llu host waits for copies back, %llu that threw, %llu frames given back, %llu frames pinned for devices to read in place, %llu refused, %llu steps of a device of another kind refused, %llu steps whose registrar did not start, %.1f ms registering them and %.1f ms giving frames back, %.2f GiB of the frames in large pages",
                            t.used, t.seated, double(t.held * t.frame) / double(size_t(1) << 30), double(t.budget) / double(size_t(1) << 30), (unsigned long long)t.warmed, (unsigned long long)t.hits, (unsigned long long)t.met_filling, (unsigned long long)t.fills,
                            (unsigned long long)t.passed, (unsigned long long)t.evicted, (unsigned long long)t.kept, (unsigned long long)t.left, (unsigned long long)t.outranked, (unsigned long long)t.unneeded, (unsigned long long)t.busy, (unsigned long long)t.ruled, (unsigned long long)t.unregistered,
                            (unsigned long long)t.lost, (unsigned long long)t.back_syncs, (unsigned long long)t.stranded, (unsigned long long)t.dropped, (unsigned long long)t.pinned, (unsigned long long)t.refused, (unsigned long long)t.other_kind, (unsigned long long)t.unstarted, t.registering_ms, t.giving_back_ms, double(tier_->large_page_bytes().value_or(0)) / double(size_t(1) << 30));
+                core::note("expert tier's room: %.2f GiB left to the host, whose other uses take and return %.0f MiB of it; the lookup rows kept take %.2f GiB, at most %.2f", double(t.reserve) / double(size_t(1) << 30),
+                           double(t.swing) / 1048576.0, double(over_lookup_tables([](const WeightRows& r) { return r.store_taken(); })) / double(size_t(1) << 30), double(lookup_store_bytes()) / double(size_t(1) << 30));
                 if (const std::optional<Experts> e = experts()) {
                     const double tokens = double(std::max<uint64_t>(1, all.steps));
                     const format::ReadQueue::Counts read = reads_->counts();
-                    core::note("expert links: disk busy %.1f ms in %llu reads, at most %zu at once; %.1f MiB read around the file cache, %.1f MiB of it copied", double(e->disk_ns) * 1e-6, (unsigned long long)e->disk_reads, (size_t)e->disk_peak,
+                    core::note("expert links: disk busy %.1f ms in %llu reads, at most %zu at once, %.2f on average; %.1f MiB read around the file cache, %.1f MiB of it copied", double(e->disk_ns) * 1e-6, (unsigned long long)e->disk_reads, (size_t)e->disk_peak, e->disk_ns ? double(e->disk_sum_ns) / double(e->disk_ns) : 0.0,
                                double(read.direct) / 1048576.0, double(read.copied) / 1048576.0);
                     for (size_t c = 0; c < format::ReadQueue::kClasses; ++c)
                         if (read.started[c])
@@ -1494,6 +1559,11 @@ public:
     const rope::Policy& rope_policy() const { return arch_->rope_policy(); }
     // The host bytes the lookup tables hold of their hot rows (WeightRows::store_bytes), each table once.
     size_t lookup_store_bytes() const {
+        return over_lookup_tables([](const WeightRows& t) { return t.store_bytes(); });
+    }
+    // The sum of `of` over the lookup tables read from their files, each once.
+    template <class Bytes>
+    size_t over_lookup_tables(const Bytes& of) const {
         std::vector<const WeightRows*> seen;
         size_t bytes = 0;
         for (size_t l = 0; l < plan_.layers.size(); ++l) {
@@ -1501,7 +1571,7 @@ public:
             const WeightRows* source = home_[l][plan_.layers[l].lookup->role].row_source.get();
             if (!source || std::find(seen.begin(), seen.end(), source) != seen.end()) continue;
             seen.push_back(source);
-            bytes = backend::size_add(bytes, source->store_bytes());
+            bytes = backend::size_add(bytes, of(*source));
         }
         return bytes;
     }
@@ -1762,6 +1832,17 @@ public:
     std::vector<HostRange> host_ranges(const HostHistory& h, size_t first, size_t length) const;
     std::vector<HostRange> host_state_ranges(const HostHistory& h) const;
     size_t host_allocated() const;
+    // What the host can still give the experts' tier beside tier_reserve_, without what a server's passes have yet to take and what its host budget has left.
+    // Where the lookup rows' stores may take more than tier_reserve_ at once, that much stays free as well, so their index grows beside a full tier on a host of any size.
+    std::optional<size_t> tier_room() const {
+        // Read before the free memory, so what is taken between the two is not counted twice.
+        size_t kept = 0;
+        if (place_.host_budget) kept = place_.host_budget - std::min(place_.host_budget, backend::size_add(host_made_ * kHostSlab, over_lookup_tables([](const WeightRows& t) { return t.store_taken(); })));
+        const size_t step = over_lookup_tables([](const WeightRows& t) { return t.store_step(); });
+        kept = backend::size_add(std::max(kept, step - std::min(step, tier_reserve_)), passes_host_pending_.load());
+        const std::optional<size_t> free = host_available();
+        return free ? std::optional<size_t>(*free - std::min(*free, kept)) : free;
+    }
     bool caches_on_devices() const;
     Sequence restore_host(HostHistory& h, const Defer& defer = {});
     Sequence fork(const Sequence& src, size_t length, HostHistory& state, const Defer& defer = {});
@@ -2324,11 +2405,13 @@ private:
     void read_tail(const HostHistory& h, size_t slot);
     void settled_whole(const HostHistory& h);
     std::optional<size_t> host_available() const { return options_.host_memory ? options_.host_memory() : core::host_memory_available(); }
+    size_t tier_reserve_ = 0;                                   // what the host's expert tier leaves free, fixed then too
     size_t host_reserve_ = 0;                                   // host memory the pool's fresh slabs leave free, fixed as the model is made
     // Growth nothing waits for keeps twice the reserve, so slabs given back at the reserve are not taken again while the host stays that short.
     static constexpr size_t kHostOptional = 2;
     std::vector<std::vector<backend::BufferPtr>> host_slabs_;   // per device, the idle slabs, each vector's capacity reserved for every slab of its device so a release does not allocate
-    std::vector<size_t> host_allocated_;                        // per device, its slabs alive, idle or in a copy
+    size_t host_allocated_ = 0;                                 // the slabs alive on every device, idle, in a copy or still to be made by a stage's thread
+    std::atomic<size_t> host_made_{0};                          // of them, those made, which the ring's reader reads for the experts' tier (tier_room)
     SlotPool slots_;
     size_t token_width_ = 0, token_stage_ = SIZE_MAX;
     std::atomic<size_t> lookups_kept_{0}, lookups_restarted_{0}, lookups_late_{0};   // Model::lookup_reads
@@ -2375,10 +2458,16 @@ private:
     };
     std::vector<ExpertCache> caches_;
     std::unique_ptr<format::ReadQueue> reads_;    // the one queue of the reads of the model's files beside its passes, made with the tier and outliving it
-    std::atomic<size_t> held_host_pending_{0};    // Placement::held_host until a context holds the held rows (ensure), which the tier's readers see
+    std::atomic<size_t> passes_host_pending_{0};    // Placement::passes_host from the tier's fill until reserve_passes has made them, which the tier's readers see
+    size_t tier_others_ = 0;                        // the bytes of the tiered layers' experts without a home
+    bool tier_warm_ = false;                        // the load has the tier's frames (warm_tier)
     std::atomic<uint64_t> tier_passes_{0};        // the passes numbered so far (Pass::tier_pass)
     std::unique_ptr<backend::ExpertTier> tier_;   // the host's tier of experts read from their files, which the rings' readers fill (make_tier)
     std::atomic<uint64_t> lend_calls_{0}, lend_ns_{0};  // the lend_layer calls that moved slots, and their host time
+    std::vector<double> card_ms_[2];   // by phase, each device's busy time (time_cards), -1 for one that keeps none
+    double phase_ms_[2] = {}, phase_lookup_ms_[2] = {};   // by phase, its wall time and the host's waits for lookup rows in it
+    std::atomic<uint64_t> lookup_wait_us_{0};             // those waits since the last time_cards (finish_lookup)
+    std::chrono::steady_clock::time_point phase_from_{};
     std::atomic<uint64_t> lost_returns_{0};  // the times a device refused slots a failed pass had lent (take_back)
     // Held pass `pass` opens cached layer `l` before its first step, or leaves it after its last, on `b`, the queue its steps run on (docs/src/backends-expert_tier.md, Open layers).
     // With `keep`, the pass's own close, the last pass there leaves the layer's most needed experts in the slots it keeps; a failed pass's return moves none, since its pulls may not have landed.
@@ -2903,7 +2992,6 @@ private:
         }
         for (size_t l = 0; l < n_layer; ++l)
             for (size_t i = 0; i < 3 && !caches_[l].row.empty(); ++i) caches_[l].row[stack_role[l][i]].data = caches_[l].keep[i];
-        held_host_pending_ = place_.held_host;
         if (place_.expert_tier) make_tier();
         for (const auto& [device, n] : repacked)
             if (n.second) core::note("device %zu: %zu of %zu marked matrices repacked in place", device, n.second, n.first);
@@ -3039,9 +3127,17 @@ private:
     }
     void cross(ExecContext& ctx, const Pass& p, size_t from, size_t to, size_t base, size_t rows, int before) { cross(ctx, p.scratch, from, to, base, rows, before); }
     // The handoff buffer stage s's crossing out leaves device `from` through: one per pass handoff and round of the device, so a device's stages never share one.
-    size_t handoff_buffer(const Pass& p, size_t s, size_t from) const {
+    size_t handoff_buffer(const ExecContext& ctx, const Pass& p, size_t s, size_t from) const {
         const Stage& st = stages_[s];
+        if (p.wide) return ctx.handoff[from].size() - 1;
         return p.handoff * std::max<size_t>(1, devices_[from]->rounds) + (from == st.device ? st.round : 0);
+    }
+    // The rows handoff buffer `handoff` of device `from` holds, which are its regions' stride.
+    static size_t buffer_rows(const ExecContext& ctx, size_t from, size_t handoff) { return ctx.wide_rows && handoff + 1 == ctx.handoff[from].size() ? ctx.wide_rows : ctx.handoff_rows; }
+    bool take_wide(ExecContext& ctx, Pass& p, size_t from) const;
+    static void give_wide(Pass& p) noexcept {
+        if (p.wide) p.wide->store(false, std::memory_order_release);
+        p.wide = nullptr;
     }
     std::vector<size_t> readers(size_t from) const;
     bool served(size_t from, size_t to) const;

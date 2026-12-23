@@ -53,6 +53,7 @@ inline void Model::reserve_passes(ExecContext& ctx, size_t slots, size_t rows, s
     reserved.slots = slots;
     reserved.pass_rows = rows;
     ctx = std::move(reserved);
+    passes_host_pending_ = 0;
 }
 
 inline void Model::reserve_prompt(size_t rows) {
@@ -565,6 +566,8 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     for (size_t e = 0; e < n_entries; ++e) p.long_runs = p.long_runs || streams(p, e);
     if (p.long_runs && p.step_rows) throw std::logic_error("inference: a held pass past a feed-forward step's rows with an entry whose streamed layers run on the device");
     start_lookups(ctx, p, ctx.slots ? ctx.pass_rows : rows);
+    // A pass may pull no expert, and the host may have lost room since the last one that did.
+    if (tier_) tier_->refresh();
     // A held pass's hold goes by its number, and the host's tier follows every prompt pass by its own.
     p.tier_pass = p.part_rows || (tier_ && pass_kind(p) == kPromptRows) ? ++tier_passes_ : 0;
     // Last, once nothing can fail: the checks above left a free slot for each.
@@ -1013,7 +1016,9 @@ inline void Model::finish_lookup(ExecContext& ctx, const Pass& p, size_t group, 
     auto& prepared = owner.lookups[size_t(l)];
     const auto waited = std::chrono::steady_clock::now();
     const auto rows = home_[size_t(l)][lookup->role].row_source->finish(*p.lookups[size_t(l)].host);
-    p.lookup_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waited).count();
+    const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - waited;
+    p.lookup_ms += took.count();
+    lookup_wait_us_.fetch_add(uint64_t(took.count() * 1e3), std::memory_order_relaxed);
     for (size_t i = 0; i < rows.requested; ++i) prepared.ids[i] = uint32_t(rows.remap[i]);
     const size_t bytes = backend::size_mul(rows.unique, rows.row_bytes);
     for (size_t m = 0; m < width; ++m) {
@@ -1135,9 +1140,10 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             });
             if (p.image_rows) write_media(ctx, p, p.cur);
         } else if (p.at != p.cur) {
-            const auto [waited, wrote] = receive(ctx, p, p.at, handoff_buffer(p, s - 1, p.at), p.sent, p.cur, 0, p.rows, st.first);
+            const auto [waited, wrote] = receive(ctx, p, p.at, handoff_buffer(ctx, p, s - 1, p.at), p.sent, p.cur, 0, p.rows, st.first);
             p.receive_ms += waited;
             p.write_ms += wrote;
+            give_wide(p);
         }
         if (st.first < st.end) placed(mixer_part(ctx, p, st.device, st.first), [&](const Step& step, size_t) { arch_->pass_values(step); });
         p.open = true;
@@ -1215,9 +1221,9 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     count_picks(p, s);
     if (s + 1 < stages_.size()) {
         // A residual already where the next stage runs stays there.
-        // More rows than the handoff buffer holds stay here, and the next stage takes them a buffer at a time (take_chunks).
-        p.stays = cur != stages_[s + 1].device && p.rows > ctx.handoff_rows;
-        if (cur != stages_[s + 1].device && !p.stays) send(ctx, p, cur, handoff_buffer(p, s, cur), 0, p.rows, stages_[s + 1].first);
+        // More rows than the handoff buffer holds leave through the wide one where it is free, and else stay here for the next stage to take a buffer at a time (take_chunks).
+        p.stays = cur != stages_[s + 1].device && p.rows > ctx.handoff_rows && !take_wide(ctx, p, cur);
+        if (cur != stages_[s + 1].device && !p.stays) send(ctx, p, cur, handoff_buffer(ctx, p, s, cur), 0, p.rows, stages_[s + 1].first);
         p.at = cur;
     } else {
         const size_t o = (size_t)place_.output_device;
@@ -1358,7 +1364,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
             if (s == 0) {
                 if (p.image_rows) write_media(ctx, p, g + m);
             } else {
-                const auto [waited, wrote] = receive(ctx, p, p.at, handoff_buffer(p, s - 1, p.at), p.sent, g + m, 0, p.rows, st.first);
+                const auto [waited, wrote] = receive(ctx, p, p.at, handoff_buffer(ctx, p, s - 1, p.at), p.sent, g + m, 0, p.rows, st.first);
                 p.receive_ms += waited;
                 p.write_ms += wrote;
             }
@@ -1449,7 +1455,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     p.open = false;
     count_picks(p, s);
     if (s + 1 < stages_.size()) {
-        send(ctx, p, g, handoff_buffer(p, s, g), 0, p.rows, stages_[s + 1].first);
+        send(ctx, p, g, handoff_buffer(ctx, p, s, g), 0, p.rows, stages_[s + 1].first);
         p.at = g;
     } else if (p.want) {
         // Each member's vocabulary rows of every row that wants logits, each copied by its member into its slice of the rows in host memory the members import, behind no wait; the pass's logits wait for every member's submission.
@@ -1801,13 +1807,13 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
     if (draft_apart_ && plan_.draft_pairs.empty()) {
         const int all_layers = (int)plan_.layers.size();
         for (size_t m = 0; m < draft_members(); ++m) call(o, m, 0);
-        send(ctx, p, o, handoff_buffer(p, stages_.size() - 1, o), 0, p.rows, all_layers, &draft_rows_slots_);
+        send(ctx, p, o, handoff_buffer(ctx, p, stages_.size() - 1, o), 0, p.rows, all_layers, &draft_rows_slots_);
         p.draft_tickets.assign(devices_.size(), 0);
         submit(o, draft_members());
         const backend::Ticket sent = p.draft_tickets[o];
         for (size_t d : draft_devices_) {
             const Recording held(*this, d, d == o ? 0 : width_);
-            for (size_t m = 0; d != o && m < draft_members(); ++m) receive(ctx, p, o, handoff_buffer(p, stages_.size() - 1, o), sent, d + m, 0, p.rows, all_layers, &draft_rows_slots_);
+            for (size_t m = 0; d != o && m < draft_members(); ++m) receive(ctx, p, o, handoff_buffer(ctx, p, stages_.size() - 1, o), sent, d + m, 0, p.rows, all_layers, &draft_rows_slots_);
             bool recorded = d != o;
             for (size_t st = 0; st < draft_route_size(); ++st)
                 if (draft_stage_device(st) == d) {
@@ -1858,7 +1864,21 @@ inline void Model::finish(ExecContext& ctx, const Pass& p) {
 inline void Model::end_lends(Pass& p) noexcept {
     if (p.tier_pass && tier_) tier_->end_holds(p.tier_pass), tier_->disown(p.tier_pass);
     give_turn(&p);
+    give_wide(p);
     p.stays = false;
+}
+
+// Takes device `from`'s wide handoff buffer for pass `p` where it holds the pass's rows, no other pass's are in it and its readers' copies out of it are done, so the send waits for nothing and holds back no later work of the device.
+inline bool Model::take_wide(ExecContext& ctx, Pass& p, size_t from) const {
+    if (p.rows > ctx.wide_rows) return false;
+    std::atomic<bool>& held = *ctx.wide_held[from];
+    if (held.exchange(true, std::memory_order_acquire)) return false;
+    if (const auto& links = ctx.links[from]; links.empty() || !links.back()->clear()) {
+        held.store(false, std::memory_order_release);
+        return false;
+    }
+    p.wide = &held;
+    return true;
 }
 
 // The slots that ended passes left lent on device `d` go back to their layers behind the device's queued work: before any pass's own work there, and at a failed pass's undo.
@@ -2038,14 +2058,18 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
     // The host-visible buffers a crossing leaves each sending device through.
     size_t used = 0;
     for (const auto& d : devices_) used += d->used;
-    // Where a held pass crosses a ubatch at a time (take_chunks), the buffers hold a ubatch.
-    const size_t crossing = chunked() ? std::min(rows, (size_t)ubatch_) : rows;
+    // Where a held pass crosses a buffer at a time (take_chunks), the buffers hold the placement's crossing, or a ubatch where it names none, and always the replies' set.
+    const size_t crossing = chunked() ? std::min(rows, std::max(place_.crossing_rows ? place_.crossing_rows : (size_t)ubatch_, reply_rows)) : rows;
+    // A prompt's pass past those has one wide buffer a sender beside them where the placement counts it (Placement::wide_rows).
+    const size_t wide = chunked() && reply_rows && place_.wide_rows > crossing ? std::min(rows, place_.wide_rows) : 0;
     if (used > 1 && ctx.handoff_rows < crossing) {
         std::vector<std::vector<backend::BufferPtr>> handoff(devices_.size());
         const size_t bytes = mul(mul(crossing, handoff_width(plan_)), sizeof(float));
         for (size_t d = 0; d < devices_.size(); ++d)
             for (size_t i = 0; devices_[d]->sends && i < buffers * std::max<size_t>(1, devices_[d]->rounds); ++i)
                 handoff[d].push_back(devices_[d]->b->alloc(bytes, backend::Memory::host_visible));
+        for (size_t d = 0; wide > crossing && d < devices_.size(); ++d)
+            if (devices_[d]->sends) handoff[d].push_back(devices_[d]->b->alloc(mul(mul(wide, handoff_width(plan_)), sizeof(float)), backend::Memory::host_visible));
         // Each buffer of a sender that serves a reader on the devices gets its Handoff.
         std::vector<std::vector<std::unique_ptr<backend::Handoff>>> links(devices_.size());
         for (size_t d = 0; d < devices_.size(); ++d) {
@@ -2053,15 +2077,16 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
             if (std::find(dev.served.begin(), dev.served.end(), 1) == dev.served.end()) continue;
             std::vector<backend::Backend*> to;
             for (size_t r : dev.readers) to.push_back(devices_[r]->b.get());
-            for (size_t i = 0; i < buffers * std::max<size_t>(1, dev.rounds); ++i) links[d].push_back(dev.b->handoff(to));
+            for (size_t i = 0; i < handoff[d].size(); ++i) links[d].push_back(dev.b->handoff(to));
         }
         for (size_t d = 0; d < ctx.handoff.size(); ++d)
             if (devices_[d]->used) devices_[d]->b->wait(ctx.tickets[d]);
         ctx.handoff = std::move(handoff);
         ctx.links = std::move(links);
         ctx.handoff_rows = crossing;
+        ctx.wide_rows = wide > crossing ? wide : 0;
+        for (size_t d = 0; ctx.wide_rows && d < devices_.size(); ++d) ctx.wide_held.push_back(std::make_unique<std::atomic<bool>>(false));
     }
-    if (held_rows() && rows >= held_rows()) held_host_pending_ = 0;
     if (want && (!ctx.logits_buf || ctx.logit_rows < want)) {
         // The head writes here and the host reads it in place once the pass has retired: the one point per pass that must be host visible, and the one wait per pass.
         // On a tensor split it is host memory each member of the head's group imports, so each copies its slice of the rows there.
@@ -2123,20 +2148,21 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
 inline void Model::send(ExecContext& ctx, size_t set, size_t from, size_t handoff, size_t base, size_t rows, int before, const std::vector<ModelPlan::Carried>* slots, size_t at) {
     backend::Handoff* const link = ctx.links[from].empty() ? nullptr : ctx.links[from][handoff].get();
     if (at == SIZE_MAX) at = base;
-    if (at + rows > ctx.handoff_rows) throw std::logic_error("inference: a crossing of more rows than its handoff buffer holds");
+    const size_t stride = buffer_rows(ctx, from, handoff);
+    if (at + rows > stride) throw std::logic_error("inference: a crossing of more rows than its handoff buffer holds");
     if (link) link->begin();
     size_t region = 0;
     for (size_t i = 0; i < crossed(slots); ++i) {
         const ModelPlan::Carried c = crossed(slots, i);
         const size_t k = c.slot, W = plan_.slots[k];
         if (k && c.from > before) {
-            region += ctx.handoff_rows * W;
+            region += stride * W;
             continue;
         }
         row_runs(scratch(ctx, set, from), base, rows, [&](const backend::Slice* x, size_t row, size_t off, size_t n) {
             devices_[from]->b->copy(*ctx.handoff[from][handoff], (region + (at + off) * W) * sizeof(float), *x[k].buffer, (x[k].offset + row * W) * sizeof(float), n * W * sizeof(float));
         });
-        region += ctx.handoff_rows * W;
+        region += stride * W;
     }
     if (link) link->sent();
 }
@@ -2148,6 +2174,7 @@ inline std::pair<double, double> Model::receive(ExecContext& ctx, size_t set, si
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     if (at == SIZE_MAX) at = base;
+    const size_t stride = buffer_rows(ctx, from, handoff);
     const std::vector<size_t>& readers = devices_[from]->readers;
     const size_t r = (size_t)(std::find(readers.begin(), readers.end(), to) - readers.begin());
     backend::Handoff* const link = served(from, to) ? ctx.links[from][handoff].get() : nullptr;
@@ -2159,7 +2186,7 @@ inline std::pair<double, double> Model::receive(ExecContext& ctx, size_t set, si
         const ModelPlan::Carried c = crossed(slots, i);
         const size_t k = c.slot, W = plan_.slots[k];
         if (k && c.from > before) {
-            region += ctx.handoff_rows * W;
+            region += stride * W;
             continue;
         }
         row_runs(scratch(ctx, set, to), base, rows, [&](const backend::Slice* x, size_t row, size_t off, size_t n) {
@@ -2167,7 +2194,7 @@ inline std::pair<double, double> Model::receive(ExecContext& ctx, size_t set, si
             if (link) link->take(r, *x[k].buffer, dst, in, src, bytes);
             else devices_[to]->b->write(*x[k].buffer, dst, (const uint8_t*)in.host_ptr() + src, bytes);
         });
-        region += ctx.handoff_rows * W;
+        region += stride * W;
     }
     if (link) link->taken(r);
     return {std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(clock::now() - t1).count()};
@@ -2210,7 +2237,7 @@ inline void Model::close_room(ExecContext& ctx, const Pass& p, size_t d) {
 // A held pass's rows, left in the last stage's scratch set (Pass::stays), cross to stage s's device through the one handoff buffer a buffer of rows at a time, each chunk's send and take ordered on the devices by the buffer's Handoff.
 // This stage's thread records both halves, the sender's under its recording lock and then the reader's, one lock at a time, and gives the sender's scratch set back once the last chunk's send is recorded (docs/src/model-passes.md).
 inline void Model::take_chunks(ExecContext& ctx, Pass& p, size_t s) {
-    const size_t from = p.at, to = stages_[s].device, buffer = handoff_buffer(p, s - 1, from);
+    const size_t from = p.at, to = stages_[s].device, buffer = handoff_buffer(ctx, p, s - 1, from);
     for (size_t base = 0; base < p.rows; base += ctx.handoff_rows) {
         const size_t rows = std::min(ctx.handoff_rows, p.rows - base);
         {

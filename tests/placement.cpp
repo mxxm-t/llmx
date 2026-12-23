@@ -2770,13 +2770,13 @@ void expert_host_default() {
     infer::PlacementRequest request;
     infer::Placement place;
     infer::plans_expert_tier(request, place);
-    require(place.expert_tier && place.tier_limit == SIZE_MAX && place.tier_reserve == infer::kTierReserve, "a tier without --expert-host is limited, or leaves another reserve than its own");
+    require(place.expert_tier && place.tier_limit == SIZE_MAX && place.host_budget == 0, "a tier without --expert-host is limited, or leaves another reserve than its own");
     request.host_budget = size_t(3) << 30;
     infer::plans_expert_tier(request, place);
-    require(place.tier_limit == SIZE_MAX && place.tier_reserve == infer::kTierReserve + (size_t(3) << 30), "a tier does not leave --host-budget beside its reserve");
+    require(place.tier_limit == SIZE_MAX && place.host_budget == (size_t(3) << 30), "a tier does not leave --host-budget beside its reserve");
     request.expert_host = size_t(40) << 30;
     infer::plans_expert_tier(request, place);
-    require(place.tier_limit == size_t(40) << 30 && place.tier_reserve == infer::kTierReserve + (size_t(3) << 30), "--expert-host does not cap the tier");
+    require(place.tier_limit == size_t(40) << 30 && place.host_budget == (size_t(3) << 30), "--expert-host does not cap the tier");
 }
 
 // Under an expert cache a request naming no chunk takes the widest of 2048, 1024 and 512 rows its devices hold, a server's with an automatic budget too, and is placed wherever a named 512 is.
@@ -3667,6 +3667,7 @@ void server_rounds() {
         bool serves(size_t) const override { return true; }
         bool by_events() const override { return events; }
         void begin() override {}
+        bool clear() const override { return true; }
         void sent() override {}
         void take(size_t, backend::Buffer&, size_t, const backend::Buffer&, size_t, size_t) override {}
         void taken(size_t) override {}
@@ -5349,7 +5350,7 @@ void slots_cut_when_short() {
 }
 
 // A device that caches experts and runs a slotted step over the host's copies of every expert, recording each step's rows by the layer's slot stack.
-struct CachedDevice final : SizedDevice {
+struct CachedDevice : SizedDevice {
     std::mutex m_;
     std::map<std::pair<const void*, size_t>, std::vector<size_t>> steps;   // by a layer's first slot stack and its place in that pool, the rows of each slotted step
     bool every = false;                                 // a slotted step ran with a slot for every expert
@@ -5488,6 +5489,131 @@ void cached_experts_pipeline() {
                  std::to_string(placed.model->default_passes()) + " passes in flight, not " + std::to_string(c.passes)).c_str());
         ++checked;
     }
+}
+
+// The host's tier is sized as the load starts to fill it, with the rings made: what the host lost since the model was placed is left out, so no expert is read only to be given back.
+void tier_sized_as_filled() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    const infer::ModelWeights weights = infer::gguf_weights(moe);
+    const WeightsFile file(weights, "tier-sized");
+    size_t expert = 0;
+    for (const auto& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / 4;
+    struct RingDevice final : CachedDevice {
+        std::function<void()> made;
+        void ready_frames(const backend::ExpertSlots&) override {
+            if (made) made(), made = nullptr;
+        }
+    };
+    const size_t gib = size_t(1) << 30, page = core::page_size();
+    size_t room = 8 * gib;
+    infer::ModelOptions options;
+    options.host_memory = [&] { return std::optional<size_t>(room); };
+    infer::PlacementRequest req;
+    req.names = {"a"};
+    req.ubatch = 5;
+    req.cpu_moe = -1;
+    req.expert_cache = 4 * 2 * expert;
+    req.expert_picks.assign(4, {5, 4, 3, 2});
+    auto device = std::make_shared<RingDevice>();
+    device->set_threads(1);
+    infer::PlacedModel placed = infer::place_model(weights, {device}, req, options, [&](size_t i, backend::Backend& b, const infer::shard::Held*) { return file.adopt(weights, i, b); }, {}, true);
+    const size_t frame = (placed.model->tier_counts().frame + page - 1) / page * page, reserve = infer::tier_reserve_for(size_t(8) << 30);
+    require(frame && placed.model->tier_counts().warmed == 0, "the tier took frames before the load filled it");
+    room = reserve + 5 * frame;
+    device->made = [&] { room -= 3 * frame; };   // the ring's own host memory
+    placed.model->fill_homes(placed.model->home_stacks());
+    const auto c = placed.model->tier_counts();
+    require(c.warmed == 2 && c.dropped == 0, ("the load filled " + std::to_string(c.warmed) + " experts of a tier with room for 2").c_str());
+    ++checked;
+}
+
+// The host's tier beside a file table's store of hot rows takes every frame the host has free while the store is empty, and gives frames back as rows fill it, also in passes that pull no expert, so the two never take the reserve.
+// Rows within a server's `budget`, which the tier leaves whole, cost it no frame; on a `host` whose reserve is less than the store may take at once, the tier leaves that step free instead.
+void tier_beside_growing_store(size_t budget, size_t host = size_t(8) << 30) {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    infer::ModelWeights weights = infer::gguf_weights(moe);
+    struct ReadingArchitecture final : LookupArchitecture {
+        using LookupArchitecture::LookupArchitecture;
+        void lookup_ids(const infer::Step& s) const override { std::fill_n(s.indices, s.rows * 2, 0u); }
+    };
+    weights.arch = std::make_shared<ReadingArchitecture>(weights.arch);
+    size_t expert = 0;
+    std::vector<uint8_t> bytes;
+    std::vector<uint64_t> at;
+    for (const auto& t : weights.tensors) {
+        at.push_back(bytes.size());
+        bytes.insert(bytes.end(), t.data, t.data + t.bytes);
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / 4;
+    }
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / ("llmx-tier-store-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+    std::ofstream(path, std::ios::binary | std::ios::trunc).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    table_files.push_back(path);
+    const auto file = std::make_shared<const format::FileReader>(path.u8string());
+    // The store takes about three experts' bytes once it holds every row.
+    const size_t page = core::page_size(), columns = 64, table_rows = host < (size_t(8) << 30) ? size_t(1) << 14 : 3 * ((expert + page - 1) / page * page) / (columns * sizeof(float));
+    std::vector<float> table(columns * table_rows, 1.0f);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, table_rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const auto source = table_source(quant::GGML_TYPE_F32, columns, table_rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+    weights.tensors[tensor].row_source = source;
+    source->hold(2 * infer::WeightRows::store_bytes_for(table_rows, source->row_bytes()));
+
+    const size_t step = source->store_step(), reserve = std::max(infer::tier_reserve_for(host), step) + budget;
+    require((step > infer::tier_reserve_for(host)) == (host < (size_t(8) << 30)), "the row store's step is on the wrong side of the tier's reserve");
+    size_t total = host;
+    const infer::Model* model = nullptr;
+    const auto held = [&] {
+        const auto c = model->tier_counts();
+        return c.held * ((c.frame + page - 1) / page * page);
+    };
+    infer::ModelOptions options;
+    options.host_memory = [&] { return std::optional<size_t>(total - (model ? held() + source->store_taken() : 0)); };
+    infer::PlacementRequest req;
+    req.names = {"a"};
+    req.ubatch = 5;
+    req.cpu_moe = -1;
+    req.expert_cache = 4 * 2 * expert;
+    req.expert_picks.assign(4, {5, 4, 3, 2});
+    if (budget) req.host_budget = budget;
+    auto device = std::make_shared<CachedDevice>();
+    device->set_threads(1);
+    infer::PlacedModel placed = infer::place_model(weights, {device}, req, options, [&](size_t i, backend::Backend& b, const infer::shard::Held*) {
+        const auto& t = weights.tensors[i];
+        return i == tensor ? nullptr : b.adopt_file(t.data, t.bytes, file, at[i]);
+    }, {}, true);
+    model = placed.model.get();
+    const size_t frame = (model->tier_counts().frame + page - 1) / page * page, frames = 6;
+    const auto read = [&](size_t rows) {
+        std::vector<uint32_t> ids(rows);
+        std::iota(ids.begin(), ids.end(), 0u);
+        infer::WeightRows::Scratch scratch(*source, rows);
+        source->start(ids.data(), rows, scratch);
+        source->finish(scratch);
+    };
+    if (budget) read(table_rows / 2);
+    total = reserve + (budget ? 0 : source->store_taken()) + frames * frame;
+    placed.model->fill_homes(placed.model->home_stacks());
+    const auto full = model->tier_counts();
+    require(full.warmed == frames && full.dropped == 0, ("the load filled " + std::to_string(full.warmed) + " experts of a tier with room for 6 beside a row store of " + std::to_string(source->store_taken()) + " bytes").c_str());
+
+    if (step > infer::tier_reserve_for(host)) {
+        ++checked;
+        return;
+    }
+    const size_t before = source->store_taken();
+    read(table_rows);
+    require(source->store_taken() - before >= (budget ? 1 : 2) * frame, "the row store did not grow by whole frames");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // the tier reads the room once a second
+    placed.model->prefill({1, 2, 3});
+    if (budget) {
+        require(source->store_taken() <= budget && model->tier_counts().dropped == 0, ("rows within the server's host budget cost the tier " + std::to_string(model->tier_counts().dropped) + " experts").c_str());
+        ++checked;
+        return;
+    }
+    require(model->tier_counts().dropped >= 2 && model->tier_counts().held > 0 && *options.host_memory() >= reserve,
+            ("a tier beside a grown row store leaves " + std::to_string(*options.host_memory()) + " bytes free, under its reserve, after giving back " + std::to_string(model->tier_counts().dropped) + " frames").c_str());
+    ++checked;
 }
 
 // A prompt of four ubatches over slots that miss experts runs one slotted step a layer over all its rows, so each layer pulls each expert at most once, on one device and over a layer split, and its logits equal those of every expert resident.
@@ -5766,6 +5892,7 @@ void held_rows_leave_host_buffers() {
             bool serves(size_t) const override { return true; }
             bool by_events() const override { return false; }
             void begin() override {}
+            bool clear() const override { return true; }
             void sent() override {}
             void take(size_t, backend::Buffer&, size_t, const backend::Buffer&, size_t, size_t) override {}
             void taken(size_t) override {}
@@ -5819,6 +5946,36 @@ void held_rows_leave_host_buffers() {
             ("two stage rounds whose handoffs order every crossing hold " + std::to_string(rounds.held_rows) + " rows with " + std::to_string(rounds.held_host) + " bytes of host memory, against " +
              std::to_string(host_rounds.held_rows) + " rows with " + std::to_string(host_rounds.held_host) + " where the handoff buffers hold the held rows")
                 .c_str());
+    // A server's passes are charged the buffers as they are made: of the rows a crossing takes and one wide one a sender, where those are less than the ubatch's.
+    size_t width = 0, fitted = 0;
+    const auto served = [&](size_t slots, size_t crossing) {
+        std::vector<backend::BackendPtr> devices;
+        for (int i = 0; i < 2; ++i) {
+            auto d = std::make_shared<Card>();
+            d->pinned = d->linked = true;
+            d->set_threads(1);
+            devices.push_back(d);
+        }
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares = {1, 1};
+        req.ubatch = 2;
+        req.slots = slots;
+        req.cpu_moe = -1;
+        req.expert_cache = 4 * 2 * expert_bytes;
+        req.expert_picks.assign(4, {5, 4, 3, 2});
+        fitted = infer::fitted_rows(req);
+        if (crossing) req.crossing_bytes = crossing * width * sizeof(float);
+        const infer::PlannedModel planned = infer::plan_placement(infer::gguf_weights(moe), devices, req, options);
+        width = infer::handoff_width(planned.architecture);
+        return planned.placement;
+    };
+    const infer::Placement whole = served(8, 0), small = served(8, 1), pair = served(2, 1);
+    require(whole.held_rows > 2 && whole.crossing_rows == 2 && !whole.wide_rows && small.crossing_rows == 1 && small.wide_rows == fitted,
+            "a server's held pass crosses a ubatch at a time, or the one row its buffer holds, a prompt's pass past it in the wide one");
+    require(pair.crossing_rows == 2 && !pair.wide_rows, "two passes in flight keep their buffers of a ubatch where small ones and a wide one take no less");
+    require(whole.passes_host - small.passes_host == (8 - fitted) * width * sizeof(float),
+            ("eight buffers of one row less and a wide one take " + std::to_string(whole.passes_host - small.passes_host) + " bytes less, not " + std::to_string((8 - fitted) * width * sizeof(float))).c_str());
     ++checked;
 }
 
@@ -6226,6 +6383,8 @@ int main() {
         cached_slots_beside_lookup();
         whole_layers_first();
         cached_experts_pipeline();
+        tier_sized_as_filled();
+        tier_beside_growing_store(0), tier_beside_growing_store(size_t(1) << 20), tier_beside_growing_store(0, size_t(64) << 20);
         prompt_moe_step_per_layer();
         held_rows_take_priced_scratch();
         rows_lie_in_lent_slots();

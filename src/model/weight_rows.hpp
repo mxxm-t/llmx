@@ -306,6 +306,16 @@ public:
         std::lock_guard<std::mutex> lk(readers_->store_m);
         return readers_->store ? store_bytes_for(readers_->store->slots(), row_bytes_) : 0;
     }
+    // Of store_bytes, those the rows read so far have taken.
+    size_t store_taken() const {
+        std::lock_guard<std::mutex> lk(readers_->store_m);
+        return readers_->store ? readers_->store->taken() : 0;
+    }
+    // The most the store takes at once as it grows further, 0 once it is full.
+    size_t store_step() const {
+        std::lock_guard<std::mutex> lk(readers_->store_m);
+        return readers_->store ? readers_->store->step() : 0;
+    }
     // The table's own host bytes, which the fit counts once for the table: its store or the whole table, and its I/O windows, a granule for each reader of a direct source and none for a buffered one, whose reads land in the rows.
     size_t host_bytes() const {
         bool all;
@@ -565,7 +575,7 @@ private:
         throw std::out_of_range("weight rows: span is outside the table");
     }
 
-    // A table's hot rows: packed a slot each in an arena committed as slots fill, found through an open-addressing index of {row id, slot} at load 3/4 with linear probing and backward-shift deletion,
+    // A table's hot rows: packed a slot each in an arena committed as slots fill, found through an open-addressing index of {row id, slot}, at load 3/4 and as large as the arena needs, with linear probing and backward-shift deletion,
     // and given up by CLOCK, one reference byte a slot, which matched LRU's hit rate on the tables' row traces (docs/CACHE-PLAN.md, section 9).
     class Store {
     public:
@@ -574,7 +584,7 @@ private:
         Store(size_t slots, size_t row_bytes)
             : slots_(slots), row_bytes_(row_bytes), arena_(core::HostPages::reserved(backend::size_mul(slots, row_bytes))),
               ids_(core::HostPages::reserved(backend::size_mul(slots, sizeof(uint32_t)))), refs_(core::HostPages::reserved(slots)),
-              index_(index_size(slots), kEmpty), shift_(64 - log2(index_.size())) {}
+              index_(index_size(std::min(slots, kCommitSlots)), kEmpty), shift_(64 - log2(index_.size())) {}
 
         // Index entries for `slots`: a power of two past 4/3 of them, so a probe stays short.
         static size_t index_size(size_t slots) {
@@ -584,6 +594,14 @@ private:
             return n;
         }
         size_t slots() const { return slots_; }
+        // The host bytes it takes so far: its index and the rows written, since pages given ahead of them take no memory yet.
+        size_t taken() const { return used_ * (row_bytes_ + sizeof(uint32_t) + 1) + index_.size() * sizeof(uint64_t); }
+
+        // The most it takes at once from here: the next slots' pages, and where the index still has to grow the wider one, made beside the old.
+        size_t step() const {
+            const size_t next = std::min(slots_ - committed_, kCommitSlots) * (row_bytes_ + sizeof(uint32_t) + 1);
+            return next + (index_size(slots_) > index_.size() ? 2 * index_.size() * sizeof(uint64_t) : 0);
+        }
 
         // The slot holding `row`, or npos.
         size_t find(uint32_t row) const {
@@ -601,15 +619,18 @@ private:
         void put(uint32_t row, const uint8_t* bytes) {
             size_t slot;
             if (used_ < slots_) {
-                slot = used_++;
-                if (used_ > committed_) {
+                slot = used_;
+                if (slot >= committed_) {
                     // Pages are given a chunk of slots at a time, so the store takes memory as it fills.
-                    const size_t upto = std::min(slots_, std::max(used_, committed_ + kCommitSlots));
+                    // Neither count moves until all of it is there, so a failed growth is tried again by the next row.
+                    const size_t upto = std::min(slots_, committed_ + kCommitSlots);
                     arena_.commit(committed_ * row_bytes_, (upto - committed_) * row_bytes_);
                     ids_.commit(committed_ * sizeof(uint32_t), (upto - committed_) * sizeof(uint32_t));
                     refs_.commit(committed_, upto - committed_);
+                    if (const size_t n = index_size(upto); n > index_.size()) grow(n);
                     committed_ = upto;
                 }
+                ++used_;
             } else {
                 uint8_t* refs = refs_.data();
                 while (refs[hand_]) {
@@ -623,9 +644,7 @@ private:
             std::memcpy(arena_.data() + slot * row_bytes_, bytes, row_bytes_);
             reinterpret_cast<uint32_t*>(ids_.data())[slot] = row;
             refs_.data()[slot] = 1;
-            size_t i = home(row);
-            while (index_[i] != kEmpty) i = (i + 1) & (index_.size() - 1);
-            index_[i] = (uint64_t(slot) << 32) | row;
+            place((uint64_t(slot) << 32) | row);
         }
 
     private:
@@ -638,6 +657,20 @@ private:
         }
         size_t home(uint32_t row) const { return shift_ >= 64 ? 0 : size_t((uint64_t(row) * 0x9E3779B97F4A7C15ull) >> shift_); }
         uint32_t slot_row(size_t slot) const { return reinterpret_cast<const uint32_t*>(ids_.data())[slot]; }
+
+        // Makes the index one of `n` entries, the old one beside it meanwhile: a home is a hash's high bits, so the old entries go over in the order they lie in and both are walked once, front to back.
+        void grow(size_t n) {
+            std::vector<uint64_t> wider(n, kEmpty);
+            const std::vector<uint64_t> old = std::exchange(index_, std::move(wider));
+            shift_ = 64 - log2(n);
+            for (const uint64_t e : old)
+                if (e != kEmpty) place(e);
+        }
+        void place(uint64_t entry) {
+            size_t i = home(uint32_t(entry));
+            while (index_[i] != kEmpty) i = (i + 1) & (index_.size() - 1);
+            index_[i] = entry;
+        }
 
         // Takes `row` out of the index, moving each later entry of its run back into the gap where its home allows.
         void erase(uint32_t row) {

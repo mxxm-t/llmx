@@ -449,10 +449,13 @@ struct ExpertSlots {
             if (at[i].load(std::memory_order_relaxed) != nth) at[i].store(nth, std::memory_order_relaxed), last_pulled[i].store(0, std::memory_order_relaxed), last_kept[i].store(0, std::memory_order_relaxed);
             last_pulled[i].fetch_add(n, std::memory_order_relaxed), last_kept[i].fetch_add(from_tier, std::memory_order_relaxed);
         }
+        // Card time (docs/src/backends-expert_ring.md): of wait_ns, the waits behind a pull of the same step that copied experts and those behind none, and the reader's time from a wave's reads to its next wave.
+        std::atomic<uint64_t> pull_wait_ns{0}, empty_wait_ns{0}, after_ns{0};
+        std::atomic<uint64_t> rest_pulled{0};  // of those pulled, whose copies ran beside a step's products or behind its last wave, in no wait counted above
         void clear() {
             for (auto& a : at) a.store(0, std::memory_order_relaxed);
             for (auto* c : {&first_pulled, &first_kept, &waves, &pulled, &wait_ns, &read_ns, &bytes, &kept, &one_steps, &one_pulled, &one_kept, &one_read_ns, &copy_ns, &disk_ns, &mixed, &held_ns, &look_steps, &look_back, &reply_cut, &in_frame, &no_frame, &late, &unpinned,
-                       &no_place, &landed, &land_order, &land_back, &land_refused, &land_early})
+                       &no_place, &landed, &land_order, &land_back, &land_refused, &land_early, &pull_wait_ns, &empty_wait_ns, &after_ns, &rest_pulled})
                 c->store(0, std::memory_order_relaxed);
         }
     };
@@ -985,6 +988,8 @@ public:
     virtual bool by_events() const = 0;
     // On the sender, before it writes the buffer: its queue waits until every served reader's last taken() is done.
     virtual void begin() = 0;
+    // On the sender, once the host has ordered every reader's last taken() before it: whether they are all done, so a begin() now would wait for none.
+    virtual bool clear() const = 0;
     // On the sender, after its writes: the rows are there for the served readers.
     virtual void sent() = 0;
     // On a served reader: its queue waits for the last sent(), then copies `bytes` at `src_off` of the buffer `src` into dst.
@@ -1349,6 +1354,9 @@ public:
 
     // Zero-filled backend storage.
     virtual BufferPtr alloc(size_t bytes, Memory where = Memory::device) = 0;
+
+    // Makes the pinned memory through which this backend moves Memory::host buffers, which the first such copy makes otherwise, holding up the device; a caller that will keep such buffers asks at its load.
+    virtual void ready_plain() {}
 
     // Make src reachable by this backend's ops.
     // A backend that reads in place (reads_in_place) borrows src for the returned buffer's life and does not read it inside adopt; one that copies has consumed src when adopt returns, so the caller may release it then.
@@ -1760,7 +1768,8 @@ public:
         (void)memory, (void)bytes;
         return nullptr;
     }
-    // At load, for each tiered layer of this device's expert cache, before the tier's frames are filled: a backend that reads them in place becomes the tier's registrar and makes the stream it copies slots back on.
+    // At load, for each tiered layer of this device's expert cache, before the tier's frames are filled: makes the device's ring, whose host memory the tier then leaves.
+    // A backend that reads the frames in place also becomes the tier's registrar and makes the stream it copies slots back on.
     virtual void ready_frames(const ExpertSlots&) {}
     // Queues copies of slots[p] of a cached layer's pool into the frame dst[p], each stack at its offset in shapes[p], the shape of the held expert's own layer; false on a backend that cannot.
     // A reader's thread calls it while the step that gives the slots away waits for its wave.

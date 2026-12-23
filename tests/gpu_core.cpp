@@ -100,6 +100,16 @@ struct FakeState {
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
     std::mutex ranges_m;
     std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
+    // While `counts`, mem_info gives what device memory leaves of its GiB, a free counted only `late` readings after it; under ranges_m.
+    // A buffer under 2 MiB takes and gives back nothing, as one placed beside another in pages both share.
+    std::atomic<bool> counts{false};
+    size_t used = 0;
+    std::map<uintptr_t, size_t> sizes;
+    std::vector<std::pair<size_t, long>> uncounted;   // bytes, and the readings that still miss them
+    long late = 0;
+    std::atomic<bool> peers{false};   // whether the devices reach each other's memory
+    std::atomic<long> readings{0};
+    std::atomic<int> hold_reading{0};   // 1 holds the next reading at its start, which sets 2 and goes on at 0
     // The execs a launch is taken for. A destroy frees its exec and takes the address off after that, as HIP 7 does, so an exec built in between at the freed address goes off with it.
     std::mutex execs_m;
     std::set<void*> execs;
@@ -331,9 +341,17 @@ struct FakeApi {
         if (fake.refuse_malloc) return kRefused;
         // The large, shape-only stack in the pack selection check never runs a payload.
         if (address_only) bytes = 4;
+        if (fake.counts) {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            if (fake.used + bytes > size_t(1) << 30) return kOutOfMemory;
+        }
         *p = std::calloc(1, bytes ? bytes : 1);
         add_range(*p, bytes);
         fake.device_bytes += device_units(bytes ? bytes : 1);
+        if (fake.counts) {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            fake.used += fake.sizes[(uintptr_t)*p] = bytes >= size_t(2) << 20 ? bytes : 0;
+        }
         ++fake.memory;
         ++fake.mallocs;
         return kSuccess;
@@ -342,6 +360,10 @@ struct FakeApi {
     static unsigned* flush_word(const Device&) { return nullptr; }
     static Error free(void* p) {
         fake.device_bytes -= device_units(drop_range(p));
+        if (fake.counts) {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            if (const auto at = fake.sizes.find((uintptr_t)p); at != fake.sizes.end()) fake.uncounted.push_back({at->second, fake.late}), fake.sizes.erase(at);
+        }
         std::free(p);
         --fake.memory;
         return kSuccess;
@@ -409,6 +431,15 @@ struct FakeApi {
         const size_t sized = fake.device_total, live = fake.device_bytes;
         *free = !sized ? size_t(1) << 30 : sized > live ? sized - live : 0;
         *total = sized ? sized : size_t(2) << 30;
+        ++fake.readings;
+        if (int asked = 1; fake.hold_reading.compare_exchange_strong(asked, 2))
+            while (fake.hold_reading) std::this_thread::yield();
+        if (!fake.counts) return kSuccess;
+        std::lock_guard<std::mutex> lock(fake.ranges_m);
+        for (auto at = fake.uncounted.begin(); at != fake.uncounted.end();)
+            if (at->second-- <= 0) fake.used -= at->first, at = fake.uncounted.erase(at);
+            else ++at;
+        *free -= fake.used;
         return kSuccess;
     }
     // The fake's own calls find memory; where the fake starves, their caller finds none from there on.
@@ -785,7 +816,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error can_access_peer(int* can, int, int) {
-        *can = 0;
+        *can = fake.peers;
         return kSuccess;
     }
     static Error enable_peer_access(int) { return kSuccess; }
@@ -2210,6 +2241,26 @@ int main(int argc, char** argv) {
         FakeApi::KernelSet::set_module = nullptr;
         fake.wave = saved_wave, fake.units = saved_units;
     }
+    {
+        // Before any group maps its members' memory the driver's figure is taken as it stands, one that never gets the memory just dropped included, as under WDDM.
+        fake.counts = true;
+        {
+            auto gpu = make_core();
+            Backend& b = *gpu;
+            constexpr size_t kBytes = size_t(64) << 20;
+            b.sync();
+            const size_t none = b.memory_available().value_or(0);
+            BufferPtr held = b.alloc(kBytes, Memory::device);
+            fake.late = 1000000;
+            held.reset();
+            b.sync();
+            const long asks = fake.readings;
+            require(b.memory_available().value_or(0) == none - kBytes && fake.readings - asks < 10, "with no memory mapped by a peer a reading after a drop waits for nothing");
+        }
+        std::lock_guard<std::mutex> lock(fake.ranges_m);
+        fake.counts = false, fake.late = 0, fake.used = 0;
+        fake.sizes.clear(), fake.uncounted.clear();
+    }
     // The dot module alone supplies all readers of the packed pair. The fake launch records the pointer without reading the matrix.
     {
         const unsigned saved_wave = fake.wave;
@@ -3593,6 +3644,116 @@ int main(int argc, char** argv) {
         require(grown == made + 1, "pass values past the first block grow it");
         require(second == third && fake.mallocs == grown, "the next passes take the grown block from its start, at the same places, and grow nothing more");
         require(kept == before && fake.memory == before, "the block a growth replaced is freed once its submission's work is done, so the grown one is the only one left");
+    }
+    {
+        // A driver that counts freed memory some readings late, as once peers map it: a reading after sync has it all, one after a new allocation what is left, and memory another process took ends the wait.
+        fake.peers = true;
+        require(group_access<FakeApi>({0, 1}, nullptr).empty(), "the fake device's peers map its memory");
+        fake.peers = false;
+        fake.counts = true;
+        {
+            auto gpu = make_core();
+            Backend& b = *gpu;
+            constexpr size_t kBytes = size_t(64) << 20;
+            b.sync();
+            const size_t none = b.memory_available().value_or(0);
+            BufferPtr held = b.alloc(kBytes, Memory::device);
+            b.sync();
+            const size_t one = b.memory_available().value_or(0);
+            fake.late = 20;
+            held.reset();
+            b.sync();
+            const size_t back = b.memory_available().value_or(0);
+            require(one + kBytes == none && back == none, "a reading after sync has the memory just dropped, though the driver counts it 20 readings late");
+            // A weight, whose bytes the pass-memory peak leaves out, as it does a repack's side copies.
+            const std::vector<uint8_t> file(kBytes);
+            held = b.adopt(file.data(), kBytes);
+            held.reset();
+            b.sync();
+            require(b.memory_available().value_or(0) == none, "a weight just dropped is in the reading after sync");
+            held = b.alloc(kBytes, Memory::device);
+            held.reset();
+            b.sync();
+            held = b.adopt(file.data(), kBytes / 2);
+            const long asks = fake.readings;
+            require(b.memory_available().value_or(0) == none - kBytes / 2 && fake.readings - asks < 100, "a weight made after a drop is not waited for");
+            held.reset();
+            b.sync();
+            (void)b.memory_available();
+            for (const size_t bytes : {size_t(1) << 20, (size_t(1) << 20) + 4, (size_t(2) << 20) - 4}) {
+                held = b.alloc(bytes, Memory::device);
+                held.reset();
+                b.sync();
+                const long shared = fake.readings;
+                require(b.memory_available().value_or(0) == none && fake.readings - shared < 10, "a reading after a drop of " + std::to_string(bytes) + " bytes, which shares its pages with another buffer, waits for nothing");
+            }
+            held = b.alloc(kBytes, Memory::device);
+            held.reset();
+            b.sync();
+            BufferPtr next = b.alloc(kBytes / 2, Memory::device);
+            const long read = fake.readings;
+            require(b.memory_available().value_or(0) == none - kBytes / 2 && fake.readings - read < 100, "a reading after a drop and a new allocation has what both leave, without a wait to its end");
+            next.reset();
+            b.sync();
+            (void)b.memory_available();
+            // An allocation as large as the drop, made between the graves thread's two looks, at what was allocated and at the driver's figure, is taken off once.
+            held = b.alloc(kBytes, Memory::device);
+            fake.hold_reading = 1;
+            held.reset();
+            b.sync();
+            for (int i = 0; i < 5000 && fake.hold_reading != 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const bool between = fake.hold_reading == 2;
+            next = b.alloc(kBytes, Memory::device);
+            fake.hold_reading = 0;
+            require(between && b.memory_available().value_or(0) == none - kBytes, "a reading has the memory just dropped where an allocation was made while the drop's own reading ran");
+            next.reset();
+            b.sync();
+            (void)b.memory_available();
+            next = b.alloc(kBytes / 2, Memory::device);
+            const long live = fake.memory;
+            next.reset();
+            b.sync();
+            // Another process takes memory only once the drop is freed, so the figure waited for is the one before it did.
+            for (int i = 0; i < 5000 && fake.memory == live; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            {
+                std::lock_guard<std::mutex> lock(fake.ranges_m);
+                fake.used += kBytes;
+            }
+            std::vector<std::string> said;
+            core::verbose_notes(true);
+            core::LiveLine shown = core::hold_live_line([&](const std::string& line) { said.push_back(line); });
+            const auto t0 = std::chrono::steady_clock::now();
+            const size_t other = b.memory_available().value_or(0);
+            const auto took = std::chrono::steady_clock::now() - t0;
+            core::hold_live_line(std::move(shown));
+            core::verbose_notes(false);
+            require(other == none - kBytes && took < std::chrono::seconds(5), "memory another process took meanwhile ends the wait with the driver's figure");
+            require(said.size() == 1 && said[0].find("does not count 64.0 MiB") != std::string::npos, "under --verbose a wait that ran out says so once, with the bytes it missed: " + (said.empty() ? "nothing" : said[0]));
+            // A full card: what a drop gave back is refused until the driver counts it.
+            const size_t rest = b.memory_available().value_or(0) - kBytes * 3 / 2;
+            {
+                std::lock_guard<std::mutex> lock(fake.ranges_m);
+                fake.used += rest;
+            }
+            held = b.alloc(kBytes, Memory::device);
+            held.reset();
+            b.sync();
+            try {
+                held = b.alloc(kBytes, Memory::device);
+            } catch (const std::bad_alloc&) {
+            }
+            require(held != nullptr, "an allocation refused while the driver still counts memory just dropped is made once it does");
+            const long asked = fake.readings;
+            bool refused = false;
+            try {
+                (void)b.alloc(kBytes, Memory::device);
+            } catch (const std::bad_alloc&) {
+                refused = true;
+            }
+            require(refused && fake.readings == asked, "an allocation refused with nothing dropped before it throws at once");
+            fake.used -= rest + kBytes, fake.late = 0;
+        }
+        fake.counts = false, fake.used = 0, fake.sizes.clear(), fake.uncounted.clear();
     }
     {
         // Pass values over a submission whose argument ring moves to its next slot, the slots placed end to end: a slot is its own pinned block, and one copy never spans two (pass_arg).

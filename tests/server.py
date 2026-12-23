@@ -1396,6 +1396,31 @@ def check_api_fields(model, directory):
         srv.close()
 
 
+def check_reply_end(directory):
+    """A reply its token limit cuts inside a character, after text that could still begin a stop text, reaches a compatible client in the order it was written, whole and streamed.
+    A client that stops at "###" and whose limit falls inside an emoji after "#" meets it."""
+    reply = "Done #\U0001F642"
+    model = os.path.join(directory, "reply-end.gguf")
+    chain = [ord("\n")] + list(reply.encode()) + [f32.VOCAB - 1]
+    f32.write_model(model, chain_tensors(chain, f32.VOCAB, REASONING_CONFIG), PLAIN_TEMPLATE, f32.VOCAB - 1, config=REASONING_CONFIG)
+    srv = Server(model)
+    try:
+        wrong = []
+        # 7 tokens end on the emoji's first byte, which completes no character and reads as U+FFFD; 6 end on the held "#", and 16 run to the end of text.
+        for limit, want in ((7, "Done #\ufffd"), (6, "Done #"), (16, reply)):
+            for path, prompt in (("/v1/completions", {"prompt": "\n"}), ("/v1/chat/completions", {"messages": [{"role": "user", "content": "a"}]})):
+                body = dict(prompt, max_tokens=limit, temperature=0, stop="###")
+                choice = post_ok(srv, path, body)["choices"][0]
+                whole = choice["message"]["content"] if "message" in choice else choice["text"]
+                assert choice["finish_reason"] == ("stop" if limit == 16 else "length"), (path, limit, choice)
+                choices = [e["choices"][0] for e in srv.stream(path, dict(body, stream=True)) if e and e.get("choices")]
+                streamed = "".join(c["delta"].get("content") or "" if "delta" in c else c["text"] for c in choices)
+                wrong += [(path, limit, how, got, want) for how, got in (("whole", whole), ("streamed", streamed)) if got != want]
+        assert not wrong, ascii(wrong)
+    finally:
+        srv.close()
+
+
 def check_tool_messages(model):
     """A conversation as an OpenAI client sends it after tool calls, its calls' arguments as JSON text, content null beside them and tool results naming their call, renders under each pinned template as transformers renders it as the server hands it on (the chat fixture's server cases, docs/SERVER.md, Protocol): /v1/tokenize gives the ids of the reference's text, or the 400 with the template's own message where the reference raises.
     The chat routes answer such a conversation, malformed calls and a null content without calls are refused with 400, and a chat_template_kwargs value written 1.0 reaches the template as the float transformers passes."""
@@ -3638,6 +3663,8 @@ def run(require=False):
         print("server: the compatible routes refuse tools, tool_choice, response_format, logit_bias, best_of, echo, suffix, reasoning_effort, n and a prompt array of several, "
               "ignore the fields with a harmless default, read presence_penalty, frequency_penalty and min_p alike on the server and the CLI with neutral values changing nothing, "
               "leave a stop text out of the reply whole and streamed, accept null content beside tool_calls and the developer role, and report cached tokens  [ok]")
+        check_reply_end(directory)
+        print("server: a reply cut inside a character after the start of a stop text keeps its order on the compatible routes, whole and streamed  [ok]")
         # The synthetic mixture of experts, each prompt's ids alone equal to its ids four at a time, where a pass routes one request's prompt rows beside another's decode rows.
         # On a device its routed layers run on the host with prompts from extent 3 streamed, so a pass holds streamed prompt rows beside host decode rows; those flags need a device, so the CPU and a device list run the model without them.
         device = os.environ.get("LLMX_DEVICE", "cpu")

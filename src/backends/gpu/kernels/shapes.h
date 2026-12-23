@@ -2,8 +2,10 @@
 #pragma once
 
 namespace gpu_shape {
-// The threads of a llmx_copy_beside block, one wave of 64.
-constexpr unsigned kCopyBesideThreads = 64;
+// The threads of a llmx_copy_beside or llmx_copy_host block, one wave of 64.
+constexpr unsigned kCopyWaveThreads = 64;
+// The 16-byte words a lane of llmx_copy_host copies to the host in one piece at most, 16 KB a block.
+constexpr unsigned kCopyHostSteps = 16;
 
 // MXFP4's quad rows (kernels/int16.gpu, mxfp4_quad_rows): kQuadLanes lanes over kQuadRows output rows, the column's twin staged in shared memory up to kQuadValues values.
 constexpr unsigned kQuadLanes = 16, kQuadRows = 2;

@@ -329,6 +329,23 @@ In `serve` that wait is the scheduler's on each pass's output device (`Model::re
 A nap ends up to its length and the thread's timer slack, 50 us by default on Linux, after the event, which naps of up to 100 us through the whole wait paid on every pass, 2.2% of decode at 147 tok/s; the window has the waiter awake where a pass of the usual length ends (docs/STATUS-2026-12.md, Host waits poll the ticket's event).
 A second spin is HIP's own: a runtime thread spins while a stream holds a graph launch (runs, above) or waits on an event of another stream, 65 to 97% of a thread whatever the waiter does, and stream word waits (`wait_word`) do not start it.
 
+## Copies behind work
+
+A copy between device memory and pinned host memory is held with the end that is host memory (`HostEnd`), and `launch_copy` decides as it issues it: where its stream may still have unfinished work ahead `llmx_copy_host` makes it, and on an idle stream the runtime's engine does.
+That holds for copies, writes and reads through the stage, a pass's tables and the slots of the host rings.
+On gfx90x other than gfx90a the Linux runtime does not queue an engine copy behind work: a poll packet of those engines can end early, so the runtime's event thread waits for the work on the host, spinning, and submits the copy afterwards (`HipApi::holds_copies`).
+A kernel is ordered by the queue itself, so no thread waits for it; the figures are in [DEVICE-TUNING](../DEVICE-TUNING.md) (Host copies behind work).
+Work ahead is an operation the stream took since its last ticket (`work_ahead_`) or a last ticket that is not done (`behind_work`); work that ends just after the question only makes the kernel run on an idle stream.
+A main stream whose only work ahead is a wait for another card's event counts as idle, and the runtime's thread would poll for that event with a copy kernel behind it too.
+The kernel takes few blocks of one wave, by the rate of the card's link as a copy ring's kernel does (`CopyRing::copy_waves`, `Api::link_rate`): 16 to the host and 32 from it on a link of 16 GB/s.
+To the host a block copies its share in pieces of up to 16 KB (`kCopyHostSteps`), since writes of all blocks in turn took 13% longer than the engine at 8 MB; from the host the blocks take turns, a word a lane.
+Every copy on the stream beside is the engine's: a kernel there waits for room among the main stream's kernels, 5.9 ms against the engine's 0.6 for 8 MB beside work that fills the device, and its opening wait is an event, for which the runtime's thread polls whichever way the copy goes.
+The three copies a tensor group's sums make past `launch_copy` (`collective_core.hpp`) stay with the runtime for the same reason: two go to host memory on the copy stream behind an event wait, and the third between cards or their pull stages.
+Copies of up to 16 KB stay with HIP, which makes them by a kernel of its own, and a copy between two buffers of one device is untouched.
+On Windows, on CUDA and on every other AMD device `copy_groups_` is 0 and every such copy is the runtime's.
+The kernel's launches are counted by name (`rocm_take_launches`).
+`llmx_copy`, `llmx_copy_beside` and, between ends off a 16-byte boundary, `llmx_copy_host` share `copy_bytes`: 16-byte words where both ends allow, else 4-byte ones, else bytes, and the bytes past the last word one by one.
+
 ## Seen allocations
 
 The Windows HIP runtime orders a kernel after the copies, fills and kernels before it, and makes its writes visible to the copies after it, only for the allocations it takes as top-level pointer arguments.

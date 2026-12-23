@@ -202,6 +202,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Exact Vulkan tiled prompt attention reads prompts 2.1x faster on the R9700 at 16k depth ([tuning](docs/DEVICE-TUNING.md)).
 
 ### Fixed
+- On Linux an MI50 no longer keeps a processor core busy during a host copy ([GPU backends](docs/src/backends-gpu.md#copies-behind-work)).
 - Verbose replies include drafts used to measure speed, and server health counts each history draft once ([Speculative decoding](docs/SPECULATIVE.md)).
 - `--disk-cache-adopt proved` also reuses entries over a layer split, where such prompts were read again ([design](docs/design/DISK-TIER.md)).
 - `recomputed_tokens` in `/v1/health` no longer counts a prompt's rows as computed again where the layers are split over several devices.

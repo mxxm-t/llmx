@@ -42,7 +42,7 @@ inline Ticket GpuBackend<Api>::record() {
     }
     compute_last_ = t;
     graves_->recorded();
-    opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = false;
+    opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = work_ahead_ = false;
     for (Ring* r : {&args_, &stage_}) r->tag(t);
     return t;
 }
@@ -303,7 +303,7 @@ inline const void* GpuBackend<Api>::pass_arg(const void* src, size_t bytes) {
         ops_[pass_.copy].bytes = pass_.copied + bytes;
         pass_.copied += take;
     } else {
-        hold_copy(d, h, bytes, Api::kToDevice, "upload");
+        hold_copy(d, h, bytes, Api::kToDevice, "upload", HostEnd::src);
         const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
         if (held) ops_.back().pass = true;
         pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
@@ -761,8 +761,8 @@ inline void GpuBackend<Api>::ring_copy(bool to_plain, const GpuBuffer<Api>& plai
         uint8_t* const at = r.slot(r.job.slot) + r.used;
         r.job.pieces.push_back({plain.plain_memory(), plain_off + done, r.used, m});
         r.used += m;
-        if (to_plain) hold_copy(at, device + done, m, Api::kAnyCopy, "readback");
-        else hold_copy(device + done, at, m, Api::kAnyCopy, "upload");
+        if (to_plain) hold_copy(at, device + done, m, Api::kAnyCopy, "readback", HostEnd::dst);
+        else hold_copy(device + done, at, m, Api::kAnyCopy, "upload", HostEnd::src);
         done += m;
     }
 }
@@ -974,6 +974,7 @@ inline void GpuBackend<Api>::launch_own() {
                     } else {
                         for (size_t k = r.from; k < r.to; ++k) launch_one(ops[k], bytes);
                     }
+                    work_ahead_ = true;
                     i = r.to - 1;
                     continue;
                 }
@@ -986,7 +987,7 @@ inline void GpuBackend<Api>::launch_own() {
             if (op.kind == Held::kernel) {
                 launch_one(op, bytes);
             } else if (op.kind == Held::copy) {
-                launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, beside_open_ ? host_stream_ : stream_), "copy_async");
+                launch_copy(op, beside_open_ ? host_stream_ : stream_);
             } else if (op.kind == Held::wait_word) {
                 launch_check(Api::wait_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
             } else if (op.kind == Held::write_word) {
@@ -1000,6 +1001,7 @@ inline void GpuBackend<Api>::launch_own() {
             } else {
                 launch_check(Api::zero_async(op.dst, op.bytes, stream_), op.name);
             }
+            if (!beside_open_) work_ahead_ = true;
             if (timed) {
                 Api::check(Api::event_record(timed_event(2 * timed_.size() + 1), stream_), "event_record");
                 timed_.push_back({op.kind == Held::fill ? "fill" : op.name, op.head, op.kind == Held::kernel});
@@ -1096,6 +1098,23 @@ inline bool GpuBackend<Api>::run_at(const std::vector<Held>& ops, const std::vec
 template <class Api>
 inline void GpuBackend<Api>::launch_one(const Held& op, std::vector<uint8_t>& bytes) {
     launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
+}
+
+template <class Api>
+inline void GpuBackend<Api>::launch_copy(const Held& op, typename Api::Stream stream) {
+    // Behind unfinished work the runtime holds a copy back on the host and polls until that work ends, so a kernel makes it in the queue's order (docs/src/backends-gpu.md, Copies behind work).
+    // The runtime itself makes small copies by a kernel of its own, and a copy on the stream beside stays the engine's, since a kernel there shares the device with the main stream's.
+    const bool to_host = HostEnd(op.gx) == HostEnd::dst;
+    const unsigned groups = op.gx && op.bytes > Api::kKernelCopy ? copy_groups_[to_host] : 0;
+    if (groups && !beside_open_ && behind_work()) {
+        ++launched_[kCopyHost];
+        // To the host a block takes its share in pieces, from it the blocks take turns a word a lane.
+        const size_t turn = size_t(groups) * gpu_shape::kCopyWaveThreads * 16;
+        const unsigned steps = to_host ? unsigned(std::min<size_t>((op.bytes + turn - 1) / turn, gpu_shape::kCopyHostSteps)) : 1;
+        const Args args((unsigned char*)op.dst, (const unsigned char*)op.src, (unsigned long long)op.bytes, steps);
+        return launch_check(Api::launch(kernels_[kCopyHost], groups, 1, 1, gpu_shape::kCopyWaveThreads, 0, stream, (void*)args.bytes, args.size), op.name);
+    }
+    launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, stream), "copy_async");
 }
 
 template <class Api>

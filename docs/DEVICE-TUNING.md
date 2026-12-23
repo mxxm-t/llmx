@@ -5224,3 +5224,57 @@ Calculated from the files' headers, what direct reads of all of a model's expert
 
 With blocks of 4 KiB, as ext4, XFS and NTFS have them, the same sum is under 0.1% for DeepSeek-V4.1-Flash and about 0.4% for the smallest matrix.
 How to set the records is in [MoE offload](EXPERT-OFFLOAD.md#experts-read-from-the-disk).
+
+## Host copies behind work (2026-12-23, fix/rocm-copy-event-thread)
+
+Issue 1777: while a host copy waits behind a stream's work, HIP's event thread spins on gfx906 under Linux, since the runtime submits an engine copy only once the work before it ended (docs/src/backends-gpu.md, Copies behind work).
+MEASURED outside llmx on one MI50 (renderD132) under ROCm 7.2.1, a copy behind about 2.5 ms of work, p50 in us from the work's end to the copy's by the device's 25 MHz clock, the lanes of all groups taking 16-byte words in turn:
+
+| Work ahead | Size | To the host: engine | 12 groups of 64 | 16 | 24 | 32 | From the host: engine | 12 | 16 | 24 | 32 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| computes | 128 KB | 27.8 | 15.4 | 13.9 | 15.5 | 19.2 | 28.2 | 19.8 | 16.8 | 16.0 | 15.4 |
+| computes | 517 KB | 55.8 | 48.2 | 42.1 | 43.2 | 58.4 | 55.8 | 62.9 | 49.8 | 43.4 | 43.5 |
+| computes | 1 MB | 92.3 | 90.2 | 78.1 | 79.8 | 110.4 | 92.0 | 118.2 | 90.9 | 79.2 | 78.9 |
+| computes | 8 MB | 604.3 | 683.5 | 591.0 | 592.2 | 821.1 | 601.4 | 848.0 | 643.2 | 589.0 | 588.2 |
+| reads memory | 128 KB | 25.1 | 14.6 | 13.8 | 15.5 | 18.7 | 26.6 | 19.4 | 16.3 | 15.5 | 15.0 |
+| reads memory | 517 KB | 53.6 | 44.8 | 42.1 | 43.5 | 60.6 | 53.6 | 62.1 | 48.6 | 43.0 | 43.0 |
+| reads memory | 1 MB | 89.8 | 84.2 | 77.9 | 79.5 | 110.1 | 89.9 | 116.8 | 89.3 | 78.9 | 78.7 |
+| reads memory | 8 MB | 602.9 | 637.1 | 591.4 | 593.1 | 848.6 | 599.5 | 827.2 | 631.0 | 588.3 | 587.8 |
+
+- That table's lanes of all groups take words in turn; to the host its 8 MB row did not hold in later runs. MEASURED on renderD132, 30 rounds, arms in rotated order, behind computing work, p50 in us to the host with 16 groups and from it with 32:
+
+| Size | To the host: engine | words in turn | pieces of the share, 16 KB at most | From the host: engine | words in turn |
+|---|---|---|---|---|---|
+| 32 KB | 30.2 | 8.8 | 9.0 | 29.8 | 9.0 |
+| 128 KB | 39.0 | 17.3 | 19.7 | 37.1 | 15.8 |
+| 517 KB | 66.6 | 50.9 | 50.4 | 65.0 | 44.2 |
+| 1 MB | 103.0 | 93.8 | 87.5 | 100.8 | 79.4 |
+| 8 MB | 618.4 | 701.4 | 620.6 | 610.4 | 588.3 |
+| 18 MB | 1378.4 | 1496.5 | 1413.9 | 1367.4 | 1347.8 |
+
+- So the order of the writes was the cause of the loss at 8 MB: the core clock stayed at 1720 MHz in every arm, and pieces of 2 to 8 KB did no better than words. `llmx_copy_host` takes the pieces to the host and the words in turn from it.
+- Larger pieces and more groups do no better. MEASURED on renderD132, 30 rounds, to the host, p50 in us, the slowest 5% from the second figure on:
+
+| Work ahead | Size | Engine | 16 groups, 16 KB | 16 groups, 64 KB | 16 groups, 256 KB | 24 groups, 16 KB | 32 groups, 64 KB | 12 groups, 64 KB | 8 groups, 64 KB |
+|---|---|---|---|---|---|---|---|---|---|
+| computes | 1 MB | 101.3, 152.0 | 86.9, 93.8 | 85.6, 93.8 | 255.2 | 86.2 | 88.2 | 133.4 | 123.7 |
+| computes | 4 MB | 321.6, 329.1 | 306.9, 357.4 | 307.7, 355.7 | 330.4 | 312.0 | 306.1 | 387.7 | 506.9 |
+| computes | 8 MB | 615.5, 618.9 | 609.0, 717.0 | 605.1, 666.7 | 662.2 | 617.4 | 609.0 | 707.5 | 989.3 |
+| computes | 18 MB | 1350.7, 1381.1 | 1378.4, 1481.9 | 1383.7, 1575.2 | 1545.3 | 1439.5 | 1377.1 | 1539.8 | 1952.6 |
+| reads memory | 8 MB | 602.4, 613.0 | 591.4, 673.9 | 591.5, 666.1 | 598.2 | 598.1 | 591.4 | 593.0 | 591.2 |
+| reads memory | 18 MB | 1335.5, 1380.5 | 1330.6, 1462.2 | 1324.0, 1537.6 | 1333.0 | 1344.3 | 1329.4 | 1328.6 | 1324.3 |
+
+- So the rule has no upper size: only behind work that never reads memory is the kernel slower, by 2% at 18 MB, and llmx's work ahead reads weights. A read through the 16 MB stage or a prompt's logits can pass 4 MB, and both follow a pass (READ). The engine's slowest copies are the steadier ones from 4 MB on.
+- 8 groups moved at most 8.5 GB/s behind computing work, about 1 GB/s a group, and 16 filled this card's link, PCIe 4.0 at 8 lanes behind the card's own switch. CALCULATED from that: a group a GB/s of the slowest hop, as `CopyRing::copy_waves` gives, takes 4 groups on PCIe 3.0 x4, 8 on 3.0 x8, 16 on 3.0 x16 or 4.0 x8 and 32 on 4.0 x16. Only the 16 GB/s link is measured, so the counts for other links are open.
+- COMPILED CODE of e5acf0945 against its base 1e5f672dd on the 18 default targets: `llmx_copy_host` is the only new kernel of the f32 module and `llmx_copy` and `llmx_copy_beside` the only changed ones, none with scratch or a spill. On gfx906 it has 994 instructions, 18 VGPRs and 30 SGPRs, and its 16-byte loops hold one load and one store, as long a loop as the base's `llmx_copy`. The kernel moved to the end of its file since; on gfx906 its module was compared again (above).
+- WHERE A NEW KERNEL STANDS IN ITS FILE moves the others: each kernel of a gfx906 module starts on a 4 KB page, so `llmx_copy_host` beside `llmx_copy` put 381 of the f32 module's 386 kernels 4 KB further on, with equal instructions.
+  MEASURED on one MI50, Qwen3-0.6B Q8_0 at f16, a 5-token greedy prompt and 255 tokens of reply, 3 runs an arm, tok/s: the base 1208.9 and 484.7 (484 to 485), the kernel in the middle 1149.4 and 479.5 (470 to 480), the same kernel at the end of the file 1256.6 and 484.6 (484 to 485).
+  With the kernel last every kernel of the base keeps its address, only `llmx_copy` and `llmx_copy_beside` differ in instructions, and the int16 modules are the base's bytes in all three. So a kernel a short reply never runs cost it 1.1% by its place alone; the kernel stands last.
+- Beside another stream's computing kernel of 240 groups of 256 lanes a copy kernel waited for room: 5.9 ms for 8 MB either way against the engine's 0.64. Beside one that reads memory 32 groups matched the engine. So a copy on the stream beside stays the engine's.
+- The polling lasts as long as the work: 1, 4, 16, 64 and 250 ms of work cost the engine's copy 1.1, 4.1, 16.5, 65.8 and 256 ms of processor time, the kernel's 0.03, 0.1, 0.4, 1.8 and 7.3, most of it the bench's own.
+- 1024 groups of 256 lanes, as `llmx_copy` runs, took 138 us at 517 KB and 1829 at 8 MB to the host.
+- Beside six copies of 8 MB on another stream, computing work of 1256 us took 1255 with the engine and 1258 with the kernel to the host, 1261 and 1265 from it; work that reads memory went from 1396 us to 1424 and 1416 to the host, and from 1398 to 1566 and 1498 from it.
+- The engine keeps 0.6 to 1.04 processor cores busy while it waits, the kernel 0.1, most of it the bench's own polling.
+- On an idle stream beside another stream's work the engine burns nothing and is faster below 1 MB (71 against 167 us at 517 KB to the host), so it keeps those copies.
+- Behind an event wait for 4 ms of another stream's work, the copy a stream beside makes, the engine and the kernel both keep 0.87 to 0.99 of a processor busy (renderD132, 40 rounds, twice). From the work's end the copy to the host ends 31.7 us later by the engine and 21.1 by the kernel at 32 KB, 102.6 and 99.2 at 1 MB, 617.6 and 634.6 at 8 MB; from the host 31.7 and 22.2, 102.1 and 92.2, 612.6 and 601.8.
+- Engine copies between words our own kernels write and wait on, and waits on a second stream ahead of the copy, spin the same.

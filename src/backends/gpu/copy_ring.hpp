@@ -155,7 +155,7 @@ public:
                 long long value;
                 unsigned last;
             } a{dst, src, bytes, turns_, Api::signal_word(signals_[c.signal].at), (long long)(c.copies - c.issued - 1), turn_ + waves_};
-            e = Api::launch(copy_, waves_, 1, 1, gpu_shape::kCopyBesideThreads, 0, stream_, &a, offsetof(decltype(a), last) + sizeof(a.last));
+            e = Api::launch(copy_, waves_, 1, 1, gpu_shape::kCopyWaveThreads, 0, stream_, &a, offsetof(decltype(a), last) + sizeof(a.last));
             if (e == Api::kSuccess) turn_ += waves_;
         }
         if (e == Api::kSuccess) ++c.issued;

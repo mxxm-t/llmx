@@ -252,17 +252,22 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_twin8_major(const fl
     twin<signed char, 127>(x, q, d, s, blocks, &m);
 }
 
-// n bytes from src to dst, in 16-byte words where both and n allow, a grid-stride loop.
-// Blocks of THREADS, which the launch gives too.
+// n bytes from src to dst as words of W, a grid-stride loop over blocks of THREADS, which the launch gives too; the bytes past the last word go one by one.
+template <int THREADS, class W>
+__device__ __forceinline__ void copy_words(unsigned char* dst, const unsigned char* src, unsigned long long n) {
+    const unsigned long long stride = (unsigned long long)gridDim.x * THREADS, first = (unsigned long long)blockIdx.x * THREADS + threadIdx.x, words = n / sizeof(W);
+    for (unsigned long long i = first; i < words; i += stride) ((W*)dst)[i] = ((const W*)src)[i];
+    const unsigned long long i = words * sizeof(W) + first;
+    if (i < n) dst[i] = src[i];
+}
+// In 16-byte words where both ends allow, else in 4-byte ones, else in bytes.
 template <int THREADS>
 __device__ __forceinline__ void copy_bytes(unsigned char* dst, const unsigned char* src, unsigned long long n) {
-    const unsigned long long stride = (unsigned long long)gridDim.x * THREADS;
-    unsigned long long i = (unsigned long long)blockIdx.x * THREADS + threadIdx.x;
-    if (!(((unsigned long long)dst | (unsigned long long)src | n) & 15)) {
-        for (; i < n / 16; i += stride) ((uint4*)dst)[i] = ((const uint4*)src)[i];
-        return;
-    }
-    for (; i < n; i += stride) dst[i] = src[i];
+    static_assert(THREADS >= 16, "the first block copies every byte past the last word");
+    const unsigned off = (unsigned)((unsigned long long)dst | (unsigned long long)src);
+    if (!(off & 15)) copy_words<THREADS, uint4>(dst, src, n);
+    else if (!(off & 3)) copy_words<THREADS, unsigned>(dst, src, n);
+    else copy_words<THREADS, unsigned char>(dst, src, n);
 }
 extern "C" __global__ void llmx_copy(unsigned char* dst, const unsigned char* src, unsigned long long n) { copy_bytes<kThreads>(dst, src, n); }
 // A copy between host memory and the device beside the device's work (backends/gpu/copy_ring.hpp): 8 aligned bytes go as one word, which others wait on.
@@ -271,7 +276,7 @@ extern "C" __global__ void llmx_copy_beside(unsigned char* dst, const unsigned c
     if (n == 8 && !(((unsigned long long)dst | (unsigned long long)src) & 7)) {
         if (blockIdx.x == 0 && threadIdx.x == 0) atomic_store_relaxed_system((unsigned long long*)dst, *(const unsigned long long*)src);
     } else {
-        copy_bytes<gpu_shape::kCopyBesideThreads>(dst, src, n);
+        copy_bytes<gpu_shape::kCopyWaveThreads>(dst, src, n);
     }
     fence_release_system();
     __syncthreads();
@@ -11056,3 +11061,15 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_indexer_scores_int_r
     }
 }
 #endif
+
+// copy_bytes between host and device memory behind work of its stream, in the few blocks of one wave GpuBackend::launch_copy gives.
+// Between aligned ends a block copies `steps` words a lane in one piece before it moves on, since a link takes writes of neighbouring addresses faster (docs/DEVICE-TUNING.md, Host copies behind work).
+extern "C" __global__ void llmx_copy_host(unsigned char* dst, const unsigned char* src, unsigned long long n, unsigned steps) {
+    constexpr int kLanes = gpu_shape::kCopyWaveThreads;
+    if (((unsigned long long)dst | (unsigned long long)src) & 15) return copy_bytes<kLanes>(dst, src, n);
+    const unsigned long long words = n / 16, piece = (unsigned long long)steps * kLanes;
+    for (unsigned long long at = blockIdx.x * piece; at < words; at += gridDim.x * piece)
+        for (unsigned long long i = at + threadIdx.x; i < at + piece && i < words; i += kLanes) ((uint4*)dst)[i] = ((const uint4*)src)[i];
+    const unsigned long long i = words * 16 + (unsigned long long)blockIdx.x * kLanes + threadIdx.x;
+    if (i < n) dst[i] = src[i];
+}

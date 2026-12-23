@@ -902,6 +902,8 @@ public:
         }
         if constexpr (Api::lands)
             if (!land_.ring) (void)land_.ring.open(dev_, false, kernels_[kCopyBeside]);
+        if (Api::holds_copies(dev_))
+            for (const bool to_host : {false, true}) copy_groups_[to_host] = CopyRing<Api>::copy_waves(Api::link_rate(dev_), to_host);
         host_ring_ = std::make_unique<HostRing<Api>>(graves_);
         beside_ring_ = std::make_unique<HostRing<Api>>(graves_);
         host_ring_->first = beside_ring_.get();
@@ -1385,7 +1387,7 @@ public:
         for (size_t done = 0; done < bytes;) {
             const size_t n = std::min(bytes - done, kStageBytes);
             void* st = stage_.take(*this, n);
-            hold_copy(st, (const uint8_t*)src.data() + off + done, n, Api::kToHost, "readback");
+            hold_copy(st, (const uint8_t*)src.data() + off + done, n, Api::kToHost, "readback", HostEnd::dst);
             wait(submit());
             raise_results();
             std::memcpy((uint8_t*)dst + done, st, n);
@@ -1418,7 +1420,7 @@ public:
                 const unsigned long long m = n;
                 launch(kCopy, (unsigned)std::min<size_t>(1024, (n + 16 * kThreads - 1) / (16 * kThreads)), 1, Args((uint8_t*)dst.device_ptr() + off + done, (const uint8_t*)st, m));
             } else {
-                hold_copy((uint8_t*)dst.data() + off + done, st, n, Api::kToDevice, "upload");
+                hold_copy((uint8_t*)dst.data() + off + done, st, n, Api::kToDevice, "upload", HostEnd::src);
             }
             done += n;
         }
@@ -1447,7 +1449,11 @@ public:
             const Args args(d, s, n);
             return launch_writing({{written, floats}}, kCopy, (unsigned)std::min<size_t>(1024, (bytes + 16 * kThreads - 1) / (16 * kThreads)), 1, args);
         }
-        hold_copy((uint8_t*)dst.data() + dst_off, (const uint8_t*)src.data() + src_off, bytes, Api::kAnyCopy, src.host_ptr() ? "upload" : dst.host_ptr() ? "readback" : "copy");
+        // A copy with one end in host memory may run as a kernel (launch_copy), which reaches that end at its device address.
+        const HostEnd end = dst.host_ptr() ? HostEnd::dst : src.host_ptr() ? HostEnd::src : HostEnd::none;
+        const bool device_side = end != HostEnd::none && copy_groups_[0];
+        hold_copy((uint8_t*)(device_side ? dst.device_ptr() : dst.data()) + dst_off, (const uint8_t*)(device_side ? src.device_ptr() : src.data()) + src_off, bytes, Api::kAnyCopy,
+                  src.host_ptr() ? "upload" : dst.host_ptr() ? "readback" : "copy", end);
         forget_written(written, floats);
         wrote(dst, dst_off, bytes);
     }
@@ -8903,7 +8909,7 @@ private:
     struct Held {
         enum Kind : uint8_t { kernel, copy, fill, wait_word, write_word, wait_event, wait_peer, record } kind;
         typename Api::Function f;
-        unsigned gx, gy, gz, threads;
+        unsigned gx, gy, gz, threads;   // of a kernel; a copy holds its HostEnd in gx
         const char* name;
         size_t at, size;   // a kernel's argument bytes in op_bytes_
         void* dst;
@@ -8923,7 +8929,11 @@ private:
     void issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared = 0, bool alone = false,
                std::pair<gpu_plan::RuleId, uint8_t> rule = {});
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
-    void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name) { hold({Held::copy, nullptr, 0, 0, 0, 0, name, 0, 0, dst, src, bytes, dir}); }
+    // `end` is its end in pinned host memory, by which launch_copy may make it a kernel's.
+    enum class HostEnd : unsigned { none, src, dst };
+    void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name, HostEnd end = HostEnd::none) {
+        hold({Held::copy, nullptr, unsigned(end), 0, 0, 0, name, 0, 0, dst, src, bytes, dir});
+    }
     void hold_fill(void* dst, size_t bytes) { hold({Held::fill, nullptr, 0, 0, 0, 0, "zero_async", 0, 0, dst, nullptr, bytes, Api::kAnyCopy}); }
     // The stream waits until *word is at least `value`, or writes `value` there once the work before it is done.
     void hold_wait(uint64_t* word, uint64_t value) { hold({Held::wait_word, nullptr, 0, 0, 0, 0, "wait_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
@@ -9019,6 +9029,9 @@ private:
     // The run that starts at ops[i], if one does: readied by ready_own where runs build first, else found or built here, between the launches before it and its own.
     bool run_at(const std::vector<Held>& ops, const std::vector<uint8_t>& bytes, size_t i, size_t& next, ReadyRun& r);
     void launch_one(const Held& op, std::vector<uint8_t>& bytes);
+    void launch_copy(const Held& op, typename Api::Stream stream);
+    // Whether work issued to the main stream before now may still be unfinished.
+    bool behind_work() { return work_ahead_ || !done(compute_last_); }
     // The exec of the run of ops from `from` to `to`, found or built, or null where its kernels launch one at a time.
     void* find_run(const std::vector<Held>& ops, size_t from, size_t to, const std::vector<uint8_t>& bytes);
     template <class> friend class GpuCollective;
@@ -9118,6 +9131,8 @@ private:
     std::array<std::atomic<bool>, kEvents> beside_slot_{};   // per event slot, whether its ticket is on the beside stream; read by any thread that asks done()
     Ticket compute_last_ = 0, beside_last_ = 0;      // the last ticket of each stream
     bool opened_ = false;
+    unsigned copy_groups_[2] = {};   // the groups of llmx_copy_host from the host and to it, 0 where the runtime queues every copy itself
+    bool work_ahead_ = false;   // whether the main stream took an operation since its last ticket
     bool started_ = false;   // the open ticket's start event is recorded
     bool waited_ = false;    // the open ticket waits on another device before its first operation
     std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)

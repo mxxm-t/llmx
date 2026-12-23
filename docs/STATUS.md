@@ -163,6 +163,22 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Left:** the landing gates; four cards and Qwen3.8-27B.
 - **Gotchas:** a copy by HIP's engine behind unfinished work still polls. `GPU_MAX_HW_QUEUES` above 4 lets a queue come late.
 
+### ROCm: a host copy behind a card's work leaves the processor alone (2026-12-23, on main 1d8771f2d)
+
+- **Goal:** on gfx90x under Linux a copy between a card and host memory that waits for the card's work keeps no processor core busy (issue 1777).
+- **Done:** such a copy on the main stream runs as `llmx_copy_host` ([GPU backends](src/backends-gpu.md#copies-behind-work)); an idle stream and the stream beside keep the engine. backend-rocm's `host_copies` holds it on a card, `gpu-core` on the fake device.
+- **Measured (2026-12-23, MI50s, Qwen3.5-4B Q4_K_M, `llmx serve`, 2048-token prompts, 128-token replies, medians of 8 rounds, equal texts), main 1d8771f2d -> this change with the queue watches and the group timing's repair:**
+
+| Cards | Requests | Prompt tok/s | Reply tok/s of a request | Processor cores busy |
+|---|---|---|---|---|
+| 1 | 1 | 1630 -> 1633 | 121.7 -> 122.1 | 1.15 -> 0.38 |
+| 1 | 4 | 617 -> 618 | 73.9 -> 74.0 | 1.13 -> 0.21 |
+| 2, tensor width 2 | 1 | 2714 -> 2727 | 170.3 -> 170.8 | 1.56 -> 0.90 |
+| 2, tensor width 2 | 4 | 979 -> 993 | 105.8 -> 106.0 | 1.23 -> 0.41 |
+
+- **Left:** the landing gates; four cards, Qwen3.8-27B and DeepSeek offload are not measured.
+- **Gotchas:** the kernel stands last in `f32.gpu`, since in the middle it moves the kernels behind it ([DEVICE-TUNING](DEVICE-TUNING.md)).
+
 ### Counts of drafts by position (issue 2325)
 
 - **Goal:** Count each draft fed and each draft kept once in verbose replies and server health.

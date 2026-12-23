@@ -596,7 +596,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
-| `llmx_add`<br>`llmx_copy`<br>`llmx_copy_beside`<br>`llmx_copy_rows`<br>`llmx_add_bias` | own | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | all |
+| `llmx_add`<br>`llmx_copy`<br>`llmx_copy_beside`<br>`llmx_copy_host`<br>`llmx_copy_rows`<br>`llmx_add_bias` | own | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | all |
 
 ### Activation functions and gates
 

@@ -269,7 +269,7 @@ family | MoE step in three launches | the experts' gate and up products; _c2 and
 family | MoE step in three launches | the experts' down product and the weighted sum, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_down_<t>{,_c2,_c4}
 family | MoE step in three launches | the same two at 16-bit activations, launched only where the plan row moe_step:0 takes the step and never under --kernels generic | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
 
-base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_beside llmx_copy_rows llmx_add_bias
+base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_beside llmx_copy_host llmx_copy_rows llmx_add_bias
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap, clamped squared ReLU, tanh gates and the join of rows of logits | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_clamped_relu_sq llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows llmx_column_softplus
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
 shape | Norms | the gate before the norm, with a weight a head | llmx_gated_rms_norm_first

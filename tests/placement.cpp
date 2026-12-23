@@ -5098,35 +5098,45 @@ void slots_cut_when_short() {
     automatic.get();
 }
 
+// A device that caches experts and runs a slotted step over the host's copies of every expert, recording each step's rows by the layer's slot stack.
+struct CachedDevice final : SizedDevice {
+    std::mutex m_;
+    std::map<const void*, std::vector<size_t>> steps;   // by a layer's first slot stack, the rows of each slotted step
+    bool every = false;                                 // a slotted step ran with a slot for every expert
+    CachedDevice() {
+        copying = true;
+        room = size_t(1) << 28;
+    }
+    bool caches_experts() override { return true; }
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        if (!m.slots) return SizedDevice::moe_step(m, h, y, nin, rows, runs, dtype);
+        const backend::ExpertSlots& c = *m.slots;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            steps[c.stack[0].dst].push_back(rows);
+            every = every || c.slots >= c.n_expert;
+        }
+        backend::BufferPtr host[3];
+        for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
+        auto swap = [&](backend::CSlice& s) {
+            for (int i = 0; i < 3; ++i)
+                if (s.buffer == c.stack[i].dst) {
+                    s.buffer = host[i].get();
+                    return;
+                }
+            throw std::runtime_error("CachedDevice: stack buffer not found in ExpertSlots");
+        };
+        backend::MoeStep u = m;
+        u.slots = nullptr;
+        swap(u.gate.weight.data);
+        swap(u.up.weight.data);
+        swap(u.down.data);
+        backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);
+    }
+};
+
 // A split pipelines through offloaded routed layers whose experts the load puts in device slots, every one or part of them, and not through the other offloaded ones, with the bits of one CPU either way.
 void cached_experts_pipeline() {
-    struct CachedDevice final : SizedDevice {
-        CachedDevice() {
-            copying = true;
-            room = size_t(1) << 28;
-        }
-        bool caches_experts() override { return true; }
-        void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
-            if (!m.slots) return SizedDevice::moe_step(m, h, y, nin, rows, runs, dtype);
-            const backend::ExpertSlots& c = *m.slots;
-            backend::BufferPtr host[3];
-            for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
-            auto swap = [&](backend::CSlice& s) {
-                for (int i = 0; i < 3; ++i)
-                    if (s.buffer == c.stack[i].dst) {
-                        s.buffer = host[i].get();
-                        return;
-                    }
-                throw std::runtime_error("cached_experts_pipeline: stack buffer not found in ExpertSlots");
-            };
-            backend::MoeStep u = m;
-            u.slots = nullptr;
-            swap(u.gate.weight.data);
-            swap(u.up.weight.data);
-            swap(u.down.data);
-            backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);
-        }
-    };
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
     const infer::ModelOptions options;
     const std::vector<uint32_t> prompt{2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9};
@@ -5217,6 +5227,59 @@ void cached_experts_pipeline() {
         require(placed.model->default_passes() == c.passes,
                 ("a " + std::to_string(c.shares[0]) + "/" + std::to_string(c.shares[1]) + " split " + (c.partial ? "missing experts" : "holding every expert") + " keeps " +
                  std::to_string(placed.model->default_passes()) + " passes in flight, not " + std::to_string(c.passes)).c_str());
+        ++checked;
+    }
+}
+
+// A prompt of four ubatches over slots that miss experts runs one slotted step a layer over all its rows, so each layer pulls each expert at most once, on one device and over a layer split, and its logits equal those of every expert resident.
+void prompt_moe_step_per_layer() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    const infer::ModelOptions options;
+    const size_t ubatch = 5;
+    std::vector<uint32_t> prompt;
+    for (size_t i = 0; i < 4 * ubatch; ++i) prompt.push_back(uint32_t((i * 7 + 2) % 16));
+    size_t expert_bytes = 0;
+    for (const auto& t : infer::gguf_weights(moe).tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / 4;
+    for (const std::vector<int>& shares : {std::vector<int>{1}, std::vector<int>{1, 1}}) {
+        const auto place = [&](size_t cache, std::vector<std::shared_ptr<CachedDevice>>& held) {
+            std::vector<backend::BackendPtr> v;
+            held.clear();
+            for (size_t i = 0; i < shares.size(); ++i) {
+                held.push_back(std::make_shared<CachedDevice>());
+                held.back()->set_threads(1);
+                v.push_back(held.back());
+            }
+            infer::PlacementRequest req;
+            req.names = shares.size() == 1 ? std::vector<std::string>{"a"} : std::vector<std::string>{"a", "b"};
+            req.shares = shares;
+            req.ubatch = (int)ubatch;
+            req.cpu_moe = -1;
+            req.expert_cache = cache;
+            req.expert_picks.assign(4, {5, 4, 3, 2});
+            infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), v, req, options);
+            placed.model->fill_homes(placed.model->home_stacks());
+            for (auto& d : held) d->steps.clear();
+            return placed;
+        };
+        std::vector<std::shared_ptr<CachedDevice>> resident_devices, devices;
+        infer::PlacedModel resident = place(size_t(1) << 24, resident_devices);
+        const std::vector<float> want = resident.model->prefill(prompt);
+        infer::PlacedModel placed = place(4 * 2 * expert_bytes, devices);
+        const std::vector<float> got = placed.model->prefill(prompt);
+        const std::string where = shares.size() == 1 ? "one device" : "a layer split";
+        exact(want, got, ("a prompt over slots that miss experts differs from every expert resident on " + where).c_str());
+        size_t layers = 0;
+        bool every = false;
+        for (const auto& d : devices) {
+            every = every || d->every;
+            for (const auto& [stack, rows] : d->steps) {
+                ++layers;
+                require(rows.size() == 1 && rows[0] == prompt.size(),
+                        ("a layer on " + where + " ran " + std::to_string(rows.size()) + " slotted steps for a prompt of four ubatches, not one over its " + std::to_string(prompt.size()) + " rows").c_str());
+            }
+        }
+        require(!every && layers == 4, ("the prompt on " + where + " did not run every layer's slots with fewer slots than experts").c_str());
         ++checked;
     }
 }
@@ -5545,6 +5608,7 @@ int main() {
         cached_slots_beside_lookup();
         whole_layers_first();
         cached_experts_pipeline();
+        prompt_moe_step_per_layer();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
         for (const auto& path : table_files) std::filesystem::remove(path);

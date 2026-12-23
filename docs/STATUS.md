@@ -148,16 +148,15 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** DeepSeek-V4.1-Flash and other mixtures larger than their cards run fast from host memory and disk on any machine, prompt and reply alike ([MoE offload](MOE-OFFLOAD.md)).
 - **Done:** the tree landed as three states, each built and card-tested: held prompts, one owner of the experts in host memory, landings by the copy engine and one queue of disk reads; then host memory measured as the load fills it and the hyper-connections between two sublayers in one launch; then forecasts and two waves of reads at once.
   The blocks its parts were written under, with what was measured of each, are in [STATUS-2026-12](STATUS-2026-12.md).
-- **Measured (2026-12-22, one run an arm, equal ids):** DeepSeek-V4.1-Flash-1214 MXFP4 at int8 over four MI50s as a layer split, in a 20 GiB container beside 16 GiB of ZFS cache, the disk pool one disk short, tok/s against main 9f448c018's tree before the three states:
+- **Measured (2026-12-23, equal text in every run):** DeepSeek-V4.1-Flash-1214 MXFP4 at int8 over four MI50s as a layer split, 256 tokens out, in a 20 GiB container beside 16 GiB of ZFS cache, tok/s against main 9f448c018 before the three states:
 
-  | prompt | tokens out | prompt, main | prompt, tree | reply, main | reply, tree |
+  | prompt | runs an arm | prompt, main | prompt, tree | reply, main | reply, tree |
   |---|---|---|---|---|---|
-  | short chat | 256 | 4.22 | 4.97 | 3.88 | 5.37 |
-  | code chat | 256 | 7.33 | 8.68 | 2.83 | 4.84 |
-  | 744 tokens | 256 | 18.15 | 21.05 | 4.06 | 7.73 |
-  | 17k tokens | 128 | 31.62 | 163.38 | 3.66 | 5.15 |
+  | code chat, 311 tokens | 2 | 7.42, 7.49 | 8.01, 7.82 (+6%) | 2.94, 2.98 | 4.83, 4.74 (+62%) |
+  | 744 tokens | 1 | 18.66 | 20.42 (+9%) | 4.34 | 7.75 (+79%) |
 
-  A chat of 16 KB reads at 51.00 and replies at 5.11 on the tree; main's one run beside it shared the disk with another job and gives no figure.
+  Qwen3.6-35B-A3B Q4_K_M at int8 on one MI50, its experts in host memory behind `--cpu-moe --expert-cache 6G`, 4098 tokens in and 48 out, medians of 3 runs an arm, equal ids: the prompt 945 on main and 1322 on the tree (+40%), the reply 31.1 and 43.6 (+41%).
+  An older run of 2026-12-22 had among its cards one that was later found to give wrong results, so its figures only show the direction until they are measured again: a short chat read at 4.22 on main and 4.97 on the tree and replied at 3.88 and 5.37, and a prompt of 17k tokens read at 31.62 and 163.38 and replied at 3.66 and 5.15.
 - **Left:**
   - The queue's depth, piece size and room beside a reply learned from the disk in place of constants measured on one pool (issue 2207).
   - A tensor group's members hold their own share of an expert and land it (`ExpertSlots::Stack::part` and `frame_at` have no other caller until then, PR 1648).
@@ -166,7 +165,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
   - A server's pass that fills the lent slots to the last one with a held prompt and its replies has run on the small file alone (`held_beside`, on the CPU): 136 held rows and one reply took 233792 bytes where the plan counted 43072 until `lends_rows` asked for both, which lends for up to 132 rows there.
   - ROCm `frames_in_place` and `lands` are measured on gfx906 alone and on for every AMD card; nothing has run the pulls on an NVIDIA card.
 - **Gotchas:** a run on fewer experts in memory reads the disk in every step, so two arms compare only in one state of the disk, with equal ids, and with the peak of the whole process beside the speed.
-  On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, on an earlier state of this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; no device test reaches the refused read.
+  On Vulkan the system refuses a direct read into the expert ring's mapped memory (`EFAULT`, seen on one MI50 under RADV on ZFS, and again on this tree), and `ReadQueue` takes that piece through its window (issue 2259). `read-queue` holds it through the reader's fault hook; a device test with expert stacks of 544 KB reaches the system's own refusal on that card (the record of land-20261223d), and the suite's smaller stacks do not.
 
 ### DeepSeek-V4.1-Flash-1214 real-file gate (branch docs/dsv41-real-file-gate, docs only, issue 1214)
 

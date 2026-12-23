@@ -10,7 +10,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
-- DeepSeek-V4.1-Flash on a 40 GB host replies 1.4 to 1.9 times as fast, a 17k-token prompt reads 5 times as fast ([figures](docs/STATUS.md)).
+- DeepSeek-V4.1-Flash with most experts on disk replies 1.6 to 1.8 times as fast on a 40 GB host with four MI50s ([figures](docs/STATUS.md)).
+- Qwen3.6-35B-A3B with its experts in host memory (`--cpu-moe --expert-cache 6G`) reads and replies 1.4 times as fast on one MI50 ([figures](docs/STATUS.md)).
 - A long prompt under `--expert-cache` borrows expert slots only while it runs, so replies keep more experts on the card ([MoE offload](docs/MOE-OFFLOAD.md)).
 - `generate --verbose` shows where each card's time went in the prompt and the reply ([model runtime](docs/src/model-runtime.md)).
 - A model's lookup rows are read from its file in the order its layers need them ([lookup rows](docs/src/model-weight_rows.md)).

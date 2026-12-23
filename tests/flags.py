@@ -276,6 +276,8 @@ def registry_names():
 
 
 NOTHING_NOTE = re.compile(r"note: --numerics relaxed changes nothing on ")
+# Printed only by a run whose host waited for lookup rows at all, which its timing decides.
+LOOKUP_WAIT = re.compile(r"card time: (prompt|reply): the host waited \d+\.\d ms for lookup rows$")
 
 
 def norm(text):
@@ -285,7 +287,7 @@ def norm(text):
     for line in text.splitlines():
         line = re.sub(r"(Loading tensor data: [0-9% ]*)+", "", line).strip()
         # A flag that changes nothing on a device says so once; cli checks that note (check_vulkan_notes), and the run is otherwise the base's.
-        if not line or line.startswith("queue:") or NOTHING_NOTE.match(line):
+        if not line or line.startswith("queue:") or NOTHING_NOTE.match(line) or LOOKUP_WAIT.match(line):
             continue
         if line.startswith("matrix-paths: "):
             record = json.loads(line[len("matrix-paths: "):])
@@ -471,6 +473,8 @@ def planted():
         return 0, "\n".join(lines), line, seen or {cpus}
     def card(ms, device=0, extra=""):
         return run(5, reply="abc\ncard time: device %d reply: %.1f ms, busy %.1f: filling 0.0, the rest at least %.1f with the copies of %d experts; elsewhere 1.5%s" % (device, ms, ms / 2, ms / 3, ms, extra))
+    def waited(what):
+        return run(5, reply="abc\ncard time: prompt: the host waited 0.3 ms for %s" % what)
     same, asked = equal("base"), works(r"server\.threads=1$")
     cases = [
         ("counts that follow 5 and 4 CPUs", same, run(5), run(4), None),
@@ -490,6 +494,8 @@ def planted():
         ("a device's other times", same, card(20.5), card(31.25), None),
         ("the times of another device", same, card(20.5), card(20.5, device=1), "WRONG"),
         ("another word beside a device's times", same, card(20.5), card(20.5, extra=" idle"), "WRONG"),
+        ("a wait for lookup rows in one run alone", same, run(5), waited("lookup rows"), None),
+        ("another wait in one run alone", same, run(5), waited("sums"), "WRONG"),
     ]
     problems = []
     for what, outcome, base, other, expected in cases:

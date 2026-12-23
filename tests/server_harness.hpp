@@ -25,7 +25,7 @@
 #include "quant/quant.hpp"
 #include "server/scheduler.hpp"
 
-inline size_t checks = 0;
+inline std::atomic<size_t> checks{0};   // the backends of a test check on the stages' threads too
 
 inline void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);

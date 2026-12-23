@@ -221,7 +221,7 @@ int main() {
                     "case 5: warm open-admission prompt stayed on cold cut " + (cuts.size() == 2 ? fmt(cuts[1]) : std::string("none")));
         }
 
-        std::printf("slice-parity: PASS (%zu checks)\n", checks);
+        std::printf("slice-parity: PASS (%zu checks)\n", checks.load());
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "slice-parity: FAIL: %s\n", e.what());

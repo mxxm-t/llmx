@@ -3666,6 +3666,37 @@ void held_room(const std::string& path) {
         require(equal(reply(r, 41), want[41]), what + ": the next pass does not give the bits of every expert resident");
         lent(r, 1, what + ", the next pass");
     }
+    // A reply's pass formed while the held pass's thread takes and gives back its room: the lookup ids it starts reading touch none of the rows the thread lays, which ThreadSanitizer holds (docs/TESTS.md, arch-deepseek4).
+    {
+        const std::string what = "a held pass recorded while a reply's pass is formed";
+        const Run r = load(2, true);
+        infer::Model& m = *r.loaded->model;
+        const std::vector<uint32_t> a = ids_of(3, held), b = ids_of(7, 1);
+        infer::ExecContext ctx;
+        m.reserve_passes(ctx, 2, held, 2, 1);
+        require(m.apart_rows(ctx) > 0, what + ": no second scratch set");
+        for (size_t round = 0; round < 8; ++round) {
+            infer::Sequence s = m.make_sequence(), t = m.make_sequence();
+            infer::BatchEntry x{&s, a.data(), 41, true}, y{&t, b.data(), 1, true};
+            x.extent = x.n;
+            m.begin_pass(ctx, 0, &x, 1, 0);
+            for (size_t stage = 0; stage < m.stage_count(); ++stage) {
+                m.prepare_pass_stage(ctx, 0, stage);
+                std::exception_ptr failed;
+                std::thread recorder([&] {
+                    try { m.record_pass_stage(ctx, 0, stage); } catch (...) { failed = std::current_exception(); }
+                });
+                try { m.begin_pass(ctx, 1, &y, 1, 1, true); } catch (...) { recorder.join(); throw; }
+                recorder.join();
+                if (failed) std::rethrow_exception(failed);
+                m.abort_pass(ctx, 1);
+                m.commit_pass_stage(ctx, 0);
+            }
+            require(!std::memcmp(m.pass_logits(ctx, 0, 0), want[41].data(), V * sizeof(float)), what + " does not give the bits of every expert resident");
+            m.end_pass(ctx, 0);
+        }
+        require(r.cards[0]->rooms >= 8 && all_back(r), what + ": a card kept or never lent its slots");
+    }
     // A room the device refuses to take or to give back fails its pass, and the next pass has its room and its bits.
     for (const size_t n : {size_t(1), size_t(2)})
         for (size_t card = 0; card < n; ++card)
@@ -4480,8 +4511,8 @@ int main(int argc, char** argv) {
     try {
         const std::string mode = argc == 5 ? argv[2] : "";
         const bool fly = mode == "--dfly2";
-        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--groups")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
-            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --groups FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
+        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
+            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --groups FILE | --held-room FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
         if (!fly) read_golden(argv[1]);
         if (fly) {
             dfly2(argv[1], argv[3], argv[4]);
@@ -4494,6 +4525,8 @@ int main(int argc, char** argv) {
         } else if (argc == 4 && std::string(argv[2]) == "--groups") {
             groups(argv[3], 2);
             groups(argv[3], 4);
+        } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
+            held_room(argv[3]);
         } else if (argc == 4) {
             same_file(argv[3]);
             forward_records(argv[3]);

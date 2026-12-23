@@ -534,6 +534,6 @@ int main() {
         std::fprintf(stderr, "image-cache: FAIL %s\n", e.what());
         return 1;
     }
-    std::printf("image-cache: %zu checks passed\n", checks);
+    std::printf("image-cache: %zu checks passed\n", checks.load());
     return 0;
 }

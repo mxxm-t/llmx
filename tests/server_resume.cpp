@@ -4361,6 +4361,181 @@ void job_read_gives_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& t
     }
 }
 
+// Reads from disk straight into the devices, a job's or a queued request's, hold the last free blocks when a running request's growth step falls due (docs/SERVER.md, The round); the arms are described in docs/TESTS.md.
+enum class GrowthRead { job, queued, beside, pausing };
+void read_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab, GrowthRead arm) {
+    const std::string what = std::string("a request growing into the room of ") + (arm == GrowthRead::queued ? "a queued request's read" : arm == GrowthRead::beside ? "a job's read beside another request" :
+                              arm == GrowthRead::pausing ? "a later request in flight, a queued request's read beside" : "a job's read");
+    const bool queued = arm == GrowthRead::queued || arm == GrowthRead::pausing;
+    const size_t stages = arm == GrowthRead::pausing ? 2 : 1;
+    DiskRoot disk("growth-read");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.keep = true;
+    options.read_wait = std::chrono::minutes(10);
+    const Req first{prompt_of(10, 300, vocab), 20};
+    Reply reply;
+    {
+        server::DiskOptions writes_at_once = options;
+        writes_at_once.idle = std::chrono::milliseconds(0);
+        auto model = on(weights, [stages] { return cpus(stages); })(2048, 16);
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, writes_at_once);
+        std::thread runner([&] { sched.run(); });
+        try {
+            reply = drain(*sched.submit(first.prompt, params_of(first)));
+            within_a_minute([&] { const auto st = sched.stats(); return st.disk_entries >= 1 && !st.disk_in_flight; }, what + ": the conversation written while idle");
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    std::vector<uint32_t> ids = first.prompt;
+    for (uint32_t id : ids_of(reply)) ids.push_back(id);
+    const std::vector<uint32_t> more = prompt_of(50, 30, vocab);
+    ids.insert(ids.end(), more.begin(), more.end());
+    // A chunk's read outlasts the tokens up to the growth step.
+    options.pace = std::chrono::milliseconds(4000);
+    const auto alone = [&](const Req& r) {
+        auto fresh = on(weights, [stages] { return cpus(stages); })(2048, 16);
+        return serve(*fresh, tok, 1, {{r}})[0];
+    };
+    const Req small{prompt_of(60, 100, vocab), 10}, next{ids, 20};
+    // The read holds two blocks and the requests every other one once the first's step falls due.
+    std::vector<Req> running = {{prompt_of(30, arm == GrowthRead::beside ? 1018 : 1530, vocab), 0}};
+    if (arm == GrowthRead::beside) running.push_back({prompt_of(31, 100, vocab), 400});
+    if (arm == GrowthRead::pausing) {
+        running.push_back({prompt_of(31, 1530, vocab), 0});
+        for (Req& r : running) r.stop = stop_at(tok, ids_of(alone(r)), 320);
+    }
+    std::vector<Reply> got;
+    Reply after;
+    server::Scheduler::Stats st;
+    size_t reused = 0;
+    {
+        auto model = on(weights, [stages] { return cpus(stages); }, 8, 0, 0, 0, false, 1, []() -> std::optional<size_t> { return (size_t)1 << 20; })(arm == GrowthRead::pausing ? 3840 : 2048, 16);
+        server::Scheduler sched(*model, tok, 3, 64, 0, false, (size_t)1 << 16, nullptr, 0, false, options);
+        std::thread runner([&] { sched.run(); });
+        try {
+            within_a_minute([&] { return sched.stats().disk_entries >= 1; }, what + ": the kept entry adopted");
+            std::shared_ptr<server::Request> waits;
+            if (queued) {
+                waits = sched.submit(next.prompt, params_of(next));
+            } else {
+                const auto h = sched.submit(small.prompt, params_of(small));
+                drain(*h);
+                sched.follow(h, ids, true);
+            }
+            within_a_minute([&] { return sched.stats().moves[(size_t)server::Move::read_started] >= 1; }, what + ": the read started");
+            std::vector<std::shared_ptr<server::Request>> handles;
+            for (const Req& r : running) handles.push_back(sched.submit(r.prompt, params_of(r)));
+            got.push_back(drain(*handles[0]));
+            st = sched.stats();
+            for (size_t i = 1; i < handles.size(); ++i) got.push_back(drain(*handles[i]));
+            if (waits) {
+                after = drain(*waits);
+                reused = waits->reused();
+            }
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    const auto moves = [&](server::Move m) { return st.moves[(size_t)m]; };
+    const size_t started = moves(server::Move::read_started), done = moves(server::Move::read_done), refused = moves(server::Move::read_refused), gave_way = moves(server::Move::job_gave_way);
+    std::cout << "server-resume: " << what << ": " << got[0].size() << " tokens, " << st.stalls << " passes sat out, " << st.waits << " for a request in flight, " << started << " reads started, " << done << " done, " << refused << " refused and " << gave_way
+              << " given way by its end, " << reused << " tokens reused by the queued request" << std::endl;
+    require(!done, what + ": the read ended before the request did, so its growth may not have met it");
+    if (arm == GrowthRead::pausing) require(st.waits >= 1 && !refused, what + ": " + std::to_string(st.waits) + " waits for the request in flight and " + std::to_string(refused) + " reads refused, against one or more and none");
+    else require((queued ? refused : gave_way) == 1, what + ": " + std::to_string(refused) + " refused and " + std::to_string(gave_way) + " given way, against one read stopped once");
+    for (size_t i = 0; i < running.size(); ++i) same(alone(running[i]), got[i], what + ", request " + std::to_string(i));
+    if (!queued) return;
+    require(reused >= 2 * kBlock, what + ": the queued request reused " + std::to_string(reused) + " tokens, against the 256 on disk");
+    same(alone(next), after, what + ", the queued request");
+}
+
+// A device whose copies run beside its passes and retire only when the test lets them, as those of a card with a second stream may.
+struct HeldBeside : backend::CpuBackend {
+    std::mutex m;
+    bool held = true;
+    std::vector<backend::Ticket> tickets;
+    bool runs_beside() const override { return true; }
+    backend::Ticket submit_beside() override {
+        const backend::Ticket t = CpuBackend::submit_beside();
+        std::lock_guard<std::mutex> lk(m);
+        tickets.push_back(t);
+        return t;
+    }
+    bool done(backend::Ticket t) noexcept override {
+        {
+            std::lock_guard<std::mutex> lk(m);
+            if (held && std::find(tickets.begin(), tickets.end(), t) != tickets.end()) return false;
+        }
+        return CpuBackend::done(t);
+    }
+    void let() {
+        std::lock_guard<std::mutex> lk(m);
+        held = false;
+    }
+};
+// A donor the count evicted holds its two blocks while its copy to host memory runs, and a lone request's growth step needs them: it waits for the copy, and past the wait's bound (`never`) it ends alone and the next request is served.
+void held_copy_gives_growth_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab, bool never) {
+    const std::string what = std::string("a request growing into the room of a donor being copied") + (never ? ", the copy never retiring" : "");
+    auto held = std::make_shared<HeldBeside>();
+    held->set_threads(1);
+    DiskRoot disk("growth-copy");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.wait = never ? std::chrono::milliseconds(300) : std::chrono::milliseconds(60000);
+    const Req long_one{prompt_of(30, 1530, vocab), 0}, next{prompt_of(63, 200, vocab), 20};
+    const auto alone = [&](const Req& r) {
+        auto fresh = on(weights, [] { return cpus(1); })(2048, 16);
+        return serve(*fresh, tok, 1, {{r}})[0];
+    };
+    Reply got, after;
+    std::string end;
+    {
+        auto model = on(weights, [held] { return std::vector<backend::BackendPtr>{held}; })(2048, 16);
+        server::Scheduler sched(*model, tok, 1, 64, 0, false, 4 * ((size_t)64 << 20), nullptr, 0, false, options);
+        std::thread runner([&] { sched.run(); });
+        try {
+            // One seat keeps one donor, so the second conversation evicts the first.
+            for (uint32_t k = 0; k < 2; ++k) {
+                const Req r{prompt_of(60 + k, 240, vocab), 10};
+                drain(*sched.submit(r.prompt, params_of(r)));
+            }
+            within_a_minute([&] { std::lock_guard<std::mutex> lk(held->m); return !held->tickets.empty(); }, what + ": the evicted donor's copy submitted");
+            const auto h = sched.submit(long_one.prompt, params_of(long_one));
+            const auto n = sched.submit(next.prompt, params_of(next));
+            if (!never) {
+                within_a_minute([&] { return sched.stats().stalls >= 1; }, what + ": the request's step finding no room");
+                held->let();
+            }
+            got = collect(*h);
+            end = h->finish() + " " + h->error();
+            after = drain(*n);
+        } catch (...) {
+            held->let();
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        held->let();
+        sched.stop();
+        runner.join();
+    }
+    std::cout << "server-resume: " << what << ": " << got.size() << " tokens, ended with " << end << std::endl;
+    if (never) require(end.rfind("error", 0) == 0 && end.find("no room for the reply to go on") != std::string::npos, what + ": the request ended with " + end + ", against its own error");
+    else {
+        require(end.rfind("length", 0) == 0, what + ": the request ended with " + end);
+        same(alone(long_one), got, what + ", the request");
+    }
+    same(alone(next), after, what + ", the request after it");
+}
+
 // A job that gave way to a conversation's turn starts again only where that turn's room is spare beside it (Cache::job_spare, docs/SERVER.md, Protocol).
 // On 16 blocks a job that fits only while the conversation is idle must start once over five turns, and no pass may hold its rows beside a turn's.
 void job_between_turns(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -6515,6 +6690,8 @@ int main(int argc, char** argv) {
                 restart_without_host_memory(weights, tok, vocab, fault);
             stream_end_seen(weights, tok, vocab);
             for (const JobRead arm : {JobRead::paced, JobRead::held, JobRead::held_group, JobRead::shared, JobRead::seat, JobRead::same_round}) job_read_gives_room(weights, tok, vocab, arm);
+            for (const GrowthRead arm : {GrowthRead::job, GrowthRead::queued, GrowthRead::beside, GrowthRead::pausing}) read_gives_growth_room(weights, tok, vocab, arm);
+            for (const bool never : {false, true}) held_copy_gives_growth_room(weights, tok, vocab, never);
             disk_kept(one, tok, vocab, 4 * ((size_t)64 << 20), (size_t)1 << 16);
             disk_age(one, tok, vocab);
             disk_age_restart(one, tok, vocab);

@@ -336,9 +336,31 @@ constexpr gpu_plan::Row kPromptTileRows[] = {
     {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTileQ8016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     // The Q8_0 16-bit tiles on the integer tensor cores as byte planes take every call of the 16-bit tile at the height it chose, with its grid, parts and bits (docs/CUDA.md); only the CUDA modules from sm_80 have them.
     {gpu_plan::Pick::mat_tile, {kQ8T, kAnyT, kAnyT}, {kTile16Mma + 1, kTile16MmaTall + 1}, 0, gpu_plan::kInt8, 0},
-    // Q4_K's and Q6_K's 16-bit tiles the same way, at 64 outputs as theirs; on gfx12 the matrix tile's row above takes Q4_K first.
+    // Q4_K's and Q6_K's 16-bit tiles the same way, at 64 outputs as theirs; on gfx12 the matrix tile's row above takes each first.
     {gpu_plan::Pick::mat_tile, {kQ4KT, kAnyT, kAnyT}, {kTileQ4K16Mma + 1}, 0, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q6_K, kAnyT, kAnyT}, {kTileQ6K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     {gpu_plan::Pick::mat_tile, {kQ6KT, kAnyT, kAnyT}, {kTileQ6K16Mma + 1}, 0, gpu_plan::kInt8, 0},
+    // Every other type's 16-bit tile on gfx12's matrix unit, Q4_K's body over the type's own decode (kernels/int16_q4k_tiles.h, k_mat).
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {kTileQ5K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q4_0, kAnyT, kAnyT}, {kTileQ4016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q4_1, kAnyT, kAnyT}, {kTileQ4116Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q5_0, kAnyT, kAnyT}, {kTileQ5016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q5_1, kAnyT, kAnyT}, {kTileQ5116Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ4_NL, kAnyT, kAnyT}, {kTileIQ4NL16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q3_K, kAnyT, kAnyT}, {kTileQ3K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q2_K, kAnyT, kAnyT}, {kTileQ2K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ4_XS, kAnyT, kAnyT}, {kTileIQ4XS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ2_XXS, kAnyT, kAnyT}, {kTileIQ2XXS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ2_XS, kAnyT, kAnyT}, {kTileIQ2XS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ3_S, kAnyT, kAnyT}, {kTileIQ3S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ2_S, kAnyT, kAnyT}, {kTileIQ2S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ3_XXS, kAnyT, kAnyT}, {kTileIQ3XXS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ1_S, kAnyT, kAnyT}, {kTileIQ1S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_IQ1_M, kAnyT, kAnyT}, {kTileIQ1M16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q1_0, kAnyT, kAnyT}, {kTileQ1016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_Q2_0, kAnyT, kAnyT}, {kTileQ2016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_NVFP4, kAnyT, kAnyT}, {kTileNVFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::mat_tile, {(int)quant::GGML_TYPE_MXFP4, kAnyT, kAnyT}, {kTileMXFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
 };
 // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
 // A Q4_K matrix goes into lt8 where a 64-lane wave's code objects hold the pack and every lt8 build and a live row reads lt8, the set's tile alone, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
@@ -656,7 +678,7 @@ constexpr gpu_plan::Row kColumnBuildRows[] = {
     {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x2r4 + 1, kRows16x4r4 + 1, kRows16x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}},
     {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x16r4 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {9, 16}},
 };
-// The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
+// The gfx12 matrix tile for a prompt's routed groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
 constexpr gpu_plan::Row kRoutedTileRows[] = {
     {gpu_plan::Pick::routed_mat_tile, {kQ4KT, kAnyT, kAnyT}, {kRoutedTileQ4K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
     {gpu_plan::Pick::expert_rows, {kQ8T, kQ8T, kAnyT}, {kExp80Tile + 1, kExp80Stream + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {1280, 1280}, {2, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutExp80},
@@ -665,6 +687,27 @@ constexpr gpu_plan::Row kRoutedTileRows[] = {
     {gpu_plan::Pick::expert_rows, {kQ4KT, kQ4KT, kAnyT}, {kQ4PairTile + 1, kQ4PairMid + 1, kQ4PairStream + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {2560, 2560}, {1280, 1280}, {2, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutQ4Pair},
     {gpu_plan::Pick::q51_stream, {kQ51T, kAnyT, kAnyT}, {kRoutedQ51Stream16 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8},
     {gpu_plan::Pick::mxfp4_planar_rows, {kMXFP4T, kAnyT, kAnyT}, {kMxfp4pRoutedTile8 + 1, kMxfp4pRoutedStream32_8 + 1, kMxfp4pRoutedStream16_8 + 1, kMxfp4pRoutedStream8 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, gpu_shape::kPlanar4MaxIn}, {}, {1, 2}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutMxfp4Planar4},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q5_K, kAnyT, kAnyT}, {kRoutedTileQ5K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q6_K, kAnyT, kAnyT}, {kRoutedTileQ6K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q4_0, kAnyT, kAnyT}, {kRoutedTileQ4016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q4_1, kAnyT, kAnyT}, {kRoutedTileQ4116Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q5_0, kAnyT, kAnyT}, {kRoutedTileQ5016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q5_1, kAnyT, kAnyT}, {kRoutedTileQ5116Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ4_NL, kAnyT, kAnyT}, {kRoutedTileIQ4NL16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q3_K, kAnyT, kAnyT}, {kRoutedTileQ3K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q2_K, kAnyT, kAnyT}, {kRoutedTileQ2K16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ4_XS, kAnyT, kAnyT}, {kRoutedTileIQ4XS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ2_XXS, kAnyT, kAnyT}, {kRoutedTileIQ2XXS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ2_XS, kAnyT, kAnyT}, {kRoutedTileIQ2XS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ3_S, kAnyT, kAnyT}, {kRoutedTileIQ3S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ2_S, kAnyT, kAnyT}, {kRoutedTileIQ2S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ3_XXS, kAnyT, kAnyT}, {kRoutedTileIQ3XXS16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ1_S, kAnyT, kAnyT}, {kRoutedTileIQ1S16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_IQ1_M, kAnyT, kAnyT}, {kRoutedTileIQ1M16Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q1_0, kAnyT, kAnyT}, {kRoutedTileQ1016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_Q2_0, kAnyT, kAnyT}, {kRoutedTileQ2016Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_NVFP4, kAnyT, kAnyT}, {kRoutedTileNVFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
+    {gpu_plan::Pick::routed_mat_tile, {(int)quant::GGML_TYPE_MXFP4, kAnyT, kAnyT}, {kRoutedTileMXFP416Mat + 1}, gpu_plan::kWave32, gpu_plan::kInt8, 0},
 };
 // One table with its op, which a table must be sound to be (gpu_plan::sound).
 template <const auto& Rows, class F>

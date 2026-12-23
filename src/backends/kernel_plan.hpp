@@ -23,7 +23,7 @@ enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_rout
 constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "hyper_step", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step", "moe_combine", "hyper_entry", "gate_mix", "query_norm", "normed_product", "rope_kv", "rope_kv_aux", "conv_ring", "group_sum", "tile_mix", "rows_pair", "bf16_columns", "moe_step", "rows_push", "rel_tile", "attention_group", "group_norm", "stream_mix", "stream_inject", "route_rows", "hyper_expand", "hyper_norm", "delta_product_step"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
-constexpr size_t kRuleRows = 16;
+constexpr size_t kRuleRows = 64;
 // A rule id as a launch records it, the op times kRuleRows plus the row's place plus one, 0 the family.
 using RuleId = uint16_t;
 static_assert((size_t)Op::kOps * kRuleRows < (size_t(1) << 8 * sizeof(RuleId)), "every op's rows have a rule id");

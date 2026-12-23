@@ -2467,6 +2467,12 @@ private:
     // The expert-grouped step's choice, which fused_step and moe_step both ask: the type of the experts' gate and down, of the shared expert's three and of the router and row gate where each group agrees.
     template <class Moe, class Shared>
     Ruled step_grouped(const Moe& m, const Shared& s, size_t rows, size_t nin, size_t ff, bool int8) const;
+    // The weight type whose twin kernels tk are, found by its 16-bit tile, or kAnyT.
+    static constexpr int twin_type(const TwinKernels& tk) {
+        for (const TypeKernels& t : kTypes)
+            if (t.twin && t.twin->tile[0] == tk.tile[0]) return (int)t.type;
+        return kAnyT;
+    }
     // The prompt tile's call as kPromptTileRows reads it: the rows, the width, the widest projection's outputs and the projections, at the class and layout the tile runs in.
     static gpu_plan::Call tile_call(int type, const Proj* proj, size_t nproj, size_t rows, size_t nin, bool int8, bool lt8);
     // Projections with Q4_K tile copies take the copy's build and the others the raw rows', a call for each kind at the whole group's split (`group_kper`), so a row keeps the group's parts and bits.

@@ -47,6 +47,10 @@ FAST_PATH = re.compile(r'\w+\s*,\s*\d+\s*,[^";]*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,
 MAT_TILE, MAT_TARGETS, MAT_PRODUCTS = "llmx_q4_k_tile16_mat", ["gfx1200", "gfx1201"], 16
 # Each matrix tile's products, whether its weight operand is signed, and the shared memory it must at least hold: Q8_0's stages a step's two blocks of 128 outputs and 64 twin rows there.
 MAT_TILES = {MAT_TILE: (MAT_PRODUCTS, False, 0), "llmx_q4_k_routed_tile16_mat": (24, False, 0), "llmx_q8_0_tile16_mat": (32, True, 128 * 80 + 64 * 144)}
+# The other integer types' tiles are Q4_K's body over their own decode (int16_q4k_tiles.h, k_mat), so they hold its products; the second list decodes to signed bytes.
+MAT_TYPES = {**dict.fromkeys("q5_k q6_k q4_0 q4_1 q5_0 q5_1 q3_k q2_k".split(), False),
+             **dict.fromkeys("iq4_nl iq4_xs iq2_xxs iq2_xs iq3_s iq2_s iq3_xxs iq1_s iq1_m q1_0 q2_0 nvfp4 mxfp4".split(), True)}
+MAT_TILES.update({"llmx_%s_%stile16_mat" % (t, r): (n, s, 0) for t, s in MAT_TYPES.items() for r, n in (("", MAT_PRODUCTS), ("routed_", 24))})
 # The decode rows whose 16-bit twin runs as byte planes on gfx11 and gfx12 (int16.gpu, split_dot), and whether their weight bytes are signed.
 # As many mixed-sign four-way dots take the signed high plane as the unsigned low one, and no 24-bit multiply is left of the emulated 16-bit dot.
 SPLIT_ROWS = {"llmx_q4_k_rows16_1": False, "llmx_q4_k_routed16": False, "llmx_q6_k_rows16_1": False, "llmx_q6_k_routed16": False, "llmx_q8_0_rows16_1": True}

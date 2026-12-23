@@ -4073,6 +4073,141 @@ Replies are level there: 67.3 tok/s against main's 66.9 and 67.2 after 506 token
 Prompts read 3525.0 against 3487.5 and 3471.1 tok/s and 3323.7 against 3281.1 and 3269.1, +1.3 to +1.8% in pairs.
 The greedy ids of every cell equal main's.
 
+## gfx12 matrix tiles for every integer weight type: prompt speed on the R9700 (2026-12-27, PR 2668)
+
+A Q4_K_M file keeps some of its matrices as Q6_K, whose prompt products ran the generic tile while Q4_K's ran on the matrix unit.
+`k_mat` (`kernels/int16_q4k_tiles.h`) gives every integer type but Q8_0, which has a dense matrix tile of its own, the matrix tile, dense and routed: `matrix-paths` counts 40 launches of `llmx_q6_k_tile16_mat` and 20 of `llmx_q6_k_routed_tile16_mat` in the 57-token run of Qwen3.6-35B-A3B, where main has none.
+
+**Model** (R9700 under Windows, ROCm, f16, `generate --temp 0 --ignore-eos --ubatch 2048`, a 128-token reply, alternating rounds, main 23ded9fa34 -> c8d1c4c07c, 2026-12-27; median tok/s; 6 rounds in the one-card cells marked with a star, else 3).
+
+| Model, cards | Prompt tokens | Prompt | Reply |
+|---|---|---|---|
+| Qwen3-8B Q4_K_M, card 0300 | 57* | 1052 -> 1423 | 104.6 -> 104.2 |
+| | 506* | 1366 -> 1928 | 105.1 -> 103.7 |
+| | 1963* | 1661 -> 2161 | 99.4 -> 99.3 |
+| | 16080 | 1287 -> 1548 | 73.3 -> 73.0 |
+| Qwen3.6-35B-A3B Q4_K_M, card 0300 | 57* | 804 -> 947 | 141.1 -> 141.7 |
+| | 519* | 2042 -> 2967 | 147.3 -> 144.5 |
+| | 2005* | 2507 -> 3211 | 167.4 -> 165.5 |
+| | 16323 | 1930 -> 2294 | 158.6 -> 159.3 |
+| Qwen3-8B Q8_0, card 0300, no new tile | 57 | 1633 -> 1737 | 68.7 -> 68.4 |
+| | 506 | 2579 -> 2699 | 68.0 -> 67.7 |
+| | 1963 | 2811 -> 2828 | 65.4 -> 65.5 |
+| | 16080 | 1872 -> 1875 | 53.2 -> 53.2 |
+| Qwen3-8B Q6_K, card 0700 | 506 | 695 -> 2218 | 82.1 -> 81.8 |
+| | 16080 | 591 -> 1372 | 60.7 -> 60.9 |
+| Qwen3-8B Q5_K_M, card 0700 | 506 | 485 -> 2597 | 94.5 -> 94.8 |
+| | 16080 | 433 -> 1502 | 66.7 -> 67.0 |
+| Qwen3-8B Q4_0, card 0700 | 506 | 434 -> 3042 | 115.4 -> 115.6 |
+| | 16080 | 392 -> 1648 | 76.8 -> 77.2 |
+| Qwen3-8B Q3_K_M, card 0700 | 506 | 948 -> 2418 | 107.7 -> 107.8 |
+| | 16080 | 761 -> 1447 | 72.5 -> 72.7 |
+| Qwen3-8B IQ4_XS, card 0700 | 506 | 415 -> 2904 | 108.0 -> 108.3 |
+| | 16080 | 379 -> 1605 | 72.2 -> 72.8 |
+| Qwen3-8B Q4_K_M, layer split over both | 506 | 2251 -> 2853 | 95.4 -> 95.7 |
+| | 16080 | 2101 -> 2574 | 63.0 -> 62.8 |
+| Qwen3-8B Q6_K, layer split over both | 506 | 925 -> 1748 | 74.1 -> 74.4 |
+| | 16080 | 1000 -> 2310 | 53.0 -> 53.6 |
+| Qwen3-8B Q4_0, layer split over both | 506 | 604 -> 2654 | 104.2 -> 103.2 |
+| | 16080 | 678 -> 2717 | 66.6 -> 66.6 |
+| Qwen3.6-35B-A3B Q4_K_M, layer split over both | 519 | 2757 -> 3483 | 143.7 -> 143.5 |
+| | 16323 | 3266 -> 3848 | 133.4 -> 133.5 |
+
+The greedy ids of every cell equal main's in all rounds.
+
+**Why some replies on card 0300 read 1 to 2% lower.** Three cells of the table show it (506, 519 and 2005 tokens); the reply's kernels are not the cause. Removal arms (6 rounds, medians, ms the card was busy, prompt / reply):
+
+| Arm, reply length | Qwen3-8B Q4_K_M, 506 tokens | 35B-A3B Q4_K_M, 519 tokens |
+|---|---|---|
+| main, 128 tokens | 373 / 1217 | 249 / 753 |
+| change, 128 tokens | 264 / 1233 | 172 / 772 |
+| change, 128 tokens, `--ubatch 128` | 294 / 1234 | 259 / 756 |
+| change, 128 tokens, `--ubatch 64` | 339 / 1224 | 343 / 732 |
+| main, 512 tokens | 374 / 4864 | 248 / 2665 |
+| change, 512 tokens | 264 / 4889 | 172 / 2697 |
+| main, 128 tokens, card 0700 | 250 / 1187 | 160 / 642 |
+| change, 128 tokens, card 0700 | 179 / 1190 | 115 / 639 |
+
+- The loss is 16 and 18 ms at 128 tokens and 26 and 32 ms at 512, where a slower reply kernel would give four times the first (64 and 74 ms).
+- With its prompt slowed by a smaller `--ubatch` the 35B loses 2 ms at 128 rows a pass and gains 22 at 64; the 8B, whose prompt ends only 30 ms later at 128 rows, still loses 18 there and 8 at 64.
+- On card 0700 the same two programs differ by 3 and -4 ms.
+
+So it is when the reply starts, not what runs in it.
+
+The cell of 2005 tokens was measured again with the clock beside it (2026-12-29, Qwen3.6-35B-A3B Q4_K_M, card 0300, 20 rounds, 100 runs, main 790732a89c -> b6bf1f273d, which holds PR 2359's opt-in tile on top of this change; means, greedy ids equal):
+
+| | Main | Change | Difference in ms |
+|---|---|---|---|
+| Prompt | 782 ms | 609 ms | -22% |
+| Reply of 128 tokens | 168.7 tok/s | 166.4 tok/s | +1.42% (95%: 0.92 to 1.94) |
+| Reply of 512 tokens | 168.8 tok/s | 168.0 tok/s | +0.48% (95%: 0.08 to 0.85) |
+| Last 384 tokens | | | +0.17% (95%: -0.32 to 0.61) |
+| Card clock over the 128-token reply | 3206 MHz | 3029 MHz | |
+
+The steps are level and the reply starts at a lower clock; the 8B is measured below, and for the other cells this is inferred.
+Card 0300 comes out of the load at a low clock and takes a second or more of work to rise (clock sampled in issue 2354), and a prompt that ends 109 and 77 ms sooner leaves more of the slow part to the reply.
+Prompt and 128-token reply together take 1590 -> 1497 ms and 1002 -> 944 ms.
+
+On the landing base (30 Dec 2026, main 2a073e3f17 -> 6788d8dd90, card 0300, medians of 3 rounds, greedy ids equal):
+
+| Q4_K_M, ROCm under Windows, f16, 128-token reply | Prompt tok/s | Reply tok/s | Request to last token |
+| --- | --- | --- | --- |
+| Qwen3-8B, 506 prompt tokens | 1675 -> 1874 | 107.7 -> 104.4 | 1490 -> 1497 ms |
+| Qwen3-8B, 1963 | 1661 -> 2439 | 99.7 -> 99.8 | 2467 -> 2086 ms |
+| Qwen3.6-35B-A3B, 519 | 2084 -> 3000 | 144.8 -> 144.8 | 1133 -> 1058 ms |
+| Qwen3.6-35B-A3B, 2005 | 2522 -> 3223 | 168.2 -> 165.2 | 1558 -> 1397 ms |
+
+The 8B's reply after 506 tokens took 3.20% longer, over the frozen limit of 3.0%.
+That cell was run again with long replies beside short ones (30 Dec 2026, the same two programs, 20 rounds, 80 runs, means, greedy ids equal); it says where the loss lies and does not replace the 3.20%:
+
+| Qwen3-8B Q4_K_M, 506 prompt tokens | Main | Change | Difference (95%) |
+| --- | --- | --- | --- |
+| Reply of 128 tokens | 105.90 tok/s | 105.16 tok/s | +0.71% in ms (0.10 to 1.27) |
+| Reply of 512 tokens | 105.24 tok/s | 104.92 tok/s | +0.31% in ms (0.04 to 0.57) |
+| Last 384 tokens | | | +0.18% in ms (-0.20 to 0.52) |
+| Request to last token, 128 | 1588 ms | 1471 ms | -117 ms (-138 to -96) |
+| Request to last token, 512 | 5215 ms | 5139 ms | -76 ms (-109 to -46) |
+| Card clock over the 128-token reply | 2880 MHz | 2840 MHz | -40 MHz (-129 to 54) |
+
+The reply starts slower and its later tokens are level; the card's clock is the likely reason, not shown.
+The card stands at about 1700 MHz and leaves that at once in some runs and 410 to 510 ms after the prompt starts in most, so a prompt read sooner may leave more of the rise to the reply.
+It rose at once in 3 of 20 runs of main and 8 of 20 of the change at 128 tokens, and in 8 and 7 of 20 at 512.
+Compared within the same state, the change's 128-token reply is still 9 ms (at once, 1191 -> 1200) and 17 ms (later, 1212 -> 1229) longer, beside the 117 ms the request gains.
+
+On 2026-12-23, with an older main: `bench -p 512 -n 512 -r 4` with the clock sampled beside it, main in each round twice, shows them level: at 3376 to 3392 MHz the reply is 165.3 tok/s on main (median of 11 processes, 162.6 to 166.0) and 165.4 with this change (5 processes, 164.2 to 165.8).
+The same reply over forced tokens fell to 139 and 107 tok/s in two processes, both of main, at 2875 and 2548 MHz beside another program's 97 and 332 CPU seconds.
+
+**Kernels** (card 0300, `backend-rocm-test`'s product of 2048 rows, the generic tile -> the matrix tile, mean of two runs' medians in ms).
+
+| Type | Dense | Routed |
+|---|---|---|
+| Q4_K | 11.08 -> 1.55 ms | 10.13 -> 2.53 ms |
+| Q8_0 | 5.30 -> 1.08 ms | 12.4, no matrix tile |
+| Q5_K | 10.11 -> 1.61 ms | 10.80 -> 2.67 ms |
+| Q6_K | 6.65 -> 1.94 ms | 11.88 -> 3.11 ms |
+| Q4_0 | 10.75 -> 1.38 ms | 11.41 -> 2.41 ms |
+| Q4_1 | 11.33 -> 1.47 ms | 11.22 -> 2.63 ms |
+| Q5_0 | 11.06 -> 1.58 ms | 11.81 -> 2.57 ms |
+| Q5_1 | 10.81 -> 1.61 ms | 11.38 -> 2.94 ms |
+| IQ4_NL | 11.39 -> 1.46 ms | 11.60 -> 2.08 ms |
+| Q3_K | 6.70 -> 2.01 ms | 12.31 -> 3.17 ms |
+| Q2_K | 6.80 -> 2.02 ms | 7.69 -> 2.95 ms |
+| IQ4_XS | 11.30 -> 1.46 ms | 11.97 -> 1.80 ms |
+| IQ2_XXS | 11.21 -> 1.56 ms | 12.33 -> 2.08 ms |
+| IQ2_XS | 7.17 -> 1.99 ms | 8.18 -> 2.31 ms |
+| IQ3_S | 11.67 -> 1.69 ms | 12.14 -> 1.99 ms |
+| IQ2_S | 7.22 -> 2.05 ms | 8.20 -> 2.63 ms |
+| IQ3_XXS | 11.38 -> 1.64 ms | 12.00 -> 1.84 ms |
+| IQ1_S | 11.96 -> 1.55 ms | 12.29 -> 1.78 ms |
+| IQ1_M | 7.38 -> 2.06 ms | 8.54 -> 2.30 ms |
+| Q1_0 | 10.95 -> 1.37 ms | 11.37 -> 1.60 ms |
+| Q2_0 | 11.21 -> 1.38 ms | 11.72 -> 1.76 ms |
+| NVFP4 | 7.19 -> 1.81 ms | 8.10 -> 2.06 ms |
+| MXFP4 | 10.10 -> 1.69 ms | 10.82 -> 2.17 ms |
+
+Q8_0 has only the dense matrix tile, so its routed prompt products still run the generic one.
+At 40 and 16 rows the dense matrix tile is 2.7 to 6.5 times as fast; routed products of 40 rows are 1.7 to 3.2 times as fast on the 13 types that launch a tile there, and those of 16 rows launch none in either arm.
+
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 
 Every figure here is measured on one MI50 with the kernel of the stream split above at Qwen4-35B-A3B's shape (Q8_0, low rank 256), in a harness that launches the mix alone, 30 rounds of 40 launches, with the outputs' bits equal to the base over 40 sets in every arm.

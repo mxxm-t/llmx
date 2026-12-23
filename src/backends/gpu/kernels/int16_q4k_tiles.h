@@ -130,24 +130,32 @@ __device__ __forceinline__ void mat_store(const TileCall& c, unsigned pi, unsign
             }
     }
 }
-// Q4_K's 16-bit prompt tile on the matrix unit, llmx_q4_k_tile16's grid and bits: a wave takes 16 outputs by 32 rows, the twin's values as a signed high and an unsigned low byte plane, so each sub-block's integer sum is exact.
+// A type's 16-bit prompt tile on the matrix unit, its generic tile16's grid and bits: a wave takes 16 outputs by 32 rows, the twin's values as a signed high and an unsigned low byte plane, so each sub-block's integer sum is exact.
 // A lane is a row and a register half an output, so the twin's scale and sum are a lane's own and the weights' scale and min come from the wave's shared memory, which its first 16 lanes write.
-template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
+template <typename KT, bool ROUTED, int G> __device__ __forceinline__ void k_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
     constexpr int OUTS = kTileOut, ROWS = kTileRows;   // G is a wave's row groups of 16
     static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
+    constexpr int H = KRaw<KT>::halves, OFFSET = KRaw<KT>::offset, SUBS = KT::values / 32;
+    // The terms are the generic tile's: ds * isum where the type's min is zero or its offset joins the integer sum, else k_term's.
+    constexpr bool MIN = !(KNoMin<KT>::value || KZeroMin<KT>::value || OFFSET || __is_same(KT, rq::IQ4_NL)), SIGNED = KSigned<KT>::value;
+    using Scale = typename std::conditional<MIN, float2, float>::type;
     unsigned bx = blockIdx.x, by = blockIdx.y;
     if constexpr (!ROUTED) tile_band(bx, by);   // the routed build keeps its order
     const unsigned pi = tile_proj(c, bx);
     const unsigned long long gi = ROUTED ? tg.first + by : 0;
-    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / 256 * 144;
+    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / KT::values * KT::bytes;
     const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
     const unsigned long long o0 = (unsigned long long)(bx - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = ROUTED ? 0 : (unsigned long long)by * ROWS;
     const unsigned long long kbeg = (unsigned long long)blockIdx.z * c.kper;
     const unsigned long long kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
-    __shared__ float2 scale[kThreads / 32][2][16];
+    __shared__ Scale scale[kThreads / 32][2][H][16];
     const unsigned long long o = o0 + col;
     const unsigned* ent = ROUTED ? tg.tab + tg.order0 + tg.tab[4 * gi + 1] : nullptr;
     const unsigned char* wrow = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + (o < nout ? o : 0) * row_bytes;
+    // The based form: the workgroup's first output as a uniform base and the lane's row as a 32-bit offset, as the generic tile reads (WBased).
+    constexpr bool BASED = KBased<KT>::value;
+    const gpu_based wb = gpu_base(c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + (unsigned long long)(bx - c.start[pi]) * OUTS * row_bytes);
+    const unsigned wlo = o < nout ? (unsigned)((16 * (wave % 4) + col) * row_bytes) : 0u;
     const short* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
     const unsigned char* sxt = (const unsigned char*)c.xs + b0 * c.xrow * 8;
@@ -159,27 +167,57 @@ template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const Tile
         xr[g] = b0 + r < nrows ? (ROUTED ? (unsigned)(ent[r] / tg.per) : r) * c.xrow : 0u;
         acc[g] = (mat_i8)0;
     }
-    // A part starts and ends at an even sub-block, so a step is the two sub-blocks of one 32-byte run of nibbles.
+    // A step is two sub-blocks, which share the words of a K-quant's block, as a part starts and ends at an even one; a lane decodes values 8 half to 8 half + 7 of each 16.
     for (unsigned long long k0 = kbeg; k0 < kend; k0 += 2) {
-        const unsigned char* blk = wrow + k0 / 8 * 144;
-        const unsigned sub = (unsigned)(k0 % 8);
-        const QWords<4> hd = *(const GPU_PACKED(QWords<4>)*)blk;
-        const QWords<2> w0 = *(const GPU_PACKED(QWords<2>)*)(blk + 16 + 16 * (sub >> 1) * 2 + 8 * half), w1 = *(const GPU_PACKED(QWords<2>)*)(blk + 32 + 16 * (sub >> 1) * 2 + 8 * half);
+        const bool both = SUBS % 2 == 0 || k0 + 1 < kend;
+        const unsigned first = SUBS % 2 ? 0u : (unsigned)(k0 % SUBS), next = SUBS % 2 ? 0u : 1u;
+        KRaw<KT> raw[2][2];
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            const unsigned long long block = SUBS % 2 ? k0 + (both ? s : 0) : k0 / SUBS;
+#pragma unroll
+            for (int e = 0; e < 2; ++e) {
+                const unsigned part = (unsigned)(2 * e + half), sub = first + s * next;
+                if constexpr (BASED) {
+                    const WBased b{wb, (unsigned)(block * KT::bytes), wlo};
+                    if constexpr (KPairs<KT>::value) {
+                        if (s == 1) raw[1][e].pair(raw[0][e], b, sub, part);
+                        else raw[0][e].load(b, sub, part);
+                    } else raw[s][e].load(b, sub, part);
+                } else raw[s][e].load(wrow + block * KT::bytes, sub, part);
+            }
+        }
+        // The scales are one masked step of their own, so the rest of the loop is a single block the compiler schedules as a whole.
         if (half == 0) {
-            const unsigned sc[3] = {hd.y, hd.z, hd.w};
-            const float d = __half2float(__ushort_as_half((unsigned short)(hd.x & 0xffff))), dmin = __half2float(__ushort_as_half((unsigned short)(hd.x >> 16)));
 #pragma unroll
             for (int s = 0; s < 2; ++s) {
-                unsigned sv, mv;
-                k45_scale_min(sc, sub + s, sv, mv);
-                scale[wave][s][col] = make_float2(d * (float)sv, dmin * (float)mv);
+#pragma unroll
+                for (int h = 0; h < H; ++h) {
+                    unsigned v[2];
+                    float ds, dm;
+                    raw[s][h].decode(first + s * next, 2u * h, v, ds, dm);
+                    if constexpr (MIN) scale[wave][s][h][col] = make_float2(ds, dm);
+                    else scale[wave][s][h][col] = ds;
+                }
+            }
+        }
+        mat_i2 w[2][2];
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+#pragma unroll
+            for (int e = 0; e < 2; ++e) {
+                unsigned v[2];
+                float ds, dm;
+                raw[s][e].decode(first + s * next, (unsigned)(2 * e + half), v, ds, dm);
+                w[s][e] = (mat_i2){(int)v[0], (int)v[1]};
             }
         }
 #pragma unroll
         for (int s = 0; s < 2; ++s) {
-            const mat_i2 a0 = {(int)((w0.x >> (4 * s)) & 0x0F0F0F0Fu), (int)((w0.y >> (4 * s)) & 0x0F0F0F0Fu)}, a1 = {(int)((w1.x >> (4 * s)) & 0x0F0F0F0Fu), (int)((w1.y >> (4 * s)) & 0x0F0F0F0Fu)};
+            if (s == 1 && !both) break;
             mat_i2 hi[G][2], lo[G][2];
-            float xd[G], xsum[G];
+            float xd[G];
+            typename std::conditional<OFFSET == 0, float, int>::type xsum[H][G];
 #pragma unroll
             for (int g = 0; g < G; ++g) {
                 const unsigned xb = xr[g] + (unsigned)(k0 + s) * c.xblock;
@@ -190,40 +228,85 @@ template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const Tile
                     hi[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u)};
                 }
                 xd[g] = at<float>(dxt, xb * 4u);
-                xsum[g] = (float)(at<int>(sxt, xb * 8u) + at<int>(sxt, xb * 8u + 4u));
+                if constexpr (MIN || OFFSET) {
+                    const int lower = at<int>(sxt, xb * 8u), upper = at<int>(sxt, xb * 8u + 4u);
+#pragma unroll
+                    for (int h = 0; h < H; ++h) xsum[h][g] = (OFFSET ? -OFFSET : 1) * (H == 1 ? lower + upper : h ? upper : lower);
+                    // Hidden from the compiler, the negated sum joins its integer sum's shift in one instruction in place of two.
+                    if constexpr (OFFSET != 0)
+#pragma unroll
+                        for (int h = 0; h < H; ++h) asm volatile("" : "+v"(xsum[h][g]));
+                }
             }
-            // The row groups in turn at each step, so a group's next product does not wait on its last.
-            mat_i8 is[G];
+            // The row groups in turn at each product, so a group's next one does not wait on its last; a scale's 32 values are two products a plane, those of 16 one.
 #pragma unroll
-            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, true>(a0, hi[g][0], (mat_i8)0);
+            for (int h = 0; h < H; ++h) {
+                mat_i8 is[G];
 #pragma unroll
-            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, true>(a1, hi[g][1], is[g]);
+                for (int g = 0; g < G; ++g) is[g] = (mat_i8)0;
 #pragma unroll
-            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, false>(a0, lo[g][0], is[g] << 8);
+                for (int e = h; e < (H == 1 ? 2 : h + 1); ++e)
 #pragma unroll
-            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, false>(a1, lo[g][1], is[g]);
-#pragma unroll
-            for (int v = 0; v < 8; ++v) {
-                const float2 ws = scale[wave][s][v + 8 * half];
+                    for (int g = 0; g < G; ++g) is[g] = mat_iu8<SIGNED, true>(w[s][e], hi[g][e], is[g]);
 #pragma unroll
                 for (int g = 0; g < G; ++g) {
-                    const float term = fmaf(ws.x, (float)is[g][v], -(ws.y * xsum[g]));
-                    acc[g][v] = __float_as_int(fmaf(xd[g], term, __int_as_float(acc[g][v])));
+                    is[g] = is[g] << 8;
+                    if constexpr (OFFSET != 0) is[g] += (mat_i8)xsum[h][g];
+                }
+#pragma unroll
+                for (int e = h; e < (H == 1 ? 2 : h + 1); ++e)
+#pragma unroll
+                    for (int g = 0; g < G; ++g) is[g] = mat_iu8<SIGNED, false>(w[s][e], lo[g][e], is[g]);
+#pragma unroll
+                for (int v = 0; v < 8; ++v) {
+                    const Scale ws = scale[wave][s][h][v + 8 * half];
+#pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        float term;
+                        if constexpr (MIN) term = k_term<KT>(ws.x, ws.y, is[g][v], xsum[h][g]);
+                        else term = ws * (float)is[g][v];
+                        acc[g][v] = __float_as_int(fmaf(xd[g], term, __int_as_float(acc[g][v])));
+                    }
                 }
             }
         }
     }
     mat_store<ROUTED, 1, G>(c, pi, nout, nrows, o0 + 8 * half, ent, [&](int g) { return b0 + 32 * (wave / 4) + 16 * g + col; },
-        [&](int, int g, int v) { return ROUTED ? k_out<rq::Q4_K>(__int_as_float(acc[g][v]), c.f[pi]) : __int_as_float(acc[g][v]); });
+        [&](int, int g, int v) { return k_out<KT>(__int_as_float(acc[g][v]), c.f[pi]); });
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q4k_mat<false, 2>(c, q, dx, TileGroups{}); }
 // The routed build: a block row is a group of up to 64 entries of one expert, a lane's row its entry's twin row, and a wave with no entry past its first 16 runs one row group.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_routed_tile16_mat(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups tg, const short* q, const float* dx LLMX_SEEN) {
-    const unsigned nrows = tg.tab[4 * (tg.first + blockIdx.y) + 2], first = 32u * (threadIdx.x / 128);
-    if (first >= nrows) return;
-    if (first + 16 < nrows) q4k_mat<true, 2>(c, q, dx, tg);
-    else q4k_mat<true, 1>(c, q, dx, tg);
-}
+// The waves a SIMD the compiler plans the tiles' registers for: at most 8, one workgroup's, so it issues a step's loads together in place of one after another in fewer registers.
+#define LLMX_MAT_WAVES __attribute__((amdgpu_waves_per_eu(4, 8)))
+#define LLMX_KMAT(t, KT)                                                                                                                                                                          \
+    extern "C" __global__ void LLMX_MAT_WAVES __launch_bounds__(kThreads) llmx_##t##_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { k_mat<KT, false, 2>(c, q, dx, TileGroups{}); } \
+    extern "C" __global__ void LLMX_MAT_WAVES __launch_bounds__(kThreads) llmx_##t##_routed_tile16_mat(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups tg, const short* q, const float* dx LLMX_SEEN) {       \
+        const unsigned nrows = tg.tab[4 * (tg.first + blockIdx.y) + 2], first = 32u * (threadIdx.x / 128);                                                                                         \
+        if (first >= nrows) return;                                                                                                                                                               \
+        if (first + 16 < nrows) k_mat<KT, true, 2>(c, q, dx, tg);                                                                                                                                  \
+        else k_mat<KT, true, 1>(c, q, dx, tg);                                                                                                                                                     \
+    }
+LLMX_KMAT(q4_k, rq::Q4_K)
+LLMX_KMAT(q5_k, rq::Q5_K)
+LLMX_KMAT(q6_k, rq::Q6_K)
+LLMX_KMAT(q4_0, rq::Q4_0)
+LLMX_KMAT(q4_1, rq::Q4_1)
+LLMX_KMAT(q5_0, rq::Q5_0)
+LLMX_KMAT(q5_1, rq::Q5_1)
+LLMX_KMAT(iq4_nl, rq::IQ4_NL)
+LLMX_KMAT(q3_k, rq::Q3_K)
+LLMX_KMAT(q2_k, rq::Q2_K)
+LLMX_KMAT(iq4_xs, rq::IQ4_XS)
+LLMX_KMAT(iq2_xxs, rq::IQ2_XXS)
+LLMX_KMAT(iq2_xs, rq::IQ2_XS)
+LLMX_KMAT(iq3_s, rq::IQ3_S)
+LLMX_KMAT(iq2_s, rq::IQ2_S)
+LLMX_KMAT(iq3_xxs, rq::IQ3_XXS)
+LLMX_KMAT(iq1_s, rq::IQ1_S)
+LLMX_KMAT(iq1_m, rq::IQ1_M)
+LLMX_KMAT(q1_0, rq::Q1_0)
+LLMX_KMAT(q2_0, rq::Q2_0)
+LLMX_KMAT(nvfp4, rq::NVFP4)
+LLMX_KMAT(mxfp4, rq::MXFP4)
 // Q8_0's 16-bit prompt tile on the matrix unit, llmx_q8_0_tile16's parts and bits: 128 outputs by 64 rows a workgroup, a wave 32 outputs by 32 rows, acc = fma(dw * dx, isum, acc) in block order.
 // A step stages two blocks in shared memory, the weights' codes in the lane order the matrix unit reads with their scales as floats, and the twin as its signed high and unsigned low byte planes.
 __device__ __forceinline__ void q8_mat(const TileCall& c, const short* q, const float* dx) {

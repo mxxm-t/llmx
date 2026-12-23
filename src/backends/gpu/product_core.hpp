@@ -845,7 +845,7 @@ inline void GpuBackend<Api>::routed(const Projection* proj, size_t nproj, CSlice
                 tg.first = first;
                 return Args(t, tg, q, d);
             };
-            if (mat) launch_rows(rule, kRoutedTileQ4K16Mat, (unsigned)gx, groups, from);
+            if (mat) launch_rows(rule, (Kernel)(kRoutedTileRows[rule.rule].need_kernels[0] - 1), (unsigned)gx, groups, from);
             for (const auto& [kernel, threads] : builds)
                 if (!mat && kernel != kKernels && (route_only_.empty() || std::strstr(kKernelRows[kernel].name, route_only_.c_str())))
                     launch_rows(rule, kernel, (unsigned)(kernel == thin ? (gx + 3) / 4 : gx), groups, from, threads);
@@ -1275,9 +1275,9 @@ inline void GpuBackend<Api>::tile(const TwinKernels& tk, const Proj* proj, size_
         gx64 += (proj[pi].nout + kTileOut - 1) / kTileOut;
     }
     const size_t tall_from = int8 ? dev_.profile.qtile_tall_from_8bit : dev_.profile.qtile_tall_from;
-    // A gfx12 device runs the 16-bit Q4_K and Q8_0 tiles on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
+    // A gfx12 device runs the 16-bit tile of every type on its matrix unit, with the same grid, parts and bits (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     // A CUDA device from sm_80 runs the 16-bit Q8_0 tile at either height and the Q4_K and Q6_K tiles on its tensor cores.
-    const int mat_type = tk.tile[0] == kTileQ4K16 ? kQ4KT : tk.tile[0] == kTileQ6K16 ? kQ6KT : tk.tile[0] == kTile16 && !int8 ? kQ8T : kAnyT;
+    const int mat_type = tk.tile[0] == kTile16 && int8 ? kAnyT : twin_type(tk);
     const Ruled mat_rule = ask(gpu_plan::Op::prompt_tile, kPromptTileRows, tile_call(mat_type, proj, nproj, rows, nin, int8, false));
     const bool mat = mat_rule.pick == gpu_plan::Pick::mat_tile;
     // CUDA's byte-plane tiles keep the height the 16-bit tile chose, and the gfx12 matrix tiles its 64-output grid.

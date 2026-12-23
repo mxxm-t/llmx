@@ -78,7 +78,7 @@ pick | staged_f32 | computes 8 input rows per block, with 8 outputs at width 204
 pick | staged_bf16 | computes 12 outputs by 8 input rows per block and reduces the sums through shared memory
 pick | set_tile | handwritten gfx906 assembly for Q4_K prompts
 pick | set_q8_tile | handwritten gfx906 assembly for Q8_0 prompts over packed 64-row tiles
-pick | mat_tile | a 16-bit prompt tile on the matrix units with the generic tile's bits: Q4_K and Q8_0 on gfx1200 and gfx1201, Q8_0, Q4_K and Q6_K as byte planes on CUDA
+pick | mat_tile | a 16-bit prompt tile on the matrix units with the generic tile's bits: every integer type on gfx1200 and gfx1201, Q8_0, Q4_K and Q6_K as byte planes on CUDA
 pick | lt8_repack | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it
 pick | bf16_copy | keeps an exact BF16 copy beside F32 router weights
 pick | q8_tile_copy | keeps a 64-row-interleaved Q8_0 tile copy beside marked Q8_0 weights

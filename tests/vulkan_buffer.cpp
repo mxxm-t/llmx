@@ -288,7 +288,8 @@ struct KernelCalls {
 int unit_checks(int index) {
     int failures = 0;
     for (int open = 0; open < 6; ++open) {
-        backend::VulkanBackend b(index);
+        const auto own = std::make_unique<backend::VulkanBackend>(index);
+        backend::VulkanBackend& b = *own;
         const auto dev = backend::VulkanLifetimeTest::device(b);
         if (!dev->memory_budget) {
             std::cout << "units: SKIP - the device reports no heap usage (VK_EXT_memory_budget)\n";
@@ -383,7 +384,8 @@ int scratch_checks(const std::string& file, int index) {
     int failures = 0;
     // Every pipeline a pass can make lazily, the first of each kernel and its other builds, grows the heap together by no more than the backend keeps.
     {
-        backend::VulkanBackend b(index);
+        const auto own = std::make_unique<backend::VulkanBackend>(index);
+        backend::VulkanBackend& b = *own;
         const auto start = std::chrono::steady_clock::now();
         // A driver that compiles on the host takes most of the test here, so the builds run on every usable CPU; each fills only its own kernel slot.
         core::JobThreads pool(size_t(core::automatic_threads() - 1));
@@ -4031,7 +4033,8 @@ int unordered_checks() {
 // Four projections of one call, whose own splits agree, keep their parts within the scratch reserved for the call's widths, and each gives the bits of its own matmul.
 // The device plans as an untuned one of 16 compute units, where three such projections in one dispatch would keep 6 MiB.
 int shared_parts_checks(int index) {
-    backend::VulkanBackend b(index);
+    const auto own = std::make_unique<backend::VulkanBackend>(index);
+    backend::VulkanBackend& b = *own;
     const auto dev = backend::VulkanLifetimeTest::device(b);
     if (!dev->caps.integer_dot) {
         std::cout << "shared parts: SKIP - the device has no integer dot product\n";

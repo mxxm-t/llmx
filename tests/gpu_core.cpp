@@ -3017,9 +3017,9 @@ int main(int argc, char** argv) {
         require(refusal(11) == "fake: mHC coefficient outputs overlap their inputs", "a norm weight over the coefficients the fused mHC launch writes is refused");
         require(refusal(12).empty(), "the fused mHC launch takes a norm weight right after the coefficients");
     }
-    // A table of 16 rows fits a rule id and one of 17 does not (gpu_plan::sound, kRuleRows).
+    // A table of 64 rows fits a rule id and one of 65 does not (gpu_plan::sound, kRuleRows).
     {
-        constexpr gpu_plan::Row sixteen[16] = {}, seventeen[17] = {};
+        constexpr gpu_plan::Row most[gpu_plan::kRuleRows] = {}, over[gpu_plan::kRuleRows + 1] = {};
         gpu_plan::Row edge[1] = {};
         auto& row = edge[0];
         row.need_kernels[gpu_plan::kLaunchSlots - 1] = 1;
@@ -3030,7 +3030,7 @@ int main(int argc, char** argv) {
                 "a dependency does not share the optional launch counter");
         ++row.own;
         require(!gpu_plan::sound(edge) && gpu_plan::launches(row, 1) == -1, "a row cannot claim the optional launch counter");
-        require(gpu_plan::sound(sixteen) && !gpu_plan::sound(seventeen), "a plan table holds up to 16 rows, each with a rule id of its own");
+        require(gpu_plan::sound(most) && !gpu_plan::sound(over), "a plan table holds up to 64 rows, each with a rule id of its own");
     }
     // Why no row decided a launch: kernel 4 is in no row, 5 only in a row that is not live, 6 in that row and in a live one; a kernel a row needs beside its own is not launched by it.
     {
@@ -5607,7 +5607,7 @@ int main(int argc, char** argv) {
         // Every prompt tile's launch holds each output and row its call names, for every weight type, class and module, at the outputs and rows a block of that kernel writes (kernels/int16.gpu).
         // The grids stand here beside the kernels' own, the longest name first, so a launch counted for another build's block fails, and so does a prompt tile of the module that no call launched; the gfx906 set's tiles are in none of these.
         struct Grid { const char* ends; size_t outs, rows; };
-        static constexpr Grid grids[] = {{"_tile16_mma_tall", 128, 64}, {"q8_0_tile16_mat", 128, 64}, {"q4_k_tile16_mat", 64, 64}, {"_tile16_mma", 64, 64}, {"_tile8_square", 128, 128}, {"_tile16_tall", 128, 64},
+        static constexpr Grid grids[] = {{"_tile16_mma_tall", 128, 64}, {"q8_0_tile16_mat", 128, 64}, {"_tile16_mat", 64, 64}, {"_tile16_mma", 64, 64}, {"_tile8_square", 128, 128}, {"_tile16_tall", 128, 64},
                         {"_tile8_tall", 128, 64}, {"_f16_tile_tall", 128, 64}, {"_tile16", 64, 64}, {"_tile8", 64, 64}, {"_bf16_tile_bf16", 64, 64}, {"_bf16_tile_wide", 64, 64}, {"_tile", 64, 64}};
         const auto grid_of = [&](const std::string& n) -> const Grid* {
             for (const Grid& g : grids)

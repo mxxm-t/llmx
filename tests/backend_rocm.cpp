@@ -2628,7 +2628,7 @@ void mat_tile(Backend& g, const MatKind& kind) {
     const std::vector<std::string> live = g.take_kernel_paths().live;
     const bool mat_live = std::find(live.begin(), live.end(), kind.row) != live.end();
     const uint32_t type = kind.type;
-    const size_t qk = type == quant::GGML_TYPE_Q4_K ? 256 : 32;
+    const size_t qk = quant::storage_type(type)->block_size;
     const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
     const auto generic_tile = [&](const std::map<std::string, size_t>& l) { return has(l, kind.tile) || has(l, kind.tall); };
     size_t took = 0, split = 0;
@@ -2645,7 +2645,7 @@ void mat_tile(Backend& g, const MatKind& kind) {
             auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(s.nout * rows * 4);
             const RowRun rr{rows, rows};
             for (int add : {0, 1}) {
-                const std::string cell = std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
+                const std::string cell = std::string(kind.mat) + " " + std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
                 size_t ruled = 0;
                 const auto run = [&](bool set) {
                     g.write(*yb, 0, y0.data(), y0.size() * 4);
@@ -2683,7 +2683,7 @@ void mat_tile(Backend& g, const MatKind& kind) {
             auto xb = g.adopt(x.data(), x.size() * 4);
             const std::shared_ptr<Buffer> yb[3] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4), g.alloc(nouts[2] * rows * 4)};
             const RowRun rr{rows, rows};
-            const std::string cell = "three projections rows " + std::to_string(rows);
+            const std::string cell = std::string(kind.mat) + " three projections rows " + std::to_string(rows);
             size_t ruled = 0;
             const auto run = [&](bool set) {
                 g.generic_kernels(!set);
@@ -2713,6 +2713,15 @@ void mat_tile(Backend& g, const MatKind& kind) {
     if (mat_live) require(took > 0 && split > 0, std::string("the matrix tile's row, ") + kind.row + ", took whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
     std::cout << "mat_tile " << kind.mat << ": " << took << " matrix-tile calls, " << split << " split\n";
 }
+// The integer types whose gfx12 matrix tiles share Q4_K's body.
+const std::pair<uint32_t, std::string> kMatTypes[] = {{quant::GGML_TYPE_Q5_K, "q5_k"}, {quant::GGML_TYPE_Q6_K, "q6_k"}, {quant::GGML_TYPE_Q4_0, "q4_0"}, {quant::GGML_TYPE_Q4_1, "q4_1"}, {quant::GGML_TYPE_Q5_0, "q5_0"}, {quant::GGML_TYPE_Q5_1, "q5_1"}, {quant::GGML_TYPE_IQ4_NL, "iq4_nl"}, {quant::GGML_TYPE_Q3_K, "q3_k"}, {quant::GGML_TYPE_Q2_K, "q2_k"}, {quant::GGML_TYPE_IQ4_XS, "iq4_xs"}, {quant::GGML_TYPE_IQ2_XXS, "iq2_xxs"}, {quant::GGML_TYPE_IQ2_XS, "iq2_xs"}, {quant::GGML_TYPE_IQ3_S, "iq3_s"}, {quant::GGML_TYPE_IQ2_S, "iq2_s"}, {quant::GGML_TYPE_IQ3_XXS, "iq3_xxs"}, {quant::GGML_TYPE_IQ1_S, "iq1_s"}, {quant::GGML_TYPE_IQ1_M, "iq1_m"}, {quant::GGML_TYPE_Q1_0, "q1_0"}, {quant::GGML_TYPE_Q2_0, "q2_0"}, {quant::GGML_TYPE_NVFP4, "nvfp4"}, {quant::GGML_TYPE_MXFP4, "mxfp4"}};
+// The prompt tile row that `kernel` serves, by the list plan_edges holds to the plan's table, so a row that moves is still the one asked.
+std::string prompt_row(const std::string& kernel) {
+    for (const twin_checks::FastPath& f : twin_checks::fast_paths())
+        if (f.op == gpu_plan::Op::prompt_tile && kernel == f.kernels) return twin_checks::rule_id(f.op, f.rule);
+    require(false, kernel + ": a row of the prompt tile's plan names the kernel");
+    return {};
+}
 void mat_tile(Backend& g) {
     g.generic_kernels(false);
     const std::vector<std::string> live = g.take_kernel_paths().live;
@@ -2720,18 +2729,23 @@ void mat_tile(Backend& g) {
     require(is_live("prompt_tile:6") == is_live("prompt_tile:8"), "a device whose matrix unit takes Q4_K's 16-bit prompt tile takes Q8_0's");
     mat_tile(g, {quant::GGML_TYPE_Q4_K, "prompt_tile:6", "llmx_q4_k_tile16_mat", "llmx_q4_k_tile16", "llmx_q4_k_tile16_tall"});
     mat_tile(g, {quant::GGML_TYPE_Q8_0, "prompt_tile:8", "llmx_q8_0_tile16_mat", "llmx_q8_0_tile16", "llmx_q8_0_tile16_tall"});
+    for (const auto& [type, name] : kMatTypes) {
+        const std::string tile = "llmx_" + name + "_tile16", mat = tile + "_mat", tall = tile + "_tall", row = prompt_row(mat);
+        require(is_live(row.c_str()) == is_live("prompt_tile:6"), "a device whose matrix unit takes Q4_K's 16-bit prompt tile takes that of " + name);
+        mat_tile(g, {type, row.c_str(), mat.c_str(), tile.c_str(), tall.c_str()});
+    }
 }
 
-// By default a gfx12 device's routed Q4_K groups of a prompt at 16-bit activations run on the matrix unit (llmx_q4_k_routed_tile16_mat) with the generic builds' bits, in the cells docs/TESTS.md lists.
+// By default a gfx12 device's routed groups of a prompt at 16-bit activations run on the matrix unit (llmx_q4_k_routed_tile16_mat and its like for a type) with the generic builds' bits, in the cells docs/TESTS.md lists.
 // A device without the kernel runs the generic builds in both arms.
-void routed_mat_tile(Backend& g) {
+void routed_mat_tile(Backend& g, uint32_t type, const std::string& name) {
     const bool gfx12 = rocm_device(used[0]).arch.rfind("gfx12", 0) == 0;
-    const uint32_t type = quant::GGML_TYPE_Q4_K;
-    const char* mat = "llmx_q4_k_routed_tile16_mat";
+    const std::string builds = "llmx_" + name + "_routed_", kernel = builds + "tile16_mat";
+    const char* mat = kernel.c_str();
     const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
     const auto generic_build = [&](const std::map<std::string, size_t>& l) {
         for (const auto& [k, n] : l)
-            if (n && k.rfind("llmx_q4_k_routed_", 0) == 0 && k != mat) return true;
+            if (n && k.rfind(builds, 0) == 0 && k != kernel) return true;
         return false;
     };
     // Entries an expert, on both sides of a wave's row groups (16, 32, 48), the tile's 64 rows and its second group; an expert of none is the last.
@@ -2763,7 +2777,7 @@ void routed_mat_tile(Backend& g) {
         const std::shared_ptr<Buffer> yb[3] = {g.alloc(y0.size() * 4), g.alloc(y0.size() * 4), g.alloc(y0.size() * 4)};
         const Backend::Routing routing{{ib.get(), 0}, {tb.get(), 0}, k, n_expert};
         const RowRun prompt[1] = {{rows, rows}};
-        const std::string cell = std::to_string(nin) + "x" + std::to_string(ff) + " x" + std::to_string(sh.nproj) + " k " + std::to_string(k);
+        const std::string cell = name + " " + std::to_string(nin) + "x" + std::to_string(ff) + " x" + std::to_string(sh.nproj) + " k " + std::to_string(k);
         const auto run = [&](bool set) {
             for (const auto& y : yb) g.write(*y, 0, y0.data(), y0.size() * 4);
             g.generic_kernels(!set);
@@ -2791,8 +2805,12 @@ void routed_mat_tile(Backend& g) {
             took += has(tl, mat);
         } else require(!has(tl, mat), cell + ": a device without the kernel never runs the routed matrix tile");
     }
-    if (gfx12) require(took == 5, "the routed matrix tile ran in each cell: " + std::to_string(took) + " of 5");
-    std::cout << "routed_mat_tile: " << took << " routed matrix-tile calls\n";
+    if (gfx12) require(took == 5, "the routed matrix tile of " + name + " ran in each cell: " + std::to_string(took) + " of 5");
+    std::cout << "routed_mat_tile " << name << ": " << took << " routed matrix-tile calls\n";
+}
+void routed_mat_tile(Backend& g) {
+    routed_mat_tile(g, quant::GGML_TYPE_Q4_K, "q4_k");
+    for (const auto& [type, name] : kMatTypes) routed_mat_tile(g, type, name);
 }
 
 // By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.

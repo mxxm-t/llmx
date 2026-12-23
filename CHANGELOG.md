@@ -209,6 +209,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On ROCm on Linux the expert tier frees the memory of the experts it gives back, so it keeps more of them ([MoE offload](docs/MOE-OFFLOAD.md)).
 - A direct file read the system cuts short goes on instead of failing with "short file read" ([file reader](docs/src/format-file_reader.md)).
 - A server given `--host-cache-bytes` no longer takes that memory from the [experts kept in RAM](docs/MOE-OFFLOAD.md) twice as conversations fill it.
+- A server of a model with lookup tables no longer risks a crash as it starts a reply beside a long held prompt ([model passes](docs/src/model-passes.md)).
 - The `--verbose` expert cache line counts every wave, and an empty wave no longer reads a later wave's pulls ([Expert ring](docs/src/backends-expert_ring.md)).
 - `serve` on a ROCm device no longer risks a crash at its start when clients poll it while it loads ([ROCM](docs/ROCM.md#first-call)).
 - `serve` with drafts on a hybrid model split over devices ends a request when a device fails, instead of hanging ([history](docs/src/model-history.md)).

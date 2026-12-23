@@ -562,7 +562,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     p.long_runs = false;
     for (size_t e = 0; e < n_entries; ++e) p.long_runs = p.long_runs || streams(p, e);
     if (p.long_runs && p.step_rows) throw std::logic_error("inference: a held pass past a feed-forward step's rows with an entry whose streamed layers run on the device");
-    start_lookups(ctx, p, ctx.slots ? ctx.pass_rows : rows);
+    start_lookups(p, ctx.slots ? ctx.pass_rows : rows);
     // A pass may pull no expert, and the host may have lost room since the last one that did.
     if (tier_) tier_->refresh();
     // The host's tier follows every pass by its number, and a held pass's hold goes by it.
@@ -835,7 +835,7 @@ inline void Model::single_prepare(Pass& p, size_t s) {
 
 // Start every lookup layer's rows as the pass is formed, on its table's readers, so the stages before a layer run meanwhile; start_lookup checks them when the layer's stage begins.
 // The preceding ids are the committed tail where the token stage holds the history the pass follows, else the tail the sequence's last formed pass leaves; a read that fails to start here is started there.
-inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
+inline void Model::start_lookups(Pass& p, size_t rows) {
     const size_t L = plan_.layers.size();
     const auto source = [&](size_t l) -> const WeightRows* {
         const auto& lookup = plan_.layers[l].lookup;
@@ -885,10 +885,8 @@ inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
         for (size_t l = 0; l < L; ++l) {
             if (!source(l)) continue;
             const LayerPlan& layer = plan_.layers[l];
-            const size_t group = size_t(place_.mixer_device[l]);
             Pass::Lookup& early = p.lookups[l];
-            Step step = part(ctx, group, home_row(devices_[group]->member, l), layer.kind, 0, p.rows, {p.runs.data(), p.runs.size()}, int(l));
-            lookup_ids_into(step, l, early.ids, views.data(), n, p.ids.data(), previous.data());
+            lookup_ids_into(l, p.rows, early.ids, views.data(), n, p.ids.data(), previous.data());
             source(l)->start(early.ids.data(), backend::size_mul(p.rows, layer.lookup->rows), *early.host, p.replies());
             early.started = true;
         }
@@ -943,12 +941,15 @@ inline void Model::prefetch_draft_seeds(const DraftAsk* asks, const std::vector<
 }
 
 // The ids lookup layer l reads for the step's rows over `views`, written to `ids`: the tokens and each view's preceding token_width_ tokens where the layer reads its token history.
-inline void Model::lookup_ids_into(Step& step, size_t l, std::vector<uint32_t>& ids, const backend::StateView* views, size_t n_views, const uint32_t* tokens,
+// The step names no rows of an arena, which another pass's stage may be laying on its own thread meanwhile (open_room).
+inline void Model::lookup_ids_into(size_t l, size_t rows, std::vector<uint32_t>& ids, const backend::StateView* views, size_t n_views, const uint32_t* tokens,
                                    const uint32_t* previous) const {
+    const size_t group = size_t(place_.mixer_device[l]);
+    Step step{*devices_[group]->b, nullptr, {}, rows, {}, home_row(devices_[group]->member, l), plan_.layers[l].kind, nullptr, n_views, 0, nullptr, nullptr, nullptr};
+    step.layer = int(l);
     step.indices = ids.data();
     step.indices_size = ids.size();
     step.states = views;
-    step.n_views = n_views;
     if (plan_.layers[l].token_history) {
         step.tokens = tokens;
         step.previous_tokens = previous;
@@ -975,12 +976,8 @@ inline void Model::prefetch_rows(size_t count, const backend::StateView* views, 
     for (size_t l = 0; l < plan_.layers.size(); ++l) {
         const WeightRows* src = ahead_source(l);
         if (!src) continue;
-        const LayerPlan& layer = plan_.layers[l];
-        const size_t group = size_t(place_.mixer_device[l]);
-        std::vector<uint32_t> ids(backend::size_mul(count, layer.lookup->rows));
-        Step step{*devices_[group]->b, nullptr, {}, count, {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
-        step.layer = int(l);
-        lookup_ids_into(step, l, ids, views, n_views, tokens, previous);
+        std::vector<uint32_t> ids(backend::size_mul(count, plan_.layers[l].lookup->rows));
+        lookup_ids_into(l, count, ids, views, n_views, tokens, previous);
         src->prefetch(ids.data(), ids.size());
     }
 }

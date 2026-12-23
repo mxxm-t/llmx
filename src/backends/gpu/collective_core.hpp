@@ -1148,6 +1148,7 @@ std::string group_access(const std::vector<int>& ids, std::vector<std::pair<int,
             const typename Api::Error e = Api::enable_peer_access(b);
             if (e != Api::kSuccess && e != Api::kPeerAlreadyEnabled)
                 return "peer access from device " + std::to_string(a) + " to device " + std::to_string(b) + " failed with " + Api::error_name(e);
+            memory_mapped<Api> = true;
             if (e == Api::kSuccess && enabled) enabled->emplace_back(a, b);
         }
     return {};

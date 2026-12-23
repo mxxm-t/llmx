@@ -5394,3 +5394,42 @@ In a model none of it shows, on ROCm with equal text in every run:
 DeepSeek is the median of two runs an arm at int8, through `serve`, with PR 2303 in the second arm too; the 27B rows are the median of three at the default activation dtype, through `generate`, against a joined version that holds more than these pieces.
 The rope's part is about 0.06 ms of a 175 ms token (calculated), and `serve` already picked the id on the card.
 It is worth another look where a token is short, as a DeepSeek model whole on the cards would be, which was not measured.
+
+## A copy to the card beside copies nobody waits for, by their part size (2026-12-22)
+
+A wave of experts that is in memory goes to the card ahead of the wave before it, in parts, so that a copy somebody waits for stands behind little (`Backend::copy_behind`).
+This is what the part's size does on one MI50 whose card has an engine for each direction: 60 landings of 1 MiB an arm, timed from the call to the word behind the bytes, beside 16 MiB queued in parts, two parts under way at most.
+The build is 460a58696 with the sweep added to backend-rocm's `land`; a landing alone takes 94.7 us at the median.
+
+| Part | Queued bytes alone, GB/s | Landing beside one part, us (added) | Landing beside a full queue, us (added) |
+|---|---|---|---|
+| 4 KiB | 0.07 | 94.4 (-0.3) | 102.8 (+8.1) |
+| 16 KiB | 0.31 | 95.2 (+0.5) | 105.5 (+10.9) |
+| 64 KiB | 1.22 | 97.2 (+2.5) | 111.1 (+16.4) |
+| 256 KiB | 4.89 | 111.0 (+16.3) | 138.5 (+43.8) |
+| 512 KiB | 9.26 | 130.6 (+35.9) | 173.4 (+78.7) |
+| 1 MiB | 12.11 | 165.8 (+71.1) | 246.4 (+151.7) |
+
+- 1 MiB stays. It is the only size here near the link's 13.8 GB/s, and it costs a landing at most two parts, 0.15 ms.
+- Below 512 KiB the rate follows the size at one part each 54 us, which fits the 50 us between two looks of the thread that sends the next part (`core::wait_beside`), not the engine. Smaller parts would need more of them under way or more looks, and the wait they save is under 0.15 ms a landing.
+- A slot of 17 MiB on its way back to the host costs a landing 2.5 us (97.2 us), as the other direction has an engine of its own. With one engine for both, the landing would stand behind the whole slot, 1.3 ms by calculation at 13.9 GB/s; no such card was measured.
+- These are copy times. They say nothing of tokens a second.
+
+## Freed memory on cards that map each other's memory (2026-12-23)
+
+Two MI50s with HIP alone, no llmx: written buffers freed with `hipFree`, then `hipMemGetInfo` read, or the same size asked for again on a card filled up to 118 to 182 MiB; six tries an arm, ranges over the tries.
+
+| Dropped | No peer access: counted after, ms | With peer access: counted after, ms | Allocated again at once with peer access |
+|---|---|---|---|
+| 256 MiB | at once | 1.1 to 2.3 | refused in 5 of 6 |
+| 1 GiB | at once | 1.1 to 3.0, once at once | refused in 5 of 6 |
+| 4 GiB | at once | 1.5 to 2.4 | refused in 6 of 6 |
+| 12 GiB | at once | 2.1 to 2.9, once at once | refused in 6 of 6 |
+| 12 GiB in 96 buffers | at once | 0.5 to 2.6 for the last | never refused |
+
+- The delay does not grow with the size, so right after a model is dropped the figure can miss all of it. A build that ran short and is made again reads it there (`place_built`), and by the code would cut its expert slots by up to the model's bytes; no such run was made.
+- A buffer under 2 MiB may share its pages with others, and dropped beside a live one it then gives nothing back. HIP alone showed this up to 1 MiB only: from 1 MiB + 4 B on every buffer dropped came back, with peer access and without. In backend-rocm's full run on two MI50s, with a build that waited for them, 1 MiB + 4 B came back in 0 of 8 drops, 1 MiB + 64 KiB and 1.5 MiB in 1 of 8, and 2 MiB, 2 MiB + 4 B and 3 MiB in 8 of 8, within 3 ms. In two full runs of the build that does not wait for them, the reading at once after the drop had risen in 8 of 8 drops at 1 MiB + 4 B and 1.5 MiB, in 1 of 8 at 1 MiB + 64 KiB and in none at 1 MiB. Why these runs differ was not measured, so a reading can be short by a few such buffers. So the wait counts buffers of 2 MiB and more alone (`Graves::own_pages`); counting the smaller ones made each such reading wait the full 100 ms.
+- `Graves::counted` waits for the figure after a free, in `memory_available` and before a refused allocation is tried once more, once a group of the process has mapped memory (`memory_mapped`).
+- MEASURED on one R9700 under Windows (ROCm, 24 Dec), with a build that waited without any mapping: a buffer of 2 MiB, 2 MiB + 4 B or 3 MiB dropped came back in 0 of 8 drops, so each reading waited its full 100 ms for nothing. Why the figure stays was not measured; groups are refused there, so nothing waits now.
+- On a full card an allocation that needs memory just freed takes about 40 ms a GiB, with peer access or without (10 ms for 256 MiB, 0.51 to 0.56 s for 12 GiB). Free memory elsewhere on the card avoids it; the cause was not measured.
+- MEASURED with llmx, Qwen3.5-9B Q4_K_M at int8 on two MI50s at tensor width 2 (ROCm), a prompt of 17858 tokens and 256 greedy tokens after it, the base e7f868eaa beside this change on it, five runs an arm in turn, the first of each left out, median tok/s: prompt 2281.7 -> 2279.2 (2269.9 to 2282.4 against 2273.9 to 2282.7), reply 145.4 -> 145.3 (145.3 to 145.7 against 145.1 to 145.6). The ids of all ten runs are equal and no wait ran out. The build is ea8936201, before `Graves::figure` was added, which costs an allocation of 2 MiB or more two short locks.

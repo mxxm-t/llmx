@@ -374,6 +374,10 @@ struct Allocations {
     }
 };
 
+// Whether a group of this process mapped its members' memory for each other (group_access); from then on the driver counts freed memory late (Graves::counted).
+template <class Api>
+inline std::atomic<bool> memory_mapped{false};
+
 // Memory of dropped buffers, freed once the work recorded before the drop is done, since hipFree does not wait for a launch or copy still queued that names it.
 // The backend's own thread frees it: hipFree waits for every stream of the device, so a recording or waiting thread that freed would stop feeding its device until all the work queued after the drop had run (docs/src/backends-gpu.md).
 template <class Api>
@@ -383,11 +387,17 @@ struct Graves {
         void* ptr;
         Grave kind;
         size_t bytes;
+        size_t pages = 0;   // device memory of its own pages (own_pages), side copies and weights included
     };
     std::mutex m;
     std::condition_variable wake;
     std::vector<Drop> held;                                         // the ticket that covers the drop, the memory and its tracked device bytes
     size_t freeing = 0, freeing_bytes = 0;                          // graves the thread has taken and not yet freed, and their tracked bytes
+    size_t due = 0;                                                 // what the driver's free figure comes to once it has counted the latest frees (counted)
+    std::chrono::steady_clock::time_point due_by{};                 // when it has, kCountedWithin after the last free
+    AllocationUnits units;                                          // hipMalloc's pages (GpuBackend::probe_memory)
+    size_t allocated = 0;                                           // the own pages of every device allocation made, so that one made while the thread frees is in `due`
+    size_t allocating = 0, begun = 0;                               // the allocations of own pages under way, and those begun so far (figure)
     size_t live_device = 0, peak_device = 0;                        // live non-side-copy device bytes and the most needed at once (made), so repacks preserve dropped pass-arena headroom
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
@@ -439,7 +449,11 @@ struct Graves {
                 w(upto);
             }
             if (b) sync_stream<Api>(b);
-            size_t freed = 0;
+            size_t freed = 0, pages = 0, before = 0;
+            if (memory_mapped<Api>)
+                for (const Drop& r : ready) pages += r.pages;
+            size_t made = 0;
+            if (pages && !figure(before, made)) pages = 0;
             std::vector<Drop> later;
             for (const Drop& r : ready) {
                 if (!free_memory<Api>(r.ptr, r.kind, !defer)) {
@@ -455,13 +469,19 @@ struct Graves {
                 held.push_back(r);
             }
             live_device = live_device > freed ? live_device - freed : 0;
+            if (pages) {
+                const auto now = std::chrono::steady_clock::now();
+                due = std::max(now < due_by ? due : 0, before - std::min(before, allocated - made)) + pages, due_by = now + kCountedWithin;
+            }
             freeing = 0, freeing_bytes = 0;
             wake.notify_all();
         }
     }
-    // Counts a fresh device allocation. The peak leaves out what settle() would give back, so it does not grow with how long the device takes to free dropped rows.
-    void made(size_t bytes) {
+    // Counts a fresh device allocation of `bytes` tracked bytes, 0 for a side copy, and `pages` own pages. The peak leaves out what settle() would give back, so it does not grow with how long the device takes to free dropped rows.
+    void made(size_t bytes, size_t pages) {
         std::lock_guard<std::mutex> lock(m);
+        allocated += pages, due -= std::min(due, pages);
+        if (!bytes) return;
         live_device = size_add(live_device, bytes);
         const Ticket last = tickets ? tickets->last() : ~Ticket(0);
         size_t back = freeing_bytes;
@@ -484,6 +504,59 @@ struct Graves {
         wake.wait(lock, [&] { return !pending(); });
         return true;
     }
+    // The driver's free figure and `allocated` as of one moment, false where the driver gives none.
+    // An allocation beside the reading may be in the one and not yet in the other, so the reading is taken again once it is made; a pair still torn after kCountedWithin takes that allocation off twice, so `due` is too low, never too high.
+    bool figure(size_t& free, size_t& made) {
+        std::unique_lock<std::mutex> lock(m);
+        const auto until = std::chrono::steady_clock::now() + kCountedWithin;
+        for (size_t total = 0;;) {
+            wake.wait_until(lock, until, [&] { return !allocating; });
+            made = allocated;
+            const size_t seen = begun;
+            lock.unlock();
+            if (Api::mem_info(&free, &total) != Api::kSuccess) return false;
+            lock.lock();
+            if ((!allocating && begun == seen) || std::chrono::steady_clock::now() >= until) return true;
+        }
+    }
+    // Held around an allocation of own pages and its entry in `allocated`; null for any other.
+    struct Making {
+        Graves* g;
+        explicit Making(Graves* graves) : g(graves) {
+            if (!g) return;
+            std::lock_guard<std::mutex> lock(g->m);
+            ++g->allocating, ++g->begun;
+        }
+        ~Making() {
+            if (!g) return;
+            std::lock_guard<std::mutex> lock(g->m);
+            --g->allocating;
+            g->wake.notify_all();
+        }
+        Making(const Making&) = delete;
+        Making& operator=(const Making&) = delete;
+    };
+    // Reads the driver's figure for the calling thread's device into `free` until it has the memory just freed; false where nothing was.
+    // Only where peers map memory does the driver count it, and give it to an allocation, some time after the free returned, so nothing is due before; kCountedWithin ends the wait, since another process may have taken it.
+    bool counted(size_t& free) {
+        std::unique_lock<std::mutex> lock(m);
+        if (std::chrono::steady_clock::now() >= due_by) return false;
+        for (size_t now = 0, total = 0; free < due && std::chrono::steady_clock::now() < due_by; free = now) {
+            lock.unlock();
+            core::nap(std::chrono::microseconds(50));
+            const bool read = Api::mem_info(&now, &total) == Api::kSuccess;
+            lock.lock();
+            if (!read) break;
+        }
+        const size_t missing = free < due ? due - free : 0;
+        due = 0, due_by = {};
+        lock.unlock();
+        if (missing) core::note_detail("%sthe driver does not count %.1f MiB of the memory just freed after %d ms", Api::prefix.c_str(), double(missing) / 1048576.0, int(kCountedWithin.count()));
+        return true;
+    }
+    // The device memory an allocation of `words` bytes takes and its free gives back; 0 under a large page, since the runtime may place such a buffer among others, whose pages stay when it goes.
+    size_t own_pages(size_t words) const { return words <= AllocationUnits::kLargeFrom || words < units.large_unit ? 0 : units.rounded(words); }
+    static constexpr std::chrono::milliseconds kCountedWithin{100};
     // Whether a drop waits for a ticket not yet recorded.
     bool unrecorded() {
         std::lock_guard<std::mutex> lock(m);
@@ -523,14 +596,15 @@ public:
         : size_(bytes), host_(host), coherent_(coherent), graves_(std::move(graves)) {
         if (!bytes) return;
         // Whole words: the prompt tile reads a Q8_0 quarter as aligned words, the last of which may run past a buffer's final block.
-        const size_t words = (bytes + 3) & ~size_t(3);
+        const size_t words = (bytes + 3) & ~size_t(3), pages = host ? 0 : graves_->own_pages(words);
+        const typename Graves<Api>::Making making(pages ? graves_.get() : nullptr);
         taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc", !host);
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
         if constexpr (Api::seen_args) graves_->seen.add(device_, words);
-        if (!host && tracked) {
-            tracked_ = tracked;
-            graves_->made(tracked_);
+        if (!host) {
+            tracked_ = tracked, pages_ = pages;
+            graves_->made(tracked_, pages_);
         }
     }
     // A view of memory register_host holds a count of.
@@ -562,7 +636,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(graves_->m);
             if (graves_->tickets) {
-                graves_->held.push_back({graves_->tickets->last() + 1, p_, host_ ? Grave::host : Grave::device, tracked_});
+                graves_->held.push_back({graves_->tickets->last() + 1, p_, host_ ? Grave::host : Grave::device, tracked_, pages_});
                 return;
             }
         }
@@ -603,6 +677,7 @@ public:
         std::swap(device_, o.device_);
         std::swap(size_, o.size_);
         std::swap(tracked_, o.tracked_);
+        std::swap(pages_, o.pages_);
     }
     // A write into a repacked matrix would mix the file's rows into its records.
     void check_write() const {
@@ -628,7 +703,7 @@ public:
 private:
     void* p_ = nullptr;
     void* device_ = nullptr;
-    size_t size_, tracked_ = 0;
+    size_t size_, tracked_ = 0, pages_ = 0;
     bool host_, coherent_ = false, registered_ = false;
     std::shared_ptr<Graves<Api>> graves_;
     std::shared_ptr<uint8_t> plain_;
@@ -1025,9 +1100,11 @@ public:
     // The recorded graves are freed first, so a reading after sync() counts dropped memory as free.
     std::optional<size_t> memory_available() const override {
         graves_->settle();
-        return memory_free();
+        std::optional<size_t> free = memory_free();
+        if (free) graves_->counted(*free);
+        return free;
     }
-    // The device's free memory as it is, without waiting for dropped memory.
+    // The device's free memory as the driver counts it now, without waiting for dropped memory or for the count of memory just freed.
     std::optional<size_t> memory_free() const {
         size_t free = 0, total = 0;
         if (Api::set_device(dev_.index) != Api::kSuccess || Api::mem_info(&free, &total) != Api::kSuccess) return std::nullopt;
@@ -1158,7 +1235,9 @@ public:
     bool headroom(size_t peak) {
         if (repack_budget_ == SIZE_MAX) return true;
         const auto fits = [&](const std::optional<size_t>& free) { return !free || *free >= size_add(peak, size_add(memory_kept(*free), graves_->peak_drop())); };
-        // Dropped rows not freed yet can only make a device look short (Graves::made, peak_drop), so only one that does waits for them.
+        // Dropped rows not freed yet can only make a device look short (Graves::made, peak_drop), so only one that does waits for them, and only one still short then waits for the driver's count.
+        if (fits(memory_free())) return true;
+        graves_->settle();
         return fits(memory_free()) || fits(memory_available());
     }
     // The BF16 copy of a marked F32 matrix beside its rows, on the stream after their upload, under a ticket of its own that exact_half reads before the flag; no host wait.
@@ -1295,9 +1374,11 @@ public:
         try {
             b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent, tracked);
         } catch (const std::exception&) {
-            // Dropped memory whose covering ticket is recorded goes back first, which waits for the whole stream; a drop since the last ticket waits for the next.
+            // Dropped memory whose covering ticket is recorded goes back first, which waits for the whole stream, and is there once the driver counts it; a drop since the last ticket waits for the next.
             // Nothing is recorded here, since alloc may run beside the thread that records.
-            if (!graves_->settle()) throw;
+            const bool settled = graves_->settle();
+            size_t free = 0;
+            if (!graves_->counted(free) && !settled) throw;
             b = std::make_shared<GpuBuffer<Api>>(bytes, where != Memory::device, graves_, where == Memory::host_coherent, tracked);
         }
         forget_twins();
@@ -6395,7 +6476,7 @@ private:
         return z;
     }
     // The bytes hipMalloc takes for `bytes`, at the units probe_memory read: whole words, then its pages.
-    size_t alloc_bytes(size_t bytes) const { return units_.rounded((bytes + 3) & ~size_t(3)); }
+    size_t alloc_bytes(size_t bytes) const { return graves_->units.rounded((bytes + 3) & ~size_t(3)); }
     // The allocation units from free-memory readings around fresh allocations, and the runtime's private scratch from the kernels' private bytes a lane, read once at construction.
     void probe_memory() {
         const auto taken = [&](size_t bytes, size_t n) -> size_t {
@@ -6407,7 +6488,7 @@ private:
             for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], Grave::device);
             return read && made == n && before > after ? (before - after) / n : 0;
         };
-        units_.probe(taken);
+        graves_->units.probe(taken);
         int most = 0;
         for (typename Api::Function k : kernels_) {
             int v = 0;
@@ -8531,7 +8612,6 @@ private:
     BufferPtr dot_rows_;   // matmul_at_ids's gathered head rows, grown as calls need
     BufferPtr argmax_parts_;   // argmax_rows' slice maxima and ids, grown as calls need
     BufferPtr select_state_;   // the wide selection's histograms and slice counts, zero between calls
-    AllocationUnits units_;   // hipMalloc's pages (probe_memory)
     size_t driver_scratch_ = 0;   // the runtime's private scratch for the kernels that spill, taken at their first launch
     size_t rows_per_block_ = kThreads / dev_.caps.subgroup_size;   // the row kernel's output rows a block, a wave each
     std::array<typename Api::Function, kKernels> kernels_{};

@@ -1214,6 +1214,30 @@ void q4k_tile8(Backend& g) {
     same(yp[2], yu[2], nouts[2], "an accumulating product");
     g.set_run_dtype(Dtype::f16, true);
 }
+// A reading of free memory after a drop ends once the driver counts the drop (Graves::counted), for every size near the 2 MiB below which the runtime may place a buffer among others, whose pages do not come back.
+void small_drops_counted(Backend& g) {
+    for (const size_t bytes : {size_t(1) << 20, (size_t(1) << 20) + 4, (size_t(1) << 20) + 65536, size_t(3) << 19, size_t(2) << 20, (size_t(2) << 20) + 4, size_t(3) << 20}) {
+        double longest = 0;
+        size_t late = 0, back = 0;
+        constexpr size_t kDrops = 8;
+        const BufferPtr beside = g.alloc(bytes, Memory::device);   // may share its pages with the one dropped
+        for (size_t i = 0; i < kDrops; ++i) {
+            const std::vector<uint8_t> file(bytes, uint8_t(i + 1));
+            BufferPtr one = g.alloc(bytes, Memory::device);
+            g.write(*one, 0, file.data(), bytes);
+            g.sync();
+            const size_t held = g.memory_available().value_or(0);
+            one.reset();
+            g.sync();
+            const auto t0 = std::chrono::steady_clock::now();
+            const size_t after = g.memory_available().value_or(0);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            longest = std::max(longest, ms), late += ms > 50, back += after > held;
+        }
+        std::printf("small_drops_counted: %zu bytes, %zu of %zu drops back, longest reading %.2f ms\n", bytes, back, kDrops, longest);
+        require(late <= 1, "a reading after a drop of " + std::to_string(bytes) + " bytes waited over 50 ms in " + std::to_string(late) + " of " + std::to_string(kDrops) + " drops");
+    }
+}
 // A load repacks a whole Q4_K product matrix in place into the lt8 records (docs/src/backends-gpu.md, Q4_K repack), and the file's 144-byte rows are freed.
 // The delta group {gate repacked, beta raw} with alpha F32 beside it gives the generic products' bits; a write or a kernel that does not know the layout throws.
 void q4k_repack_in_place(Backend& g) {
@@ -1230,13 +1254,7 @@ void q4k_repack_in_place(Backend& g) {
     g.write(*pa, 0, walpha.data(), walpha.size() * 4);
     g.set_run_dtype(Dtype::int8, true);
     g.sync();
-    // Once a group has mapped its members' memory for each other, the driver counts freed memory as held for some milliseconds after the free (docs/src/backends-gpu.md), so both readings wait for it.
-    std::optional<size_t> before = g.memory_available();
-    for (int i = 0; i < 50; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        const std::optional<size_t> last = std::exchange(before, g.memory_available());
-        if (last == before) break;
-    }
+    const std::optional<size_t> before = g.memory_available();
     auto pg = g.alloc(wg.size());
     g.write(*pg, 0, wg.data(), wg.size());
     const WeightView gate{quant::GGML_TYPE_Q4_K, {pg.get(), 0}};
@@ -1274,15 +1292,10 @@ void q4k_repack_in_place(Backend& g) {
                 "a one-column read records the packed launch only for lt8, got" + got);
     }
     require(pg->size() == (packed_rows ? lt8 : wg.size()), "the buffer size matches the selected Q4_K layout");
-    if (packed_rows && before) {
-        const auto held = [&] {
-            const size_t after = g.memory_available().value_or(0);
-            return *before > after ? *before - after : 0;
-        };
-        const size_t bound = lt8 + (size_t(4) << 20);
-        size_t used = held();
-        for (int i = 0; i < 1000 && used >= bound; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1)), used = held();
-        require(used < bound, "the file's 144-byte rows are freed after the repack: " + std::to_string(used) + " bytes held for " + std::to_string(lt8));
+    // One reading each: memory_available has what was freed even where a group's members map each other's memory and the driver counts it late (docs/src/backends-gpu.md).
+    if (const std::optional<size_t> after = g.memory_available(); packed_rows && before && after) {
+        const size_t used = *before > *after ? *before - *after : 0;
+        require(used < lt8 + (size_t(4) << 20), "the file's 144-byte rows are freed after the repack: " + std::to_string(used) + " bytes held for " + std::to_string(lt8));
         std::printf("q4k_repack_in_place: %zu bytes held for a %zu-byte lt8 matrix of %zu file bytes\n", used, lt8, wg.size());
     }
     struct Cell {
@@ -12453,6 +12466,7 @@ int main(int argc, char** argv) {
         }
         // `types` runs only the weight types' check, the focused test of their kernels.
         if (argc > 1 && std::string(argv[1]) == "repack") {
+            small_drops_counted(*g);
             q4k_repack_in_place(*g);
             q4k_repack_fused(*g);
             q4k_repack_streamed(*g);
@@ -12523,6 +12537,7 @@ int main(int argc, char** argv) {
         route_head_launches(*g);
         q4k_tile8(*g);
         q4k_tile8_wide(*g);
+        small_drops_counted(*g);
         q4k_repack_in_place(*g);
         q4k_repack_fused(*g);
         conv_store_launches(*g);

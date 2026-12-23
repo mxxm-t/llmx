@@ -1354,6 +1354,36 @@ A matrix build with the split tile's bits would need at least 171 and 442 ms on 
 
 So a matrix build with the split tile's bits is closed on the R9700 under Vulkan: the split tile stays the exact default, and `attention_tile_mma` stays the `--numerics relaxed` build of another order (docs/PRECISION.md).
 
+### The paired prompt attention tile against the unpaired one on the R9700 (2026-12-22, paired kept, issue 1631)
+
+The question: the R9700's compiler gives the paired builds with an f32 cache side (`attention_tile:1` to `attention_tile:3`) 256 VGPRs and 64 bytes of scratch a lane, and the unpaired builds 135 to 136 VGPRs and none, so is the paired build's spill dearer than what pairing saves?
+It is not: a prompt loses 3 to 7% without pairing from an empty cache and 35 to 40% after 16384 tokens, and a reply does not change, so the rows stay as they are, with no condition on the profile.
+
+Measured on one Radeon AI PRO R9700 under Windows, Vulkan, block-int16 and f16-mma weights, Q8_0 files, `bench -p 512 -n 16 --repeats 3`, default clocks.
+Both arms are the same commit, 8a6be4c1f, the unpaired one with `fills` left false for a cache with an f32 side; three rounds with the arms in rotated order, medians of the rounds, tok/s.
+The paired binary ran twice a round, and its two medians differ by at most 1.2% for a prompt and 0.4% for a reply.
+No one-second sample shows another process on the GPU.
+
+| model | cache K, V | tokens before | prompt, paired | prompt, unpaired | change | reply, paired | reply, unpaired | change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3-0.6B | f32, f32 | 0 | 24555 | 23232 | -5.4% | 566.2 | 561.1 | -0.9% |
+| Qwen3-0.6B | f32, f32 | 16384 | 3001 | 1839 | -38.7% | 127.3 | 127.2 | -0.1% |
+| Qwen3-0.6B | f16, f32 | 0 | 24919 | 23118 | -7.2% | 580.5 | 579.2 | -0.2% |
+| Qwen3-0.6B | f16, f32 | 16384 | 3102 | 1860 | -40.0% | 156.0 | 156.5 | +0.3% |
+| Qwen3-0.6B | f32, f16 | 0 | 24735 | 23134 | -6.5% | 581.5 | 580.6 | -0.1% |
+| Qwen3-0.6B | f32, f16 | 16384 | 3107 | 1887 | -39.3% | 156.7 | 156.6 | -0.0% |
+| Qwen3-8B | f32, f32 | 0 | 3578 | 3455 | -3.5% | 75.3 | 75.4 | +0.1% |
+| Qwen3-8B | f32, f32 | 16384 | 975.4 | 634.0 | -35.0% | 47.7 | 47.8 | +0.2% |
+| Qwen3-8B | f16, f32 | 0 | 3586 | 3463 | -3.4% | 75.4 | 75.5 | +0.2% |
+| Qwen3-8B | f16, f32 | 16384 | 1003 | 639.8 | -36.2% | 52.1 | 52.2 | +0.0% |
+| Qwen3-8B | f32, f16 | 0 | 3593 | 3459 | -3.7% | 75.5 | 75.5 | +0.0% |
+| Qwen3-8B | f32, f16 | 16384 | 999.9 | 637.2 | -36.3% | 52.1 | 52.2 | +0.1% |
+
+At 16384 tokens of Qwen3-8B the profile of one prompt pass gives the tile 394.0 ms paired and 685.8 ms unpaired with f32 sides, 378.8 and 674.9 ms with f16 K, and 377.9 and 678.7 ms with f16 V; the next largest, the prompt's weight product, takes 113 to 117 ms in all of them.
+The cost of the remaining 64 bytes of scratch by itself was not measured.
+The default f16 cache takes `attention_tile:5`, whose choice this does not touch.
+The ROCm backend's prompt attention is another kernel (`src/backends/gpu/kernels/f32_attention_tile.h`), so its choice of block is separate from this one.
+
 ## Patterns that failed, to 2026-11-23
 
 Each line is the arm, the reason as read at the time, and its numbers; "implementation" marks a loss later reversed by another build of the idea.

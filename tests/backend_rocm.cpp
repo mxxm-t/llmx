@@ -44,6 +44,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -424,6 +425,55 @@ void host_copies(Backend& g) {
     view.reset();
     g.sync();
 }
+
+#if !defined(_WIN32)
+// Reply steps launched as graphs keep no thread of the process polling: 300 steps of 16 products, each waited for by naps, take under half a processor in all.
+void graph_waits(Backend& g) {
+    // 8 rows are the most of a reply step; a submission of more is a prompt's and launches no graphs (docs/src/backends-gpu.md, Runs).
+    const size_t nin = 4096, nout = 4096, cols = 8, steps = 300;
+    const std::vector<float> x = row_classes::values(nin * cols, 61), v = row_classes::values(nin * nout, 62);
+    auto wb = g.adopt(v.data(), v.size() * 4), xb = g.adopt(x.data(), x.size() * 4), y = g.alloc(nout * cols * 4);
+    std::deque<backend::Ticket> flying;
+    // One step, after which the host naps until fewer than `most` are in flight.
+    const auto step = [&](size_t most) {
+        for (int i = 0; i < 16; ++i) g.matmul({quant::GGML_TYPE_F32, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, nin, nout, cols, {}, Dtype::f32);
+        for (flying.push_back(g.submit()); flying.size() >= most; flying.pop_front())
+            while (!g.done(flying.front())) std::this_thread::sleep_for(std::chrono::microseconds(30));
+    };
+    const auto cpu = [] { timespec t{}; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return double(t.tv_sec) * 1e3 + double(t.tv_nsec) * 1e-6; };
+    g.sync();
+    const auto measure = [&](const char* when, size_t most) {
+        for (size_t i = 0; i < steps; ++i) step(most);   // the graph is built
+        (void)g.take_runs();
+        const double c0 = cpu();
+        const auto w0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < steps; ++i) step(most);
+        const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(), busy = (cpu() - c0) / wall;
+        const size_t graphs = g.take_runs().first;
+        std::printf("backend-rocm: %s, %zu steps launched as %zu graphs, %.3f ms a step, keep %.2f of a processor busy\n", when, steps, graphs, wall / double(steps), busy);
+        require(graphs >= steps, "the steps did not launch as graphs");
+        require(busy < 0.5, std::string("a thread polls while the host naps through steps launched as graphs, ") + when);
+    };
+    measure("on the backend's streams", 1);
+    measure("sixteen in flight", 16);
+    // The streams a backend, its group and HIP make late, made here while launches are in flight.
+    for (int i = 0; i < 16; ++i) step(32);
+    uint32_t from = 7;
+    void* to = nullptr;
+    hipStream_t late[3] = {};
+    hip_check(hip().hipSetDevice(used[0]), "hipSetDevice");
+    hip_check(hip().hipMalloc(&to, sizeof from), "hipMalloc");
+    for (hipStream_t& l : late) {
+        hip_check(hip().hipStreamCreateWithFlags(&l, hipStreamNonBlocking), "hipStreamCreateWithFlags");
+        hip_check(hip().hipMemsetAsync(to, 0, sizeof from, l), "hipMemsetAsync");
+    }
+    hip_check(hip().hipMemcpyAsync(to, &from, sizeof from, hipMemcpyHostToDevice, nullptr), "hipMemcpyAsync");
+    measure("after streams made late", 1);
+    measure("after streams made late, sixteen in flight", 16);
+    for (hipStream_t l : late) hip_check(hip().hipStreamDestroy(l), "hipStreamDestroy");
+    hip_check(hip().hipFree(to), "hipFree");
+}
+#endif
 
 void host_output(Backend& g) {
     const size_t nin = 256, nout = 300;
@@ -12014,6 +12064,14 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
         // `collective` runs only the tensor group's collective checks over every visible device.
+#if !defined(_WIN32)
+        // `graph_waits` runs only the check that no thread polls while graphs run.
+        if (argc > 1 && std::string(argv[1]) == "graph_waits") {
+            graph_waits(*rocm_backend(0));
+            std::cout << (failures ? "backend-rocm graph_waits: FAIL\n" : "backend-rocm graph_waits: PASS\n");
+            return failures ? 1 : 0;
+        }
+#endif
         // `hc_entry` runs only llmx_hc_entry's and llmx_hc_join_q8's checks, on one device and on a pair where two are visible.
         if (argc > 1 && std::string(argv[1]) == "hc_grids") {
             hc_grids();
@@ -12435,6 +12493,9 @@ int main(int argc, char** argv) {
         gated_attention_layers(*g, *c);
         host_output(*g);
         host_copies(*g);
+#if !defined(_WIN32)
+        graph_waits(*g);
+#endif
         attention_chunks(*g);
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);

@@ -3844,6 +3844,7 @@ struct SlowHeld : Faulted<LinkedCache> {
     size_t met_ahead = 0, waited_ahead = 0;                    // the stands that saw it, and those that ended after 20 s without
     std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0}, let_in{0};
     std::atomic<bool> lets{false};      // the next held step stands between two waves until a pass waits, and lets it in there
+    size_t lets_at = 0;                 // and so does the held step of this number, counted from 1, where not 0; written while no pass runs
     // Where reply_ms is given, a step holds the card for its planned time, or under `strict` as long as it sleeps, reply_ms for a short one, and busy_ms times it by that.
     // A held step's plan, where given, runs in ExpertRing::run's order, each wave holding the card 1 ms.
     backend::ExpertRing::Plan plan{0, 0};
@@ -3991,6 +3992,7 @@ struct SlowHeld : Faulted<LinkedCache> {
             if (!reply_ms) std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
             if (slice_ends) stand_for_next(last_steps);
         }
+        if (part && held_steps == lets_at) lets = true;
         if (m.pause && lets.exchange(false) && comes(*m.pause)) m.pause->run(), ++let_in;
         if (reply_ms && (part || (!plan.waves && rows > short_rows))) {
             if (ended == layers) begin_stage();
@@ -4104,8 +4106,13 @@ void take_given(const server::Scheduler::Retired& t, size_t longest, std::atomic
 void joiner_beside_held(const std::string& path) {
     gguf::GGUFModel file = gguf::read_gguf(path);
     gguf::map_payload(file);
-    put(file, P + "context_length", scalar(gguf::V_UINT32, 1024));
-    const infer::ModelWeights w = infer::gguf_weights(file);
+    // The context every case has, and the longer one of a case whose prompts need it.
+    const size_t usual = 1024, wide = 3072;
+    const auto weights = [&](size_t context) {
+        put(file, P + "context_length", scalar(gguf::V_UINT32, (uint32_t)context));
+        return infer::gguf_weights(file);
+    };
+    const infer::ModelWeights w = weights(usual), longer_w = weights(wide);
     const bpe::Tokenizer tok(file);
     const uint32_t V = uint32_t(golden["vocab_size"]);
     const size_t L = golden["n_layers"], X = golden["n_routed_experts"], ubatch = 16, seqs = 4, passes = 3;
@@ -4113,7 +4120,7 @@ void joiner_beside_held(const std::string& path) {
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
     std::vector<std::shared_ptr<SlowHeld>> cards;
-    const auto made = [&](size_t room = size_t(1) << 30, size_t ubatch = 16, size_t slots = 3, size_t stages = 2, size_t checkpoints = 0, size_t requests = 4, size_t drafts = 0, size_t held = 4) {
+    const auto made = [&](size_t room = size_t(1) << 30, size_t ubatch = 16, size_t slots = 3, size_t stages = 2, size_t checkpoints = 0, size_t requests = 4, size_t drafts = 0, size_t held = 4, bool longer = false) {
         cards.clear();
         std::vector<backend::BackendPtr> devices;
         infer::PlacementRequest request;
@@ -4129,7 +4136,7 @@ void joiner_beside_held(const std::string& path) {
         infer::ModelOptions options;
         options.dtype = backend::Dtype::f32;
         options.kv_k = options.kv_v = backend::KVType::f32;
-        options.kv_tokens = 2048;
+        options.kv_tokens = longer ? wide : 2048;
         options.state_slots = requests;
         options.checkpoint_slots = checkpoints;
         request.ubatch = (int)ubatch;
@@ -4140,7 +4147,7 @@ void joiner_beside_held(const std::string& path) {
         if (drafts) request.draft_rows = server::Scheduler::draft_rows(requests, drafts), options.mark_rows = drafts + 1, options.mark_slots = server::draft_marks(requests, infer::spec::kVerifyRows);
         // As a server loads a model (load_shaped), so the fed passes' rule has draws of the device to go by.
         options.argmax_rows = slots * requests;
-        infer::PlacedModel placed = infer::place_model(w, devices, request, options);
+        infer::PlacedModel placed = infer::place_model(longer ? longer_w : w, devices, request, options);
         placed.model->fill_homes(placed.model->home_stacks());
         return placed;
     };
@@ -4907,31 +4914,41 @@ void joiner_beside_held(const std::string& path) {
     // An idle job sent before a reply's prompt was not read together with it, since no one waits for it: at the job's third card the reply that came at its second keeps its share.
     if (held_case(4)) {
         const std::string what = "a reply beside an idle job's held pass";
-        infer::PlacedModel placed = made(13 << 20, 64, 3, 4, 2);
+        const size_t rows = 128;   // of a step, and of the prompts read beside a held pass
+        infer::PlacedModel placed = made(32 << 20, rows, 3, 4, 1, 4, 0, 2, true);
+        // Only a job no longer than twice those rows would count as read with the reply, were it no job (Scheduler::beside_share).
+        require(placed.plan.find("reads up to " + std::to_string(rows) + " rows a pass") != std::string::npos, what + ": the placement joins other rows beside a held pass: " + placed.plan);
         for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / 4;
-        // On the first card the prompt would end the job's pass; the job stays on the second until the reply has begun, whose one row picks few enough experts to pay beside it, and its 128 rows are no more than twice the 64 a pass beside it takes.
-        cards[1]->plan = {64, 6};
+        // The one checkpoint slot holds the state of the chat the job goes on from, so the job's second pass begins at rows whose state nobody keeps and the prompt does not end it (Model::undoes_whole).
+        // It stands at the second card until the reply's pass comes there, whose one row picks few enough experts to pay beside it, and its 256 rows are more than the window undoes by length and no more than twice the 128 a pass beside it takes.
+        cards[1]->plan = {16, 6};
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 3, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
+        const size_t kept = placed.model->kv_block_tokens(), whole = placed.model->prefill_batch() / kept * kept;
+        std::atomic<size_t> first{0}, second{0};   // the job's passes that ended with a whole batch, cut to blocks, and those that ended with the rows after it
+        sched.on_retire = [&](const server::Scheduler::Retired& t) { first += t.from.at(0) == kept && t.rows.at(0) == whole, second += t.from.at(0) == kept + whole && t.rows.at(0) == 256; };
+        size_t stops = 0;
         std::thread runner([&] { sched.run(); });
         server::ServiceRecord::Shares shares;
         try {
-            const std::vector<uint32_t> turn = prompt_of(5, 5, V);
+            const std::vector<uint32_t> turn = prompt_of(5, kept + 5, V);
             const auto chat = sched.submit(turn, params({{}, 2}));
             std::vector<uint32_t> next = turn;
             for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
-            const std::vector<uint32_t> more = prompt_of(3, 128 - next.size(), V);
+            const std::vector<uint32_t> more = prompt_of(3, kept + whole + 256 - next.size(), V);
             next.insert(next.end(), more.begin(), more.end());
-            const size_t jobs = sched.stats().reprefills, waves = cards[1]->waves;
+            const size_t jobs = sched.stats().reprefills;
+            cards[1]->lets_at = cards[1]->held_steps + whole / rows * (L / 4) + 1;
             sched.follow(chat, next, true);
-            within_a_minute([&] { return cards[1]->waves > waves; }, what + ": the job was never read");
+            // Passes follow each other from card to card, so the second card's step after those of the job's first pass is its second's; the first has ended before the reply is sent, since both could be undone whole.
+            within_a_minute([&] { return first > 0 && cards[1]->held_steps >= cards[1]->lets_at; }, what + ": the job's second pass was never read");
             const size_t late = cards[2]->waves;
             const auto reply = sched.submit(prompt_of(7, 1, V), params({{}, 200}));
             server::Request::Token t;
             require(reply->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
             require(cards[2]->waves == late, what + ": the job reached its third card before the reply began");
             within_a_minute([&] { return sched.stats().reprefills > jobs; }, what + ": the job never ended");
-            shares = sched.stats().service.shares;
+            shares = sched.stats().service.shares, stops = sched.stats().job_stops;
             collect(*reply);
         } catch (...) {
             sched.stop();
@@ -4940,7 +4957,10 @@ void joiner_beside_held(const std::string& path) {
         }
         sched.stop();
         runner.join();
-        std::cout << "arch-deepseek4: " << what << ": " << shares.stages << " stages kept the replies' share, the last " << shares.last << "\n";
+        std::cout << "arch-deepseek4: " << what << ": " << shares.stages << " stages kept the replies' share, the last " << shares.last << ", and " << stops << " of the job's passes stopped\n";
+        require(first == 1, what + ": the job's first pass was not a whole batch of " + std::to_string(whole) + " rows");
+        require(second == 1, what + ": the job's second pass was not the 256 rows after it");
+        require(!stops, what + ": a pass whose undo loses rows was stopped");
         if (!shares.stages) failed += "\n  " + what + ": its third stage did not keep the replies' share";
         ++checks;
     }
@@ -5010,13 +5030,14 @@ void joiner_beside_held(const std::string& path) {
         else if (large[2] != std::pair{kept, rows} || stats.job_stop_rows != 2 * rows) failed += "\n  " + what + ": the job read " + std::to_string(large[2].second) + " rows from " + std::to_string(large[2].first);
         ++checks;
     }
-    // A chat that comes while an idle job is read has its prompt and its whole reply to itself on one device, so the reply keeps the speed it has alone.
-    if (held_case(4)) {
+    // A chat that comes while an idle job is read has its prompt and its whole reply to itself, wherever the job is on a layer split, so the reply keeps the speed it has alone.
+    if (held_case(4)) for (const size_t stages : {size_t(1), size_t(2)}) {
         const size_t kept = 256, rows = 128;
-        const std::string what = "a chat that comes while an idle job is read";
+        const std::string what = std::string("a chat that comes while an idle job is read") + (stages > 1 ? " on the last of two devices" : "");
         const Req ask{prompt_of(7, 3, V), 12};
-        infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 2);
-        cards[0]->step_ms = 0, cards[0]->plan = {8, 6}, cards[0]->reply_ms = 4, cards[0]->columns = 1, cards[0]->layers = cards[0]->ended = L;
+        infer::PlacedModel placed = made(13 << 20, 64, 2, stages, 2);
+        for (const auto& d : cards) d->step_ms = 0, d->plan = {8, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / stages;
+        const SlowHeld& last = *cards.back();
         const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
         server::Scheduler& sched = *on_heap;
         std::thread runner([&] { sched.run(); });
@@ -5030,12 +5051,12 @@ void joiner_beside_held(const std::string& path) {
             for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
             const std::vector<uint32_t> more = prompt_of(3, kept + rows - next.size(), V);
             next.insert(next.end(), more.begin(), more.end());
-            const size_t done = sched.stats().reprefills, waves = cards[0]->waves;
+            const size_t done = sched.stats().reprefills, waves = last.waves;
             sched.follow(chat, next, true);
-            within_a_minute([&] { return cards[0]->waves > waves; }, what + ": the job was not read");
-            beside = cards[0]->waves;
+            within_a_minute([&] { return last.waves > waves; }, what + ": the job was not read");
+            beside = last.waves;
             got = drain(*sched.submit(ask.prompt, params(ask)));
-            beside = cards[0]->waves - beside;
+            beside = last.waves - beside;
             within_a_minute([&] { return sched.stats().reprefills > done; }, what + ": the job never ended");
             stats = sched.stats();
         } catch (...) {
@@ -5048,8 +5069,8 @@ void joiner_beside_held(const std::string& path) {
         require(ids_of(got) == ids_of(alone(ask)), what + ": the reply is another than alone");
         const std::string said = std::to_string(beside) + " of the job's waves ran until the reply's end, and " + std::to_string(stats.job_stops) + " of its passes stopped";
         std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
-        // A layer is eight rounds of six waves, and the job may begin again as the last token is seen here.
-        if (stats.job_stops != 1 || beside > 96) failed += "\n  " + what + ": " + said;
+        // A layer is eight rounds of six waves, and the job, which has a pass in flight a stage, may begin again as the last token is seen here.
+        if (!stats.job_stops || stats.job_stops > stages || beside > 96) failed += "\n  " + what + ": " + said;
         ++checks;
     }
     // A pass asked to end computes no stage on the host in the round that asked it: its undo would throw that work away while the prompt waits (Scheduler::take_back).

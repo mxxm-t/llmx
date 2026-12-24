@@ -206,6 +206,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On macOS a context and host memory for experts are fitted to the memory that is free, which was unknown there ([host memory](docs/src/core-host_memory.md)).
 - `--drafter` without `--kv-tokens` no longer refuses to start where a shorter context leaves room ([drafts](docs/SPECULATIVE.md)).
 - A Qwen 3.5 to 3.8 request with an image no longer fails beside a DFlash, DFlash2 or DSpine draft file ([drafts](docs/SPECULATIVE.md)).
+- A `--kv-tokens` larger than the devices hold is reported at load, no longer cut in silence ([flags](docs/CLI.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).

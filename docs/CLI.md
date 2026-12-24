@@ -732,6 +732,7 @@ Paused requests wait apart and are not counted.
 
 `--ctx-size` (`-c`) is the most tokens one request may hold, prompt and reply together: at most the model's context, which is its default, and a value past it is refused as the server starts, once the file has been read.
 `--kv-tokens` is the KV pool's total token budget, shared by every request, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a GPU).
+A given budget the devices do not hold is cut to the most whole blocks that fit, and every command says so in one line at load, the tokens held and the tokens asked for; beside a drafter it is refused.
 Without it the pool is every whole block the devices' free memory holds beside the weights, backed whole at load, so no request grows the cache, and it follows their free memory at each start.
 Beside experts in host memory with a routing profile or `--expert-cache SIZE` the pool is sized by need instead, 8192 tokens a request and at least 32768 in all, and the expert slots take the rest; a server whose requests are longer than 8192 tokens, or that runs more of them at once than that pool holds, names its pool with `--kv-tokens`.
 Beside the slots `--cpu-moe` and `--n-cpu-moe` take by themselves the pool also keeps a request of the model's whole context, and where the devices do not hold that beside a token's experts a layer, the experts run on the CPU ([MOE-OFFLOAD](MOE-OFFLOAD.md), Slots by default).

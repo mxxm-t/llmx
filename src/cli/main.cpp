@@ -824,9 +824,11 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
         }
     } else std::cerr << loaded->dtype.describe();
     std::cerr << loaded->model->rope_policy().describe() << loaded->model->stream_note();
-    // A server and the commands that count their histories report or refuse a budget of their own.
+    // A budget the devices do not hold is said; one nobody gave is reported or refused by a server and the commands that count their histories.
     const size_t held = loaded->model->kv_tokens_total();
-    if (!exec.kv_tokens && !shape.slots && !shape.history && open.shared.empty() && held > 0 && held < (size_t)loaded->model->context_length())
+    if (open.shared.empty() && held > 0 && held < (size_t)exec.kv_tokens)
+        std::cerr << "KV cache: " << held << " of the " << exec.kv_tokens << " tokens --kv-tokens asks for, as many as fit on the devices beside what else the load keeps there\n";
+    else if (!exec.kv_tokens && !shape.slots && !shape.history && open.shared.empty() && held > 0 && held < (size_t)loaded->model->context_length())
         std::cerr << "KV cache: " << held << " of the model's " << loaded->model->context_length() << " tokens, as many as fit on the devices beside what else the load keeps there (--kv-tokens)\n";
     if (loaded->replaced_template) std::cerr << "chat template: " << exec.chat_template_file << " replaces the template the model carries\n";
     if (open.show_plan) {

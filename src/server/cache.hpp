@@ -646,11 +646,16 @@ public:
         if (g < donors_.size()) {
             const Donor& v = donors_[g];
             const size_t n = copy_length(v);
-            // While the donor's own write is in flight: what is not yet on disk, its files' bytes less what that file has written, and the rate, the write's own once measured, else the store's.
+            // While a write is in flight: what the donor lacks on disk, less what its own file has written or with what another history's file still lacks, which goes first (issue 2419).
+            // The rate is that write's own once measured, else the store's.
             const std::vector<std::string> dv = digests(v);
-            const auto [wrote, seconds] = disk_->writing_of(dv, model_.kv_block_tokens());
-            const double remaining = std::max(0.0, (double)disk_->unwritten(dv, model_.kv_block_tokens(), n, model_.keeps_state(), true) - (double)wrote);
-            const double own = in_flight_rate(wrote, seconds), rate = seconds <= 0 ? 0 : own > 0 ? own : disk_->write_rate();
+            // Asked once and first: only this thread starts writes, so an own write that ends in between leaves no write in flight and raises nothing.
+            const bool mine = writing(v);
+            const DiskTier::Flight f = disk_->in_flight();
+            const double ahead = mine ? 0 : std::max(0.0, (double)f.bytes - (double)f.wrote);
+            const double lacks = (double)disk_->unwritten(dv, model_.kv_block_tokens(), n, model_.keeps_state(), true) - (mine ? (double)f.wrote : 0);
+            const double remaining = ahead + std::max(0.0, lacks);
+            const double own = in_flight_rate(f.wrote, f.seconds), rate = f.seconds <= 0 ? 0 : own > 0 ? own : disk_->write_rate();
             if (waits_for_room(*r, n, "a donor's write to disk", remaining, rate)) {
                 // The disk round makes the awaited donor's write whole pieces once, not every round, and asks once more for a donor it had done with, whose file may have left the disk since (turn_tried_).
                 if (awaited_ != v.id) {

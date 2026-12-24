@@ -602,6 +602,17 @@ public:
         return store_ ? store_->write_rate() : 0.0;
     }
 
+    // The write in flight, whichever history's: its file's bytes, those written and the seconds since it began; zeros with none. The store takes one write at a time, so any other waits for this one's end.
+    struct Flight {
+        uint64_t bytes = 0, wrote = 0;
+        double seconds = 0;
+    };
+    Flight in_flight() const {
+        std::lock_guard<std::mutex> lk(m_);
+        if (!store_ || !key_) return {};
+        const auto [wrote, seconds] = store_->write_progress();
+        return {pending_.bytes, wrote, seconds};
+    }
     // The write in flight, if it is a file of history `d` in blocks of `block` tokens: its payload bytes written and the seconds since it began; zeros otherwise.
     // The file's last block must be the history's too, the digests being a chain: histories that share a start, from the root below a file at row 0 up, share digests below the file's end.
     std::pair<uint64_t, double> writing_of(const std::vector<std::string>& d, size_t block) const {

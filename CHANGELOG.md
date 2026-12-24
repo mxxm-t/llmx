@@ -207,6 +207,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--drafter` without `--kv-tokens` no longer refuses to start where a shorter context leaves room ([drafts](docs/SPECULATIVE.md)).
 - A Qwen 3.5 to 3.8 request with an image no longer fails beside a DFlash, DFlash2 or DSpine draft file ([drafts](docs/SPECULATIVE.md)).
 - A `--kv-tokens` larger than the devices hold is reported at load, no longer cut in silence ([flags](docs/CLI.md)).
+- `llmx serve` no longer drops a conversation costly to read again while another one's is written to disk ([conversation cache](docs/CONVERSATION-CACHE.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).

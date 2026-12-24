@@ -5664,7 +5664,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         const char* seen = gated ? "each member's tagged sum one flag_recv and no sum_rows, each fenced sum a sum_rows and no add" : "each member's sum one sum_rows and no add, in one shot and in two";
         std::cout << "backend-vulkan: " << (timed ? seen : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
     }
-    // A tagged batch member 0 gives up: member 1's receiver spins to its bound, the wait reads the abort, the next sum throws it once, and the sums after it are exact by fences.
+    // A tagged batch member 0 gives up: member 1's receiver spins to its bound, the collective tells the abort from then on, no sum throws it, and the sums after it are exact by fences.
     if (gated) {
         std::unique_ptr<backend::Collective> gate = first->join(members, reserved, width);
         in_place(members, *gate, width, {1, 7});

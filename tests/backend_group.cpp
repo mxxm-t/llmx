@@ -158,6 +158,25 @@ static size_t check_collective() {
                 }
                 count += n * W;
             }
+            // A lane's sum narrower than the collective starts where a full width one of its rows does, and leaves every other value alone.
+            {
+                const size_t cut = 17, narrow = width - 4, rows = reserved - cut, first = cut * width, k = rows * narrow, n = reserved * width;
+                std::vector<std::vector<float>> want(W, std::vector<float>(n));
+                for (size_t m = 0; m < W; ++m) {
+                    float* p = (float*)sum->partial(m).buffer->host_ptr();
+                    for (size_t i = 0; i < n; ++i) want[m][i] = p[i] = float(int((i * 6007u + m * 131u) % 2003) - 1000) * 1e-2f;
+                }
+                for (size_t i = first; i < first + k; ++i) {
+                    float s = want[0][i];
+                    for (size_t m = 1; m < W; ++m) s += want[m][i];
+                    for (size_t m = 0; m < W; ++m) want[m][i] = s;
+                }
+                sum->send(1, cut, rows, narrow, nullptr);
+                sum->finish(1, cut, rows, narrow);
+                for (size_t m = 0; m < W; ++m)
+                    require(std::memcmp(want[m].data(), sum->partial(m).buffer->host_ptr(), n * sizeof(float)) == 0, "a lane's narrower sum did not start at its own rows");
+                count += k * W;
+            }
             auto refused = [&](const std::function<void()>& f) {
                 try { f(); } catch (const std::exception&) { return true; }
                 return false;

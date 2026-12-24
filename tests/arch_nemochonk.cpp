@@ -265,6 +265,8 @@ void plans_fixtures() {
             for (const infer::Role& role : layer.roles) {
                 require(role.name.rfind("blk." + std::to_string(l) + ".", 0) == 0, name + ": layer " + std::to_string(l) + " reads " + role.name);
                 require(infer::role_fits(role, views[index.at(role.name)].shape, quant::GGML_TYPE_F32), name + ": role does not fit " + role.name);
+                if (role.kind == infer::RoleKind::experts)
+                    require(role.repack && !role.first_row, name + ": the expert stack " + role.name + " is not offered whole to the load's pack");
                 seen.insert(role.name);
             }
             const bool gdp = c.layers[l].mixer == infer::nemochonk::Mixer::gdp, moe = c.layers[l].ffn == infer::nemochonk::Ffn::moe;

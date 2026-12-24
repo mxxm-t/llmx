@@ -72,6 +72,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
+- Several prompts that wait beside replies are no longer read in needlessly small pieces ([server](docs/SERVER.md#prompt-shares)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).
 - On a host too small for a model's experts, a server's lookup rows leave them more memory ([cache plan](docs/CACHE-PLAN.md)).
 - Offloaded experts: host memory is measured as the load fills it, so experts are not read only to be dropped ([MoE offload](docs/MOE-OFFLOAD.md)).

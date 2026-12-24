@@ -1145,34 +1145,6 @@ private:
         const size_t S = model_.stage_count();
         p.packed = packed_passes(decoders, model_.decode_columns(), passes_);
         const size_t band = depth_band(deepest);
-        // The chunks a reply's pass meets: one at every stage, and on one pass in flight the one that rides it.
-        const size_t met_chunks = passes_ == 1 ? 1 : S;
-        // The replies' pass packed; before it is measured no budget binds.
-        if (p.overlap && replies_price(band, packed_share(decoders, p.packed)) > 0) {
-            // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
-            // On one pass in flight where the reply share binds (reply_share_binds), the chunk takes the step gap's cap and replies-only passes follow it (ReplyDebt).
-            const double replies = replies_price(band, packed_share(decoders, p.packed));
-            p.out = objective_out_of_reach(fewest, replies);
-            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, met_chunks);
-            const ChunkPlan c = chunk_plan(fewest, replies, met_chunks, sharing ? 0.0 : kReplyTokensPerSecond);
-            const Layout l = layout(*prompts.front(), decoders, band, c.gap_ms);
-            p.shares = sharing && l.passes && l.rows;
-            p.priced = true;
-            p.met = l.met;
-            p.reading = l.passes > 0;
-            if (p.reading) p.packed = l.passes;
-            p.capped = c.capped;
-            p.budget_ms = p.reading ? l.budget_ms : c.gap_ms / (double)std::max<size_t>(1, met_chunks);
-            if (p.reading) p.wait_ms = l.wait_ms;
-            if (p.reading) p.rows = l.rows;
-            p.gap_ms = c.gap_ms;
-        }
-        p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
-        p.share = packed_share(decoders, p.packed);
-        if (p.priced) p.replies_ms = replies_price(band, p.share);
-        const size_t reply_share = p.overlap ? p.share : decode_share(decoders, p.limit, S);
-        p.rotation = reply_share ? std::max<size_t>(1, (decoders + reply_share - 1) / reply_share) : 1;
-        // Least remaining priced work first, any prompt without rows for kPromptWaitMs first of all, the oldest of equals (docs/SERVER.md, Prompt shares).
         const Clock::time_point now = Clock::now();
         std::vector<ReadyPrompt> views;
         // Each prompt's remaining rows at a pass's price (pass_price) for the quick rule, 0 where a stage cannot price it yet, and the step that would learn it.
@@ -1198,6 +1170,35 @@ private:
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
             views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), left});
         }
+        // The chunks a reply's pass meets: one at every stage, and on one pass in flight the one that rides it.
+        const size_t met_chunks = passes_ == 1 ? 1 : S;
+        // The replies' pass packed; before it is measured no budget binds.
+        if (p.overlap && replies_price(band, packed_share(decoders, p.packed)) > 0) {
+            // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
+            // On one pass in flight where the reply share binds (reply_share_binds), the chunk takes the step gap's cap and replies-only passes follow it (ReplyDebt).
+            const double replies = replies_price(band, packed_share(decoders, p.packed));
+            p.out = objective_out_of_reach(fewest, replies);
+            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, met_chunks);
+            const ChunkPlan c = chunk_plan(fewest, replies, met_chunks, sharing ? 0.0 : kReplyTokensPerSecond);
+            // Priced by the rows of the prompt the next chunk goes to: another's may be of a class not yet measured.
+            const Layout l = layout(*prompts[next_prompt(views, kPromptWaitMs)], decoders, band, c.gap_ms);
+            p.shares = sharing && l.passes && l.rows;
+            p.priced = true;
+            p.met = l.met;
+            p.reading = l.passes > 0;
+            if (p.reading) p.packed = l.passes;
+            p.capped = c.capped;
+            p.budget_ms = p.reading ? l.budget_ms : c.gap_ms / (double)std::max<size_t>(1, met_chunks);
+            if (p.reading) p.wait_ms = l.wait_ms;
+            if (p.reading) p.rows = l.rows;
+            p.gap_ms = c.gap_ms;
+        }
+        p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
+        p.share = packed_share(decoders, p.packed);
+        if (p.priced) p.replies_ms = replies_price(band, p.share);
+        const size_t reply_share = p.overlap ? p.share : decode_share(decoders, p.limit, S);
+        p.rotation = reply_share ? std::max<size_t>(1, (decoders + reply_share - 1) / reply_share) : 1;
+        // Least remaining priced work first, any prompt without rows for kPromptWaitMs first of all, the oldest of equals (docs/SERVER.md, Prompt shares).
         while (!views.empty()) {
             const size_t i = next_prompt(views, kPromptWaitMs);
             // With the objective unmet a prompt takes a chunk only once the wait bound makes it due, but the shortest quick prompt rides the replies' pass: whole, or the learning step while its price is not yet known.

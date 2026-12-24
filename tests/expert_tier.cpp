@@ -4024,6 +4024,8 @@ void joined_read_lands_by_stack(const std::filesystem::path& dir, bool fails) {
         dev.retired = t;
         try {
             GuessRing::soon([&] { return dev.sent() == 3; }, "a wave's frames did not land while it waited for a read ahead it joined");
+            // A frame still being registered as its read ends is copied instead of landed (RingCounts::late), so the reads go on once both frames are registered.
+            GuessRing::soon([&] { return tier.pinned(tier.data()) == Tier::Pinned::yes && tier.pinned(tier.data() + tier.pitch()) == Tier::Pinned::yes; }, "the read ahead's frame was not registered while its reads were held");
         } catch (...) {
             go.set_value();
             throw;

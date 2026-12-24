@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <future>
 #include <limits>
 #include <iostream>
 #include <mutex>
@@ -860,6 +861,69 @@ void first_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok,
     same(serve(*fresh, tok, 4, {{Req{next, (int)kReply}}})[0], got, "first write, the next turn's reply");
 }
 
+// Two conversations have ended, the first one's write to disk is held, and a third request needs the room of the second, whose own write cannot start yet (issue 2419).
+// The request waits for both writes and nothing is lost; `cheap`, at 1 us a row of recomputing, it takes the room at its bound (docs/TESTS.md).
+void other_write_wait(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, bool cheap) {
+    const std::string what = cheap ? "a history cheap to compute again behind another's write" : "a history behind another's write";
+    const Make make = on(weights, [] { return cpus(1); });
+    DiskRoot disk(cheap ? "other-write-cheap" : "other-write");
+    server::DiskOptions options = disk.options(uint64_t(1) << 30);
+    options.idle = std::chrono::hours(1);
+    options.read_wait = std::chrono::seconds(60);
+    options.wait = std::chrono::milliseconds(100);
+    options.recompute_row_ms = cheap ? 0.001 : 500.0;
+    std::promise<void> go;
+    options.fault = [open = go.get_future().share()](const char* step) {
+        if (std::string(step) == "write") open.wait();
+        return false;
+    };
+    auto model = make(kPool, 64);
+    // The first two leave room for 768 rows, and the third needs 1024.
+    const Req first{prompt_of(5, 600, v), 4}, second{prompt_of(7, 600, v), 4}, third{prompt_of(9, 1000, v), 4};
+    server::Scheduler sched(*model, tok, 4, 64, 0, false, model->host_bytes(kBlock) - 1, nullptr, 0, true, options);
+    std::thread runner([&] { sched.run(); });
+    bool released = false;
+    const auto release = [&] {
+        if (!std::exchange(released, true)) go.set_value();
+    };
+    std::vector<uint32_t> next = second.prompt;
+    size_t reused = 0;
+    Stats st;
+    Reply got;
+    try {
+        within(std::chrono::minutes(10), [&] { return sched.stats().disk_ready; }, what + ": the disk tier made", "within ten minutes");
+        drain(*sched.submit(first.prompt, params_of(first)));
+        within(std::chrono::minutes(10), [&] { return sched.stats().disk_in_flight > 0; }, what + ": the first history's write under way", "within ten minutes");
+        for (uint32_t id : ids_of(drain(*sched.submit(second.prompt, params_of(second))))) next.push_back(id);
+        const auto h = sched.submit(third.prompt, params_of(third));
+        if (!cheap) {
+            // Ten times the wait's constant, while no write can end.
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            release();
+        }
+        drain(*h);
+        st = sched.stats();
+        release();
+        const std::vector<uint32_t> user = prompt_of(30, kUser, v);
+        next.insert(next.end(), user.begin(), user.end());
+        const auto turn = sched.submit(next, params_of(Req{next, 4}));
+        got = drain(*turn);
+        reused = turn->reused();
+    } catch (...) {
+        release();
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    const std::string seen = std::to_string(st.room_waits) + " waits, " + std::to_string(st.room_wait_timeouts) + " at their bound, " + std::to_string(st.lost_before_written) + " histories lost, the second's next turn reusing " + std::to_string(reused);
+    if (cheap) require(st.room_waits >= 1 && st.room_wait_timeouts >= 1 && st.lost_before_written == 1, what + ": " + seen + ", against some, one at least and 1");
+    else require(st.room_waits >= 1 && !st.room_wait_timeouts && !st.lost_before_written && reused == 512, what + ": " + seen + ", against some, none, none and 512");
+    auto fresh = make(kPool, 64);
+    same(serve(*fresh, tok, 4, {{Req{next, 4}}})[0], got, what + ", the next turn's reply");
+}
+
 // A request that needs a donor's room waits only for a write that comes (issue 2201), its bound here a minute, which no slow disk reaches with files this small.
 // `refused`: the disk's cap takes no file; otherwise it holds one history, and the second's file put the first's out (docs/TESTS.md).
 void unwritten_donor(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t v, bool refused) {
@@ -1634,6 +1698,7 @@ int main(int argc, char** argv) {
             restore_beside_donor(one, tok, (uint32_t)kCpu.vocab);
             for (const bool capped : {false, true}) slow_write_wait(weights, tok, (uint32_t)kCpu.vocab, capped);
             first_write_wait(weights, tok, (uint32_t)kCpu.vocab);
+            for (const bool cheap : {false, true}) other_write_wait(weights, tok, (uint32_t)kCpu.vocab, cheap);
             for (const bool refused : {false, true}) unwritten_donor(weights, tok, (uint32_t)kCpu.vocab, refused);
             pool_past_context(one, tok, (uint32_t)kCpu.vocab);
             for (const bool leave : {false, true}) restart(one, tok, (uint32_t)kCpu.vocab, leave);

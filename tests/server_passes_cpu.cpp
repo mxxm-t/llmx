@@ -1252,6 +1252,8 @@ struct LateSum {
     std::atomic<const backend::Backend*> late{nullptr};
     std::atomic<size_t> group{0};
     std::atomic<bool> gave{false}, seen{false};
+    size_t from = 0;              // the first group whose sums count
+    std::function<void()> then;   // what the planted sum does at its end, on the thread that records it
     // For a slice still queued as its request ends: what the first sum of the first group does, whether only the second group's sums count, and whether the planted one is lost or only late.
     std::function<void()> first;
     bool second_only = false, lost = true;
@@ -1300,10 +1302,11 @@ struct LateSums final : backend::Collective {
         for (size_t i = floats - 4; i < floats; ++i) v[i] = std::numeric_limits<float>::quiet_NaN();
     }
     bool late() {
-        const bool head = !static_cast<const LateMember*>(members[0])->group;
+        const size_t group = static_cast<const LateMember*>(members[0])->group;
+        const bool head = !group;
         if (head && plan.first) std::exchange(plan.first, nullptr)();
         if (head) plan.beside += plan.held;
-        return !(head && plan.second_only) && plan.met++ == plan.at;
+        return group >= plan.from && !(head && plan.second_only) && plan.met++ == plan.at;
     }
     void give(backend::Slice rows, size_t floats) {
         if (plan.second_only) {
@@ -1311,13 +1314,15 @@ struct LateSums final : backend::Collective {
             plan.held_from = (uint64_t)members[plan.member]->last_ticket() + 1;
             plan.held = true;
         }
-        if (!plan.lost) return;
-        spoil(rows, floats);
-        gave = true;
-        plan.late = members[plan.member];
-        plan.group = static_cast<const LateMember*>(members[plan.member])->group;
-        plan.pending = plan.behind;
-        plan.gave = true;
+        if (plan.lost) {
+            spoil(rows, floats);
+            gave = true;
+            plan.late = members[plan.member];
+            plan.group = static_cast<const LateMember*>(members[plan.member])->group;
+            plan.pending = plan.behind;
+            plan.gave = true;
+        }
+        if (plan.then) plan.then();
     }
     bool gave_up() noexcept override { return gave && plan.seen; }
     void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override {
@@ -1417,36 +1422,41 @@ void given_up_in_serving(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // A request cancelled in its prompt behind a sum that gave up leaves no history: no row of it was read, and the host has yet to see the word.
-// The same prompt asked again gets its reply alone.
+// The same prompt asked again gets its reply alone, and reuses the cancelled rows only where the sum held.
 void given_up_then_cancelled(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
-    const std::vector<Req> reqs{{prompt_of(3, 200, vocab), 6}};
-    const std::vector<Reply> ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, reqs);
+    const Req req{prompt_of(3, 200, vocab), 6};
+    const Reply ref = alone(on(weights, [] { return cpus(2); }, 8, 0, 0, 0, false, 2), tok, pool, {req})[0];
     for (const size_t groups : {size_t(1), size_t(2)}) {
-        size_t cancelled = 0;
-        for (int at = 0; at < 12; ++at) {
-            LateSum plan;
-            plan.behind = 1 << 20;
-            plan.member = at % 2;
-            auto model = late_groups(weights, plan, groups)(pool, kUbatch);
-            plan.met = 0;
-            plan.at = at;
-            server::Scheduler sched(*model, tok, kSeqs, 64, groups);
-            const auto h = sched.submit(reqs[0].prompt, params_of(reqs[0]));
-            std::thread runner([&] { sched.run(); });
-            while (!plan.gave) std::this_thread::yield();
-            h->cancel();
-            collect(*h);
-            cancelled += h->finish() == "cancel";
-            const auto again = sched.submit(reqs[0].prompt, params_of(reqs[0]));
-            const Reply got = collect(*again);
-            sched.stop();
-            runner.join();
-            require(again->finish() == "length", "a prompt asked again behind a cancelled one ended with " + again->finish() + " " + again->error());
-            same(ref[0], got, "a prompt asked again behind one cancelled with sum " + std::to_string(at) + " of " + std::to_string(groups) + " groups given up");
-        }
-        require(cancelled > 0, "no request was cancelled in its prompt behind a sum that gave up");
+        // The last group's sums in the pass that fills the first block, before which no history is kept, and in the four after it, all short of the prompt's end.
+        const int a_pass = int(2 * kSplit.layers / groups), full = int(kBlock / kUbatch) - 1;
+        for (int at = full * a_pass; at < (full + 5) * a_pass; ++at)
+            for (const bool lost : {true, false}) {
+                LateSum plan;
+                plan.behind = 1 << 20;
+                plan.from = groups - 1;
+                plan.member = groups > 1 ? 1 : at % 2;   // with two groups a pass that ends waits for the last group's first member, which would show the word
+                plan.lost = lost;
+                auto model = late_groups(weights, plan, groups)(pool, kUbatch);
+                plan.met = 0;
+                plan.at = at;
+                server::Scheduler sched(*model, tok, kSeqs, 64, groups);
+                const auto h = sched.submit(req.prompt, params_of(req));
+                // The sum itself cancels the request, so its prompt is still being read, however slow the machine.
+                plan.then = [&] { h->cancel(); };
+                std::thread runner([&] { sched.run(); });
+                collect(*h);
+                const auto again = sched.submit(req.prompt, params_of(req));
+                const Reply got = collect(*again);
+                sched.stop();
+                runner.join();
+                const std::string what = "a prompt cancelled with sum " + std::to_string(at) + " of " + std::to_string(groups) + " groups " + (lost ? "given up" : "held");
+                require(h->finish() == "cancel", what + " ended with " + h->finish() + " " + h->error());
+                require(again->finish() == "length", what + ", asked again, ended with " + again->finish() + " " + again->error());
+                require(again->reused() == (lost ? 0 : kBlock), what + ", asked again, reused " + std::to_string(again->reused()) + " tokens");
+                same(ref, got, what + ", asked again");
+            }
         ++checks;
     }
 }

@@ -179,6 +179,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 - **Goal:** no reply and no kept history holds rows of a sum that gave up; first with an error, then by reading again.
 - **Done:** step 1: `Collective::gave_up` is true for good on the CPU's stand-in, ROCm, CUDA and Vulkan, `Model::sums_lost` compares it where rows are read or kept, and the scheduler ends the active requests with an error; a history kept before its last slice is done stays unchecked, with its copies, until that slice is done, and no pass waits for it; `server-passes-cpu`, `gpu-core`, `backend-rocm` and `backend-vulkan` plant it.
+  - `given_up_then_cancelled` cancels from inside the planted sum: its cancel from another thread came too late 12 times in 12 on the hosted Intel macOS runner, and its sums lay before the first whole block, where no history is kept.
 - **Left:** step 2 (active requests read again from row 0 without an error), step 3 (what is left of copies in host memory and on disk) and step 4 (the group joined anew).
 - **Gotchas:** room taken from a history whose slice is still queued waits for that slice, as on main (`Model::reset`); the kernels still write the fault word `fault_[0]`, which nothing reads.
 

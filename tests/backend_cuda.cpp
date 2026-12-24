@@ -742,6 +742,7 @@ void groups() {
             oracle_sums(ordered, *c, 97, {1, 64}, seed, "in the member order, " + at);
         });
         seed += 100;
+        guarded("sums in ring convolutions " + at, [&] { twin_checks::conv_sums(group, cuda_take_launches, require); });
         guarded("sentinel sums " + at, [&] { sentinel_sums(W, peer); });
     }
     guarded("handoffs", [&] { handoffs(d); });

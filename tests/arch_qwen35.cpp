@@ -3121,6 +3121,22 @@ void refused_host_parts() {
     require(m.host_settle(h, false), "a growth whose first part has run waits for the refused one");
     m.release_host(h);
     require(m.host_allocated() == fresh[0] * infer::Model::host_slab_bytes(), "a refused growth left " + std::to_string(m.host_allocated()) + " bytes of host memory counted");
+    // Parts taken and then destroyed before they ran, as a queue refused later or taken down leaves them: the first and the second one, the other having run.
+    for (const size_t lost : {(size_t)0, (size_t)1}) {
+        m.trim_host(0);
+        later.clear();
+        fresh.clear();
+        m.alloc_host(3, h, std::numeric_limits<size_t>::max(), true, 0, true, &fresh, &run);
+        m.grow_slabs(h, fresh, [&](infer::Model::StageItem it) { later.push_back(std::move(it)); });
+        require(later.size() == 2, "a growth over two devices has " + std::to_string(later.size()) + " parts");
+        later[1 - lost].run();
+        require(!m.host_settle(h, false), "a growth with a part yet to run is settled");
+        later.clear();
+        require(m.host_settle(h, false), "a growth waits for a part destroyed before it ran");
+        require(!h.error.empty(), "a growth that lost a part settles as whole");
+        m.release_host(h);
+        require(m.host_allocated() == fresh[1 - lost] * infer::Model::host_slab_bytes(), "a growth that lost a part left " + std::to_string(m.host_allocated()) + " bytes of host memory counted");
+    }
     m.save_host(s, 3, h, std::numeric_limits<size_t>::max(), true, run);
     refused("restore", [&] { m.restore_host(h, refuse); });
     infer::Sequence again = m.restore_host(h, run);

@@ -5965,6 +5965,57 @@ void host_growth_one_step(const gguf::GGUFModel& weights) {
     std::cout << "server-resume: " << what << ": " << tier << " slabs in " << steps << " steps, none queued behind a step still to be made\n";
 }
 
+// A step of the idle growth whose hand-over fails at its first or its second part (issue 2240): the call throws nothing, parts that never ran leave their copy's count, so the round's next look gives the step back, and the growth pauses.
+// The slabs counted afterwards are those the parts that ran made, counted by the backends, since a copy still waiting for a part would hold the count of all of its own.
+void host_growth_refused(const gguf::GGUFModel& weights) {
+    std::atomic<size_t> made{0};
+    const Make make = on(weights, [&] {
+        std::vector<backend::BackendPtr> b;
+        for (int i = 0; i < 2; ++i) {
+            auto c = std::make_shared<CountingSlabs>();
+            c->set_threads(1);
+            c->slabs = &made;
+            b.push_back(c);
+        }
+        return b;
+    }, 3);
+    for (const size_t taken : {(size_t)0, (size_t)1}) {
+        const std::string what = "an idle growth refused after " + std::to_string(taken) + " parts";
+        auto model = make(512, 0);
+        made = 0;
+        const size_t slab = infer::Model::host_slab_bytes();
+        std::mutex m;
+        server::Cache cache(*model, m, server::Scheduler::pools_of(*model), 3, 8 * slab, server::Scheduler::request_limit(*model, 0), std::chrono::seconds(10), std::nullopt,
+                            std::nullopt, server::Cache::Clock::now());
+        std::vector<infer::Model::StageItem> held;
+        size_t offered = 0;
+        cache.on_defer([&](infer::Model::StageItem it) {
+            if (offered++ == taken) throw std::bad_alloc();
+            held.push_back(std::move(it));
+        });
+        const auto grow = [&] {
+            std::lock_guard<std::mutex> lk(m);
+            return cache.grow_ahead();
+        };
+        require(grow() && !made, what + ": no step was taken, or its slabs were made under the lock");
+        bool threw = false;
+        try {
+            cache.run_growth();
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        require(offered == taken + 1 && held.size() == taken, what + ": " + std::to_string(offered) + " parts were offered and " + std::to_string(held.size()) + " taken");
+        for (infer::Model::StageItem& it : held) it.run();
+        held.clear();
+        cache.copies_retired();
+        require((made > 0) == (taken > 0) && model->host_allocated() == made * slab,
+                what + ": " + std::to_string(model->host_allocated() / slab) + " slabs are counted, against the " + std::to_string(made.load()) + " made, so a copy waits for a part that never ran");
+        require(!threw, what + ": the refusal left run_growth");
+        require(!grow(), what + ": the growth went on at once");
+    }
+    std::cout << "server-resume: an idle growth refused at either part leaves no history waiting and pauses\n";
+}
+
 // A CPU backend whose first host slab, once armed, waits up to 20 s for the word that a request was submitted: whether the word came in time, and the thread that made the slab.
 struct WaitingSlabs : backend::CpuBackend {
     std::mutex m;
@@ -6714,6 +6765,7 @@ int main(int argc, char** argv) {
             disk_idle_past(one, tok, vocab);
             host_growth(weights, tok, vocab);
             host_growth_one_step(weights);
+            host_growth_refused(weights);
             host_growth_unlocked(weights, tok, vocab);
             host_pool_pressure(weights, tok, vocab);
             host_pool_shortest_copy();

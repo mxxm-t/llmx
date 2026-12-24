@@ -256,6 +256,7 @@ inline const Pass& Model::retired_pass(ExecContext& ctx, size_t slot, size_t i) 
     for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->wait(p.sent_members[m]);
     devices_[(size_t)place_.output_device]->b->raise(p.sent);
     for (size_t m = 1; m < p.sent_members.size(); ++m) devices_[(size_t)place_.output_device + m]->b->raise(p.sent_members[m]);
+    if (width_ > 1 && sums_lost(ctx)) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
     return p;
 }
 
@@ -2254,6 +2255,7 @@ inline void Model::join_groups(ExecContext& ctx, size_t rows) {
         }
         // An argmax pass and a drafter's chain sum 3 floats a member a row in the same partials (Model::draft_record), more than a tiny model's row holds.
         const size_t sw = sum_width(plan_), cands = 3 * width_;
+        if (ctx.collectives[g]) ctx.gave_up_before += ctx.collectives[g]->gave_up();
         ctx.collectives[g] = devices_[g]->b->join(members, cands > sw ? (rows * cands + sw - 1) / sw : rows, sw, rings);
         if (!ctx.collectives[g]) throw std::runtime_error("inference: the backends of a tensor group have no cross-device sum");
         // An allocation is zero-filled, and nothing writes this row.
@@ -2263,19 +2265,21 @@ inline void Model::join_groups(ExecContext& ctx, size_t rows) {
     ctx.collective_rows = std::max(ctx.collective_rows, rows);
 }
 
-inline bool Model::sums_gave_up(ExecContext& ctx, bool anew) {
-    bool any = false;
-    for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_}) {
+inline bool Model::settle_sums(ExecContext& ctx, bool anew) {
+    const bool lost = sums_lost(ctx);
+    for (ExecContext* c : {&ctx, &ctx_, &ahead_ctx_, &again_ctx_}) {
         bool gave = false;
         for (auto& sum : c->collectives) {
-            if (!sum || !sum->gave_up()) continue;
+            if (!anew || !sum || !sum->gave_up()) continue;
+            ++c->gave_up_before;
+            sum.reset();
             gave = true;
-            if (anew) sum.reset();
         }
-        if (gave && anew) join_groups(*c, c->collective_rows);
-        any = any || gave;
+        if (gave) join_groups(*c, c->collective_rows);
+        c->gave_up_settled = c->gave_up_before;
+        for (const auto& sum : c->collectives) c->gave_up_settled += sum && sum->gave_up();
     }
-    return any;
+    return lost;
 }
 
 // The residual and each carried slot move between devices through host memory, `rows` rows from `base`, a region of handoff_rows rows a slot, a slot written only past layer `before` staying (docs/src/model-passes.md).

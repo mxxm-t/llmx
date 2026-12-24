@@ -1008,8 +1008,8 @@ public:
     }
     // Every member done with what the last sum submitted on it (`back` 0), or the sum before it (1); nothing to wait for where the members compute as they are called.
     virtual void wait(size_t back) noexcept { (void)back; }
-    // With none of its sums in flight, whether one gave up waiting for a member since the last call; no later call then throws that, so the caller asks once nobody holds the rows the sum left wrong.
-    // A sum that a member's failed launch or device ended is none.
+    // Whether one of its sums gave up waiting for a member or was cancelled for a member's failed launch, true from then on; no call throws it, so whoever reads or keeps rows asks once their tickets have retired.
+    // Any thread may ask, and it waits for no later sum.
     virtual bool gave_up() noexcept { return false; }
 };
 

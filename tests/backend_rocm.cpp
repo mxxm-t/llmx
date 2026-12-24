@@ -10729,12 +10729,11 @@ void collective() {
         c->wait(0);
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
         require(s < 0.5, "a group sum whose peer's launch failed waited " + std::to_string(s) + " s, past 0.5 s");
-        require(throws([&] { e[0]->raise(0); }), "a group sum that gave up did not throw on its backend");
-        require(!throws([&] { e[0]->raise(0); }), "a group sum that gave up threw on its backend twice");
+        require(c->gave_up() && c->gave_up(), "a group sum cancelled for a refused launch is not told each time it is asked");
+        for (BackendPtr& b : e) require(!throws([&] { b->raise(0); }), "a cancelled group sum threw on a backend, which its collective tells");
         bool poisoned = true;
         for (float v : read(*e[0], *c->partial(0).buffer, 97)) poisoned = poisoned && std::isnan(v);
         require(poisoned, "a group sum that gave up left values other than NaN");
-        require(!c->gave_up(), "a group sum cancelled for a refused launch counts as one that gave up waiting");
         sum_calls(*c, 2, false);
         group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
         seed += 100;
@@ -10752,7 +10751,6 @@ void collective() {
         group_calls.fail = 0;
         require(c != nullptr, "a join whose timing failed made no collective");
         if (c) {
-            for (BackendPtr& b : e) throws([&] { b->raise(0); });   // the cancelled sum throws once on the backend whose peer waited
             sum_calls(*c, 2, false);
             group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
             seed += 100;
@@ -10760,7 +10758,7 @@ void collective() {
         std::cout << "backend-rocm: a launch that failed while join timed the forms left the group conservative and exact\n";
     }
     {
-        // A serving sum whose peer comes late gives up: asked for, it is told once and no later call throws it, the sums after it are conservative and exact, and the members joined again sum fast (Model::sums_gave_up).
+        // A serving sum whose peer comes late gives up: its collective tells it from then on and no call throws it, the sums after it are conservative and exact, and the members joined again sum fast (Model::settle_sums).
         std::vector<BackendPtr> e = rocm_devices(2);
         std::unique_ptr<Collective> c = e[0]->join(raw(e, 2), 64, 97);
         require(!c->gave_up(), "a group with no late member gave up a sum");
@@ -10771,8 +10769,8 @@ void collective() {
         c->wait(0);
         f.hipModuleLaunchKernel = real_launch;
         require(!threw && late_sums.planted == 1, "a sum with a late member threw as it was issued, or met " + std::to_string(late_sums.planted) + " late members");
-        require(c->gave_up() && !c->gave_up(), "a sum that gave up on a late member was not told once");
-        for (BackendPtr& b : e) require(!throws([&] { b->raise(0); }), "a sum that gave up and was asked for left a fault that a later call throws");
+        require(c->gave_up() && c->gave_up(), "a sum that gave up on a late member is not told each time it is asked");
+        for (BackendPtr& b : e) require(!throws([&] { b->raise(0); }), "a sum that gave up threw on a backend, which its collective tells");
         sum_calls(*c, 2, false);
         group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
         seed += 100;
@@ -10782,7 +10780,7 @@ void collective() {
         sum_calls(*c, 2, true);
         group_sums::check(raw(e, 2), *c, 97, {1, 64}, seed, print);
         seed += 100;
-        std::cout << "backend-rocm: a sum that gave up on a late member was told once; its group summed by pulls, and fast when joined again\n";
+        std::cout << "backend-rocm: a sum that gave up on a late member was told by its collective; its group summed by pulls, and fast when joined again\n";
     }
     for (const int sums : {1, 2}) {
         // A sum that gives up while join times the forms, its peer late: the group is timed once more and stays fast, a second one leaves it on pulls, and neither throws past join or changes a later sum.
@@ -11298,7 +11296,7 @@ void sum_forms() {
         f.hipModuleLaunchKernel = real_launch;
         group_calls.fail = 0;
         c->wait(0);
-        require(throws([&] { e[0]->raise(0); }), std::string(sum_form_name(forms[k])) + ": a group sum that gave up did not throw on its backend");
+        require(c->gave_up() && !throws([&] { e[0]->raise(0); }), std::string(sum_form_name(forms[k])) + ": a cancelled group sum is not told by its collective, or threw on its backend");
         bool poisoned = true;
         for (float v : read(*e[0], *c->partial(0).buffer, 97)) poisoned = poisoned && std::isnan(v);
         require(poisoned, std::string(sum_form_name(forms[k])) + ": a group sum that gave up left values other than NaN");

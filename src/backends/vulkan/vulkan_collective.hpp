@@ -4,6 +4,7 @@
 #include <atomic>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -225,7 +226,7 @@ public:
     // A lane sends its whole part to every peer, so it copies beside only where a sum of its size made in one call would take one shot.
     bool copies_beside(size_t floats) const override { return beside_ && floats < VulkanBackend::two_shot_crossover(members_.size()); }
 
-    // An open batch of tagged sums is closed first; an abort its receivers report turns the route off and is thrown by the next sum, since a wait cannot throw.
+    // An open batch of tagged sums is closed first, and an abort its receivers report turns the route off (gave_up).
     // The close does not give out a queue-thread failure, which the next hand-over then throws.
     void wait(size_t back) noexcept override {
         if (!runs_.empty()) {
@@ -233,14 +234,15 @@ public:
         }
         const std::vector<Ticket>& sum = back ? before_ : last_;
         for (size_t m = 0; m < sum.size(); ++m) members_[m]->wait(sum[m]);
-        if (received_) received();
+        for (size_t t = 0; t < members_.size(); ++t) wait_received(t, received_);
+        (void)gave_up();
     }
 
+    // Each member's abort word, read behind the receivers of the newest batch its own stream is past, since their report lands after the batch's ticket (docs/src/backends-vulkan.md).
     bool gave_up() noexcept override {
-        wait(0);
-        if (!gave_up_.exchange(false)) return false;
-        aborted_ = false;
-        return true;
+        for (size_t t = 0; !gave_up_ && t < members_.size(); ++t)
+            if (abort_word(t)) lost();
+        return gave_up_;
     }
 
     // A test's abort of the next batch of tagged sums, as a receiver's timeout stores it: member 0 then stores nothing, so its peers' receivers spin to the bound.
@@ -254,7 +256,6 @@ public:
     std::string report() const override { return "tagged " + std::to_string(tagged_sums_) + ", fenced " + std::to_string(fenced_sums_) + (inline_ ? "" : ", no gate"); }
 
     void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) override {
-        aborted();
         if (residual.size() != members_.size() || rows > rows_ || width != width_)
             throw std::logic_error("backend: a sum of other members, rows or width than its collective was made for");
         const size_t n = size_mul(rows, width);
@@ -269,7 +270,6 @@ public:
         if (n > size_mul(rows_, width_)) throw std::logic_error("backend: a sum past the rows its collective was made for");
         // A lane's sum stages in the same partials, so none is made in one call between its send and finish.
         if (sent_[0] >= 0 || sent_[1] >= 0) throw std::logic_error("backend: a sum made in one call while a lane's sum is sent and not finished");
-        aborted();
         if (tagged_fits(n)) return tagged_sum(n, nullptr);
         ++fenced_sums_;
         std::vector<Slice> own;
@@ -337,11 +337,10 @@ public:
 
 private:
     friend struct VulkanSumTest;
-    // An abort a wait read, thrown once by the next sum, which with every later one goes by fences.
-    void aborted() {
-        if (!aborted_) return;
-        aborted_ = false;
-        throw std::runtime_error("vulkan: a tensor group's tagged sum aborted; its sums go by fences from now on");
+    // A batch aborted: the route goes off, said once, and every later sum goes by fences.
+    void lost() noexcept {
+        tagged_limit_ = 0;
+        if (!gave_up_.exchange(true)) core::note("vulkan: a tensor group's tagged sum gave up waiting for a member; the group's later sums go by fences");
     }
     // `bytes` of an owner's memory and the same memory on `to`, its only importer: the owner's as a dma-buf, or with a host exchange host pages both import, which have no stale reads across submissions (docs/TENSOR-SPLIT.md, section 4.3).
     std::pair<std::shared_ptr<VulkanBuffer>, BufferPtr> shared(VulkanBackend& owner, VulkanBackend& to, size_t bytes) {
@@ -526,9 +525,13 @@ public:
         }
         for (size_t c = 0; c < open.size(); ++c) {
             VulkanCollective& g = *open[c];
-            g.received_ = values[c];
-            g.rqueued_[values[c] % kReceivers] = values[c];
             for (size_t m = 0; m < g.members_.size(); ++m) g.taken_[m] = tickets[std::find(backs.begin(), backs.end(), g.members_[m]) - backs.begin()];
+            {
+                std::lock_guard<std::mutex> lk(g.closed_mu_);
+                g.received_ = values[c];
+                g.closed_[values[c] % kReceivers] = g.taken_;
+            }
+            g.rqueued_[values[c] % kReceivers] = values[c];
             g.before_ = g.last_ = g.taken_;
             g.runs_.clear();
             ++g.gen_;
@@ -549,11 +552,11 @@ public:
     }
 
 private:
-    // An open batch whose receivers could not be recorded is dropped and the route goes off: its senders and gates abort at the cap.
+    // An open batch whose receivers could not be recorded is dropped as a sum given up: its senders and gates abort at the cap.
     void drop_batch() noexcept {
         runs_.clear();
         ++gen_;
-        tagged_limit_ = 0;
+        lost();
     }
 
     // On the queue thread: each member's receivers of batch `value` on its receive queue, which signal its receive timeline at that value.
@@ -577,9 +580,10 @@ private:
         }
     }
 
-    // Receivers given up still reach their value, so no wait on them hangs; the route goes off.
+    // Receivers given up still reach their value, so no wait on them hangs; the give-up is told first, since a read may be behind that value.
     // Those already on their receive queue signal it themselves, and a host signal beside a pending one would be invalid.
     void give_up_receivers(uint64_t value) noexcept {
+        lost();
         for (size_t t = 0; !inline_ && t < members_.size(); ++t) {
             if (rsent_[t] >= value) continue;
             const Device& d = *members_[t]->device();
@@ -590,8 +594,6 @@ private:
             si.value = value;
             d.fn.vkSignalSemaphore(d.device, &si);
         }
-        aborted_ = gave_up_ = true;
-        tagged_limit_ = 0;
     }
 
     // Owner t's receivers of the open batch in ring slot `slot`, once the slot's last batch has finished, then its abort words copied where the host reads them.
@@ -653,16 +655,17 @@ private:
         return d.fn.vkWaitSemaphores(d.device, &wi, UINT64_MAX) == VK_SUCCESS;
     }
 
-    // After the last closed batch's receivers: a batch any member's control word 0 names as aborted turns the route off, and the next tagged sum throws.
-    void received() noexcept {
-        for (size_t t = 0; t < members_.size(); ++t) {
-            const uint32_t word = wait_received(t, received_) ? static_cast<const uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0] : UINT32_MAX;
-            if (word > reported_) {
-                reported_ = word;
-                aborted_ = gave_up_ = true;
-                tagged_limit_ = 0;
-            }
+    // Member t's control word 0, the generation of its last aborted batch, 0 where none aborted; a lost device reads as aborted.
+    // The receivers of a batch as old as the ring were waited for when its slot was taken again, so only the ring's batches are looked through.
+    uint32_t abort_word(size_t t) noexcept {
+        if (pools_.empty() && !inline_) return 0;
+        uint64_t value = 0;
+        if (!inline_) {
+            std::lock_guard<std::mutex> lk(closed_mu_);
+            for (value = received_; value && value + kReceivers > received_ && !members_[t]->done(closed_[value % kReceivers][t]);) --value;
         }
+        if (!wait_received(t, value)) return UINT32_MAX;
+        return static_cast<const volatile uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0];
     }
     // A sum that fails part way drains the members and makes the semaphores again, so the collective is as new and the passes beside the failed one go on.
     void summed(const std::vector<Slice>& residual, size_t n, bool replace) {
@@ -1070,8 +1073,9 @@ private:
     uint32_t slots_ = 0, cap_ = 0;   // 16-byte slots a tagged row; the spin bound in device clock ticks, a second, or half of one with a host exchange
     bool inline_ = false;            // with a host exchange: each member's receiver runs in its main stream after the push, with no receive queue and no fence
     uint32_t epoch_ = 8, gen_ = 1;   // the last epoch recorded, which only grows; the open batch's generation
-    uint32_t reported_ = 0;          // the latest aborted generation a wait read
-    std::atomic<bool> aborted_{false}, gave_up_{false};   // a batch aborted: not yet thrown by a sum, and not yet asked for (gave_up)
+    std::atomic<bool> gave_up_{false};   // a batch aborted, for good
+    std::mutex closed_mu_;           // over received_'s writes and closed_, which a read on another thread looks through (abort_word)
+    std::vector<Ticket> closed_[kReceivers];   // the last batches' tickets, a member each
     size_t tagged_sums_ = 0, fenced_sums_ = 0;   // sums recorded by each route, for report()
     std::vector<Run> runs_;          // the open batch's receiver runs, empty with no batch open
     uint64_t received_ = 0;          // batches closed, the value each member's receive timeline reaches once that batch's receivers finish

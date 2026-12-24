@@ -649,10 +649,6 @@ inline void GpuBackend<Api>::raise_failed() {
             failed_ = Api::prefix + "a grid barrier on " + ordinal() + " waited past its deadline with its blocks never all resident; another process may share the device's compute units";
         throw std::runtime_error(failed_);
     }
-    if (!host_load(fault_)) return;
-    const unsigned f = host_exchange(fault_, 0u);
-    if (f == kSumRefused) throw std::runtime_error(Api::prefix + "a held tensor group sum's launch on " + ordinal() + " was refused; the group's later sums take the conservative path");
-    if (f) throw std::runtime_error(Api::prefix + "a tensor group's sum on " + ordinal() + " gave up waiting for its peers; the group's later sums take the conservative path");
 }
 
 template <class Api>
@@ -846,12 +842,7 @@ inline void GpuBackend<Api>::flush_quiet() noexcept {
     try {
         flush();
     } catch (...) {
-        if (!group_) return;
-        for (GpuBackend<Api>* b : *group_)
-            if (b->lost_) {
-                b->lost_ = false;
-                host_store(b->fault_, kSumRefused);
-            }
+        // A held sum's launch lost here cancelled the sum, which its collective tells whoever reads the rows (Collective::gave_up).
     }
 }
 
@@ -911,7 +902,6 @@ inline void GpuBackend<Api>::ready_own(bool own) {
 
 template <class Api>
 inline void GpuBackend<Api>::launch_own() {
-    lost_ = false;
     unsigned* const sum = sum_held_ ? sum_status_ : nullptr;
     unsigned* const cancel = sum_held_ ? sum_cancel_ : nullptr;
     const size_t sum_end = sum_held_ ? sum_end_ : 0;
@@ -1015,7 +1005,6 @@ inline void GpuBackend<Api>::launch_own() {
         if (sum && i < sum_end) {
             host_store(sum, 1u);
             host_store(cancel, 1u);
-            lost_ = true;
         }
         throw;
     }

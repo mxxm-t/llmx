@@ -458,6 +458,7 @@ public:
         while (steady_from_ > 2 && model_.row_class(steady_from_ - 1) == model_.row_class(limit)) --steady_from_;
         // The cache's copies go to the stages' threads as items of no request, each reporting to its copy (Model::copy_out).
         cache_.on_defer([this](infer::Model::StageItem it) { defer_item(nullptr, std::move(it)); });
+        cache_.on_lost([this] { return model_.sums_lost(ctx_); });
         cache_.open_disk(disk, [this] { cv_.notify_all(); });
     }
 
@@ -778,6 +779,9 @@ public:
                 if (active[i]->cancel_.load() && !active[i]->seq_.in_flight() && !active[i]->seq_.landing()) finish(active, i, "cancel");
                 else ++i;
             }
+            // A sum that gave up since the last round leaves no row in flight to trust; a request whose reply was already drawn has ended above.
+            // The last slice of a cancelled request may still be queued, so a request admitted beside it ends too where that slice loses its sum.
+            if (model_.sums_lost(ctx_)) fail_all(active, "a tensor group's sum gave up waiting for its peers");
             // Room is made and passes formed only in a free slot; a request in flight is never paused, parked or given room.
             if (free_slot() < slots_.size()) {
                 const Clock::time_point room_start = timed_ ? Clock::now() : Clock::time_point{};
@@ -1027,7 +1031,7 @@ private:
     // Under the lock, with nothing active or in flight once the warm-up ended: the expert caches take back the load's slots, and the record, the model and the scheduler forget what they counted (docs/SERVER.md, Warm-up).
     void forget_warm_up() {
         try {
-            warm_gave_up_ = model_.sums_gave_up(ctx_, !warm_gave_up_);
+            warm_gave_up_ = model_.settle_sums(ctx_, !warm_gave_up_) || std::exchange(sums_failed_, false);
             model_.restore_homes([this](infer::Model::StageItem it) { run_on(it.stage, it.run); });
         } catch (const std::exception& e) {
             warm_error_ = e.what();
@@ -3013,6 +3017,9 @@ private:
     void fail_all(std::vector<std::shared_ptr<Request>>& active, const std::string& what) {
         abort_all();
         for (size_t i = 0; i < active.size();) finish(active, i, "error", what);
+        // A kept history whose rows are not known to be whole goes too, so nothing holds a row behind a lost sum and later reads count the give-ups from here.
+        cache_.drop_unchecked();
+        sums_failed_ = model_.settle_sums(ctx_, false) || sums_failed_;
     }
 
     // The pass in slot k abandoned in the model, with every recorder idle first: abandoning a pass drains every device, and a device a recorder is recording on takes no call from this thread but a wait on a returned ticket.
@@ -3567,6 +3574,7 @@ private:
     std::atomic<uint64_t> continued_{0};                                         // Stats::continued
     uint64_t lines_ = 0;        // the numbers of Request::line_, under the lock
     bool warm_ended_ = false;   // under the lock, the warm-up's requests ended and what they counted not yet forgotten (forget_warm_up)
+    bool sums_failed_ = false;   // a tensor group's sum gave up since the last warm-up ended (fail_all)
     bool warm_gave_up_ = false;   // under the lock, a tensor group's sum gave up in the last warm-up (forget_warm_up)
     std::string warm_error_;    // under the lock, why forget_warm_up could not restore the expert slots or join a group anew, which ends the start
     // What a change of turn at the pool's edge takes (Growth::change over the last two timed, changed_ms_ the last), each from the yield (turned_) to the first pass retired that carries the request the turn went to.

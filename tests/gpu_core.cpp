@@ -2921,23 +2921,20 @@ int main(int argc, char** argv) {
         require(status, what + "every live member's status word is set and the gone member's is not");
         require(!c.fast(), what + "the collective takes the conservative path for its later sums");
         if (!host_error) require(alone && first >= args[0].timeout, "no member gives up before its sum's deadline");
-        bool threw = false;
-        try {
-            g.members[0]->raise(0);
-        } catch (const std::exception&) {
-            threw = true;
-        }
-        require(threw, what + "a live member's backend throws at its next check");
         fake.dead = nullptr;
-        // A sum the host cancelled is none that gave up; one that did is told once, and no member's fault is left to throw.
-        require(c.gave_up() == !host_error && !c.gave_up(), what + "the collective says once whether a sum gave up waiting");
-        bool left = false;
-        try {
-            for (size_t m = 0; !host_error && m < W; ++m) g.members[m]->raise(0);
-        } catch (const std::exception&) {
-            left = true;
+        // Told by the collective for good, however often it is asked, and thrown by no member; a member whose device failed throws that error alone.
+        require(c.gave_up() && c.gave_up(), what + "the collective tells the sum that was lost, each time it is asked");
+        bool as_told = true;
+        for (size_t m = 0; m < W; ++m) {
+            bool threw = false;
+            try {
+                g.members[m]->raise(0);
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            as_told = as_told && threw == (host_error && m == dead);
         }
-        require(!left, what + "a give-up asked for throws on no member afterwards");
+        require(as_told, what + "a lost sum throws on no member, and a device error on its own member alone");
     }
     {
         // A mixed round, decode rows on both sides of a prompt the tile kernel answers: the per-row kernel and its merge launch over the decode rows alone, named by the row list they read.

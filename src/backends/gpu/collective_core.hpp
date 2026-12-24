@@ -265,11 +265,9 @@ public:
         settle();
     }
 
+    // The members' words alone, which a kernel writes before its launch ends and nothing clears; the recording thread turns the route on them (settle).
     bool gave_up() noexcept override {
-        wait(0);
-        if (!std::exchange(gave_up_, false)) return false;
-        forget_faults();
-        return true;
+        return status_ && std::any_of(status_, status_ + members_.size() + 1, [](unsigned& s) { return host_load(&s) != 0; });
     }
 
     void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) override {
@@ -460,40 +458,30 @@ public:
     }
 
     // The milliseconds a sum of kTimedSums sums in place of n floats by `pick`, issued back to back after a first and waited for once as a pass issues them; unbounded where a sum gave up.
-    // Its sums hold nobody's values, so a member's fault from one ends with the timing and no later call throws it.
     double timed(GpuSumPick pick, size_t n) {
         if (!fast_) return kUntimed;
-        struct Faults {
+        struct Restore {
             GpuCollective& c;
             const std::optional<GpuSumPick> kept;
-            ~Faults() {
+            ~Restore() {
                 c.force_ = kept;
-                if (c.fast_) return;
-                (void)c.gave_up();
-                c.forget_faults();
             }
-        } faults{*this, force_};
+        } restore{*this, force_};
         std::vector<Slice> own;
         for (size_t m = 0; m < members_.size(); ++m) own.push_back(partial(m));
         force_ = pick;
         double ms = kUntimed;
-        try {
-            summed(own, n, true);
+        summed(own, n, true);
+        wait(0);
+        // Sums shorter than the span are timed in further rounds of as many sums as fill it, the least round kept.
+        for (size_t round = 0, sums = kTimedSums; fast_ && round < kTimedRounds; ++round) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (size_t k = 0; fast_ && k < sums; ++k) summed(own, n, true);
             wait(0);
-            // Sums shorter than the span are timed in further rounds of as many sums as fill it, the least round kept.
-            for (size_t round = 0, sums = kTimedSums; fast_ && round < kTimedRounds; ++round) {
-                const auto t0 = std::chrono::steady_clock::now();
-                for (size_t k = 0; fast_ && k < sums; ++k) summed(own, n, true);
-                wait(0);
-                const double t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (double)sums;
-                ms = std::min(ms, t);
-                if (t * (double)sums >= kTimedSpanMs) break;
-                sums = std::max<size_t>(kTimedSums, (size_t)std::ceil(kTimedSpanMs / std::max(t, 1e-3)));
-            }
-        } catch (const std::exception&) {
-            // A sum issued behind one that gave up throws that one's fault, which the timing reports as unbounded; any other failure goes on to the caller.
-            settle();
-            if (fast_ || refused()) throw;
+            const double t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (double)sums;
+            ms = std::min(ms, t);
+            if (t * (double)sums >= kTimedSpanMs) break;
+            sums = std::max<size_t>(kTimedSums, (size_t)std::ceil(kTimedSpanMs / std::max(t, 1e-3)));
         }
         // A held sum's refused launch cancels it without a throw, and timing the group again would meet it again.
         if (refused()) throw std::runtime_error("a member's launch or device failed");
@@ -1022,14 +1010,9 @@ private:
 
     // Whether a member's failed launch or device ended a fast sum (cancel, or the flush of a held sum), rather than a member that waited too long.
     bool refused() const { return host_load(&status_[members_.size()]) != 0; }
-    // The members' faults of sums whose values nobody holds.
-    void forget_faults() noexcept {
-        for (GpuBackend<Api>* b : members_) (void)host_exchange(b->fault_, 0u);
-    }
     void turn_conservative() noexcept {
         fast_ = false;
         if (refused()) return core::note("%sa tensor group's sum was cancelled since a member's launch or device failed; the group's later sums take the conservative path", Api::prefix.c_str());
-        gave_up_ = true;
         std::string late;
         for (size_t m = 0; m < members_.size(); ++m)
             if (host_load(&status_[m])) late += (late.empty() ? "" : ", ") + members_[m]->ordinal();
@@ -1129,7 +1112,6 @@ private:
     size_t one_shot_blocks_ = SIZE_MAX;   // the one-shot's most blocks, set at construction
     size_t rows_, width_, cap_;   // cap_: a staging slot's floats, the reserved rows rounded up to 256 bytes so every slot starts on a run
     bool fast_;
-    bool gave_up_ = false;   // a sum gave up since gave_up() was last asked
     const bool copies_;   // copies are staged and timed under host writes
     const bool probe_;   // a probe at group formation, whose sums launch as they come rather than held under graph runs
     std::optional<GpuSumPick> force_;   // the pick every fast sum takes, else by size from forms_

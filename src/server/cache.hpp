@@ -278,6 +278,20 @@ public:
     // The disk tier, where the options give it bytes, its completions waking the scheduler through `wake`.
     // Where the cache's copies hand their device work (Scheduler::defer_item), set before any copy.
     void on_defer(infer::Model::Defer defer) { defer_ = std::move(defer); }
+    // Whether a tensor group's sum gave up and its rows are not all dropped yet (Model::sums_lost).
+    void on_lost(std::function<bool()> lost) { sum_lost_ = std::move(lost); }
+    // Every kept history whose rows are not known to be whole is dropped with no copy made, as a sum gave up (Scheduler::fail_all).
+    void drop_unchecked() {
+        std::lock_guard<std::mutex> lk(m_);
+        size_t n = 0;
+        for (size_t i = donors_.size(); i-- > 0;)
+            if (!checked(donors_[i])) drop_donor(i, false), ++n;
+        for (size_t i = host_.size(); i-- > 0;)
+            if (!checked(host_[i])) drop_host(i), ++n;
+        for (size_t i = bounds_.size(); i-- > 0;)
+            if (!checked(bounds_[i])) drop_bound(i), ++n;
+        if (n) std::fprintf(stderr, "server: cache: %zu kept histories dropped, their rows not known to be whole as the round failed\n", n);
+    }
     // Donors holding a history whose restore failed are dropped, their blocks back with no copy made (Scheduler::history_failed).
     void drop_restoring(const void* tag) {
         std::lock_guard<std::mutex> lk(m_);
@@ -802,6 +816,9 @@ public:
             d.tokens.assign(h.begin(), h.begin() + (std::ptrdiff_t)std::min(h.size(), held));
             d.classes = clip(r->classes_, held);
             d.tails = tails_below(r->cache_state_.tails, r->media_, held);
+            // A request cancelled or paused in its prompt has had no row read, and its last slice may still be queued.
+            d.unchecked = model_.written(r->seq_);
+            checked(d);
             d.seq = std::move(r->seq_);
             model_.rest(d.seq);
             r->need_.clear();
@@ -1285,6 +1302,7 @@ private:
     size_t token_limit() const { return limit_; }
     // Device work of a copy handed to the stages' threads, the scheduler's (Scheduler::defer_item); empty, the work runs in the call.
     infer::Model::Defer defer_;
+    std::function<bool()> sum_lost_;
     // The stats' own types the moved code names.
     struct Stats {
         using RestoreTotals = server::RestoreTotals;
@@ -1302,6 +1320,7 @@ private:
         std::vector<RowClass> classes;
         bool superseded = false;   // a job's donor holds what its conversation's next turn needs, so this is kept only while room allows, as a regenerate's; a boundary's, a cut having orphaned it
         bool back = false;         // its conversation came back: the request it holds, or the one a job read the reply of, forked a history a tier kept
+        std::vector<backend::Ticket> unchecked;     // the tickets its rows are written behind (Model::written), empty once they are known to be whole (checked)
         mutable std::vector<std::string> digests;   // its whole blocks' digests, once asked for (digests_of)
         std::filesystem::file_time_type used = std::filesystem::file_time_type::clock::now();   // its last use: parked, made, renewed, forked or promoted, which a host donor's or boundary's file keeps
     };
@@ -1316,6 +1335,15 @@ private:
         bool settled = false;         // a request that needs its room found it whole on disk, or the disk refused it then, so none waits for it any more (awaited_write)
         std::vector<ImageTail> tails;               // its images' last rows (Request::CacheState::tails)
     };
+    bool sum_lost() const { return sum_lost_ && sum_lost_(); }
+    // Whether k's rows are known to be whole: the passes that wrote them have retired and no sum gave up, asked in that order and without waiting.
+    // Until then a request may fork it, since a lost sum ends that request too, but nothing of it goes to disk.
+    bool checked(Kept& k) {
+        if (k.unchecked.empty()) return true;
+        if (!model_.copies_retired(k.unchecked) || sum_lost()) return false;
+        k.unchecked.clear();
+        return true;
+    }
     // Defined below, out of the class.
     size_t own_donor(const Request& r) const;
     bool checkpoint_room_held(size_t keeps, uint64_t spare = 0);
@@ -1394,8 +1422,9 @@ private:
     void settle_disk(const Lines& lines);
     void flush_disk(const Lines& lines, std::condition_variable& cv);
     uint64_t unwritten_bytes() const;
-    bool write_from(const HostDonor& h);
-    bool write_from(const Boundary& b);
+    bool write_from(HostDonor& h);
+    bool write_from(Boundary& b);
+    bool write_later(bool boundary, uint64_t id);
     bool started(DiskTier::Wrote w);
     bool owe(bool boundary, uint64_t id, DiskTier::Wrote w);
     bool write_owed();
@@ -2078,6 +2107,7 @@ inline void Cache::keep_boundary(infer::Sequence& seq, const std::vector<uint32_
         b.tail = spare;
         b.tokens.assign(tokens.begin(), tokens.begin() + (std::ptrdiff_t)n);
         b.classes = clip(classes, n);
+        b.unchecked = model_.written(seq);
         model_.save_host(seq, n, b.state, copy_limit(), false, defer_);
     } catch (const std::exception& e) {
         bounds_.pop_back();
@@ -2439,6 +2469,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
         h.tokens.assign(d.tokens.begin(), d.tokens.begin() + (std::ptrdiff_t)n);
         h.classes = clip(d.classes, n);
         h.tails = d.tails;
+        h.unchecked = d.unchecked;
         // The donor's blocks go back once this returns, while its copy may still be queued: a pass that takes them again is queued after the copy on the same device, so the copy reads them first.
         model_.save_host(d.seq, n, h.history, copy_limit(), true, defer_, beside);
     } catch (const std::exception& e) {
@@ -2722,9 +2753,12 @@ inline uint64_t Cache::unwritten_bytes() const {
 }
 
 // Starts the next file of a host entry's history that is not on disk, out of the entry's own slabs; a boundary's state once its history's blocks are there.
-inline bool Cache::write_from(const HostDonor& h) { return owe(false, h.id, disk_->write_next(model_, digests(h), h.history.length, h.back, h.used, &h.history, nullptr, h.id, false)); }
+inline bool Cache::write_from(HostDonor& h) { return !checked(h) ? write_later(false, h.id) : owe(false, h.id, disk_->write_next(model_, digests(h), h.history.length, h.back, h.used, &h.history, nullptr, h.id, false)); }
 
-inline bool Cache::write_from(const Boundary& b) { return owe(true, b.id, disk_->write_next(model_, digests(b), b.state.length, true, b.used, &b.state, nullptr, b.id, true)); }
+inline bool Cache::write_from(Boundary& b) { return !checked(b) ? write_later(true, b.id) : owe(true, b.id, disk_->write_next(model_, digests(b), b.state.length, true, b.used, &b.state, nullptr, b.id, true)); }
+
+// The write of an entry whose rows are not known to be whole waits as one whose copy has not landed; behind a lost sum there is nothing to write.
+inline bool Cache::write_later(bool boundary, uint64_t id) { return !sum_lost() && owe(boundary, id, DiskTier::Wrote::copying); }
 
 // A host entry's write: one waiting for its copy to land is owed, asked again first each round (write_owed), and is the round's write, so no other entry's goes before it.
 inline bool Cache::owe(bool boundary, uint64_t id, DiskTier::Wrote w) {
@@ -2739,10 +2773,10 @@ inline bool Cache::write_owed() {
     owed_.reset();
     if (!disk_->can_write()) return false;
     if (bound) {
-        for (const Boundary& b : bounds_)
+        for (Boundary& b : bounds_)
             if (b.id == id && !b.disk && !b.superseded) return write_from(b);
     } else {
-        for (const HostDonor& h : host_)
+        for (HostDonor& h : host_)
             if (h.id == id && !h.disk && !h.superseded && !h.own) return write_from(h);
     }
     return false;
@@ -2795,6 +2829,10 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
             const size_t n = copy_length(d);
             if (!n || d.superseded || d.back != back || std::find(tried.begin(), tried.end(), d.id) != tried.end() || (beyond && !beyond_host(n))) continue;
             if (first != (beyond && awaited_ == d.id)) continue;
+            if (!checked(d)) {
+                if (!sum_lost()) copy_waits_ = copy_asked_ = true;
+                continue;
+            }
             // Beyond the host tier the copy off the devices goes as the round's turn says (write_turn): segments of a piece's time at the measured cost a block, one block before any is measured, and none beside replies.
             // It goes whole while nothing runs or waits, and for the donor a request waits for (enter), which is asked first.
             size_t most = std::numeric_limits<size_t>::max();
@@ -3372,17 +3410,17 @@ inline uint64_t Cache::start_read(const std::vector<std::shared_ptr<Request>>& a
 inline void Cache::write_ahead() {
     if (!disk_->can_write()) return;
     size_t unwritten = 0;
-    for (const HostDonor& h : host_)
+    for (HostDonor& h : host_)
         if (!h.disk && !h.superseded && !h.own) unwritten += h.history.held;
-    for (const Boundary& b : bounds_)
+    for (Boundary& b : bounds_)
         if (!b.disk) unwritten += b.state.held;
     if (unwritten <= host_cap_ / 4 * 3) return;
     for (const auto& [bound, id] : host_victims(Rank{3, {}})) {
         if (bound) {
-            for (const Boundary& b : bounds_)
+            for (Boundary& b : bounds_)
                 if (b.id == id && !b.disk && !b.superseded && write_from(b)) return;
         } else {
-            for (const HostDonor& h : host_)
+            for (HostDonor& h : host_)
                 if (h.id == id && !h.disk && !h.superseded && !h.own && write_from(h)) return;
         }
     }
@@ -3464,6 +3502,7 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
     d.back = h->back;
     d.tokens = h->tokens;
     d.classes = h->classes;
+    d.unchecked = h->unchecked;
     host_moved_ += h->history.bytes;
     ++host_hits_;
     moved(Move::promoted, "server: a donor of %zu tokens promoted from host memory, %.1f MiB, its copy enqueued in %.1f ms\n", h->history.length, (double)h->history.bytes / (1 << 20), ms_since(start));
@@ -3496,6 +3535,10 @@ inline void Cache::copies_retired() {
             std::fprintf(stderr, "server: a message boundary's copy of %zu tokens to host memory failed (%s)\n", bounds_[i].state.length, bounds_[i].state.error.c_str());
             drop_bound(i);
         }
+        // A kept history whose rows are written by now is known to be whole from here on.
+        for (Donor& d : donors_) checked(d);
+        for (HostDonor& h : host_) checked(h);
+        for (Boundary& b : bounds_) checked(b);
     }
     for (size_t i = 0; i < copies_.size();) {
         if (copies_[i].pending ? !model_.copies_retired(*copies_[i].pending) : !model_.copies_retired(copies_[i].tickets)) {

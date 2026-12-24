@@ -471,6 +471,7 @@ struct ExecContext {
             for (const auto& [b, t] : member_waits) b->wait(t);
             backend->raise(ticket);
             for (const auto& [b, t] : member_waits) b->raise(t);
+            raise_sums();
             pending = false;
         }
     }
@@ -544,6 +545,16 @@ struct ExecContext {
     std::vector<backend::StateView> draft_states;   // per entry, a drafter's stage apart's views over its device's storage (Model::draft_context)
     // On a tensor split (Placement::width): per device, a group's collective on its first member, for the rows the arenas hold, and each member of the head's group its slice of the logits rows, which the first member gathers into logits_buf.
     std::vector<std::unique_ptr<backend::Collective>> collectives;
+    // The sums that gave up in this context (Collective::gave_up): those of collectives since replaced, and the count whose rows are all given up (Model::settle_sums).
+    uint64_t gave_up_before = 0, gave_up_settled = 0;
+    bool sums_lost() const noexcept {
+        uint64_t n = gave_up_before;
+        for (const auto& c : collectives) n += c && c->gave_up();
+        return n != gave_up_settled;
+    }
+    void raise_sums() const {
+        if (sums_lost()) throw std::runtime_error("inference: a tensor group's sum gave up waiting for its peers, so no row of the passes in flight is read");
+    }
     size_t collective_rows = 0;
     // Per device of a group that runs routed experts, a row of zeros its routed step clears a member's partial rows from (Step::zero).
     std::vector<backend::BufferPtr> zeros;
@@ -1835,8 +1846,13 @@ public:
         return paths;
     }
 
-    // With nothing in flight, whether a tensor group's sum gave up since the last call, its fault then forgotten (Collective::gave_up); with `anew` such a group joins its members again, so its sums are fast once more.
-    bool sums_gave_up(ExecContext& ctx, bool anew);
+    // Whether a sum gave up since the last settle_sums, in `ctx` or a context of the model's own: rows whose tickets have retired are whole where none did.
+    bool sums_lost(const ExecContext& ctx) const noexcept { return ctx.sums_lost() || ctx_.sums_lost() || ahead_ctx_.sums_lost() || again_ctx_.sums_lost(); }
+    // On tensor groups, each device's ticket behind the last pass that wrote rows of `s`, for a holder that keeps them before a row was read: they are whole once all have retired (copies_retired) with no sum lost.
+    // Empty at width 1, which has no sum to lose.
+    std::vector<backend::Ticket> written(const Sequence& s) const { return width_ > 1 ? s.last_ : std::vector<backend::Ticket>{}; }
+    // With nothing in flight and every row not yet proved whole given up, later reads count from here; true where a sum had given up, and with `anew` its group joins its members again, so its sums are fast once more.
+    bool settle_sums(ExecContext& ctx, bool anew);
     void join_groups(ExecContext& ctx, size_t rows);
     // Each tensor group's count of sums by route (Collective::report), for --verbose.
     std::vector<std::string> sum_reports() const {

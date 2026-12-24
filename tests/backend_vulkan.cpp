@@ -5677,19 +5677,23 @@ size_t check_collective(const backend::BackendPtr& first, int base = g_device, b
         gate->wait(0);
         const double spun = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
         require(spun >= 0.25, "an aborted tagged batch ended before its receiver reached its bound");
-        std::string why;
-        try { gate->sum_in_place(1, width); } catch (const std::exception& e) { why = e.what(); }
-        require(why.find("tagged sum aborted") != std::string::npos, "the sum after an aborted tagged batch did not throw the abort");
+        require(gate->gave_up() && gate->gave_up(), "an aborted tagged batch is not told each time it is asked");
         require(!backend::vulkan_abort_tagged(*gate), "a collective whose tagged gate is off took an abort");
         sums(members, *gate, width, {1, 7, 64});
         in_place(members, *gate, width, {1, 7, 64});
         require(gate->report() == "tagged 4, fenced 6", "the sums after an aborted tagged batch did not go by fences");
-        // One asked for is told once, and no later sum throws it.
-        require(gate->gave_up() && !gate->gave_up(), "an aborted tagged batch was not told once");
+        require(gate->gave_up(), "an aborted tagged batch is forgotten after later sums");
         gate = first->join(members, reserved, width);
         require(!gate->gave_up() && backend::vulkan_abort_tagged(*gate), "a collective joined again gave up a sum or took no abort");
+        // Read behind the members' tickets alone, as a pass's rows are, with a later batch in flight.
         gate->sum_in_place(1, width);
-        require(gate->gave_up() && !gate->gave_up(), "an aborted tagged batch nobody waited for was not told once");
+        std::vector<backend::Ticket> behind;
+        for (backend::Backend* m : members) behind.push_back(m->submit());
+        gate->sum_in_place(1, width);
+        for (backend::Backend* m : members) m->submit();
+        for (size_t m = 0; m < members.size(); ++m) members[m]->wait(behind[m]);
+        require(gate->gave_up(), "an aborted tagged batch is not told once its members' tickets have retired");
+        gate->wait(0);
         sums(members, *gate, width, {1, 7, 64});
         // The first collective's gate is its own, so its sums stay tagged.
         const std::string before = sum->report();

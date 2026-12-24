@@ -70,11 +70,10 @@ constexpr size_t kArgBytes = size_t(1) << 20, kStageBytes = size_t(16) << 20;
 constexpr size_t kHostSlotBytes = size_t(32) << 20;   // a host ring slot, which moved 20% more than 16 MiB on an MI50 (docs/src/backends-gpu.md, Plain host memory)
 constexpr size_t kGroupSignalBytes = 12288;  // a group member's signal block before its staging (kernels/f32.gpu, GroupSignal)
 
-// The host's side of a word of registered host memory a kernel sets: an acquire load, an acquire-release exchange and a release store; MSVC's interlocked calls are full barriers, at least as strong.
+// The host's side of a word of registered host memory a kernel sets: an acquire load, a release store and a compare-exchange; MSVC's interlocked calls are full barriers, at least as strong.
 #if defined(_MSC_VER)
 inline unsigned host_load(unsigned* p) { return unsigned(_InterlockedCompareExchange(reinterpret_cast<volatile long*>(p), 0, 0)); }
 inline uint64_t host_load(uint64_t* p) { return uint64_t(_InterlockedCompareExchange64(reinterpret_cast<volatile long long*>(p), 0, 0)); }
-inline unsigned host_exchange(unsigned* p, unsigned v) { return unsigned(_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v))); }
 inline void host_store(unsigned* p, unsigned v) { (void)_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v)); }
 inline void host_store(uint64_t* p, uint64_t v) { (void)_InterlockedExchange64(reinterpret_cast<volatile long long*>(p), (long long)v); }
 inline bool host_replace(uint64_t* p, uint64_t& had, uint64_t v) {
@@ -85,7 +84,6 @@ inline bool host_replace(uint64_t* p, uint64_t& had, uint64_t v) {
 #else
 inline unsigned host_load(unsigned* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 inline uint64_t host_load(uint64_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
-inline unsigned host_exchange(unsigned* p, unsigned v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }
 inline void host_store(unsigned* p, unsigned v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 inline void host_store(uint64_t* p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 // Stores v where the word still holds `had`; false leaves it and gives what it holds in `had`.
@@ -8787,10 +8785,9 @@ private:
     void latch(typename Api::Error e, const char* where) noexcept;
     // Whether the device reported an asynchronous failure, which a collective's wait cancels its sum for.
     bool device_failed() noexcept;
-    // A group sum that gave up on this device (fault_[0]) throws once, at the next call that checks; the collective's later sums take the conservative path, so the backend goes on.
+    // A group sum that gave up throws nowhere: its collective tells it to whoever reads the rows (Collective::gave_up).
     // A grid barrier past its deadline (fault_[1]) fails the backend for good, since its kernel left the barrier counters open.
     void raise_failed();
-    static constexpr unsigned kSumRefused = 2;   // fault_ where a swallowed flush lost a held sum's launch on this member (flush_quiet); a kernel that gave up stores 1
     // A group sum's kernel, launched without raise_failed: the collective checks every member before it launches any, so no member waits for a peer whose launch threw.
     // A stream `beside` the member's takes the launch at once rather than held with the member's operations.
     void group_launch(GpuSumForm form, unsigned blocks, const Args& args, typename Api::Stream beside = nullptr) {
@@ -8965,7 +8962,7 @@ private:
     // Issues the held operations in order; one HIP refuses throws naming it, and those after it are dropped with it.
     // While some member of a tensor group holds a sum's kernels, a flush of any member issues every member's held operations in member order, so no device waits in a sum on a launch the host still holds.
     void flush();
-    // flush for the callers that cannot throw: a member whose held sum's launch failed in it throws once at its next checked call (raise_failed), as a sum that gave up does.
+    // flush for the callers that cannot throw: a held sum's launch that failed in it cancels the sum, which its collective tells (Collective::gave_up).
     void flush_quiet() noexcept;
     bool held_sums() const;
     // Whether `ops` hold a kernel this backend has not issued before, which notes them all as issued.
@@ -9150,7 +9147,6 @@ private:
     unsigned* sum_status_ = nullptr;   // the held sum's status word in its collective, set where its launch fails so the group turns conservative
     unsigned* sum_cancel_ = nullptr;   // the collective's cancel word, set there too so launched peers stop waiting
     size_t sum_end_ = 0;   // ops_ held up to the held sum's last launch on this member
-    bool lost_ = false;   // the last flush's failure left the held sum without this member (flush_quiet)
     bool in_sum_ = false;   // the collective is holding one sum's launches on its members (hold)
     std::vector<Held> ops_;   // the stream operations held since the last flush
     std::vector<uint8_t> op_bytes_;   // their kernels' arguments

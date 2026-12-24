@@ -766,7 +766,12 @@ Once its passes retire, the scheduler thread forgets what they counted (`Schedul
 A device's expert cache takes back what the load gave it (`Model::restore_homes`): a slot the warm-up gave another expert takes its home's bytes again, and the slots' state the load's, so the first request finds the slots a fresh load gives.
 The `serving` line, or `Ready for requests` on a terminal, follows the forget, so a client that waits for that line is served at once.
 A warm-up that fails ends the start with its error, but for one a tensor group's sum gave up in, as beside another program on the same devices: no request holds its rows, so it runs once more, said on stderr.
-The group is joined anew for that run (`Model::sums_gave_up`), so its sums stay fast; where one gives up again, the warm-up runs a third time and the group keeps the slow path.
+The group is joined anew for that run (`Model::settle_sums`), so its sums stay fast; where one gives up again, the warm-up runs a third time and the group keeps the slow path.
+A sum that gives up while requests are served ends every active request with an error, since rows behind it may be wrong, and no history of theirs is kept; later requests run on, the group on the slow path.
+A request cancelled or paused inside its prompt has had no row read, and its last slice may still be queued: its history is kept at once but stays unchecked until that slice is done, and no pass waits for it.
+A request admitted while that slice is queued ends with the same error where the slice loses its sum, although none of its own rows were wrong.
+A request may continue an unchecked history, since a sum lost in it ends that request too; none of it goes to disk, and a lost sum drops it from the devices and from host memory.
+A hybrid model's state copied to host memory at a message boundary is kept unchecked the same way.
 RADV keeps the pipelines it compiles in its shader cache under the user's `~/.cache`, so a container that mounts a volume there, `-v llmx-cache:/root/.cache` for the release images, builds them once rather than at every start.
 A prompt longer than a ubatch, and a prompt pass of a row count the warm-up did not take, may still build kernels on first use.
 

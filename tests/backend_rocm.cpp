@@ -9084,7 +9084,7 @@ struct HcRow {
 };
 
 // A fused take-and-mix kernel over a pair: a sum in place pushes and each member's `kernel` launch takes its peer's partial, with the bytes width 1 gives the summed block.
-// Plain sums of odd counts before a join, a refused push (its peer's take opens on the abort: NaN streams, one error) and a refused mix (its peer exact) leave later sums conservative and exact.
+// Plain sums of odd counts before a join, a refused push (its peer's take opens on the abort: NaN streams, which the collective tells) and a refused mix (its peer exact) leave later sums conservative and exact.
 void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel, const char* learns) {
     const std::string k = kernel;
     if (d.size() < 2) {
@@ -9121,13 +9121,11 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     else
         require(launched(first, kernel) == 1 && same(first.out, one.out), "member 1's first mix is a width-1 " + k + " with width 1's bytes; ran" + HcRow::names(first));
     // fail: 0 none, 1 member 0's push refused, 2 member 0's fused launch refused (its flush issues the push, held under graph runs, then the mix).
-    int peer_errors = 0;
     const auto summed = [&](Collective& cc, const std::function<void(Backend&)>& between, int fail) {
         partials(cc);
         HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
         cc.sum_in_place(1, E);
         std::vector<Run> rs;
-        peer_errors = 0;
         for (size_t m = 0; m < 2; ++m) {
             HipFn& f = hip();
             if (fail && !m) {
@@ -9137,13 +9135,15 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
             }
             bool threw = false;
             if (fail == 1 && m) {
-                // The peer of a refused push reports the failure once, at its flush, its reads or its next raise.
+                // No call of a refused push's peer throws the lost sum, not its flush, its reads or its next raise: the collective tells it, each time it is asked.
                 Run r;
                 w.issue(*d[m], ops[m], CSlice(cc.partial(m)), between, false);
-                peer_errors += throws([&] { d[m]->sync(); });
-                peer_errors += throws([&] { r = w.collect(*d[m], ops[m]); });
-                if (r.x.empty()) r = w.collect(*d[m], ops[m]);
-                peer_errors += throws([&] { d[m]->raise(0); });
+                const bool peer_threw = throws([&] {
+                    d[m]->sync();
+                    r = w.collect(*d[m], ops[m]);
+                    d[m]->raise(0);
+                });
+                require(!peer_threw && cc.gave_up() && cc.gave_up(), "the peer of a refused push threw the lost sum, or its collective does not tell it each time it is asked, " + k);
                 rs.push_back(r);
             } else {
                 try {
@@ -9197,19 +9197,19 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
             joined(summed(*c, nullptr, 0), "a joined sum after " + at);
         }
     std::cout << "backend-rocm: " << k << " after 1, 3 and 81 plain sums, over two tokens, takes the right slot with width 1's bytes\n";
-    // A refused push: member 0 throws, member 1's take opens on the group's abort and gives NaN streams with one error, and later sums are conservative and exact.
+    // A refused push: member 0 throws, member 1's take opens on the group's abort and gives NaN streams, which the collective tells, and later sums are conservative and exact.
+    require(!c->gave_up(), "a group whose sums all met gave up a sum, " + k);
     const std::vector<Run> pushed = summed(*c, nullptr, 1);
     bool nan = pushed[1].x.size() == R;
     for (size_t i = 0; nan && i < R; ++i) nan = std::isnan(pushed[1].x[i]);
     require(nan && launched(pushed[1], kernel) == 1, "the peer of a refused push runs one " + k + " launch and gives NaN streams");
-    require(peer_errors == 1, "the peer of a refused push reports one error, not " + std::to_string(peer_errors) + ", " + k);
     for (int token = 0; token < 2; ++token) {
         const std::vector<Run> rs = summed(*c, nullptr, 0);
         for (size_t m = 0; m < 2; ++m)
             require(launched(rs[m], kernel) == 1 && launched(rs[m], "llmx_group_take") == 0 && same(rs[m].x, one.x) && same(rs[m].out, one.out),
                     "after a refused push the group sums conservatively and " + k + " still runs once, width 1's bytes, on member " + std::to_string(m));
     }
-    std::cout << "backend-rocm: a refused push before " << k << " throws on its member, its peer gives NaN streams with one error, and later sums are conservative and exact\n";
+    std::cout << "backend-rocm: a refused push before " << k << " throws on its member, its peer gives NaN streams, which their collective tells, and later sums are conservative and exact\n";
     // A refused fused launch on a fresh collective: it throws on its member, the peer is exact, and the group's next sums are conservative and exact.
     c.reset();
     std::unique_ptr<Collective> c2 = d[0]->join(raw(d, 2), 1, E);
@@ -10714,7 +10714,7 @@ void collective() {
         std::cout << "backend-rocm: a collective of " << e.size() << " devices without peer access sums by host writes, and forced to pulls, the same bytes\n";
     }
     {
-        // A member whose launch HIP refuses: the sum throws, the host cancels it so its launched peer stops waiting and leaves NaN, which throws once on that backend, and every later sum is conservative and exact.
+        // A member whose launch HIP refuses: the sum throws, the host cancels it so its launched peer stops waiting and leaves NaN, which the collective tells and no backend throws, and every later sum is conservative and exact.
         std::vector<BackendPtr> e = rocm_devices(2);
         std::unique_ptr<Collective> c = e[0]->join(raw(e, 2), 64, 97);
         const std::vector<float> rows(97, 1.0f);

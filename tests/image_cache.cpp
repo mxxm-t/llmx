@@ -867,22 +867,22 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
     auto model = make(1024, 16);
     server::Scheduler sched(*model, tok, 2, 64, 2, false, infer::Model::host_slab_bytes() - 1, nullptr, 0, true, options);
     std::atomic<bool> job{false}, sent{false};
-    std::atomic<size_t> encodes{0}, formed{0}, last{0}, behind{0}, holds{0}, retired{0}, abandoned{0};
+    std::atomic<size_t> encodes{0}, formed{0}, last{0}, behind{0}, retired{0}, abandoned{0};
     std::shared_ptr<server::Request> b;
     // The first stage runs on the scheduler's thread, so nothing here may wait: it counts the job's slices.
     devices[0]->hook = [&] {
         if (devices[0]->computed.exchange(false) && job) ++formed;
     };
-    // Ends once `done`, once the scheduler holds the stages past `since`, by `until`, or with the case.
-    const auto stay = [&](size_t since, server::Request::Clock::time_point until, const std::function<bool()>& done) {
-        while (!done() && sched.stats().holds == since && server::Request::Clock::now() < until) {
+    // Ends once `done`, by `until`, or with the case.
+    const auto stay = [&](server::Request::Clock::time_point until, const std::function<bool()>& done) {
+        while (!done() && server::Request::Clock::now() < until) {
             std::unique_lock<std::mutex> lk(gate->m);
             if (gate->cv.wait_for(lk, std::chrono::milliseconds(1), [&] { return !gate->held; })) return;
         }
     };
     std::thread::id main_loop;
     // The last stage has a thread of its own while two slices are in flight, and there the oldest, with another behind it, sends the other request, so the scheduler meets it as that slice retires.
-    // A slice stays up to a second to be that one, and the one behind it until the scheduler holds the stages to call the job back.
+    // A slice stays up to a second to be that one, and the one behind it until the round that retires the oldest is over: that round asks the job's passes to end, and it counts the passes in flight last.
     devices[1]->hook = [&] {
         if (!devices[1]->computed.exchange(false) || !job) return;
         const size_t slice = ++last;
@@ -890,14 +890,13 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
         const auto now = server::Request::Clock::now();
         if (!sent) {
             const auto oldest = [&] { return retired + 1 == slice && formed > slice; };
-            stay(sched.stats().holds, now + std::chrono::seconds(1), oldest);
+            stay(now + std::chrono::seconds(1), oldest);
             if (!oldest()) return;
-            holds = sched.stats().holds;
             behind = slice + 1;
             b = sched.submit(other.prompt, params_of(other));
             sent = true;
         } else if (slice == behind) {
-            stay(holds, now + kDiskWait, [] { return false; });
+            stay(now + kDiskWait, [&] { return sched.stats().in_flight < 2; });
         }
     };
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
@@ -924,7 +923,7 @@ void job_recalled(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, con
         job = true;
         sched.follow(h, next.prompt, true);
         within_a_minute([&] { return sent.load(); }, what + ": the other request sent");
-        within_a_minute([&] { return sched.stats().holds > holds; }, what + ": the job called back");
+        within_a_minute([&] { return sched.stats().job_stops == 1; }, what + ": the job called back");
         within_a_minute([&] { return count(server::Move::job_done) + count(server::Move::job_gave_way) >= 1; }, what + ": the job ended or gave way");
         job = false;
         let_go();

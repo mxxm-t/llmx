@@ -294,7 +294,7 @@ def dfly2(fork, directory, args, state, engram, require=False):
             assert not require, "deepseek4: %s not found beside the executable" % tool
             print("deepseek4: DFly2 on two CPUs not checked - %s not found beside the executable" % tool)
         else:
-            q = subprocess.run([tool, GOLDEN, "--dfly2-split", fork, sidecar], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+            q = run_tool([tool, GOLDEN, "--dfly2-split", fork, sidecar])
             assert q.returncode == 0, "deepseek4: DFly2 on two CPUs: %s%s" % (q.stdout, q.stderr)
             print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: DFly2")))
     uint, i32 = fixture_deepseek4.GGUF_UINT32, fixture_deepseek4.GGUF_INT32
@@ -449,6 +449,15 @@ def real_pair(require):
     print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: ")))
 
 
+def run_tool(command):
+    """The test program's run; one past ten minutes fails with the last lines it printed, which name the case it was in."""
+    try:
+        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired as e:
+        said = [(t or b"").decode("utf-8", "replace") if not isinstance(t, str) else t for t in (e.stdout, e.stderr)]
+        raise AssertionError("deepseek4: %s not done in %d s; it last printed: %s" % (" ".join(command[2:3]), e.timeout, " / ".join("\n".join(t.splitlines()[-5:]) for t in said))) from None
+
+
 def run(require=False):
     # The golden's two output groups split at width 2 alone; the group-legal file below holds widths 2 and 4.
     if os.environ.get("LLMX_TENSOR_WIDTH", "1") not in ("1", "2") and common.tensor_width_skip("deepseek4"):
@@ -500,22 +509,24 @@ def run(require=False):
             assert not require, "deepseek4: %s not found beside the executable" % tool
             print("deepseek4: the C++ list not compared - %s not found beside the executable" % tool)
             return True
-        p = subprocess.run([tool, GOLDEN, "--gguf", fork], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+        p = run_tool([tool, GOLDEN, "--gguf", fork])
         assert p.returncode == 0, "deepseek4: the writer's fork file is not the test's: %s%s" % (p.stdout, p.stderr)
+        h = run_tool([tool, GOLDEN, "--held", fork])
+        assert h.returncode == 0, "deepseek4: held passes on the writer's file: %s%s" % (h.stdout, h.stderr)
         print("deepseek4: the writer's fork file holds the arch-deepseek4 test's keys and tensors")
-        q = subprocess.run([tool, DSPARK, "--dspark", fork, sidecar], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+        q = run_tool([tool, DSPARK, "--dspark", fork, sidecar])
         assert q.returncode == 0, "deepseek4: DSpark's drafts are not the reference's: %s%s" % (q.stdout, q.stderr)
         print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: DSpark")))
         if dfly2_side:
-            q = subprocess.run([tool, DFLY2, "--dfly2", fork, dfly2_side], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+            q = run_tool([tool, DFLY2, "--dfly2", fork, dfly2_side])
             assert q.returncode == 0, "deepseek4: DFly2's draft logits are not the reference's: %s%s" % (q.stdout, q.stderr)
             print("\n".join("deepseek4: " + line.split(": ", 1)[1] for line in q.stdout.splitlines() if line.startswith("arch-deepseek4: DFly2")))
         # Four output groups make every split role divide at widths 2 and 4 (docs/DEEPSEEK4.md, section 7).
         gargs, gstate, gengram = fixture_deepseek4.fixture_from_document(document, o_groups=4)
         grouped = str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "groups.gguf"), gargs, gstate, gengram, "fork"))
-        g = subprocess.run([tool, GOLDEN, "--groups", grouped], capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+        g = run_tool([tool, GOLDEN, "--groups", grouped])
         assert g.returncode == 0, "deepseek4: tensor groups: %s%s" % (g.stdout, g.stderr)
-        for line in (p.stdout + g.stdout).splitlines():
+        for line in (p.stdout + h.stdout + g.stdout).splitlines():
             if line.startswith(("arch-deepseek4: layer ", "arch-deepseek4: a 512-row", "arch-deepseek4: a 256-row", "arch-deepseek4: a 200-row", "arch-deepseek4: the writer's file over", "arch-deepseek4: a 12", "arch-deepseek4: one CPU", "arch-deepseek4: a fork", "arch-deepseek4: two CPUs", "arch-deepseek4: an abort", "arch-deepseek4: a group", "arch-deepseek4: every member")):
                 print("deepseek4: " + line.split(": ", 1)[1])
     return True

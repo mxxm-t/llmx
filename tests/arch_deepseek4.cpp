@@ -28,6 +28,7 @@
 
 #include "core/bf16.hpp"
 #include "core/json.hpp"
+#include "core/nap.hpp"
 #include "format/gguf.hpp"
 #include "inference/load.hpp"
 #include "model/arch/deepseek4/model.hpp"
@@ -40,6 +41,7 @@
 #include "placed_file.hpp"
 #include "server_harness.hpp"
 #include "stepped_cache.hpp"
+#include "stopped_passes.hpp"
 
 namespace {
 
@@ -1464,6 +1466,9 @@ void cut_passes(const std::string& path) {
     check_cut_passes(*staged, two[0]->below, {}, 512, 1024);
     require(*two[0]->sends == 0 && *two[2]->sends == 0, "a stage whose group cannot cut keeps every stage of the pass whole");
     paced_cut(*staged, *two[0], *two[2], L - L / 2);
+    std::vector<uint32_t> again(200);
+    for (size_t i = 0; i < again.size(); ++i) again[i] = uint32_t((i * 2654435761u >> 9) % staged->n_vocab());
+    stopped_between_layers(*staged, again, 0, "a prompt on two tensor groups");
     split_engram(w, L);
     std::cout << "arch-deepseek4: a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs, from no history, after 37 tokens, "
                  "on a fork's first pass across the window ring's wrap, over two stages of which only the first can cut, recorded whole, and over two stages the second paced a layer a call\n";
@@ -3691,6 +3696,9 @@ struct SlowHeld : LinkedCache {
         std::vector<Ran> ran;
     };
     size_t short_rows = 0, step_ms = 20;
+    std::atomic<bool> host{false};      // set once the model is placed, its stage is one the scheduler computes on its own thread
+    std::function<void()> on_held;      // run as a held step begins, on the thread that records it; set before any pass
+    bool is_cpu() const override { return host; }
     Log* log = nullptr;
     const SlowHeld* beside = nullptr;   // the card whose held steps are read as this one's last begins
     std::atomic<size_t> held_steps{0}, chunk_steps{0}, beside_steps{0}, let_in{0};
@@ -3716,9 +3724,10 @@ struct SlowHeld : LinkedCache {
     double since_pass_ms = 0;           // and what the prompt has held it for since
     enum class Ask { none, asked, waits };
     inline static thread_local Ask ask = Ask::none;   // Model::share_met reads the times only where a pass waits
+    // By the fine timer: a tick of Windows would make a wave of 1 ms as long as a short step of reply_ms.
     double charge(size_t ms) {
-        const Clock::time_point begun = Clock::now();
-        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        const Clock::time_point begun = Clock::now(), until = begun + std::chrono::milliseconds(ms);
+        for (Clock::time_point now = begun; now < until; now = Clock::now()) core::nap(std::chrono::ceil<std::chrono::microseconds>(until - now));
         const double took = std::chrono::duration<double, std::milli>(Clock::now() - begun).count();
         charged += took;
         return took;
@@ -3782,6 +3791,7 @@ struct SlowHeld : LinkedCache {
         const bool part = m.held != backend::HeldStep::none;
         if (part || rows > short_rows) {
             ++(part ? held_steps : chunk_steps);
+            if (part && on_held) on_held();
             if (beside) beside_steps = beside->held_steps.load();
             if (!reply_ms) std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
         }
@@ -3897,14 +3907,14 @@ void joiner_beside_held(const std::string& path) {
     for (const auto& t : w.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / X;
     std::vector<std::shared_ptr<SlowHeld>> cards;
-    const auto made = [&](size_t room = size_t(1) << 30, size_t ubatch = 16, size_t slots = 3, size_t stages = 2, size_t checkpoints = 0, size_t requests = 4) {
+    const auto made = [&](size_t room = size_t(1) << 30, size_t ubatch = 16, size_t slots = 3, size_t stages = 2, size_t checkpoints = 0, size_t requests = 4, size_t drafts = 0, size_t held = 4) {
         cards.clear();
         std::vector<backend::BackendPtr> devices;
         infer::PlacementRequest request;
         for (size_t i = 0; i < stages; ++i) {
             cards.push_back(std::make_shared<SlowHeld>());
             cards.back()->room = room;
-            cards.back()->per_row = cards.back()->room / infer::kHeldShare / (4 * ubatch);
+            cards.back()->per_row = cards.back()->room / infer::kHeldShare / (held * ubatch);
             cards.back()->short_rows = ubatch;
             devices.push_back(cards.back());
             request.names.push_back(std::string(1, char('a' + i)));
@@ -3921,6 +3931,7 @@ void joiner_beside_held(const std::string& path) {
         request.expert_cache = L * (X / 2) * expert_bytes;
         request.slots = slots;
         request.decode_rows = requests;
+        if (drafts) request.draft_rows = server::Scheduler::draft_rows(requests, drafts), options.mark_rows = drafts + 1, options.mark_slots = server::draft_marks(requests, infer::spec::kVerifyRows);
         // As a server loads a model (load_shaped), so the fed passes' rule has draws of the device to go by.
         options.argmax_rows = slots * requests;
         infer::PlacedModel placed = infer::place_model(w, devices, request, options);
@@ -3945,8 +3956,10 @@ void joiner_beside_held(const std::string& path) {
         p.ignore_eos = true;
         return p;
     };
+    // What a request replies with nothing beside it; the cards' planted time changes no bits, so it takes none.
     const auto alone = [&](const Req& r) {
         infer::PlacedModel placed = made();
+        for (const auto& d : cards) d->step_ms = 0;
         return replies(*placed.model, tok, {r}, passes)[0];
     };
     {
@@ -3956,7 +3969,8 @@ void joiner_beside_held(const std::string& path) {
         const Req first{prompt_of(11, 260, V), 4}, held{prompt_of(3, 256, V), 4};
         infer::PlacedModel placed = made(size_t(1) << 30, ubatch, 3, 2, 2);
         for (const auto& d : cards) d->step_ms = 0;
-        server::Scheduler sched(*placed.model, tok, seqs, 64, passes, false, size_t(1) << 30, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, passes, false, size_t(1) << 30, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         std::thread runner([&] { sched.run(); });
         Req late{first.prompt, 12};
         Reply got;
@@ -4002,7 +4016,8 @@ void joiner_beside_held(const std::string& path) {
         if (c.stages > 2)
             for (const auto& d : cards) d->step_ms = 80;
         require(placed.model->prefill_batch() >= longer.prompt.size(), "the long prompt is one held pass");
-        server::Scheduler sched(*placed.model, tok, seqs, 64, std::max(passes, c.stages), false, 0, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, std::max(passes, c.stages), false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         // Passes retired as each prompt was read, the held prompt's steps on the second stage by then, and the passes that held a row the first joiner generated, counted on the scheduler's thread and read once it has ended.
         size_t retired = 0;
         std::map<size_t, size_t> read, second;
@@ -4067,6 +4082,52 @@ void joiner_beside_held(const std::string& path) {
         }
         ++checks;
     }
+    // A held pass of several steps a layer has whole layers to go: a question sent at a third of its steps is read before it ends, one sent near its end, which would end after it, is not.
+    {
+        const auto held_run = [&](size_t rows, size_t at) {
+            const std::string what = "beside a held prompt of several steps a layer, a prompt of " + std::to_string(rows) + " rows sent at step " + std::to_string(at);
+            const Req late{prompt_of(9, std::max<size_t>(rows, 1), V), 4};
+            const Reply want = alone(late);
+            infer::PlacedModel placed = made(size_t(1) << 30, ubatch, 2, 1);
+            const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 0, false, 0, nullptr, 0, false);
+            server::Scheduler& sched = *on_heap;
+            size_t retired = 0;
+            std::map<size_t, size_t> read;
+            sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                ++retired;
+                for (size_t e = 0; e < t.requests.size(); ++e) {
+                    const size_t prompt = t.requests[e]->prompt_tokens();
+                    if (t.from[e] < prompt && t.from[e] + t.rows[e] == prompt) read[prompt] = retired;
+                }
+            };
+            std::thread runner([&] { sched.run(); });
+            size_t steps = 0;
+            try {
+                const auto first = sched.submit(longer.prompt, params(longer));
+                std::shared_ptr<server::Request> second;
+                if (at) {
+                    within_a_minute([&] { return cards[0]->held_steps >= at; }, what + ": the held prompt never came there");
+                    second = sched.submit(late.prompt, params(late));
+                }
+                same(long_alone, collect(*first), what + ", the held prompt's reply");
+                steps = cards[0]->held_steps;
+                if (second) same(want, collect(*second), what);
+            } catch (...) {
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+            if (at) std::cout << "arch-deepseek4: " << what << " is read at pass " << read[rows] << ", the held one at pass " << read[longer.prompt.size()] << "\n";
+            return std::pair<size_t, bool>{steps, read[rows] && read[rows] < read[longer.prompt.size()]};
+        };
+        const size_t steps = held_run(0, 0).first;
+        require(steps >= 3 * L, "a held prompt takes " + std::to_string(steps) + " steps over " + std::to_string(L) + " layers, not several a layer");
+        if (!held_run(ubatch + 4, steps / 3).second) failed += "\n  a question sent at a third of a held prompt of several steps a layer waits for its end";
+        if (held_run(2 * ubatch, steps - steps / 8).second) failed += "\n  a prompt sent in a held one's last layer is read beside it";
+        checks += 2;
+    }
     {
         // A chunk of a prompt too long to join, at the first stage once the held one has left it, is paced for the reply beside it but takes no prompt rows, so a joiner sent then forms no pass until that stage is free.
         // The devices' room, the most in units of 64 KiB, leaves a joiner 16 of a ubatch's 64 rows beside a held pass of 192.
@@ -4087,7 +4148,8 @@ void joiner_beside_held(const std::string& path) {
         }
         infer::PlacedModel placed = made(room, 64, 4);
         for (const auto& d : cards) d->short_rows = 8, d->step_ms = 40;
-        server::Scheduler sched(*placed.model, tok, seqs, 64, 4, false, 0, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 4, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         size_t retired = 0;
         std::map<size_t, size_t> read;
         sched.on_retire = [&](const server::Scheduler::Retired& t) {
@@ -4150,7 +4212,8 @@ void joiner_beside_held(const std::string& path) {
             SlowHeld &first = *cards[0], &slow = *cards[1];
             slow.step_ms = 4 * first.step_ms;
             if (alone) first.beside = &slow;
-            server::Scheduler sched(*placed.model, tok, seqs, 64, stages + 1, false, 0, nullptr, 0, false);
+            const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, stages + 1, false, 0, nullptr, 0, false);
+            server::Scheduler& sched = *on_heap;
             size_t slices = 0, widest = 0, tokens = 0;   // the scheduler's thread's, read once it has ended
             std::atomic<size_t> last{0};                 // the slow device's steps as the short prompt was sent or its reply's last token came
             sched.on_retire = [&](const server::Scheduler::Retired& t) {
@@ -4200,7 +4263,8 @@ void joiner_beside_held(const std::string& path) {
     for (const Beside& c : {Beside{2, 720, 8}, Beside{4, 720, 8}, Beside{2, 180, 0}, Beside{2, 0, 8, 7}, Beside{2, 0, 8, 40}, Beside{1, 720, 8}, Beside{1, 208, 0}}) {
         const size_t held = made(13 << 19, 64, c.stages + 1, c.stages).model->prefill_batch(), prompt = c.tail ? 2 * held + c.tail : c.prompt, slices = (prompt + held - 1) / held;
         const std::string what = "a " + std::to_string(prompt) + "-row prompt sent beside a reply over " + std::to_string(c.stages) + " devices";
-        const Req replying{prompt_of(5, 5, V), 400}, late{prompt_of(3, prompt, V), 2};
+        // Where each of the reply's own steps takes a card's planted time, it is as long as outlasts the prompt's few passes.
+        const Req replying{prompt_of(5, 5, V), c.short_rows ? 400 : 40}, late{prompt_of(3, prompt, V), 2};
         const size_t passes = c.stages > 1 ? c.stages + 1 : 0;   // 0: what a server of one device keeps
         std::vector<Reply> want, got;
         for (const Req* q : {&replying, &late}) {
@@ -4208,13 +4272,12 @@ void joiner_beside_held(const std::string& path) {
             want.push_back(replies(*placed.model, tok, {*q}, passes)[0]);
         }
         infer::PlacedModel placed = made(13 << 19, 64, c.stages + 1, c.stages);
-        // This model keeps states no fed pass can undo, so one device's second slot is the replies' alone.
-        require(!placed.model->feeds(), what + ": the model takes fed passes, so it cannot show one formed where none are taken");
         if (placed.model->default_passes() != c.stages + 1) failed += "\n  " + what + ": a server keeps " + std::to_string(placed.model->default_passes()) + " passes in flight";
         require(held > 64 && (c.tail || prompt % held > 64), what + ": every slice of it but a tail is past a ubatch, of " + std::to_string(held) + " held rows");
         SlowHeld::Log log;
         for (const auto& d : cards) d->short_rows = c.short_rows, d->log = &log;
-        server::Scheduler sched(*placed.model, tok, seqs, 64, passes, false, 0, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, passes, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         // The scheduler's thread's, read once it has ended: the prompt's passes and the replies' passes while it was read.
         size_t passes_read = 0, beside = 0;
         bool read = false;
@@ -4248,8 +4311,6 @@ void joiner_beside_held(const std::string& path) {
         }
         sched.stop();
         runner.join();
-        const server::Scheduler::Stats stats = sched.stats();
-        require(!stats.fed, what + ": " + std::to_string(stats.fed) + " fed passes");
         same(want[0], got[0], what + ", the reply");
         same(want[1], got[1], what + ", the prompt");
         // The one reply's steps follow each other over the cards, so what its next step's card ran of the prompt from the end of one to the start of the next is what the reply waited for.
@@ -4281,6 +4342,155 @@ void joiner_beside_held(const std::string& path) {
         std::cout << "arch-deepseek4: " << what << ": read in " << passes_read << " passes of " << slices << " slices, " << beside << " replies' passes meanwhile, its steps held a card " << waited << " ms before one of the reply's, of " << bound << " allowed, " << rest << " of them its last pass, with twice its widest gap of " << widest << "\n";
         if (passes_read > slices) failed += "\n  " + what + ": it is read in " + std::to_string(passes_read) + " passes, " + std::to_string(slices) + " alone";
         if (beside < c.stages || most > 0) failed += "\n  " + what + ": " + std::to_string(beside) + " replies' passes meanwhile, and its steps held a card " + std::to_string(waited) + " ms before one of the reply's, over " + std::to_string(bound);
+        ++checks;
+    }
+    {
+        // The same model on one device as a server without an observer runs it: the device draws the ids, and the second slot holds no fed pass, since the model's states are ones no fed pass can undo.
+        const std::string what = "a prompt beside a reply on one device that draws their ids";
+        const std::vector<Req> asks{{prompt_of(5, 5, V), 200}, {prompt_of(3, 720, V), 2}};
+        std::vector<Reply> want, got;
+        for (const Req& q : asks) want.push_back(replies(*made(13 << 19, 64, 2, 1).model, tok, {q}, 0)[0]);
+        infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
+        require(placed.model->lets_in() && !placed.model->feeds(), what + ": the model must let a pass into a held prompt and take no fed pass");
+        for (const auto& d : cards) d->short_rows = 8;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 0, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::thread runner([&] { sched.run(); });
+        try {
+            std::vector<std::shared_ptr<server::Request>> sent;
+            for (const Req& q : asks) sent.push_back(sched.submit(q.prompt, plain_params_of(q)));
+            for (const auto& r : sent) got.push_back(drain(*r));
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        const server::Scheduler::Stats stats = sched.stats();
+        require(stats.argmax_ids && !stats.fed, what + ": " + std::to_string(stats.argmax_ids) + " ids drawn on the device and " + std::to_string(stats.fed) + " fed passes");
+        for (size_t i = 0; i < asks.size(); ++i) same_ids(want[i], got[i], what + ", request " + std::to_string(i));
+    }
+    // A server whose replies verify drafts reads a prompt whole beside them too, as without drafts, and their verifies go in between its steps; with one pass in flight a prompt that shares a verify's pass stays within the ubatch.
+    // Where a draft is longer than the ubatch, a pass verifies as much of it as the ubatch holds, and with one pass in flight the prompt is still read while the reply runs, at no cost in drafts where they leave it room.
+    struct Verifies {
+        size_t stages, passes, ubatch, drafts;
+        size_t room = 13 << 19;
+    };
+    for (const auto& [stages, passes, ubatch, drafts, room] : {Verifies{1, 0, 64, 3}, Verifies{2, 3, 64, 3}, Verifies{1, 1, 64, 3}, Verifies{1, 0, 16, 31, 13 << 20}, Verifies{1, 1, 16, 31, 13 << 20}}) {
+        const std::string what = "a prompt beside a reply that verifies " + std::to_string(drafts) + " drafts over " + std::to_string(stages) + " devices at " + (passes ? std::to_string(passes) : "its own") + " passes in flight and a ubatch of " + std::to_string(ubatch);
+        const std::vector<Req> asks{{prompt_of(5, 5, V), passes == 1 ? 400 : 200}, {prompt_of(3, drafts < ubatch ? 720 : 360, V), 2}};
+        std::vector<Reply> want, got(asks.size());
+        for (const Req& q : asks) {
+            infer::PlacedModel lone = made(room, ubatch, stages + 1, stages);
+            for (const auto& d : cards) d->step_ms = 0;
+            want.push_back(replies(*lone.model, tok, {q}, stages > 1 ? passes : 0)[0]);
+        }
+        infer::PlacedModel placed = made(room, ubatch, passes ? passes : stages + 1, stages, 0, 4, drafts);
+        const size_t held = placed.model->prefill_batch(), slices = (asks[1].prompt.size() + held - 1) / held;
+        if (!placed.model->holds_rows() || (!passes && placed.model->default_passes() != 2)) {
+            failed += "\n  " + what + ": its prompts are not held";
+            continue;
+        }
+        for (const auto& d : cards) d->short_rows = std::max<size_t>(8, drafts + 1);
+        Replies proposer;
+        proposer.reqs = &asks, proposer.replies = &want, proposer.vocab = V;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, passes, false, 0, &proposer, drafts, false);
+        server::Scheduler& sched = *on_heap;
+        // One pass in flight shares the device by price, so there the passes' times are given.
+        if (passes == 1) sched.stage_ms = [](size_t, const server::PassWork& w) { return (w.decode_rows ? 20.0 : 0.0) + (w.chunks.empty() ? 0.0 : 20.0); };
+        // The prompt's passes, the verifies that retired before its last, the most rows of a verify, the prompt's passes that took a reply's row without drafts, and the reply's passes after its last.
+        size_t read = 0, beside = 0, widest = 0, bare = 0, after = 0;
+        bool done = false;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            const bool was = done;
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                if (t.requests[e]->prompt_tokens() != asks[1].prompt.size()) after += was, bare += !was && t.requests.size() > 1 && t.rows[e] == 1;
+                if (t.requests[e]->prompt_tokens() == asks[1].prompt.size()) read += t.from[e] < asks[1].prompt.size(), done = done || t.from[e] + t.rows[e] >= asks[1].prompt.size();
+                else if (!done && t.rows[e] > 1) beside += passes == 1 || cards[0]->held_steps > 0;
+                if (t.every[e]) widest = std::max(widest, t.rows[e]);
+            }
+        };
+        std::thread runner([&] { sched.run(); });
+        try {
+            const auto first = sched.submit(asks[0].prompt, params(asks[0]));
+            server::Request::Token t;
+            require(first->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
+            got[0].push_back(t);
+            got[1] = collect(*sched.submit(asks[1].prompt, params(asks[1])));
+            const Reply rest = collect(*first);
+            got[0].insert(got[0].end(), rest.begin(), rest.end());
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < asks.size(); ++i) same(want[i], got[i], what + ", request " + std::to_string(i));
+        std::cout << "arch-deepseek4: " << what << ": read in " << read << " passes of " << slices << " slices, " << beside << " verifies meanwhile, " << bare << " passes with the reply's row alone and " << after << " passes of the reply after it\n";
+        if (widest != std::min(drafts + 1, ubatch)) failed += "\n  " + what + ": its widest verify had " + std::to_string(widest) + " rows";
+        if (passes != 1 && (read > slices || !beside)) failed += "\n  " + what + ": it is read in " + std::to_string(read) + " passes, not " + std::to_string(slices) + ", with " + std::to_string(beside) + " verifies meanwhile";
+        if (passes == 1 && (!beside || !after || (bare && drafts + 1 < ubatch / 2)))
+            failed += "\n  " + what + ": it is read in " + std::to_string(read) + " passes with " + std::to_string(beside) + " verifies meanwhile, " + std::to_string(bare) + " passes with the reply's row alone and " + std::to_string(after) + " passes of the reply after it";
+        ++checks;
+    }
+    // A paused reply is read again beside one that verifies drafts with one pass in flight, in the rows the verifies leave of the ubatch, however many rows a held prompt takes a pass.
+    {
+        const std::string what = "a paused reply beside one that verifies drafts";
+        const std::vector<Req> asks{{prompt_of(5, 5, V)}, {prompt_of(3, 500, V), 500}, {prompt_of(9, 6, V)}};
+        const auto fresh = [&](size_t drafts) { return made(size_t(13) << 23, 16, 1, 1, 0, 4, drafts, 64); };
+        const std::vector<Reply> want{replies(*fresh(0).model, tok, {{asks[0].prompt, int(1024 - asks[0].prompt.size())}}, 1)[0], replies(*fresh(0).model, tok, {{asks[2].prompt, 600}}, 1)[0]};
+        infer::PlacedModel placed = fresh(3);
+        const size_t held = placed.model->prefill_batch();
+        for (const auto& d : cards) d->short_rows = 8;
+        const std::vector<Req> drafted{asks[0]};
+        Replies proposer;
+        proposer.reqs = &drafted, proposer.replies = &want, proposer.vocab = V;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 1, false, 0, &proposer, 3, false);
+        server::Scheduler& sched = *on_heap;
+        sched.stage_ms = [](size_t, const server::PassWork& w) { return (w.decode_rows ? 20.0 : 0.0) + (w.chunks.empty() ? 0.0 : 20.0); };
+        // The paused reply's longest history, its rows read again and the passes that took them, the other's verifies meanwhile, and its passes once the paused one had its history again.
+        size_t longest = 0, again = 0, took = 0, verifies = 0, after = 0;
+        bool whole = false;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            for (size_t e = 0; e < t.requests.size(); ++e) {
+                const size_t to = t.from[e] + t.rows[e], prompt = t.requests[e]->prompt_tokens();
+                if (prompt == asks[2].prompt.size()) {
+                    if (t.from[e] < longest) again += t.rows[e], ++took, whole = to >= longest;
+                    longest = std::max(longest, to);
+                } else if (prompt == asks[0].prompt.size()) {
+                    verifies += again && !whole && t.rows[e] > 1, after += whole;
+                }
+            }
+        };
+        std::vector<Reply> got(2);
+        std::thread runner([&] { sched.run(); });
+        try {
+            const auto verifier = sched.submit(asks[0].prompt, params(asks[0]));
+            server::Request::Token t;
+            require(verifier->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
+            got[0].push_back(t);
+            const auto large = sched.submit(asks[1].prompt, params(asks[1])), paused = sched.submit(asks[2].prompt, params(asks[2]));
+            while (!sched.stats().pauses && large->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) {}
+            large->cancel();
+            const Reply rest = collect(*verifier);
+            got[0].insert(got[0].end(), rest.begin(), rest.end());
+            while (paused->next(t, server::Request::Clock::now()) == server::Request::Next::id) got[1].push_back(t);
+            paused->cancel();
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        same(want[0], got[0], what + ", the one that verifies");
+        same(want[1], got[1], what + ", the paused one", true);
+        const std::string said = what + ", with " + std::to_string(held) + " held rows a pass: " + std::to_string(again) + " rows read again in " + std::to_string(took) + " passes beside " + std::to_string(verifies) +
+                                 " verifies, and " + std::to_string(after) + " passes of the other after them, of " + std::to_string(sched.stats().pauses) + " pauses";
+        std::cout << "arch-deepseek4: " << said << "\n";
+        if (!again || !after || took > again / 4) failed += "\n  " + said;
         ++checks;
     }
     // Replies' passes that always wait beside a held prompt, one a reply so that several do: they get in between its waves, or its rounds where a round is one wave, and keep it no longer than their share of each card.
@@ -4315,7 +4525,8 @@ void joiner_beside_held(const std::string& path) {
         }
         for (const Req& r : asks) want.push_back(alone(r));
         infer::PlacedModel placed = placed_as();
-        server::Scheduler sched(*placed.model, tok, seqs, 64, in_flight, false, 0, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, in_flight, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         std::thread runner([&] { sched.run(); });
         Reply read;
         std::vector<size_t> begun, ended;
@@ -4361,14 +4572,522 @@ void joiner_beside_held(const std::string& path) {
         }
         ++checks;
     }
+    // The share of a held prompt's stages the replies get follows their pass's price beside one over its price alone, once a first prompt has measured it, and leaves the prompt its least share however slow they are beside it.
+    for (const auto& [beside_ms, share] : {std::pair<double, double>{26, 0.65}, {60, 0.75}}) {
+        const std::string what = "replies of 20 ms a pass alone and " + std::to_string((int)beside_ms) + " ms beside a held prompt";
+        infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
+        for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        sched.stage_ms = [beside = beside_ms](size_t, const server::PassWork& w) { return (w.decode_rows ? w.beside ? beside : 20.0 : 0.0) + (w.chunks.empty() ? 0.0 : 100.0); };
+        std::thread runner([&] { sched.run(); });
+        server::ServiceRecord::Shares first, second;
+        // The measured passes of the three replies, alone or beside a held prompt, and their price.
+        const auto cell = [&](size_t band) {
+            const auto stage = sched.stats().service.stages.at(0);
+            const auto at = stage.prices.decode.find({band, 3});
+            return at != stage.prices.decode.end() ? at->second : server::PriceTable::Cell{};
+        };
+        server::PriceTable::Cell alone_at, beside_at;
+        double own = 0, other = 0;   // what the second prompt and the replies beside it held the card for, in ms
+        try {
+            std::vector<std::shared_ptr<server::Request>> running;
+            for (uint32_t i = 0; i < 3; ++i) running.push_back(sched.submit(prompt_of(5 + i, 5, V), params({{}, 300})));
+            for (const auto& r : running) {
+                server::Request::Token t;
+                require(r->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": a reply gave no token");
+            }
+            // A prompt sent sooner may find too few passes of the three alone for a price, and none need follow before the second (docs/TESTS.md, arch-deepseek4).
+            within_a_minute([&] { return cell(0).ms > 0; }, what + ": three passes of the replies alone gave no price");
+            // Each prompt is one held pass, so the replies outlast both.
+            for (server::ServiceRecord::Shares* at : {&first, &second}) {
+                own = cards[0]->own_ms, other = cards[0]->other_ms;
+                collect(*sched.submit(prompt_of(at == &first ? 3 : 4, placed.model->prefill_batch(), V), params({{}, 2})));
+                *at = sched.stats().service.shares;
+                own = cards[0]->own_ms - own, other = cards[0]->other_ms - other;
+                // The second prompt's share goes by the price beside a prompt, which the record's thread may give later than the first one ends.
+                if (at == &first) within_a_minute([&] { return cell(server::kBesideBands).ms > 0; }, what + ": the passes beside the first prompt gave no price");
+            }
+            alone_at = cell(0), beside_at = cell(server::kBesideBands);
+            for (const auto& r : running) collect(*r);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        const std::string said = what + " got " + std::to_string(second.last) + " of the device, " + std::to_string(second.priced) + " of " + std::to_string(second.stages) + " stages priced and " + std::to_string(second.bounded) + " bounded, by " + std::to_string(alone_at.samples) + " passes alone and " + std::to_string(beside_at.samples) + " beside a prompt";
+        const size_t stages = second.stages - first.stages;
+        std::cout << "arch-deepseek4: " << said << "; they held the card for " << other << " ms and the second prompt for " << own << " ms, over " << stages << " stages\n";
+        // The card's time follows that share, to one pass a stage.
+        const double owed = share / (1 - share) * own;
+        if (std::fabs(other - owed) > 0.1 * owed + (double)stages * cards[0]->longest_ms) failed += "\n  " + what + " held the card for " + std::to_string(other) + " ms and the second prompt for " + std::to_string(own) + " ms, not at a share of " + std::to_string(share);
+        require(second.priced > first.priced && std::fabs(second.last - share) < 1e-9 && (second.bounded > 0) == (share == 0.75), said);
+        ++checks;
+    }
+    // A prompt sent once a reply's own prompt pass has formed leaves the reply its share, though the reply has given no token yet; one that waited as that pass formed gets the rest of the objective's gap (Scheduler::beside_share).
+    for (const bool waited : {false, true}) {
+        const std::string what = std::string("a prompt sent ") + (waited ? "before" : "after") + " a reply's prompt pass formed";
+        infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
+        for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L;
+        // The reply's prompt fills one pass and the other takes two, the second of them beside the reply.
+        const size_t pass = placed.model->prefill_batch();
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::vector<std::shared_ptr<server::Request>> sent;
+        const auto send = [&](uint32_t seed, size_t rows, size_t tokens) { sent.push_back(sched.submit(prompt_of(seed, rows, V), params({{}, (int)tokens}))); };
+        send(5, pass, 100);
+        if (waited) send(3, 2 * pass, 2);
+        std::thread runner([&] { sched.run(); });
+        server::ServiceRecord::Shares shares;
+        try {
+            if (!waited) {
+                within_a_minute([&] { return cards[0]->waves > 0; }, what + ": the reply's prompt was never read");
+                send(3, 2 * pass, 2);
+            }
+            collect(*sent[1]);
+            shares = sched.stats().service.shares;
+            collect(*sent[0]);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        std::cout << "arch-deepseek4: " << what << ": " << shares.stages << " stages kept the replies' share\n";
+        if (waited == (shares.stages > 0)) failed += "\n  " + what + ": " + std::to_string(shares.stages) + " of its stages kept the replies' share";
+        ++checks;
+    }
+    // An idle job sent before a reply's prompt was not read together with it, since no one waits for it: at the job's third card the reply that came at its second keeps its share.
+    {
+        const std::string what = "a reply beside an idle job's held pass";
+        infer::PlacedModel placed = made(13 << 20, 64, 3, 4, 2);
+        for (const auto& d : cards) d->short_rows = 64, d->step_ms = 0, d->plan = {2, 6}, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / 4;
+        // On the first card the prompt would end the job's pass; the job stays on the second until the reply has begun, whose one row picks few enough experts to pay beside it, and its 128 rows are no more than twice the 64 a pass beside it takes.
+        cards[1]->plan = {64, 6};
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 3, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::thread runner([&] { sched.run(); });
+        server::ServiceRecord::Shares shares;
+        try {
+            const std::vector<uint32_t> turn = prompt_of(5, 5, V);
+            const auto chat = sched.submit(turn, params({{}, 2}));
+            std::vector<uint32_t> next = turn;
+            for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
+            const std::vector<uint32_t> more = prompt_of(3, 128 - next.size(), V);
+            next.insert(next.end(), more.begin(), more.end());
+            const size_t jobs = sched.stats().reprefills, waves = cards[1]->waves;
+            sched.follow(chat, next, true);
+            within_a_minute([&] { return cards[1]->waves > waves; }, what + ": the job was never read");
+            const size_t late = cards[2]->waves;
+            const auto reply = sched.submit(prompt_of(7, 1, V), params({{}, 200}));
+            server::Request::Token t;
+            require(reply->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
+            require(cards[2]->waves == late, what + ": the job reached its third card before the reply began");
+            within_a_minute([&] { return sched.stats().reprefills > jobs; }, what + ": the job never ended");
+            shares = sched.stats().service.shares;
+            collect(*reply);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        std::cout << "arch-deepseek4: " << what << ": " << shares.stages << " stages kept the replies' share, the last " << shares.last << "\n";
+        if (!shares.stages) failed += "\n  " + what + ": its third stage did not keep the replies' share";
+        ++checks;
+    }
+    // An idle job's held pass ends at its next layer for a prompt that cannot join it, twice: each prompt is read first, the job after them, from row 0 or the state its conversation kept, and the replies are those of their prompts alone.
+    for (const size_t kept : {size_t(0), size_t(256)}) {
+        const std::string what = "prompts behind an idle job's held pass from row " + std::to_string(kept);
+        const std::vector<Req> asks{{prompt_of(7, 200, V), 4}, {prompt_of(8, 200, V), 4}};
+        infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 2);
+        cards[0]->step_ms = 0, cards[0]->plan = {8, 6}, cards[0]->reply_ms = 4, cards[0]->columns = 1, cards[0]->layers = cards[0]->ended = L;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::mutex m;
+        std::vector<std::pair<size_t, size_t>> retired;   // the first row and the rows of each pass that ended
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            const std::lock_guard<std::mutex> lk(m);
+            retired.push_back({t.from.at(0), std::accumulate(t.rows.begin(), t.rows.end(), size_t(0))});
+        };
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got;
+        std::vector<std::pair<size_t, size_t>> read;
+        std::vector<size_t> late;   // the waves the job's pass still ran after each prompt was sent
+        server::Scheduler::Stats stats;
+        const size_t rows = kept ? 128 : 256;
+        try {
+            const std::vector<uint32_t> turn = prompt_of(5, kept + 5, V);
+            const auto chat = sched.submit(turn, params({{}, 2}));
+            std::vector<uint32_t> next = turn;
+            for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
+            const std::vector<uint32_t> more = prompt_of(3, kept + rows - next.size(), V);
+            next.insert(next.end(), more.begin(), more.end());
+            const size_t jobs = sched.stats().reprefills;
+            size_t waves = cards[0]->waves, before;
+            {
+                const std::lock_guard<std::mutex> lk(m);
+                before = retired.size();
+            }
+            sched.follow(chat, next, true);
+            for (const Req& r : asks) {
+                within_a_minute([&] { return cards[0]->waves > waves; }, what + ": the job was not read");
+                const size_t stops = sched.stats().job_stops, at = cards[0]->waves;
+                const auto sent = sched.submit(r.prompt, params(r));
+                within_a_minute([&] { return sched.stats().job_stops > stops || sched.stats().reprefills > jobs; }, what + ": the job's pass neither stopped nor ended");
+                late.push_back(cards[0]->waves - at);
+                got.push_back(drain(*sent));
+                waves = cards[0]->waves;
+            }
+            within_a_minute([&] { return sched.stats().reprefills > jobs; }, what + ": the job never ended");
+            stats = sched.stats();
+            const std::lock_guard<std::mutex> lk(m);
+            read.assign(retired.begin() + (std::ptrdiff_t)before, retired.end());
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < asks.size(); ++i) require(ids_of(got[i]) == ids_of(alone(asks[i])), what + ": reply " + std::to_string(i) + " is another than alone");
+        // The order the prompts and the job were read in, and what the job read once nothing waited.
+        std::vector<std::pair<size_t, size_t>> large;
+        for (const auto& r : read)
+            if (r.second >= 128) large.push_back(r);
+        const std::string said = std::to_string(stats.job_stops) + " stops of " + std::to_string(stats.job_stop_rows) + " rows, " + std::to_string(late.at(0)) + " and " + std::to_string(late.at(1)) + " waves after each prompt came";
+        std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
+        // A layer is eight rounds of six waves, so a stop comes within the layer the prompt found and what the next pass runs until it is seen here.
+        if (stats.job_stops != 2 || large.size() != 3 || large[0].second != 200 || large[1].second != 200 || late[0] > 96 || late[1] > 96) failed += "\n  " + what + ": " + said + ", " + std::to_string(large.size()) + " long passes";
+        else if (large[2] != std::pair{kept, rows} || stats.job_stop_rows != 2 * rows) failed += "\n  " + what + ": the job read " + std::to_string(large[2].second) + " rows from " + std::to_string(large[2].first);
+        ++checks;
+    }
+    // A chat that comes while an idle job is read has its prompt and its whole reply to itself on one device, so the reply keeps the speed it has alone.
+    {
+        const size_t kept = 256, rows = 128;
+        const std::string what = "a chat that comes while an idle job is read";
+        const Req ask{prompt_of(7, 3, V), 12};
+        infer::PlacedModel placed = made(13 << 20, 64, 2, 1, 2);
+        cards[0]->step_ms = 0, cards[0]->plan = {8, 6}, cards[0]->reply_ms = 4, cards[0]->columns = 1, cards[0]->layers = cards[0]->ended = L;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::thread runner([&] { sched.run(); });
+        Reply got;
+        server::Scheduler::Stats stats;
+        size_t beside = 0;   // the job's waves from the chat's coming to its last token
+        try {
+            const std::vector<uint32_t> turn = prompt_of(5, kept + 2, V);
+            const auto chat = sched.submit(turn, params({{}, 2}));
+            std::vector<uint32_t> next = turn;
+            for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
+            const std::vector<uint32_t> more = prompt_of(3, kept + rows - next.size(), V);
+            next.insert(next.end(), more.begin(), more.end());
+            const size_t done = sched.stats().reprefills, waves = cards[0]->waves;
+            sched.follow(chat, next, true);
+            within_a_minute([&] { return cards[0]->waves > waves; }, what + ": the job was not read");
+            beside = cards[0]->waves;
+            got = drain(*sched.submit(ask.prompt, params(ask)));
+            beside = cards[0]->waves - beside;
+            within_a_minute([&] { return sched.stats().reprefills > done; }, what + ": the job never ended");
+            stats = sched.stats();
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        require(ids_of(got) == ids_of(alone(ask)), what + ": the reply is another than alone");
+        const std::string said = std::to_string(beside) + " of the job's waves ran until the reply's end, and " + std::to_string(stats.job_stops) + " of its passes stopped";
+        std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
+        // A layer is eight rounds of six waves, and the job may begin again as the last token is seen here.
+        if (stats.job_stops != 1 || beside > 96) failed += "\n  " + what + ": " + said;
+        ++checks;
+    }
+    // A pass asked to end computes no stage on the host in the round that asked it: its undo would throw that work away while the prompt waits (Scheduler::take_back).
+    // The scheduler stands in the round that finds the job's first slice due on the host, its second recording on the first card, until a chat has come, so that round admits the chat and asks both to end.
+    {
+        const std::string what = "an idle job's slice due on the host as a chat comes";
+        const Req ask{prompt_of(7, 3, V), 4};
+        infer::PlacedModel placed = made(13 << 19, 16, 3, 3, 2);
+        for (const auto& d : cards) d->step_ms = 0;
+        cards[2]->host = true;
+        const size_t slice = placed.model->prefill_batch() / 64 * 64;   // the whole blocks a pass holds, as a job's slices are cut
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, seqs, 64, 3, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        std::array<size_t, 3> first{}, each{};   // the held steps on each card of the first prompt, a slice and a ubatch long so its slice is kept, and of a slice
+        std::atomic<bool> armed{false};          // set once the chat's turn has ended, as its job is asked for
+        std::mutex m;
+        std::condition_variable cv;
+        enum Phase { waits, due, came, acted } phase = waits;   // the slice is due on the host, the chat has come, and the round that saw both has ended
+        bool second = false;                     // the second slice records on the first card
+        size_t before = 0, on_host = 0;          // the host's held steps as the slice stood due, and those of that round
+        uint64_t last = 0;                       // the newer slice's place in formation order
+        size_t stopped = 0;                      // the job's passes stopped before any newer pass formed; the job may read on behind the chat's prompt, and end again for its reply
+        std::string seen;                        // the passes in flight at the last round, for a failure
+        const auto to = [&](Phase p) {
+            { const std::lock_guard<std::mutex> lk(m); phase = p; }
+            cv.notify_all();
+        };
+        // The second slice stays in its first step on the first card until that round has ended, and the first one leaves the second card only once the second is there.
+        cards[0]->on_held = [&] {
+            if (!armed || cards[0]->held_steps <= first[0] + each[0]) return;
+            std::unique_lock<std::mutex> lk(m);
+            second = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return phase == acted; });
+        };
+        cards[1]->on_held = [&] {
+            if (!armed) return;
+            std::unique_lock<std::mutex> lk(m);
+            cv.wait(lk, [&] { return second || phase == acted; });
+        };
+        sched.on_flights = [&](const std::vector<server::Flight>& flights) {
+            if (!armed) return;
+            const size_t stops = sched.stats().job_stops;
+            std::unique_lock<std::mutex> lk(m);
+            if (phase == acted && !stopped && std::any_of(flights.begin(), flights.end(), [&](const server::Flight& f) { return f.live && f.formed > last; })) stopped = stops;
+            if (phase == came) {
+                on_host = cards[2]->held_steps - before;
+                phase = acted;
+                cv.notify_all();
+            }
+            if (phase != waits) return;
+            bool on_the_host = false, behind = false;
+            seen.clear();
+            for (const server::Flight& f : flights) {
+                if (!f.live) continue;
+                last = std::max(last, f.formed);
+                on_the_host |= f.ran == 2 && !f.recording, behind |= !f.ran && f.recording;
+                seen += " " + std::to_string(f.ran) + (f.recording ? " recording," : " done,");
+            }
+            if (!on_the_host || !behind) return;
+            before = cards[2]->held_steps;
+            phase = due;
+            cv.notify_all();
+            cv.wait(lk, [&] { return phase != due; });
+        };
+        std::thread runner([&] { sched.run(); });
+        Reply got;
+        server::Scheduler::Stats stats;
+        try {
+            const std::vector<uint32_t> turn = prompt_of(5, slice + ubatch, V);
+            const auto chat = sched.submit(turn, params({{}, 1}));
+            std::vector<uint32_t> next = turn;
+            for (const uint32_t id : ids_of(drain(*chat))) next.push_back(id);
+            for (size_t i = 0; i < 3; ++i) first[i] = cards[i]->held_steps, each[i] = first[i] * slice / (slice + ubatch);
+            const std::vector<uint32_t> more = prompt_of(3, 3 * slice + slice / 2 + 1 - next.size(), V);
+            next.insert(next.end(), more.begin(), more.end());
+            const size_t reread = sched.stats().reprefills;
+            armed = true;
+            sched.follow(chat, next, true);
+            {
+                std::unique_lock<std::mutex> lk(m);
+                require(cv.wait_for(lk, std::chrono::minutes(1), [&] { return phase == due; }), what + ": the first slice never stood due on the host beside the second, stages done by the passes last seen:" + seen);
+            }
+            const auto asked = sched.submit(ask.prompt, params(ask));
+            to(came);
+            got = drain(*asked);
+            within_a_minute([&] { return sched.stats().reprefills > reread; }, what + ": the job never ended");
+            stats = sched.stats();
+        } catch (...) {
+            to(acted);
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        require(ids_of(got) == ids_of(alone(ask)), what + ": the reply is another than alone");
+        const std::string said = std::to_string(on_host) + " held steps on the host after the asking, " + std::to_string(each[2]) + " a slice, and " + std::to_string(stopped) + " of the job's passes stopped before the chat's formed, " + std::to_string(stats.job_stops) + " in all";
+        std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
+        if (on_host || !each[2] || stopped != 2) failed += "\n  " + what + ": " + said;
+        ++checks;
+    }
+    // Prompts that come behind a held prompts' pass wait, join it or have it end at its next layer, whichever costs all of them least by the prices this server measured (server::enter).
+    // The prompts behind are sent while the pass stands in its first layer, and it goes on once the scheduler has chosen for all of them, so no choice depends on the machine's speed.
+    {
+        const size_t wide = 64;   // the ubatch, which a joining pass is no wider than
+        enum class Does { wait, join, stop };
+        struct Priced {
+            const char* name;
+            double fixed_ms, row_ms;   // as planted, and as the server learns them
+            size_t learnt, rows, behind, tokens;   // rows 0: as many as leave a pass one row short of the first prompt's and these
+            Does does;
+            size_t held = 16;   // the ubatches a pass holds
+            size_t ahead = 1, first = 96;   // the prompts of the pass that may end, and the rows of each; one of more rows than a pass holds is read in two, the second with those that waited
+            bool each = false;   // the prompts behind come one after every stop, and the first loses less than fixed_ms before the last of these
+        };
+        for (const Priced& c : {Priced{"no price yet", 60000, 1, 1, 96, 1, 4, Does::wait}, Priced{"three prompts behind it", 60000, 1, 2, 96, 3, 4, Does::stop},
+                                Priced{"rows that cost more than a pass", 60000, 1000, 2, 96, 1, 1, Does::wait}, Priced{"such rows, which its reply would slow", 60000, 1000, 2, 96, 1, 4, Does::stop},
+                                Priced{"more rows than a pass holds", 60000, 1, 2, 0, 1, 4, Does::wait, 4}, Priced{"a prompt after every stop", 1000, 0.01, 2, 96, 7, 4, Does::stop, 16, 1, 96, true},
+                                Priced{"one behind three, whose replies it would slow", 60000, 500, 2, 96, 1, 4, Does::stop, 16, 3}, Priced{"one behind three of one token", 60000, 500, 2, 96, 1, 1, Does::wait, 16, 3},
+                                Priced{"a short one behind a whole pass", 1000, 100, 2, 16, 1, 4, Does::join, 4, 1, 256},
+                                Priced{"a short one behind a slice, which it would hold back", 60000, 10, 2, 16, 1, 4, Does::wait, 4, 1, 800}}) {
+            const std::string what = std::string("a held prompt and ") + c.name;
+            infer::PlacedModel placed = made(13 << 20, wide, 2, 1, 0, 8, 0, c.held);
+            cards[0]->step_ms = 0, cards[0]->plan = {8, 6}, cards[0]->reply_ms = 4, cards[0]->columns = 1, cards[0]->layers = cards[0]->ended = L;
+            const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, wide, 2, false, 0, nullptr, 0, false);
+            server::Scheduler& sched = *on_heap;
+            sched.stage_ms = [&](size_t, const server::PassWork& w) { return w.chunks.empty() ? 1.0 : c.fixed_ms + c.row_ms * double(w.chunk_rows()); };
+            const size_t most = placed.model->pass_rows();
+            std::vector<Req> asks;
+            for (size_t i = 0; i < c.ahead; ++i) asks.push_back({prompt_of(uint32_t(3 + i), c.first, V), int(c.tokens)});
+            for (size_t i = 0; i < c.behind; ++i) asks.push_back({prompt_of(uint32_t(11 + i), c.rows ? c.rows : most - 95, V), int(c.tokens)});
+            std::mutex m;
+            std::condition_variable cv;
+            bool armed = false;      // the prompts measured alone are done
+            size_t passes_let = 0;   // the prompts' passes let go on, each after a stop but the first
+            size_t stood = 0;        // those that came to a step of their first layer
+            uint64_t last = 0;       // the pass last chosen for, by its place in formation order
+            size_t behind = 0;       // the prompts sent that no pass has read yet, which the choice waits for
+            std::vector<std::shared_ptr<server::Request>> sent;
+            std::vector<double> lost;             // what the pass's prompts had lost, its own age included, as each choice counted it
+            size_t read_first = 0, read_rows = 0;   // the prompts that ended in the first pass in which any did, and the rows of its first
+            size_t passes = 0, pass_rows = 0;       // the passes read to their end up to that one, and their rows
+            cards[0]->on_held = [&] {
+                std::unique_lock<std::mutex> lk(m);
+                const size_t turn = sched.stats().prompt_stops + 1;
+                if (armed && c.each && stood < turn) {
+                    // Every pass runs a quarter of its fixed cost at least before the next prompt is sent, so a fifth stop is one too many on any machine.
+                    lk.unlock();
+                    std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(c.fixed_ms / 4));
+                    lk.lock();
+                }
+                if (armed) stood = std::max(stood, turn);
+                cv.wait(lk, [&] { return !armed || passes_let > sched.stats().prompt_stops; });
+            };
+            sched.on_enter = [&](uint64_t pass, const server::EnterAsk& ask, const server::Enter& choice) {
+                const std::lock_guard<std::mutex> lk(m);
+                if (!armed || pass <= last || !behind || (ask.behind.size() != behind && !choice.stop)) return;   // a stop chosen for the first of them is one for all, which the next pass reads
+                last = pass, behind = 0, ++passes_let;
+                lost.push_back(ask.lost_ms);
+                cv.notify_all();
+            };
+            sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                const std::lock_guard<std::mutex> lk(m);
+                if (armed && !read_rows) ++passes, pass_rows += std::accumulate(t.rows.begin(), t.rows.end(), size_t(0));
+                for (size_t e = 0; armed && !read_rows && e < t.requests.size(); ++e)
+                    if (t.from[e] < t.requests[e]->prompt_tokens() && t.from[e] + t.rows[e] == t.requests[e]->prompt_tokens()) ++read_first;
+                if (read_first && !read_rows) read_rows = t.requests[0]->prompt_tokens();
+            };
+            std::thread runner([&] { sched.run(); });
+            std::vector<Reply> got;
+            size_t stops = 0;
+            try {
+                for (size_t i = 0; i < c.learnt; ++i) collect(*sched.submit(prompt_of(uint32_t(30 + i), i ? 208 : 80, V), params({{}, 1})));
+                require(sched.stats().prompt_stops == 0, what + ": a prompt read alone was stopped");
+                // A reply ends for its client before the scheduler has let its request go, and only a server without one waits for prompts on their way.
+                within_a_minute([&] { return sched.stats().active == 0; }, what + ": the prompts read alone never left");
+                within_a_minute([&] { return prices_measured(sched, c.learnt); }, what + ": the prompts read alone were never measured");
+                require(prompts_priced(sched) == (c.learnt > 1), what + ": " + std::to_string(c.learnt) + " sizes measured do not give the prices they should");
+                cards[0]->plan = {c.each ? size_t(33) : size_t(8), 6};
+                {
+                    const server::Scheduler::Coming one_pass(sched, server::Request::Clock::now() - std::chrono::minutes(1));
+                    const std::lock_guard<std::mutex> lk(m);
+                    for (size_t i = 0; i < c.ahead; ++i) sent.push_back(sched.submit(asks[i].prompt, params(asks[i])));
+                    armed = true;
+                }
+                const auto now = [&](const auto& what_is) { const std::lock_guard<std::mutex> lk(m); return what_is(); };
+                for (size_t turn = 1; sent.size() < asks.size(); ++turn) {
+                    // The next comes once this one's stop has put them in one pass, and none where the pass went on to its end.
+                    within_a_minute([&] { return now([&] { return stood >= turn || read_first > 0; }); }, what + ": it never stood in its first layer");
+                    if (now([&] { return stood < turn; })) break;
+                    {
+                        const std::lock_guard<std::mutex> lk(m);
+                        const size_t n = c.each ? 1 : c.behind;
+                        behind = n;
+                        for (size_t i = 0; i < n; ++i) sent.push_back(sched.submit(asks[sent.size()].prompt, params(asks[sent.size()])));
+                    }
+                    within_a_minute([&] { return now([&] { return passes_let >= turn; }); }, what + ": the scheduler never chose for the prompts behind it");
+                }
+                {
+                    const std::lock_guard<std::mutex> lk(m);
+                    passes_let = asks.size() + 1;   // nothing more is sent, so every later pass goes on
+                }
+                cv.notify_all();
+                for (const auto& r : sent) got.push_back(collect(*r));
+                stops = sched.stats().prompt_stops;
+            } catch (...) {
+                {
+                    const std::lock_guard<std::mutex> lk(m);
+                    armed = false;
+                }
+                cv.notify_all();
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+            for (size_t i = 0; i < got.size(); ++i) same(alone(asks[i]), got[i], what + ", request " + std::to_string(i));
+            const std::string said = std::to_string(stops) + " stops for " + std::to_string(got.size() - c.ahead) + " prompts behind, " + std::to_string(read_first) + " prompts read first, of " + std::to_string(read_rows) + " rows, after " + std::to_string(passes) + " passes of " + std::to_string(pass_rows) + " rows";
+            std::cout << "arch-deepseek4: " << what << ": " << said << "\n";
+            const size_t with = c.does == Does::stop ? c.each ? stops : c.behind : c.first > most ? c.behind : 0;
+            bool right = (c.does == Does::stop) == (stops > 0) && stops <= (c.each ? got.size() - c.ahead : 1);
+            right = right && (c.does == Does::join ? read_first == c.behind && read_rows == c.rows : read_first == c.ahead + with);
+            // Stops never give the first prompt its token later than one pass of all the prompts sent at once would, and the time it lost to them.
+            size_t all = 0;
+            for (const Req& r : asks) all += r.prompt.size();
+            if (c.does == Does::stop) right = right && passes == 1 && pass_rows <= all;
+            // Every stop puts one more prompt into the pass at least, and none is chosen once its prompts have lost a pass's fixed cost.
+            for (size_t i = 0; i < std::min(stops, lost.size()); ++i) right = right && lost[i] < server::kStopLoss * c.fixed_ms && (!i || lost[i] > lost[i - 1]);
+            if (!right) failed += "\n  " + what + ": " + said + ", the first having lost " + std::to_string(lost.empty() ? 0.0 : lost[std::min(std::max<size_t>(stops, 1), lost.size()) - 1]) + " ms as the last stop was chosen";
+            ++checks;
+        }
+    }
+    // An idle server's first prompt waits for one received before it was submitted, and one pass reads both; it waits as long as the older of the two has been underway and no longer, and for none received later (Scheduler::gather).
+    // Nor does it wait where no sequence is free for another.
+    enum class Other { sent, longer, never, later, full };
+    for (const Other other : {Other::sent, Other::longer, Other::never, Other::later, Other::full}) {
+        const std::string what = std::string("a prompt beside one ") + (other == Other::sent ? "on its way" : other == Other::longer ? "on its way for longer" : other == Other::never ? "that never comes" : other == Other::later ? "received later" : "no sequence is free for");
+        infer::PlacedModel placed = made(13 << 19, 64, 2, 1);
+        const size_t rows = placed.model->prefill_batch() / 4;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, other == Other::full ? 1 : seqs, 64, 2, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        using Clock = server::Request::Clock;
+        size_t first = 0;   // the prompts of the first pass
+        Clock::time_point read_at{};   // when it had read them, before the server writes a line, whose file may hold its thread
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            if (!first) first = t.requests.size(), read_at = Clock::now();
+        };
+        const auto took = other == Other::never ? std::chrono::milliseconds(50) : std::chrono::milliseconds(20000);
+        const Clock::time_point begin = Clock::now(), received = begin - took;
+        std::optional<server::Scheduler::Coming> coming(std::in_place, sched, other == Other::later ? begin + std::chrono::hours(1) : received);
+        std::vector<std::shared_ptr<server::Request>> sent{sched.submit(prompt_of(5, rows, V), params({{}, 2}), std::numeric_limits<size_t>::max(), 0, other == Other::longer ? Clock::now() : received)};
+        std::thread runner([&] { sched.run(); });
+        try {
+            if (other == Other::sent || other == Other::longer) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                sent.push_back(sched.submit(prompt_of(3, rows, V), params({{}, 2})));
+                coming.reset();
+            }
+            for (const auto& r : sent) collect(*r);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        const double waited = std::chrono::duration<double>(read_at - begin).count();
+        std::cout << "arch-deepseek4: " << what << ": " << first << " prompts in the first pass, read after " << waited << " s\n";
+        if (first != sent.size() || waited > 15) failed += "\n  " + what + ": " + std::to_string(first) + " prompts in the first pass, read after " + std::to_string(waited) + " s";
+        ++checks;
+    }
     // Replies in passes that hold a card longer than a layer of the prompt does, so many over two devices that some always wait at each: the prompt is read while they run, and they take no more of a card within its stages than their share.
     // They keep to the passes of its round until its last slice has left the last card, and once it is read their passes run on both cards at once.
     for (const auto& [stages, prompt] : {std::pair<size_t, size_t>{2, 720}, {2, 208}, {1, 720}}) {
         const std::string what = "a prompt of " + std::to_string(prompt) + " rows beside replies slower than its layers over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
-        const size_t in_flight = stages > 1 ? 9 : 0, running = stages > 1 ? 7 : 3;   // 0: what a server of one device keeps
+        const size_t in_flight = stages > 1 ? 9 : 0, running = stages > 1 ? 7 : 4;   // 0: what a server of one device keeps
+        const size_t each = 28, soon = 20;   // a reply's, and those of each by which the prompt is read; the rest show the passes after it
         const Req late{prompt_of(3, prompt, V), 2};
         std::vector<Req> asks;
-        for (uint32_t i = 0; i < running; ++i) asks.push_back({prompt_of(5 + i, 5, V), 40});
+        for (uint32_t i = 0; i < running; ++i) asks.push_back({prompt_of(5 + i, 5, V), each});
         std::vector<Reply> want, got(asks.size());
         double alone_s = 0;
         const auto placed_as = [&] {
@@ -4384,7 +5103,8 @@ void joiner_beside_held(const std::string& path) {
         }
         for (const Req& r : asks) want.push_back(alone(r));
         infer::PlacedModel placed = placed_as();
-        server::Scheduler sched(*placed.model, tok, 8, 64, in_flight, false, 0, nullptr, 0, false);
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, 64, in_flight, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
         // The scheduler's thread's, read once it has ended: the replies' passes retired until the prompt was read and after it.
         size_t until = 0, after = 0, beside_passes = 0, beside_tokens = 0;   // the last two from its first slice on
         SlowHeld::Log log;
@@ -4432,7 +5152,7 @@ void joiner_beside_held(const std::string& path) {
         same(want[0], read, what);
         for (size_t i = 0; i < asks.size(); ++i) same(want[1 + i], got[i], what + ", reply " + std::to_string(i));
         std::cout << "arch-deepseek4: " << what << ": " << until << " replies' tokens until it was read and " << after << " after\n";
-        if (until > after) failed += "\n  " + what + ": it was read after " + std::to_string(until) + " of the replies' " + std::to_string(until + after) + " tokens";
+        if (until > soon * running) failed += "\n  " + what + ": it was read after " + std::to_string(until) + " of the replies' " + std::to_string(until + after) + " tokens";
         // A pass costs these cards the same whatever its rows, so the replies share one beside the prompt, however few columns a decode kernel reads a weight for.
         std::cout << "arch-deepseek4: " << what << ": " << beside_tokens << " replies' tokens in " << beside_passes << " passes between its slices\n";
         if (stages > 1 && beside_tokens < 2 * beside_passes) failed += "\n  " + what + ": the replies went in " + std::to_string(beside_passes) + " passes of " + std::to_string(beside_tokens) + " tokens between its slices";
@@ -4458,6 +5178,95 @@ void joiner_beside_held(const std::string& path) {
             // A stage lets its first pass in at once, and each after it once the prompt had as long as the one before.
             if (d.other_ms > 1.1 * d.own_ms + d.prompt_stages * d.longest_ms || !d.longest_ms || d.unmet || d.kept_back) failed += "\n  " + what + ": " + held;
         }
+        ++checks;
+    }
+    // Prompts that wait together beside replies are read in one held pass where their rows fit in one, as without replies, and not in a pass each, which would pull the same experts again.
+    for (const size_t stages : {1, 2}) {
+        const std::string what = "three prompts sent in one moment beside replies over " + std::to_string(stages) + (stages > 1 ? " devices" : " device");
+        const size_t in_flight = stages > 1 ? 6 : 0;   // 0: what a server of one device keeps
+        const std::vector<Req> late{{prompt_of(3, 20, V), 4}, {prompt_of(4, 21, V), 4}, {prompt_of(7, 23, V), 4}}, asks{{prompt_of(5, 5, V), 40}, {prompt_of(6, 5, V), 40}};
+        std::vector<Reply> want, got;
+        for (const auto* reqs : {&asks, &late})
+            for (const Req& r : *reqs) want.push_back(alone(r));
+        infer::PlacedModel placed = made(size_t(1) << 30, ubatch, in_flight ? in_flight : 2, stages, 0, 8);
+        for (const auto& d : cards) d->short_rows = 8, d->step_ms = 2, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L / stages;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, ubatch, in_flight, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        // The scheduler's thread stands in a retirement while the three are sent, so one round sees them all.
+        std::atomic<int> gate{0};   // 1 asked, 2 standing, 3 sent
+        size_t read_passes = 0, read_rows = 0;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            size_t rows = 0;
+            for (size_t e = 0; e < t.requests.size(); ++e)
+                if (t.requests[e]->prompt_tokens() >= 20 && t.from[e] < t.requests[e]->prompt_tokens()) rows += t.rows[e];
+            read_passes += rows > 0, read_rows += rows;
+            int asked = 1;
+            if (!gate.compare_exchange_strong(asked, 2)) return;
+            within_a_minute([&] { return gate.load() == 3; }, what + ": they were not sent");
+        };
+        std::thread runner([&] { sched.run(); });
+        try {
+            std::vector<std::shared_ptr<server::Request>> sent;
+            for (const Req& r : asks) sent.push_back(sched.submit(r.prompt, params(r)));
+            got.resize(asks.size());
+            // Five tokens each, after which their passes are priced.
+            for (size_t i = 0; i < 5 * asks.size(); ++i) {
+                server::Request::Token t;
+                require(sent[i % asks.size()]->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": a reply gave no token");
+                got[i % asks.size()].push_back(t);
+            }
+            gate = 1;
+            within_a_minute([&] { return gate.load() == 2; }, what + ": no pass retired");
+            for (const Req& r : late) sent.push_back(sched.submit(r.prompt, params(r)));
+            gate = 3;
+            got.resize(sent.size());
+            for (size_t i = sent.size(); i-- > 0;) {
+                const Reply rest = collect(*sent[i]);
+                got[i].insert(got[i].end(), rest.begin(), rest.end());
+            }
+        } catch (...) {
+            gate = 3;
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < want.size(); ++i) same(want[i], got[i], what + ", request " + std::to_string(i));
+        std::cout << "arch-deepseek4: " << what << ": " << read_rows << " rows read in " << read_passes << " passes\n";
+        if (read_passes != 1) failed += "\n  " + what + ": they were read in " + std::to_string(read_passes) + " passes, not one";
+        ++checks;
+    }
+    // Four short prompts in one moment on one device: those that come while the first is read wait for its end and share the next pass, as a pass each beside it would pull the same experts again.
+    {
+        const std::string what = "four short prompts sent in one moment";
+        const std::vector<Req> asks{{prompt_of(3, 12, V), 4}, {prompt_of(4, 13, V), 4}, {prompt_of(5, 14, V), 4}, {prompt_of(7, 15, V), 4}};
+        infer::PlacedModel placed = made(13 << 19, 64, 2, 1, 0, 8);
+        for (const auto& d : cards) d->short_rows = 8, d->step_ms = 4, d->reply_ms = 4, d->columns = 1, d->layers = d->ended = L;
+        const auto on_heap = std::make_unique<server::Scheduler>(*placed.model, tok, 8, 64, 0, false, 0, nullptr, 0, false);
+        server::Scheduler& sched = *on_heap;
+        size_t read_passes = 0;
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            bool reads = false;
+            for (size_t e = 0; e < t.requests.size(); ++e) reads = reads || t.from[e] < t.requests[e]->prompt_tokens();
+            read_passes += reads;
+        };
+        std::thread runner([&] { sched.run(); });
+        std::vector<Reply> got(asks.size());
+        try {
+            std::vector<std::shared_ptr<server::Request>> sent;
+            for (const Req& r : asks) sent.push_back(sched.submit(r.prompt, params(r)));
+            for (size_t i = 0; i < sent.size(); ++i) got[i] = collect(*sent[i]);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        for (size_t i = 0; i < asks.size(); ++i) same(alone(asks[i]), got[i], what + ", request " + std::to_string(i));
+        std::cout << "arch-deepseek4: " << what << ": " << read_passes << " passes read them\n";
+        if (read_passes > 2) failed += "\n  " + what + ": " + std::to_string(read_passes) + " passes read them, more than two";
         ++checks;
     }
     require(failed.empty(), "a prompt or a reply waits for a held one:" + failed);
@@ -4558,8 +5367,9 @@ void held_room(const std::string& path) {
     options.kv_tokens = held;
     options.state_slots = 3;
     // A load whose slots hold every expert, or one short of it a layer, whose passes hold `held` rows in slots every card lends.
-    const auto load = [&](size_t n, bool lends, size_t rounds = 1) {
+    const auto load = [&](size_t n, bool lends, size_t rounds = 1, size_t kv = 0) {
         Run r;
+        options.kv_tokens = kv ? kv : held;
         std::vector<backend::BackendPtr> devices;
         infer::PlacementRequest request;
         for (size_t i = 0; i < n; ++i) {
@@ -4577,7 +5387,7 @@ void held_room(const std::string& path) {
         request.slots = 3;
         request.decode_rows = 3;
         r.loaded = infer::load_model(path, devices, request, options, {}, infer::LoadMode::mapped);
-        require(!lends || (r.loaded->model->prefill_batch() == held && r.loaded->plan.find("in expert slots of " + std::to_string(n) + " devices") != std::string::npos), "the placement lends no slots on " + std::to_string(n) + " devices:\n" + r.loaded->plan);
+        require(!lends || ((!kv ? r.loaded->model->prefill_batch() == held : r.loaded->model->prefill_batch() >= held) && r.loaded->plan.find("in expert slots of " + std::to_string(n) + " devices") != std::string::npos), "the placement lends no slots on " + std::to_string(n) + " devices:\n" + r.loaded->plan);
         return r;
     };
     // Whether the last pass on each card had its rows in slots: `passes` rooms a card, all back, read there by the crossing or the head.
@@ -4589,6 +5399,113 @@ void held_room(const std::string& path) {
         }
     };
     const auto ids_of = [&](uint32_t seed, size_t n) { return prompt_of(seed, n, uint32_t(V)); };
+    // A server reads a prompt of 40 rows in one pass alone, and beside replies, whose experts need the slots its rows would take, in narrower ones; it gives the same reply both ways.
+    {
+        const Run r = load(1, true, 1, 96);
+        r.cards[0]->reply_ms = 2;
+        // The device's part of the picks: each step of replies picks every expert, so they need more slots than the pool has.
+        std::map<const backend::Buffer*, std::map<size_t, std::vector<uint32_t>>> picked;
+        r.cards[0]->on_step = [&](const backend::MoeStep& m) {
+            if (m.held != backend::HeldStep::none || !m.slots->picks.buffer) return;
+            const size_t n = m.slots->n_expert;
+            std::vector<uint32_t>& p = picked[m.slots->picks.buffer][m.slots->picks.offset];
+            p.resize(backend::ExpertSlots::answers_at(n));
+            for (uint32_t& word : p) word += backend::ExpertTier::kPick;
+            r.cards[0]->write(*m.slots->picks.buffer, m.slots->picks.offset * 4, p.data(), p.size() * 4);
+            backend::ExpertTier::Rows of[1 + backend::kExpertTurns];
+            for (backend::ExpertTier::Rows& row : of) row = {uint32_t(n * backend::ExpertTier::kPick), 1};
+            m.slots->tier->tell(m.slots->tier_layer, (uint64_t(2) << backend::kExpertTurns) - 1, of);
+        };
+        const Req late{prompt_of(3, 40, uint32_t(V)), 4};
+        size_t widest[2] = {0, 0};
+        Reply read[2];
+        for (const bool beside : {false, true}) {
+            server::Scheduler sched(*r.loaded->model, tok, 3, 64, 2, false, 0, nullptr, 0, false);
+            // The scheduler's thread stands in the first retirement that has seen a decoded row of both replies until the prompt is sent, so it is read beside them however slow this thread is.
+            std::atomic<bool> sent{!beside};
+            std::set<const server::Request*> replying;
+            sched.on_retire = [&, beside](const server::Scheduler::Retired& t) {
+                for (size_t e = 0; e < t.requests.size(); ++e) {
+                    if (t.extent[e] > 1) widest[beside] = std::max(widest[beside], t.rows[e]);
+                    if (t.from[e] >= t.requests[e]->prompt_tokens()) replying.insert(&*t.requests[e]);
+                }
+                if (replying.size() == 2) within_a_minute([&] { return sent.load(); }, "the prompt beside two replies was not sent");
+            };
+            std::thread runner([&] { sched.run(); });
+            try {
+                std::vector<std::shared_ptr<server::Request>> running;
+                for (uint32_t i = 0; beside && i < 2; ++i) {
+                    server::SampleParams p = params_of({{}, 20});
+                    p.ignore_eos = true;
+                    running.push_back(sched.submit(prompt_of(5 + i, 5, uint32_t(V)), p));
+                }
+                for (const auto& q : running) {
+                    server::Request::Token t;
+                    require(q->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, "a reply beside a prompt in lent slots gave no token");
+                }
+                server::SampleParams p = params_of(late);
+                p.ignore_eos = true;
+                const auto prompt = sched.submit(late.prompt, p);
+                sent = true;
+                read[beside] = collect(*prompt);
+                for (const auto& q : running) collect(*q);
+            } catch (...) {
+                sent = true;
+                sched.stop();
+                runner.join();
+                throw;
+            }
+            sched.stop();
+            runner.join();
+        }
+        const std::string said = "a prompt of 40 rows was read in passes of up to " + std::to_string(widest[0]) + " rows alone and " + std::to_string(widest[1]) + " beside two replies";
+        std::cout << "arch-deepseek4: " << said << "\n";
+        require(widest[0] == 40 && widest[1] <= ubatch + 1, said);
+        same(read[0], read[1], "a prompt read in lent slots beside two replies");
+        ++checks;
+        // Nor does a prompt's pass beside a reply end for one that waits where the next pass beside it cannot read both (Scheduler::enters).
+        const std::string what = "two prompts of a ubatch beside a reply that needs every slot";
+        server::Scheduler sched(*r.loaded->model, tok, 3, 64, 2, false, 0, nullptr, 0, false);
+        sched.stage_ms = [](size_t, const server::PassWork& w) { return w.chunks.empty() ? 1.0 : 60000 + double(w.chunk_rows()); };
+        std::atomic<size_t> beside{0};   // the rows a pass takes beside the reply
+        sched.on_retire = [&](const server::Scheduler::Retired&) { beside = r.loaded->model->pass_rows(); };
+        std::thread runner([&] { sched.run(); });
+        size_t stops = 0;
+        try {
+            const auto ask = [&](uint32_t seed, size_t rows, int cap) {
+                server::SampleParams p = params_of({{}, cap});
+                p.ignore_eos = true;
+                return sched.submit(prompt_of(seed, rows, uint32_t(V)), p);
+            };
+            for (const size_t rows : {8, 24}) collect(*ask(uint32_t(rows), rows, 1));
+            within_a_minute([&] { return prices_measured(sched, 2); }, what + ": the prompts read alone were never measured");
+            require(prompts_priced(sched), what + ": two sizes measured give no price");
+            r.cards[0]->short_rows = ubatch - 1, r.cards[0]->step_ms = 150;
+            const auto reply = ask(5, 1, 60);
+            server::Request::Token t;
+            for (size_t i = 0; i < 3; ++i) require(reply->next(t, server::Request::Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id, what + ": the reply gave no token");
+            require(beside == ubatch && r.loaded->model->prefill_batch() >= 2 * ubatch, what + ": a pass takes " + std::to_string(beside) + " rows");
+            const size_t steps = r.cards[0]->chunk_steps;
+            const auto first = ask(6, ubatch, 2);
+            within_a_minute([&] { return r.cards[0]->chunk_steps > steps; }, what + ": the first was never read");
+            const auto second = ask(7, ubatch, 2);
+            collect(*first), collect(*second);
+            stops = sched.stats().prompt_stops;
+            require(stops || reply->finish().empty(), what + ": the reply ended before the prompts did");
+            reply->cancel();
+            collect(*reply);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+        r.cards[0]->short_rows = 0, r.cards[0]->step_ms = 0;
+        std::cout << "arch-deepseek4: " << what << ": " << stops << " stops\n";
+        require(!stops, what + ": the first one's pass stopped, though the next reads one of them");
+        ++checks;
+    }
     // A prompt that ends inside a ubatch, then decode steps.
     const auto reply = [&](const Run& r, size_t n) {
         const std::vector<uint32_t> ids = ids_of(3, held);
@@ -5608,11 +6525,12 @@ void pair_files(const std::string& target, const std::string& sidecar) {
 }
 
 int main(int argc, char** argv) {
+    std::cout << std::unitbuf;   // a run ended at its limit names the last case it finished
     try {
         const std::string mode = argc == 5 ? argv[2] : "";
         const bool fly = mode == "--dfly2";
-        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
-            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --groups FILE | --held-room FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
+        if (argc != 2 && !(argc == 4 && (std::string(argv[2]) == "--gguf" || std::string(argv[2]) == "--held" || std::string(argv[2]) == "--groups" || std::string(argv[2]) == "--held-room")) && !(argc == 5 && (mode == "--dspark" || mode == "--dfly2-split" || mode == "--pair" || fly)))
+            throw std::runtime_error("usage: llmx-arch-deepseek4-test tests/data/deepseek41_reference.json [--gguf FILE | --held FILE | --groups FILE | --held-room FILE | --dfly2-split TRUNK SIDECAR | --pair TARGET SIDECAR], DSPARK.json --dspark TRUNK SIDECAR, or DFLY2.json --dfly2 TRUNK SIDECAR");
         if (!fly) read_golden(argv[1]);
         if (fly) {
             dfly2(argv[1], argv[3], argv[4]);
@@ -5627,6 +6545,16 @@ int main(int argc, char** argv) {
             groups(argv[3], 4);
         } else if (argc == 4 && std::string(argv[2]) == "--held-room") {
             held_room(argv[3]);
+        } else if (argc == 4 && std::string(argv[2]) == "--held") {
+            held_steps(argv[3]);
+            held_lend(argv[3]);
+            held_lend_staged(argv[3]);
+            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
+            held_late_join(argv[3]);
+            replies_beside(argv[3]);
+            joiner_beside_held(argv[3]);
+            held_room(argv[3]);
+            held_beside(argv[3]);
         } else if (argc == 4) {
             same_file(argv[3]);
             forward_records(argv[3]);
@@ -5637,21 +6565,12 @@ int main(int argc, char** argv) {
             cut_passes(argv[3]);
             prefill_then_decode(argv[3]);
             native_cache(argv[3]);
-            held_steps(argv[3]);
-            held_lend(argv[3]);
             server_follow(argv[3]);
             server_losses(argv[3]);
-            held_lend_staged(argv[3]);
             second_run(argv[3]);
             second_run_rows(argv[3]);
-            for (size_t rounds : {size_t(1), size_t(2)}) held_crossing(argv[3], rounds), held_crossing(argv[3], rounds, 5), held_two_slices(argv[3], rounds), held_two_slices(argv[3], rounds, 5);
             prompts_cross_wide(argv[3]);
             context_takes_no_slots(argv[3]);
-            held_late_join(argv[3]);
-            replies_beside(argv[3]);
-            joiner_beside_held(argv[3]);
-            held_room(argv[3]);
-            held_beside(argv[3]);
             rollback(argv[3]);
             short_context(argv[3]);
             early_reads(argv[3]);

@@ -535,10 +535,12 @@ def check_service(srv, requests, n):
     """The service record in /v1/health (docs/SERVER.md, The price table) after `requests` requests of `n` tokens each, then a live request's own times while it generates."""
     health = srv.get("/v1/health")
     service = health["service"]
-    assert set(service) == {"stages", "rows", "requests", "objective"}, service
+    assert set(service) == {"stages", "rows", "requests", "objective", "reply_share"}, service
     objective = service["objective"]
     assert objective["reply_tokens_per_s"] == 8 and objective["max_step_gap_ms"] == 500 and objective["gap_ms"] >= 0, objective
     assert set(objective["since_start"]) == {"met", "unmet", "capped"} and objective["since_start"]["capped"] <= objective["since_start"]["met"] + objective["since_start"]["unmet"], objective
+    share = service["reply_share"]
+    assert set(share) == {"last", "since_start"} and 0 <= share["last"] <= 0.75 and share["since_start"]["bounded"] <= share["since_start"]["priced"] <= share["since_start"]["stages"], share
     assert service["stages"], service
     for stage in service["stages"]:
         since = stage["since_start"]
@@ -633,7 +635,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
             assert all(member < len(topology["devices"]) for member in lookup["members"]), lookup
         # The passes formed since start, those formed while replies and prompt work both waited by kind (docs/SERVER.md, The service rule), the scheduler's holds and waits on the stages' threads, and the pacing of chunks' stages.
         since = health["passes"]["since_start"]
-        assert set(since) == {"prompt", "continued", "rule_replies", "rule_chunks", "rule_mixed", "rule_jobs", "holds", "stage_waits", "paces", "idle_paces", "queued_groups", "urgent_taken", "urgent_refused", "argmax_rows", "argmax_ids", "argmax_reads", "fed", "lookups_kept", "lookups_restarted", "lookups_late"}, health["passes"]
+        assert set(since) == {"prompt", "continued", "rule_replies", "rule_chunks", "rule_mixed", "rule_jobs", "holds", "stage_waits", "paces", "idle_paces", "queued_groups", "urgent_taken", "urgent_refused", "argmax_rows", "argmax_ids", "argmax_reads", "fed", "lookups_kept", "lookups_restarted", "lookups_late", "job_stops", "job_stop_rows", "prompt_stops", "prompt_stop_rows"}, health["passes"]
         queued = since.pop("queued_groups")
         assert set(queued) == {"mean", "max"} and isinstance(queued["max"], int) and 0 <= queued["mean"] <= queued["max"], queued
         assert all(isinstance(v, int) and v >= 0 for v in since.values()), health["passes"]

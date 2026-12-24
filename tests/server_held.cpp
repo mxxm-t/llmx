@@ -1,0 +1,436 @@
+// The server beside a held prompt (docs/SERVER.md, docs/SPECULATIVE.md): drafter chains between the held pass's layers, and which requests an idle server's first pass waits for, through the routes that send them.
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "server_harness.hpp"
+#include "server/api.hpp"
+#include "stepped_cache.hpp"
+#include "tiny_qwen35.hpp"
+
+namespace {
+
+constexpr size_t kUbatch = 16, kDrafts = 3, kSeqs = 4;
+using Clock = server::Request::Clock;
+
+// A card with slots for half its experts whose held steps, those over more rows than a ubatch, take `held_ms`.
+// It notes its routed steps in order and the runs of ids it embeds from its own memory, as a verify behind its chain does.
+struct HeldCard : SteppedCache {
+    std::chrono::milliseconds held_ms{0};
+    std::vector<char> held;   // of each routed step, on the thread that records, read once the scheduler has ended
+    std::thread::id by;       // the thread that records the held steps
+    size_t fed_runs = 0;
+    size_t waves = 0;                 // of a held step, 1 ms each before its products read the step's rows, the pass that waits let in between two of them
+    size_t let_in = 0, changed = 0;   // the times one was, and those the paused step's input rows had other bytes after
+    std::atomic<size_t> chains_in{0}; // the routed steps of a drafter's block meanwhile
+    bool pausing = false;
+    void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+        held.push_back(rows > kUbatch);
+        if (rows > kUbatch) by = std::this_thread::get_id(), std::this_thread::sleep_for(held_ms);
+        chains_in += pausing && !m.slots;
+        for (size_t i = 0; m.pause && m.held != backend::HeldStep::none && i < waves; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!m.pause->due()) continue;
+            pausing = true, ++let_in;
+            const float* rows_in = (const float*)h.buffer->host_ptr() + h.offset;
+            const std::vector<float> before(rows_in, rows_in + rows * nin);
+            m.pause->run();
+            changed += std::memcmp(before.data(), rows_in, before.size() * sizeof(float)) != 0;
+            pausing = false;
+        }
+        SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+    }
+    void embed_ids(backend::Slice dst, backend::WeightView weight, size_t nin, size_t nrows, backend::CSlice ids, size_t count) override {
+        fed_runs += count > 1;
+        SteppedCache::embed_ids(dst, weight, nin, nrows, ids, count);
+    }
+};
+
+// The MTP block's chains with the tokens the reply goes on with in place of their drafts, for one reply alone, so that it goes on drafting beside another that never does.
+struct Told final : infer::spec::Proposer {
+    infer::spec::Embedded chains;
+    HeldCard& card;
+    std::vector<uint32_t> prompt, reply;
+    std::vector<std::pair<size_t, std::thread::id>> at;   // the card's routed steps before each chain, and the thread that ran it
+    Told(infer::Model& m, HeldCard& c, std::vector<uint32_t> p, std::vector<uint32_t> r) : chains(m), card(c), prompt(std::move(p)), reply(std::move(r)) {}
+    bool may_draft(const std::vector<uint32_t>& p, const std::vector<uint32_t>&) const override { return p == prompt; }
+    bool on_head() const override { return true; }
+    size_t fit(size_t k, size_t left) const override { return chains.fit(k, left); }
+    void draft(infer::Sequence*, const std::vector<uint32_t>&, size_t, std::vector<uint32_t>& out, const infer::spec::ImageRows&) override { out.clear(); }
+    std::unique_ptr<infer::Model::Chain> begin_all(Ask* asks, size_t n) override { return chains.begin_all(asks, n); }
+    void draft_all(Ask* asks, size_t n) override {
+        at.push_back({card.held.size(), std::this_thread::get_id()});
+        chains.draft_all(asks, n);
+        for (size_t i = 0; i < n; ++i)
+            for (size_t k = 0, g = asks[i].history.size() - prompt.size(); k < asks[i].out.size() && g + k < reply.size(); ++k) asks[i].out[k] = reply[g + k];
+    }
+};
+
+// The tiny routed model with its MTP block, its tokens one letter each.
+gguf::GGUFModel lettered() {
+    gguf::GGUFModel m = with_tokens(tiny35::routed(tiny35::tiny_mtp()), int(tiny35::VOCAB));
+    for (auto& kv : m.kv)
+        if (kv.first == "tokenizer.ggml.tokens")
+            for (size_t i = 0; i < kv.second.arr.size(); ++i) kv.second.arr[i].s = std::string(1, char('A' + i));
+    return m;
+}
+
+struct Fixture {
+    gguf::GGUFModel file = lettered();
+    infer::ModelWeights w = infer::gguf_weights(file);
+    bpe::Tokenizer tok{file};
+    std::shared_ptr<HeldCard> card;   // of the last stage
+
+    infer::PlacedModel placed(bool drafter, size_t stages = 1) {
+        size_t expert_bytes = 0;
+        for (const auto& t : w.tensors)
+            if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes;
+        infer::PlacementRequest request;
+        std::vector<backend::BackendPtr> cards;
+        for (size_t i = 0; i < stages; ++i) {
+            card = std::make_shared<HeldCard>();
+            card->room = size_t(1) << 28;
+            cards.push_back(card);
+            request.names.push_back("card" + std::to_string(i));
+            if (stages > 1) request.shares.push_back(1);
+        }
+        request.ubatch = int(kUbatch);
+        request.cpu_moe = -1;
+        request.expert_cache = 4 * expert_bytes / 2;
+        request.slots = 2;
+        request.decode_rows = kSeqs;
+        request.drafter = drafter;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        options.kv_tokens = 2048;
+        options.state_slots = kSeqs;
+        options.argmax_rows = 2 * kSeqs;
+        if (drafter) request.draft_rows = server::Scheduler::draft_rows(kSeqs, kDrafts), options.mark_rows = kDrafts + 1, options.mark_slots = server::draft_marks(kSeqs, infer::spec::kVerifyRows);
+        infer::PlacedModel out = infer::place_model(w, cards, request, options);
+        out.model->fill_homes(out.model->home_stacks());
+        require(out.model->holds_rows() && out.model->lets_in() == (stages == 1) && out.model->prefill_batch() >= 8 * kUbatch, "the server's card holds no prompt");
+        return out;
+    }
+};
+
+// A scheduler's thread, ended with the scope whether or not a check threw.
+struct Runs {
+    server::Scheduler& sched;
+    std::thread thread{[this] { sched.run(); }};
+    ~Runs() { sched.stop(), thread.join(); }
+};
+
+// A reply that drafts with the MTP block beside prompts held over several layers, one after another, and a reply that never drafts: chains run between two layers of a held pass, and every reply has the ids it has alone without drafts.
+// A lone reply's chain is read on the device by the verify behind it, though its stage has a thread.
+void chains_beside_held(Fixture& f) {
+    const uint32_t V = uint32_t(tiny35::VOCAB);
+    const std::vector<Req> asks{{prompt_of(5, 6, V), 160}, {prompt_of(9, 5, V), 160}, {prompt_of(3, 7 * kUbatch, V), 3}, {prompt_of(4, 7 * kUbatch, V), 3}, {prompt_of(6, 7 * kUbatch, V), 3}, {prompt_of(8, 7 * kUbatch, V), 3}};
+    std::vector<Reply> want;
+    for (const Req& r : asks) {
+        infer::PlacedModel placed = f.placed(false);
+        server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+        Runs runs{sched};
+        want.push_back(collect(*sched.submit(r.prompt, plain_params_of(r))));
+    }
+    {
+        infer::PlacedModel placed = f.placed(true);
+        infer::spec::Embedded proposer(*placed.model);
+        {
+            server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, &proposer, kDrafts, false);
+            Runs runs{sched};
+            same_ids(want[0], collect(*sched.submit(asks[0].prompt, plain_params_of(asks[0]))), "a drafting reply alone");
+        }
+        std::cout << "server-held: a drafting reply alone: " << f.card->fed_runs << " verifies read from the device\n";
+        require(f.card->fed_runs, "a drafting reply alone: no verify read its chain's ids on the device");
+        ++checks;
+    }
+    const std::string what = "a drafting reply beside held prompts";
+    infer::PlacedModel placed = f.placed(true);
+    f.card->held_ms = std::chrono::milliseconds(40);
+    Told proposer(*placed.model, *f.card, asks[0].prompt, ids_of(want[0]));
+    {
+        server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, &proposer, kDrafts, false);
+        Runs runs{sched};
+        std::vector<std::shared_ptr<server::Request>> sent;
+        std::vector<Reply> got(2);
+        for (size_t i = 0; i < 2; ++i) sent.push_back(sched.submit(asks[i].prompt, plain_params_of(asks[i])));
+        server::Request::Token t;
+        for (size_t i = 0; i < 2; ++i)
+            while (got[i].size() < 6 && sent[i]->next(t, Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) got[i].push_back(t);
+        for (size_t i = 2; i < asks.size(); ++i) same_ids(want[i], collect(*sched.submit(asks[i].prompt, plain_params_of(asks[i]))), what + ", prompt " + std::to_string(i - 2));
+        for (size_t i = 0; i < 2; ++i) {
+            for (const auto& more : collect(*sent[i])) got[i].push_back(more);
+            same_ids(want[i], got[i], what + ", reply " + std::to_string(i));
+        }
+    }
+    const auto& held = f.card->held;
+    // Each prompt is one held pass of as many held steps, one a layer, so a chain with part of a pass's before it ran between two of its layers.
+    const size_t steps = size_t(std::count(held.begin(), held.end(), char(1))), layers = steps / (asks.size() - 2);
+    const size_t between = size_t(std::count_if(proposer.at.begin(), proposer.at.end(), [&](const auto& c) { return layers && std::count(held.begin(), held.begin() + std::ptrdiff_t(c.first), char(1)) % std::ptrdiff_t(layers); }));
+    std::cout << "server-held: " << what << ": " << proposer.at.size() << " chains, " << between << " between the layers of held passes, " << steps << " held steps\n";
+    require(layers > 1 && steps % (asks.size() - 2) == 0 && between, what + ": no chain ran between two layers of a held pass");
+    require(std::all_of(proposer.at.begin(), proposer.at.end(), [&](const auto& c) { return c.second == f.card->by; }), what + ": a chain ran on another thread than the one that records on its card");
+    ++checks;
+}
+
+// A drafter's chain queued to the last of two stages may run between two waves of a held step (docs/TESTS.md, server-held).
+// It works in the model's own context and the held pass in the scheduler's, so the paused step's rows keep their bytes, every prompt has the bits it has alone and every reply its ids.
+void chains_in_step(Fixture& f) {
+    const uint32_t V = uint32_t(tiny35::VOCAB);
+    std::vector<Req> asks{{prompt_of(5, 6, V), 700}, {prompt_of(9, 5, V), 700}};
+    for (uint32_t i = 0; i < 4; ++i) asks.push_back({prompt_of(3 + i, 7 * kUbatch, V), 6});
+    std::vector<Reply> want;
+    for (size_t i = 0; i < asks.size(); ++i) {
+        infer::PlacedModel placed = f.placed(false);
+        server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+        Runs runs{sched};
+        want.push_back(collect(*sched.submit(asks[i].prompt, i < 2 ? plain_params_of(asks[i]) : params_of(asks[i]))));
+    }
+    const std::string what = "chains beside held steps of 12 waves over two stages";
+    infer::PlacedModel placed = f.placed(true, 2);
+    f.card->waves = 12;
+    Told proposer(*placed.model, *f.card, asks[0].prompt, ids_of(want[0]));
+    size_t prompts = 0;
+    {
+        server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 0, false, 0, &proposer, kDrafts, false);
+        Runs runs{sched};
+        std::vector<std::shared_ptr<server::Request>> sent;
+        std::vector<Reply> got(2);
+        for (size_t i = 0; i < 2; ++i) sent.push_back(sched.submit(asks[i].prompt, plain_params_of(asks[i])));
+        server::Request::Token t;
+        for (size_t i = 0; i < 2; ++i)
+            while (got[i].size() < 6 && sent[i]->next(t, Clock::now() + std::chrono::seconds(60)) == server::Request::Next::id) got[i].push_back(t);
+        // A prompt after another until a chain got in.
+        for (; prompts < 40 && !f.card->chains_in; ++prompts) {
+            const size_t i = 2 + prompts % 4;
+            same(want[i], collect(*sched.submit(asks[i].prompt, params_of(asks[i]))), what + ", prompt " + std::to_string(prompts));
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            for (const auto& more : collect(*sent[i])) got[i].push_back(more);
+            same_ids(want[i], got[i], what + ", reply " + std::to_string(i));
+        }
+    }
+    std::cout << "server-held: " << what << ": " << prompts << " prompts, " << f.card->let_in << " pauses let something in, " << f.card->chains_in << " steps of chains in them, " << f.card->changed << " changed the paused step's rows\n" << std::flush;
+    require(f.card->chains_in > 0, what + ": no chain ran between two waves");
+    require(!f.card->changed, what + ": a pause changed the rows of the step it stands in");
+    ++checks;
+}
+
+// A connection whose client reads nothing until it closes, which a short answer does not need.
+struct Client {
+    http::Socket s;
+    explicit Client(uint16_t port) {
+        http::platform_init();
+        s = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        require(::connect(s, (const sockaddr*)&addr, sizeof(addr)) == 0, "a client could not connect");
+    }
+    ~Client() { http::close_socket(s); }
+};
+
+// An image encoder whose requests stop where their images are about to be decoded, until let go, and are refused there.
+struct Stopped final : infer::VisionArchitecture {
+    mutable std::mutex m;
+    mutable std::condition_variable cv;
+    mutable bool reached = false;
+    bool go = false;
+    uint64_t min_tokens(const image::Params&) const override {
+        std::unique_lock<std::mutex> lk(m);
+        reached = true;
+        cv.notify_all();
+        cv.wait(lk, [&] { return go; });
+        throw std::runtime_error("no image is decoded here");
+    }
+    image::Params preprocess(std::optional<uint64_t>) const override { return {}; }
+    uint64_t max_tokens(const image::Params&) const override { return 0; }
+    size_t tokens(uint32_t, uint32_t) const override { return 0; }
+    infer::EncodeBound bound(const image::Params&) const override { return {}; }
+    infer::VisionPositions positions() const override { return infer::VisionPositions::grid; }
+    infer::ImageTokenTexts token_texts() const override { return {}; }
+    infer::EncoderPlan plan(const infer::TensorIndex&) const override { return {}; }
+    void fill_tables(std::vector<std::vector<float>>&) const override {}
+    infer::EncodeInputs inputs(uint32_t, uint32_t) const override { return {}; }
+    size_t pieces(size_t) const override { return 1; }
+    void encode(const infer::EncodeStep&, size_t) const override {}
+};
+
+// The prompts an idle server's first pass reads where it starts with one submitted and another still on its way, which its route has read (Scheduler::Coming).
+// 0 where the attempt does not show that order: the other was submitted before the server began, or its route may have read it only after the first was submitted.
+size_t read_with_coming(Fixture& f, const chat::ChatFormat& format, const http::Request& other) {
+    infer::PlacedModel placed = f.placed(false);
+    server::Config cfg;
+    cfg.max_seqs = kSeqs;
+    server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+    std::shared_ptr<server::Request> one;
+    size_t first = 0;
+    Clock::time_point read = Clock::time_point::max();   // when the route had read the other, at the latest
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        const Clock::time_point now = Clock::now();
+        if (!first) first = t.requests.size();
+        for (const server::Request* r : t.requests)
+            if (r != one.get()) {
+                const auto times = r->timings();
+                read = std::min(read, now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(times.prepared_ms + times.queued_ms)));
+            }
+    };
+    server::Api api(*placed.model, f.tok, format, sched, cfg);
+    http::Listener listener("127.0.0.1", 0);
+    std::atomic<bool> begun{false};
+    std::thread sent([&] {
+        Client client(listener.port());
+        http::Connection c = listener.accept();
+        begun = true;
+        api.handle(c, other, [] {});
+    });
+    while (!begun) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // The first has been on its way for a minute, so the server may wait as long for the other.
+    const Req r{prompt_of(5, kUbatch, uint32_t(tiny35::VOCAB)), 2};
+    const Clock::time_point submitted = Clock::now();
+    one = sched.submit(r.prompt, plain_params_of(r), std::numeric_limits<size_t>::max(), 0, submitted - std::chrono::seconds(60));
+    const bool on_its_way = sched.stats().queued == 1;
+    {
+        Runs runs{sched};
+        drain(*one);
+        sent.join();
+    }
+    return on_its_way && (first > 1 || read <= submitted) ? first : 0;
+}
+
+// Two requests sent together are read in one pass, the first submitted waiting for the one its connection has read already.
+// One whose image is being decoded holds nobody up, however long it has been underway, and one sent alone waits for nobody, itself included.
+void sent_together(Fixture& f) {
+    backend::BackendPtr cpu = backend::make_cpu_backend();
+    const auto stopped = std::make_shared<Stopped>();
+    infer::Vision vision;
+    vision.encoder = std::make_unique<infer::VisionEncoder>(stopped, std::vector<infer::TensorView>{}, *cpu, backend::Dtype::f32);
+    const chat::ChatFormat format = chat::chat_format("{% for m in messages %}{{ m['role'] }}{% endfor %}", "", "");
+    const auto post = [](const std::string& path, const std::string& body) {
+        http::Request r;
+        r.method = "POST", r.path = path, r.body = body;
+        return r;
+    };
+    // The padding is read before the prompt is, so a request is on its way for as long as it takes.
+    const auto padded = [&](size_t n) {
+        std::string pad = "0";
+        for (size_t i = 1; i < n; ++i) pad += ",0";
+        return post("/v1/generate", "{\"prompt\":\"" + std::string(kUbatch, 'C') + "\",\"max_tokens\":2,\"temperature\":0,\"pad\":[" + pad + "]}");
+    };
+    const http::Request other = padded(1500000);
+    size_t read = 0, attempts = 0;
+    for (const Clock::time_point end = Clock::now() + std::chrono::seconds(60); !read && Clock::now() < end; ++attempts) read = read_with_coming(f, format, other);
+    std::cout << "server-held: two prompts sent together: " << attempts << " attempts\n";
+    require(read, "two prompts sent together: none was on its way as the server began, in " + std::to_string(attempts) + " attempts");
+    require(read == 2, "two prompts sent together: the first pass read " + std::to_string(read) + " prompts");
+    ++checks;
+    enum Case { image, alone };
+    for (const Case sends : {image, alone}) {
+        const std::string what = sends == image ? "a prompt beside one whose image is being decoded" : "a prompt sent alone";
+        infer::PlacedModel placed = f.placed(false);
+        size_t first = 0;
+        server::Request::Timings times;   // of the first request read
+        server::Config cfg;
+        cfg.max_seqs = kSeqs;
+        if (sends == image) cfg.vision = &vision;
+        {
+            server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+            sched.on_retire = [&](const server::Scheduler::Retired& t) {
+                if (!first) first = t.requests.size(), times = t.requests[0]->timings();
+            };
+            server::Api api(*placed.model, f.tok, format, sched, cfg);
+            Runs runs{sched};
+            http::Listener listener("127.0.0.1", 0);
+            const auto serve = [&](const http::Request& r) {
+                Client client(listener.port());
+                http::Connection c = listener.accept();
+                api.handle(c, r, [] {});
+            };
+            const http::Request pictured = post("/v1/chat", "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}]}");
+            const http::Request lone = padded(sends == image ? 1 : 1000000);
+            if (sends == image) {
+                std::thread sent([&] { serve(pictured); });
+                std::unique_lock<std::mutex> lk(stopped->m);
+                const bool reached = stopped->cv.wait_for(lk, std::chrono::seconds(60), [&] { return stopped->reached; });
+                lk.unlock();
+                std::this_thread::sleep_for(std::chrono::seconds(reached ? 3 : 0));
+                const Clock::time_point at = Clock::now();
+                serve(lone);
+                const double waited = std::chrono::duration<double>(Clock::now() - at).count();
+                lk.lock();
+                stopped->go = true;
+                lk.unlock();
+                stopped->cv.notify_all();
+                sent.join();
+                require(reached, what + ": the image's request never came to its decode");
+                require(waited < 2, what + ": it waited " + std::to_string(waited) + " s");
+            } else {
+                serve(lone);
+            }
+        }
+        std::cout << "server-held: " << what << ": " << times.prepared_ms << " ms preparing, " << times.queued_ms << " ms queued\n";
+        require(first == 1, what + ": the first pass read " + std::to_string(first) + " prompts");
+        require(sends != alone || times.queued_ms < times.prepared_ms / 2, what + ": it waited " + std::to_string(times.queued_ms) + " ms after " + std::to_string(times.prepared_ms) + " ms of preparing");
+        ++checks;
+    }
+}
+
+// An idle server's first request that has an image waits for no other, however long its own images took to prepare (Scheduler::gather).
+void image_first(Fixture& f) {
+    infer::PlacedModel placed = f.placed(false);
+    server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+    Req r{prompt_of(5, 2 * kUbatch, uint32_t(tiny35::VOCAB)), 2};
+    infer::MediaRun run;
+    run.first = 4, run.rows = 4, run.grid_h = 2, run.grid_w = 2, run.digest[0] = 1;
+    run.encoded = std::make_shared<const std::vector<float>>(run.rows * tiny35::E, 0.1f);
+    r.images = {run};
+    const Clock::time_point begin = Clock::now(), received = begin - std::chrono::seconds(20);
+    const server::Scheduler::Coming coming(sched, received);
+    Runs runs{sched};
+    collect(*sched.submit(r.prompt, plain_params_of(r), std::numeric_limits<size_t>::max(), 0, received, {}, images_of(r)));
+    const double took = std::chrono::duration<double>(Clock::now() - begin).count();
+    require(took < 10, "a first request with an image waited for another: its reply took " + std::to_string(took) + " s");
+    ++checks;
+}
+
+// An idle server's lone request waits for nobody, however long it took to prepare (Scheduler::gather).
+void lone_request(Fixture& f) {
+    const Req r{prompt_of(5, 2 * kUbatch, uint32_t(tiny35::VOCAB)), 2};
+    infer::PlacedModel placed = f.placed(false);
+    server::Scheduler sched(*placed.model, f.tok, kSeqs, 64, 2, false, 0, nullptr, 0, false);
+    const Clock::time_point begin = Clock::now();
+    Runs runs{sched};
+    collect(*sched.submit(r.prompt, plain_params_of(r), std::numeric_limits<size_t>::max(), 0, begin - std::chrono::seconds(20)));
+    const double took = std::chrono::duration<double>(Clock::now() - begin).count();
+    require(took < 10, "a lone first request waited: its reply took " + std::to_string(took) + " s");
+    ++checks;
+}
+
+}  // namespace
+
+int main() {
+    try {
+        Fixture f;
+        chains_beside_held(f);
+        chains_in_step(f);
+        sent_together(f);
+        image_first(f);
+        lone_request(f);
+        std::cout << "server-held: " << checks << " checks pass\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << "\n";
+        return 1;
+    }
+}

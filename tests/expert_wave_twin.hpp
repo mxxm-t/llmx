@@ -182,6 +182,7 @@ inline size_t run(backend::Backend& g, size_t rows, size_t view, bool pool, back
     g.write(*table, 0, heard.data(), turn_words * 4);
     c.picks = {table.get(), 0};
     for (const backend::RowRun& r : runs) adds.resize(r.end * k, {r.reply ? backend::ExpertTier::kPick : backend::ExpertTier::prompt_pick(r.prompt), r.turn});
+    if (leaves) std::fill(adds.end() - std::ptrdiff_t(backend::ExpertTier::kLastRows * k), adds.end(), Add{backend::ExpertTier::kPick, runs.back().turn});  // the ending prompt's last rows
     const backend::ExpertRing::Plan plan = backend::ExpertRing::plan(n, ne, view, backend::ExpertRing::kHalf, false, leaves);
     require(leaves == (plan.rounds > 1), "an expert cache wave twin's prompt takes one round, or its row several");
     std::mt19937 rng(20261221);

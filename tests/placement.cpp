@@ -5287,7 +5287,8 @@ void slots_without_a_size() {
         bool memory_is_host() const override { return shared; }
         size_t memory_kept(size_t) const override { return 0; }
     };
-    bool whole_only = false;
+    bool whole_only = false, second = false;
+    size_t passes = 0;
     std::shared_ptr<const infer::RouteHeadFile> head;
     const auto planned = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache, std::shared_ptr<CacheDevice>* first = nullptr) {
         std::vector<backend::BackendPtr> on;
@@ -5304,6 +5305,7 @@ void slots_without_a_size() {
         request.cpu_moe = cpu_moe;
         request.expert_cache = cache;
         request.head = head;
+        request.slots = passes, request.cached_slots = second, request.decode_rows = passes ? 256 : 0, request.kv_auto = passes > 0;
         return infer::plan_placement(weights, on, request, {}, {}, true, size_t(1) << 40);
     };
     const auto place = [&](size_t devices, size_t room, bool caches, bool shared, int cpu_moe, size_t cache) { return planned(devices, room, caches, shared, cpu_moe, cache).placement; };
@@ -5315,6 +5317,19 @@ void slots_without_a_size() {
     };
     const auto held = [](const infer::Placement& p) { return std::accumulate(p.expert_slots.begin(), p.expert_slots.end(), size_t(0)); };
     const size_t roomy = size_t(1) << 28;
+    // A server's second pass on one device is planned where the experts take slots there, and not where they stay on the host: its replies' own arena comes out of the automatic KV budget.
+    const auto budget = [&](size_t n, bool by_cache, bool caches) {
+        passes = n, second = by_cache;
+        const infer::PlannedModel p = planned(1, size_t(1) << 22, caches, false, -1, 0);
+        passes = 0, second = false;
+        return p.options.kv_tokens;
+    };
+    for (const bool caches : {false, true}) {
+        const size_t one = budget(1, false, caches), two = budget(2, false, caches), by = budget(2, true, caches);
+        const std::string kv = " (KV tokens beside one pass " + std::to_string(one) + ", two " + std::to_string(two) + ", by the slots " + std::to_string(by) + ")";
+        require(two < one, ("a second pass takes no memory of this device, so the check sees nothing" + kv).c_str());
+        require(by == (caches ? two : one), ((caches ? "a device with an expert cache was not planned its second pass" : "a device without an expert cache was planned a second pass by default") + kv).c_str());
+    }
     const auto taken_or_said = [&](size_t devices, int cpu_moe) {
         const infer::Placement p = place(devices, roomy, true, false, cpu_moe, 0);
         const size_t cached = cpu_moe < 0 ? L : 4;

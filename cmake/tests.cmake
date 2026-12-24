@@ -124,6 +124,7 @@ llmx_test(image-cache tests/image_cache.cpp LINK llmx-backends PROPERTIES TIMEOU
 llmx_test(cache-scenario tests/cache_scenario.cpp LINK llmx-backends ARGS legs PROPERTIES TIMEOUT 1800)
 add_test(NAME cache-scenario-production COMMAND llmx-cache-scenario-test production)
 set_tests_properties(cache-scenario-production PROPERTIES TIMEOUT 1800)
+llmx_test(server-held tests/server_held.cpp LINK llmx-backends PROPERTIES TIMEOUT 120)
 llmx_test(server-spec tests/server_spec.cpp LINK llmx-backends PROPERTIES TIMEOUT 900)
 llmx_test(server-passes tests/server_passes.cpp PROPERTIES TIMEOUT 300)
 llmx_test(job-threads tests/job_threads.cpp PROPERTIES TIMEOUT 60)

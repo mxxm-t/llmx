@@ -1704,6 +1704,19 @@ void service_by_hand() {
             "the reply objective's gap was read wrongly");
     // The reply share: a 265 ms chunk beside 12.6 ms replies gives them 20 passes alone.
     require(server::kReplyShare == 0.5 && server::share_gap(160) == 320, "the gap of the replies' half was read wrongly");
+    // Beside a held pass the replies get half of their own rate: more of the device the slower their pass is there, never all of it, and half of it while a price is missing or no higher.
+    require(std::fabs(server::rate_share(20, 26) - 0.65) < 1e-12 && server::rate_share(20, 20) == 0.5 && server::rate_share(20, 15) == 0.5 && server::rate_share(0, 26) == 0.5 && server::rate_share(20, 0) == 0.5,
+            "the replies' share of the device beside a held pass does not give half of their rate");
+    require(server::rate_share(20, 40) == 1 - server::kPromptShare && server::rate_share(1, 1e9) == 1 - server::kPromptShare, "slow replies' passes left a held prompt less than its share");
+    {
+        server::PriceTable p;
+        server::PassWork alone, beside;
+        alone.decode(2, 100), beside.decode(2, 100), beside.beside = true;
+        for (const double ms : {30.0, 10.0, 12.0}) p.observe(alone, ms);
+        require(p.cell_ms(0, 2) == 10 && p.cell_ms(server::kBesideBands, 2) == 0 && p.predict(beside) == 10, "a pass beside a held one, not yet measured, did not take its price alone, or has a cell");
+        for (const double ms : {60.0, 25.0, 27.0}) p.observe(beside, ms);
+        require(p.cell_ms(0, 2) == 10 && p.predict(alone) == 10 && p.predict(beside) == 25 && p.cell_ms(server::kBesideBands, 3) == 0, "passes beside a held one moved the price of those alone");
+    }
     // The passes of `pass_ms` the replies run alone after a chunk of `chunk_ms` that rode one of them, `plain_ms` being their pass without drafts.
     const auto alone_after = [](double chunk_ms, double pass_ms, double plain_ms) {
         server::ReplyDebt d;
@@ -1939,6 +1952,119 @@ void service_by_hand() {
     require(steps.mean() == 4, "a window of four-token steps was not read as four");
     for (size_t i = 0; i < server::StepTokens::kSteps; ++i) steps.add(i < 4 ? 1 : 3);
     require(steps.mean() == 2, "the window did not follow its last steps");
+    // The line of prompts' passes needs one size twice another, and takes the least fixed cost a size leaves, so a first pass read cold does not raise it.
+    server::PriceTable held;
+    held.observe_prompts(512, 1812);
+    held.observe_prompts(528, 1828);
+    require(!held.prompts_line(), "two sizes 16 rows apart gave a line");
+    held.observe_prompts(1536, 2836);
+    const auto fitted = held.prompts_line();
+    require(fitted && std::fabs(fitted->fixed_ms - 1300) < 1e-6 && std::fabs(fitted->row_ms - 1) < 1e-9, "three passes on one line gave another");
+    held.observe_prompts(1024, 5000);
+    require(held.prompts_line() && held.prompts_line()->fixed_ms < 1300, "a pass read cold raised the fixed cost");
+    // What a stop gains over waiting is the difference of the sums of first tokens and, where the replies outlast the second pass, of the device time each reply loses to the prompts' passes.
+    // Here F is 1000 ms and 1 ms a row on one stage, and half of both on a second.
+    const std::vector<infer::StageLine> one{{1000, 1, 0}}, two{{1000, 1, 0}, {500, 0.5, 0}};
+    // A pass of m prompts and `ahead` rows, at its first stage for `lost` ms, with k prompts of `behind` rows in all behind it; beside replies it had 1 / now of the device.
+    const auto asked = [](size_t m, size_t ahead, size_t k, size_t behind, double lost, double now, double then, size_t running, size_t replying, const std::vector<infer::StageLine>& stages) {
+        server::EnterAsk a;
+        a.ahead = m, a.ahead_rows = a.rows = ahead, a.lost_ms = lost, a.now = now, a.then = then, a.running = running, a.replying = replying, a.ends = true;
+        for (size_t i = 0; i < k; ++i) a.behind.push_back(behind / k + (k - i <= behind % k));
+        a.left.assign(stages.size(), 1);
+        if (!stages.empty()) a.left[0] = 1 - lost / now / (stages[0].fixed_ms + stages[0].row_ms * double(ahead));
+        a.left_rows = double(ahead) * (stages.empty() ? 1 : a.left[0]);
+        return a;
+    };
+    const auto gain = [](const server::EnterAsk& a, const std::vector<infer::StageLine>& stages, bool outlast) { return server::enter_cost(a, stages, false, 0, outlast) - server::enter_cost(a, stages, true, 0, outlast); };
+    const auto sums = [](const server::EnterAsk& a, double second, bool outlast) {
+        const auto pass = [&](double rows) { return 1000 + rows; };
+        const double r1 = double(a.ahead_rows), r2 = 700, k = double(a.behind.size()), whole = 1 + second;
+        const double first = a.now * whole * pass(r1) - a.lost_ms, start = a.now * pass(r1) - a.lost_ms;
+        const double tokens = double(a.ahead) * first + k * (start + (outlast ? a.then : a.now) * whole * pass(r2)) - (double(a.ahead) + k) * a.now * whole * pass(r1 + r2);
+        if (!outlast) return tokens;
+        return tokens + double(a.running) * (whole * pass(r1) - a.lost_ms / a.now + whole * pass(r2) - whole * pass(r1 + r2)) + double(a.replying) * whole * pass(r2);
+    };
+    for (const double lost : {0.0, 50.0, 900.0, 1500.0})
+        for (const size_t m : {1, 2, 5})
+            for (const double then : {1.0, 1.25, 2.0, 4.0})
+                for (const size_t running : {0, 1, 3})
+                    for (const bool outlast : {true, false}) {
+                        const auto a = [&](const std::vector<infer::StageLine>& stages) { return asked(m, m * 100, 3, 700, lost, running ? then : 1.0, then, running, then > 1 ? m : 0, stages); };
+                        require(std::fabs(gain(a(one), one, outlast) - sums(a(one), 0, outlast)) < 1e-6 && std::fabs(gain(a(two), two, outlast) - sums(a(two), 0.5, outlast)) < 1e-6, "a stop's gain is not the difference of the sums");
+                    }
+    // F 850 ms and 0.63 ms a row (docs/SERVER.md, The service rule): a pass ends where its gain with replies that outlast the second pass and its gain with replies that end at once are positive in sum.
+    const std::vector<infer::StageLine> card{{850, 0.63, 0}};
+    struct Stop {
+        const char* name;
+        server::EnterAsk ask;
+        double outlast, at_once;
+        bool stops;
+    };
+    for (const Stop& c : {Stop{"one prompt behind seven that will reply, early", asked(7, 5250, 1, 750, 300, 1, 2, 0, 7, card), 5722.5, -4857.5, true},
+                          Stop{"one prompt behind seven that will reply, late", asked(7, 5250, 1, 750, 400, 1, 2, 0, 7, card), 4922.5, -5657.5, false},
+                          Stop{"a fourth prompt behind the third, beside two replies", asked(1, 630, 1, 630, 600, 2, 2, 2, 1, card), 2053.1, -293.8, true},
+                          Stop{"the same once its prompt has lost a pass's fixed cost", asked(1, 630, 1, 630, 850, 2, 2, 2, 1, card), 1303.1, -793.8, false},
+                          Stop{"prompts that no reply follows", asked(2, 1000, 1, 500, 200, 1, 1, 0, 0, card), -380, -380, false},
+                          Stop{"three prompts behind one", asked(1, 630, 3, 1890, 100, 1, 2, 0, 1, card), 9122.1, 959.3, true}}) {
+        const double outlast = gain(c.ask, card, true), at_once = gain(c.ask, card, false);
+        require(std::fabs(outlast - c.outlast) < 0.1 && std::fabs(at_once - c.at_once) < 0.1, std::string(c.name) + ": a stop gains " + std::to_string(outlast) + " and " + std::to_string(at_once) + " ms");
+        const server::Enter e = server::enter(c.ask, card);
+        require(e.stop == c.stops && !e.joins, std::string(c.name) + (c.stops ? ": the pass goes on" : ": the pass is stopped"));
+    }
+    require(!server::enter(asked(1, 630, 3, 1890, 0, 1, 2, 0, 1, {}), {}).stop && !server::enter(asked(0, 630, 3, 1890, 0, 1, 1, 0, 0, card), card).stop, "a pass without a price, or in which no prompt ends, is stopped");
+    {
+        server::EnterAsk full = asked(1, 630, 3, 1890, 100, 1, 2, 0, 1, card);
+        full.ends = false;
+        require(!server::enter(full, card).stop, "a pass is stopped for more rows than the next one holds");
+    }
+    // A prompt after every layer of 40 ms, each stop's loss carried on, costs the first at most a pass's fixed cost and that layer, however many replies run.
+    for (const size_t running : {0, 1, 8}) {
+        double lost = 0;
+        for (size_t i = 0; i < 1000 && server::enter(asked(1, 630, 3, 1890, lost, running ? 2.0 : 1.0, 4, running, 1, card), card).stop; ++i) lost += 40;
+        require(lost >= 850 && lost < 850 + 40, "prompts without end held one back for " + std::to_string(lost) + " ms beside " + std::to_string(running) + " replies");
+    }
+    // One choice for the prompts behind a held pass: it stops, they join it or they wait, whichever costs all of them and the pass's prompts least.
+    // F is 800 ms and 0.7 ms a row, a joined pass takes 512 rows of 8 of 256 experts at half of the device, and every prompt of the pass will reply.
+    {
+        const std::vector<infer::StageLine> priced{{800, 0.7, 0}}, none;
+        const auto ask = [&](size_t m, size_t ahead, std::vector<size_t> behind, double lost, const std::vector<infer::StageLine>& stages) {
+            const size_t k = behind.size();
+            server::EnterAsk a = asked(m, ahead, k, k, lost, 1, 2, 0, m, stages);
+            a.behind = std::move(behind), a.room = 512, a.ends = ahead + 630 <= 8192;
+            a.picked = [](size_t n) { return 1 - std::pow(1 - 8.0 / 256, double(n)); };
+            return a;
+        };
+        const auto is = [&](const server::EnterAsk& a, const std::vector<infer::StageLine>& stages, bool stop, size_t joins, const std::string& what) {
+            const server::Enter e = server::enter(a, stages);
+            require(e.stop == stop && e.joins == joins, what + ": the pass " + (e.stop ? "stops" : "goes on") + " and " + std::to_string(e.joins) + " join it, at " + std::to_string(e.wait_cost) + " to wait, " + std::to_string(e.join_cost) + " to join and " + std::to_string(e.stop_cost) + " to stop");
+        };
+        is(ask(7, 4410, {630}, 50, priced), priced, true, 0, "one behind seven, early");
+        is(ask(7, 4410, {630}, 900, priced), priced, false, 0, "one behind seven that have lost a pass's fixed cost");
+        is(ask(1, 16000, {100}, 1000, priced), priced, false, 1, "a short prompt behind a long one");
+        is(ask(7, 4410, {630}, 50, none), none, false, 0, "one behind seven, no pass priced");
+        is(ask(1, 16000, {100}, 1000, none), none, false, 1, "a short prompt behind a long one, no pass priced");
+        // A prompt whose slice the pass reads waits for a joined pass as one that ends in it does, so a short one behind joins while much of the slice is left and waits near its end.
+        for (const auto& [left, joins] : {std::pair<double, size_t>{0.5, 1}, {0.25, 0}}) {
+            server::EnterAsk a = ask(0, 8000, {100}, 1000, priced);
+            a.more = 1, a.then = 1, a.left[0] = left, a.left_rows = 8000 * left;
+            is(a, priced, false, joins, "a short prompt behind a slice of a long one with " + std::to_string(left) + " of it left");
+        }
+        // Prompts that join share their passes, and one too long to join waits while the short ones before it join.
+        is(ask(1, 16000, {100, 100, 2000}, 1000, priced), priced, false, 2, "two short prompts and a long one behind a long one");
+        // As the pass goes on, waiting never turns into joining it or stopping it.
+        for (const auto& stages : {priced, none})
+            for (const auto& [m, ahead, late] : {std::tuple<size_t, size_t, size_t>{7, 4410, 630}, {3, 288, 96}, {3, 1890, 16}, {1, 16000, 100}, {1, 630, 630}}) {
+                bool waits = false;
+                for (double lost = 0; lost < 800 + 0.7 * double(ahead); lost += 10) {
+                    server::EnterAsk a = ask(m, ahead, {late}, lost, priced);
+                    if (stages.empty()) a.left.clear();
+                    const server::Enter e = server::enter(a, stages);
+                    require(!(waits && (e.stop || e.joins)) && !(e.stop && lost >= 800), "behind " + std::to_string(m) + " prompts of " + std::to_string(ahead) + " rows the choice came back to " + (e.stop ? "stop" : "join") + " after " + std::to_string(lost) + " ms");
+                    waits = !e.stop && !e.joins;
+                }
+                require(waits, "a prompt joined or stopped a pass about to end");
+            }
+    }
     // A lone prompt on two stages reads about a quarter of what it lacks a slice, at least 128 rows and at most the ubatch, and a ubatch on one stage.
     // A slice's price for the quick rule: a line through the two largest measured below, its step twice the largest below while one is measured, none before.
     server::PriceTable q;
@@ -1951,6 +2077,20 @@ void service_by_hand() {
     require(std::fabs(q.slice_ms(chunk(3, 96, 0).chunks[0], learn, at_least) - (44 + 0.25 * 64)) < 1e-9 && q.slice_ms(chunk(3, 20, 0).chunks[0], learn, at_least) == 44,
             "a slice was not priced by the line through the two largest measures below, or by the nearest above");
     // A prompt is quick while its remaining cost and the replies' pass fit within the step gap's cap, and never before it is priced.
+    // A prompt joins a held pass whose rows to go are more than twice those of the passes it would take, each counted full where it picks every expert; here nobody waits for the pass, so nothing else is weighed.
+    const auto all = [](size_t) { return 1.0; };
+    const auto some = [](size_t n) { return 1 - std::pow(1 - 8.0 / 256, double(n)); };
+    const auto joins = [](size_t rows, size_t room, double left, double share, const std::function<double(size_t)>& picked) {
+        server::EnterAsk a;
+        a.rows = size_t(left), a.left_rows = left, a.behind = {rows}, a.room = room, a.share = share, a.picked = picked;
+        return server::enter(a, {}).joins == 1;
+    };
+    require(!joins(1, 512, 1024, server::kReplyShare, all) && joins(1, 512, 1025, server::kReplyShare, all) && !joins(513, 512, 2048, server::kReplyShare, all) && joins(1024, 512, 2049, server::kReplyShare, all) && !joins(1025, 512, 1 << 20, server::kReplyShare, all) && !joins(1, 0, 4096, server::kReplyShare, all), "a prompt joined a held pass that ends sooner than its own, or waited for a longer one");
+    // At 8 of 256 experts a token 20 rows pick 47% of a layer's, so a question joins behind 1000 rows and no longer behind 480, while 648 rows wait for 594.
+    require(joins(20, 512, 1000, server::kReplyShare, some) && !joins(20, 512, 480, server::kReplyShare, some) && !joins(648, 512, 594, server::kReplyShare, some) && joins(20, 512, 41, server::kReplyShare, [](size_t) { return 0.0; }), "a short question was priced as a full pass, or as its rows alone");
+    require(!joins(20, 512, 1000, 0.2, some), "a question joined a held pass that gives it less of the device than it needs to end first");
+    // Replies of 25 ms a step beside work that waits take one every 125 ms at a fifth of the device, never over their share.
+    require(std::abs(server::gap_share(125, 25, 25) - 0.2) < 1e-12 && server::gap_share(40, 25, 25) == server::kReplyShare && server::gap_share(125, 0, 0) == server::kReplyShare && server::gap_share(20, 25, 25) == server::kReplyShare, "the share that keeps the objective's gap");
     require(server::quick_prompt(380, 120) && !server::quick_prompt(381, 120) && !server::quick_prompt(0, 40), "a quick prompt was read wrongly");
     // One without a price rides to learn it, unless a measured slice shorter than its rows already takes them past the cap.
     require(server::QuickPrice{0, 16}.rides(120) && server::QuickPrice{0, 32, 380}.rides(120) && !server::QuickPrice{0, 32, 381}.rides(120) && !server::QuickPrice{381, 85, 40}.rides(120), "a prompt rode the replies' pass past the cap, or was kept from learning its price");

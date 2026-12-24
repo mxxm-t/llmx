@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "stopped_passes.hpp"
 #include "inference/chat.hpp"
 #include "model/arch/registry.hpp"
 #include "model/runtime.hpp"
@@ -199,6 +200,24 @@ void beside_another() {
     model.reset(b);
 }
 
+// A pass with images stopped before each layer in turn takes its images back with its rows, and with them given again reads the same logits.
+void stopped_with_images() {
+    struct Card : backend::CpuBackend {
+        bool is_cpu() const override { return false; }
+    };
+    const gguf::GGUFModel m = model_file();
+    const auto [ids, runs] = prompt(kPrompt, 5);
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    infer::Model model(infer::gguf_weights(m), std::make_shared<Card>(), options);
+    size_t given = 0;
+    stopped_between_layers(model, ids, 0, "a prompt with images", [&, &runs = runs](infer::Sequence& s) {
+        for (size_t i = model.media_held(s); i < runs.size(); ++i, ++given) model.add_media(s, runs[i]);
+    });
+    // Once whole and once asked after the last layer, and twice for each layer it stopped before.
+    require(given == runs.size() * (2 + 2 * model.stage_layers(0)), "a stopped pass left its images with the history: " + std::to_string(given) + " given");
+}
+
 // An image the model or the history cannot take is refused by name, nothing left behind; a reset drops a sequence's images, so the same image may be given again.
 void refusals() {
     const gguf::GGUFModel m = model_file();
@@ -334,6 +353,7 @@ int main() {
     try {
         positions_and_slices();
         beside_another();
+        stopped_with_images();
         refusals();
         histories();
         parts();

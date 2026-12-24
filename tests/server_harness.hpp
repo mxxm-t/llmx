@@ -19,6 +19,7 @@
 
 #include "backends/devices.hpp"
 #include "inference/directory.hpp"
+#include "inference/spec.hpp"
 #include "model/runtime.hpp"
 #include "model/place.hpp"
 #include "model/arch/registry.hpp"
@@ -274,6 +275,15 @@ inline bool next_token(server::Request& r, server::Request::Token& t) {
         require(!end.passed(), "a channel gave nothing for 120 seconds and five minutes of the last flush");
     }
 }
+// params_of without log-probabilities and past any end token, whose greedy ids a device draws itself, as a fed pass needs (Scheduler::device_pick).
+inline server::SampleParams plain_params_of(const Req& r) {
+    server::SampleParams p = params_of(r);
+    p.logprobs = false;
+    p.top_logprobs = 0;
+    p.ignore_eos = true;
+    return p;
+}
+
 // Every token a request's channel gives until it ends; a request that ended with an error is refused, unless the case plants the error (`may_fail`) and reads the end itself.
 inline Reply collect(server::Request& r, bool may_fail = false) {
     Reply out;
@@ -281,6 +291,18 @@ inline Reply collect(server::Request& r, bool may_fail = false) {
     while (next_token(r, t)) out.push_back(t);
     require(may_fail || r.finish() != "error", "a request failed after " + std::to_string(out.size()) + " tokens: " + r.error());
     return out;
+}
+
+// Whether the record's thread, which runs beside the scheduler's, has measured the first `passes` passes on every stage.
+// A case whose choices go by prices waits for it, so none depends on how soon that thread runs on a busy machine.
+inline bool prices_measured(const server::Scheduler& sched, size_t passes) {
+    const std::vector<server::StageRecord> stages = sched.stats().service.stages;
+    return std::all_of(stages.begin(), stages.end(), [&](const server::StageRecord& s) { return s.passes >= passes; });
+}
+// Whether those prices give every stage the cost line of prompts' passes that server::enter chooses by.
+inline bool prompts_priced(const server::Scheduler& sched) {
+    const std::vector<server::StageRecord> stages = sched.stats().service.stages;
+    return std::all_of(stages.begin(), stages.end(), [](const server::StageRecord& s) { return s.prices.prompts_line().has_value(); });
 }
 
 // A reply's token ids.
@@ -324,12 +346,8 @@ inline void ledger(const server::Scheduler::Stats& s, const infer::Model& model,
 
 // Holds the scheduler thread in its `retired`th on_retire until the record's thread has measured every pass so far, so a plan's prices do not depend on how soon that thread runs on a busy machine.
 inline void await_prices(const server::Scheduler& sched, size_t retired) {
-    const auto measured = [&] {
-        const auto stages = sched.stats().service.stages;
-        return std::all_of(stages.begin(), stages.end(), [&](const auto& s) { return s.passes >= retired; });
-    };
     const WaitEnd end(std::chrono::seconds(60));
-    for (int polls = 0; !measured(); ++polls) {
+    for (int polls = 0; !prices_measured(sched, retired); ++polls) {
         require(!end.passed(), "the service record has not measured the " + std::to_string(retired) + " passes retired within a minute");
         // A few yields, since the record is mostly a wake-up behind and Windows sleeps 1 ms at least; then sleeps, since each poll copies the scheduler's stats, which on a runner of few cores starves the record's thread and the pool it waits for.
         if (polls < 20) std::this_thread::yield();
@@ -387,6 +405,11 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
     return replies;
 }
 
+// The same ids as the request's reply alone, for a request without log-probabilities.
+inline void same_ids(const Reply& alone, const Reply& got, const std::string& what) {
+    require(alone.size() == got.size() && std::equal(alone.begin(), alone.end(), got.begin(), [](const auto& a, const auto& b) { return a.id == b.id; }), what + ": other ids than alone");
+}
+
 // A reply against the same request's reply alone: every id, logprob and top entry equal, bit for bit; a reply that ended early, a cancelled one's, may be a prefix of it.
 // A reply alone without a token compares nothing and is refused.
 inline void same(const Reply& alone, const Reply& got, const std::string& what, bool prefix = false) {
@@ -409,6 +432,24 @@ inline void same(const Reply& alone, const Reply& got, const std::string& what, 
 
 // A fresh model over the backends `backends` makes, with a pool of `pool` tokens and prompts taken `ubatch` tokens a pass (the default when 0).
 using Make = std::function<std::unique_ptr<infer::Model>(size_t pool, int ubatch)>;
+
+// A host proposer that drafts each request's reply on, with the last token wrong where `miss` is set, so a verify of two drafts or more keeps some and retracts one.
+struct Replies final : infer::spec::Proposer {
+    const std::vector<Req>* reqs = nullptr;
+    const std::vector<Reply>* replies = nullptr;
+    uint32_t vocab = 0;
+    bool miss = true;
+    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+        out.clear();
+        for (size_t r = 0; r < reqs->size() && out.empty(); ++r) {
+            const std::vector<uint32_t>& prompt = (*reqs)[r].prompt;
+            if (h.size() < prompt.size() || !std::equal(prompt.begin(), prompt.end(), h.begin())) continue;
+            for (size_t i = h.size() - prompt.size(); i < (*replies)[r].size() && out.size() < k; ++i) out.push_back((*replies)[r][i].id);
+        }
+        if (miss && !out.empty()) out.back() = (out.back() + 1) % vocab;
+    }
+    bool on_device() const override { return false; }
+};
 
 // A hybrid model holds `state_slots` recurrent states, bounding the requests a scheduler runs at once, and `checkpoints` states kept for prefix reuse; the others hold none.
 // `marks` sequences at once verify up to `mark_rows` rows, `drafter` loads the embedded drafter, a `width` above 1 forms tensor groups (docs/TENSOR-SPLIT.md), and `rounds` above 0 asks for stage rounds.

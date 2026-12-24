@@ -1,7 +1,9 @@
 // The qwen35 module (model/arch/qwen35.hpp) on tiny models built in memory: every refused key and tensor with its text, the plan of each layer kind, the footprint, and the runtime's rules for a model whose layers keep a recurrent state.
 // The math is held to HF by the suite's qwen35 component; here a split and slices are held to one CPU bit for bit, which the per-token recurrence gives.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstdint>
 #include <cstdlib>
 #include <array>
@@ -26,6 +28,8 @@
 #include "tiny_qwen35.hpp"
 #include "cut_passes.hpp"
 #include "moe_step.hpp"
+#include "stopped_passes.hpp"
+#include "stepped_cache.hpp"
 
 // Fails the calling thread's Nth allocation after arming, once, so a case can fail each allocation of one call in turn.
 static thread_local size_t fail_allocation = 0;
@@ -67,21 +71,6 @@ void refuses(const std::string& what, const std::string& text, const std::functi
 }
 
 using namespace tiny35;
-
-gguf::MetaValue* meta(gguf::GGUFModel& m, const std::string& key) {
-    for (auto& kv : m.kv)
-        if (kv.first == "qwen35." + key) return &kv.second;
-    gguf::MetaValue v;
-    v.vtype = gguf::V_UINT32;
-    m.kv.push_back({"qwen35." + key, v});
-    return &m.kv.back().second;
-}
-
-void set(gguf::GGUFModel& m, const std::string& key, uint64_t value) {
-    gguf::MetaValue* v = meta(m, key);
-    v->vtype = gguf::V_UINT32;
-    v->u = value;
-}
 
 void drop(gguf::GGUFModel& m, const std::string& key) {
     for (size_t i = 0; i < m.kv.size(); ++i)
@@ -1230,7 +1219,7 @@ void per_layer_tail_history(bool split) {
 
 // A device reporting `room` bytes free that keeps copies of what it adopts, so the fit charges it its layers' weights; its first `rise_after` reads report `early` bytes, as a card still taking back an ended process's memory does.
 // With `device` it says it is not the CPU, as a card does.
-struct Room : backend::CpuBackend {
+struct SizedRoom : backend::CpuBackend {
     size_t room = 0, early = 1;
     mutable int rise_after = 0, reads = 0;
     bool device = false;
@@ -1246,7 +1235,7 @@ void checkpoint_fit() {
     const infer::ModelWeights w = infer::gguf_weights(m);
     const infer::ModelPlan plan = infer::plan_model(w);
     const auto devices = [](size_t first) {
-        auto a = std::make_shared<Room>(), b = std::make_shared<Room>();
+        auto a = std::make_shared<SizedRoom>(), b = std::make_shared<SizedRoom>();
         a->room = first;
         b->room = size_t(1) << 30;
         return std::vector<backend::BackendPtr>{a, b};
@@ -1287,7 +1276,7 @@ void checkpoint_fit() {
     one.names = {"device 0"};
     one.shares.clear();
     const auto alone = [&](size_t room) {
-        auto d = std::make_shared<Room>();
+        auto d = std::make_shared<SizedRoom>();
         d->room = room;
         return std::vector<backend::BackendPtr>{d};
     };
@@ -1364,7 +1353,7 @@ void checkpoint_fit() {
     }
     // A device whose free memory is still coming back when the fit first reads it, as a server restarted on the card its predecessor held finds it, gets the whole budget and the checkpoints asked for once the memory has settled.
     {
-        auto d = std::make_shared<Room>();
+        auto d = std::make_shared<SizedRoom>();
         d->room = size_t(1) << 30;
         d->rise_after = 2;
         d->device = true;
@@ -1378,7 +1367,7 @@ void checkpoint_fit() {
     {
         // A card, not the CPU, since the fit waits only for a device's memory; its first two reads give `early` bytes.
         const auto late = [](size_t early, size_t room = size_t(1) << 30) {
-            auto d = std::make_shared<Room>();
+            auto d = std::make_shared<SizedRoom>();
             d->room = room;
             d->early = early;
             d->rise_after = 2;
@@ -1424,7 +1413,7 @@ void checkpoint_fit() {
     // Two cards fitted to their free memory, the first's coming back some two seconds after the fit first reads it, as when a split server restarts: the plan, KV budget and checkpoints are those of idle cards.
     {
         const auto cards = [](int rise) {
-            auto a = std::make_shared<Room>(), b = std::make_shared<Room>();
+            auto a = std::make_shared<SizedRoom>(), b = std::make_shared<SizedRoom>();
             a->room = b->room = size_t(1) << 30;
             a->device = b->device = true;
             a->rise_after = rise;
@@ -1439,7 +1428,7 @@ void checkpoint_fit() {
                     late.model->kv_tokens_total() == idle.model->kv_tokens_total(),
                 "a split whose first card's memory came back late was placed as\n" + late.plan + "where idle cards give\n" + idle.plan);
         // Idle cards that hold the whole request are read a few times, not until their memory has stayed level: their plan is the one unbounded memory gives.
-        const int idle_reads = static_cast<const Room&>(*idle_cards[0]).reads;
+        const int idle_reads = static_cast<const SizedRoom&>(*idle_cards[0]).reads;
         require(idle_reads < infer::kSettleQuiet, "idle cards were read " + std::to_string(idle_reads) + " times, as if their memory had to settle");
         // A first card whose early reading holds the request only by giving layers to the second still waits for its memory, then takes the idle cards' plan.
         infer::ModelOptions placed = options;
@@ -1447,7 +1436,7 @@ void checkpoint_fit() {
         placed.checkpoint_slots = idle.model->checkpoint_slots();
         const auto first_count = [&](size_t first) {
             const std::vector<backend::BackendPtr> two = cards(0);
-            static_cast<Room&>(*two[0]).room = first;
+            static_cast<SizedRoom&>(*two[0]).room = first;
             try {
                 return infer::split_layers(infer::footprint(w, plan, placed), infer::budgets_for(two, fitted.names), infer::kDefaultUbatch, {}, core::host_memory_available())
                     .stages[0]
@@ -1461,9 +1450,9 @@ void checkpoint_fit() {
         while (early > 1 && first_count(early) == balanced) early /= 2;
         require(first_count(early) >= 0, "no reading of the first card holds fewer layers than idle cards give it while the second holds the rest");
         const std::vector<backend::BackendPtr> short_first = cards(2);
-        static_cast<Room&>(*short_first[0]).early = early;
+        static_cast<SizedRoom&>(*short_first[0]).early = early;
         const infer::PlacedModel waited = infer::place_model(w, short_first, fitted, options);
-        const int waited_reads = static_cast<const Room&>(*short_first[0]).reads;
+        const int waited_reads = static_cast<const SizedRoom&>(*short_first[0]).reads;
         require(waited.plan == idle.plan && waited_reads > infer::kSettleQuiet,
                 "a first card reading " + std::to_string(early) + " bytes at first was read " + std::to_string(waited_reads) + " times and placed as\n" + waited.plan +
                     "where idle cards give\n" + idle.plan);
@@ -1482,6 +1471,29 @@ std::vector<float> run_pass(infer::Model& model, infer::ExecContext& ctx, const 
     if (entries[0].want_logits) out.assign(model.pass_logits(ctx, 0, 0), model.pass_logits(ctx, 0, 0) + VOCAB);
     model.end_pass(ctx, 0);
     return out;
+}
+
+// A hybrid prompt's pass stopped between any two layers of its first stage is read again to the same logits, on one device and on a layer split, from row 0 and from a kept state.
+void stopped_and_read_again() {
+    // A CPU whose stages are recorded a layer a call, as a device's are.
+    struct Card : backend::CpuBackend {
+        bool is_cpu() const override { return false; }
+    };
+    const gguf::GGUFModel file = tiny([](gguf::GGUFModel& g) { set(g, "context_length", 512); });
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    infer::ModelOptions options;
+    options.state_slots = options.checkpoint_slots = 1;
+    std::vector<uint32_t> ids(200);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 7 + 3) % VOCAB);
+    for (const bool split : {false, true})
+        for (const size_t at : {size_t(0), size_t(128)}) {
+            std::vector<backend::BackendPtr> cpus{std::make_shared<Card>()};
+            if (split) cpus.push_back(std::make_shared<Card>());
+            infer::Placement placement;
+            placement.mixer_device = placement.ffn_device = split ? std::vector<int>{0, 0, 1, 1} : std::vector<int>{0, 0, 0, 0};
+            infer::Model model(weights, cpus, placement, options);
+            stopped_between_layers(model, ids, at, std::string("a hybrid prompt from row ") + std::to_string(at) + (split ? " on a layer split" : ""));
+        }
 }
 
 // A refused pass takes no state slot: a fresh sequence in a pass refused for its rows, its logits rows, a sequence listed twice or too few slots for all its fresh sequences leaves every slot it did not hold free for the next pass.
@@ -1651,32 +1663,6 @@ void marks() {
     require(failed > 0, "a mark allocated nothing");
 }
 
-// The tiny model with an MTP block after its four layers, blk.4: a full-attention layer with its feed-forward block, and the block's input norms, eh_proj and final norm; a context of 512, so a prompt passes a CPU block.
-gguf::GGUFModel tiny_mtp(const std::function<void(gguf::GGUFModel&)>& edit = {}) {
-    return tiny([&](gguf::GGUFModel& m) {
-        set(m, "block_count", 5);
-        set(m, "nextn_predict_layers", 1);
-        set(m, "context_length", 512);
-        const std::string pre = "blk.4.";
-        add_tensor(m, pre + "attn_norm.weight", {E}, 0.1f, 1.0f);
-        add_tensor(m, pre + "post_attention_norm.weight", {E}, 0.1f, 1.0f);
-        add_tensor(m, pre + "attn_q.weight", {E, 2 * HQ * D});
-        add_tensor(m, pre + "attn_k.weight", {E, HKV * D});
-        add_tensor(m, pre + "attn_v.weight", {E, HKV * D});
-        add_tensor(m, pre + "attn_q_norm.weight", {D}, 0.1f, 1.0f);
-        add_tensor(m, pre + "attn_k_norm.weight", {D}, 0.1f, 1.0f);
-        add_tensor(m, pre + "attn_output.weight", {HQ * D, E});
-        add_tensor(m, pre + "ffn_gate.weight", {E, F});
-        add_tensor(m, pre + "ffn_up.weight", {E, F});
-        add_tensor(m, pre + "ffn_down.weight", {F, E});
-        add_tensor(m, pre + "nextn.eh_proj.weight", {2 * E, E});
-        add_tensor(m, pre + "nextn.enorm.weight", {E}, 0.1f, 1.0f);
-        add_tensor(m, pre + "nextn.hnorm.weight", {E}, 0.1f, 1.0f);
-        add_tensor(m, pre + "nextn.shared_head_norm.weight", {E}, 0.1f, 1.0f);
-        if (edit) edit(m);
-    });
-}
-
 // Drafting never lowers a given budget the devices hold whole (docs/SPECULATIVE.md, section 3): it is refused by its text beside one that leaves no room, and a budget nobody gave is cut for it instead.
 // An automatic checkpoint slot gives way to the drafter and a mark a byte short of the budget, and a checkpoint asked for by number does not, so that placement is refused; over two devices roomy ones give the fit without drafts.
 void drafting_fit() {
@@ -1690,7 +1676,7 @@ void drafting_fit() {
     options.mark_slots = 4;
     options.mark_rows = 4;
     const auto alone = [](size_t room) {
-        auto d = std::make_shared<Room>();
+        auto d = std::make_shared<SizedRoom>();
         d->room = room;
         return std::vector<backend::BackendPtr>{d};
     };
@@ -1777,7 +1763,7 @@ void drafting_fit() {
     split.names = {"device 0", "device 1"};
     split.shares = {1, 4};
     const auto roomy = [] {
-        auto a = std::make_shared<Room>(), b = std::make_shared<Room>();
+        auto a = std::make_shared<SizedRoom>(), b = std::make_shared<SizedRoom>();
         a->room = b->room = size_t(1) << 30;
         return std::vector<backend::BackendPtr>{a, b};
     };
@@ -1798,7 +1784,7 @@ void drafting_fit() {
     const size_t wide = 2 * least(true, 1);
     // A device, not the CPU, whose free memory the automatic budget reads; the CPU's is the host's and keeps the context.
     const auto device_alone = [](size_t room) {
-        auto d = std::make_shared<Room>();
+        auto d = std::make_shared<SizedRoom>();
         d->room = room;
         d->device = true;
         return std::vector<backend::BackendPtr>{d};
@@ -1835,7 +1821,7 @@ void drafting_fit() {
     // A budget two devices do not hold whole even without drafts is cut with the drafter and its first mark in the fit, not refused beside the cut the fit gives without them.
     // The drafter runs on the head's device, so the split moves a layer off it and the budget is smaller than without drafts.
     const auto pair = [&](size_t room) {
-        auto a = std::make_shared<Room>(), b = std::make_shared<Room>();
+        auto a = std::make_shared<SizedRoom>(), b = std::make_shared<SizedRoom>();
         a->room = b->room = room;
         return std::vector<backend::BackendPtr>{a, b};
     };
@@ -2471,6 +2457,157 @@ void routed_drafter() {
     require(drafts[1].size() == 4 && drafts[0] == drafts[1], "a BF16 router and shared gate in the MTP block changed the drafts");
 }
 
+// The KV rows a pass writes: the most one write took, and the write that fails after `left` more.
+struct WidestWrite : backend::CpuBackend {
+    size_t most = 0, left = SIZE_MAX, writes = 0;
+    void kv_write(size_t layer, const backend::KVView* views, size_t n, backend::CSlice k, backend::CSlice v, backend::CSlice aux = {}) override {
+        size_t rows = 0;
+        for (size_t i = 0; i < n; ++i) rows += views[i].nq;
+        most = std::max(most, rows), ++writes;
+        if (left != SIZE_MAX && !left--) throw std::runtime_error("planted KV write");
+        CpuBackend::kv_write(layer, views, n, k, v, aux);
+    }
+};
+
+// A prompt of a model with an MTP block read in one held pass, its context rows a part at a time (Model::draft_context): the logits, drafts and draft logits have the bits of the prompt read in slices of a part.
+// So they have for two prompts of one held pass, after a held pass that failed in the block's third part, and where another sequence drafts between the layers of a held pass of a server.
+void held_drafter() {
+    const gguf::GGUFModel file = tiny_mtp();
+    const infer::ModelWeights w = infer::gguf_weights(file);
+    const infer::ModelPlan plan = infer::plan_model(w, true);
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    options.state_slots = 4;
+    options.mark_slots = 1;
+    options.mark_rows = 5;
+    constexpr size_t U = 16, depth = 4;
+    std::vector<uint32_t> prompt(56);
+    for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (uint32_t)((i * 11 + 5) % VOCAB);
+    const std::vector<uint32_t> other(prompt.begin() + 7, prompt.begin() + 37);
+    const uint32_t steps[] = {9, 14};
+    struct Read {
+        std::vector<float> logits, next;
+        Drafted first, second;
+    };
+    // What follows a prompt: its drafts, a generated token's logits and the drafts after that, which read the block's rows of the prompt and the row it carried.
+    const auto follow = [&](infer::Model& m, infer::ExecContext& ctx, infer::Sequence& s, Read& r) {
+        r.first = drafted(m, s, steps[0], depth);
+        infer::BatchEntry e{&s, &steps[0], 1, true};
+        m.forward(ctx, &e, 1);
+        r.next.assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        r.second = drafted(m, s, steps[1], depth);
+    };
+    const auto agrees = [&](const Read& a, const Read& b, const std::string& what) {
+        require(same(a.logits, b.logits), what + ": other prompt logits");
+        require(a.first == b.first, what + ": other drafts after the prompt");
+        require(same(a.next, b.next) && a.second == b.second, what + ": other logits or drafts after a generated token");
+    };
+    // `ids` in slices of a part, each at the whole prompt's extent.
+    const auto sliced = [&](infer::Model& m, const std::vector<uint32_t>& ids) {
+        infer::ExecContext ctx;
+        infer::Sequence s = m.make_sequence();
+        Read r;
+        for (size_t at = 0; at < ids.size(); at += U) {
+            infer::BatchEntry e{&s, ids.data() + at, std::min(U, ids.size() - at), at + U >= ids.size()};
+            e.extent = ids.size();
+            m.forward(ctx, &e, 1);
+        }
+        r.logits.assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        follow(m, ctx, s, r);
+        return r;
+    };
+    {
+        auto b = std::make_shared<WidestWrite>();
+        infer::Model m(w, plan, {b}, infer::Placement{}, options);
+        m.set_ubatch((int)U);
+        const Read want = sliced(m, prompt), want_other = sliced(m, other);
+        infer::ExecContext ctx;
+        b->most = b->writes = 0;
+        infer::Sequence s = m.make_sequence(), t = m.make_sequence();
+        infer::BatchEntry both[2] = {{&s, prompt.data(), prompt.size(), true}, {&t, other.data(), other.size(), true}};
+        both[0].extent = prompt.size(), both[1].extent = other.size();
+        m.forward(ctx, both, 1);
+        require(b->most == U, "a prompt of a model with an MTP block was not read in parts of a ubatch: a KV write took " + std::to_string(b->most) + " rows");
+        const size_t writes = b->writes, parts = (prompt.size() + U - 1) / U;
+        Read got;
+        got.logits.assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        follow(m, ctx, s, got);
+        agrees(got, want, "a held prompt");
+        m.reset(s);
+
+        m.forward(ctx, both, 2);
+        Read a, c;
+        a.logits.assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        c.logits.assign(ctx.logits(1), ctx.logits(1) + VOCAB);
+        follow(m, ctx, s, a);
+        follow(m, ctx, t, c);
+        agrees(a, want, "the first prompt of a held pass of two");
+        agrees(c, want_other, "the second prompt of a held pass of two");
+        m.reset(s);
+
+        // The block's parts write last, so the pass fails with two of them written.
+        b->left = writes - parts + 2;
+        bool threw = false;
+        try {
+            m.forward(ctx, both, 1);
+        } catch (const std::runtime_error& e) {
+            threw = std::string(e.what()) == "planted KV write";
+        }
+        b->left = SIZE_MAX;
+        require(threw && !s.length(), "a held pass that failed in its MTP block's third part kept rows");
+        m.forward(ctx, both, 1);
+        Read again;
+        again.logits.assign(ctx.logits(0), ctx.logits(0) + VOCAB);
+        follow(m, ctx, s, again);
+        agrees(again, want, "a held prompt read again after its pass failed");
+    }
+    // A server's context over a card whose slots hold half the experts, the held pass recorded a layer at a time.
+    const gguf::GGUFModel moe = routed(tiny_mtp());
+    const infer::ModelWeights mw = infer::gguf_weights(moe);
+    infer::Model whole(mw, infer::plan_model(mw, true), {backend::make_cpu_backend()}, infer::Placement{}, options);
+    whole.set_ubatch((int)U);
+    const Read want = sliced(whole, prompt), want_other = sliced(whole, other);
+    size_t expert_bytes = 0;
+    for (const auto& t : mw.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes;
+    auto card = std::make_shared<SteppedCache>();
+    card->room = size_t(1) << 28;
+    infer::PlacementRequest request;
+    request.names = {"card"};
+    request.ubatch = (int)U;
+    request.cpu_moe = -1;
+    request.expert_cache = 4 * expert_bytes / 2;
+    request.drafter = true;
+    options.kv_tokens = 512;
+    infer::PlacedModel placed = infer::place_model(mw, std::vector<backend::BackendPtr>{card}, request, options);
+    infer::Model& m = *placed.model;
+    m.fill_homes(m.home_stacks());
+    require(m.holds_rows() && m.lets_in() && m.prefill_batch() >= prompt.size(), "a model with an MTP block holds no prompt rows on a card with slots for half its experts");
+    infer::ExecContext ctx, alone;
+    m.reserve_passes(ctx, 2, prompt.size(), 2, 1);
+    infer::Sequence s = m.make_sequence(), t = m.make_sequence();
+    infer::BatchEntry e{&s, prompt.data(), prompt.size(), true}, o{&t, other.data(), other.size(), true};
+    e.extent = prompt.size(), o.extent = other.size();
+    m.forward(alone, &o, 1);
+    Read a, c;
+    c.logits.assign(alone.logits(0), alone.logits(0) + VOCAB);
+    m.begin_pass(ctx, 0, &e, 1, 0);
+    m.prepare_pass_stage(ctx, 0, 0);
+    size_t between = 0;
+    while (!m.record_pass_stage(ctx, 0, 0, 1)) {
+        require(m.pass_held(ctx, 0), "the prompt's pass is no held one");
+        if (between++ == 1) follow(m, alone, t, c);
+    }
+    require(between > 1 && card->fewer, "no draft went between the layers of the held pass");
+    m.commit_pass_stage(ctx, 0);
+    const float* row = m.pass_logits(ctx, 0, 0);
+    a.logits.assign(row, row + VOCAB);
+    m.end_pass(ctx, 0);
+    follow(m, alone, s, a);
+    agrees(a, want, "a held prompt with another sequence's drafts between its layers");
+    agrees(c, want_other, "drafts between the layers of a held prompt");
+}
+
 // The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head `DD` wide, a block of 4 rows, 3 candidates a row and a window of 3.
 gguf::GGUFModel tiny_dspine(uint64_t DD = 4) {
     return tiny([DD](gguf::GGUFModel& m) {
@@ -3043,10 +3180,10 @@ struct FailingConv : backend::CpuBackend {
 };
 
 // A wait for a part that never ran would never end, so the wait itself is the failure.
-void no_part_waits(infer::Model& m) {
-    m.on_stage_wait([](bool begins) {
+void no_part_waits(infer::Model& m, const char* what = "a failed hand-over") {
+    m.on_stage_wait([what](bool begins) {
         if (!begins) return;
-        std::fprintf(stderr, "FAIL: a failed hand-over: the history waits for a part that never ran\n");
+        std::fprintf(stderr, "FAIL: %s: the history waits for a part that never ran\n", what);
         std::_Exit(1);
     });
 }
@@ -3092,6 +3229,154 @@ void failed_split_rerun(bool refused) {
     m.reset(s);
     first->fail = false;
     m.forward(ctx, &pe, 1);
+}
+
+// A mark right after a retract whose rerun has yet to run on the stages' threads waits for none of its parts and takes no second mark or slot: the next verify, recorded behind the parts, gives the bits of the history read without drafts.
+void marked_before_the_rerun() {
+    const gguf::GGUFModel g = tiny();
+    const infer::ModelWeights w = infer::gguf_weights(g);
+    infer::ModelOptions o;
+    o.state_slots = 1;
+    o.mark_slots = 1;
+    o.mark_rows = 4;
+    o.kv_tokens = 256;
+    infer::Placement place;
+    place.mixer_device = place.ffn_device = {0, 1, 1, 1};
+    place.embed_device = 0;
+    place.output_device = 1;
+    infer::Model m(w, {backend::make_cpu_backend(), backend::make_cpu_backend()}, place, o), lone(w, {backend::make_cpu_backend()}, infer::Placement{}, o);
+    infer::ExecContext ctx, own;
+    infer::Sequence s = m.make_sequence(), q = lone.make_sequence();
+    const std::vector<uint32_t> prompt{1, 2, 3};
+    const infer::BatchEntry pe{&s, prompt.data(), 3, true}, pq{&q, prompt.data(), 3, true};
+    m.forward(ctx, &pe, 1);
+    lone.forward(own, &pq, 1);
+    std::vector<infer::Model::StageItem> parts;
+    const auto run_parts = [&] {
+        for (auto& it : parts) it.run();
+        parts.clear();
+    };
+    no_part_waits(m, "a mark behind a rerun");
+    for (uint32_t round = 0; round < 4; ++round) {
+        const size_t at = s.length(), kept = 1 + round % 3;
+        require(m.mark(s), "round " + std::to_string(round) + ": a mark behind a rerun's parts was refused");
+        run_parts();
+        const std::vector<uint32_t> verify{4 + round, 5 + round, 6 + round, 7 + round};
+        infer::BatchEntry ve{&s, verify.data(), 4, true, true};
+        ve.extent = 1;
+        m.forward(ctx, &ve, 1);
+        for (size_t i = 0; i < kept; ++i) {
+            const infer::BatchEntry e{&q, verify.data() + i, 1, true};
+            lone.forward(own, &e, 1);
+            require(!std::memcmp(own.logits(0), ctx.logits(i), VOCAB * sizeof(float)), "round " + std::to_string(round) + ": row " + std::to_string(i) + " of a verify behind a rerun differs from the history read without drafts");
+        }
+        require(m.retract(s, at + kept, [&](infer::Model::StageItem it) { parts.push_back(std::move(it)); }) == at + kept, "a partial accept reached another length");
+        require(parts.size() == 2, "a rerun over two devices gave " + std::to_string(parts.size()) + " parts");
+    }
+    run_parts();
+    m.on_stage_wait({});
+    m.reset(s);
+    infer::Sequence next = m.make_sequence();
+    const infer::BatchEntry ne{&next, prompt.data(), 3, true};
+    m.forward(ctx, &ne, 1);
+    require(m.mark(next), "the marks taken over were not given back with their history");
+    lone.reset(q);
+}
+
+// A CPU whose submissions are done only once waited for, which notes at its largest allocation the last one waited for by then.
+struct LateCpu : backend::CpuBackend {
+    std::atomic<backend::Ticket> last{0}, waited{0};
+    size_t largest = 0;
+    backend::Ticket by_then = 0;
+    backend::Ticket submit() override { return last = CpuBackend::submit(); }
+    bool done(backend::Ticket t) noexcept override { return t <= waited; }
+    void wait(backend::Ticket t) noexcept override { waited = std::max<backend::Ticket>(waited, t); }
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where = backend::Memory::device) override {
+        if (bytes > largest) largest = bytes, by_then = waited;
+        return CpuBackend::alloc(bytes, where);
+    }
+};
+
+// The model's own context grows only once the rerun recorded in it is done, whether the rerun ran at the retract or as a part handed over.
+void growth_waits_for_the_rerun(bool deferred) {
+    const gguf::GGUFModel g = tiny();
+    const infer::ModelWeights w = infer::gguf_weights(g);
+    infer::ModelOptions o;
+    o.state_slots = 2;
+    o.mark_slots = 1;
+    o.mark_rows = 4;
+    o.kv_tokens = 256;
+    auto late = std::make_shared<LateCpu>();
+    infer::Model m(w, {late}, infer::Placement{}, o);
+    infer::ExecContext ctx;
+    infer::Sequence s = m.make_sequence();
+    const uint32_t prompt[3] = {1, 2, 3}, verify[4] = {4, 5, 6, 7};
+    const infer::BatchEntry pe{&s, prompt, 3, true};
+    m.forward(ctx, &pe, 1);
+    require(m.mark(s), "a growth behind a rerun: the mark was refused");
+    infer::BatchEntry ve{&s, verify, 4, true, true};
+    ve.extent = 1;
+    m.forward(ctx, &ve, 1);
+    const backend::Ticket before = late->last;
+    if (deferred) m.retract(s, 5, [](infer::Model::StageItem it) { it.run(); });
+    else m.retract(s, 5);
+    const backend::Ticket rerun = late->last;
+    require(rerun > before && late->waited < rerun, "a growth behind a rerun: the retract recorded no rerun or waited for it");
+    late->largest = 0;
+    std::vector<uint32_t> longer(40);
+    for (size_t i = 0; i < longer.size(); ++i) longer[i] = uint32_t(i % VOCAB);
+    m.prefill(longer);
+    require(late->largest && late->by_then >= rerun, std::string("a growth of the context did not wait for a rerun ") + (deferred ? "handed over" : "in place") + ": submission " + std::to_string(late->by_then) +
+                                                         " was the last waited for, the rerun's is " + std::to_string(rerun));
+}
+
+// A client that goes away behind a mark that took over a queued rerun's hold, with the only state slot and the only mark held: the reset waits for the rerun, which runs or fails, and the next request marks and gives a fresh model's bits.
+void gone_behind_the_mark(bool fails) {
+    const gguf::GGUFModel g = tiny();
+    const infer::ModelWeights w = infer::gguf_weights(g);
+    infer::ModelOptions o;
+    o.state_slots = 1;
+    o.mark_slots = 1;
+    o.mark_rows = 4;
+    o.kv_tokens = 256;
+    const std::string what = std::string("a client gone behind a mark whose rerun ") + (fails ? "fails" : "runs");
+    auto conv = std::make_shared<FailingConv>();
+    infer::Model m(w, {conv}, infer::Placement{}, o), lone(w, {backend::make_cpu_backend()}, infer::Placement{}, o);
+    const std::vector<uint32_t> prompt{1, 2, 3}, verify{4, 5, 6, 7}, again{9, 8, 7, 6};
+    const auto verified = [&](infer::Model& model, infer::ExecContext& ctx, infer::Sequence& s, const std::vector<uint32_t>& rows) {
+        const infer::BatchEntry pe{&s, prompt.data(), prompt.size(), true};
+        model.forward(ctx, &pe, 1);
+        require(model.mark(s), what + ": a mark was refused");
+        infer::BatchEntry ve{&s, rows.data(), rows.size(), true, true};
+        ve.extent = 1;
+        model.forward(ctx, &ve, 1);
+        return std::vector<float>(ctx.logits(0), ctx.logits(0) + rows.size() * VOCAB);
+    };
+    infer::ExecContext ctx, own;
+    infer::Sequence s = m.make_sequence();
+    verified(m, ctx, s, verify);
+    std::vector<infer::Model::StageItem> parts;
+    m.retract(s, 5, [&](infer::Model::StageItem it) { parts.push_back(std::move(it)); });
+    require(parts.size() == 1 && m.mark(s), what + ": the mark behind the rerun was refused");
+    std::atomic<bool> waits{false};
+    m.on_stage_wait([&](bool begins) { waits = waits || begins; });
+    conv->fail = fails;
+    size_t ran = 0, failed = 0;
+    std::thread stage([&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!waits && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        // A failed part throws to the thread that runs it, as the scheduler's takes it.
+        for (auto& it : parts) try { it.run(), ++ran; } catch (const std::exception&) { ++failed; }
+    });
+    m.reset(s);
+    stage.join();
+    require(fails ? failed == 1 && !ran : ran == 1 && !failed, what + ": the rerun ended the other way");
+    m.on_stage_wait({});
+    conv->fail = false;
+    require(waits, what + ": the reset did not wait for the rerun");
+    infer::Sequence next = m.make_sequence(), q = lone.make_sequence();
+    require(verified(m, ctx, next, again) == verified(lone, own, q, again), what + ": the next request differs from one on a fresh model");
+    require(m.retract(next, 4) == 4, what + ": the next request's accept reached another length");
 }
 
 // A copy to host memory, its allocation alone and its restore, each with a part refused before it runs: each throws and waits for no part, the refused copy gives back every slab it counted, and the same call then works.
@@ -3254,17 +3539,22 @@ int main(int argc, char** argv) {
             kept_inside();
             failed_split_rerun(false);
             failed_split_rerun(true);
+            marked_before_the_rerun();
+            for (bool deferred : {false, true}) growth_waits_for_the_rerun(deferred);
+            for (bool fails : {false, true}) gone_behind_the_mark(fails);
             refused_host_parts();
             host_state_fork();
             per_layer_tail_history(false);
             per_layer_tail_history(true);
             refused_passes_take_no_slot();
+            stopped_and_read_again();
             failed_admission_takes_no_slot();
             marks();
             drafts();
             drafter_layers();
             drafter_pairs();
             routed_drafter();
+            held_drafter();
             dspine_yarn();
             dspine_block();
             dspine_image();

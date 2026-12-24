@@ -15,6 +15,8 @@
 #include <set>
 
 #include "server_harness.hpp"
+#include "server/api.hpp"
+#include "stepped_cache.hpp"
 #include "inference/generate.hpp"
 
 namespace {
@@ -1054,24 +1056,6 @@ void prompt_rows_named(const gguf::GGUFModel& weights, uint32_t vocab) {
     named(turn.size() - reused, "a second turn");
 }
 
-// A host proposer that drafts each request's reply on, with the last token wrong where `miss` is set, so a verify of two drafts or more keeps some and retracts one.
-struct Replies final : infer::spec::Proposer {
-    const std::vector<Req>* reqs = nullptr;
-    const std::vector<Reply>* replies = nullptr;
-    uint32_t vocab = 0;
-    bool miss = true;
-    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
-        out.clear();
-        for (size_t r = 0; r < reqs->size() && out.empty(); ++r) {
-            const std::vector<uint32_t>& prompt = (*reqs)[r].prompt;
-            if (h.size() < prompt.size() || !std::equal(prompt.begin(), prompt.end(), h.begin())) continue;
-            for (size_t i = h.size() - prompt.size(); i < (*replies)[r].size() && out.size() < k; ++i) out.push_back((*replies)[r][i].id);
-        }
-        if (miss && !out.empty()) out.back() = (out.back() + 1) % vocab;
-    }
-    bool on_device() const override { return false; }
-};
-
 // Drafting over two stages of tensor groups at two passes, each stage recorded on its own thread (docs/TENSOR-SPLIT.md, step 5): a hybrid model's verifies of host drafts give the replies they give alone without drafts on one group.
 // Each member saves a marked entry's recurrent inputs on its stage's thread and reruns its state on a retract, called with that thread idle.
 void drafted_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -2034,6 +2018,85 @@ void fed_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
     checks += 2;
 }
 
+// A plain routed model on one device that caches 2 of its 4 experts a layer: it takes fed passes and lets a pass into a held prompt, so both use the second slot in turn.
+// Two replies run fed, go on between the steps of a long prompt sent beside them, and run fed again after it, each request with its text alone (docs/TESTS.md, server-passes-cpu).
+void fed_beside_held(const gguf::GGUFModel& weights, uint32_t vocab) {
+    // A held pass's steps are slowed, so the replies' passes have steps to go between on any runner.
+    struct Lending : SteppedCache {
+        std::atomic<size_t> held{0}, beside{0}, since{0};   // the held steps, and the replies' steps between two of them
+        void expert_lend(const backend::ExpertSlots& c, const backend::ExpertLend& d) override { d.words(c); }
+        void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+            if (m.held != backend::HeldStep::none) {
+                if (held++) beside += since.load();
+                since = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            } else {
+                ++since;
+            }
+            SteppedCache::moe_step(m, h, y, nin, rows, runs, dtype);
+        }
+    };
+    const bpe::Tokenizer tok(weights);
+    const infer::ModelWeights w = infer::gguf_weights(weights);
+    constexpr size_t kReplies = 2;
+    size_t experts = 0;
+    for (const auto& t : w.tensors)
+        if (t.name.find("_exps") != std::string::npos) experts += t.bytes;
+    std::shared_ptr<Lending> device;
+    const auto made = [&] {
+        device = std::make_shared<Lending>();
+        device->room = size_t(1) << 30, device->per_row = device->room / infer::kHeldShare / (4 * kUbatch);
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        options.kv_tokens = 32 * kBlock;
+        options.argmax_rows = 2 * kSeqs;
+        infer::PlacementRequest request;
+        request.names = {"device 0"};
+        request.ubatch = kUbatch;
+        request.cpu_moe = -1;
+        request.expert_cache = experts / 2;
+        request.slots = 2;
+        request.decode_rows = kSeqs;
+        infer::PlacedModel placed = infer::place_model(w, {device}, request, options);
+        placed.model->fill_homes(placed.model->home_stacks());
+        return placed;
+    };
+    const std::vector<Req> reqs{{prompt_of(3, 5, vocab), 600}, {prompt_of(9, 7, vocab), 600}, {prompt_of(17, 400, vocab), 2}};
+    std::vector<Reply> want, got(reqs.size());
+    for (const Req& r : reqs) want.push_back(serve(*made().model, tok, kSeqs, {{r}})[0]);
+    infer::PlacedModel placed = made();
+    infer::Model& model = *placed.model;
+    require(model.feeds() && model.lets_in() && model.prefill_batch() > (size_t)kUbatch, "fed beside held: a plain routed model that misses experts does not both feed and let a pass into a held prompt: " + placed.plan);
+    server::Scheduler sched(model, tok, kSeqs, 64, 0);
+    device->held = device->beside = 0;
+    // No observer is set (on_retire), under which the device draws no ids.
+    size_t before = 0, through = 0;
+    std::thread runner([&] { sched.run(); });
+    try {
+        std::vector<std::shared_ptr<server::Request>> sent;
+        for (size_t i = 0; i < kReplies; ++i) sent.push_back(sched.submit(reqs[i].prompt, plain_params_of(reqs[i])));
+        within_a_minute([&] { return sched.stats().fed > 0; }, "fed beside held: the replies never ran fed before the prompt");
+        before = sched.stats().fed;
+        sent.push_back(sched.submit(reqs.back().prompt, plain_params_of(reqs.back())));
+        for (size_t i = 0; i < sent.size(); ++i) got[i] = drain(*sent[i]);
+        // A reply after the prompt runs fed again.
+        through = sched.stats().fed;
+        same_ids(want[0], drain(*sched.submit(reqs[0].prompt, plain_params_of(reqs[0]))), "fed beside held, the first request again");
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    const size_t fed = sched.stats().fed;
+    std::cout << "server-passes-cpu: a plain routed model on one device: " << before << " fed passes before a long prompt, " << device->beside << " replies' steps between its steps, " << fed - through << " fed passes of a reply after it" << std::endl;
+    require(device->held > 1 && device->beside > 0, "fed beside held: no reply went on between the steps of the long prompt");
+    require(fed > through, "fed beside held: a reply after the long prompt did not run fed");
+    for (size_t i = 0; i < reqs.size(); ++i) same_ids(want[i], got[i], "fed beside held, request " + std::to_string(i));
+}
+
 // infer::generate's greedy decode a pass ahead (Model::step_ahead) on one device and on a tensor group of two gives the ids, the history and the end of the same decode on CPUs read from the host.
 // Under ignore_eos the device passes over the end token, on a group in the member whose slice holds it; a pass ahead abandoned leaves the history where it found it.
 void ahead_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -2585,7 +2648,7 @@ void processor_stage(const gguf::GGUFModel& weights, uint32_t vocab, std::pair<d
     // The reply's prompt fills the 16-row cell the question's chunks are priced by, so its time is theirs.
     const Req reply{prompt_of(43, server::kPieceStep, vocab), 250}, question{prompt_of(44, 300, vocab), 4};
     const std::vector<Reply> own = alone(split, tok, pool, {reply}), own_question = alone(split, tok, pool, {question});
-    const double lap = card.first + host.first, gap = std::max(1000 / server::kReplyTokensPerSecond, lap / server::kReplyShare);
+    const double lap = card.first + host.first, gap = std::max(1000 / server::kReplyTokensPerSecond, server::share_gap(lap));
     const std::string where = "a question beside a reply of " + std::to_string((int)lap) + " ms a step over a card and the processor";
     auto model = split(pool, 256);
     server::Scheduler sched(*model, tok, kSeqs, 64, 3);
@@ -3259,11 +3322,16 @@ int main() {
         cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
         boundary_behind_lost_sum(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);
         given_up_before_growth(served(kSplit), (uint32_t)kSplit.vocab);
+        // One device plans a second pass where experts on the CPU have its slots, which they have without --expert-cache too.
+        const auto slots = [](size_t passes, size_t devices, int cpu_moe, std::optional<uint64_t> expert_cache) { return server::load_shape(4, passes, devices, 0, cpu_moe, expert_cache).slots; };
+        require(slots(0, 1, -1, std::nullopt) == 2 && slots(0, 1, 3, std::nullopt) == 2 && slots(0, 1, -1, uint64_t(8) << 30) == 2, "one device with a cache of experts, by default or by size, does not plan its second pass");
+        require(slots(0, 1, 0, std::nullopt) == 1 && slots(0, 1, -1, 0) == 1 && slots(1, 1, -1, std::nullopt) == 1 && slots(0, 4, 0, std::nullopt) == 5, "a load without a cache of experts, or with --passes, plans other passes than before");
         reply_room(served(kSplit), (uint32_t)kSplit.vocab);
         device_ids(served(kSplit), (uint32_t)kSplit.vocab);
         masked_end(served(kSplit), (uint32_t)kSplit.vocab);
         fed_chain(served(kSplit), (uint32_t)kSplit.vocab);
         ahead_chain(served(kSplit), (uint32_t)kSplit.vocab);
+        fed_beside_held(served_routed(kSplit), (uint32_t)kSplit.vocab);
         grouped(served(kSplit), (uint32_t)kSplit.vocab);
         routed_groups(served_routed(kSplit), (uint32_t)kSplit.vocab);
         grouped(served_hybrid(kHybridEven), (uint32_t)kHybridEven.vocab);

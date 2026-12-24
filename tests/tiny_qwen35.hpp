@@ -146,4 +146,46 @@ inline gguf::GGUFModel routed(gguf::GGUFModel m, uint64_t fe = FE) {
     return m;
 }
 
+// The value of key `key` of a qwen35 file, added as a zero where it has none.
+inline gguf::MetaValue* meta(gguf::GGUFModel& m, const std::string& key) {
+    for (auto& kv : m.kv)
+        if (kv.first == "qwen35." + key) return &kv.second;
+    gguf::MetaValue v;
+    v.vtype = gguf::V_UINT32;
+    m.kv.push_back({"qwen35." + key, v});
+    return &m.kv.back().second;
+}
+
+inline void set(gguf::GGUFModel& m, const std::string& key, uint64_t value) {
+    gguf::MetaValue* v = meta(m, key);
+    v->vtype = gguf::V_UINT32;
+    v->u = value;
+}
+
+// The tiny model with an MTP block after its four layers, blk.4: a full-attention layer with its feed-forward block, and the block's input norms, eh_proj and final norm; a context of 512, so a prompt passes a CPU block.
+inline gguf::GGUFModel tiny_mtp(const std::function<void(gguf::GGUFModel&)>& edit = {}) {
+    return tiny([&](gguf::GGUFModel& m) {
+        set(m, "block_count", 5);
+        set(m, "nextn_predict_layers", 1);
+        set(m, "context_length", 512);
+        const std::string pre = "blk.4.";
+        add_tensor(m, pre + "attn_norm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, pre + "post_attention_norm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, pre + "attn_q.weight", {E, 2 * HQ * D});
+        add_tensor(m, pre + "attn_k.weight", {E, HKV * D});
+        add_tensor(m, pre + "attn_v.weight", {E, HKV * D});
+        add_tensor(m, pre + "attn_q_norm.weight", {D}, 0.1f, 1.0f);
+        add_tensor(m, pre + "attn_k_norm.weight", {D}, 0.1f, 1.0f);
+        add_tensor(m, pre + "attn_output.weight", {HQ * D, E});
+        add_tensor(m, pre + "ffn_gate.weight", {E, F});
+        add_tensor(m, pre + "ffn_up.weight", {E, F});
+        add_tensor(m, pre + "ffn_down.weight", {F, E});
+        add_tensor(m, pre + "nextn.eh_proj.weight", {2 * E, E});
+        add_tensor(m, pre + "nextn.enorm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, pre + "nextn.hnorm.weight", {E}, 0.1f, 1.0f);
+        add_tensor(m, pre + "nextn.shared_head_norm.weight", {E}, 0.1f, 1.0f);
+        if (edit) edit(m);
+    });
+}
+
 }  // namespace tiny35

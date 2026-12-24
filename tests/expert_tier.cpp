@@ -2075,6 +2075,32 @@ void close_leaves_experts(const Fixture&) {
     }
 }
 
+// The slots a held pass's rows may take beside replies: those whose expert no reply is expected to pick before their misses turn the pool over, and all where no reply runs.
+void replies_keep_needed_slots() {
+    const auto spare = [](std::initializer_list<uint32_t> rows, bool reply) {
+        Asked s(4, {}, 6);
+        Tier::Turn a = s.start();
+        uint32_t e = 0;
+        for (const uint32_t n : rows) s.step(a, e++, n, reply);
+        const size_t during = s.t.spare_slots(0);
+        a.end();
+        require(s.t.spare_slots(0) == 6, "an ended reply still keeps slots from a prompt's rows");
+        return during;
+    };
+    require(Asked(4, {}, 6).t.spare_slots(0) == 6, "a pool no request uses keeps slots from a prompt's rows");
+    require(spare({20, 20, 20, 20, 20, 20, 20, 20}, false) == 6, "a prompt alone keeps slots from its own rows");
+    require(spare({90, 10}, true) == 4, "a reply of two experts needs other than two slots");
+    {
+        Asked s(4, {}, 6);
+        Tier::Turn reply = s.start(), prompt = s.start();
+        s.step(reply, 1, 90), s.step(reply, 2, 10);
+        for (uint32_t e = 3; e < 11; ++e) s.step(prompt, e, 20, false);
+        require(s.t.spare_slots(0) == 4, "a prompt beside a reply keeps slots from its own rows");
+    }
+    require(spare({20, 20, 20, 20, 20, 20, 1, 1, 1, 1}, true) == 0, "a reply that needs every slot lends some");
+    require(spare({100, 100, 100, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, true) == 3, "a reply keeps the slots its misses turn over before their next pick");
+}
+
 // A held pass's rows take a pool's last slots out of every layer's list, and nothing pulled there before or after names an expert the rows overwrote: a later pull into such a slot copies nothing back.
 void room_names_nothing(const Fixture&) {
     Tier t(kStride[0] + kStride[1] + kStride[2], 4 * kExperts, 0, [] { return std::optional<size_t>(0); }, reads());
@@ -3179,7 +3205,14 @@ void prompt_rows_weigh(const Fixture&) {
     require(adds({{64, 17200, false, 256}}).word == one / 16 && adds({{64, 17200}}).word == one / 8, "a new turn's row weighs by the prefix it reuses");
     const std::vector<backend::RowRun> three{{1, 1, true}, {65, 4096, false, 4096}, {129, 256, false, 256, true}};
     const std::vector<uint32_t> mixed = adds(three).rows;
-    require(mixed.size() == 129 && mixed[0] == (one | Ring::Adds::kReplyBit) && mixed[1] == one / 64 && mixed[64] == one / 64 && mixed[65] == one / 16 && mixed[128] == one / 16 && of(three).leaves, "a step's prompts do not each weigh by their own rows beside a reply's");
+    require(mixed.size() == 129 && mixed[0] == (one | Ring::Adds::kReplyBit) && mixed[1] == one / 64 && mixed[64] == one / 64 && mixed[65] == one / 16 && of(three).leaves, "a step's prompts do not each weigh by their own rows beside a reply's");
+    // The last 16 rows of the prompt that ends weigh as its reply's will and continue none; a shorter prompt's all do, and each of a step's prompts has its own.
+    require(mixed[112] == one / 16 && mixed[113] == one && mixed[128] == one && adds(three).all == uint64_t(one) * 17 + one / 64 * 64 + one / 16 * 48, "a prompt's last rows do not weigh as its reply's");
+    require(adds({{9, 9, false, 9, true}}).word == one && adds({{9, 9, false, 9, true}}).rows.empty() && adds({{64, 256, false, 256}}).word == one / 16, "a prompt of few rows does not weigh as its reply's rows, or one that goes on does");
+    std::vector<backend::RowRun> ten;
+    for (size_t i = 0; i < 10; ++i) ten.push_back({(i + 1) * 64, 64, false, 64, true, uint32_t(i)});
+    const std::vector<uint32_t> each = adds(ten).rows;
+    for (size_t i = 0; i < each.size(); ++i) require(each[i] == ((i % 64 < 48 ? one / 8 : one) | uint32_t(i / 64) << Ring::Adds::kTurnAt), "one of ten prompts that end in a step lost its last rows' weight or its request");
     require(of({{64, 64, false, 64, true}}, HeldStep::last).leaves && !of({{64, 128, false, 128}}, HeldStep::last).leaves && !of({{2, 1, true}}).leaves, "a step but one that ends a prompt leaves its slots to a reply, or that one does not");
     for (const size_t rows : {size_t(1), size_t(131072), size_t(131073), size_t(1) << 22}) require(Tier::prompt_pick(rows) >= 1 && std::abs(double(Tier::prompt_pick(rows)) - Tier::kPick / std::sqrt(double(rows))) <= 0.5, "a prompt's row is not rounded to nearest");
 }
@@ -6541,6 +6574,7 @@ int main(int argc, char** argv) {
         late_copies_back_hold_the_file(f);
         close_beside_others(f);
         close_leaves_experts(f);
+        replies_keep_needed_slots();
         room_names_nothing(f);
         uneven_layers_lend_room(f);
         fault_keeps_lent_lists(f);

@@ -4658,6 +4658,51 @@ void land_copies(Backend& g, bool traffic = false) {
     g.raise(g.submit());
 }
 
+// Landings come while a copy to host memory on the stream beside waits for the main stream, which itself waits for a word given only once the landing is there, as a held step waits for its experts while a state is kept.
+void land_beside_copy(Backend& g) {
+    if (!g.lands()) return;
+    using Clock = std::chrono::steady_clock;
+    constexpr size_t kPiece = size_t(1) << 20, kKept = 32 * kPiece, kRounds = 300;
+    std::vector<uint8_t> memory(kPiece + 4096);
+    uint8_t* const frame = (uint8_t*)(((uintptr_t)memory.data() + 4095) & ~uintptr_t(4095));
+    const std::shared_ptr<void> pin = g.pin_frame(frame, kPiece);
+    require(pin != nullptr, "a landing beside a kept copy: its frame is not registered");
+    if (!pin) return;
+    const BufferPtr stage = g.alloc(kPiece), sum = g.alloc(kPiece), kept = g.alloc(kKept), host = g.alloc(kKept, Memory::host), words = g.alloc(64, Memory::host_coherent);
+    settle_drops(g);
+    const auto* const word = reinterpret_cast<const std::atomic<uint64_t>*>((const uint8_t*)words->host_ptr() + 32);
+    auto* const gate = reinterpret_cast<std::atomic<uint64_t>*>((uint8_t*)const_cast<void*>(words->host_ptr()) + 48);
+    size_t late = 0, refused = 0;
+    double longest = 0, recorded = 0;
+    for (uint64_t r = 1; r <= kRounds && late < 3; ++r) {
+        rocm_wait_word(g, *words, 48, r);
+        g.add({sum.get(), 0}, {stage.get(), 0}, kPiece / sizeof(float));
+        const Ticket after = g.submit();
+        // The landing is another thread's, as the expert ring's reader's is, a little later each round.
+        std::thread lands([&] {
+            core::nap(std::chrono::microseconds(20 * (r % 25)));
+            const Backend::Piece p{frame, stage.get(), 0, kPiece, pin};
+            const auto t0 = Clock::now();
+            const auto ms = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); };
+            if (!g.land(&p, 1, 0, *words, 32, r)) ++refused;
+            else
+                while (word->load(std::memory_order_acquire) != r && ms() < 2000) std::this_thread::yield();
+            late += ms() >= 2000, longest = std::max(longest, ms());
+            gate->store(r, std::memory_order_release);
+        });
+        const auto t0 = Clock::now();
+        g.begin_beside();
+        g.copy(*host, 0, *kept, 0, kKept);
+        const Ticket copied = g.submit_beside();
+        recorded = std::max(recorded, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        lands.join();
+        g.wait(after), g.wait(copied);
+        g.wait_landings();
+    }
+    std::cout << "  land: beside a kept copy that waits, " << late << " landings came late and " << refused << " were refused, the longest took " << longest << " ms, and recording the copy at most " << recorded << " ms\n";
+    require(!late && !refused, "a landing stood behind a copy on the stream beside that waits for the main stream");
+}
+
 // Copies nobody waits for yet (Backend::copy_behind) on the card: their bytes whole, a cut one's up to what it says is there and none past it, and a landing beside one within two pieces.
 void copies_behind(Backend& g) {
     if (!g.lands()) return;
@@ -12633,6 +12678,7 @@ int main(int argc, char** argv) {
             if (!g->lands()) std::cout << "  land: this backend lands no copies, so none was checked\n";
             land_copies(*g);
             land_copies(*g, true);
+            land_beside_copy(*g);
             pull_from_stage(*g);
             copies_behind(*g);
             landed_reads(*g);

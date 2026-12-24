@@ -281,6 +281,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A GGUF that writes all four axes of every tensor loads, as the current Q8_0 file of Mistral 5 Nano on the Hub does ([GGUF](docs/src/format-gguf.md)).
 - Qwen 3.5 and 3.6 GGUF files from newer converters, which merge two pairs of tensors, load ([Qwen 3.5](docs/QWEN35.md#tensors)).
 - [Chat](tools/chat_ui/README.md) on Windows no longer loses the reason when it refuses a request.
+- `serve`: a cache job's pass that still pulls experts ends at any stage of a layer split once a request waits ([server](docs/SERVER.md#the-service-rule)).
 - On Vulkan an F32 model's fit counts its padded copies again, so it no longer runs out of memory; less may fit ([backend](docs/src/backends-vulkan.md)).
 - `--kv-tokens` larger than a card really holds gives a shorter cache in place of an out of memory error at the start ([server](docs/SERVER.md)).
 - `serve`: a disk cache write cancelled in its last piece ends without flushing the file it removes ([disk cache](docs/design/DISK-TIER.md)).

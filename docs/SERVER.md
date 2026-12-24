@@ -381,8 +381,8 @@ While replies' passes wait without a break, a held prompt's steps run until they
   A held pass whose prompts were all sent before each reply's own last prompt pass formed (`Request::read_at_`), each of at most `kTogetherPrompts` (2) times that reply's rows, is read as if with it: the replies let in keep the objective's gap (`gap_share`) and not the share.
   A prompt sent after that keeps the replies at their share, however shortly after it came.
   So does an idle job's pass, whenever the job was sent, since nobody waits for it.
-- **A job's pass ends for a request that waits.** Before a round forms passes, a held pass of read-ahead jobs alone at the first stage is asked to end where a request has rows to read, and one at any stage where a request waits for a seat or room.
-  Its recording ends before its next layer, the pass is undone, the request is read, and the job starts again once nothing waits.
+- **A job's pass ends for a request that waits.** Before a round forms passes, a held pass of read-ahead jobs alone is asked to end, whatever stage it is at, where a request has rows to read or waits for a seat or room.
+  Its recording ends before its next layer, or at once between two stages, the pass is undone, the request is read, and the job starts again once nothing waits.
   It goes on where another request's pass is in flight, since the undo drains every device, and where the undo would lose rows read before it (`Model::undoes_whole`); a job whose slices follow each other in flight gives a seat or room back in any case.
   `job_stops` and `job_stop_rows` count these passes and their rows, which are read again.
 - **Prompts behind a held pass wait, join it or have it end.** On a model whose experts are pulled, a pass costs a fixed time F for its pulls whatever its rows, so prompts read one pass after another each wait for an F they could have shared, and a short one that joins costs the others an F of its own.

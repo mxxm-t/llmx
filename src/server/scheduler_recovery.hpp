@@ -75,10 +75,14 @@ inline bool Scheduler::undoes_whole(size_t k) {
 inline void Scheduler::stop_passes(const std::vector<std::shared_ptr<Request>>& active, bool seat) {
     const bool ends = !seat && enters(active);
     if (!flying() || !chains_.empty() || stopping()) return;
-    if (!seat && (!first_stage_held() || std::none_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return waits(*r); }))) return;
+    if (!seat && std::none_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return waits(*r); })) return;
     const auto jobs = [](const Slot& s) { return std::all_of(s.members.begin(), s.members.end(), [](const std::shared_ptr<Request>& m) { return m->job_; }); };
     bool alone = true;
     for (size_t k = 0; k < slots_.size() && alone; ++k) alone = !slots_[k].live || (jobs(slots_[k]) && undoes_whole(k));
+    const auto held = [&](size_t k) { return slots_[k].live && slots_[k].ran < model_.stage_count() && model_.pass_held(ctx_, k); };
+    bool pulls = false;   // whether a pass of jobs alone still pulls experts at some stage
+    for (size_t k = 0; k < slots_.size() && alone && !pulls; ++k) pulls = held(k);
+    if (!seat && !pulls && !first_stage_held()) return;
     for (size_t k = 0; k < slots_.size(); ++k) {
         Slot& f = slots_[k];
         if (!f.live) continue;
@@ -86,6 +90,8 @@ inline void Scheduler::stop_passes(const std::vector<std::shared_ptr<Request>>& 
         if (!alone && !follows && !ends) continue;
         f.stopping = true;
         recalled_ = recalled_ || follows;
+        // Between two stages a job's pass ends at once.
+        f.stopped = alone && !f.recording && held(k);
         if (!f.recording || !recorders_[f.ran]) continue;
         Recorder& r = *recorders_[f.ran];
         const std::lock_guard<std::mutex> lk(r.m);

@@ -324,16 +324,23 @@ void forecast_goes_last(const format::FileReader& file) {
 // A brief forecast's pieces, all its class may have under way, are one piece together, on whole blocks of the file system, while a plain one's are whole; once a pull waits for it, it goes on in whole pieces.
 void brief_forecast_cuts_small(const format::FileReader& file, const std::vector<uint8_t>& bytes, size_t g) {
     const auto pieces = [&](size_t size, bool brief, bool raised) {
+        std::atomic<bool> landed{false}, behind{false};
         Queue q(1, 1, size, true, 4);
         std::vector<uint8_t> first(g), next(g), to(8 * g);
         Queue::Id id = 0;
         // Submitted from the end of the first read behind a waiting pull's, so no piece of the forecast's starts before it is raised.
         q.wait(q.submit(Queue::Class::demand, file, 0, first.data(), first.size(), [&](bool) {
-            q.submit(Queue::Class::demand, file, 0, next.data(), next.size(), [](bool) {});
-            id = q.submit(Queue::Class::forecast, file, 0, to.data(), to.size(), [](bool) {}, brief);
+            // It ends well after a forecast's that is not raised, as when its thread gets no processor.
+            q.submit(Queue::Class::demand, file, 0, next.data(), next.size(), [&](bool) {
+                while (!raised && !landed) std::this_thread::yield();
+                if (!raised) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                behind = true;
+            });
+            id = q.submit(Queue::Class::forecast, file, 0, to.data(), to.size(), [&](bool) { landed = true; }, brief);
             if (raised) q.raise(id, Queue::Class::demand);
         }));
         q.wait(id);
+        require(behind, "a read was still under way as the memory it reads into went");
         require(std::equal(to.begin(), to.end(), bytes.begin()), "a brief read did not land its file's bytes");
         return q.link().uses() - 2;
     };

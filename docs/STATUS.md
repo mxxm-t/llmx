@@ -163,6 +163,31 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - Two tensor groups of two cards gave up in the first batch of the first group (tiny hybrid F32, four MI50s, Vulkan: 7 of 14 runs right with the hold alone, 13 of 13 on 5303765d1), since `tagged_sum` listed its batch as open only after the adds into the residual, one of which can end the first chunk and submit the senders alone.
   It now lists the batch before them, and `vulkan-sum` holds that at each count of dispatches of a first chunk.
 
+### Expert places while replies run (2026-12-24, branch spark15/overlay on offload part 1, issue 1214)
+
+- **Goal:** the memory a wide prompt pass needs holds experts while no such pass runs, so replies read fewer experts from disk.
+- **Done:** a layer's lookup rows lie over the rest of its mixer's in the arena (`ModelPlan::lookup_slots`).
+  DeepSeek-V4.1-Flash's arena goes from 836 to 545 KB a row, calculated: 710 MiB a card at a 2048-row pass and a 512-row reply set, about 39 experts of 18.8 MB, and the 157 slots measured are 39 a card.
+  With DeepSeek-V4.1-Flash MXFP4 over four MI50s the fit gives 6158 expert slots in place of 6001, and every request of the runs below read fewer bytes from disk, the same bytes in all three runs of an arm.
+- **Measured** (`llmx serve`, ROCm, int8, layer split, one user, a 20 GiB container beside 16 GiB of file cache, base 7a18238fe, three runs an arm in the order base-new, new-base, base-new, texts equal):
+
+  | prompt | read from disk, prompt + reply, GiB | prompt tok/s, base | prompt tok/s, new | reply tok/s, base | reply tok/s, new |
+  |---|---|---|---|---|---|
+  | 311 | 86.0 + 75.4 -> 83.1 + 71.7 | 7.23, 7.40, 7.53 | 7.75, 7.66, 7.60 | 5.68, 5.76, 5.80 | 6.01, 6.02, 5.76 |
+  | 783 | 123.7 + 45.8 -> 121.0 + 44.7 | 11.84, 12.16, 12.40 | 12.57, 12.48, 12.13 | 4.33, 4.35, 4.42 | 4.47, 4.41, 4.25 |
+  | 1858 | 204.2 + 33.4 -> 199.2 + 32.0 | 17.16, 17.64, 17.88 | 18.40, 18.22, 17.90 | 5.57, 4.74, 5.63 | 5.90, 5.78, 5.60 |
+
+  Other programs read the pool beside two of the runs: 7.5 percent of the disks' reads in the base's 4.74 cell, and 3.9 to 8.7 percent in the third run of the new arm, which gains nothing there.
+  The reads fall by 2.2 to 3.4 percent in prompts and 2.4 to 4.9 percent in replies.
+  One of the 18 cells of the new arm, the reply of 4.25 tok/s after 783 tokens, lies 1.8 percent under the lowest base run, with 7.8 percent of the disks' reads taken by other programs; every other cell is at or above the lowest base run.
+  No speed gain is claimed, since the third run shows none and the disk's own rate moved between 1.78 and 1.86 GB/s over the runs.
+- **Gates:** the `deepseek4` component at 873027047, whose sources differ from this commit's in `tests/arch_deepseek4.cpp` and the docs alone, passes on ROCm and Vulkan on one MI50 at int8 and f32, on two at tensor width 2 on ROCm at both and on Vulkan at f32 with the group sums frame of PR 2484.
+  On Vulkan at int8 and tensor width 2 it passed in its second run; the first ended at a tagged sum that gave up, which base 7a18238fe does as well (7 of 40 runs, 5 of 40 here, and main gave 3 wrong results; issue 2487).
+  On four MI50s (ROCm, int8, layer split, experts read from the file) the logits of the last 8 rows of a 5000-row text, the 200 highest of each row, are those of base 7a18238fe to the 6 decimals printed, and the base repeats itself so.
+- **Not covered:** more than one user, and whether a 4726-token prompt with the automatic host tier fits a 20 GiB container, for the base or for this change (issue 2478).
+- **Left:** the arena below a ubatch (branch spark17/parts) and the scratch in lent slots; the experts of the slots a prompt borrows kept by need.
+- **Gotchas:** a slot belongs in `lookup_slots` only where the mixer writes none of its other slots before the lookup is done.
+
 ### The GPU core's tables out of its class (2026-12-23, branch refactor/gpu-kernel-tables on d3d66929e, issue 1359)
 
 - **Goal:** what no vendor changes in `src/backends/gpu/backend_core.hpp` has one place outside the class template: the record layouts of a repack, each weight type's kernels and the plan's rows.

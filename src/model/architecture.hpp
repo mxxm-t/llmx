@@ -206,6 +206,8 @@ struct ModelPlan {
     std::vector<PositionSlot> position_slots;
     // Arena slots past 0, ascending, that a layer's mixer alone writes and then reads inside one call, so a held pass sizes them to a part's rows (Pass::part_rows); a slot left off is held, which costs memory and never bits.
     std::vector<size_t> mixer_slots;
+    // The mixer slots, ascending, that a layer's lookup writes and is done with before the rest of its mixer writes a slot, so the arena lays them over the other mixer slots too.
+    std::vector<size_t> lookup_slots;
     // Arena slots past 0, ascending and none a mixer slot, that a layer's mixer or feed-forward writes and then reads inside one call, so a held pass sizes them to a feed-forward step's rows (Pass::step_rows).
     std::vector<size_t> step_slots;
     // The step slots, ascending, that a feed-forward alone writes and reads: no call has them alive beside the mixer slots or the head slots, so the arena lays the three over each other (arena_floats, arena_offsets).
@@ -348,9 +350,11 @@ struct ArenaRows {
     size_t rows = 0, parts = 0, steps = 0, heads = 0;
 };
 
-// How arena slot `s` is laid: the rows it holds, and among the three kinds that share memory which it is, 0 for one that has its own.
+// How arena slot `s` is laid: the rows it holds, and among the kinds that share memory which it is, 0 for one that has its own.
+inline constexpr int kArenaKinds = 5;
 inline std::pair<size_t, int> arena_slot(const ModelPlan& plan, size_t s, const ArenaRows& r) {
     const auto in = [s](const std::vector<size_t>& slots) { return std::binary_search(slots.begin(), slots.end(), s); };
+    if (in(plan.lookup_slots)) return {r.parts, 4};
     if (in(plan.mixer_slots)) return {r.parts, 1};
     if (in(plan.ffn_slots)) return {r.steps, 2};
     if (in(plan.head_slots)) return {r.heads, 3};
@@ -359,19 +363,19 @@ inline std::pair<size_t, int> arena_slot(const ModelPlan& plan, size_t s, const 
 
 // The floats an arena of `r` takes at the plan's slot widths, without the 64 bytes each slot starts on: the slots with memory of their own, and the largest of the kinds that share theirs.
 inline size_t arena_floats(const ModelPlan& plan, const ArenaRows& r) {
-    size_t kind[4]{};
+    size_t kind[kArenaKinds]{};
     for (size_t s = 0; s < plan.slots.size(); ++s) {
         const auto [rows, k] = arena_slot(plan, s, r);
         kind[k] = backend::size_add(kind[k], backend::size_mul(rows, plan.slots[s]));
     }
-    return backend::size_add(kind[0], std::max({kind[1], kind[2], kind[3]}));
+    return backend::size_add(kind[0], *std::max_element(kind + 1, kind + kArenaKinds));
 }
 
 // The byte each slot of an arena of `r` starts at, on 64 bytes, in `offsets`, and the arena's bytes: the slots with memory of their own first, then each sharing kind from one start.
 inline size_t arena_offsets(const ModelPlan& plan, const ArenaRows& r, std::vector<size_t>& offsets) {
     offsets.assign(plan.slots.size(), 0);
     size_t start = 0, end = 0;
-    for (int kind = 0; kind < 4; ++kind) {
+    for (int kind = 0; kind < kArenaKinds; ++kind) {
         size_t at = start;
         for (size_t s = 0; s < plan.slots.size(); ++s) {
             const auto [rows, k] = arena_slot(plan, s, r);

@@ -54,6 +54,9 @@ inline ModelPlan plan_model(const ModelWeights& weights, bool drafter = false) {
     for (size_t i = 0; i < plan.mixer_slots.size(); ++i)
         if (!plan.mixer_slots[i] || plan.mixer_slots[i] >= plan.slots.size() || (i && plan.mixer_slots[i] <= plan.mixer_slots[i - 1]))
             throw std::logic_error("inference: a plan's mixer slots past the residual, ascending and in the arena");
+    for (size_t i = 0; i < plan.lookup_slots.size(); ++i)
+        if ((i && plan.lookup_slots[i] <= plan.lookup_slots[i - 1]) || !std::binary_search(plan.mixer_slots.begin(), plan.mixer_slots.end(), plan.lookup_slots[i]))
+            throw std::logic_error("inference: a plan's lookup slots ascending and each a mixer slot");
     for (size_t i = 0; i < plan.step_slots.size(); ++i)
         if (!plan.step_slots[i] || plan.step_slots[i] >= plan.slots.size() || (i && plan.step_slots[i] <= plan.step_slots[i - 1]) ||
             std::binary_search(plan.mixer_slots.begin(), plan.mixer_slots.end(), plan.step_slots[i]))

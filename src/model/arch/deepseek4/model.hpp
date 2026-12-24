@@ -247,6 +247,8 @@ public:
         // The pooled rows, the index picks and the candidates stay for later layers, so they are held with the streams and the feed-forward slots.
         p.mixer_slots = {q_lora, query, window_kv, attn, window_ids, group_ids, grouped, engram_rows, engram_keys, engram_value_row, engram_streams, engram_gated,
                          compress_kv, compress_score, latent, index_keys, index_query, index_weights, index_scores};
+        // Engram adds its gated value to the streams before the attention writes a slot.
+        p.lookup_slots = {engram_rows, engram_keys, engram_value_row, engram_streams, engram_gated};
         // The coefficients, a sublayer's input and output and the experts' rows are a mixer part's or a feed-forward step's alone, the experts' rows the step's.
         p.step_slots = {mixes, post, comb, collapsed, block_out, gates, ups, acts};
         p.ffn_slots = {gates, ups, acts};

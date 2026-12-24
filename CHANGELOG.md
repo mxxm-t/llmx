@@ -76,6 +76,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- DeepSeek-V4.1-Flash with experts on disk keeps 157 more on four MI50s, so a request reads 2.2 to 4.9% fewer bytes ([figures](docs/STATUS.md)).
 - On Linux with ROCm cards a reply no longer keeps a processor core busy in the ROCm runtime ([how](docs/ROCM.md#queue-watches)).
 - Several prompts that wait beside replies are no longer read in needlessly small pieces ([server](docs/SERVER.md#prompt-shares)).
 - A nearly full context is served to its end instead of refused with 413 ([server](docs/SERVER.md#context-overflow---context-overflow)).

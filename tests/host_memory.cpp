@@ -260,6 +260,20 @@ void fewest() {
     require(without_files == host, "without the limit's files the host's figure became " + shown(without_files));
 }
 
+// Every system llmx builds for tells what the host has available, some of its installed memory and never more.
+void this_host() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX s{};
+    s.dwLength = sizeof(s);
+    require(GlobalMemoryStatusEx(&s) != 0, "the installed memory cannot be read");
+    const size_t installed = (size_t)s.ullTotalPhys;
+#else
+    const size_t installed = (size_t)sysconf(_SC_PHYS_PAGES) * core::page_size();
+#endif
+    const auto available = core::system_memory_available();
+    require(available && *available > 0 && *available <= installed, "of " + std::to_string(installed) + " installed bytes the host states " + shown(available) + " available");
+}
+
 }  // namespace
 
 int main() {
@@ -270,6 +284,7 @@ int main() {
         walk();
         job();
         fewest();
+        this_host();
         std::cout << "host-memory: " << checks << " checks pass; this process can take " << gib(core::host_memory_available(), "an unknown amount")
                   << ", the host has " << gib(core::system_memory_available(), "an unknown amount") << " available and its memory limits leave "
                   << gib(core::memory_limit_room(), "no limit") << "\n";

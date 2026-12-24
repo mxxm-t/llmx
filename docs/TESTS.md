@@ -1024,6 +1024,7 @@ It reads cgroup v2's `memory.max` ("max" as no limit) and v1's `memory.limit_in_
 A working set below 0 is 0, a room past the limit is 0, a key `memory.stat` lacks or gives as anything but one decimal number counts 0, so a missing `memory.stat` leaves the usage whole, and every other malformed text reads as nothing.
 Over a file system held in a map it reads the room in the process's own cgroup and in each above it up to the mount point, v1, v2 and both, the smallest winning: a parent's tighter limit is taken, each cgroup's `memory.stat` is read at its own level, v1 is read in the memory controller's cgroup and not the cpu controller's, and a limit without its usage or a malformed file is passed over, the limit above a malformed `memory.max` still read.
 It reads a job object's process and job memory limits less the process's and the job's commit, and takes the figure as the fewer of the host's available memory and that room, each only when it was read, so a container limited to 8 GiB is given what its limit leaves and, without the limit's files, the host's figure stands.
+The host it runs on, Windows, Linux or macOS, must state some available memory and no more than is installed.
 
 `sampler` calls `infer::sample` on hand-picked logits with expectations taken from the definitions.
 Temperature 0 takes the largest score and the lowest id on a tie.

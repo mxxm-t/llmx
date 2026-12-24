@@ -209,6 +209,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A `--kv-tokens` larger than the devices hold is reported at load, no longer cut in silence ([flags](docs/CLI.md)).
 - `llmx serve` no longer drops a conversation costly to read again while another one's is written to disk ([conversation cache](docs/CONVERSATION-CACHE.md)).
 - `llmx serve --tensor-width` starts again when a card is late during the warm-up, instead of ending ([Warm-up](docs/SERVER.md#warm-up)).
+- `llmx serve` short of memory while idle no longer hangs at its end over host memory it could not take ([server](docs/src/server.md)).
 - `quantize`, `dequantize` and `route-profile` refuse an output that is the model or another file they read, instead of replacing it ([CLI](docs/CLI.md)).
 - `llmx serve` reads a conversation's images again when its kept history cannot be restored, instead of answering without them ([server](docs/src/server.md)).
 - `llmx serve` keeps a request's images when another request's failure undoes a pass they share ([server](docs/src/server.md)).

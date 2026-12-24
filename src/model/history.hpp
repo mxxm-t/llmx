@@ -466,10 +466,7 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
     }
     p->left = items.size();
     h.pending = p;
-    hand_over(std::move(items), defer, [&](size_t unsent) {
-        std::lock_guard<std::mutex> lk(p->m);
-        p->left -= unsent;
-    });
+    hand_over(std::move(items), defer, [p] { part_lost(*p); });
 }
 
 // A copy whose parts are pending made whole once they have run: their fresh slabs joined to its own and their tickets and error taken, true; false where `wait` is not given and a part has yet to run.
@@ -700,22 +697,42 @@ inline void Model::read_tail(const HostHistory& h, size_t slot) {
     }
 }
 
-// Hands each part to `defer`, which runs it at once where its stage has no thread; a part that began has reported itself, and `drop` takes how many never began once a hand-over throws, so nothing waits for them.
-template <class Drop>
-void Model::hand_over(std::vector<StageItem> parts, const Defer& defer, const Drop& drop) {
-    size_t sent = 0;
-    std::shared_ptr<std::atomic<bool>> began;
+// Hands each part to `defer`, which runs it at once where its stage has no thread, queues it or keeps it for later.
+// A part that began reports itself, and `lost` is called for each one destroyed before it began, wherever it was held, so nothing waits for a part that cannot run.
+template <class Lost>
+void Model::hand_over(std::vector<StageItem> parts, const Defer& defer, const Lost& lost) {
+    struct Part {
+        Lost lost;
+        std::function<void()> work;
+        bool waits = false;   // counted, and neither begun nor lost
+        Part(const Lost& l, std::function<void()> w) : lost(l), work(std::move(w)) {}
+        ~Part() {
+            if (waits) lost();
+        }
+    };
+    size_t held = 0;
     try {
-        for (; sent < parts.size(); ++sent) {
-            began.reset();
-            began = std::make_shared<std::atomic<bool>>(false);
-            parts[sent].run = [began, run = std::move(parts[sent].run)] { *began = true; run(); };
-            defer(std::move(parts[sent]));
+        for (; held < parts.size(); ++held) {
+            auto part = std::make_shared<Part>(lost, std::move(parts[held].run));
+            parts[held].run = [part] {
+                part->waits = false;
+                part->work();
+            };
+            part->waits = true;
         }
     } catch (...) {
-        drop(parts.size() - sent - (began && *began ? 1 : 0));
+        for (; held < parts.size(); ++held) lost();
         throw;
     }
+    for (StageItem& it : parts) defer(std::move(it));
+}
+
+// One part fewer to wait for in a pending record, its part having been lost (hand_over), and an error in the record, unless the part only read from what the record stands for (`read`), which stays whole.
+template <class Pending>
+void Model::part_lost(Pending& p, bool read) {
+    std::lock_guard<std::mutex> lk(p.m);
+    if (!read && p.error.empty()) p.error = "a part was dropped before it ran";
+    if (!--p.left) p.cv.notify_all();
 }
 
 // The device parts of a copy from host memory into `s` (restore_host, fork with a state), one stage item a device: each records its copies and submits on its stage's thread, behind which the history's passes are queued.
@@ -771,17 +788,9 @@ inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<
     p->left = q->left = items.size();
     h.pending = p;
     s.deferred_ = q;
-    hand_over(std::move(items), defer, [&](size_t unsent) {
-        {
-            std::lock_guard<std::mutex> lk(p->m);
-            p->left -= unsent;
-            p->cv.notify_all();
-        }
-        {
-            std::lock_guard<std::mutex> lk(q->m);
-            q->left -= unsent;
-            q->cv.notify_all();
-        }
+    hand_over(std::move(items), defer, [p, q] {
+        part_lost(*p, true);
+        part_lost(*q);
     });
 }
 
@@ -1353,11 +1362,7 @@ inline void Model::rerun(Sequence& s, size_t rows, const Defer& defer) {
         }
         p->left = parts.size();
         s.deferred_ = p;
-        hand_over(std::move(parts), defer, [&](size_t unsent) {
-            std::lock_guard<std::mutex> lk(p->m);
-            p->left -= unsent;
-            p->cv.notify_all();
-        });
+        hand_over(std::move(parts), defer, [p] { part_lost(*p); });
     }
     if (token_width_) {
         const size_t src = a.from[token_stage_] == Sequence::kLive ? a.live : a.from[token_stage_];

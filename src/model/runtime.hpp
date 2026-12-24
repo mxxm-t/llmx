@@ -2572,7 +2572,8 @@ private:
     void copy_out(HostHistory& h, const std::vector<size_t>& fresh, std::vector<std::vector<int32_t>> ids, std::vector<uint32_t> tail, size_t tail_at, size_t slot, bool state,
                   const Defer& defer, bool beside = false);
     void free_slabs(std::vector<std::vector<backend::BufferPtr>> slabs, const Defer& defer);
-    template <class Drop> static void hand_over(std::vector<StageItem> parts, const Defer& defer, const Drop& drop);
+    template <class Lost> static void hand_over(std::vector<StageItem> parts, const Defer& defer, const Lost& lost);
+    template <class Pending> static void part_lost(Pending& p, bool read = false);
     void copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<int32_t>> ids, size_t slot, const Defer& defer);
     void read_tail(const HostHistory& h, size_t slot);
     void settled_whole(const HostHistory& h);

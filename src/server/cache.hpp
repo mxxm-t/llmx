@@ -377,7 +377,7 @@ public:
         return true;
     }
     // The step's slab work handed to the stages' threads, or run here where a stage has none (Scheduler::defer_item); by the scheduler's thread with its lock released, so a request arriving is not held behind the slabs.
-    // Run here for longer than kGrowSlow a kHostGrow slabs, the growth pauses for kHostQuiet, said on stderr.
+    // Run here for longer than kGrowSlow a kHostGrow slabs, or not handed on for want of memory, the growth pauses for kHostQuiet, said on stderr; the parts not handed on leave their copies' counts (Model::hand_over).
     void run_growth() {
         std::vector<infer::Model::StageItem> items = std::move(growth_);
         const size_t slabs = growth_slabs_;
@@ -385,12 +385,21 @@ public:
         growth_slabs_ = 0;
         if (items.empty()) return;
         const Clock::time_point began = Clock::now();
-        for (infer::Model::StageItem& it : items) defer_(std::move(it));
+        const auto pause = [&](Clock::time_point now) {
+            std::lock_guard<std::mutex> lk(m_);
+            grow_after_ = now + kHostQuiet;
+            host_growing_ = false;
+        };
+        try {
+            for (infer::Model::StageItem& it : items) defer_(std::move(it));
+        } catch (const std::exception& e) {
+            pause(Clock::now());
+            std::fprintf(stderr, "server: idle host memory growth paused for %lld s, a step of %zu slabs was not handed on (%s)\n", (long long)kHostQuiet.count(), slabs, e.what());
+            return;
+        }
         const Clock::time_point now = Clock::now();
         if (now - began <= kGrowSlow * (long long)std::max<size_t>(1, (slabs + kHostGrow - 1) / kHostGrow)) return;
-        std::lock_guard<std::mutex> lk(m_);
-        grow_after_ = now + kHostQuiet;
-        host_growing_ = false;
+        pause(now);
         std::fprintf(stderr, "server: idle host memory growth paused for %lld s, a step of %zu slabs took %.0f ms\n", (long long)kHostQuiet.count(), slabs,
                      std::chrono::duration<double, std::milli>(now - began).count());
     }

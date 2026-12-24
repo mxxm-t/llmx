@@ -542,6 +542,15 @@ void literal_text(const std::filesystem::path& data) {
     require(!kept(with(source + "\n")), "a template differing from the 1214 one by a byte reads control text whole");
 }
 
+// The widest mixer's floats an arena row holds at a KV budget of `positions`: Engram adds its rows to the streams before the attention writes one, so the wider of the two.
+size_t mixer_row(size_t positions) {
+    const auto g = [](const char* k) { return size_t(golden[k]); };
+    const size_t engram = g("engram_n_heads") * (g("engram_max_ngram_size") - 1) * g("engram_head_dim") + (3 * g("hc_mult") + 1) * g("dim");
+    const size_t attention = g("q_lora_rank") + 2 * g("n_heads") * g("head_dim") + g("head_dim") + g("window_size") + g("o_groups") * (1 + g("o_lora_rank")) +
+                             3 * g("head_dim") + g("index_head_dim") + g("index_n_heads") * (g("index_head_dim") + 1) + positions;
+    return std::max(engram, attention);
+}
+
 void plan() {
     const gguf::GGUFModel m = fork();
     const infer::ModelWeights w = infer::gguf_weights(m);
@@ -703,17 +712,30 @@ void footprint() {
     const size_t ctx = golden["max_seq_len"], rd = golden["rope_head_dim"], R = golden["hc_mult"] * golden["dim"];
     const size_t norms = golden.engram_layers.size() * R;
     require(fp.embedding.bytes == embedding && fp.output.bytes == output && fp.output_norm.bytes == norm && !fp.tied && fp.head_aux.empty(), "the pass's weights");
-    const size_t hd = size_t(golden["n_heads"]) * size_t(golden["head_dim"]), groups = golden["o_groups"], window = golden["window_size"];
+    const size_t groups = golden["o_groups"], window = golden["window_size"];
     // The rows a mixer, a feed-forward and the head each write and read alone are never alive together, so an arena row holds the widest of the three beside the slots that outlive a call.
-    const size_t hc = golden["hc_mult"], mixer = size_t(golden["q_lora_rank"]) + 2 * hd + size_t(golden["head_dim"]) + window + groups + groups * size_t(golden["o_lora_rank"]) +
-                       size_t(golden["engram_n_heads"]) * (size_t(golden["engram_max_ngram_size"]) - 1) * size_t(golden["engram_head_dim"]) + 3 * R + size_t(golden["dim"]) +
-                       3 * size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + size_t(golden["index_n_heads"]) * (size_t(golden["index_head_dim"]) + 1) + ctx;
+    const size_t hc = golden["hc_mult"], mixer = mixer_row(ctx);
     const size_t ffn = 3 * (size_t(golden["n_activated_experts"]) + 1) * size_t(golden["moe_inter_dim"]), head = R + hc + size_t(golden["dim"]);
     const size_t slots = R + 3 * hc + (2 + hc) * hc + hc * hc + 2 * size_t(golden["dim"]) + size_t(golden["n_routed_experts"]) + 2 * size_t(golden["n_activated_experts"]) +
                        size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + index_lengths() + size_t(golden["index_topk"]) + size_t(golden["candidate_topk_blocks"]) + std::max({mixer, ffn, head});
     require(fp.tables == (2 * ctx * rd + R + norms + hc + groups + size_t(golden["dim"])) * sizeof(float) && fp.activations_per_row == slots * sizeof(float) &&
                 fp.handoff_per_row == (R + 2 * hc + size_t(golden["head_dim"]) + size_t(golden["index_head_dim"]) + size_t(golden["index_topk"]) + size_t(golden["candidate_topk_blocks"])) * sizeof(float) && fp.host_scratch_per_row == window * sizeof(uint32_t),
             "the tables, the slots, the handoff row with the carried slots and the index scratch");
+    // In an arena of more rows than a part's, Engram's slots follow each other from the byte the mixer's first slot starts at and end inside the kind, past every slot that outlives a call.
+    namespace ds = infer::deepseek4;
+    const size_t own[] = {ds::engram_rows, ds::engram_keys, ds::engram_value_row, ds::engram_streams, ds::engram_gated};
+    const infer::ArenaRows held{64, 8, 32, 8};
+    std::vector<size_t> at;
+    const size_t end = infer::arena_offsets(p, held, at);
+    const auto bytes_of = [&](size_t s, size_t rows) { return (rows * p.slots[s] * sizeof(float) + 63) / 64 * 64; };
+    size_t next = at.at(ds::q_lora);
+    for (size_t s : own) {
+        require(at[s] == next, "Engram slot " + std::to_string(s) + " starts at byte " + std::to_string(at[s]) + ", not " + std::to_string(next) + " over the attention's");
+        next += bytes_of(s, held.parts);
+    }
+    require(next <= end, "Engram's slots end inside the arena");
+    for (size_t s = 0; s < p.slots.size(); ++s)
+        if (infer::row_slot(p, s)) require(at[s] + bytes_of(s, held.rows) <= at[ds::q_lora], "slot " + std::to_string(s) + " of the pass's rows ends before the slots that share memory");
 }
 
 // The tables and the index scores cover the positions the KV budget reaches, inside the fit's search: a device too small for them at the whole context holds a budget between half and the whole, and a pass past it is refused.
@@ -725,7 +747,7 @@ void positions() {
     infer::ModelOptions whole, halved;
     halved.kv_tokens = half;
     const infer::Footprint a = infer::footprint(w, p, whole), b = infer::footprint(w, p, halved);
-    require(a.tables - b.tables == 2 * half * rd * sizeof(float) && a.activations_per_row - b.activations_per_row == half * sizeof(float),
+    require(a.tables - b.tables == 2 * half * rd * sizeof(float) && a.activations_per_row - b.activations_per_row == (mixer_row(ctx) - mixer_row(half)) * sizeof(float),
             "the four rope tables and the index scores row not sized by the budget");
     const auto device = [](size_t room) {
         auto d = std::make_shared<Room>();
@@ -1739,6 +1761,9 @@ void held_steps(const std::string& path) {
             infer::cover_positions(covered, 1024);
             size_t mixer = 0;
             for (size_t i : plan.mixer_slots) mixer += covered.slots.at(i);
+            // The Engram layers' lookup is done before their attention begins, so its rows lie over the attention's.
+            const size_t engram = golden.engram_layers.empty() ? 0 : (size("engram_max_ngram_size") - 1) * size("engram_n_heads") * size("engram_head_dim") + 3 * hc * E + E;
+            mixer = std::max(engram, mixer - engram);
             const size_t floats = held * kept + step * call + std::max({ubatch * mixer, step * experts, ubatch * head});
             require(d->arena && d->arena <= floats * sizeof(float) + 64 * plan.slots.size(),
                     "a held pass of " + std::to_string(held) + " rows " + how + " has an arena of " + std::to_string(d->arena) + " bytes, past the " + std::to_string(floats * sizeof(float)) +

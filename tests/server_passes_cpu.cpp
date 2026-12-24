@@ -1157,6 +1157,7 @@ void timed_groups(const gguf::GGUFModel& weights, uint32_t vocab) {
 struct SumFaults {
     int gives = 0, joined = 0;
     bool fails = false;
+    std::atomic<int> asked{0};   // how often a collective was asked for a sum that gave up
 };
 
 // The CPU's collective whose sums give up as a device's do: the call returns with rows that end in NaN, and only gave_up tells.
@@ -1179,7 +1180,10 @@ struct GivingUpSums final : backend::Collective {
         meet();
         c->sum_in_place(rows, width);
     }
-    bool gave_up() noexcept override { return gave; }
+    bool gave_up() noexcept override {
+        ++plan.asked;
+        return gave;
+    }
 };
 
 struct GivingUp : backend::CpuBackend {
@@ -1243,6 +1247,62 @@ void warm_after_give_up(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 
+// A pass on a tensor group asks its sums once, at its first row read, whatever rows it holds: a device's answer can cost a wait (docs/src/model-passes.md).
+// Rows found whole stay readable after a later pass lost a sum, every row of that pass is refused, and the next pass in the first one's slot asks anew.
+void rows_asked_once(const gguf::GGUFModel& weights, uint32_t vocab) {
+    constexpr size_t kReqs = 4;
+    SumFaults plan;
+    auto model = on(weights, [&plan] {
+        std::vector<backend::BackendPtr> v;
+        for (size_t i = 0; i < 4; ++i) {
+            auto c = std::make_shared<GivingUp>();
+            c->set_threads(1);
+            c->plan = &plan;
+            v.push_back(c);
+        }
+        return v;
+    }, 8, 0, 0, 0, false, 2)(32 * kBlock, kUbatch);
+    infer::ExecContext ctx;
+    model->reserve_passes(ctx, 2, kUbatch, 2 * kReqs);
+    std::vector<infer::Sequence> seqs;
+    for (size_t i = 0; i < 3 * kReqs; ++i) seqs.push_back(model->make_sequence());
+    const std::vector<uint32_t> ids = prompt_of(3, 4, vocab);
+    const auto run = [&](size_t slot, size_t first) {
+        std::vector<infer::BatchEntry> entries;
+        for (size_t i = 0; i < kReqs; ++i) entries.push_back({&seqs[first + i], ids.data(), 2, true});
+        model->begin_pass(ctx, slot, entries.data(), entries.size(), slot * kReqs);
+        for (size_t s = 0; s < model->stage_count(); ++s) model->run_pass_stage(ctx, slot, s);
+    };
+    const auto read = [&](size_t slot, size_t row) {
+        try {
+            const float* v = model->pass_logits(ctx, slot, row);
+            return std::all_of(v, v + vocab, [](float x) { return std::isfinite(x); });
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    };
+    const auto asks = [&](size_t slot, size_t row) {
+        const int before = plan.asked;
+        require(read(slot, row), "row " + std::to_string(row) + " of a pass whose sums all met is refused");
+        return plan.asked - before;
+    };
+    run(0, 0);
+    require(asks(0, 0) > 0, "the first row read of a pass on a tensor group asked no sum");
+    for (size_t i = 1; i < kReqs; ++i) {
+        const int n = asks(0, i);
+        require(!n, "row " + std::to_string(i) + " of a pass on a tensor group asked its sums again, " + std::to_string(n) + " times");
+    }
+    plan.gives = 1;
+    run(1, kReqs);
+    require(!plan.gives, "the planted sum was not met");
+    for (size_t i = 0; i < kReqs; ++i) require(read(0, i), "a row found whole is refused after a later pass lost a sum");
+    for (size_t i = 0; i < kReqs; ++i) require(!read(1, i), "a row of a pass that lost a sum is given out");
+    model->end_pass(ctx, 0);
+    run(0, 2 * kReqs);
+    require(!read(0, 0), "a pass in a slot whose last pass was whole does not ask its own sums");
+    ++checks;
+}
+
 // Which sum of a server's tensor groups gives up, counted from 0 over every group, and on which member of its group.
 struct LateSum {
     std::atomic<int> at{-1}, met{0};
@@ -1250,7 +1310,6 @@ struct LateSum {
     int behind = 1;   // that member's submissions until the host sees its word without a wait
     std::atomic<int> pending{0};
     std::atomic<const backend::Backend*> late{nullptr};
-    std::atomic<size_t> group{0};
     std::atomic<bool> gave{false}, seen{false};
     size_t from = 0;              // the first group whose sums count
     std::function<void()> then;   // what the planted sum does at its end, on the thread that records it
@@ -1267,8 +1326,8 @@ struct LateMember : backend::CpuBackend {
     LateSum* plan = nullptr;
     size_t group = 0;
     std::unique_ptr<backend::Collective> join(const std::vector<backend::Backend*>& members, size_t rows, size_t width, bool conv_reads = false) override;
-    // The host sees the word some submissions of the late member after the sum, as from a device that runs behind it, and at once where it waits for that member or for one of a later group, which runs behind it.
-    // A wait for the late member's peer shows nothing.
+    // The host sees the word some submissions of the late member after the sum, as from a device that runs behind it, and at once where it waits for that member.
+    // A wait for its peer shows nothing, nor one for a later group, which runs behind one member of the group before it.
     backend::Ticket submit() override {
         const backend::Ticket t = CpuBackend::submit();
         if (plan->late == this && plan->pending && !--plan->pending) plan->seen = true;
@@ -1285,7 +1344,7 @@ struct LateMember : backend::CpuBackend {
         show();
     }
     void show() noexcept {
-        if (plan->gave && !plan->held && (plan->late == this || group > plan->group)) plan->seen = true;
+        if (plan->gave && !plan->held && plan->late == this) plan->seen = true;
     }
 };
 
@@ -1318,7 +1377,6 @@ struct LateSums final : backend::Collective {
             spoil(rows, floats);
             gave = true;
             plan.late = members[plan.member];
-            plan.group = static_cast<const LateMember*>(members[plan.member])->group;
             plan.pending = plan.behind;
             plan.gave = true;
         }
@@ -1354,6 +1412,35 @@ Make late_groups(const gguf::GGUFModel& weights, LateSum& plan, size_t groups, s
         }
         return v;
     }, 8, checkpoints, 0, 0, false, 2);
+}
+
+// A pass over two tensor groups, read as `generate` reads one, is refused whichever of its sums gave up on whichever member, the host seeing the word only by a wait for that member.
+void given_up_in_forward(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const std::vector<uint32_t> ids = prompt_of(3, 5, vocab);
+    size_t out = 0;
+    for (const size_t member : {size_t(0), size_t(1)}) {
+        int sums = 1;
+        for (int at = -1; at < sums; ++at) {
+            LateSum plan;
+            plan.behind = 1 << 20;
+            plan.member = member;
+            auto model = late_groups(weights, plan, 2)(32 * kBlock, kUbatch);
+            plan.met = 0;
+            plan.at = at;
+            infer::ExecContext ctx;
+            infer::Sequence s = model->make_sequence();
+            const infer::BatchEntry entry{&s, ids.data(), ids.size(), true};
+            bool read = true;
+            model->forward(ctx, &entry, 1);
+            try { ctx.logits(0); } catch (const std::runtime_error&) { read = false; }
+            require(plan.gave == (at >= 0) && (at >= 0 || read), "sum " + std::to_string(at) + " of a pass read alone was not met, or a whole pass is refused");
+            if (at < 0) sums = plan.met;
+            else out += read;
+        }
+        require(sums > 1, "a pass over two tensor groups met " + std::to_string(sums) + " sums");
+    }
+    require(!out, std::to_string(out) + " rows of a pass that lost a sum are given out where the pass is read alone");
+    ++checks;
 }
 
 // Whichever sum of a tensor group gives up on either member while requests are served, each reply is its reply alone or ends with an error.
@@ -2924,6 +3011,7 @@ int main() {
         require(S::logits_a_pass(16, 0) == 16 && S::draft_rows(16, 0) == 0 && S::draft_rows(1, 3) == 3 && S::draft_rows(16, 3) == 48 && S::logits_a_pass(16, 3) == 64 &&
                     S::draft_rows(16, 31) == 64 && S::draft_rows(2, 31) == 62 && S::draft_rows(3, 31) == 64 && S::draft_rows(1, 63) == 63,
                 "the logits rows of a pass with and without drafts");
+        given_up_in_forward(served(kSplit), (uint32_t)kSplit.vocab);
         given_up_in_serving(served(kSplit), (uint32_t)kSplit.vocab);
         given_up_then_cancelled(served(kSplit), (uint32_t)kSplit.vocab);
         cancelled_while_queued(served(kSplit), (uint32_t)kSplit.vocab);
@@ -2941,6 +3029,7 @@ int main() {
         chained_groups(served_hybrid(kHybridEven, true), (uint32_t)kHybridEven.vocab);
         timed_groups(served(kSplit), (uint32_t)kSplit.vocab);
         warm_after_give_up(served(kSplit), (uint32_t)kSplit.vocab);
+        rows_asked_once(served(kSplit), (uint32_t)kSplit.vocab);
         timed_cpu(served(kSplit), (uint32_t)kSplit.vocab);
         recorded_stages(served(kSplit), (uint32_t)kSplit.vocab);
         made_and_destroyed(served(kSplit));

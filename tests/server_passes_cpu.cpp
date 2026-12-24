@@ -2125,6 +2125,67 @@ void reply_share_short(const gguf::GGUFModel& weights, uint32_t vocab) {
     ++checks;
 }
 
+// A CPU backend on which a prompt past 300 rows is of a class of its own, as a device whose tiles change with the extent has them.
+struct TwoClasses : backend::CpuBackend {
+    TwoClasses() { set_threads(1); }
+    size_t row_class(size_t extent) const override { return extent <= 1 ? 1 : extent <= 300 ? 2 : 3; }
+};
+
+// Of two prompts that wait beside replies the next chunk goes to the one with less left, and its width is that prompt's class's, though the other, first in line, is of a class not yet measured.
+void chunk_own_class(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    const Make one = on(weights, [] { return std::vector<backend::BackendPtr>{std::make_shared<TwoClasses>()}; });
+    const std::vector<Req> replies{{prompt_of(41, 4, vocab), 300}, {prompt_of(42, 4, vocab), 300}};
+    // The first prices its class; the other two come in together once it is read.
+    const std::vector<Req> prompts{{prompt_of(43, 280, vocab), 2}, {prompt_of(44, 320, vocab), 2}, {prompt_of(45, 290, vocab), 2}};
+    const std::vector<Reply> own = alone(one, tok, pool, replies), own_prompts = alone(one, tok, pool, prompts);
+    auto model = one(pool, 256);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+    sched.stage_ms = [](size_t, const server::PassWork& w) {
+        double ms = w.decode_rows ? 5.0 : 0.0;
+        for (const auto& c : w.chunks) ms += 10 + 0.15 * (double)c.rows;
+        return ms;
+    };
+    std::vector<std::shared_ptr<server::Request>> sent;
+    std::vector<size_t> read(prompts.size(), 0), chunks(prompts.size(), 0);
+    size_t passes = 0;
+    std::atomic<bool> all{false};
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        for (size_t e = 0; e < t.requests.size(); ++e)
+            for (size_t i = 0; i < sent.size(); ++i)
+                if (t.requests[e] == sent[i].get() && t.from[e] < prompts[i].prompt.size()) read[i] += t.rows[e], ++chunks[i];
+        await_prices(sched, ++passes);
+        if (passes == 10) sent.push_back(sched.submit(prompts[0].prompt, params_of(prompts[0])));
+        if (sent.size() == 1 && read[0] == prompts[0].prompt.size()) {
+            for (size_t i : {1, 2}) sent.push_back(sched.submit(prompts[i].prompt, params_of(prompts[i])));
+            all = true;
+        }
+    };
+    std::vector<std::shared_ptr<server::Request>> handles;
+    for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
+    std::thread runner([&] { sched.run(); });
+    std::vector<Reply> got, got_prompts;
+    try {
+        for (auto& h : handles) got.push_back(drain(*h));
+        while (!all.load()) std::this_thread::yield();
+        for (auto& h : sent) got_prompts.push_back(drain(*h));
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    const std::string where = "two prompts of two classes beside two replies";
+    for (size_t i = 0; i < replies.size(); ++i) same(own[i], got[i], where + ", reply " + std::to_string(i));
+    for (size_t i = 0; i < prompts.size(); ++i) same(own_prompts[i], got_prompts[i], where + ", prompt " + std::to_string(i));
+    std::cout << "  " << where << ": 290 rows of a measured class in " << chunks[2] << " chunks, 320 of a new one in " << chunks[1] << "\n";
+    // A chunk is a ubatch of 256 rows by the first prompt's prices, so the second is read in two.
+    require(read[2] == prompts[2].prompt.size() && chunks[2] <= 2, where + ": the 290 rows of the class already measured took " + std::to_string(chunks[2]) + " chunks");
+    ++checks;
+}
+
 // The passes in flight follow the queue (docs/SERVER.md, The service rule), on two slow devices at the default S + 1 slots.
 // Four replies alone keep at most one pass a stage in flight, and a reply beside a long prompt uses the one more.
 void passes_choice(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -2406,6 +2467,7 @@ int main() {
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 12.6);
         reply_share(served(kSplit), (uint32_t)kSplit.vocab, 150);
         reply_share_short(served(kSplit), (uint32_t)kSplit.vocab);
+        chunk_own_class(served(kSplit), (uint32_t)kSplit.vocab);
         continued(served(kSplit), (uint32_t)kSplit.vocab);
         boundary_continued(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         fitted_reservation(served(kSplit));

@@ -7473,7 +7473,7 @@ private:
             if (tile && !groupable) throw std::runtime_error(Api::prefix + "a routed prompt groups at most " + std::to_string(gpu_shape::kGroupExperts) + " experts");
             if (tile) {
                 // A prompt's entries in groups of up to 64 of one expert, each group a block row of the routed tile over its expert's rows (kernels/int16.gpu, TileGroups); the tile never splits, so each entry's sums are its own.
-                const unsigned chunk = kTileRows, groups = (unsigned)((entries + chunk - 1) / chunk + std::min(routing.distinct(), entries));
+                const unsigned chunk = kTileRows, groups = (unsigned)routing.group_room(entries, chunk);
                 unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
                 const size_t nblk = nin / 32;
                 if (nblk * kTileOut * 34 + 64 > 0xffffffffull || (xrows * nblk) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
@@ -7526,7 +7526,7 @@ private:
                 // One expert's entries a group of the narrowest grouped build that holds their average, up to 8, each column the bits of its one-column product.
                 const size_t touched = std::min(routing.distinct(), entries), average = (entries + touched - 1) / touched;
                 const int width = average <= 2 ? 0 : average <= 4 ? 1 : 2;
-                unsigned chunk = 2u << width, groups = (unsigned)((entries + chunk - 1) / chunk + touched);
+                unsigned chunk = 2u << width, groups = (unsigned)routing.group_room(entries, chunk);
                 unsigned* tab = moe_group_tab(ids, by, (unsigned)entries, (unsigned)routing.group_count(), groups, chunk);
                 unsigned long long order0 = 4ull * groups;
                 Ruled rule = packed ? ask(gpu_plan::Op::routed_rows, kRoutedRows,

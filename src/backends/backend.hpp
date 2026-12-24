@@ -1735,13 +1735,16 @@ public:
     struct Routing {
         CSlice ids, weights;
         size_t k, n_expert;
-        // Where `ids` are slots of a pool of `n_expert`: each entry's own expert of `experts`, which a grouped call groups by, and the most experts one call's slots hold.
+        // Where `ids` are slots of a pool of `n_expert`: each entry's own expert of `experts`, which a grouped call groups by, and the slots the layer lists.
         // The pool's size says nothing of a call's work, so no choice of a kernel reads it.
         CSlice own{};
         size_t experts = 0, most = 0;
+        // The experts a call's entries are taken to spread over, for the choice of a build alone: a closed layer has experts on the card beyond its list (ExpertLend::stays).
         size_t distinct() const { return most ? most : n_expert; }
         CSlice groups() const { return own.buffer ? own : ids; }
         size_t group_count() const { return own.buffer ? experts : n_expert; }
+        // The most groups of at most `chunk` entries of one expert that `entries` entries make, whichever experts they read: a grouping's room.
+        size_t group_room(size_t entries, size_t chunk) const { return (entries + std::min(group_count(), entries) * (chunk - 1)) / chunk; }
         // The same routing from entry `first` on.
         Routing at(size_t first) const {
             Routing r = *this;

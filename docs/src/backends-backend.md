@@ -294,7 +294,7 @@ placement contracts in `docs/EXECUTION.md`.
   `rows[i]` of `src`. Compacts the rows of a pass that want logits, which a
   batch mixing prefill and decode entries leaves non-contiguous, so the
   output head runs once over exactly them.
-- `Routing::own`, `experts` and `most`: a cached step's `ids` are slots of a pool, so it also names each entry's expert, their count and the most experts a round holds. A grouped call groups by them, and no kernel choice reads the pool's size, since that would give a row other bits by what else is cached.
+- `Routing::own`, `experts` and `most`: a cached step's `ids` are slots of a pool, so it also names each entry's expert, their count and the slots the layer lists. The list bounds no call, since a closed layer still finds experts in slots it gave back (`ExpertLend::stays`): it only chooses a build (`distinct`), and a grouping has room for the groups the entries make whichever experts they read (`group_room`). A grouped call groups by them, and no kernel choice reads the pool's size, since that would give a row other bits by what else is cached.
 - `Routing`, `RouteRule`, `route_experts(scores, rows, n_expert, k, rule, ids,
   weights)`: a mixture-of-experts layer's routing, the k experts the rule ranks highest per row, highest first and ties to the lower id.
   Each rule carries `eps`, which its factory sets and which joins the sum of the picks' weights before a normalizing rule divides by it: 0 for softmax, 1e-20 for sqrt_softplus and the caller's for sigmoid.

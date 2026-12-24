@@ -765,7 +765,8 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     static_assert(gpu_shape::kGroupExperts == 1024, "moe_places.comp's MAX_EXPERTS");
     if (!groupable) throw std::runtime_error("vulkan: a routed prompt groups at most " + std::to_string(gpu_shape::kGroupExperts) + " experts");
     if (floats_from(by) < entries) throw std::runtime_error("vulkan: matmul operand outside its allocation");
-    const size_t max_tiles = (entries + chunk - 1) / chunk + touched;
+    // The count a tile's height is chosen by, and the room for the most tiles the entries can make.
+    const size_t tiles = (entries + chunk - 1) / chunk + touched, max_tiles = routing.group_room(entries, chunk);
     const size_t tab_bytes = (4 * max_tiles + entries + 2 * (n_group + 1)) * sizeof(uint32_t);
     if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
         grow(moe_tab_, tab_bytes);
@@ -801,7 +802,7 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
             const uint32_t hp[5] = {u32(nin / 4), u32(entries), u32(per), order0, u32(at)};
             dispatch(K_X_HALF_AT, {bind(X), tab, xh}, hp, sizeof(hp), groups(std::min(most, n4 - at), 256));
         }
-        QTile t = qtile(live, max_tiles, nin, false, false, true);
+        QTile t = qtile(live, tiles, nin, false, false, true);
         t.kernel = weight_kernels(type)->matrix_routed_tile;
         const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
         const uint32_t pc[16] = {u32(nin), u32(entries), type, 0, u32(nin / 32), u32(live.size()),
@@ -811,7 +812,7 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     } else if (integer) {
         uint32_t xpad = 0;
         const VkDescriptorBufferInfo xt = tile_twin(X, xcols * nin, nin, i8, xpad);
-        const QTile t = qtile(live, max_tiles, nin, i8, narrow);
+        const QTile t = qtile(live, tiles, nin, i8, narrow);
         const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
         const uint32_t pc[16] = {u32(nin), u32(xcols), type, 0, u32(nin / 32), u32(live.size()),
                                  t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], u32(per), order0, u32(xcols), xpad};
@@ -819,7 +820,7 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         record_matrix_path(i8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
     } else {
         for (const Projection* pr : live) {
-            const size_t height_tiles = float_narrow ? (entries + 63) / 64 + touched : max_tiles;
+            const size_t height_tiles = float_narrow ? (entries + 63) / 64 + touched : tiles;
             const uint32_t height = float_tile_rows_for(dev_->caps, dev_->profile, type, pr->rows, height_tiles, nin);
             const uint32_t pc[11] = {u32(nin), u32(pr->rows), u32(xcols), type, 0, u32(per), order0, u32(nin), u32(max_tiles), u32(nin), pr->weight.scale_shift};
             const KernelId kernel = float_tile_kernel(height == kTileRowsTall, dtype, type, dev_->f16_inputs, float_narrow);

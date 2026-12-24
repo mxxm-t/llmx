@@ -391,7 +391,7 @@ inline size_t check_pool_steps(backend::Backend& g, const Matrix& matrix, const 
     return values;
 }
 
-// One pool's entries grouped from the same ids for a view of 20 slots, again for it, then for one of 12: a kept grouping serves the call whose table it is and no other, by the launches `groupings` counts since its last call and by the bits.
+// One pool's entries grouped from the same ids for 20 experts, again for them, then for 12: a kept grouping serves the call whose table it is and no other, by the launches `groupings` counts since its last call and by the bits.
 // Every output is made first and read last, since a backend may forget its grouping when it makes a buffer.
 inline void check_group_views(backend::Backend& g, const Matrix& matrix, const std::function<size_t()>& groupings, const std::function<void(bool, const std::string&)>& require) {
     const size_t nin = 512, nout = 64, slots = 1100, rows = 128, experts = 8;
@@ -403,18 +403,18 @@ inline void check_group_views(backend::Backend& g, const Matrix& matrix, const s
     const auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(ids.data(), rows * 4), ob = g.adopt(own.data(), rows * 4), ib2 = g.adopt(ids.data(), rows * 4), ob2 = g.adopt(own.data(), rows * 4);
     backend::BufferPtr out[4];
     for (auto& y : out) y = g.alloc(rows * nout * 4);
-    const auto call = [&](size_t n, const backend::BufferPtr& i, const backend::BufferPtr& o, size_t view) {
+    const auto call = [&](size_t n, const backend::BufferPtr& i, const backend::BufferPtr& o, size_t of) {
         const backend::RowRun run{rows, 16384};
-        g.matmul_experts({{{type, {wb.get(), 0}}, {out[n].get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {{i.get(), 0}, {}, 1, slots, {o.get(), 0}, 32, view}, {&run, 1}, backend::Dtype::f16);
+        g.matmul_experts({{{type, {wb.get(), 0}}, {out[n].get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {{i.get(), 0}, {}, 1, slots, {o.get(), 0}, of, experts}, {&run, 1}, backend::Dtype::f16);
         return groupings();
     };
     // The first call, from ids of its own, sizes the backend's scratch.
     call(0, ib2, ob2, 12);
     const size_t wide = call(1, ib, ob, 20), again = call(2, ib, ob, 20), narrow = call(3, ib, ob, 12);
-    require(wide == 1 && again == 0 && narrow == 1, "entries grouped for views of 20, 20 and 12 slots launch " + std::to_string(wide) + ", " + std::to_string(again) + " and " + std::to_string(narrow) + " groupings, not 1, 0 and 1");
+    require(wide == 1 && again == 0 && narrow == 1, "entries grouped for 20, 20 and 12 experts launch " + std::to_string(wide) + ", " + std::to_string(again) + " and " + std::to_string(narrow) + " groupings, not 1, 0 and 1");
     std::vector<float> got[4];
     for (size_t n = 0; n < 4; ++n) got[n].resize(rows * nout), g.read(*out[n], 0, got[n].data(), rows * nout * 4);
-    for (size_t n = 1; n < 4; ++n) require(std::memcmp(got[n].data(), got[0].data(), rows * nout * 4) == 0, "call " + std::to_string(n) + " over one pool's entries, grouped for " + (n < 3 ? "20" : "12") + " slots, gives other bits than a grouping of its own");
+    for (size_t n = 1; n < 4; ++n) require(std::memcmp(got[n].data(), got[0].data(), rows * nout * 4) == 0, "call " + std::to_string(n) + " over one pool's entries, grouped for " + (n < 3 ? "20" : "12") + " experts, gives other bits than a grouping of its own");
 }
 
 // Removes an expert's stack files at its end. Declared before the readers and the queue, which keeps a reader of each path open while it lives (format::ReadQueue), since Windows removes no open file.

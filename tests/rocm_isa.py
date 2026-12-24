@@ -1085,6 +1085,18 @@ def planted():
     structs = "struct In { const float* x; };\nstruct Outer { In in; };\nstruct Map { unsigned n; };\n"
     seen = {"seen struct": ("__global__ void k(In c LLMX_SEEN)", False), "seen nested": ("__global__ void k(Outer c, int n LLMX_SEEN)", False),
             "seen missing": ("__global__ void k(In c, const float* y)", True), "seen plain": ("__global__ void k(Map m LLMX_SEEN)", True),
+            "seen waves missing": ("__global__ void LLMX_WAVES_BOUNDS(64 * waves, 3) k(Outer c, int n)", True),
+            "seen waves present": ("__global__ void LLMX_WAVES_BOUNDS(kThreads, 3) k(Outer c, int n LLMX_SEEN)", False),
+            "seen tile extra": ("__global__ void LLMX_TILE8_BOUNDS(N > 5 ? 1 : 4) k(Map m LLMX_SEEN)", True),
+            "seen tile present": ("__global__ void LLMX_TILE8_BOUNDS(2) k(In c LLMX_SEEN)", False),
+            "seen two bounds": ("__global__ void LLMX_TILE8_BOUNDS(2) LLMX_WAVES(3) k(In c)", True),
+            "seen bare bound": ("__global__ void __launch_bounds__(n) LLMX_REL_WAVES k(In c)", True),
+            "seen block": ("__global__ void LLMX_BLOCK_BOUNDS(128, 5) llmx_cols_##t(In c)", True),
+            "seen joined name": ("__global__ void __launch_bounds__(256) llmx_##t##_step(In c)", True),
+            "seen unbounded": ("__global__ void llmx_scores_##NAME(In c)", True),
+            "seen nested bound": ("__global__ void __launch_bounds__((n + 1) * 64) k(In c)", True),
+            "seen only macro": ("__global__ void BOUND(2)", True),
+            "seen only attribute": ("__global__ void __launch_bounds__(2)", True),
             "seen pointers only": ("__global__ void k(const float* x, int n)", False), "seen pointers slots": ("__global__ void k(const float* x LLMX_SEEN)", True)}
     for name, (kernel, fails) in seen.items():
         if bool(seen_findings(structs + kernel + " {}")) != fails:

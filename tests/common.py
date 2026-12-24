@@ -243,6 +243,37 @@ def run_process(args, input=None, cache=None, text=False, timeout=None):
     return p
 
 
+def other_names(path):
+    """Names for the file at `path`: its own, one through its parent folder, a hard link, one through a linked folder and, off Windows, a symbolic link; the links are made beside the file's folder."""
+    folder, name = os.path.split(path)
+    beside = tempfile.mkdtemp(prefix="names-", dir=os.path.dirname(folder))
+    hard, soft, linked = (os.path.join(beside, n) for n in ("hard-" + name, "soft-" + name, "folder"))
+    os.link(path, hard)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(folder, linked)
+    else:
+        os.symlink(folder, linked)
+        os.symlink(path, soft)
+    names = [path, os.path.join(folder, "..", os.path.basename(folder), name), hard, os.path.join(linked, name)]
+    return names if os.name == "nt" else names + [soft]
+
+
+def check_spares_inputs(what, folder, runs):
+    """Each of `runs`, a command and the output in it that names one of the files in `folder` it reads, is refused in one line that says so, and the folder keeps every file and byte."""
+    def held():
+        return {name: open(os.path.join(folder, name), "rb").read() for name in os.listdir(folder)}
+    before = held()
+    for args, out in runs:
+        p = run_process(args, cache="f32", text=True)
+        assert held() == before, "%s: the output %s changed the files it reads" % (what, out)
+        # A symbolic link is refused as no regular file, whatever it names.
+        why = ["which the output is made from"] + ["not a regular file"] * os.path.islink(out)
+        said = [line for line in p.stderr.splitlines() if any(w in line for w in why)]
+        assert p.returncode != 0 and len(said) == 1, "%s: the output %s was not refused as an input: %s" % (what, out, p.stderr)
+    print("%s: %d outputs that name an input are refused, and its bytes stay  [ok]" % (what, len(runs)))
+
+
 def run(args, cache=None):
     """Run the llmx CLI, returning (returncode, stdout_text)."""
     p = run_process(args, cache=cache, text=True)

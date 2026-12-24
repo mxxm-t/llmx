@@ -370,6 +370,20 @@ def check_route_profile(directory):
     print("moe: route-profile counts %d tokens of %d picks over 2 routed layers, alike over windows and runs  [ok]" % (profiles[0][0]["tokens"], profiles[0][0]["picks"]))
 
 
+def check_route_profile_spares(directory):
+    """route-profile refuses an output that is the model, a shard of it, one of metadata alone included, or its text file, by any name."""
+    folder = os.path.join(directory, "spared", "in")
+    os.makedirs(folder)
+    weights = tensors(config=CACHE_CONFIG)
+    model = write_model(os.path.join(folder, "one.gguf"), weights, config=CACHE_CONFIG, arch="qwen3moe")
+    first = write_model(os.path.join(folder, "set.gguf"), weights, config=CACHE_CONFIG, arch="qwen3moe", shards=3)
+    text = os.path.join(folder, "text.txt")
+    with open(text, "w", encoding="utf-8") as f:
+        f.write(TEXTS[-1])
+    named = [(model, model), (model, text)] + [(first, first.replace("-00001-", "-%05d-" % (k + 1))) for k in range(3)]
+    common.check_spares_inputs("moe route-profile", folder, [(["route-profile", source, "--file", text, "--out", out], out) for source, path in named for out in common.other_names(path)])
+
+
 def check_expert_homes(directory, devices):
     """With a routing profile the cached layers' slots hold their most picked experts from the load: a layer with every expert in a slot runs as a layer on the device and not through the cache, and three slots a layer start with the profile's first.
     Each gives the logits and tokens of the experts all on the devices bit for bit; the model's own .routes is taken without a flag, another model's is passed over with a line beside it and refused by name."""
@@ -486,6 +500,7 @@ def run():
                                            (1, 2, 3, 5, 16), placements)
         common.check_drafts("MoE", model)
         check_route_profile(directory)
+        check_route_profile_spares(directory)
         if all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
             if check_expert_cache(directory, len(device.split(","))):
                 check_expert_homes(directory, len(device.split(",")))

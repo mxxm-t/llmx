@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import run as cli, run_process, exe_path, write_bin, read_bin_floats, max_err
+from common import check_spares_inputs, other_names, run as cli, run_process, exe_path, write_bin, read_bin_floats, max_err
 import spec_decode as sd
 
 # Regression gate for quant/ + format/: build a random F32 model, quantize it to Q8_0 (and Q4_0) via the CLI, dequantize it back, and check the max error is within each type's quantization bound.
@@ -143,6 +143,27 @@ def check_tensor_extents(d):
 
 
 # Real filesystem failures through the CLI, without filling a disk or changing the parent process's limits.
+def check_inputs_spared(d):
+    """quantize and dequantize refuse an output that is a file they read, a shard of the model included, by any name."""
+    folder = os.path.join(d, "spared", "in")
+    os.makedirs(folder)
+    mj, mb, mg = (os.path.join(folder, n) for n in ("in.json", "in.bin", "in.gguf"))
+    with open(mj, "w", encoding="ascii") as f:
+        json.dump({"tensors": [{"name": "w", "shape": [32, 4]}]}, f)
+    write_bin(mb, [0.5] * 128)
+    assert cli(["quantize", mj, mb, mg, "q8_0"])[0] == 0, "quantize failed"
+    shards = [os.path.join(folder, "set-0000%d-of-00003.gguf" % (i + 1)) for i in range(3)]
+    for i, shard in enumerate(shards):
+        tensors = [("t%d.weight" % i, [32], sd.F32, struct.pack("<32f", *[float(i)] * 32))] if i != 1 else []
+        sd.write_gguf(shard, {"split.no": (2, i), "split.count": (2, 3), "split.tensors.count": (5, 2)}, tensors)
+    free = os.path.join(d, "spared", "free")
+    runs = [(["quantize", mj, mb, out, "q8_0"], out) for path in (mj, mb) for out in other_names(path)]
+    for source, outs in [(mg, other_names(mg))] + [(shards[0], other_names(shard)) for shard in shards]:
+        runs += [(["dequantize", source, out, free], out) for out in outs] + [(["dequantize", source, free, out], out) for out in outs]
+    check_spares_inputs("roundtrip", folder, runs)
+    assert not os.path.exists(free), "a refused dequantize wrote its other output"
+
+
 def check_output_failures(d):
     root = os.path.join(d, "write-failures-\u00e9")
     os.mkdir(root)
@@ -680,6 +701,7 @@ def run():
         check_tensor_extents(d)
         check_empty_tensors(d)
         check_output_failures(d)
+        check_inputs_spared(d)
         check_lazy_and_sharded_reader(d)
         return True
     finally:

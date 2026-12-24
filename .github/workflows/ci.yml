@@ -118,9 +118,14 @@ jobs:
   sanitizer:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.companion != 'true' && (github.server_url == 'https://github.com' || github.event_name != 'push') }}
-    name: CPU (Linux UBSan)
+    name: CPU (Linux UBSan, ${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # One job runs CTest and one the Python suite, each building only the programs it runs (cmake/tests.cmake), since one job for both reached its limit (docs/CI.md).
+      matrix:
+        part: [ctests, suite]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,9 +139,10 @@ jobs:
       - name: Configure with undefined-behavior checks
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 "-DCMAKE_CXX_FLAGS=-fsanitize=undefined -fno-sanitize-recover=undefined"
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        run: cmake --build build --config Release --parallel 4 --target llmx-${{ matrix.part }}
       - name: Backend tests
         id: ctest
+        if: ${{ matrix.part == 'ctests' }}
         run: ctest --test-dir build -C Release --output-on-failure --parallel 4
       # The failed tests' names as an annotation, which the public check-runs API shows without a login (docs/CI.md, Reading a failed job without a login).
       - name: Failed tests as annotations
@@ -144,8 +150,10 @@ jobs:
         continue-on-error: true
         run: python -X utf8 tools/ci_annotations.py build --outcome "${{ steps.ctest.outcome }}"
       - name: Numpy for the spec decoders
+        if: ${{ matrix.part == 'suite' }}
         run: python -m pip install --only-binary=numpy numpy==2.4.3
       - name: Test
+        if: ${{ matrix.part == 'suite' }}
         run: python -X utf8 tests/run_tests.py --annotate --exe build/llmx --no-perf-floor --require-tools
 
   thread-sanitizer:

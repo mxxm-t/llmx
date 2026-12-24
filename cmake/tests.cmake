@@ -940,3 +940,13 @@ if(LLMX_HAS_BACKEND_ROCM)
     set_tests_properties(kv-selection-rocm sparse-attention-rocm stream-ops-rocm dilated-conv-rocm kv-auxiliary-rocm qwen4exp-mtp-rocm qwen4exp-graph-rocm
         PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK llmx-rocm)
 endif()
+
+# What a job that runs one part of the tests builds (docs/CI.md): `llmx-ctests` is every program CTest runs in a CPU build, whose names end in -test, and `llmx-suite` the binary and the programs the Python suite runs beside it.
+# A program missing here fails its job, as a CTest that is not run or under the suite's --require-tools.
+set(LLMX_CTESTS ${LLMX_TARGETS})
+list(FILTER LLMX_CTESTS INCLUDE REGEX "-test$")
+add_custom_target(llmx-ctests)
+add_dependencies(llmx-ctests ${LLMX_CTESTS})
+add_custom_target(llmx-suite)
+add_dependencies(llmx-suite llmx llmx-cpu-f32-check llmx-split-check llmx-encode-image llmx-decode-probe llmx-route-probe llmx-drafter-pack llmx-model-logits
+    llmx-arch-deepseek4-test llmx-arch-qwen4exp-test llmx-qwen4exp-model-test llmx-server-spec-test)

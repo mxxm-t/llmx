@@ -860,13 +860,16 @@ inline size_t next_prompt(const std::vector<ReadyPrompt>& p, double wait_ms) {
 struct RemainingRows {
     size_t rows = 0, cls = 0, band = 0;
 };
+// Each price is read once, since the record may take a measure between two readings, and equal prompts must tie.
 // Each prompt's ReadyPrompt::remaining_ms, `row_ms` giving a row's price at a class and band, 0 before one is measured, which leaves the rows themselves.
 template <class RowMs>
 std::vector<double> remaining_work(const std::vector<RemainingRows>& p, const RowMs& row_ms) {
     std::vector<double> work;
+    std::map<std::pair<size_t, size_t>, double> prices;
     for (const RemainingRows& q : p) {
-        const double ms = row_ms(q.cls, q.band);
-        work.push_back((double)q.rows * (ms > 0 ? ms : 1.0));
+        const auto [at, unread] = prices.try_emplace({q.cls, q.band}, 0.0);
+        if (unread) at->second = row_ms(q.cls, q.band);
+        work.push_back((double)q.rows * (at->second > 0 ? at->second : 1.0));
     }
     return work;
 }
@@ -875,11 +878,16 @@ struct QuickPrice {
     double ms = 0;
     size_t step = 0;
 };
-// Each prompt's QuickPrice, `price` giving it for rows left at their class and band.
+// Each prompt's QuickPrice, `price` giving it for rows left at their class and band, read once for each, as remaining_work reads.
 template <class Price>
 std::vector<QuickPrice> quick_prices(const std::vector<RemainingRows>& p, const Price& price) {
     std::vector<QuickPrice> out;
-    for (const RemainingRows& q : p) out.push_back(price(q));
+    std::map<std::tuple<size_t, size_t, size_t>, QuickPrice> prices;
+    for (const RemainingRows& q : p) {
+        const auto [at, unread] = prices.try_emplace({q.cls, q.band, q.rows});
+        if (unread) at->second = price(q);
+        out.push_back(at->second);
+    }
     return out;
 }
 
